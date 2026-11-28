@@ -87,6 +87,11 @@ func TestUnavailableLogHeldBack(t *testing.T) {
 			if got := lines(); len(got) != 1 || !strings.Contains(got[0], "held_back=1") {
 				t.Fatalf("%s: the 503 after LogEvery gave the lines %q, want one with held_back=1", name, got)
 			}
+			// Security review of PR #25, N3 (M8c): the lines of a log of the caller are held in that log, not in the log of
+			// the package, so the package log still lets the same action and step through.
+			if ok, _ := unavailableLog.Allow("gate/http"); log != nil && !ok {
+				t.Fatalf("%s: the package log holds back gate/http, want the lines held in the log of the caller only", name)
+			}
 		}
 	})
 }
