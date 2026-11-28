@@ -274,6 +274,48 @@ func TestDatabaseProvisioningLifecycle(t *testing.T) {
 			reject(provisioner, candidate.Key, ErrDatabaseDeleted)
 		})
 
+		t.Run("ST-SUP-RC19-OC18-T02 A retried step reuses the recorded identity", func(t *testing.T) {
+			retried := spec("retried-step")
+			names, _ := DatabaseNames(retried.Key)
+			// The provisioning stops after its first step: the roles are created and their identity recorded,
+			// and the session ends before the database step.
+			session, err := openProvision(ctx, provisioner, retried.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = session.reserve(retried)
+			_ = session.conn.Close(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorded := func() (owner, login uint32, state string) {
+				t.Helper()
+				if err := adminConn.QueryRow(ctx, `SELECT owner_oid,login_oid,state FROM stego_provisioning.resources WHERE scope=$1 AND resource=$2`, retried.Key.Scope, retried.Key.Resource).Scan(&owner, &login, &state); err != nil {
+					t.Fatal("the failed step left no recorded identity", err)
+				}
+				return owner, login, state
+			}
+			owner, login, state := recorded()
+			if state != "reserved" {
+				t.Fatal("the failed step recorded the state", state)
+			}
+			identity, err := EnsureDatabase(ctx, provisioner, retried)
+			if err != nil || identity != names {
+				t.Fatal("the retry did not provision the recorded names", identity, err)
+			}
+			againOwner, againLogin, state := recorded()
+			if againOwner != owner || againLogin != login || state != "ready" {
+				t.Fatalf("the retry changed the recorded identity: %d %d, then %d %d (%s)", owner, login, againOwner, againLogin, state)
+			}
+			var roles, logins int
+			if err := bootstrap.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE rolname=$2 AND oid=$3) FROM pg_catalog.pg_roles WHERE starts_with(rolname,$1)`, names.Database, names.User, login).Scan(&roles, &logins); err != nil || roles != 2 || logins != 1 {
+				t.Fatal("the retry did not keep one login role and one owner role", roles, logins, err)
+			}
+			if err = DeleteDatabase(ctx, provisioner, retried.Key); err != nil {
+				t.Fatal(err)
+			}
+		})
+
 		t.Run("managed-schema", func(t *testing.T) {
 			managed := spec("browser-schema")
 			managed.ManagedSchema = true
