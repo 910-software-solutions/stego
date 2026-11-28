@@ -391,3 +391,52 @@ func TestRepositoryPlural(t *testing.T) {
 		}
 	})
 }
+
+func TestUnsearchedSpec(t *testing.T) {
+	t.Run("ST-SUP-RC33-OC15-T01 The query entity of an entity carries the columns of its fields out of the search, but the fields that a list filters on by itself", func(t *testing.T) {
+		long, short, off, on := 600, 500, false, true
+		ctx := shopContext(t)
+		for i := range ctx.Entities {
+			if ctx.Entities[i].Name == "Order" {
+				ctx.Entities[i].Fields = append(ctx.Entities[i].Fields,
+					types.Field{Name: "note", Type: types.FieldTypeString, MaxLength: &long},
+					types.Field{Name: "label", Type: types.FieldTypeString, MaxLength: &short},
+					types.Field{Name: "tag", Type: types.FieldTypeString, Searchable: &off},
+					types.Field{Name: "title", Type: types.FieldTypeString, MaxLength: &long, Searchable: &on},
+					types.Field{Name: "remark", Type: types.FieldTypeString, MaxLength: &long, Sensitivity: "pii"})
+			}
+		}
+		spec := func(source string) string {
+			i := strings.Index(source, `query.Spec{Name: "Order",`)
+			if i < 0 {
+				return ""
+			}
+			return source[i : i+strings.Index(source[i:], "}, ")]
+		}
+		var contract string
+		for _, content := range generated(t, ctx) {
+			if s := spec(string(content)); s != "" {
+				contract = s
+			}
+		}
+		// note is long text and tag sets searchable: false; label is short, title sets searchable: true, and the pii
+		// field remark is refused by its sensitivity already.
+		if want := `Unsearched: []string{"note", "tag"},`; !strings.Contains(contract, want) {
+			t.Errorf("the query entity of Order is %q, want %s", contract, want)
+		}
+		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := spec(string(view)), `Unsearched: []string{"note"},`; !strings.Contains(got, want) {
+			t.Errorf("the view entity of Order with tag implicit is %q, want %s", got, want)
+		}
+		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := spec(string(plain)); got == "" || strings.Contains(got, "Unsearched") {
+			t.Errorf("the view entity of Order with no field out of the search is %q, want no Unsearched", got)
+		}
+	})
+}

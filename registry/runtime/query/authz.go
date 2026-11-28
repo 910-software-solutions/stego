@@ -124,8 +124,8 @@ type Equal struct {
 const MaxFilter = 8
 
 // checkFilter refuses, before any row is read, a filter of more than MaxFilter conditions, a field that the entity
-// does not declare or that the filter names twice, and a value of another type (ST-SUP-RP11-LC20). Its error names
-// the field and not the value.
+// does not declare or that the filter names twice, a field out of the search (ST-SUP-RP11-LC24), and a value of
+// another type (ST-SUP-RP11-LC20). Its error names the field and not the value.
 func (e *entity) checkFilter(where []Equal) error {
 	if len(where) > MaxFilter {
 		return fmt.Errorf("%w: a list of %s filters on at most %d fields", ErrBadRequest, e.spec.Name, MaxFilter)
@@ -134,6 +134,9 @@ func (e *entity) checkFilter(where []Equal) error {
 	for _, w := range where {
 		if !slices.Contains(e.spec.Columns, w.Field) || seen[w.Field] || e.spec.Fields[w.Field] != "" {
 			return fmt.Errorf("%w: the entity %s declares no filter field %q that is not pii or secret, or the filter names it twice", ErrBadRequest, e.spec.Name, w.Field)
+		}
+		if slices.Contains(e.spec.Unsearched, w.Field) {
+			return fmt.Errorf("%w: the field %s of %s is out of the search, and a list does not filter on it", ErrBadRequest, w.Field, e.spec.Name)
 		}
 		seen[w.Field] = true
 		switch v := w.Value.(type) {
@@ -367,8 +370,8 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 // MaxOrder is the most fields of the order of a list.
 const MaxOrder = 4
 
-// checkOrder refuses an order field that the entity does not declare, a field given twice and more than MaxOrder
-// fields, before any row is read (ST-SUP-RP11-LC18).
+// checkOrder refuses an order field that the entity does not declare, a field given twice, a field out of the
+// search (ST-SUP-RP11-LC24) and more than MaxOrder fields, before any row is read (ST-SUP-RP11-LC18).
 func (e *entity) checkOrder(order []OrderBy) error {
 	if len(order) > MaxOrder {
 		return fmt.Errorf("query: a list of %s orders by at most %d fields", e.spec.Name, MaxOrder)
@@ -377,6 +380,9 @@ func (e *entity) checkOrder(order []OrderBy) error {
 	for _, o := range order {
 		if !slices.Contains(e.spec.Columns, o.Field) || seen[o.Field] || e.spec.Fields[o.Field] != "" {
 			return fmt.Errorf("%w: the entity %s declares no order field %q, or the order names it twice", ErrBadRequest, e.spec.Name, o.Field)
+		}
+		if slices.Contains(e.spec.Unsearched, o.Field) {
+			return fmt.Errorf("%w: the field %s of %s is out of the search, and a list does not order by it", ErrBadRequest, o.Field, e.spec.Name)
 		}
 		seen[o.Field] = true
 	}
