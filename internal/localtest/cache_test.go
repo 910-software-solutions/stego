@@ -397,6 +397,20 @@ func TestPinnedGoRoot(t *testing.T) {
 				t.Errorf("%s with the planted GOROOT last gave %v, want a refusal", name, err)
 			}
 		}
+		// The GOROOT alone (security review after the merge of PR #19, F2): a planted GOROOT whose go.env is empty
+		// changes no setting, so only the compare of the GOROOT in effect refuses it.
+		quiet := plantedRoot(t, goRoot, "")
+		for name, c := range map[string]struct {
+			env  []string
+			want map[string]string
+		}{
+			"the fill":            {fillEnvironment(), fillSettings},
+			"an inner go command": {GoEnv(), innerGoSettings},
+		} {
+			if err := checkEffective(goTool(), append(append([]string(nil), c.env...), "GOROOT="+quiet), c.want); err == nil || !strings.Contains(err.Error(), "not the GOROOT") {
+				t.Errorf("%s with a planted GOROOT whose go.env is empty gave %v, want a refusal of the GOROOT", name, err)
+			}
+		}
 		// The settings alone: with no pinned GOROOT, the go.env of the planted GOROOT sets each setting that the
 		// environment leaves empty, and the check of the settings in effect refuses it.
 		saved := goRoot
@@ -405,6 +419,111 @@ func TestPinnedGoRoot(t *testing.T) {
 		env := append(GoEnvWith(moduleCache, cacheProxy+",off"), "GONOSUMDB=", "GOROOT="+planted)
 		if err := checkEffective(goTool(), env, innerGoSettings); err == nil || !strings.Contains(err.Error(), `="*", not ""`) {
 			t.Errorf("an inner go command that takes settings from the planted go.env gave %v, want a refusal that names one", err)
+		}
+	})
+}
+
+// plantedRoot gives a copy of the GOROOT root by symbolic links, with the go.env goEnv: the go command and the tools of
+// root, which another GOROOT setting can name.
+func plantedRoot(t *testing.T, root, goEnv string) string {
+	t.Helper()
+	planted := t.TempDir()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "go.env" {
+			if err := os.Symlink(filepath.Join(root, entry.Name()), filepath.Join(planted, entry.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(planted, "go.env"), []byte(goEnv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return planted
+}
+
+func TestPinnedRootReadsNoGoEnvFile(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R03-T30 Neither the go env file nor a GOTOOLCHAIN of the test names the pinned GOROOT or the shared module cache of localtest", func(t *testing.T) {
+		// Security review after the merge of PR #19, F1: pinnedRoot ran go env GOROOT with the go env file and the
+		// GOTOOLCHAIN of the test, so a GOROOT=<planted> in the go env file became the pinned GOROOT of every fill and
+		// inner go command.
+		t.Setenv("GOROOT", "")
+		os.Unsetenv("GOROOT")
+		t.Setenv("GOENV", "off")
+		t.Setenv("GOPROXY", "off")
+		real, err := pinnedRoot(goTool())
+		if err != nil {
+			t.Fatal(err)
+		}
+		planted := plantedRoot(t, real, "")
+		file := filepath.Join(t.TempDir(), "env")
+		if err := os.WriteFile(file, []byte("GOROOT="+planted+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOENV", file)
+		if root, err := pinnedRoot(goTool()); err != nil || root != real {
+			t.Errorf("with a go env file that names the GOROOT %s, the pinned GOROOT is %q (%v), want %s", planted, root, err, real)
+		}
+		// A GOTOOLCHAIN of the environment that names another toolchain, which no proxy serves: the go command of
+		// localtest runs no other toolchain.
+		t.Setenv("GOENV", "off")
+		t.Setenv("GOTOOLCHAIN", "go1.99.0")
+		if root, err := pinnedRoot(goTool()); err != nil || root != real {
+			t.Errorf("with GOTOOLCHAIN=go1.99.0, the pinned GOROOT is %q (%v), want %s", root, err, real)
+		}
+		// A go command whose GOROOT does not hold it as bin/go: a copy of the go command, which takes the GOROOT of
+		// its build or none.
+		lookedUp, err := exec.LookPath(goTool())
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(lookedUp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied := filepath.Join(t.TempDir(), "go")
+		if err := os.WriteFile(copied, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if root, err := pinnedRoot(copied); err == nil {
+			t.Errorf("a copy of the go command gave the pinned GOROOT %s, want a refusal", root)
+		}
+		// A go command that names the GOROOT of the real go command as its own.
+		lying := filepath.Join(t.TempDir(), "go")
+		if err := os.WriteFile(lying, []byte("#!/bin/sh\necho '"+real+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if root, err := pinnedRoot(lying); err == nil || !strings.Contains(err.Error(), "does not hold that go command") {
+			t.Errorf("a go command that names another GOROOT gave %q (%v), want a refusal", root, err)
+		}
+		// The shared module cache: also with the toolchain switch, cacheFolder reads GOMODCACHE and refuses a module
+		// cache of localtest in it, from the environment and from the go env file of the user.
+		base := t.TempDir()
+		t.Setenv("TMPDIR", filepath.Join(base, "tmp"))
+		t.Setenv("STEGO_TEST_RUNS", base)
+		t.Setenv("GOMODCACHE", base)
+		if _, err := cacheFolder(goTool()); err == nil || !strings.Contains(err.Error(), "is in the shared GOMODCACHE") {
+			t.Errorf("with GOTOOLCHAIN=go1.99.0 and the shared GOMODCACHE %s, cacheFolder gave %v, want a refusal", base, err)
+		}
+		// A go command that cannot give GOMODCACHE: cacheFolder fails closed.
+		broken := filepath.Join(t.TempDir(), "go")
+		if err := os.WriteFile(broken, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cacheFolder(broken); err == nil || !strings.Contains(err.Error(), "read the shared GOMODCACHE") {
+			t.Errorf("with a go command that gives no GOMODCACHE, cacheFolder gave %v, want a refusal", err)
+		}
+		t.Setenv("GOMODCACHE", "")
+		os.Unsetenv("GOMODCACHE")
+		if err := os.WriteFile(file, []byte("GOMODCACHE="+base+"\nGOTOOLCHAIN=go1.99.0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOENV", file)
+		if _, err := cacheFolder(goTool()); err == nil || !strings.Contains(err.Error(), "is in the shared GOMODCACHE") {
+			t.Errorf("with a go env file that names the shared GOMODCACHE %s, cacheFolder gave %v, want a refusal", base, err)
 		}
 	})
 }

@@ -69,10 +69,13 @@ const (
 	programGo
 )
 
-// goDef is one assignment or variable declaration: its left and right sides.
+// goDef is one assignment or variable declaration: its left and right sides. define is true for a declaration (:=,
+// var, or a range with :=), which names a new variable, and end is where the scope of that variable starts. A range
+// variable and the first argument of copy are writes whose value the scan cannot read: their right side is nil.
 type goDef struct {
 	lhs, rhs []ast.Expr
-	pos      token.Pos
+	pos, end token.Pos
+	define   bool
 }
 
 // goScope is one function body: of a declared function or method, or of a function literal.
@@ -187,7 +190,7 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			g.newScope(file, n.Type, n.Body, literalNames[n], false, sc)
 			return false
 		case *ast.AssignStmt:
-			sc.defs = append(sc.defs, goDef{lhs: n.Lhs, rhs: n.Rhs, pos: n.Pos()})
+			sc.defs = append(sc.defs, goDef{lhs: n.Lhs, rhs: n.Rhs, pos: n.Pos(), end: n.End(), define: n.Tok == token.DEFINE})
 			for i, right := range n.Rhs {
 				if lit, ok := right.(*ast.FuncLit); ok && i < len(n.Lhs) {
 					if id, ok := n.Lhs[i].(*ast.Ident); ok {
@@ -205,13 +208,25 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			for i, id := range n.Names {
 				lhs[i] = id
 			}
-			sc.defs = append(sc.defs, goDef{lhs: lhs, rhs: n.Values, pos: n.Pos()})
+			sc.defs = append(sc.defs, goDef{lhs: lhs, rhs: n.Values, pos: n.Pos(), end: n.End(), define: true})
+		case *ast.RangeStmt:
+			// A range statement assigns its key and value, with values that the scan does not read (security review
+			// after the merge of PR #26, F3).
+			for _, side := range []ast.Expr{n.Key, n.Value} {
+				if side != nil {
+					sc.defs = append(sc.defs, goDef{lhs: []ast.Expr{side}, rhs: []ast.Expr{nil}, pos: n.Pos(), end: n.X.End(), define: n.Tok == token.DEFINE})
+				}
+			}
 		case *ast.UnaryExpr:
 			if id, ok := n.X.(*ast.Ident); ok && n.Op == token.AND {
 				sc.addressed[id.Name] = true
 			}
 		case *ast.CallExpr:
 			sc.calls = append(sc.calls, n)
+			// copy writes the elements of its first argument (security review after the merge of PR #26, F3).
+			if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "copy" && len(n.Args) > 0 {
+				sc.defs = append(sc.defs, goDef{lhs: []ast.Expr{n.Args[0]}, rhs: []ast.Expr{nil}, pos: n.Pos(), end: n.End()})
+			}
 		case *ast.ReturnStmt:
 			sc.results = append(sc.results, n.Results...)
 		case *ast.CompositeLit:
@@ -463,6 +478,9 @@ func (g *goScan) envFault(expr ast.Expr, sc *goScope, depth int) string {
 	case *ast.Ident:
 		values, found, _ := g.values(v.Name, sc)
 		if found && len(values) > 0 {
+			if home := g.home(v.Name, sc); home != nil && g.escapes(v.Name, home) {
+				return "an environment of localtest whose name a function literal assigns or whose address is taken, which the scan cannot follow: " + v.Name
+			}
 			for _, value := range values {
 				if why := g.envFault(value.expr, value.scope, depth+1); why != "" {
 					return why
@@ -477,16 +495,85 @@ func (g *goScan) envFault(expr ast.Expr, sc *goScope, depth int) string {
 	return "an environment that is not of localtest as its outermost expression: " + g.text(expr)
 }
 
-// mutated gives a reason when an element of the slice variable name is set in the scope that defines it.
-func (g *goScan) mutated(name string, sc *goScope) string {
+// home gives the scope that defines the local name or has it as a parameter, seen from the scope sc, or nil for a
+// name of the package.
+func (g *goScan) home(name string, sc *goScope) *goScope {
 	for s := sc; s != nil; s = s.parent {
+		if _, ok := s.params[name]; ok {
+			return s
+		}
 		for _, def := range s.defs {
 			for _, left := range def.lhs {
-				if index, ok := left.(*ast.IndexExpr); ok {
-					if id, ok := index.X.(*ast.Ident); ok && id.Name == name {
-						return "an environment of localtest whose entry is set after it: " + g.text(left)
-					}
+				if id, ok := left.(*ast.Ident); ok && id.Name == name {
+					return s
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// shadowed tells whether the name in the scope other, at the position at, is a variable of other or of a scope
+// between other and the scope outer, not the name of outer: a parameter, or a declaration whose scope starts before at.
+func shadowed(name string, other, outer *goScope, at token.Pos) bool {
+	for s := other; s != nil && s != outer; s = s.parent {
+		if _, ok := s.params[name]; ok {
+			return true
+		}
+		for _, def := range s.defs {
+			if !def.define || def.end > at {
+				continue
+			}
+			for _, left := range def.lhs {
+				if id, ok := left.(*ast.Ident); ok && id.Name == name {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// elementBase gives the name of the slice whose elements the left side left sets, such as env of env[0] or of the
+// first argument env[1:] of copy, or "".
+func elementBase(left ast.Expr) string {
+	element := false
+	for {
+		switch v := left.(type) {
+		case *ast.ParenExpr:
+			left = v.X
+			continue
+		case *ast.IndexExpr:
+			left, element = v.X, true
+			continue
+		case *ast.SliceExpr:
+			left, element = v.X, true
+			continue
+		case *ast.Ident:
+			if element {
+				return v.Name
+			}
+		}
+		return ""
+	}
+}
+
+// mutated gives a reason when an element of the slice variable name is set: by an index or by copy, in the scope sc,
+// a scope around it, or a function literal in the scope that defines the name, also one that sc does not call
+// (security review after the merge of PR #26, F3). For a name of the package, each scope counts.
+func (g *goScan) mutated(name string, sc *goScope) string {
+	home := g.home(name, sc)
+	for _, other := range g.scopes {
+		around := within(sc, other)
+		if !around && home != nil && !within(other, home) {
+			continue
+		}
+		for _, def := range other.defs {
+			for _, left := range def.lhs {
+				if elementBase(left) != name || !around && shadowed(name, other, home, def.pos) {
+					continue
+				}
+				return "an environment of localtest whose entry is set after it: " + g.text(left)
 			}
 		}
 	}
@@ -542,10 +629,16 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 		}
 		values, found, _ := g.values(v.Name, sc)
 		if found {
+			if home := g.home(v.Name, sc); home != nil && g.escapes(v.Name, home) {
+				return "entries after localtest whose name a function literal assigns or whose address is taken, which the scan cannot follow: " + v.Name
+			}
 			for _, value := range values {
 				if why := g.sliceFault(value.expr, value.scope, depth+1); why != "" {
 					return why
 				}
+			}
+			if why := g.mutated(v.Name, sc); why != "" {
+				return why
 			}
 			return ""
 		}
@@ -592,7 +685,8 @@ func (g *goScan) nameTexts(name string, sc *goScope) ([]string, bool) {
 }
 
 // escapes tells whether the local name of the scope sc can change in a way that values does not read: sc or a scope
-// of a function literal in it takes its address, or a scope of a function literal in it assigns it.
+// of a function literal in it takes its address, or a scope of a function literal in it assigns it, also by a range
+// statement or copy, where the name is not a variable of that literal (security review after the merge of PR #26, F3).
 func (g *goScan) escapes(name string, sc *goScope) bool {
 	for _, other := range g.scopes {
 		if !within(other, sc) {
@@ -605,8 +699,11 @@ func (g *goScan) escapes(name string, sc *goScope) bool {
 			continue
 		}
 		for _, def := range other.defs {
+			if def.define {
+				continue
+			}
 			for _, left := range def.lhs {
-				if id, ok := left.(*ast.Ident); ok && id.Name == name {
+				if id, ok := left.(*ast.Ident); ok && id.Name == name && !shadowed(name, other, sc, def.pos) {
 					return true
 				}
 			}
@@ -758,10 +855,35 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 		}
 	}
 	if variable != "" {
+		declared := false
+		if _, ok := sc.params[variable]; ok {
+			declared = true
+		}
 		for _, def := range sc.defs {
 			for _, left := range def.lhs {
 				if id, ok := left.(*ast.Ident); ok && id.Name == variable && def.pos > call.End() && (end == 0 || def.pos < end) {
 					end = def.pos
+				}
+				if id, ok := left.(*ast.Ident); ok && id.Name == variable && def.define {
+					declared = true
+				}
+			}
+		}
+		// The Env of the command is read in the scope that creates it only: a command held in a variable of an outer
+		// function, or whose Env a function literal sets, is refused (security review after the merge of PR #26, F3).
+		if !declared {
+			g.faults = append(g.faults, fmt.Sprintf("%s runs an inner go command held in %s, a variable of an outer function, whose Env the scan cannot follow", where, variable))
+			return
+		}
+		for _, other := range g.scopes {
+			if other == sc || !within(other, sc) {
+				continue
+			}
+			for _, def := range other.defs {
+				for _, left := range def.lhs {
+					if commandEnv(left) == variable && !shadowed(variable, other, sc, def.pos) {
+						g.faults = append(g.faults, fmt.Sprintf("%s runs an inner go command whose Env a function literal sets, which the scan cannot follow: %s", where, g.text(left)))
+					}
 				}
 			}
 		}
@@ -773,8 +895,11 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 		}
 		for i, left := range def.lhs {
 			target := left
-			if index, ok := left.(*ast.IndexExpr); ok {
-				target = index.X
+			switch element := left.(type) {
+			case *ast.IndexExpr:
+				target = element.X
+			case *ast.SliceExpr:
+				target = element.X
 			}
 			selector, ok := target.(*ast.SelectorExpr)
 			if !ok || selector.Sel.Name != "Env" {
@@ -800,6 +925,23 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 	if envs == 0 {
 		g.faults = append(g.faults, where+" runs an inner go command with the environment of the test, not of localtest")
 	}
+}
+
+// commandEnv gives the name of the command whose Env, or an entry of it, the left side left sets, such as cmd of
+// cmd.Env or cmd.Env[0], or "".
+func commandEnv(left ast.Expr) string {
+	switch element := left.(type) {
+	case *ast.IndexExpr:
+		left = element.X
+	case *ast.SliceExpr:
+		left = element.X
+	}
+	if selector, ok := left.(*ast.SelectorExpr); ok && selector.Sel.Name == "Env" {
+		if id, ok := selector.X.(*ast.Ident); ok {
+			return id.Name
+		}
+	}
+	return ""
 }
 
 // innerGoFaults gives each inner go command of the Go files of one package that does not take its environment from
@@ -1137,6 +1279,91 @@ var build = func() {
 	_ = cmd.Run()
 }
 func TestX(t *testing.T) { build() }`,
+	// Security review after the merge of PR #26, F3: the environment slice, or the Env of the command, written where
+	// the scan read only the assignments of the scope of the command (B1, B2, B4, B9, B8, B10, B3 of the review).
+	"a held environment that a closure assigns": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	func() { env = os.Environ() }()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"a held environment whose address is taken": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	p := &env
+	*p = os.Environ()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"a held environment that a closure appends to": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	func() { env = append(env, "GOPROXY=direct") }()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"an entry of a held environment that a closure sets": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	func() { env[len(env)-1] = "GOPROXY=direct" }()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"entries copied into a held environment": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	copy(env[len(env)-1:], []string{"GOPROXY=direct"})
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"the Env of the command set in a closure": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv()
+	func() { cmd.Env = os.Environ() }()
+	_ = cmd.Run()
+}`,
+	"a name of a setting that a range statement assigns": `
+func TestX(t *testing.T) {
+	k := "STEGO_MODULE"
+	for _, k = range []string{"GOPROXY"} {
+	}
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv(k + "=direct")
+	_ = cmd.Run()
+}`,
+	"extra entries that a closure sets": `
+func TestX(t *testing.T) {
+	extra := []string{"X=1"}
+	func() { extra[0] = "GOPROXY=direct" }()
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv(extra...)
+	_ = cmd.Run()
+}`,
+	"extra entries that a closure assigns": `
+func TestX(t *testing.T) {
+	extra := []string{"X=1"}
+	func() { extra = []string{"GOPROXY=direct"} }()
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv(extra...)
+	_ = cmd.Run()
+}`,
+	"a command created into a variable of the outer function": `
+func TestX(t *testing.T) {
+	var cmd *exec.Cmd
+	func() {
+		cmd = exec.Command("go", "build")
+		cmd.Env = localtest.GoEnv()
+	}()
+	cmd.Env = os.Environ()
+	_ = cmd.Run()
+}`,
 	"closure with the program as its first argument": `
 func TestX(t *testing.T) {
 	run := func(args ...string) {
@@ -1253,6 +1480,20 @@ func TestX(t *testing.T) {
 	_ = run.Run()
 	again := exec.Command(os.Args[0], "-test.run=^TestX$")
 	_ = again.Run()
+	// A function literal with variables of its own of the names of the test: they are not the names of the test.
+	shadow := localtest.GoEnv()
+	t.Run("own names", func(t *testing.T) {
+		shadow := os.Environ()
+		shadow[0] = "X=1"
+		for _, shadow = range [][]string{nil} {
+		}
+		build := exec.Command("go", "vet")
+		build.Env = localtest.GoEnv()
+		_ = build.Run()
+	})
+	held := exec.Command("go", "vet")
+	held.Env = shadow
+	_ = held.Run()
 }`
 
 // plantPackage gives the planted test file body as a package of one file, with a TestMain that calls
