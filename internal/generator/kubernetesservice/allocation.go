@@ -304,7 +304,8 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 			return result, fmt.Errorf("allocation requires 1..16 bindings")
 		}
 		seen := map[string]bool{}
-		for _, v := range bindings {
+		for index, v := range bindings {
+			binding := fmt.Sprintf("allocation profile %s binding %d", name, index)
 			b, ok := v.(map[string]any)
 			if !ok {
 				return result, fmt.Errorf("invalid allocation binding")
@@ -330,11 +331,14 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 			if (ns == "external") != hasExternalNS || (hasExternalNS && !label.MatchString(externalNS)) {
 				return result, fmt.Errorf("external allocation subject requires one literal namespace")
 			}
-			if !label.MatchString(sa) || (ns != "control" && ns != "allocated" && ns != "external" && ns != "profile") || (role == "") == (external == "") || (role != "" && roles[role] == "") || (external != "" && !resourceName.MatchString(external)) {
+			if !label.MatchString(sa) {
+				return result, fmt.Errorf("%s requires a service_account (a ServiceAccount name or a declared alias)", binding)
+			}
+			if (ns != "control" && ns != "allocated" && ns != "external" && ns != "profile") || (role == "") == (external == "") || (role != "" && roles[role] == "") || (external != "" && !resourceName.MatchString(external)) {
 				return result, fmt.Errorf("invalid allocation binding target")
 			}
 			if role != "" && roles[role] == "cluster" && ns != "allocated" {
-				return result, fmt.Errorf("allocated cluster permissions require an allocated ServiceAccount")
+				return result, fmt.Errorf("%s grants the cluster-scoped role %s, and a cluster-scoped role requires the namespace allocated", binding, role)
 			}
 			if ns == "allocated" && len(p.ServiceAccounts) != 0 && !allocationHasServiceAccount(p, sa) {
 				return result, fmt.Errorf("allocated binding requires a declared ServiceAccount alias")
@@ -364,8 +368,20 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 					break
 				}
 			}
-			if peer == nil || peer.Name == p.Name || peer.OwnerLabel != p.OwnerLabel || peer.SuffixLength != p.SuffixLength || len(p.ServiceAccounts) == 0 || !allocationHasServiceAccount(*peer, b.ServiceAccount) {
-				return result, fmt.Errorf("related allocation subject requires a distinct profile with the same owner domain and suffix length and a declared account alias")
+			binding := fmt.Sprintf("allocation profile %s binding %d", p.Name, j)
+			switch {
+			case peer == nil:
+				return result, fmt.Errorf("%s: subject_profile %s is not a declared profile", binding, b.SubjectProfile)
+			case peer.Name == p.Name:
+				return result, fmt.Errorf("%s: subject_profile %s is the profile of the binding itself", binding, b.SubjectProfile)
+			case peer.OwnerLabel != p.OwnerLabel:
+				return result, fmt.Errorf("%s: subject profile %s has the owner_label %s, and the binding's profile has %s", binding, peer.Name, peer.OwnerLabel, p.OwnerLabel)
+			case peer.SuffixLength != p.SuffixLength:
+				return result, fmt.Errorf("%s: subject profile %s has the suffix_length %d, and the binding's profile has %d", binding, peer.Name, peer.SuffixLength, p.SuffixLength)
+			case len(p.ServiceAccounts) == 0:
+				return result, fmt.Errorf("%s: profile %s declares no service_accounts", binding, p.Name)
+			case !allocationHasServiceAccount(*peer, b.ServiceAccount):
+				return result, fmt.Errorf("%s: service_account %s is not an alias that subject profile %s declares", binding, b.ServiceAccount, peer.Name)
 			}
 			b.SubjectPrefix = peer.Prefix
 		}

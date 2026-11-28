@@ -273,6 +273,83 @@ func TestAllocationMatchConditions(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RC26-OC09-T04 A policy of one allocator does not select another allocator's namespaces", func(t *testing.T) {
+		declarations := map[string]func() gen.Context{"plain": allocationContext, "isolated": isolatedAllocationContext, "network-isolated": networkProfileContext, "related-profile": peerAllocationContext}
+		for name, declaration := range declarations {
+			config, err := allocationConfig(declaration())
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			items, err := allocationObjects(config)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			a := renderInstallation(t, config, items, "install-a", strings.Repeat("a", 32))
+			b := renderInstallation(t, config, items, "install-b", strings.Repeat("b", 32))
+			namespaces := func(install, marker string) []map[string]string {
+				all := []map[string]string{{"kubernetes.io/metadata.name": install}}
+				for _, p := range config.Profiles {
+					all = append(all, map[string]string{"kubernetes.io/metadata.name": p.Prefix + "12345678", KeyPrefix + "allocator": marker, KeyPrefix + "allocation-profile": p.Name, p.OwnerLabel: "owner-1"})
+				}
+				return all
+			}
+			own, other := namespaces("install-a", strings.Repeat("a", 32)), namespaces("install-b", strings.Repeat("b", 32))
+			bNamespace := object{"metadata": object{"name": config.Profiles[0].Prefix + "12345678", "labels": other[1]}}
+			bAllocator := object{"userInfo": object{"username": "system:serviceaccount:install-b:" + config.Allocator}, "namespace": "", "operation": "CREATE"}
+			policies := 0
+			for policy, selector := range installationSelectors(a) {
+				policies++
+				kind := strings.TrimPrefix(policy, "install-a."+config.Allocator+".")
+				switch {
+				case kind == "resources" || kind == "service-accounts" || kind == "control-accounts" || strings.HasPrefix(kind, "pods."):
+					if len(selector) == 0 {
+						t.Fatalf("%s: %s has no namespace selector", name, policy)
+					}
+					selected := 0
+					for _, labels := range own {
+						if selects(selector, labels) {
+							selected++
+						}
+					}
+					if selected == 0 {
+						t.Fatalf("%s: %s selects no namespace of its own installation", name, policy)
+					}
+					for _, labels := range other {
+						if selects(selector, labels) {
+							t.Fatalf("%s: %s selects the namespace %v of the other installation", name, policy, labels)
+						}
+					}
+				case kind == "allocation":
+					if evalMatch(t, a.match[policy], nil, nil, bAllocator) {
+						t.Fatalf("%s: %s selects a request of the other installation's allocator", name, policy)
+					}
+				case kind == "ownership":
+					if evalMatch(t, a.match[policy], bNamespace, bNamespace, bAllocator) {
+						t.Fatalf("%s: %s selects a namespace of the other installation", name, policy)
+					}
+				case kind == "namespace-reservations" || kind == "account-issuers":
+					// These policies must also select a namespace without a marker,
+					// so they have no selector. Their validations check facts that
+					// do not depend on the installation.
+					if len(selector) != 0 {
+						t.Fatalf("%s: %s has a namespace selector %v; it would skip a namespace without a marker", name, policy, selector)
+					}
+					if kind == "account-issuers" {
+						account := object{"metadata": object{"name": "sa-" + strings.Repeat("b", 32) + "-" + strings.Repeat("a", 26), "namespace": bNamespace["metadata"].(object)["name"]}}
+						request := object{"operation": "CREATE", "namespace": bNamespace["metadata"].(object)["name"]}
+						if !evalValidation(t, a.validation[policy], account, bNamespace, request) {
+							t.Fatalf("%s: %s denies the other installation's allocator its own account", name, policy)
+						}
+					}
+				default:
+					t.Fatalf("%s: %s is not classified by this test", name, policy)
+				}
+			}
+			if policies < 4 || len(installationSelectors(b)) != policies {
+				t.Fatal(name, "has too few policies to check", policies)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC26-OC09-T02 Match conditions select by the caller and the allocator marker only; profile, owner and account checks are validations", func(t *testing.T) {
 		declarations := map[string]func() gen.Context{"plain": allocationContext, "isolated": isolatedAllocationContext, "network-isolated": networkProfileContext, "related-profile": peerAllocationContext}
 		labelKey := regexp.MustCompile(`'[a-z0-9.-]+/[a-z0-9.-]+'|"[a-z0-9.-]+/[a-z0-9.-]+"`)
@@ -330,6 +407,194 @@ func TestAllocationMatchConditions(t *testing.T) {
 						t.Fatalf("%s: the allocation validations do not check the account %s of profile %s", name, alias, p.Name)
 					}
 				}
+			}
+		}
+	})
+}
+
+type installation struct {
+	match, validation map[string]string
+	selector          map[string]map[string]string
+	checks            map[string]map[string]string
+}
+
+// renderInstallation renders the policies as an install in namespace ns with
+// the allocator marker marker.
+func renderInstallation(t *testing.T, config allocationConfiguration, items []any, ns, marker string) installation {
+	t.Helper()
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.ReplaceAll(string(encoded), allocationMarker(config), marker)
+	text = strings.ReplaceAll(text, "{{.Namespace}}", ns)
+	if strings.Contains(text, "{{") {
+		t.Fatal("an unrendered template is left in the policies")
+	}
+	var rendered []map[string]any
+	if err := json.Unmarshal([]byte(text), &rendered); err != nil {
+		t.Fatal(err)
+	}
+	out := installation{map[string]string{}, map[string]string{}, map[string]map[string]string{}, map[string]map[string]string{}}
+	add := func(policy string, selector any) {
+		if out.selector[policy] == nil {
+			out.selector[policy] = map[string]string{}
+		}
+		if selector == nil {
+			return
+		}
+		for key, value := range selector.(map[string]any)["matchLabels"].(map[string]any) {
+			if old, ok := out.selector[policy][key]; ok && old != value {
+				t.Fatalf("%s: two selectors disagree on %s", policy, key)
+			}
+			out.selector[policy][key] = value.(string)
+		}
+	}
+	for _, item := range rendered {
+		policy := item["metadata"].(map[string]any)["name"].(string)
+		spec, _ := item["spec"].(map[string]any)
+		switch item["kind"] {
+		case "ValidatingAdmissionPolicy":
+			add(policy, spec["matchConstraints"].(map[string]any)["namespaceSelector"])
+			out.match[policy] = spec["matchConditions"].([]any)[0].(map[string]any)["expression"].(string)
+			expressions := []string{}
+			out.checks[policy] = map[string]string{}
+			for _, v := range spec["validations"].([]any) {
+				check := v.(map[string]any)
+				expressions = append(expressions, "("+check["expression"].(string)+")")
+				out.checks[policy][check["message"].(string)] = check["expression"].(string)
+			}
+			out.validation[policy] = strings.Join(expressions, " && ")
+		case "ValidatingAdmissionPolicyBinding":
+			if resources, ok := spec["matchResources"].(map[string]any); ok {
+				add(policy, resources["namespaceSelector"])
+			} else {
+				add(policy, nil)
+			}
+		}
+	}
+	return out
+}
+
+// installationSelectors gives the combined namespace selector of each policy
+// and its binding: a namespace must match both.
+func installationSelectors(i installation) map[string]map[string]string { return i.selector }
+
+func selects(selector, labels map[string]string) bool {
+	for key, value := range selector {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func evalCEL(t *testing.T, expression string, vars map[string]any) bool {
+	t.Helper()
+	options := []cel.EnvOption{}
+	for name := range vars {
+		options = append(options, cel.Variable(name, cel.DynType))
+	}
+	env, err := cel.NewEnv(options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, issues := env.Compile(expression)
+	if issues.Err() != nil {
+		t.Fatal(issues.Err())
+	}
+	program, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := map[string]any{}
+	for name, value := range vars {
+		encoded, _ := json.Marshal(value)
+		var decoded any
+		_ = json.Unmarshal(encoded, &decoded)
+		plain[name] = decoded
+	}
+	out, _, err := program.Eval(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out == types.True
+}
+
+func evalMatch(t *testing.T, expression string, obj, old, request object) bool {
+	return evalCEL(t, expression, map[string]any{"object": obj, "oldObject": old, "request": request})
+}
+
+// evalValidation evaluates a validation with the composed variable o equal to
+// the request object.
+func evalValidation(t *testing.T, expression string, obj, namespace, request object) bool {
+	return evalCEL(t, strings.ReplaceAll(expression, "variables.o", "object"), map[string]any{"object": obj, "namespaceObject": namespace, "request": request})
+}
+
+func TestAllocationMissingNamespaceData(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC09-T03 Missing namespace data denies the request", func(t *testing.T) {
+		config, err := allocationConfig(isolatedAllocationContext())
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := allocationObjects(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := strings.Repeat("a", 32)
+		a := renderInstallation(t, config, items, "install-a", marker)
+		p := config.Profiles[0]
+		base := "install-a." + config.Allocator
+		allocated := p.Prefix + "12345678"
+		ownLabels := object{KeyPrefix + "allocator": marker, KeyPrefix + "allocation-profile": p.Name, p.OwnerLabel: "owner-1", "app.kubernetes.io/managed-by": p.Manager}
+		account := "sa-" + marker + "-" + strings.Repeat("b", 26)
+		namespace := func(without string) object {
+			labels := object{"kubernetes.io/metadata.name": allocated, "pod-security.kubernetes.io/enforce": allocationPodSecurityLevel(p)}
+			for key, value := range ownLabels {
+				labels[key] = value
+			}
+			delete(labels, without)
+			annotations := object{}
+			for _, alias := range allocationAccountIdentities(p) {
+				annotations[allocationServiceAccountPrefix+alias] = account
+			}
+			return object{"metadata": object{"name": allocated, "labels": labels, "annotations": annotations}}
+		}
+		allocator := object{"username": "system:serviceaccount:install-a:" + config.Allocator}
+		proof := object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+			"metadata": object{"name": "stego-" + marker + "-proof", "namespace": allocated, "labels": ownLabels},
+			"roleRef":  object{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": base + ".proof"},
+			"subjects": []any{object{"kind": "ServiceAccount", "name": config.Allocator, "namespace": "install-a"}}}
+		serviceAccount := object{"metadata": object{"name": account, "namespace": allocated, "labels": ownLabels}, "automountServiceAccountToken": false}
+		pod := object{"metadata": object{"name": "worker", "namespace": allocated}, "spec": object{}}
+		cases := []struct {
+			policy, message, without string
+			object, request          object
+		}{
+			{base + ".allocation", "Binding must match its allocated namespace", p.OwnerLabel, proof, object{"operation": "CREATE", "namespace": allocated, "name": "stego-" + marker + "-proof", "resource": object{"resource": "rolebindings"}, "userInfo": allocator}},
+			{base + ".resources", "", p.OwnerLabel, proof, object{"operation": "UPDATE", "namespace": allocated, "name": "stego-" + marker + "-proof", "resource": object{"resource": "rolebindings"}, "userInfo": allocator}},
+			{base + ".service-accounts", "ServiceAccount identity must match its allocation owner", p.OwnerLabel, serviceAccount, object{"operation": "CREATE", "namespace": allocated, "resource": object{"resource": "serviceaccounts"}, "userInfo": allocator}},
+			{base + ".account-issuers", "ServiceAccount issuer must match its namespace allocator", KeyPrefix + "allocator", serviceAccount, object{"operation": "CREATE", "namespace": allocated, "resource": object{"resource": "serviceaccounts"}, "userInfo": allocator}},
+			{base + ".pods." + p.Name, "Pod requires a current allocation with its declared Pod security", p.OwnerLabel, pod, object{"operation": "CREATE", "namespace": allocated, "resource": object{"resource": "pods"}}},
+		}
+		for _, c := range cases {
+			expression, ok := a.checks[c.policy][c.message]
+			if c.message == "" && len(a.checks[c.policy]) == 1 {
+				for _, only := range a.checks[c.policy] {
+					expression, ok = only, true
+				}
+			}
+			if !ok {
+				t.Fatalf("%s has no validation %q", c.policy, c.message)
+			}
+			if !evalValidation(t, expression, c.object, namespace(""), c.request) {
+				t.Fatalf("%s: the request is not admitted with complete namespace data", c.policy)
+			}
+			if evalValidation(t, expression, c.object, nil, c.request) {
+				t.Fatalf("%s: the request is admitted with namespaceObject null", c.policy)
+			}
+			if evalValidation(t, expression, c.object, namespace(c.without), c.request) {
+				t.Fatalf("%s: the request is admitted in a namespace without %s", c.policy, c.without)
 			}
 		}
 	})

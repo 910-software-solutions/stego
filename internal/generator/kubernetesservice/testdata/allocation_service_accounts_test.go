@@ -534,3 +534,50 @@ func TestAllocationServiceAccountTokenAndOwner(t *testing.T) {
 		}
 	})
 }
+
+func TestAllocationPeerGrantSource(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC12-T02 An imported subject account is recorded in the sealed annotations and not created locally", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		for _, p := range a.config.Profiles {
+			if err := a.Ensure(ctx, p.Name, p.Prefix+"12345678", "owner-1"); err != nil {
+				t.Fatal(p.Name, err)
+			}
+		}
+		imported := a.serviceAccountName(a.config.Profiles[0], "owner-1", "gateway")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if got := kube.Nested(s.objects["/api/v1/namespaces/jobs-12345678"], "metadata", "annotations", serviceAccountAnnotation+"gateway"); got != imported {
+			t.Fatalf("sealed annotation %v, want the source account %s", got, imported)
+		}
+		if _, ok := s.objects["/api/v1/namespaces/tenant-12345678/serviceaccounts/"+imported]; !ok {
+			t.Fatal("the source account is missing in the source namespace")
+		}
+		for path := range s.objects {
+			if strings.HasPrefix(path, "/api/v1/namespaces/jobs-12345678/serviceaccounts/") && strings.HasSuffix(path, "/"+imported) {
+				t.Fatal("the imported account was created in the destination:", path)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC12-T03 A source with a foreign owner stops the grant", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		source := a.config.Profiles[0]
+		s.mu.Lock()
+		s.objects["/api/v1/namespaces/tenant-12345678"]["metadata"].(map[string]any)["labels"].(map[string]any)[source.OwnerLabel] = "owner-2"
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err == nil || errors.Is(err, ErrPending) {
+			t.Fatalf("Ensure with a foreign source owner: %v, want an error that is not ErrPending", err)
+		}
+		peer := a.config.Profiles[1]
+		collection, want := a.bindingObject(peer, "jobs-12345678", 0, kube.Owner{peer.OwnerLabel: "owner-1"})
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.objects[collection+"/"+kube.String(want, "metadata", "name")]; ok {
+			t.Fatal("a RoleBinding for the peer subject was written")
+		}
+	})
+}
