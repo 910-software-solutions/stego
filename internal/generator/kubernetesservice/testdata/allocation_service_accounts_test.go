@@ -468,3 +468,64 @@ func TestAllocationPeerPending(t *testing.T) {
 		}
 	})
 }
+
+func TestAllocationServiceAccountTokenAndOwner(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC05-T01 Every ServiceAccount the allocator creates mounts no token", func(t *testing.T) {
+		a, s := accountFixture(t)
+		const name = "tenant-12345678"
+		if err := a.Ensure(context.Background(), "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		prefix := "/api/v1/namespaces/" + name + "/serviceaccounts/"
+		accounts := 0
+		for path, object := range s.objects {
+			if !strings.HasPrefix(path, prefix) {
+				continue
+			}
+			accounts++
+			if object["automountServiceAccountToken"] != false {
+				t.Fatalf("%s: automountServiceAccountToken %v, want false", path, object["automountServiceAccountToken"])
+			}
+		}
+		if accounts != 2 {
+			t.Fatalf("%d ServiceAccounts in the namespace, want the 2 managed accounts", accounts)
+		}
+	})
+	t.Run("ST-SUP-RC26-OC05-T02 Two owners never share one allocated account name", func(t *testing.T) {
+		a, s := accountFixture(t)
+		ctx := context.Background()
+		names := map[string]string{}
+		for _, owner := range []string{"owner-1", "owner-2"} {
+			name, err := a.ServiceAccountName("tenant", "tenant-12345678", owner, "gateway")
+			if err != nil {
+				t.Fatal(err)
+			}
+			names[owner] = name
+		}
+		if names["owner-1"] == names["owner-2"] {
+			t.Fatalf("owners share the account name %s", names["owner-1"])
+		}
+		again, err := a.ServiceAccountName("tenant", "tenant-12345678", "owner-1", "gateway")
+		if err != nil || again != names["owner-1"] {
+			t.Fatalf("repeated name for owner-1: %q %v, want %q", again, err, names["owner-1"])
+		}
+		namespaces := map[string]string{"owner-1": "tenant-11111111", "owner-2": "tenant-22222222"}
+		for owner, namespace := range namespaces {
+			if err := a.Ensure(ctx, "tenant", namespace, owner); err != nil {
+				t.Fatal(owner, err)
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for owner, namespace := range namespaces {
+			for other, name := range names {
+				object := s.objects["/api/v1/namespaces/"+namespace+"/serviceaccounts/"+name]
+				if (other == owner) != (object != nil) {
+					t.Fatalf("namespace of %s: account %s of %s present %v", owner, name, other, object != nil)
+				}
+			}
+		}
+	})
+}

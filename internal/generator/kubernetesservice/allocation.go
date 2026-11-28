@@ -82,8 +82,14 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 		}
 		return result, nil
 	}
-	if len(roleEntries) > 16 || len(roleEntries) == 0 || len(profiles) == 0 || len(profiles) > 16 {
-		return result, fmt.Errorf("allocation requires 1..16 roles and profiles")
+	if len(profiles) == 0 {
+		return result, fmt.Errorf("allocation_roles require allocation_profiles, and the declaration has none")
+	}
+	if len(roleEntries) > 16 || len(roleEntries) == 0 {
+		return result, fmt.Errorf("allocation_roles has %d roles, and the role limit is 1..16", len(roleEntries))
+	}
+	if len(profiles) > 16 {
+		return result, fmt.Errorf("allocation_profiles has %d profiles, and the profile limit is 16", len(profiles))
 	}
 	if ctx.ModuleName == "" || ctx.PeerNamespaces["kubernetes-client"] == "" {
 		return result, fmt.Errorf("allocation requires kubernetes-client and a module")
@@ -411,7 +417,7 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 				return result, fmt.Errorf("allocator requires kubernetes_api")
 			}
 			if _, present := v["kubernetes_permissions"]; present {
-				return result, fmt.Errorf("allocator permissions are generated from its profiles")
+				return result, fmt.Errorf("allocator worker %s: kubernetes_permissions are not allowed, its permissions are generated from its profiles", name)
 			}
 			result.Allocator = ctx.ServiceName + "-" + name
 		}

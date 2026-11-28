@@ -975,3 +975,149 @@ func TestAllocationIdentitySeal(t *testing.T) {
 		}
 	})
 }
+
+// deleteAll calls Delete until it is done, at most limit times.
+func deleteAll(t *testing.T, a *Allocator, name, owner string, limit int) {
+	t.Helper()
+	for i := 0; i < limit; i++ {
+		done, err := a.Delete(context.Background(), "tenant", name, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done {
+			return
+		}
+	}
+	t.Fatalf("Delete not done after %d calls", limit)
+}
+
+func TestAllocationRelease(t *testing.T) {
+	const name = "tenant-12345678"
+	namespacePath := "/api/v1/namespaces/" + name
+	t.Run("ST-SUP-RC26-OC06-T01 Release removes the cluster role bindings before the namespace", func(t *testing.T) {
+		a, s := fixture(t)
+		if err := a.Ensure(context.Background(), "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		before := len(s.writes)
+		bindings := 0
+		for path := range s.objects {
+			if strings.HasPrefix(path, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/") {
+				bindings++
+			}
+		}
+		s.mu.Unlock()
+		if bindings == 0 {
+			t.Fatal("the fixture allocation has no ClusterRoleBinding")
+		}
+		deleteAll(t, a, name, "owner-1", 4)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		namespaceAt, deleted := -1, 0
+		for i, write := range s.writes[before:] {
+			switch {
+			case write == "DELETE "+namespacePath:
+				namespaceAt = i
+			case strings.HasPrefix(write, "DELETE /apis/rbac.authorization.k8s.io/v1/clusterrolebindings/"):
+				deleted++
+				if namespaceAt >= 0 {
+					t.Fatalf("%s after the namespace delete", write)
+				}
+			}
+		}
+		if namespaceAt < 0 || deleted != bindings {
+			t.Fatalf("namespace delete at %d, %d of %d ClusterRoleBinding deletes: %v", namespaceAt, deleted, bindings, s.writes[before:])
+		}
+	})
+	t.Run("ST-SUP-RC26-OC06-T02 Release is pending while a cluster role binding is still present", func(t *testing.T) {
+		a, s := fixture(t)
+		if err := a.Ensure(context.Background(), "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		kept := 0
+		for path, object := range s.objects {
+			if strings.HasPrefix(path, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/") && kept == 0 {
+				object["metadata"].(map[string]any)["finalizers"] = []any{"example.test/cleanup"}
+				kept++
+			}
+		}
+		before := len(s.writes)
+		s.mu.Unlock()
+		if kept != 1 {
+			t.Fatal("the fixture allocation has no ClusterRoleBinding")
+		}
+		for i := 0; i < 3; i++ {
+			done, err := a.Delete(context.Background(), "tenant", name, "owner-1")
+			if err != nil || done {
+				t.Fatalf("Delete %d: done %v, err %v, want pending with no error", i, done, err)
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, write := range s.writes[before:] {
+			if write == "DELETE "+namespacePath {
+				t.Fatal("namespace deleted while a ClusterRoleBinding is present")
+			}
+		}
+		if s.objects[namespacePath] == nil {
+			t.Fatal("namespace gone while a ClusterRoleBinding is present")
+		}
+	})
+	t.Run("ST-SUP-RC26-OC06-T03 Release deletes the namespace only as its owner", func(t *testing.T) {
+		a, s := fixture(t)
+		if err := a.Ensure(context.Background(), "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		before := len(s.writes)
+		s.mu.Unlock()
+		for i := 0; i < 2; i++ {
+			if done, err := a.Delete(context.Background(), "tenant", name, "owner-2"); err == nil || done {
+				t.Fatalf("Delete as another owner: done %v, err %v, want an error", done, err)
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if len(s.writes) != before || s.objects[namespacePath] == nil {
+			t.Fatalf("Delete as another owner wrote %v", s.writes[before:])
+		}
+	})
+	t.Run("ST-SUP-RC26-OC06-T04 Cleanup is complete only when the namespace is gone", func(t *testing.T) {
+		a, s := fixture(t)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		deleteAll(t, a, name, "owner-1", 4)
+		if gone, err := a.NamespaceGone(ctx, "tenant", name, "owner-1"); err != nil || !gone {
+			t.Fatalf("NamespaceGone after release: %v %v", gone, err)
+		}
+		// The fake API does not cascade: remove what Kubernetes removes with the namespace.
+		s.mu.Lock()
+		for path := range s.objects {
+			if strings.Contains(path, "/namespaces/"+name+"/") {
+				delete(s.objects, path)
+			}
+		}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-2"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		before := len(s.writes)
+		s.mu.Unlock()
+		if gone, err := a.NamespaceGone(ctx, "tenant", name, "owner-1"); gone || err == nil || !strings.Contains(err.Error(), "different identity") {
+			t.Fatalf("NamespaceGone with another owner's namespace: %v %v, want false and an error that names the different identity", gone, err)
+		}
+		if done, err := a.Delete(ctx, "tenant", name, "owner-1"); done || err == nil || !strings.Contains(err.Error(), "different owner") {
+			t.Fatalf("Delete with another owner's namespace: %v %v, want false and an error that names the different owner", done, err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if len(s.writes) != before {
+			t.Fatalf("writes after the namespace changed owner: %v", s.writes[before:])
+		}
+	})
+}
