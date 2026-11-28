@@ -341,6 +341,20 @@ func TestAllocationMatchConditions(t *testing.T) {
 							t.Fatalf("%s: %s denies the other installation's allocator its own account", name, policy)
 						}
 					}
+					if kind == "namespace-reservations" {
+						// The other installation's allocator creates its own namespace
+						// with the common capability: the policy selects the create,
+						// admits it with the capability and denies it without.
+						if !evalGuard(t, a.match[policy], bNamespace, bAllocator, "") {
+							t.Fatalf("%s: %s does not select a create of the other installation's namespace", name, policy)
+						}
+						if !evalGuard(t, a.validation[policy], bNamespace, bAllocator, allocationNamespaceCapability) {
+							t.Fatalf("%s: %s denies the other installation's allocator its own namespace", name, policy)
+						}
+						if evalGuard(t, a.validation[policy], bNamespace, bAllocator, "") {
+							t.Fatalf("%s: %s admits a create of the other installation's namespace pattern without the capability", name, policy)
+						}
+					}
 				default:
 					t.Fatalf("%s: %s is not classified by this test", name, policy)
 				}
