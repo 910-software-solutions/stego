@@ -2,6 +2,7 @@ package kubernetesservice
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -153,4 +154,55 @@ func TestApplicationAllocationManifests(t *testing.T) {
 	peer["network_isolation"] = true
 	c.ComponentConfig["allocation_profiles"] = []any{p, peer}
 	testAllocationManifests(t, c)
+}
+
+func TestAllocationPodRuleBounds(t *testing.T) {
+	rules := func(n int) []any {
+		out := []any{}
+		for i := 0; i < n; i++ {
+			out = append(out, object{"expression": fmt.Sprintf("object.metadata.name != 'denied-%d'", i), "message": fmt.Sprintf("Rule %d denied this Pod", i)})
+		}
+		return out
+	}
+	t.Run("ST-SUP-RC26-OC08-T03 A profile with seventeen Pod rules is refused, and sixteen is accepted", func(t *testing.T) {
+		c := isolatedAllocationContext()
+		c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = rules(16)
+		if _, _, err := new(Generator).Generate(c); err != nil {
+			t.Fatalf("sixteen Pod rules: %v", err)
+		}
+		c = isolatedAllocationContext()
+		c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = rules(17)
+		files, _, err := new(Generator).Generate(c)
+		if err == nil || !strings.Contains(err.Error(), "Pod rule limit is 16") || files != nil {
+			t.Fatalf("seventeen Pod rules: err %v, want a refusal that names the Pod rule limit", err)
+		}
+	})
+	t.Run("ST-SUP-RC26-OC08-T04 A Pod rule beyond its size bounds is refused", func(t *testing.T) {
+		// A string literal pads the expression to an exact size: "'" + padding + "' != ''".
+		expression := func(size int) string { return "'" + strings.Repeat("a", size-len("'' != ''")) + "' != ''" }
+		for _, rule := range []object{
+			{"expression": expression(4096), "message": "Denied"},
+			{"expression": "true", "message": strings.Repeat("m", 256)},
+		} {
+			c := isolatedAllocationContext()
+			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{rule}
+			if _, _, err := new(Generator).Generate(c); err != nil {
+				t.Fatalf("a rule at its bound: %v", err)
+			}
+		}
+		for _, over := range []struct {
+			rule  object
+			bound string
+		}{
+			{object{"expression": expression(4097), "message": "Denied"}, "expression is 4097 bytes, more than the bound of 4096"},
+			{object{"expression": "true", "message": strings.Repeat("m", 257)}, "message is 257 bytes, more than the bound of 256"},
+		} {
+			c := isolatedAllocationContext()
+			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{over.rule}
+			files, _, err := new(Generator).Generate(c)
+			if err == nil || !strings.Contains(err.Error(), "Pod rule 1 "+over.bound) || files != nil {
+				t.Fatalf("err %v, want a refusal that names Pod rule 1 and %q", err, over.bound)
+			}
+		}
+	})
 }

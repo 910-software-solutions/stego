@@ -812,6 +812,36 @@ func (e *env) cliWarn(t *testing.T, c caller, serve func(w http.ResponseWriter, 
 
 func newTenant() string { return "t-" + uuid.NewString()[:8] }
 
+// boundText gives n random characters of four bytes each in UTF-8 from U+20000 to U+2A6DF (CJK Unified Ideographs
+// Extension B), so a value is 4n bytes and no compression of an index entry makes it much smaller.
+func boundText(n int) string {
+	raw := make([]byte, 2*n)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		b.WriteRune(rune(0x20000 + (int(raw[2*i])<<8|int(raw[2*i+1]))%0xA6E0))
+	}
+	return b.String()
+}
+
+// memoIDs gives the IDs of the items of a list of memos, in their order.
+func memoIDs(t *testing.T, r reply) []string {
+	t.Helper()
+	if r.status != http.StatusOK {
+		return nil
+	}
+	items, _ := r.object(t)["items"].([]any)
+	var out []string
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		id, _ := m["id"].(string)
+		out = append(out, id)
+	}
+	return out
+}
+
 // randomText gives n random characters: letters and digits, or, when wide, characters of four bytes each in UTF-8
 // (U+1F600 to U+1F64F).
 func randomText(n int, wide bool) string {
@@ -3370,8 +3400,71 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 		must(t, rows.Err())
 		rows.Close()
-		if !slices.Equal(indexes, []string{"memos_title_search"}) {
-			t.Errorf("the table memos has the search indexes %v, want only memos_title_search", indexes)
+		if !slices.Equal(indexes, []string{"memos_lead_search", "memos_title_search"}) {
+			t.Errorf("the table memos has the search indexes %v, want only memos_lead_search and memos_title_search", indexes)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC57-T03 A value of 500 four-byte characters with a tenant of 255 bytes writes, reads, searches and orders through the API", func(t *testing.T) {
+		e := service(t)
+		// The tenant has authn.MaxTenantBytes bytes: 63 random characters of four bytes and three letters. The entry of
+		// the search index memos_lead_search is then the tenant and 2000 bytes of lead, about 2271 bytes, under the
+		// 2704 bytes of a b-tree entry (security review of PR #22, (d) and test gap 6).
+		tenantID := "t-" + boundText(63) + "x"
+		if len(tenantID) != authn.MaxTenantBytes {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		}
+		a := e.as("u-1", tenantID)
+		first, second, summary := boundText(500), boundText(500), boundText(500)
+		if len(first) != 2000 || len(second) != 2000 || len(summary) != 2000 {
+			t.Fatalf("the values have %d, %d and %d bytes, want 2000 each", len(first), len(second), len(summary))
+		}
+		document := func(title, lead string) string {
+			data, err := json.Marshal(map[string]string{"title": title, "lead": lead, "summary": summary})
+			must(t, err)
+			return string(data)
+		}
+		one := e.create(a, "memos", "memo", document("one", first))
+		var storedTenant, storedLead, storedSummary string
+		must(t, e.admin.QueryRowContext(e.ctx, `SELECT tenant_id, lead, summary FROM memos WHERE id = $1::uuid`, one).Scan(&storedTenant, &storedLead, &storedSummary))
+		if storedTenant != tenantID || storedLead != first || storedSummary != summary {
+			t.Errorf("the memo stores a tenant of %d bytes, a lead of %d bytes and a summary of %d bytes, want the values of the create", len(storedTenant), len(storedLead), len(storedSummary))
+		}
+		if r := e.send(a, http.MethodGet, "/api/v1/memos/"+one, "", ""); r.status != http.StatusOK || r.member(t, "lead") != first || r.member(t, "summary") != summary {
+			t.Errorf("the read of the memo answered %d %.200s, want 200 with the values of the create", r.status, r.body)
+		}
+		// An update writes the other value of 500 four-byte characters through the same index.
+		if r := e.send(a, http.MethodPut, "/api/v1/memos/"+one, "", document("one", second)); r.status != http.StatusOK || r.member(t, "lead") != second {
+			t.Errorf("the update of the memo answered %d %.200s, want 200 with the new lead", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodGet, "/api/v1/memos/"+one, "", ""); r.status != http.StatusOK || r.member(t, "lead") != second {
+			t.Errorf("the read after the update answered %d %.200s, want 200 with the new lead", r.status, r.body)
+		}
+		two := e.create(a, "memos", "memo", document("two", first))
+		// A search for the full value finds the one memo that holds it.
+		search := e.send(a, http.MethodGet, "/api/v1/memos?search="+url.QueryEscape("lead = '"+first+"'"), "", "")
+		if items := memoIDs(t, search); search.status != http.StatusOK || !slices.Equal(items, []string{two}) {
+			t.Errorf("the search of the lead answered %d with the memos %v, want 200 with %s: %.200s", search.status, items, two, search.body)
+		}
+		// A list in the order of lead gives one memo a page; the cursor of the next page holds the 2000 bytes of the
+		// order position and is read back. The order of the two values follows the collation of the database, so the
+		// check takes the two pages together.
+		page := e.send(a, http.MethodGet, "/api/v1/memos?orderBy=lead&pageSize=1", "", "")
+		next := ""
+		if page.status == http.StatusOK {
+			next = page.member(t, "next")
+		}
+		firstPage := memoIDs(t, page)
+		if page.status != http.StatusOK || len(firstPage) != 1 || next == "" {
+			t.Fatalf("the first page in the order of lead answered %d with the memos %v and the cursor %q, want 200 with one memo and a cursor: %.200s", page.status, firstPage, next, page.body)
+		}
+		page = e.send(a, http.MethodGet, "/api/v1/memos?orderBy=lead&pageSize=1&cursor="+url.QueryEscape(next), "", "")
+		pages := append(firstPage, memoIDs(t, page)...)
+		slices.Sort(pages)
+		want := []string{one, two}
+		slices.Sort(want)
+		if page.status != http.StatusOK || !slices.Equal(pages, want) {
+			t.Errorf("the second page in the order of lead answered %d, and the two pages hold the memos %v, want 200 and %v: %.200s", page.status, pages, want, page.body)
 		}
 	})
 
