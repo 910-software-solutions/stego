@@ -139,10 +139,10 @@ func TestLocalFillModuleDigest(t *testing.T) {
 			t.Fatalf("after a change to a module that the fill reaches through workflow, the fill is %s (%s), want stale", got, why)
 		}
 		// The revision check of stego build reads the manifest and counts the same files.
-		if err := WriteEvidence(filepath.Join(dir, ManifestFile), *f.Evidence); err != nil {
+		if err := WriteEvidence(filepath.Dir(dir), filepath.Base(dir), *f.Evidence); err != nil {
 			t.Fatal(err)
 		}
-		if err := WriteSignOff(filepath.Join(dir, ManifestFile), *f.SignOff); err != nil {
+		if err := WriteSignOff(filepath.Dir(dir), filepath.Base(dir), *f.SignOff); err != nil {
 			t.Fatal(err)
 		}
 		write("SIGNERS", row+"\n")
