@@ -645,6 +645,12 @@ func TestTables(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC50-T08 A seal over the rows of a tenant retired before or during the seal completes its contract and leaves no clear value", func(t *testing.T) {
 		onSeal(t, "ST-SUP-RC01-OC50-T08")
 	})
+	t.Run("ST-SUP-RC01-OC49-T16 The page statement of the seal job reads the page from the primary key index with no sort", func(t *testing.T) {
+		onSeal(t, "ST-SUP-RC01-OC49-T16")
+	})
+	t.Run("ST-SUP-RC01-OC48-T03 The page statement of the re-seal job reads the page from the primary key index with no sort", func(t *testing.T) {
+		onSeal(t, "ST-SUP-RC01-OC48-T03")
+	})
 	t.Run("ST-SUP-RC01-OC39-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC39-T01") })
 	t.Run("ST-SUP-RC01-OC24-T03 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC24-T03") })
 	t.Run("ST-SUP-RC01-OC24-T04 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC24-T04") })
