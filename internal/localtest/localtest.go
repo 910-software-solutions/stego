@@ -1022,13 +1022,27 @@ func downloadModules() {
 		// generated module can build it. Every other version gets only its go.mod and info, which a go command needs to
 		// load the module graph. Two rounds: the versions of the module graph, and the versions that their go.mod files
 		// require; a further round would take the whole history of each module.
-		built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}}{{end}}", "all")
+		// A module of the build list whose path is a prefix of the path of such a package, such as google.golang.org/
+		// genproto for google.golang.org/genproto/googleapis/rpc/status, gets its zip too: in workspace mode
+		// (localtest.RuntimeWorkspace) the go command reads it to check that the import is not ambiguous, also when
+		// no go.sum holds its hash.
+		built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}} {{$.ImportPath}}{{end}}", "all")
 		if !ok {
 			return
 		}
 		zip := map[string]bool{}
-		for _, path := range strings.Fields(string(built)) {
-			zip[path] = true
+		for _, line := range strings.Split(string(built), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 2 {
+				continue
+			}
+			zip[fields[0]] = true
+			for prefix := fields[1]; strings.Contains(prefix, "/"); {
+				prefix = prefix[:strings.LastIndex(prefix, "/")]
+				if paths[prefix] {
+					zip[prefix] = true
+				}
+			}
 		}
 		for round := 0; round < 2 && len(next) > 0; round++ {
 			var zips, mods []string
