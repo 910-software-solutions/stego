@@ -8,7 +8,7 @@ version: 3.288.0
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
   version: v0.215.0
-  sum: h1:Dm5DLpZM/ltiPE+k0VBAv5pqZUD3gLFzlCXZoL9Reeg=
+  sum: h1:/GkOIpNwATPEvARzCOEVEDm9nnYVU8nKAtICzCYbBr8=
 
 components:
   - rest-api
