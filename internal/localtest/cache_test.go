@@ -2,9 +2,11 @@ package localtest
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"os"
@@ -661,6 +663,32 @@ func TestFillChecksTheWholeCache(t *testing.T) {
 		}
 		if want := []string{"verifyFilled(moduleCache, root, dirs, checked)"}; !slices.Equal(calls, want) {
 			t.Errorf("downloadModules makes the checks %q, want only %q", calls, want)
+		}
+		// Security review sec-23-33, F3: the error of the check fails the fill. The check is the last statement of
+		// the body of downloadModules, not in a branch, with no return before it at that level, and its error goes to
+		// fail, which sets modulesWhy, so that MainModules runs no test.
+		const want = "if err := verifyFilled(moduleCache, root, dirs, checked); err != nil {\n\tfail(moduleCache, err, nil)\n}"
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != "downloadModules" {
+				continue
+			}
+			body := fn.Body.List
+			if len(body) == 0 {
+				t.Fatal("downloadModules has no statement")
+			}
+			var last bytes.Buffer
+			if err := format.Node(&last, files, body[len(body)-1]); err != nil {
+				t.Fatal(err)
+			}
+			if last.String() != want {
+				t.Errorf("the last statement of downloadModules is\n%s\nwant\n%s", last.String(), want)
+			}
+			for _, statement := range body[:len(body)-1] {
+				if _, ok := statement.(*ast.ReturnStmt); ok {
+					t.Errorf("downloadModules returns at %s, before the check of the fill", files.Position(statement.Pos()))
+				}
+			}
 		}
 	})
 }
