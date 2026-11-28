@@ -4,6 +4,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"github.com/910-software-solutions/stego/internal/gen"
 )
 
 func TestAllocationControlAccountManifests(t *testing.T) {
@@ -69,6 +74,137 @@ func TestAllocationControlAccountManifests(t *testing.T) {
 			if !guard || !installer {
 				t.Fatal("control account protection is missing")
 			}
+		}
+	})
+}
+
+// controlAccountGuard gives the match condition and the validation of the
+// control-account guard that the declaration c emits for the installation
+// namespace ns.
+func controlAccountGuard(t *testing.T, c gen.Context, ns string) (match, validation string) {
+	t.Helper()
+	config, err := allocationConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := allocationObjects(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range items {
+		item := raw.(object)
+		if item["kind"] != "ValidatingAdmissionPolicy" || item["metadata"].(object)["name"] != "{{.Namespace}}."+config.Allocator+".control-accounts" {
+			continue
+		}
+		spec := item["spec"].(object)
+		match = spec["matchConditions"].([]any)[0].(object)["expression"].(string)
+		validation = spec["validations"].([]any)[0].(object)["expression"].(string)
+		return strings.ReplaceAll(match, "{{.Namespace}}", ns), strings.ReplaceAll(validation, "{{.Namespace}}", ns)
+	}
+	t.Fatal("control account guard missing")
+	return "", ""
+}
+
+// evalGuard evaluates a guard expression with cel-go. The caller holds the
+// capability granted (a non-resource path with the verb get), or none when
+// granted is empty. The authorizer is a fake with the call shape of the
+// Kubernetes authorizer library: authorizer.path(p).check(verb).allowed().
+func evalGuard(t *testing.T, expression string, obj, request object, granted string) bool {
+	t.Helper()
+	env, err := cel.NewEnv(
+		cel.Variable("object", cel.DynType), cel.Variable("request", cel.DynType), cel.Variable("authorizer", cel.StringType),
+		cel.Function("path", cel.MemberOverload("fake_authorizer_path", []*cel.Type{cel.StringType, cel.StringType}, cel.StringType,
+			cel.BinaryBinding(func(a, p ref.Val) ref.Val {
+				return types.String(string(a.(types.String)) + "\x00" + string(p.(types.String)))
+			}))),
+		cel.Function("check", cel.MemberOverload("fake_authorizer_check", []*cel.Type{cel.StringType, cel.StringType}, cel.StringType,
+			cel.BinaryBinding(func(p, verb ref.Val) ref.Val {
+				return types.String(string(p.(types.String)) + "\x00" + string(verb.(types.String)))
+			}))),
+		cel.Function("allowed", cel.MemberOverload("fake_authorizer_allowed", []*cel.Type{cel.StringType}, cel.BoolType,
+			cel.UnaryBinding(func(v ref.Val) ref.Val {
+				parts := strings.Split(string(v.(types.String)), "\x00")
+				return types.Bool(len(parts) == 3 && parts[0] != "" && parts[0] == parts[1] && parts[2] == "get")
+			}))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast, issues := env.Compile(expression)
+	if issues.Err() != nil {
+		t.Fatal(issues.Err())
+	}
+	program, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := func(value object) any {
+		if value == nil {
+			return nil
+		}
+		encoded, _ := json.Marshal(value)
+		var decoded map[string]any
+		_ = json.Unmarshal(encoded, &decoded)
+		return decoded
+	}
+	out, _, err := program.Eval(map[string]any{"object": plain(obj), "request": plain(request), "authorizer": granted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out == types.True
+}
+
+func TestAllocationControlAccountGuard(t *testing.T) {
+	const ns = "install-a"
+	capability := allocationControlAccountCapability + ns + "/widget-queue"
+	create := object{"namespace": ns, "operation": "CREATE"}
+	named := object{"metadata": object{"name": "widget-queue"}}
+	prefixed := object{"metadata": object{"generateName": "widget-da"}}
+	t.Run("ST-SUP-RC26-OC10-T01 A ServiceAccount named as the allocator is denied without the installation capability", func(t *testing.T) {
+		match, validation := controlAccountGuard(t, isolatedAllocationContext(), ns)
+		if !evalGuard(t, match, named, create, "") || evalGuard(t, validation, named, create, "") {
+			t.Fatal("a create of the allocator's account name without the capability is not denied")
+		}
+	})
+	t.Run("ST-SUP-RC26-OC10-T02 A generateName prefix of a control-worker name is denied without the capability", func(t *testing.T) {
+		match, validation := controlAccountGuard(t, isolatedAllocationContext(), ns)
+		if !evalGuard(t, match, prefixed, create, "") || evalGuard(t, validation, prefixed, create, "") {
+			t.Fatal("a create with a generateName prefix of widget-data without the capability is not denied")
+		}
+	})
+	t.Run("ST-SUP-RC26-OC10-T03 The installation capability admits the reserved name for its own installation", func(t *testing.T) {
+		_, validation := controlAccountGuard(t, isolatedAllocationContext(), ns)
+		for _, obj := range []object{named, prefixed} {
+			if !evalGuard(t, validation, obj, create, capability) {
+				t.Fatalf("the capability of the installation does not admit %v", obj)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC10-T04 The guard holds also in a profile with no managed workload account", func(t *testing.T) {
+		c := allocationContext()
+		if c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["service_accounts"] != nil {
+			t.Fatal("the plain declaration has managed accounts")
+		}
+		match, validation := controlAccountGuard(t, c, ns)
+		if !evalGuard(t, match, named, create, "") || evalGuard(t, validation, named, create, "") {
+			t.Fatal("a create of the allocator's account name without the capability is not denied")
+		}
+	})
+	t.Run("ST-SUP-RC26-OC10-T06 The guard does not select an update to an existing account", func(t *testing.T) {
+		match, _ := controlAccountGuard(t, isolatedAllocationContext(), ns)
+		if evalGuard(t, match, named, object{"namespace": ns, "operation": "UPDATE"}, "") {
+			t.Fatal("the guard selects an UPDATE")
+		}
+	})
+	t.Run("ST-SUP-RC26-OC10-T07 The capability of one installation does not admit the names of another", func(t *testing.T) {
+		const other = "install-b"
+		match, validation := controlAccountGuard(t, isolatedAllocationContext(), other)
+		request := object{"namespace": other, "operation": "CREATE"}
+		if !evalGuard(t, match, named, request, "") || evalGuard(t, validation, named, request, capability) {
+			t.Fatal("the capability of installation A admits the allocator name of installation B")
+		}
+		if !evalGuard(t, validation, named, request, allocationControlAccountCapability+other+"/widget-queue") {
+			t.Fatal("the capability of installation B does not admit its own name")
 		}
 	})
 }
