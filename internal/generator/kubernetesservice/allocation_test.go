@@ -653,6 +653,31 @@ func TestAllocationDeclarationLimits(t *testing.T) {
 			t.Fatalf("thirteen profiles: err %v, want a refusal that names the profile limit of 12, and no files", err)
 		}
 	})
+	t.Run("ST-SUP-RC26-OC08-T02 A declaration within the counts whose policy exceeds 200000 bytes is refused", func(t *testing.T) {
+		// Twelve profiles, 32 bindings and sixteen wide roles make a policy
+		// of about 250000 bytes, so the size check refuses it and not a count check.
+		c := minimalProfilesContext(12)
+		for j, p := range c.ComponentConfig["allocation_profiles"].([]any) {
+			n := 2
+			if j < 8 {
+				n = 3
+			}
+			bindings := []any{}
+			for i := 0; i < n; i++ {
+				bindings = append(bindings, object{"role": "data", "service_account": fmt.Sprintf("widget-data-%d", i), "namespace": "control"})
+			}
+			p.(object)["bindings"] = bindings
+		}
+		roles := c.ComponentConfig["allocation_roles"].([]any)
+		for i := len(roles); i < 16; i++ {
+			roles = append(roles, object{"name": fmt.Sprintf("extra%d", i), "scope": "namespace", "rules": []any{object{"api_group": "", "resources": []any{"configmaps", "secrets", "services", "endpoints", "events"}, "verbs": []any{"get", "list", "watch"}}}})
+		}
+		c.ComponentConfig["allocation_roles"] = roles
+		files, _, err := new(Generator).Generate(c)
+		if err == nil || !strings.Contains(err.Error(), "200000 bytes") || files != nil {
+			t.Fatalf("err %v and %d files, want a refusal that names the 200000-byte size limit, and no files", err, len(files))
+		}
+	})
 	t.Run("ST-SUP-RC26-OC08-T01 A declaration with seventeen roles is refused, and sixteen is accepted", func(t *testing.T) {
 		withRoles := func(n int) gen.Context {
 			c := allocationContext()
