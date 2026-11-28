@@ -56,7 +56,9 @@ func keyLengthFaults(t *testing.T, field, collection string) []ValidationError {
 }
 
 func TestValidateKeyLength(t *testing.T) {
-	t.Run("ST-DECL-INV111-T A long text field that is unique, in a unique_composite, a scope field or an implicit field is refused with its path", func(t *testing.T) {
+	// upserts is a collection of todos whose upsert key is ref (decision ST-DECL-Q51 (b)).
+	const upserts = "  todo-upserts:\n    entity: Todo\n    path_prefix: /todo-upserts\n    operations: [upsert, read]\n    upsert_key: [ref]"
+	t.Run("ST-DECL-INV111-T A long text field that is unique, in a unique_composite, a scope field, an implicit field or an upsert key is refused with its path", func(t *testing.T) {
 		const tail = ", and its max_length 1000 can pass the 2000 bytes of an index entry in UTF-8 (4 bytes a character), so the write of a long value would fail; set a max_length of at most 500, or take the field out of the key"
 		refused := []struct {
 			name, field, collection, message string
@@ -69,6 +71,10 @@ func TestValidateKeyLength(t *testing.T) {
 				`entity "Todo" field "ref" is the scope field of the collection project-todos` + tail},
 			{"an implicit field", "{name: ref, type: string, max_length: 1000}", "    implicit: {ref: inbox}",
 				`entity "Todo" field "ref" is an implicit field of the collection project-todos` + tail},
+			{"in an upsert key", "{name: ref, type: string, max_length: 1000}", upserts,
+				`entity "Todo" field "ref" is in the upsert key of the collection todo-upserts` + tail},
+			{"unique and in an upsert key", "{name: ref, type: string, max_length: 1000, unique: true}", upserts,
+				`entity "Todo" field "ref" is unique and in the upsert key of the collection todo-upserts` + tail},
 		}
 		for _, c := range refused {
 			faults := keyLengthFaults(t, c.field, c.collection)
@@ -84,6 +90,8 @@ func TestValidateKeyLength(t *testing.T) {
 			{"{name: ref, type: string, max_length: 500, unique_composite: [title, ref]}", ""},
 			{"{name: ref, type: string, max_length: 500}", "    scope: {ref: Project}"},
 			{"{name: ref, type: string, max_length: 500}", "    implicit: {ref: inbox}"},
+			{"{name: ref, type: string, max_length: 500}", upserts},
+			{"{name: ref, type: string}", upserts},
 			{"{name: ref, type: string, max_length: 4000}", ""},
 		} {
 			if faults := keyLengthFaults(t, c.field, c.collection); len(faults) != 0 {

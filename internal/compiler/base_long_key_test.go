@@ -42,5 +42,19 @@ func TestBaseLongKey(t *testing.T) {
 		if faults := keyFaults(long, renamed); len(faults) != 0 {
 			t.Errorf("a head with no Organization.name: got %+v, want no %s fault", faults, LongKeyRule)
 		}
+		// An upsert key is a key too (decision ST-DECL-Q51 (b)): OrgSetting.key of the upsert key of org-settings.
+		const key = "{ name: key, type: string, max_length: 255 }"
+		if !strings.Contains(td01, key) {
+			t.Fatal("TD01 has no OrgSetting.key of max_length 255")
+		}
+		longUpsert := strings.Replace(td01, key, "{ name: key, type: string, max_length: 1000 }", 1)
+		const upsertMessage = "the base runs OrgSetting.key as in the upsert key of the collection org-settings with a max_length of 1000, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most 500 in its place, and drop this field with a schema change of kind drop"
+		faults = keyFaults(longUpsert, longUpsert)
+		if len(faults) != 1 || faults[0].Entity != "OrgSetting" || faults[0].Field != "key" || faults[0].Message != upsertMessage {
+			t.Errorf("a base and a head with OrgSetting.key of max_length 1000 in an upsert key: got %+v, want one %s fault at OrgSetting.key with the message %q", faults, LongKeyRule, upsertMessage)
+		}
+		if faults := keyFaults(longUpsert, strings.Replace(td01, key, "{ name: key, type: string, max_length: 500 }", 1)); len(faults) != 0 {
+			t.Errorf("a head with OrgSetting.key of max_length 500: got %+v, want no %s fault", faults, LongKeyRule)
+		}
 	})
 }
