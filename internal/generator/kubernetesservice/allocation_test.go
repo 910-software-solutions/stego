@@ -620,7 +620,39 @@ func TestAllocationAllocatorPermissions(t *testing.T) {
 	})
 }
 
+// minimalProfilesContext is allocationContext with n profiles of the
+// smallest policy size: no identity fields and one binding each.
+func minimalProfilesContext(n int) gen.Context {
+	c := allocationContext()
+	first := c.ComponentConfig["allocation_profiles"].([]any)[0].(object)
+	profiles := []any{}
+	for i := 0; i < n; i++ {
+		p := object{}
+		for key, value := range first {
+			p[key] = value
+		}
+		delete(p, "identity_config_map")
+		delete(p, "identity_labels")
+		delete(p, "identity_annotations")
+		p["name"] = fmt.Sprintf("tenant%c", 'a'+i)
+		p["namespace_prefix"] = fmt.Sprintf("t%c-", 'a'+i)
+		p["bindings"] = []any{object{"role": "data", "service_account": "widget-data", "namespace": "control"}}
+		profiles = append(profiles, p)
+	}
+	c.ComponentConfig["allocation_profiles"] = profiles
+	return c
+}
+
 func TestAllocationDeclarationLimits(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC08-T02 A declaration with thirteen profiles is refused, and twelve is accepted", func(t *testing.T) {
+		if _, _, err := new(Generator).Generate(minimalProfilesContext(12)); err != nil {
+			t.Fatalf("twelve profiles: %v", err)
+		}
+		files, _, err := new(Generator).Generate(minimalProfilesContext(13))
+		if err == nil || !strings.Contains(err.Error(), "profile limit is 12") || files != nil {
+			t.Fatalf("thirteen profiles: err %v, want a refusal that names the profile limit of 12, and no files", err)
+		}
+	})
 	t.Run("ST-SUP-RC26-OC08-T01 A declaration with seventeen roles is refused, and sixteen is accepted", func(t *testing.T) {
 		withRoles := func(n int) gen.Context {
 			c := allocationContext()

@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// allocationPolicyLimit keeps the policy source below the API server object
+// limit. allocationProfileLimit is the largest profile count that fits it.
+const (
+	allocationPolicyLimit  = 200000
+	allocationProfileLimit = 12
+)
+
 func celString(value string) string { return strconv.Quote(value) }
 func allocationMarker(config allocationConfiguration) string {
 	return "{{allocationID .Namespace `" + config.Allocator + "`}}"
@@ -312,8 +319,8 @@ func allocationObjects(config allocationConfiguration) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 200000 {
-		return nil, fmt.Errorf("allocation policy exceeds its size limit")
+	if len(data) > allocationPolicyLimit {
+		return nil, fmt.Errorf("allocation policy is %d bytes, and its size limit is %d bytes", len(data), allocationPolicyLimit)
 	}
 	return items, nil
 }

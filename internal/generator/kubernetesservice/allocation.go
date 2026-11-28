@@ -88,8 +88,10 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 	if len(roleEntries) > 16 || len(roleEntries) == 0 {
 		return result, fmt.Errorf("allocation_roles has %d roles, and the role limit is 1..16", len(roleEntries))
 	}
-	if len(profiles) > 16 {
-		return result, fmt.Errorf("allocation_profiles has %d profiles, and the profile limit is 16", len(profiles))
+	// Each profile adds about 15000 bytes to the emitted policy. Twelve minimal
+	// profiles stay below allocationPolicyLimit; thirteen do not.
+	if len(profiles) > allocationProfileLimit {
+		return result, fmt.Errorf("allocation_profiles has %d profiles, and the profile limit is %d", len(profiles), allocationProfileLimit)
 	}
 	if ctx.ModuleName == "" || ctx.PeerNamespaces["kubernetes-client"] == "" {
 		return result, fmt.Errorf("allocation requires kubernetes-client and a module")
