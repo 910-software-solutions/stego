@@ -227,30 +227,37 @@ func (a *Allocator) removeBinding(ctx context.Context, collection string, old ku
  _,code,err:=a.client.Request(ctx,http.MethodDelete,collection+"/"+kube.String(old,"metadata","name"),kube.Object{"apiVersion":"v1","kind":"DeleteOptions","preconditions":kube.Object{"uid":kube.String(old,"metadata","uid"),"resourceVersion":kube.String(old,"metadata","resourceVersion")},"propagationPolicy":"Background"})
  if err != nil { return err };if code!=404{return ErrPending};return nil
 }
-func (a *Allocator) prune(ctx context.Context, p profile, name string, owner kube.Owner) error {
+// prune removes stale and deleting bindings. It returns the declared bindings
+// that are present and the state of the proof binding. A present proof shows
+// that an earlier Ensure reached the binding step.
+func (a *Allocator) prune(ctx context.Context, p profile, name string, owner kube.Owner) (map[string]bool, bool, error) {
  wanted:=map[string]kube.Object{}
+ present:=map[string]bool{};proofActive:=false
  for i:=range p.Bindings{collection,object:=a.bindingObject(p,name,i,owner);wanted[collection+"/"+kube.String(object,"metadata","name")]=object}
  pending:=false
  collections:=[]string{"/apis/rbac.authorization.k8s.io/v1/namespaces/"+name+"/rolebindings","/apis/rbac.authorization.k8s.io/v1/clusterrolebindings"}
  // Complete both reads first. An incomplete list must never trigger a write.
  snapshots:=make([][]kube.Object,len(collections))
- for i,collection:=range collections{var err error;snapshots[i],err=a.bindings(ctx,collection,name,owner);if err!=nil{return err}}
+ for i,collection:=range collections{var err error;snapshots[i],err=a.bindings(ctx,collection,name,owner);if err!=nil{return nil,false,err}}
  for i,collection:=range collections{for _,old:=range snapshots[i]{
   bindingName:=kube.String(old,"metadata","name")
-  if i==0 && bindingName=="stego-"+a.marker+"-proof" && kube.String(old,"metadata","deletionTimestamp")=="" { continue }
+  if i==0 && bindingName=="stego-"+a.marker+"-proof" && kube.String(old,"metadata","deletionTimestamp")=="" { proofActive=true;continue }
   desired,exists:=wanted[collection+"/"+bindingName]
   // List entries can omit apiVersion and kind. Compare only the fields
   // that define the binding. UID and version still guard a cleanup write.
-  if exists && kube.String(old,"metadata","deletionTimestamp")=="" && kube.Contains(old,kube.Object{"metadata":desired["metadata"],"roleRef":desired["roleRef"],"subjects":desired["subjects"]}) { continue }
-  if err:=a.removeBinding(ctx,collection,old);errors.Is(err,ErrPending){pending=true}else if err!=nil{return err}
+  if exists && kube.String(old,"metadata","deletionTimestamp")=="" && kube.Contains(old,kube.Object{"metadata":desired["metadata"],"roleRef":desired["roleRef"],"subjects":desired["subjects"]}) { present[collection+"/"+bindingName]=true;continue }
+  if err:=a.removeBinding(ctx,collection,old);errors.Is(err,ErrPending){pending=true}else if err!=nil{return nil,false,err}
  }}
- if pending{return ErrPending};return nil
+ if pending{return nil,false,ErrPending};return present,proofActive,nil
 }
 
 func podSecurityLevel(p profile)string{if p.PodSecurity=="isolated-runtime"{return "privileged"};return "restricted"}
 
 // Ensure applies limits before it grants permissions. Each write checks the
 // existing owner. A conflict requires a new observation by the controller.
+// When an earlier call reached the binding step (the proof binding is present)
+// and a declared binding is absent, Ensure writes it again and returns
+// ErrPending, so that the caller observes the allocation again before use.
 func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID string) error {
  p, owner, err := a.request(profileName, name, ownerID); if err != nil { return err }
  if err=a.checkExistingServiceAccountNames(ctx,p,name,ownerID,owner);err!=nil{return err}
@@ -267,7 +274,7 @@ func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID strin
  quota["metadata"].(kube.Object)["namespace"] = name
  if _, err = a.client.Ensure(ctx, "/api/v1/namespaces/"+name+"/resourcequotas", quota, owner); err != nil { return err }
  if p.NetworkIsolation { if err = a.requireNetwork(ctx,p,name,owner,true); err != nil { return err } }
- if err = a.prune(ctx,p,name,owner); err != nil { return err }
+ present,proofActive,err:=a.prune(ctx,p,name,owner); if err != nil { return err }
  for _,alias:=range p.ServiceAccounts{
   accountMeta:=metadata(a.serviceAccountName(p,ownerID,alias),owner);accountMeta["namespace"]=name
   desired:=kube.Object{"apiVersion":"v1","kind":"ServiceAccount","metadata":accountMeta,"automountServiceAccountToken":false}
@@ -283,11 +290,14 @@ func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID strin
   peerName:=b.SubjectPrefix+strings.TrimPrefix(name,p.Prefix)
   if _,err=a.RequireServiceAccount(ctx,b.SubjectProfile,peerName,ownerID,b.ServiceAccount);err!=nil{return err}
  }
+ rewritten:=false
  for i := range p.Bindings {
   collection, desired := a.bindingObject(p, name, i, owner)
+  rewritten=rewritten||(proofActive&&!present[collection+"/"+kube.String(desired,"metadata","name")])
   if _, err = a.client.Ensure(ctx, collection, desired, owner); err != nil { return err }
  }
- return a.sealIdentity(ctx,p,name,owner)
+ if err=a.sealIdentity(ctx,p,name,owner);err!=nil{return err}
+ if rewritten{return ErrPending};return nil
 }
 
 type networkSelector struct {
@@ -456,7 +466,7 @@ func (a *Allocator) sealIdentity(ctx context.Context,p profile,name string,owner
  missing:=false
  for group,values:=range fields{if len(values)==0{continue};for key,value:=range values{
   old:=kube.Nested(current,"metadata",group,key)
-  if old!=nil&&old!=value{return errors.New("namespace identity differs from its seal")}
+  if old!=nil&&old!=value{return fmt.Errorf("namespace identity %s %s differs from its seal",group,key)}
   missing=missing||old==nil
  };changes[group]=values}
  if !missing{return nil}

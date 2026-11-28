@@ -28,9 +28,12 @@ func allocationControlAccountObjects(config allocationConfiguration) []any {
 	capability := allocationControlAccountCapability + "{{.Namespace}}/" + config.Allocator
 	reserved := "(has(object.metadata.name) && object.metadata.name in " + names + ") || (has(object.metadata.generateName) && object.metadata.generateName != '' && " + names + ".exists(name, name.startsWith(object.metadata.generateName)))"
 	allowed := "object != null && (!(" + reserved + ") || authorizer.path(" + celString(capability) + ").check('get').allowed())"
+	// The match condition selects the installation namespace only. The binding
+	// selects the same namespace by its name label.
 	items := allocationPolicy(base+".control-accounts", []any{allocationRule("", "serviceaccounts")},
 		"request.namespace == '{{.Namespace}}' && request.operation == 'CREATE'", nil,
 		[]any{object{"expression": allowed, "message": "Control account names require a trusted installer"}})
+	items = allocationBoundTo(items, object{"kubernetes.io/metadata.name": "{{.Namespace}}"})
 	// An operator can bind this role to a trusted deployment identity. Do not
 	// create a binding: namespace owners and allocators must not obtain it.
 	return append(items, object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",

@@ -6,9 +6,17 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"text/template"
@@ -374,4 +382,293 @@ func TestAllocationCanDenyPodsAndStorage(t *testing.T) {
 	if !found {
 		t.Fatal("generated allocation lost zero resource bounds")
 	}
+}
+
+// allocationPackage type-checks the emitted allocation package and the Kubernetes client package it imports.
+func allocationPackage(t *testing.T) (*types.Package, string) {
+	t.Helper()
+	c := allocationContext()
+	files, err := allocationFiles(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.OutputNamespace = "kubernetes"
+	kubeFiles, _, err := new(kubernetesclient.Generator).Generate(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kubePath := c.ModuleName + "/" + c.OutDirName + "/kubernetes"
+	fset := token.NewFileSet()
+	parse := func(files []gen.File, dir string) []*ast.File {
+		var result []*ast.File
+		for _, f := range files {
+			if filepath.Dir(f.Path) != dir || !strings.HasSuffix(f.Path, ".go") || strings.HasSuffix(f.Path, "_test.go") {
+				continue
+			}
+			parsed, err := parser.ParseFile(fset, f.Path, f.Bytes(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, parsed)
+		}
+		if len(result) == 0 {
+			t.Fatalf("no Go file in %s", dir)
+		}
+		return result
+	}
+	std := importer.Default()
+	// The client package imports packages of other generators. Their types do not matter here: the check keeps
+	// going past them, and the allocation package below must still type-check without an error.
+	kube, _ := (&types.Config{Importer: std, Error: func(error) {}}).Check(kubePath, fset, parse(kubeFiles, "kubernetes"), nil)
+	if kube == nil || kube.Scope().Lookup("Client") == nil || kube.Scope().Lookup("Object") == nil {
+		t.Fatal("the Kubernetes client package has no Client or Object")
+	}
+	imports := importerFunc(func(path string) (*types.Package, error) {
+		if path == kubePath {
+			return kube, nil
+		}
+		return std.Import(path)
+	})
+	allocation, err := (&types.Config{Importer: imports}).Check("allocation", fset, parse(files, "deploy/allocation"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return allocation, kubePath
+}
+
+type importerFunc func(string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+func TestAllocationCallerInputs(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC01-T03 The allocator takes only a profile name, a namespace name and an owner from its caller", func(t *testing.T) {
+		allocation, kubePath := allocationPackage(t)
+		var signatures []*types.Signature
+		var names []string
+		scope := allocation.Scope()
+		for _, name := range scope.Names() {
+			object := scope.Lookup(name)
+			if !object.Exported() {
+				continue
+			}
+			if function, ok := object.(*types.Func); ok {
+				signatures = append(signatures, function.Type().(*types.Signature))
+				names = append(names, name)
+			}
+			if named, ok := object.Type().(*types.Named); ok {
+				if _, ok := object.(*types.TypeName); ok {
+					methods := types.NewMethodSet(types.NewPointer(named))
+					for i := 0; i < methods.Len(); i++ {
+						if method := methods.At(i).Obj(); method.Exported() {
+							signatures = append(signatures, method.Type().(*types.Signature))
+							names = append(names, name+"."+method.Name())
+						}
+					}
+				}
+			}
+		}
+		if len(signatures) < 3 {
+			t.Fatalf("too few exported functions and methods: %v", names)
+		}
+		forbidden := []string{"rule", "role", "verb", "permission", "binding", "quota", "network", "polic"}
+		for i, signature := range signatures {
+			params := signature.Params()
+			for j := 0; j < params.Len(); j++ {
+				param := params.At(j)
+				kind := types.TypeString(param.Type(), nil)
+				switch {
+				case kind == "string", kind == "context.Context":
+				case kind == "*"+kubePath+".Client" && names[i] == "New":
+					// The constructor takes the projected client of the allocator worker, not a Kubernetes object.
+				default:
+					t.Errorf("%s takes %s of type %s", names[i], param.Name(), kind)
+				}
+				for _, word := range forbidden {
+					if strings.Contains(strings.ToLower(param.Name()), word) {
+						t.Errorf("%s takes %s, a %s from its caller", names[i], param.Name(), word)
+					}
+				}
+			}
+		}
+		var ensure string
+		for i, name := range names {
+			if name == "Allocator.Ensure" {
+				ensure = fmt.Sprint(signatures[i].Params())
+			}
+		}
+		if ensure != "(ctx context.Context, profileName string, name string, ownerID string)" {
+			t.Fatalf("Ensure takes %s", ensure)
+		}
+	})
+}
+
+// boundAllocatorRules gives the rules that allocatorRules finds, in the JSON
+// form of derivedAllocatorRules.
+func boundAllocatorRules(t *testing.T, c gen.Context) []any {
+	t.Helper()
+	result := []any{}
+	for _, rule := range allocatorRules(t, c) {
+		result = append(result, rule)
+	}
+	return result
+}
+
+// derivedAllocatorRules is the rule set that the declared roles and profiles
+// of c derive for the allocator worker, in JSON form.
+func derivedAllocatorRules(c gen.Context, ns string) []any {
+	base := ns + ".widget-queue"
+	bind := []string{base + ".proof"}
+	for _, raw := range c.ComponentConfig["allocation_roles"].([]any) {
+		bind = append(bind, base+"."+raw.(object)["name"].(string))
+	}
+	sort.Strings(bind)
+	accounts, network, identity := false, false, false
+	for _, raw := range c.ComponentConfig["allocation_profiles"].([]any) {
+		p := raw.(object)
+		accounts = accounts || p["service_accounts"] != nil
+		network = network || p["network_isolation"] == true
+		identity = identity || p["identity_config_map"] != nil
+	}
+	namespaceVerbs := []string{"get", "list", "create", "delete"}
+	if identity {
+		namespaceVerbs = []string{"get", "list", "create", "patch", "delete"}
+	}
+	rules := []any{
+		object{"apiGroups": []string{""}, "resources": []string{"namespaces"}, "verbs": namespaceVerbs},
+		object{"apiGroups": []string{""}, "resources": []string{"resourcequotas"}, "verbs": []string{"get", "create", "patch"}},
+		object{"apiGroups": []string{"rbac.authorization.k8s.io"}, "resources": []string{"rolebindings", "clusterrolebindings"}, "verbs": []string{"get", "list", "create", "patch", "delete"}},
+		object{"apiGroups": []string{"rbac.authorization.k8s.io"}, "resources": []string{"clusterroles"}, "resourceNames": bind, "verbs": []string{"bind"}},
+	}
+	if accounts {
+		rules = append(rules, object{"apiGroups": []string{""}, "resources": []string{"serviceaccounts"}, "verbs": []string{"get", "create", "patch"}}, object{"nonResourceURLs": []string{allocationNamespaceCapability}, "verbs": []string{"get"}})
+	}
+	if network {
+		rules = append(rules, object{"apiGroups": []string{"networking.k8s.io"}, "resources": []string{"networkpolicies"}, "verbs": []string{"get", "patch"}, "resourceNames": []string{"stego-allocation"}}, object{"apiGroups": []string{"networking.k8s.io"}, "resources": []string{"networkpolicies"}, "verbs": []string{"create", "list"}})
+	}
+	encoded, _ := json.Marshal(rules)
+	var result []any
+	_ = json.Unmarshal(encoded, &result)
+	return result
+}
+
+func TestAllocationAllocatorPermissions(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC07-T01 The allocator worker's permissions are exactly those the roles and profiles derive", func(t *testing.T) {
+		const ns = "allocation-check"
+		plain := allocationContext()
+		first := boundAllocatorRules(t, plain)
+		if want := derivedAllocatorRules(plain, ns); !reflect.DeepEqual(first, want) {
+			t.Fatalf("allocator rules\n%v\nwant\n%v", first, want)
+		}
+		more := allocationContext()
+		more.ComponentConfig["allocation_roles"] = append(more.ComponentConfig["allocation_roles"].([]any),
+			object{"name": "extra", "scope": "namespace", "rules": []any{object{"api_group": "", "resources": []any{"configmaps"}, "verbs": []any{"get"}}}})
+		profile := object{}
+		for key, value := range more.ComponentConfig["allocation_profiles"].([]any)[0].(object) {
+			profile[key] = value
+		}
+		for _, key := range []string{"identity_config_map", "identity_labels", "identity_annotations"} {
+			delete(profile, key)
+		}
+		profile["name"] = "other"
+		profile["namespace_prefix"] = "other-"
+		profile["bindings"] = []any{object{"role": "extra", "service_account": "widget-data", "namespace": "control"}}
+		more.ComponentConfig["allocation_profiles"] = append(more.ComponentConfig["allocation_profiles"].([]any), profile)
+		second := boundAllocatorRules(t, more)
+		if want := derivedAllocatorRules(more, ns); !reflect.DeepEqual(second, want) {
+			t.Fatalf("allocator rules with one more role and profile\n%v\nwant\n%v", second, want)
+		}
+		// Only the bind rule may differ, by the ClusterRole of the added role.
+		if len(first) != len(second) {
+			t.Fatalf("rule count %d, then %d", len(first), len(second))
+		}
+		for i := range first {
+			if reflect.DeepEqual(first[i], second[i]) {
+				continue
+			}
+			names := second[i].(map[string]any)["resourceNames"].([]any)
+			kept := []any{}
+			for _, name := range names {
+				if name != ns+".widget-queue.extra" {
+					kept = append(kept, name)
+				}
+			}
+			changed := map[string]any{}
+			for key, value := range second[i].(map[string]any) {
+				changed[key] = value
+			}
+			changed["resourceNames"] = kept
+			if len(kept) != len(names)-1 || !reflect.DeepEqual(changed, first[i]) {
+				t.Fatalf("rule %d changed by more than the added role: %v, then %v", i, first[i], second[i])
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC07-T02 A declaration that adds Kubernetes permissions to the allocator worker is refused", func(t *testing.T) {
+		c := allocationContext()
+		c.ComponentConfig["workers"].([]any)[0].(map[string]any)["kubernetes_permissions"] = []any{}
+		files, _, err := new(Generator).Generate(c)
+		if err == nil || !strings.Contains(err.Error(), "queue") || !strings.Contains(err.Error(), "kubernetes_permissions") || len(files) != 0 {
+			t.Fatalf("err %v and %d files, want a refusal that names the allocator worker and kubernetes_permissions, and no files", err, len(files))
+		}
+	})
+	t.Run("ST-SUP-RC26-OC07-T03 An allocator without profiles is refused", func(t *testing.T) {
+		c := allocationContext()
+		delete(c.ComponentConfig, "allocation_profiles")
+		files, _, err := new(Generator).Generate(c)
+		if err == nil || !strings.Contains(err.Error(), "allocation_profiles") || len(files) != 0 {
+			t.Fatalf("err %v and %d files, want a refusal that names the missing allocation_profiles, and no files", err, len(files))
+		}
+	})
+}
+
+// minimalProfilesContext is allocationContext with n profiles of the
+// smallest policy size: no identity fields and one binding each.
+func minimalProfilesContext(n int) gen.Context {
+	c := allocationContext()
+	first := c.ComponentConfig["allocation_profiles"].([]any)[0].(object)
+	profiles := []any{}
+	for i := 0; i < n; i++ {
+		p := object{}
+		for key, value := range first {
+			p[key] = value
+		}
+		delete(p, "identity_config_map")
+		delete(p, "identity_labels")
+		delete(p, "identity_annotations")
+		p["name"] = fmt.Sprintf("tenant%c", 'a'+i)
+		p["namespace_prefix"] = fmt.Sprintf("t%c-", 'a'+i)
+		p["bindings"] = []any{object{"role": "data", "service_account": "widget-data", "namespace": "control"}}
+		profiles = append(profiles, p)
+	}
+	c.ComponentConfig["allocation_profiles"] = profiles
+	return c
+}
+
+func TestAllocationDeclarationLimits(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC08-T02 A declaration with thirteen profiles is refused, and twelve is accepted", func(t *testing.T) {
+		if _, _, err := new(Generator).Generate(minimalProfilesContext(12)); err != nil {
+			t.Fatalf("twelve profiles: %v", err)
+		}
+		files, _, err := new(Generator).Generate(minimalProfilesContext(13))
+		if err == nil || !strings.Contains(err.Error(), "profile limit is 12") || files != nil {
+			t.Fatalf("thirteen profiles: err %v, want a refusal that names the profile limit of 12, and no files", err)
+		}
+	})
+	t.Run("ST-SUP-RC26-OC08-T01 A declaration with seventeen roles is refused, and sixteen is accepted", func(t *testing.T) {
+		withRoles := func(n int) gen.Context {
+			c := allocationContext()
+			roles := c.ComponentConfig["allocation_roles"].([]any)
+			for i := len(roles); i < n; i++ {
+				roles = append(roles, object{"name": fmt.Sprintf("extra%d", i), "scope": "namespace", "rules": []any{object{"api_group": "", "resources": []any{"configmaps"}, "verbs": []any{"get"}}}})
+			}
+			c.ComponentConfig["allocation_roles"] = roles
+			return c
+		}
+		if _, _, err := new(Generator).Generate(withRoles(16)); err != nil {
+			t.Fatalf("sixteen roles: %v", err)
+		}
+		files, _, err := new(Generator).Generate(withRoles(17))
+		if err == nil || !strings.Contains(err.Error(), "role limit") || files != nil {
+			t.Fatalf("seventeen roles: err %v, want a refusal that names the role limit", err)
+		}
+	})
 }
