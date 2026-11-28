@@ -403,7 +403,8 @@ func TestUnsearchedSpec(t *testing.T) {
 					types.Field{Name: "label", Type: types.FieldTypeString, MaxLength: &short},
 					types.Field{Name: "tag", Type: types.FieldTypeString, Searchable: &off},
 					types.Field{Name: "title", Type: types.FieldTypeString, MaxLength: &long, Searchable: &on},
-					types.Field{Name: "remark", Type: types.FieldTypeString, MaxLength: &long, Sensitivity: "pii"})
+					types.Field{Name: "remark", Type: types.FieldTypeString, MaxLength: &long, Sensitivity: "pii"},
+					types.Field{Name: "body", Type: types.FieldTypeString, MaxLength: &long, Column: "body_text"})
 			}
 		}
 		spec := func(source string) string {
@@ -420,15 +421,16 @@ func TestUnsearchedSpec(t *testing.T) {
 			}
 		}
 		// note is long text and tag sets searchable: false; label is short, title sets searchable: true, and the pii
-		// field remark is refused by its sensitivity already.
-		if want := `Unsearched: []string{"note", "tag"},`; !strings.Contains(contract, want) {
+		// field remark is refused by its sensitivity already. body is long text stored in the column body_text, and the
+		// runtime knows only columns (security review sec-41, L2).
+		if want := `Unsearched: []string{"note", "tag", "body_text"},`; !strings.Contains(contract, want) {
 			t.Errorf("the query entity of Order is %q, want %s", contract, want)
 		}
 		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, want := spec(string(view)), `Unsearched: []string{"note"},`; !strings.Contains(got, want) {
+		if got, want := spec(string(view)), `Unsearched: []string{"note", "body_text"},`; !strings.Contains(got, want) {
 			t.Errorf("the view entity of Order with tag implicit is %q, want %s", got, want)
 		}
 		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil)
