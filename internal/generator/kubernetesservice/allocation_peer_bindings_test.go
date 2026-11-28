@@ -106,3 +106,39 @@ func TestAllocationPeerBindingsManifests(t *testing.T) {
 	}
 	testAllocationManifests(t, c)
 }
+
+func TestAllocationPeerBindingRefusals(t *testing.T) {
+	const binding = "allocation profile jobs binding 0"
+	cases := []struct {
+		id, title string
+		change    func(p, peer, b object)
+		names     []string
+	}{
+		{"ST-SUP-RC26-OC11-T01", "A peer binding whose subject profile is its own destination is refused", func(p, peer, b object) { b["subject_profile"] = "jobs" }, []string{binding, "subject_profile jobs"}},
+		{"ST-SUP-RC26-OC11-T02", "A peer binding whose owner label differs from the destination's is refused", func(p, peer, b object) { p["owner_label"] = "other.test/owner" }, []string{binding, "owner_label other.test/owner"}},
+		{"ST-SUP-RC26-OC11-T03", "A peer binding whose suffix length differs from the destination's is refused", func(p, peer, b object) { p["suffix_length"] = 9 }, []string{binding, "suffix_length 9"}},
+		{"ST-SUP-RC26-OC11-T04", "A peer binding that names no managed account is refused", func(p, peer, b object) { delete(b, "service_account") }, []string{binding, "service_account"}},
+		{"ST-SUP-RC26-OC11-T05", "A peer binding that names an alias the subject profile does not declare is refused", func(p, peer, b object) { b["service_account"] = "missing" }, []string{binding, "service_account missing"}},
+		{"ST-SUP-RC26-OC11-T06", "A peer binding that grants a cluster-scoped role is refused", func(p, peer, b object) { b["role"] = "review" }, []string{binding, "role review"}},
+	}
+	for _, c := range cases {
+		t.Run(c.id+" "+c.title, func(t *testing.T) {
+			if _, _, err := new(Generator).Generate(peerAllocationContext()); err != nil {
+				t.Fatal("the unchanged declaration is refused:", err)
+			}
+			ctx := peerAllocationContext()
+			profiles := ctx.ComponentConfig["allocation_profiles"].([]any)
+			p, peer := profiles[0].(object), profiles[1].(object)
+			c.change(p, peer, peer["bindings"].([]any)[0].(object))
+			files, _, err := new(Generator).Generate(ctx)
+			if err == nil || files != nil {
+				t.Fatalf("err %v and %d files, want a refusal and no files", err, len(files))
+			}
+			for _, name := range c.names {
+				if !strings.Contains(err.Error(), name) {
+					t.Fatalf("the refusal %q does not name %q", err, name)
+				}
+			}
+		})
+	}
+}
