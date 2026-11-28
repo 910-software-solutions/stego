@@ -208,3 +208,57 @@ func TestAllocationControlAccountGuard(t *testing.T) {
 		}
 	})
 }
+
+// requestOnly is an error when a match condition reads anything but the
+// request: the namespace object, a composed variable, the authorizer or the
+// params. The environment declares only object, oldObject and request.
+func requestOnly(expression string) error {
+	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType), cel.Variable("request", cel.DynType))
+	if err != nil {
+		return err
+	}
+	_, issues := env.Compile(expression)
+	return issues.Err()
+}
+
+func TestAllocationMatchConditions(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC09-T01 No match condition reads the namespace object or a composed variable", func(t *testing.T) {
+		declarations := map[string]func() gen.Context{"plain": allocationContext, "isolated": isolatedAllocationContext, "network-isolated": networkProfileContext, "related-profile": peerAllocationContext}
+		for name, declaration := range declarations {
+			config, err := allocationConfig(declaration())
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			items, err := allocationObjects(config)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			policies := 0
+			for _, raw := range items {
+				item := raw.(object)
+				if item["kind"] != "ValidatingAdmissionPolicy" {
+					continue
+				}
+				policies++
+				conditions := item["spec"].(object)["matchConditions"].([]any)
+				if len(conditions) == 0 {
+					t.Fatal(name, item["metadata"].(object)["name"], "has no match condition")
+				}
+				for _, condition := range conditions {
+					expression := condition.(object)["expression"].(string)
+					if err := requestOnly(expression); err != nil {
+						t.Fatalf("%s: %s: the match condition reads more than the request: %v", name, item["metadata"].(object)["name"], err)
+					}
+				}
+			}
+			if policies < 3 {
+				t.Fatal(name, "has too few policies to scan", policies)
+			}
+		}
+		for _, wrong := range []string{"request.namespace == 'a' && namespaceObject != null", "variables.o != null", "authorizer.path('/x').check('get').allowed()"} {
+			if requestOnly(wrong) == nil {
+				t.Fatal("the scan accepts a match condition that reads more than the request:", wrong)
+			}
+		}
+	})
+}
