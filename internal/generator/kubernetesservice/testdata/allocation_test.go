@@ -887,3 +887,91 @@ func TestAllocationPendingUntilComplete(t *testing.T) {
 		}
 	})
 }
+
+func TestAllocationIdentitySeal(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC04-T01 Identity labels and annotations are copied once from the consumer's record", func(t *testing.T) {
+		a, s := fixture(t)
+		ctx := context.Background()
+		const name = "tenant-12345678"
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		namespace := s.objects["/api/v1/namespaces/"+name]
+		s.objects["/api/v1/namespaces/"+name+"/configmaps/key-identity"] = kube.Object{"apiVersion": "v1", "kind": "ConfigMap", "immutable": true, "metadata": map[string]any{"name": "key-identity", "uid": "record", "resourceVersion": "1", "labels": kube.Nested(namespace, "metadata", "labels")}, "data": map[string]any{"linked_id": "consumer-7", "fingerprint": "consumer-7:public-hash"}}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if kube.String(namespace, "metadata", "labels", "example.test/linked-id") != "consumer-7" || kube.String(namespace, "metadata", "annotations", "example.test/fingerprint") != "consumer-7:public-hash" {
+			s.mu.Unlock()
+			t.Fatalf("namespace metadata %v", namespace["metadata"])
+		}
+		patches := 0
+		for _, write := range s.writes {
+			if write == "PATCH /api/v1/namespaces/"+name {
+				patches++
+			}
+		}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		again := 0
+		for _, write := range s.writes {
+			if write == "PATCH /api/v1/namespaces/"+name {
+				again++
+			}
+		}
+		if patches != 1 || again != 1 {
+			t.Fatalf("identity copied %d times, then %d times, want once", patches, again)
+		}
+	})
+	t.Run("ST-SUP-RC26-OC04-T02 A later identity value that differs is an error, never an overwrite", func(t *testing.T) {
+		a, s := fixture(t)
+		ctx := context.Background()
+		const name = "tenant-12345678"
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		record := "/api/v1/namespaces/" + name + "/configmaps/key-identity"
+		s.mu.Lock()
+		namespace := s.objects["/api/v1/namespaces/"+name]
+		s.objects[record] = kube.Object{"apiVersion": "v1", "kind": "ConfigMap", "immutable": true, "metadata": map[string]any{"name": "key-identity", "uid": "record", "resourceVersion": "1", "labels": kube.Nested(namespace, "metadata", "labels")}, "data": map[string]any{"linked_id": "consumer-7", "fingerprint": "consumer-7:public-hash"}}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range []struct{ field, value, group, key, want string }{
+			{"linked_id", "consumer-8", "labels", "example.test/linked-id", "consumer-7"},
+			{"fingerprint", "consumer-7:other-hash", "annotations", "example.test/fingerprint", "consumer-7:public-hash"},
+		} {
+			s.mu.Lock()
+			data := map[string]any{"linked_id": "consumer-7", "fingerprint": "consumer-7:public-hash"}
+			data[change.field] = change.value
+			s.objects[record] = kube.Object{"apiVersion": "v1", "kind": "ConfigMap", "immutable": true, "metadata": map[string]any{"name": "key-identity", "uid": "record-2", "resourceVersion": "2", "labels": kube.Nested(namespace, "metadata", "labels")}, "data": data}
+			writes := len(s.writes)
+			s.mu.Unlock()
+			err := a.Ensure(ctx, "tenant", name, "owner-1")
+			if err == nil || errors.Is(err, ErrPending) || !strings.Contains(err.Error(), change.key) {
+				t.Fatalf("changed %s: err %v, want an error that names %s", change.field, err, change.key)
+			}
+			s.mu.Lock()
+			current := s.objects["/api/v1/namespaces/"+name]
+			got := kube.String(current, "metadata", change.group, change.key)
+			for _, write := range s.writes[writes:] {
+				if strings.Contains(write, "/api/v1/namespaces/"+name) && !strings.Contains(write, "/api/v1/namespaces/"+name+"/") {
+					s.mu.Unlock()
+					t.Fatalf("changed %s: namespace written again: %s", change.field, write)
+				}
+			}
+			s.mu.Unlock()
+			if got != change.want {
+				t.Fatalf("changed %s: %s %s = %q, want %q", change.field, change.group, change.key, got, change.want)
+			}
+		}
+	})
+}

@@ -456,7 +456,7 @@ func (a *Allocator) sealIdentity(ctx context.Context,p profile,name string,owner
  missing:=false
  for group,values:=range fields{if len(values)==0{continue};for key,value:=range values{
   old:=kube.Nested(current,"metadata",group,key)
-  if old!=nil&&old!=value{return errors.New("namespace identity differs from its seal")}
+  if old!=nil&&old!=value{return fmt.Errorf("namespace identity %s %s differs from its seal",group,key)}
   missing=missing||old==nil
  };changes[group]=values}
  if !missing{return nil}
