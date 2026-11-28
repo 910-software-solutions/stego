@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -81,11 +82,60 @@ func TestDeclaredAPIs(t *testing.T) {
 		} {
 			o := f.options
 			o.Upstreams = upstreams
-			if b, err := newBackend(ctx, f.db, o); err == nil {
+			b, err := newBackend(ctx, f.db, o)
+			if err == nil {
 				b.Close()
 				t.Fatalf("start accepted STEGO_BROWSER_API_URLS %q", upstreams)
 			}
+			// Walkthrough 29, BB-FAIL: the failure record names the fault, the setting and the remedy, and no value.
+			var named interface {
+				FaultClass() string
+				FaultObject() string
+				FaultRemedy() string
+			}
+			require(t, errors.As(err, &named) && named.FaultClass() == "browser.settings" && named.FaultObject() == "stego_browser_api_urls" &&
+				named.FaultRemedy() == apiURLsRemedy, "the refusal of STEGO_BROWSER_API_URLS "+upstreams+" names no fault, setting and remedy: "+err.Error())
+			require(t, !strings.Contains(err.Error(), f.second.URL) && !strings.Contains(named.FaultRemedy(), f.second.URL), "the refusal shows the value of STEGO_BROWSER_API_URLS")
 		}
+
+		// Walkthrough 29, BB-FAIL (security review of PR #25, T2): each other refused setting of the start names its
+		// own variable and its fixed remedy, and no value.
+		const marked = "marked-setting-value.invalid"
+		refused := func(err error, variable, remedy string) {
+			t.Helper()
+			var named interface {
+				FaultClass() string
+				FaultObject() string
+				FaultRemedy() string
+			}
+			require(t, err != nil, "start accepted a bad "+variable)
+			require(t, errors.As(err, &named) && named.FaultClass() == "browser.settings" && named.FaultObject() == strings.ToLower(variable) &&
+				named.FaultRemedy() == remedy, "the refusal of "+variable+" names no fault, setting and remedy: "+err.Error())
+			require(t, !strings.Contains(err.Error(), marked) && !strings.Contains(named.FaultRemedy(), marked), "the refusal shows the value of "+variable)
+		}
+		for _, c := range []struct {
+			variable, remedy string
+			set              func(*options)
+		}{
+			{"STEGO_BROWSER_ORIGIN", originRemedy, func(o *options) { o.Origin = "http://" + marked }},
+			{"STEGO_BROWSER_API_URL", apiURLRemedy, func(o *options) { o.Upstream = "https://" + marked + "/path" }},
+			{"STEGO_BROWSER_ISSUER", issuerRemedy, func(o *options) { o.Issuer = "http://" + marked }},
+		} {
+			o := f.options
+			c.set(&o)
+			b, err := newBackend(ctx, f.db, o)
+			if err == nil {
+				b.Close()
+			}
+			refused(err, c.variable, c.remedy)
+		}
+		t.Setenv("STEGO_HTTP_TLS_CERT", "")
+		t.Setenv("STEGO_HTTP_TLS_KEY", "/"+marked+"/key.pem")
+		b, err := NewBrowserBackend(ctx, f.db)
+		if err == nil {
+			b.Close()
+		}
+		refused(err, "STEGO_HTTP_TLS_CERT", tlsRemedy)
 	})
 
 	t.Run("ST-SUP-RC02-OC58-T04 A path with a ; in a segment, a percent sign after the decode, or bytes that are not UTF-8 reaches no API", func(t *testing.T) {
