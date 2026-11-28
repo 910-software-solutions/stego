@@ -2,6 +2,7 @@ package kubernetesservice
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -190,6 +191,17 @@ func TestAllocationControlAccountGuard(t *testing.T) {
 			t.Fatal("a create of the allocator's account name without the capability is not denied")
 		}
 	})
+	t.Run("ST-SUP-RC26-OC10-T05 The guard selects a create of an unreserved name and admits it", func(t *testing.T) {
+		match, validation := controlAccountGuard(t, isolatedAllocationContext(), ns)
+		for _, obj := range []object{{"metadata": object{"name": "payments"}}, {"metadata": object{"generateName": "payments-"}}} {
+			if !evalGuard(t, match, obj, create, "") {
+				t.Fatalf("the guard does not select the create of %v in the installation namespace", obj)
+			}
+			if !evalGuard(t, validation, obj, create, "") {
+				t.Fatalf("the guard denies the unreserved create %v without the capability", obj)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC26-OC10-T06 The guard does not select an update to an existing account", func(t *testing.T) {
 		match, _ := controlAccountGuard(t, isolatedAllocationContext(), ns)
 		if evalGuard(t, match, named, object{"namespace": ns, "operation": "UPDATE"}, "") {
@@ -258,6 +270,66 @@ func TestAllocationMatchConditions(t *testing.T) {
 		for _, wrong := range []string{"request.namespace == 'a' && namespaceObject != null", "variables.o != null", "authorizer.path('/x').check('get').allowed()"} {
 			if requestOnly(wrong) == nil {
 				t.Fatal("the scan accepts a match condition that reads more than the request:", wrong)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC09-T02 Match conditions select by the caller and the allocator marker only; profile, owner and account checks are validations", func(t *testing.T) {
+		declarations := map[string]func() gen.Context{"plain": allocationContext, "isolated": isolatedAllocationContext, "network-isolated": networkProfileContext, "related-profile": peerAllocationContext}
+		labelKey := regexp.MustCompile(`'[a-z0-9.-]+/[a-z0-9.-]+'|"[a-z0-9.-]+/[a-z0-9.-]+"`)
+		for name, declaration := range declarations {
+			config, err := allocationConfig(declaration())
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			items, err := allocationObjects(config)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			base := "{{.Namespace}}." + config.Allocator
+			validations := map[string]string{}
+			for _, raw := range items {
+				item := raw.(object)
+				if item["kind"] != "ValidatingAdmissionPolicy" {
+					continue
+				}
+				policy := item["metadata"].(object)["name"].(string)
+				spec := item["spec"].(object)
+				for _, v := range spec["validations"].([]any) {
+					validations[policy] += v.(object)["expression"].(string) + "\n"
+				}
+				for _, condition := range spec["matchConditions"].([]any) {
+					expression := condition.(object)["expression"].(string)
+					if strings.Contains(expression, "request.userInfo") && policy != base+".allocation" {
+						t.Fatalf("%s: %s: a match condition other than the allocator's selects by the caller: %s", name, policy, expression)
+					}
+					if strings.Contains(expression, "metadata.labels") && policy != base+".ownership" {
+						t.Fatalf("%s: %s: a match condition other than the ownership policy reads labels: %s", name, policy, expression)
+					}
+					if strings.Contains(expression, "annotations") {
+						t.Fatalf("%s: %s: a match condition reads an account annotation: %s", name, policy, expression)
+					}
+					for _, key := range labelKey.FindAllString(expression, -1) {
+						if key[1:len(key)-1] != KeyPrefix+"allocator" {
+							t.Fatalf("%s: %s: a match condition reads the label %s; only the allocator marker is a selection", name, policy, key)
+						}
+					}
+				}
+			}
+			allocation := validations[base+".allocation"]
+			if !strings.Contains(validations[base+".ownership"], "request.userInfo.username") {
+				t.Fatal(name, "the ownership policy does not check the caller in a validation")
+			}
+			for _, p := range config.Profiles {
+				for _, check := range []string{celString(p.OwnerLabel), "'" + KeyPrefix + "allocation-profile'", celString(p.Name), "namespaceObject"} {
+					if !strings.Contains(allocation, check) {
+						t.Fatalf("%s: the allocation validations do not check %s of profile %s", name, check, p.Name)
+					}
+				}
+				for _, alias := range allocationAccountIdentities(p) {
+					if !strings.Contains(allocation, celString(allocationServiceAccountPrefix+alias)) {
+						t.Fatalf("%s: the allocation validations do not check the account %s of profile %s", name, alias, p.Name)
+					}
+				}
 			}
 		}
 	})
