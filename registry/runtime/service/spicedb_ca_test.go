@@ -217,6 +217,18 @@ func TestSpiceDBCAFile(t *testing.T) {
 		if _, err := ReadMigrationSettings(); err == nil || !strings.Contains(err.Error(), SpiceDBCAFileSetting) {
 			t.Errorf("the migration settings took a CA file with no certificate: %v", err)
 		}
+
+		// Walkthrough 29, CA-CAUSE (security review of PR #25, M12): a SpiceDB that the service or the migration job
+		// cannot reach names the CA file in its remedy, as a certificate of a private authority is one cause of it.
+		const caSentence = "for a certificate of SpiceDB that a private authority signs, that " + SpiceDBCAFileSetting + " names the file of that authority"
+		for name, remedy := range map[string]string{
+			"the service":       (&spiceDBError{err: errors.New(secretValue)}).FaultRemedy(),
+			"the migration job": failed(StepAuthorizationSchema, errors.New(secretValue)).(*StepError).FaultRemedy(),
+		} {
+			if !strings.Contains(remedy, caSentence) || strings.Contains(remedy, secretValue) {
+				t.Errorf("the remedy of %s for a SpiceDB it cannot reach is %q, want the CA file sentence and no cause text", name, remedy)
+			}
+		}
 	})
 }
 

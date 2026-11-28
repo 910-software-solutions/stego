@@ -838,8 +838,12 @@ func logUnavailable(ctx context.Context, action, step string, err error) {
 // LogUnavailable logs the warn line of logUnavailable for a step outside Run whose 503 the database caused, such as
 // the tenant gate of a service, which reads the tenant list before any command (walkthrough 29, SQL53-LOG): with no
 // line there, a pool that cannot connect answered each call 503 and the page on class 53 never fired. held holds back
-// the lines of the caller to one for each action and step in each authz.LogEvery, as logUnavailable does.
+// the lines of the caller to one for each action and step in each authz.LogEvery, as logUnavailable does; a nil held
+// is the log of logUnavailable, so a caller with no log of its own still floods no log (security review of PR #25, N1).
 func LogUnavailable(ctx context.Context, held *authz.CauseLog, action, step string, err error) {
+	if held == nil {
+		held = unavailableLog
+	}
 	if ok, back := held.Allow(action + "/" + step); ok {
 		slog.WarnContext(ctx, "command: the database cannot serve now", otel.SlogEventKey, "command.database.unavailable", "action", action, "step", step,
 			"cause", "unavailable", "sqlstate_class", sqlStateClass(err), "held_back", back)

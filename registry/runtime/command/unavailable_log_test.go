@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -50,6 +51,41 @@ func TestUnavailableLogClass(t *testing.T) {
 			}
 			if strings.Contains(line, secret) || (len(c.class) == 2 && c.class != "xx" && strings.Contains(line, unavailableCode(c.err))) {
 				t.Fatalf("the line %q holds the text or the whole SQLSTATE of the error", line)
+			}
+		}
+	})
+}
+
+func TestUnavailableLogHeldBack(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC43-T07 The warn lines of a step outside Run that the database cannot serve now are held back to one in each LogEvery", func(t *testing.T) {
+		// Security review of PR #25, T1 (M8): the tenant gate logs each 503 through LogUnavailable, and with no hold-back
+		// an outage logs a line for each call (CWE-779).
+		var logs bytes.Buffer
+		previous, held := slog.Default(), unavailableLog
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(previous); unavailableLog = held })
+		now := tick
+		clock := func() time.Time { return now }
+		refused := errors.Join(errors.New("dial"), syscall.ECONNREFUSED)
+		lines := func() []string {
+			defer logs.Reset()
+			return slices.DeleteFunc(strings.Split(logs.String(), "\n"), func(l string) bool { return !strings.Contains(l, "command.database.unavailable") })
+		}
+		for name, log := range map[string]*authz.CauseLog{"a log of the caller": authz.NewCauseLog(clock), "a nil log": nil} {
+			unavailableLog = authz.NewCauseLog(clock)
+			LogUnavailable(context.Background(), log, "gate", "http", refused)
+			LogUnavailable(context.Background(), log, "gate", "http", refused)
+			if got := lines(); len(got) != 1 || !strings.Contains(got[0], "held_back=0") {
+				t.Fatalf("%s: two 503s in one LogEvery gave the lines %q, want one with held_back=0", name, got)
+			}
+			LogUnavailable(context.Background(), log, "gate", "grpc", refused)
+			if got := lines(); len(got) != 1 || !strings.Contains(got[0], "step=grpc") {
+				t.Fatalf("%s: the 503 of another step gave the lines %q, want its own line", name, got)
+			}
+			now = now.Add(authz.LogEvery)
+			LogUnavailable(context.Background(), log, "gate", "http", refused)
+			if got := lines(); len(got) != 1 || !strings.Contains(got[0], "held_back=1") {
+				t.Fatalf("%s: the 503 after LogEvery gave the lines %q, want one with held_back=1", name, got)
 			}
 		}
 	})
