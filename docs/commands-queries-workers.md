@@ -496,6 +496,13 @@ again. (A provision of an ID that is active answers 409 with the code
 tenant ID. A retire changes only the service that gets it: retire the tenant
 in each service of the chain.
 
+With more than one API replica, a Provision or a Retire reaches the other
+replicas within 5 seconds (`tenant.MaxGateAge`): in that time another replica
+can still refuse the new tenant with 403 `tenant.not_provisioned`, or admit
+a request of the retired tenant, which then runs to its end. Thus a retire
+is done 5 seconds plus the longest request time after it answered. See
+[Provision or retire a tenant on more than one replica](operations.md#provision-or-retire-a-tenant-on-more-than-one-replica).
+
 The
 [rpc-service guide](../registry/archetypes/rpc-service/README.md#tenants-and-the-first-grant)
 gives the rules of `admins`, the operator's own grant and how to write later
@@ -618,6 +625,8 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | The same key with another request | 422 | `FailedPrecondition` | `idempotency-key-reused` |
 | The same key while the first request runs | 409 | `Aborted` | `idempotency-key-in-progress` |
 | A message that cannot be read | 400 | `InvalidArgument` | `bad_request` |
+| An `authz-revocation-after` value that is not a revocation, or more than one `authz-revocation-after` value | 400 | `InvalidArgument` | `bad_request` |
+| A call that its client cancelled, or whose deadline passed, during the wait for a revocation | none | `Canceled` or `DeadlineExceeded`, the status of the context | the text of the context error |
 | A value that the checks of the command refuse | 400 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the field | `invalid` |
 | The caller does not have the permission on the row, or the row is not there | 404 | `NotFound` | `denied` |
 | The fill returns `command.ErrNotFound` | 404 | `NotFound` | `not_found` |
@@ -1685,22 +1694,30 @@ decided with the grant. A wait that stays pending for the whole wait cap
 writes the warn line `authz.revocation.pending_past_cap`: check that the
 worker mode, which runs the relay, runs.
 
-In one command, the fill cannot do this yet. When a fill creates a row and
+With no opt-in, one command cannot do this. When a fill creates a row and
 then a row that refers to it, with the loaded value that the first `Create`
 returned, the runtime decides the reference at SpiceDB. SpiceDB does not
 hold the tuples of the new row before the relay writes them after the
 commit, so the decision is a deny: `Create` gives `command.ErrNotFound`,
 the command answers 404 `not_found`, and the transaction commits nothing
-(ST-SUP-RP10-LC05-T26). Today, create the row in one call and the rows that
+(ST-SUP-RP10-LC05-T26). Then create the row in one call and the rows that
 refer to it in a second call that sends `Authz-Revocation-After`, and make
 each call idempotent.
 
-ST-SUP-Q221 decided a declared opt-in, `creates_with_children: true` on a
-command or a worker (ST-SUP-RP10-LC59, ST-DECL-INV108). It is not built.
-With it, the `Create` of a row that refers to a row that a `Create` of the
-same attempt wrote is decided with no call of SpiceDB, only when validate
-proved from the schema that the decisions and tuples of the first create
-give the permission of the reference:
+From runtime v0.209.0 (rest-crud 3.279.0, rpc-service and browser-service
+1.279.0), a command or a worker can declare `creates_with_children: true`
+(ST-SUP-Q221, ST-SUP-RP10-LC59, ST-DECL-INV108), beside its `writes`, such
+as a command `add-cost-item` with `writes: [Org, CostItem, PriceHistory]`,
+`resource_type: org` and `permission: catalog_edit`.
+
+Then the `Create` of a row that refers to a row that a `Create` of the same
+attempt wrote is decided with no call of SpiceDB, only when validate proved
+from the schema that the decisions and tuples of the first create give the
+permission of the reference. The fill does not change: it gives the loaded
+value that the first `Create` returned, as before. Use that value only: a
+value of a later `Update` or a `Get` of the row is decided at SpiceDB, and the
+value of a `Create` whose row a later `Update` or `Delete` changed is an
+internal error.
 
 - **The union-subset rule.** Holding D proves X when D is a term of X's
   union, directly or through more unions only; arrows are followed when
@@ -1760,6 +1777,58 @@ when the revocation of the create completed, because the wait ends then. This
 is true in the same tenant only. Give the location only to users who may know
 when the create completed.
 This is the recommendation (a) of the open question ST-SUP-Q206.
+
+### Release notes for runtime v0.211.0
+
+- A read of an entity with a `pii` field and a `jsonb` field answers again
+  (erp-demo G11). Before, each read, list and fill `Get` or `List` of such
+  an entity answered 500: a `jsonb` column scans as bytes, and the read
+  audit had no encoding for bytes.
+- `query.Spec.Types` gives the declared type of each column
+  (`query.ColumnType`: `ColumnText`, `ColumnInt`, `ColumnFloat`,
+  `ColumnBool`, `ColumnTime`, `ColumnBytes`, `ColumnJSON`). The read audit
+  converts each value by this type: a `json` column is its JSON value, which
+  the audit redacts at any depth; a `bytes` column is the standard base64
+  text of its bytes, also when the bytes are JSON text; NULL is null. The
+  query generator of query 1.8.0 gives `Types` to each entity with a `pii`
+  field.
+- `query.NewEntity` refuses an entity with a `pii` field when a column has
+  no type, and any entity that declares an unknown type or a type of a
+  column that it does not have. A value that is not of its declared type
+  fails the read with no result; the error names the column and the type,
+  never the value.
+- A query fill that ends with 500 writes one error line `query.fill.failed`
+  with the query and a fixed cause class (`fill_error`, `audit`, `closed`,
+  `panic`, `deadline` or `canceled`) and `held_back`, at most one line for
+  each query and class in ten seconds. The line holds no error text, no
+  value and no ID. A refusal, a missing row and a bad request write no line.
+- rest-crud 3.281.0, rpc-service 1.281.0 and browser-service 1.281.0 pin
+  this runtime. It holds each change of v0.209.0 too.
+- API against v0.209.0: added `query.ColumnType`, its constants and
+  `query.Spec.Types`. A hand-written `query.Spec` of an entity with a `pii`
+  field must now give `Types`.
+
+### Release notes for runtime v0.208.0
+
+- A refusal before the router gives its fixed problem code to the access
+  line of the request (`otel.SetErrorCode`): the 401 of the authentication
+  its code, such as `SVC-AUT-001`, and the tenant check
+  `tenant.not_provisioned` for 403, `unavailable` for 503 and `internal` for
+  500 (erp-demo production run, ST-SUP-Q210). The code is the fixed code of
+  the problem, never a token, a claim or the tenant. From otel-tracing
+  1.26.0, the local access line of each request with a status of 400 or
+  more holds it as `stego.error_code`; the line of an answer before the
+  router still has no `http.route`.
+- The telemetry runtime that otel-tracing generates imports no package of
+  the runtime library: it gives each request a place under the key
+  `otel.SharedErrorCodeKey`, an unnamed struct type, which
+  `otel.SetErrorCode` fills and `otel.ErrorCode` reads too.
+- `otel.SetErrorCode` also takes upper-case letters, for the fixed codes of
+  the problem documents such as `SVC-AUT-001`. A code with any other
+  character, such as a space, is still ignored.
+- rest-crud 3.277.0, rpc-service 1.277.0 and browser-service 1.277.0 pin
+  this runtime. It holds each change of v0.206.0 too.
+- apidiff against v0.206.0: compatible (added `otel.SharedErrorCodeKey`).
 
 ### Release notes for runtime v0.203.0
 
@@ -2020,8 +2089,8 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
   code.
 - The failure record of the migration Job names the fault, the object and
   the remedy of the steps `open`, `authorization_schema`,
-  `authorization_schema_again` and `authorization_schema_served`
-  (`service.StepError.FaultClass`, `FaultObject` and `FaultRemedy`), and a
+  `authorization_schema_again`, `authorization_schema_served` and
+  `authorization_schema_read_back` (`service.StepError.FaultClass`, `FaultObject` and `FaultRemedy`), and a
   refused key source of a start names its fault (`authn.Keys*Fault`).
 - A unique violation of an index that the entity does not declare names the
   declared fields of its key when the name of the index is
