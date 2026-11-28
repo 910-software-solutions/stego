@@ -479,6 +479,10 @@ func TestAllocationRemovesOldBindingsAfterRegeneration(t *testing.T) {
 	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
 		t.Fatalf("binding removal must be observed: %v", err)
 	}
+	// The changed binding is written again: Ensure is pending once more.
+	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+		t.Fatalf("a binding written again must be observed: %v", err)
+	}
 	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -523,6 +527,14 @@ func TestAllocationRecoversForegroundBindingDeletion(t *testing.T) {
 			}
 			if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
 				t.Fatal("binding removal must be observed", err)
+			}
+			// A profile binding written again is pending once more. Without a
+			// present proof binding, Ensure cannot tell a removed binding from
+			// a first allocation, so the proof mode is not pending.
+			if mode != "proof" {
+				if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+					t.Fatal("a binding written again must be observed", err)
+				}
 			}
 			if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 				t.Fatal("foreground binding did not recover", err)
@@ -858,6 +870,40 @@ func TestAllocationPendingUntilComplete(t *testing.T) {
 		s.mu.Unlock()
 		if err := a.RequireNamespace(context.Background(), "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
 			t.Fatalf("deleting namespace: %v", err)
+		}
+	})
+	t.Run("ST-SUP-RC26-OC03-T02 An allocation whose binding is absent or being deleted is pending", func(t *testing.T) {
+		a, s := fixture(t)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		p := a.config.Profiles[0]
+		collection, binding := a.bindingObject(p, name, 0, kube.Owner{p.OwnerLabel: "owner-1"})
+		path := collection + "/" + kube.String(binding, "metadata", "name")
+		s.mu.Lock()
+		if s.objects[path] == nil {
+			s.mu.Unlock()
+			t.Fatal("the first binding is missing after Ensure:", path)
+		}
+		s.objects[path]["metadata"].(map[string]any)["deletionTimestamp"] = "2026-11-28T00:00:00Z"
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("binding being deleted: %v", err)
+		}
+		s.mu.Lock()
+		delete(s.objects, path)
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("binding absent: %v", err)
+		}
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatalf("every binding present: %v", err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !kube.Contains(s.objects[path], binding) || kube.String(s.objects[path], "metadata", "deletionTimestamp") != "" {
+			t.Fatal("the binding is not present and active after the pending calls")
 		}
 	})
 	t.Run("ST-SUP-RC26-OC03-T04 A worker checks an allocation's identity without a write", func(t *testing.T) {

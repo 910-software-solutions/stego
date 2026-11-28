@@ -395,6 +395,11 @@ func TestAllocationServiceAccountPeerCycle(t *testing.T) {
 	if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err != nil {
 		t.Fatal("second profile did not recover", err)
 	}
+	// The first call wrote the proof binding but no profile binding. The
+	// call that writes them is pending once more.
+	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+		t.Fatal("bindings written after the proof must be observed", err)
+	}
 	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 		t.Fatal("cyclic account dependency did not recover", err)
 	}
