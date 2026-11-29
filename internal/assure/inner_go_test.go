@@ -1707,6 +1707,25 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 			}
 		}
 	}
+	// An Env set counts only where it runs before the command can run: in the block of the assignment of the command,
+	// before the first use of the variable other than a set of a field of it, such as cmd.Dir = dir, and with no goto
+	// of the function between the assignment and the set. An Env set in an if or a loop, after cmd.Run() or run(cmd),
+	// or after a goto that can jump over it, does not count (sec-54, L5).
+	firstUse, jumps := token.NoPos, []token.Pos(nil)
+	if variable != "" {
+		firstUse, jumps = commandUses(sc.body, variable, from)
+	}
+	runsFirst := func(def goDef) bool {
+		if def.from != created.from || def.to != created.to || firstUse.IsValid() && def.pos > firstUse {
+			return false
+		}
+		for _, jump := range jumps {
+			if jump > from && jump < def.pos {
+				return false
+			}
+		}
+		return true
+	}
 	envs := 0
 	for _, def := range sc.defs {
 		if variable == "" || def.pos < from || end != 0 && def.pos >= end || sc.decl(variable, def.pos) != own {
@@ -1731,7 +1750,9 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 				g.faults = append(g.faults, fmt.Sprintf("%s runs an inner go command whose environment entry is set after localtest: %s", where, g.text(left)))
 				continue
 			}
-			envs++
+			if runsFirst(def) {
+				envs++
+			}
 			var right ast.Expr
 			if i < len(def.rhs) && len(def.rhs) == len(def.lhs) {
 				right = def.rhs[i]
@@ -1744,6 +1765,70 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 	if envs == 0 {
 		g.faults = append(g.faults, where+" runs an inner go command with the environment of the test, not of localtest")
 	}
+}
+
+// commandFields are the fields of exec.Cmd, whose read, such as append(cmd.Args, ...), does not run the command.
+var commandFields = map[string]bool{"Path": true, "Args": true, "Env": true, "Dir": true, "Stdin": true, "Stdout": true,
+	"Stderr": true, "ExtraFiles": true, "SysProcAttr": true, "Process": true, "ProcessState": true, "Cancel": true,
+	"WaitDelay": true}
+
+// commandUses gives the position of the first use of the name variable in body after the position from, other than a
+// set of it or of a field or an entry of a field of it, such as cmd = ..., cmd.Dir = dir or cmd.Env[0] = ..., and a
+// read of a field of commandFields, also in a function literal, and the positions of the goto statements of body
+// outside its function literals (sec-54, L5). Each other use, such as cmd.Run() or run(cmd), can run the command.
+func commandUses(body *ast.BlockStmt, variable string, from token.Pos) (token.Pos, []token.Pos) {
+	sets := map[*ast.Ident]bool{}
+	first := token.NoPos
+	var jumps []token.Pos
+	literals := 0
+	var stack []ast.Node
+	ast.Inspect(body, func(node ast.Node) bool {
+		if node == nil {
+			if _, ok := stack[len(stack)-1].(*ast.FuncLit); ok {
+				literals--
+			}
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, node)
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			literals++
+		case *ast.BranchStmt:
+			if n.Tok == token.GOTO && literals == 0 {
+				jumps = append(jumps, n.Pos())
+			}
+		case *ast.AssignStmt:
+			for _, left := range n.Lhs {
+				for x := left; x != nil; {
+					switch v := x.(type) {
+					case *ast.Ident:
+						sets[v] = true
+						x = nil
+					case *ast.SelectorExpr:
+						x = v.X
+					case *ast.IndexExpr:
+						x = v.X
+					case *ast.ParenExpr:
+						x = v.X
+					default:
+						x = nil
+					}
+				}
+			}
+		case *ast.Ident:
+			if len(stack) > 1 {
+				if selector, ok := stack[len(stack)-2].(*ast.SelectorExpr); ok && selector.X == n && commandFields[selector.Sel.Name] {
+					return true
+				}
+			}
+			if n.Name == variable && n.Pos() > from && !sets[n] && (!first.IsValid() || n.Pos() < first) {
+				first = n.Pos()
+			}
+		}
+		return true
+	})
+	return first, jumps
 }
 
 // newCommand tells whether the assignment def sets the variable to a call of Command or CommandContext of os/exec.
@@ -3305,6 +3390,45 @@ func TestX(t *testing.T) {
 	cmd := exec.Command("go", "build")
 	cmd.Env = env
 	_ = cmd.Run()
+}`,
+	"sec-54 N5 a goto over the Env set": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	goto run
+	cmd.Env = localtest.GoEnv()
+run:
+	_ = cmd.Run()
+}`,
+	"sec-54 N5b an Env set only in an if": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	if os.Getenv("CI") != "" {
+		cmd.Env = localtest.GoEnv()
+	}
+	_ = cmd.Run()
+}`,
+	"sec-54 N5c an Env set after Run": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	_ = cmd.Run()
+	cmd.Env = localtest.GoEnv()
+}`,
+	"sec-54 N5d a labelled break over the Env set": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+out:
+	for {
+		break out
+		cmd.Env = localtest.GoEnv()
+	}
+	_ = cmd.Run()
+}`,
+	"sec-54 N5e an Env set after the command is given to a call": `
+func run(cmd *exec.Cmd) { _ = cmd.Run() }
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	run(cmd)
+	cmd.Env = localtest.GoEnv()
 }`,
 }
 
