@@ -49,6 +49,7 @@ var organizationViewEntity = must(query.NewEntity(query.Spec{Name: "Organization
 	Columns:      []string{"id", "name", "description", "created_time", "updated_time"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "organization", ReadPermission: "view", ListPermission: "view",
+	Unsearched: []string{"description"},
 }, loadOrganizationView))
 
 // LoadOrganizationView builds a OrganizationView from a stored row, for the declarations of the handler package.
