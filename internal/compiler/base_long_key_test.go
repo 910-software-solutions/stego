@@ -42,6 +42,17 @@ func TestBaseLongKey(t *testing.T) {
 		if faults := keyFaults(long, renamed); len(faults) != 0 {
 			t.Errorf("a head with no Organization.name: got %+v, want no %s fault", faults, LongKeyRule)
 		}
+		// A head that no longer has the entity: the entity of the head in its place, Company, keeps the long key, but
+		// it is not the entity of the base (security review sec-39-43, mutant M11).
+		if faults := keyFaults(long, strings.ReplaceAll(long, "Organization", "Company")); len(faults) != 0 {
+			t.Errorf("a head with no entity Organization: got %+v, want no %s fault", faults, LongKeyRule)
+		}
+		// The fault names the max_length of the base, which the release runs, not that of the head (security review
+		// sec-39-43, mutant M12).
+		longer := strings.Replace(long, "max_length: 1000 }", "max_length: 2000 }", 1)
+		if faults := keyFaults(long, longer); len(faults) != 1 || faults[0].Message != message {
+			t.Errorf("a base with Organization.name of max_length 1000 and a head of 2000: got %+v, want one %s fault with the message %q", faults, LongKeyRule, message)
+		}
 		// An upsert key is a key too (decision ST-DECL-Q51 (b)): OrgSetting.key of the upsert key of org-settings.
 		const key = "{ name: key, type: string, max_length: 255 }"
 		if !strings.Contains(td01, key) {
