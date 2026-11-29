@@ -100,7 +100,10 @@ name: rest-api
 # Version 4.45.0 neither searches nor orders a list by a string field out of the search (searchable: false, or a
 # max_length over 500 characters), and answers 400 with a detail that names the field (ST-SUP-RC20-OC57, decision
 # ST-DECL-Q50; erp-demo G10).
-version: 4.45.0
+# Version 4.46.0 gives the views of the query runtime the columns of the fields out of the search, but the scope and
+# the implicit fields of each collection, so the runtime refuses a filter and an order on them too (ST-SUP-RC33-OC15,
+# ST-SUP-RP11-LC24; security review sec-22, I2). It needs runtime v0.215.0.
+version: 4.46.0
 stage: ga
 output_namespace: internal/api
 
