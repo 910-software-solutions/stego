@@ -36,6 +36,9 @@ type api struct {
 	networkPatch          func(kube.Object, kube.Object) int
 	// respond can answer a request with a status before the fixture does; 0 lets the fixture answer.
 	respond func(*http.Request) int
+	// answerCreate can give the answer to a create (POST) of the collection path after the fixture stored body;
+	// nil keeps the stored object as the answer.
+	answerCreate func(path string, body kube.Object) kube.Object
 }
 
 func fixture(t *testing.T) (*Allocator, *api) {
@@ -164,6 +167,13 @@ func fixture(t *testing.T) (*Allocator, *api) {
 				state.mutateNetwork(body)
 			}
 			state.objects[key] = body
+			if state.answerCreate != nil {
+				if answer := state.answerCreate(r.URL.Path, body); answer != nil {
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(answer)
+					return
+				}
+			}
 			_ = json.NewEncoder(w).Encode(body)
 		case "PATCH":
 			if strings.Contains(r.URL.Path, "/networkpolicies/") && state.networkPatch != nil {
@@ -1011,6 +1021,52 @@ func TestAllocationPendingUntilComplete(t *testing.T) {
 		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
 			t.Fatalf("every binding present: %v", err)
 		}
+		// sec-48 L-c (L1d): the namespace and every declared binding are absent, and only the proof binding of an
+		// earlier call is there: the create of this call is no first allocation.
+		proofPath := "/apis/rbac.authorization.k8s.io/v1/namespaces/" + name + "/rolebindings/stego-" + a.marker + "-proof"
+		s.mu.Lock()
+		if s.objects[proofPath] == nil || len(p.Bindings) == 0 {
+			s.mu.Unlock()
+			t.Fatal("the proof binding or a declared binding is missing:", proofPath, len(p.Bindings))
+		}
+		delete(s.objects, namespacePath)
+		for i := range p.Bindings {
+			declared, object := a.bindingObject(p, name, i, kube.Owner{p.OwnerLabel: "owner-1"})
+			delete(s.objects, declared+"/"+kube.String(object, "metadata", "name"))
+		}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("bindings written again next to the proof binding of an earlier call: %v", err)
+		}
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatalf("every binding present again: %v", err)
+		}
+		// sec-48 L-c (L1e): the create answer is a namespace with the labels of another owner; Ensure stops there
+		// and writes nothing into it.
+		c, cs := fixture(t)
+		cs.mu.Lock()
+		cs.answerCreate = func(path string, body kube.Object) kube.Object {
+			if path != "/api/v1/namespaces" {
+				return nil
+			}
+			encoded, _ := json.Marshal(body)
+			var answer kube.Object
+			if json.Unmarshal(encoded, &answer) != nil {
+				return nil
+			}
+			answer["metadata"].(map[string]any)["labels"].(map[string]any)[p.OwnerLabel] = "owner-2"
+			return answer
+		}
+		cs.mu.Unlock()
+		if err := c.Ensure(ctx, "tenant", name, "owner-1"); err == nil || !strings.Contains(err.Error(), "different object") {
+			t.Fatalf("a create answer with the labels of another owner: %v", err)
+		}
+		cs.mu.Lock()
+		if last := cs.writes[len(cs.writes)-1]; last != "POST /api/v1/namespaces" {
+			cs.mu.Unlock()
+			t.Fatalf("Ensure wrote %q after a create answer of another owner", last)
+		}
+		cs.mu.Unlock()
 		// A first allocation, with no binding there, is not pending.
 		b, _ := fixture(t)
 		if err := b.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
