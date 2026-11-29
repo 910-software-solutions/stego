@@ -961,4 +961,69 @@ func TestSealSteps(t *testing.T) {
 			t.Errorf("the upgraded database and the new one differ:\nupgraded:\n%s\nnew:\n%s", strings.Join(upgraded, "\n"), strings.Join(created, "\n"))
 		}
 	})
+
+	// plan gives the plan of a page statement of the seal job or the re-seal job, as the runtime role reads it in the
+	// place of tenant-a, with no sequential scan, no bitmap scan and no sort where the planner has another path. A
+	// page in the order of the uuid primary key has an index path with no sort; a page in the order of a text column
+	// has none, so its plan keeps the sort.
+	plan := func(t *testing.T, reader *sql.DB, statement string, args ...any) string {
+		t.Helper()
+		tx, err := reader.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', 'tenant-a', true), pg_catalog.set_config('enable_seqscan', 'off', true), "+
+			"pg_catalog.set_config('enable_bitmapscan', 'off', true), pg_catalog.set_config('enable_sort', 'off', true)"); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := tx.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+statement, args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN %s: %v", statement, err)
+		}
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			lines = append(lines, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(lines, "\n")
+	}
+	// walks fails when the plan sorts the page or does not read it from the primary key index of vaults.
+	walks := func(t *testing.T, what, got string) {
+		t.Helper()
+		if strings.Contains(got, "Sort") || !strings.Contains(got, "Index") || !strings.Contains(got, "vaults_pkey") {
+			t.Errorf("the plan of %s does not read the page from the primary key index with no sort:\n%s", what, got)
+		}
+	}
+	t.Run("ST-SUP-RC01-OC49-T16 The page statement of the seal job reads the page from the primary key index with no sort", func(t *testing.T) {
+		own, db, reader := base(t)
+		expand(t, own, db)
+		if len(seal.SealColumns) == 0 {
+			t.Fatal("the release of the seals has no seal column")
+		}
+		for _, c := range seal.SealColumns {
+			for _, after := range []any{nil, uuid.NewString()} {
+				walks(t, c.Change, plan(t, reader, c.Select, "tenant-a", after, 100))
+			}
+		}
+	})
+	t.Run("ST-SUP-RC01-OC48-T03 The page statement of the re-seal job reads the page from the primary key index with no sort", func(t *testing.T) {
+		own, db, reader := base(t)
+		expand(t, own, db)
+		if len(seal.ResealColumns) == 0 {
+			t.Fatal("the release of the seals has no re-seal column")
+		}
+		for _, c := range seal.ResealColumns {
+			for _, after := range []any{nil, uuid.NewString()} {
+				walks(t, c.Column, plan(t, reader, c.Select, "tenant-a", "v1:k1", 100, after))
+			}
+		}
+	})
 }
