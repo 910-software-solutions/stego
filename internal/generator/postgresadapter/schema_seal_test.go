@@ -120,7 +120,7 @@ func TestSealSteps(t *testing.T) {
 		sealedColumns := generated(t, files[1], "seal/sealed_columns.go")
 		for _, want := range []string{
 			`{Change: "vault-note-seal", Entity: "Vault", Table: "vaults", Clear: "note", Sealed: "note_sealed", FirstNull: true,`,
-			`Select: "SELECT \"id\"::text, \"note\"::text, \"note_sealed\" FROM public.\"vaults\" WHERE \"tenant_id\" = $1 AND ($2::uuid IS NULL OR \"id\" > $2::uuid) ORDER BY \"id\" LIMIT $3 FOR UPDATE"`,
+			`Select: "SELECT \"id\"::text, \"note\"::text, \"note_sealed\" FROM public.\"vaults\" WHERE \"tenant_id\" = $1 AND ($2::uuid IS NULL OR \"id\" > $2::uuid) ORDER BY public.\"vaults\".\"id\" LIMIT $3 FOR UPDATE"`,
 			`Update: "UPDATE public.\"vaults\" SET \"note_sealed\" = $3 WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid"`,
 			`Column: "note_sealed"`,
 		} {
@@ -361,9 +361,9 @@ func TestRelateSteps(t *testing.T) {
 		relates := generated(t, files[1], "relate/relate_changes.go")
 		for _, want := range []string{
 			`{Change: "payout-tenant-relate", Entity: "Payout", ResourceType: "payout", Relation: "tenant", Subject: command.RelateTenant, SubjectType: "", Resource: false,`,
-			`Select: "SELECT \"id\"::text, NULL::text FROM public.\"payouts\" WHERE \"tenant_id\" = $1 AND ($2::uuid IS NULL OR \"id\" > $2::uuid) ORDER BY \"id\" LIMIT $3 FOR SHARE"`,
+			`Select: "SELECT \"id\"::text, NULL::text FROM public.\"payouts\" WHERE \"tenant_id\" = $1 AND ($2::uuid IS NULL OR \"id\" > $2::uuid) ORDER BY public.\"payouts\".\"id\" LIMIT $3 FOR SHARE"`,
 			`{Change: "payout-approver-relate", Entity: "Payout", ResourceType: "payout", Relation: "approver", Subject: command.RelateField, SubjectType: "user", Resource: false,`,
-			`Select: "SELECT \"id\"::text, \"approver_id\"::text FROM public.\"payouts\" WHERE \"tenant_id\" = $1 AND ($2::uuid IS NULL OR \"id\" > $2::uuid) ORDER BY \"id\" LIMIT $3 FOR SHARE"`,
+			`Select: "SELECT \"id\"::text, \"approver_id\"::text FROM public.\"payouts\" WHERE \"tenant_id\" = $1 AND ($2::uuid IS NULL OR \"id\" > $2::uuid) ORDER BY public.\"payouts\".\"id\" LIMIT $3 FOR SHARE"`,
 		} {
 			if !strings.Contains(relates, want) {
 				t.Errorf("relate_changes.go does not hold %s:\n%s", want, relates)

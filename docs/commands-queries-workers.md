@@ -1778,6 +1778,24 @@ is true in the same tenant only. Give the location only to users who may know
 when the create completed.
 This is the recommendation (a) of the open question ST-SUP-Q206.
 
+### Release notes for runtime v0.215.0
+
+- `query.Spec.Unsearched` gives the columns of the fields of an entity that
+  are out of the search: a string field with `searchable: false`, or with a
+  `max_length` over 500 characters and no `searchable` setting.
+  `Repository.List` refuses a filter condition and an order field on such a
+  column with `query.ErrBadRequest`, before it reads a row. The error names
+  the field and the entity, and holds no value (ST-SUP-RP11-LC24). Before,
+  only the generated list handler refused these fields, so a query fill
+  could filter or order by a column with no search index (security review
+  sec-22, I2).
+- `query.NewEntity` refuses a name in `Unsearched` that is not one of the
+  columns, and keeps its own copy of the list.
+- The query generator of query 1.9.0 and the rest-api generator of rest-api
+  4.46.0 give `Unsearched` to each entity. The views of rest-api keep the
+  scope and the implicit fields of each collection out of it, because the
+  generated list filters on them by itself.
+
 ### Release notes for runtime v0.211.0
 
 - A read of an entity with a `pii` field and a `jsonb` field answers again
@@ -1807,6 +1825,7 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
 - API against v0.209.0: added `query.ColumnType`, its constants and
   `query.Spec.Types`. A hand-written `query.Spec` of an entity with a `pii`
   field must now give `Types`.
+
 
 ### Release notes for runtime v0.208.0
 
