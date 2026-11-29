@@ -137,32 +137,28 @@ func TestEmitted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		job.Interval = 10 * time.Millisecond
-		runs := make(chan error, 16)
-		job.Purged = func(_ int64, err error) {
-			select {
-			case runs <- err:
-			default:
-			}
-		}
+		// The job of the runtime runs its first purge at start; the test waits for that run and does not wait for
+		// PurgeInterval.
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- job.Run(ctx) }()
-		for i := 0; i < 2; i++ {
-			select {
-			case err := <-runs:
-				if err != nil {
-					t.Fatalf("purge run %d: %v", i, err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("purge run %d did not happen", i)
+		deadline := time.Now().Add(10 * time.Second)
+		for job.Runs() < 1 {
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatal("the first purge run did not happen")
 			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n := job.Failures(); n != 0 {
+			cancel()
+			t.Fatalf("the purge job failed %d times", n)
 		}
 		cancel()
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Fatalf("Run after cancel: %v", err)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run after cancel: %v, want context.Canceled", err)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("Run did not stop after cancel")
