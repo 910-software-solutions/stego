@@ -229,11 +229,19 @@ func TestGeneratedHTTPTLSLimits(t *testing.T) {
 	}
 	modes := tlsModes(t)
 	t.Run("ST-SUP-RC10-OC29-T01 A TLS connection gets the same request limits as a plaintext one", func(t *testing.T) {
-		want := map[string]limitOutcome{"headers": {status: http.StatusRequestHeaderFieldsTooLarge}, "body": {status: http.StatusRequestEntityTooLarge}, "slow-header": {closed: true}, "slow-body": {status: http.StatusRequestTimeout}}
+		// The deadlines of the emitted server, which the cases below shorten: a TLS connection gets its handshake
+		// deadline from them (net/http takes the shortest of ReadHeaderTimeout, ReadTimeout and WriteTimeout), so a
+		// client that never ends its handshake is closed at the read header timeout as a silent plaintext client is
+		// (security review sec-39-43, info on PR #43).
+		emitted := stegoHTTPServer(http.NotFoundHandler())
+		if emitted.ReadHeaderTimeout != 5*time.Second || emitted.ReadTimeout != 30*time.Second || emitted.WriteTimeout != 30*time.Second || emitted.IdleTimeout != 60*time.Second || emitted.MaxHeaderBytes != 32<<10 {
+			t.Fatalf("the emitted server has the deadlines %s %s %s %s and %d header bytes, want 5s 30s 30s 1m0s and 32768", emitted.ReadHeaderTimeout, emitted.ReadTimeout, emitted.WriteTimeout, emitted.IdleTimeout, emitted.MaxHeaderBytes)
+		}
+		want := map[string]limitOutcome{"headers": {status: http.StatusRequestHeaderFieldsTooLarge}, "body": {status: http.StatusRequestEntityTooLarge}, "slow-header": {closed: true}, "slow-body": {status: http.StatusRequestTimeout}, "silent": {closed: true}}
 		outcomes := map[string]map[string]limitOutcome{}
 		for _, mode := range modes {
 			outcomes[mode.name] = map[string]limitOutcome{}
-			for _, kind := range []string{"headers", "body", "slow-header", "slow-body"} {
+			for _, kind := range []string{"headers", "body", "slow-header", "slow-body", "silent"} {
 				outcomes[mode.name][kind] = limitRequest(t, mode, kind)
 			}
 		}
@@ -277,12 +285,33 @@ func limitRequest(t *testing.T, mode tlsMode, kind string) limitOutcome {
 	server.ReadTimeout = 500 * time.Millisecond
 	result := make(chan error, 1)
 	go func() { result <- stegoServeHTTP(ctx, mode.wrap(listener), server, time.Second) }()
-	conn, err := mode.dial(listener.Addr().String())
+	dial := mode.dial
+	if kind == "silent" {
+		// A client that opens the connection and sends nothing: no TLS handshake on the TLS listener, no request line
+		// on the plaintext one.
+		dial = func(address string) (net.Conn, error) { return net.DialTimeout("tcp", address, time.Second) }
+	}
+	conn, err := dial(listener.Addr().String())
 	if err != nil {
 		t.Fatal(mode.name, err)
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if kind == "silent" {
+		var outcome limitOutcome
+		if _, err := conn.Read(make([]byte, 1)); err == nil {
+			t.Fatalf("%s silent: the server sent data to a client that sent nothing", mode.name)
+		} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+			t.Fatalf("%s silent: the client deadline expired before the server closed the connection", mode.name)
+		} else {
+			outcome.closed = true
+		}
+		cancel()
+		if err := waitResult(t, result); err != nil {
+			t.Fatal(mode.name, err)
+		}
+		return outcome
+	}
 	request := "GET / HTTP/1.1\r\nHost: test\r\n"
 	switch kind {
 	case "headers":
