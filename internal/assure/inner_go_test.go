@@ -380,7 +380,7 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			}
 		case *ast.CallExpr:
 			sc.calls = append(sc.calls, n)
-			pkg, name := qualified(n.Fun)
+			pkg, name := g.packageCall(n.Fun, sc)
 			id, _ := n.Fun.(*ast.Ident)
 			switch {
 			case id != nil && id.Name == "copy" && len(n.Args) > 0:
@@ -393,10 +393,10 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 				if elementBase(n.Args[0]) != "" || fieldBase(n.Args[0], false) != "" {
 					write(n.Args[0], n)
 				}
-			case g.imported(file, pkg, pkg) && (pkg == "slices" || pkg == "sort") && !sliceReaders[pkg+"."+name] && len(n.Args) > 0:
+			case (pkg == "slices" || pkg == "sort") && !sliceReaders[pkg+"."+name] && len(n.Args) > 0:
 				// slices.Replace, sort.Strings and the like write the elements of their first argument.
 				write(n.Args[0], n)
-			case g.imported(file, pkg, pkg) && (pkg == "slices" || pkg == "sort") && sliceReaders[pkg+"."+name]:
+			case (pkg == "slices" || pkg == "sort") && sliceReaders[pkg+"."+name]:
 			default:
 				// A slice of a name or of a field given to any other call can be written through (security review of
 				// PR #44, N3; sec-47, F4). A name slices or sort that is not the import is such a call (sec-47, F2).
@@ -1007,12 +1007,27 @@ func (g *goScan) messageReader(x ast.Expr, sc *goScope, at token.Pos) bool {
 	return false
 }
 
+// knownPackages are the import paths of the packages whose functions the scan reads, by the name that it reads them
+// by. The scan decides by the path of the import, not by its name (sec-54, M1).
+var knownPackages = map[string]string{"slices": "slices", "sort": "sort", "fmt": "fmt", "os": "os",
+	"filepath": "path/filepath", "path": "path", "localtest": "github.com/910-software-solutions/stego/internal/localtest"}
+
 // packageCall gives the package and the name of a call such as localtest.GoEnv, as qualified does, or "" and "" when
 // the name before the dot is not the name of an import of the file of sc, such as a local variable localtest or slices
-// with a method of the name (sec-47, F2).
+// with a method of the name (sec-47, F2). The package is the name of knownPackages of the path of the import, also
+// when the file imports it under another name, such as sort for the path slices; an import of another path under a
+// name of knownPackages, such as golang.org/x/exp/slices, is "" and "", which the scan does not know (sec-54, M1).
 func (g *goScan) packageCall(fun ast.Expr, sc *goScope) (string, string) {
 	pkg, name := qualified(fun)
 	if pkg == "" || sc == nil || !g.imported(sc.file, pkg, "") {
+		return "", ""
+	}
+	for known, path := range knownPackages {
+		if g.imported(sc.file, pkg, path) {
+			return known, name
+		}
+	}
+	if knownPackages[pkg] != "" {
 		return "", ""
 	}
 	return pkg, name
@@ -1150,8 +1165,8 @@ func localNames(file *ast.File) map[string]bool {
 // the package or a function literal whose parameter at that place is not written (sec-44b, L1). A call that the scan
 // cannot read, such as a function or method of another package, writes.
 func (g *goScan) callWrites(call *ast.CallExpr, i int, sc *goScope) bool {
-	// A qualified name is a package only where the file imports it under that name and declares no local of it, and
-	// a builtin only where no local declaration hides it (sec-47, F2).
+	// A qualified name is a package only where the file imports it under that name and declares no local of it, read
+	// by the path of the import (sec-47, F2; sec-54, M1), and a builtin only where no local declaration hides it.
 	pkg, name := g.packageCall(call.Fun, sc)
 	key := pkg + "." + name
 	if id, ok := call.Fun.(*ast.Ident); ok {
@@ -1160,6 +1175,8 @@ func (g *goScan) callWrites(call *ast.CallExpr, i int, sc *goScope) bool {
 			key = ""
 		}
 	}
+	// A function of slices or sort, by the path of its import (packageCall, sec-54 M1), is read by newScope, which
+	// writes the first argument of each one that sliceReaders does not name.
 	if callReaders[key] || pkg == "slices" || pkg == "sort" {
 		return false
 	}
@@ -2998,6 +3015,72 @@ func TestX(t *testing.T) {
 }`,
 }
 
+// innerGoImportPlants are plants of sec-54 that need imports of their own, as a whole file of the package plant:
+// an import of another package under the name slices, sort or localtest, or of slices under the name sort, is not read
+// as that package (M1, N10, N10b; I1, N9). The check must name exactly one fault in each.
+var innerGoImportPlants = map[string]string{
+	"sec-54 N10 golang.org/x/exp/slices.Replace writes env (the name slices, another path)": `package plant
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/localtest"
+	"golang.org/x/exp/slices"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	slices.Replace(env, 0, 1, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}
+`,
+	"sec-54 N10b import sort \"slices\": sort.Replace writes env": `package plant
+
+import (
+	"os"
+	"os/exec"
+	sort "slices"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/localtest"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	sort.Replace(env, 0, 1, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}
+`,
+	"sec-54 N9 GoEnv of another package imported under the name localtest": `package plant
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+
+	localtest "example.com/fake/localtest"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv()
+	_ = cmd.Run()
+}
+`,
+}
+
 // innerGoBrowserFile is the file of the one exemption of innerGoExempt.
 const innerGoBrowserFile = "internal/compiler/architecture_view_browser_test.go"
 
@@ -3361,6 +3444,11 @@ func TestInnerGoCommandsTakeTheCheckedCache(t *testing.T) {
 	t.Run("ST-STD-LOCAL-R03-T12 Each inner go command of a generator test takes the checked module cache of localtest", func(t *testing.T) {
 		for name, body := range innerGoPlants {
 			if faults := innerGoFaults(plantPackage(body)); len(faults) != 1 {
+				t.Errorf("the scan names %d faults, not 1, in the plant %q: %v", len(faults), name, faults)
+			}
+		}
+		for name, source := range innerGoImportPlants {
+			if faults := innerGoFaults(map[string][]byte{"internal/generator/plant/plant_test.go": []byte(source)}); len(faults) != 1 {
 				t.Errorf("the scan names %d faults, not 1, in the plant %q: %v", len(faults), name, faults)
 			}
 		}
