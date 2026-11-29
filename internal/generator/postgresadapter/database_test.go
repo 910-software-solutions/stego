@@ -32,6 +32,12 @@ var databasePoolTests []byte
 //go:embed testdata/database_tls_test.go
 var databaseTLSTests []byte
 
+//go:embed testdata/private_values_test.go
+var privateValueTests []byte
+
+//go:embed testdata/database_timing_test.go
+var databaseTimingTests []byte
+
 func TestGeneratedDatabaseDriver(t *testing.T)               { testDatabaseModule(t, true) }
 func TestGeneratedDatabasePoolWithoutTelemetry(t *testing.T) { testDatabaseModule(t, false) }
 
@@ -48,18 +54,22 @@ func testDatabaseModule(t *testing.T, traced bool) {
 	}
 	project := t.TempDir()
 	files := []gen.File{file, {Path: "storage/database_tls_test.go", Content: databaseTLSTests}, {Path: "storage/database_pool_test.go", Content: databasePoolTests}, {Path: "tracing/tracing.go", Content: []byte(`package tracing
-import("context";"sync")
+import("context";"sync";"time")
 type Key struct{}
-type Record struct { Call, Outcome string; Value any }
+// Record is one call that the database code reports, with the time from its start to its completion.
+type Record struct { Call, Outcome string; Value any; Start, End time.Time }
 var Events=make(chan Record,128)
 func TraceDatabase(ctx context.Context,call string)(context.Context,func(string)){
  if ctx.Value(Key{})==nil{return ctx,func(string){}}
  var once sync.Once
- return ctx,func(outcome string){once.Do(func(){Events<-Record{call,outcome,ctx.Value(Key{})}})}
+ start:=time.Now()
+ return ctx,func(outcome string){once.Do(func(){Events<-Record{call,outcome,ctx.Value(Key{}),start,time.Now()}})}
 }
 `)}, {Path: "go.mod", Content: []byte("module example.com/dbprobe\ngo 1.25.0\nrequire github.com/jackc/pgx/v5 v5.11.0\n")}}
 	if traced {
-		files = append(files, gen.File{Path: "storage/database_test.go", Content: databaseTests})
+		files = append(files, gen.File{Path: "storage/database_test.go", Content: databaseTests},
+			gen.File{Path: "storage/private_values_test.go", Content: privateValueTests},
+			gen.File{Path: "storage/database_timing_test.go", Content: databaseTimingTests})
 	}
 	for _, f := range files {
 		if !traced && f.Path == "tracing/tracing.go" {
