@@ -142,6 +142,23 @@ func (*Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	return files, &gen.Wiring{}, nil
 }
 
+// ListsTenants tells whether the operation-to-permission table that Generate emits for ctx holds the entry of the
+// tenant list of the operator, which it holds when the schema declares list_tenants on the resource type of the
+// tenant provisioning (ST-SUP-RC27-OC16). The emitted router registers GET <base path>/stego/tenants only then
+// (ST-SUP-RC29-OC15, decision ST-SUP-Q234 (a)).
+func ListsTenants(ctx gen.Context) (bool, error) {
+	p, err := read(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range p.Tenants {
+		if t.Tenant == "list" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // read reads the context into the plan of the emitted code.
 func read(ctx gen.Context) (plan, error) {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {

@@ -285,9 +285,18 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
 		// operation-to-permission table, to Routes, which registers their handlers from those entries.
 		provisionRoute, retireRoute := tenancy.ProvisioningRoutes(svc.BasePath)
-		// The tenant list of the operator: Routes registers it when the schema declares list_tenants, and else its
-		// route answers 404 (ST-SUP-RC27-OC16).
-		for _, route := range []string{provisionRoute, retireRoute, tenancy.ListRoute(svc.BasePath)} {
+		tenantRoutes := []string{provisionRoute, retireRoute}
+		// The tenant list of the operator: main.go forwards its pattern only when the table holds its entry, which it
+		// holds when the schema declares list_tenants; else the router holds no such route and answers 404
+		// (ST-SUP-RC27-OC16, ST-SUP-RC29-OC15, decision ST-SUP-Q234 (a)).
+		listed, err := spicedbauthz.ListsTenants(in.Contexts[authorizationComponent])
+		if err != nil {
+			return nil, ComponentWiring{}, err
+		}
+		if listed {
+			tenantRoutes = append(tenantRoutes, tenancy.ListRoute(svc.BasePath))
+		}
+		for _, route := range tenantRoutes {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
 		}
 	}
