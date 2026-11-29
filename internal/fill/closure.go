@@ -1031,6 +1031,12 @@ func judgeImport(check compiler.FillCheck, contracts []string, fillPackage, path
 		return false, false
 	case underPath(path, fillPackage):
 		return true, !hiddenPath(strings.TrimPrefix(path, fillPackage))
+	case check.Module != "" && underPath(path, strings.TrimSuffix(check.Module, "/")):
+		// Another package of the service's own module, such as a generated package or a package of the project
+		// folder, is no fill module, whatever fill_modules lists: the fill digest counts only the fill folder and
+		// the local fill modules, so a fill that ran it would keep its sign-off when it changed (re-review of PR
+		// #15, beside N1).
+		return false, false
 	case inModules(path, check.FillModules):
 		// A listed module path with no dot in its first element is not a module that a proxy serves, and a reader
 		// can take it for a package of the standard library.

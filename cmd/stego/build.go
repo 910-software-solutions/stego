@@ -114,8 +114,9 @@ func runBuild(args []string) error {
 // apply that wrote its contract (decision on ST-EXT-Q30). The check reads only the revision: no registry and no
 // network, as the build runs offline; plan and apply check each contract digest, which only apply changes. Before
 // the fills, it checks the generated folder once, also for a service that binds only slot fills or no fill
-// (compiler.CheckGeneratedTree).
-func checkBuildFills(module string) error {
+// (compiler.CheckGeneratedTree). The fill digest lists the packages of a fill that reaches a local fill module with
+// goCommand, offline, from the module cache moduleCache that stego build download recorded.
+func checkBuildFills(module, goCommand, moduleCache string) error {
 	// A module that is no STEGO service builds no generated code.
 	if _, err := os.Lstat(filepath.Join(module, "service.yaml")); errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -157,7 +158,9 @@ func checkBuildFills(module string) error {
 	if err != nil {
 		return fmt.Errorf("build: %w", err)
 	}
-	faults, err := fill.RevisionFaults(module, fills, compiler.RevisionFillCheck(module, moduleName, service))
+	check := compiler.RevisionFillCheck(module, moduleName, service)
+	check.Go, check.ModuleCache = goCommand, moduleCache
+	faults, err := fill.RevisionFaults(module, fills, check)
 	if err != nil {
 		return err
 	}

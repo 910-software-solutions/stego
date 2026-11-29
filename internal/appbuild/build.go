@@ -41,8 +41,10 @@ type Options struct {
 	Output      string
 	ModuleCache string
 	// CheckSource checks the module folder of a copy of the source revision before anything is built, such as that
-	// each fill that the declaration binds is qualified (ST-GEN-INV10); an error stops the build. Nil checks nothing.
-	CheckSource func(module string) error
+	// each fill that the declaration binds is qualified (ST-GEN-INV10), with the go command of the build and the
+	// module cache that it records, so that a check that runs go does so offline; an error stops the build. Nil
+	// checks nothing.
+	CheckSource func(module, goCommand, moduleCache string) error
 }
 
 type Artifact struct {
@@ -680,7 +682,7 @@ func Build(ctx context.Context, options Options) (*Record, error) {
 // result folder. A failure removes the folder, so a partial result is never
 // left as a result (ST-BLD-INV15).
 // checkSource extracts the source revision into a new private folder, as each build round does, and gives its module
-// folder to o.CheckSource; the folder goes when the check ends.
+// folder to o.CheckSource, with the go command and the module cache of the build; the folder goes when the check ends.
 func checkSource(ctx context.Context, o Options) error {
 	if o.CheckSource == nil {
 		return nil
@@ -710,7 +712,7 @@ func checkSource(ctx context.Context, o Options) error {
 	if err != nil {
 		return fmt.Errorf("build: the source revision cannot be checked: %w", err)
 	}
-	return o.CheckSource(filepath.Join(snapshot, filepath.FromSlash(o.Module)))
+	return o.CheckSource(filepath.Join(snapshot, filepath.FromSlash(o.Module)), o.Go, o.ModuleCache)
 }
 
 func saveResult(ctx context.Context, output, firstBinary string, result *Record) (err error) {
