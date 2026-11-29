@@ -664,8 +664,8 @@ func TestDispatchPark(t *testing.T) {
 			causes[got["failure_code"]] = got["cause"]
 		}
 		events.mu.Unlock()
-		if causes["poison"] != CauseRefused || causes["attempts-exhausted"] != CauseAttemptsExhausted || len(causes) != 2 {
-			t.Fatalf("the alert events name the causes %v, want refused for poison and attempts_exhausted", causes)
+		if causes["poison"] != CauseRefused || causes["delivery-refused"] != CauseAttemptsExhausted || len(causes) != 2 {
+			t.Fatalf("the alert events name the causes %v, want refused for poison and attempts_exhausted for the last code delivery-refused", causes)
 		}
 		found := collect(t, reader, "outbox.parked")
 		sum, ok := found[0].Data.(metricdata.Sum[int64])

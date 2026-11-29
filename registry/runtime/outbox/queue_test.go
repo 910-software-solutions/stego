@@ -740,8 +740,19 @@ func TestQueuePurge(t *testing.T) {
 		enqueue(t, db, q, fresh)
 		dead, err := deadLetters(t, db, q, MaxBatchSize)
 		if err != nil || len(dead) != 1 || dead[0].ID != doomed.ID || dead[0].Attempts != 3 ||
-			dead[0].ParkedFrom != Dispatching || dead[0].FailureCode != "attempts-exhausted" {
+			dead[0].ParkedFrom != Dispatching || dead[0].FailureCode != "delivery-not-sent" || dead[0].Cause != CauseAttemptsExhausted {
 			t.Fatalf("the dead letters are %+v %v", dead, err)
+		}
+		// A message that a release before the park cause parked has no cause in its row: its failure code is the code of
+		// the park, and the dead letter gives its class.
+		if result, err := admin(t, db).ExecContext(ctx, `UPDATE stego_outbox.messages SET park_cause = NULL, failure_code = 'attempts-exhausted' WHERE id = $1`, doomed.ID); err != nil {
+			t.Fatal(err)
+		} else if n, _ := result.RowsAffected(); n != 1 {
+			t.Fatalf("the update of the parked row changed %d rows", n)
+		}
+		if dead, err := deadLetters(t, db, q, MaxBatchSize); err != nil || len(dead) != 1 || dead[0].FailureCode != "attempts-exhausted" ||
+			dead[0].Cause != CauseAttemptsExhausted {
+			t.Fatalf("the dead letter of an earlier park is %+v %v", dead, err)
 		}
 		removed, err := w.Purge(ctx, MaxBatchSize, time.Minute)
 		if err != nil || removed != 1 {

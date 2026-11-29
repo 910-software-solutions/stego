@@ -609,6 +609,13 @@ func (p *partner) handle(_ context.Context, _ *sql.Tx, d outbox.Delivery) error 
 	return nil
 }
 
+// tried gives the number of failed attempts of the partner for the key, a tenant ID and a resource key.
+func (p *partner) tried(key string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts[key]
+}
+
 func (p *partner) got() ([]string, []map[string]int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -711,6 +718,36 @@ func TestDeadLetters(t *testing.T) {
 				AND table_name = 'messages' AND column_name = $1`, column) != "1" {
 				t.Fatalf("the queue table has no column %s", column)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RC18-OC26-T02 An exhausted message is parked in the queue table and listed once as a dead letter", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		p := newPartner("t1/a")
+		failed := e.enqueue("t1", "a", "a1")
+		e.enqueue("t1", "b", "b1")
+		e.runPartner(p, func() bool {
+			got, _ := p.got()
+			return len(got) == 1 && e.messages("state = 'parked'") == "1"
+		})
+		if got, _ := p.got(); len(got) != 1 || got[0] != "t1/b/b1" {
+			t.Fatalf("the partner got %v, want the message of key b", got)
+		}
+		if n := p.tried("t1/a"); n != 4 {
+			t.Fatalf("the failing message had %d attempts, want 4", n)
+		}
+		dead := e.deadLetters("t1")
+		if len(dead) != 1 {
+			t.Fatalf("the dead letters are %+v, want one", dead)
+		}
+		d := dead[0]
+		if d.ID != failed || d.Destination != "partner" || d.ResourceKey != "a" || d.Kind != "a1" || d.FailureCode != sinkDown ||
+			d.Cause != outbox.CauseAttemptsExhausted || d.ParkedFrom == "" || d.ParkedFrom == outbox.Parked || d.Attempts != 4 {
+			t.Fatalf("the dead letter is %+v, want message %s of partner, key a, the state it left, %s and the cause attempts_exhausted", d, failed, sinkDown)
+		}
+		if got := e.messages(fmt.Sprintf("id = '%s' AND state = 'parked' AND failure_code = '%s' AND parked_from = '%s'", failed, sinkDown, d.ParkedFrom)); got != "1" {
+			t.Fatal("the dead letter is not the parked row of the queue table")
 		}
 	})
 

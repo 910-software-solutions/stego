@@ -401,7 +401,7 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 			if n <= FreeConflicts {
 				c.attempts = -1
 			} else if w.exhausted(d, reg) {
-				w.park(ctx, d, reg, change{conflict: true, failureCode: "attempts-exhausted"})
+				w.park(ctx, d, reg, change{conflict: true, failureCode: result.failureCode, cause: CauseAttemptsExhausted})
 				return
 			}
 			w.finish(ctx, d, reg, Pending, c)
@@ -409,7 +409,9 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 		}
 		w.deliveryFailures.Add(1)
 		if w.exhausted(d, reg) {
-			w.park(ctx, d, reg, change{failureCode: "attempts-exhausted"})
+			// The dead letter keeps the last code of the handler; the cause class says that the attempts ran out
+			// (ST-SUP-RP01-LC16, ST-SUP-Q233).
+			w.park(ctx, d, reg, change{failureCode: result.failureCode, cause: CauseAttemptsExhausted})
 			return
 		}
 		w.finish(ctx, d, reg, Pending, change{delay: w.retryDelay(d.Attempts), failureCode: result.failureCode})
@@ -436,7 +438,12 @@ func (w *Worker) afterUnknown(ctx context.Context, d Delivery, reg Destination) 
 			return
 		}
 		if w.exhausted(d, reg) {
-			w.park(ctx, d, reg, change{failureCode: "attempts-exhausted"})
+			// The message keeps the code of its last attempt, whose outcome is unknown (ST-SUP-RP01-LC16).
+			code := d.FailureCode
+			if code == "" {
+				code = "outcome-unknown"
+			}
+			w.park(ctx, d, reg, change{failureCode: code, cause: CauseAttemptsExhausted})
 			return
 		}
 		sent := w.now()

@@ -115,7 +115,9 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 		{"dispatched_at", "timestamp with time zone"}, {"parked_from", "text"}, {"parked_at", "timestamp with time zone"},
 		{"done_at", "timestamp with time zone"}, {"resolved_by", "text"}, {"resolved_at", "timestamp with time zone"}, {"resolution", "text"},
 		// The source position of a message of the Kafka inbox and its place (ST-SUP-RP01-LC03, ST-SUP-RP01-LC35).
-		{"source_partition", "integer"}, {"source_offset", "bigint"}, {"place", "bigint"}} {
+		{"source_partition", "integer"}, {"source_offset", "bigint"}, {"place", "bigint"},
+		// The cause class of a park (ST-SUP-RP01-LC16).
+		{"park_cause", "text"}} {
 		columns = append(columns, manifest.Column{Name: c[0], Type: c[1]})
 	}
 	// The defaults of the migration; an enqueue leaves these columns out.
@@ -149,6 +151,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 		check("messages_lookups_check", "CHECK ((lookups >= 0))"),
 		check("messages_origin_check", "CHECK ((octet_length(origin) <= 255))"),
 		check("messages_outgoing_key_check", "CHECK (((octet_length(outgoing_key) >= 1) AND (octet_length(outgoing_key) <= 255)))"),
+		check("messages_park_cause_check", "CHECK ((park_cause = ANY (ARRAY['refused'::text, 'not_understood'::text, 'attempts_exhausted'::text, 'lookups_exhausted'::text, 'outcome_unknown'::text, 'tenant_not_active'::text])))"),
 		check("messages_parked_from_check", "CHECK ((parked_from = ANY (ARRAY['dispatching'::text, 'outcome_unknown'::text, 'reconciling'::text])))"),
 		check("messages_payload_check", "CHECK (((octet_length(payload) >= 1) AND (octet_length(payload) <= 1048576)))"),
 		check("messages_principal_check", "CHECK ((octet_length(principal) <= 255))"),
@@ -247,7 +250,7 @@ var relayResults = map[string]string{
 var relayFunctions = []string{
 	"stego_outbox.claim(timestamptz, integer, uuid, bigint)",
 	"stego_outbox.claim_destination(timestamptz, integer, uuid, bigint, text)",
-	"stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)",
+	"stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)",
 	"stego_outbox.release(timestamptz, uuid, uuid, bigint, text)",
 	"stego_outbox.purge_parked(timestamptz, integer, bigint, jsonb)",
 	"stego_outbox.purge_done(timestamptz, integer, bigint)",
@@ -318,6 +321,8 @@ CREATE TABLE IF NOT EXISTS stego_outbox.messages (
 	failure_code text NOT NULL DEFAULT '' CHECK (octet_length(failure_code) <= 128),
 	parked_from text CHECK (parked_from IN ('dispatching', 'outcome_unknown', 'reconciling')),
 	parked_at timestamptz,
+	park_cause text CONSTRAINT messages_park_cause_check CHECK (park_cause IN ('refused', 'not_understood', 'attempts_exhausted',
+		'lookups_exhausted', 'outcome_unknown', 'tenant_not_active')),
 	done_at timestamptz,
 	resolved_by text CHECK (octet_length(resolved_by) <= 255),
 	resolved_at timestamptz,
@@ -354,6 +359,21 @@ BEGIN
 	IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute AS a WHERE a.attrelid = 'stego_outbox.messages'::regclass
 		AND a.attname = 'idempotent' AND NOT a.attisdropped) THEN
 		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS idempotent boolean NOT NULL DEFAULT false;
+	END IF;
+END $do$;
+
+-- A queue of an earlier migration gets the column park_cause, the cause class of a park (ST-SUP-RP01-LC16): a
+-- nullable column with no default, which changes no row. A message that an earlier release parked keeps it NULL, and
+-- DeadLetters gives it the class of its failure code. The catalog is read first, so a run that changes nothing takes
+-- no lock on the queue.
+DO $do$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute AS a WHERE a.attrelid = 'stego_outbox.messages'::regclass
+		AND a.attname = 'park_cause' AND NOT a.attisdropped) THEN
+		PERFORM pg_catalog.set_config('lock_timeout', '1s', true);
+		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS park_cause text CONSTRAINT messages_park_cause_check
+			CHECK (park_cause IN ('refused', 'not_understood', 'attempts_exhausted', 'lookups_exhausted', 'outcome_unknown',
+				'tenant_not_active'));
 	END IF;
 END $do$;
 
@@ -593,9 +613,19 @@ BEGIN
 END
 $fn$;
 
+-- The move of an earlier migration has no park cause. It is dropped, so the schema holds one move only; a worker of
+-- the earlier release that calls it with twelve arguments gets the move with the cause '' (ST-SUP-RP01-LC16).
+DO $do$ BEGIN
+	IF pg_catalog.to_regprocedure('stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)') IS NOT NULL THEN
+		DROP FUNCTION stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint);
+	END IF;
+END $do$;
+
+-- p_cause is the cause class of a move to parked (ST-SUP-RP01-LC16), or '' for the class of the failure code. A move
+-- to another state keeps no cause.
 CREATE OR REPLACE FUNCTION stego_outbox.move(p_now timestamptz, p_id uuid, p_token uuid, p_from text, p_to text,
 	p_delay_ms bigint, p_due timestamptz, p_attempts bigint, p_conflict boolean, p_lookup boolean, p_code text,
-	p_lease_ms bigint)
+	p_lease_ms bigint, p_cause text DEFAULT '')
 RETURNS TABLE (r_result text, r_state text, r_delay double precision, r_attempts bigint, r_conflicts bigint,
 	r_lookups bigint)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -619,6 +649,10 @@ BEGIN
 	IF p_code IS NULL OR p_code !~ '^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})?$' THEN
 		RAISE EXCEPTION 'outbox: the failure code is not a short label';
 	END IF;
+	IF p_cause IS NULL OR p_cause NOT IN ('', 'refused', 'not_understood', 'attempts_exhausted', 'lookups_exhausted',
+		'outcome_unknown', 'tenant_not_active') THEN
+		RAISE EXCEPTION 'outbox: the park cause is not a cause class';
+	END IF;
 	IF NOT EXISTS (SELECT 1 FROM (VALUES ('pending', 'dispatching'), ('dispatching', 'done'),
 		('dispatching', 'pending'), ('dispatching', 'outcome_unknown'), ('dispatching', 'parked'),
 		('outcome_unknown', 'dispatching'), ('outcome_unknown', 'reconciling'), ('outcome_unknown', 'parked'),
@@ -638,6 +672,7 @@ BEGIN
 		failure_code = p_code,
 		parked_from = CASE WHEN p_to = 'parked' THEN p_from END,
 		parked_at = CASE WHEN p_to = 'parked' THEN v_now END,
+		park_cause = CASE WHEN p_to = 'parked' THEN NULLIF(p_cause, '') END,
 		done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END
 	WHERE m.id = p_id AND m.lease_token = p_token AND m.lease_until > v_now AND m.state = p_from
 		AND (v_tenant IS NULL OR m.tenant_id = v_tenant)
@@ -724,7 +759,7 @@ BEGIN
 	END IF;
 	RETURN QUERY
 	UPDATE stego_outbox.messages AS m SET state = p_to, resolution = p_resolution, resolved_by = p_by,
-		resolved_at = v_now, parked_from = NULL, parked_at = NULL, available_at = v_now, failure_code = '',
+		resolved_at = v_now, parked_from = NULL, parked_at = NULL, park_cause = NULL, available_at = v_now, failure_code = '',
 		conflicts = 0, lookups = 0, done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END
 	WHERE m.id = p_id AND m.state = 'parked' AND m.tenant_id = v_tenant
 	RETURNING v_now, pg_catalog.date_part('epoch', v_now - m.created_at)::float8;
@@ -839,9 +874,9 @@ BEGIN
 	RETURN QUERY
 	UPDATE stego_outbox.messages AS x SET state = 'pending', attempts = 0, failure_code = '', resolution = 'not_acted',
 		resolved_by = p_by, resolved_at = v_now, parked_from = NULL,
-		parked_at = NULL, available_at = v_now, conflicts = 0, lookups = 0
+		parked_at = NULL, park_cause = NULL, available_at = v_now, conflicts = 0, lookups = 0
 	WHERE x.tenant_id = v_tenant AND x.destination = v_destination AND x.resource_key = v_key
-		AND x.state = 'parked' AND x.failure_code = 'poison'
+		AND x.state = 'parked' AND x.failure_code = 'poison' AND COALESCE(x.park_cause, 'refused') = 'refused'
 		AND (COALESCE(x.place, x.sequence), COALESCE(x.source_offset, -1), x.sequence) > (v_place, v_offset, v_sequence)
 	RETURNING x.id, x.group_id;
 END
@@ -890,7 +925,7 @@ BEGIN
 	FOREACH f IN ARRAY ARRAY[
 		'stego_outbox.claim(timestamptz, integer, uuid, bigint)',
 		'stego_outbox.claim_destination(timestamptz, integer, uuid, bigint, text)',
-		'stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)',
+		'stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)',
 		'stego_outbox.release(timestamptz, uuid, uuid, bigint, text)',
 		'stego_outbox.purge_parked(timestamptz, integer, bigint, jsonb)',
 		'stego_outbox.purge_done(timestamptz, integer, bigint)',
@@ -1382,12 +1417,17 @@ func (q *Queue) move(ctx context.Context, tx *sql.Tx, receipt *Receipt, to State
 	if c.dueAt != nil {
 		due = *c.dueAt
 	}
+	// A park stores its cause class beside the failure code, so the dead letter gives both (ST-SUP-RP01-LC16).
+	cause := ""
+	if to == Parked {
+		cause = parkCause(c)
+	}
 	var result, state string
 	var seconds sql.NullFloat64
 	var m moved
-	err := db.QueryRowContext(ctx, `SELECT * FROM stego_outbox.move($1::timestamptz, $2::uuid, $3::uuid, $4::text, $5::text, $6::bigint, $7::timestamptz, $8::bigint, $9::boolean, $10::boolean, $11::text, $12::bigint)`,
+	err := db.QueryRowContext(ctx, `SELECT * FROM stego_outbox.move($1::timestamptz, $2::uuid, $3::uuid, $4::text, $5::text, $6::bigint, $7::timestamptz, $8::bigint, $9::boolean, $10::boolean, $11::text, $12::bigint, $13::text)`,
 		q.now(), receipt.ID, receipt.Token, string(receipt.State), string(to), c.delay.Milliseconds(), due, c.attempts,
-		c.conflict, c.lookup, c.failureCode, c.lease.Milliseconds()).Scan(&result, &state, &seconds, &m.attempts,
+		c.conflict, c.lookup, c.failureCode, c.lease.Milliseconds(), cause).Scan(&result, &state, &seconds, &m.attempts,
 		&m.conflicts, &m.lookups)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, moved{}, nil
@@ -1499,7 +1539,9 @@ func (q *Queue) Blocked(ctx context.Context, limit int) ([]BlockedMessage, error
 	return blocked, nil
 }
 
-// DeadLetter is one parked message that waits for a person (ST-SUP-RP01-LC16). It holds no payload.
+// DeadLetter is one parked message that waits for a person (ST-SUP-RP01-LC16). It holds no payload. FailureCode is
+// the failure code of the message's last attempt, which is the code of the handler also when the attempts ran out, and
+// Cause is the cause class of the park, one of ParkCauses.
 type DeadLetter struct {
 	ID          uuid.UUID
 	Destination string
@@ -1508,6 +1550,7 @@ type DeadLetter struct {
 	ParkedFrom  State
 	Attempts    int64
 	FailureCode string
+	Cause       string
 	CreatedAt   time.Time
 	ParkedAt    time.Time
 }
@@ -1526,7 +1569,7 @@ func (q *Queue) DeadLetters(ctx context.Context, tx *sql.Tx, limit int) ([]DeadL
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	rows, err := tx.QueryContext(ctx, `SELECT id, destination, resource_key, kind, parked_from, attempts,
-		failure_code, created_at, parked_at
+		failure_code, COALESCE(park_cause, ''), created_at, parked_at
 		FROM stego_outbox.messages WHERE state = 'parked' ORDER BY sequence LIMIT $1`, limit)
 	if err != nil {
 		return nil, canceled(ctx, err)
@@ -1537,10 +1580,14 @@ func (q *Queue) DeadLetters(ctx context.Context, tx *sql.Tx, limit int) ([]DeadL
 		var item DeadLetter
 		var from string
 		if err := rows.Scan(&item.ID, &item.Destination, &item.ResourceKey, &item.Kind, &from, &item.Attempts,
-			&item.FailureCode, &item.CreatedAt, &item.ParkedAt); err != nil {
+			&item.FailureCode, &item.Cause, &item.CreatedAt, &item.ParkedAt); err != nil {
 			return nil, canceled(ctx, err)
 		}
 		item.ParkedFrom = State(from)
+		if item.Cause == "" {
+			// A message that a release before the column park_cause parked: its failure code is the code of the park.
+			item.Cause = parkCause(change{failureCode: item.FailureCode})
+		}
 		dead = append(dead, item)
 	}
 	if err := rows.Err(); err != nil {

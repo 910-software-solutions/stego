@@ -263,7 +263,7 @@ func TestGeneratedRuntimeOutbox(t *testing.T) {
 		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
 	}
 	for _, id := range []string{"ST-SUP-RC18-OC30-T01", "ST-SUP-RC18-OC30-T02", "ST-SUP-RC18-OC30-T03", "ST-SUP-RC18-OC30-T04", "ST-SUP-RC18-OC30-T07", "ST-SUP-RC18-OC11-T01",
-		"ST-SUP-RC18-OC26-T01", "ST-SUP-RC18-OC26-T03", "ST-SUP-RC18-OC28-T03"} {
+		"ST-SUP-RC18-OC26-T01", "ST-SUP-RC18-OC26-T02", "ST-SUP-RC18-OC26-T03", "ST-SUP-RC18-OC28-T03"} {
 		t.Run(id, func(t *testing.T) {
 			s.t = t
 			s.run(id)
