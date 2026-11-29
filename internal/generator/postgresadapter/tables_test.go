@@ -37,6 +37,9 @@ var dropStepsTests []byte
 //go:embed testdata/seal_steps_test.go
 var sealStepsTests []byte
 
+//go:embed testdata/relate_steps_test.go
+var relateStepsTests []byte
+
 //go:embed testdata/long_text_steps_test.go
 var longTextStepsTests []byte
 
@@ -213,7 +216,9 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		{sealSteps("sealc", "sealctenancy", true), "sealc_access.json"},
 		{notesBefore("notesbase", "notesbasetenancy"), "notesbase_access.json"}, {notesUpgrade("notesup", "notesuptenancy"), "notesup_access.json"},
 		{notesContract("notesupc", "notesupctenancy"), "notesupc_access.json"},
-		{notesFresh("notesfresh", "notesfreshtenancy"), "notesfresh_access.json"}} {
+		{notesFresh("notesfresh", "notesfreshtenancy"), "notesfresh_access.json"},
+		{relateService("relate", "relatetenancy", types.SchemaChange{ID: "payout-tenant-relate", Kind: "relate", Entity: "Payout", Relation: "tenant"},
+			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}} {
 		// The adapter names the roles of the tenancy component in the migration of a step.
 		service.ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: roles}
 		files, wiring, err := new(postgresadapter.Generator).Generate(service.ctx)
@@ -244,7 +249,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string][]byte{"tables_test.go": tablesTests, "table_steps_test.go": tableStepsTests, "relax_steps_test.go": relaxStepsTests, "drop_steps_test.go": dropStepsTests,
-		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests} {
+		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -650,6 +655,9 @@ func TestTables(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC48-T03 The page statement of the re-seal job reads the page from the primary key index with no sort", func(t *testing.T) {
 		onSeal(t, "ST-SUP-RC01-OC48-T03")
+	})
+	t.Run("ST-SUP-RC01-OC52-T03 The page statement of the relate job reads the page from the primary key index with no sort", func(t *testing.T) {
+		passedIn(t, passed, log, "TestRelatePlans", "ST-SUP-RC01-OC52-T03")
 	})
 	t.Run("ST-SUP-RC01-OC39-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC39-T01") })
 	t.Run("ST-SUP-RC01-OC24-T03 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC24-T03") })
