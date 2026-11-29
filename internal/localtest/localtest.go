@@ -75,16 +75,51 @@ const PostgresImage = "docker.io/library/postgres@sha256:d3e1620b530c944afa6e887
 // gives its superuser URL, its pinned image and the initdb arguments that give it its own server settings.
 type PostgresVersion struct{ Variable, Image, InitdbArgs string }
 
-// PostgresVersions are the servers of the version tests (ST-SUP-RC19-OC18-T01, T03, ST-SUP-Q229): PostgreSQL 16 and
+// postgresVersions are the servers of the version tests (ST-SUP-RC19-OC18-T01, T03, ST-SUP-Q229): PostgreSQL 16 and
 // the newest major version, with data checksums on and off, and PostgreSQL 15, which the lifecycle refuses. Each
 // image is the alpine image of its version by digest, the image of the services of the postgres-provisioning CI job.
-var PostgresVersions = []PostgresVersion{
+// The list is an array that no other package can change: PostgresVersions gives a copy (sec-45 L2).
+var postgresVersions = [...]PostgresVersion{
 	{Variable: "STEGO_TEST_POSTGRES16_DSN", InitdbArgs: "--data-checksums", // postgres:16.16-alpine
 		Image: "docker.io/library/postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"},
 	{Variable: "STEGO_TEST_POSTGRES_NEWEST_DSN", InitdbArgs: "--no-data-checksums", // postgres:19.0-alpine
 		Image: "docker.io/library/postgres@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f"},
 	{Variable: "STEGO_TEST_POSTGRES15_DSN", // postgres:15.20-alpine
 		Image: "docker.io/library/postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d"},
+}
+
+// PostgresVersions gives a copy of the servers of the version tests. A change to the copy changes no server that
+// PostgresVersionsEnv starts.
+func PostgresVersions() []PostgresVersion {
+	return append([]PostgresVersion(nil), postgresVersions[:]...)
+}
+
+// pinnedPostgres is the form of each image of the version tests: the official PostgreSQL image, by digest only.
+var pinnedPostgres = regexp.MustCompile(`^docker\.io/library/postgres@sha256:[0-9a-f]{64}$`)
+
+// checkPostgresVersions refuses a list that gives other than the three fixed variables, each one time, an image
+// that is not pinned by digest, or other initdb arguments. The environment entries of PostgresVersionsEnv are then
+// only server addresses (the inner-go allow-list trusts this), and each container is of a pinned image.
+func checkPostgresVersions(versions []PostgresVersion) error {
+	variables := map[string]bool{"STEGO_TEST_POSTGRES16_DSN": false, "STEGO_TEST_POSTGRES_NEWEST_DSN": false, "STEGO_TEST_POSTGRES15_DSN": false}
+	for _, version := range versions {
+		if seen, fixed := variables[version.Variable]; !fixed || seen {
+			return fmt.Errorf("the version tests give the variable %q, which is not one of the fixed names, or give it two times", version.Variable)
+		}
+		variables[version.Variable] = true
+		if !pinnedPostgres.MatchString(version.Image) {
+			return fmt.Errorf("the image %q of %s is not the PostgreSQL image by digest", version.Image, version.Variable)
+		}
+		if version.InitdbArgs != "" && version.InitdbArgs != "--data-checksums" && version.InitdbArgs != "--no-data-checksums" {
+			return fmt.Errorf("the initdb arguments %q of %s are not a data checksums setting", version.InitdbArgs, version.Variable)
+		}
+	}
+	for variable, seen := range variables {
+		if !seen {
+			return fmt.Errorf("the version tests do not give the variable %s", variable)
+		}
+	}
+	return nil
 }
 
 // SpiceDBImage is the pinned SpiceDB image of the local stand-in: version 1.57.0 at its digest, the image of the
@@ -204,37 +239,39 @@ func startPostgres() {
 	failWhy = "start the PostgreSQL container: " + strings.Join(errs, "; then: ")
 }
 
-// PostgresVersionsEnv gives the environment entries that hand the servers of PostgresVersions to the tests of a
+// PostgresVersionsEnv gives the environment entries that hand the servers of postgresVersions to the tests of a
 // generated module, and STEGO_REQUIRE_POSTGRES_VERSIONS=1, so that such a test fails, never skips, when it finds no
 // server. A variable that is set names an existing server, and no container starts for it; for each other one, a
 // container of its image starts the first time a test of the binary asks. It fails the test with the reason when a
 // server cannot start.
 func PostgresVersionsEnv(t testing.TB) []string {
 	t.Helper()
-	versionsOnce.Do(startPostgresVersions)
+	versionsOnce.Do(func() { versionsEnv, versionsWhy = startPostgresVersions(postgresVersions[:]) })
 	if versionsWhy != "" {
 		t.Fatal("localtest: " + versionsWhy)
 	}
 	return versionsEnv
 }
 
-// startPostgresVersions finds or starts each server of PostgresVersions. It sets versionsEnv, or versionsWhy.
-func startPostgresVersions() {
+// startPostgresVersions finds or starts each server of the versions after checkPostgresVersions accepts them. It
+// gives the environment entries, or the reason why there are none.
+func startPostgresVersions(versions []PostgresVersion) ([]string, string) {
+	if err := checkPostgresVersions(versions); err != nil {
+		return nil, err.Error()
+	}
 	env := []string{"STEGO_REQUIRE_POSTGRES_VERSIONS=1"}
-	for _, version := range PostgresVersions {
+	for _, version := range versions {
 		if value := os.Getenv(version.Variable); value != "" {
 			if u, err := url.Parse(value); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
-				versionsWhy = version.Variable + " must be a postgres:// URL"
-				return
+				return nil, version.Variable + " must be a postgres:// URL"
 			}
 			env = append(env, version.Variable+"="+value)
 			continue
 		}
 		found := containerTools()
 		if len(found) == 0 {
-			versionsWhy = "neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one, or set " +
+			return nil, "neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one, or set " +
 				version.Variable + " to a local server"
-			return
 		}
 		var errs []string
 		got := ""
@@ -248,12 +285,11 @@ func startPostgresVersions() {
 			errs = append(errs, err.Error())
 		}
 		if got == "" {
-			versionsWhy = "start the PostgreSQL container of " + version.Variable + ": " + strings.Join(errs, "; then: ")
-			return
+			return nil, "start the PostgreSQL container of " + version.Variable + ": " + strings.Join(errs, "; then: ")
 		}
 		env = append(env, version.Variable+"="+got)
 	}
-	versionsEnv = env
+	return env, ""
 }
 
 // runPostgres starts the container of PostgresImage with the tool, as runPostgresImage does.
