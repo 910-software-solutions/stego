@@ -35,7 +35,8 @@ import (
 // localtest.GoEnv or localtest.FillEnv, a call of a function of the package that returns one, or a variable, a
 // parameter or a field whose every value is one (a field by its name: each value that the package gives a field of
 // that name). An append to it is a fault. Each entry that a call of GoEnv adds must be read: a string, a
-// concatenation that starts with a string, localtest.PostgresEnv, nil, a call of a function of the package that gives
+// concatenation that starts with a string, localtest.PostgresEnv or PostgresVersionsEnv (each gives only server
+// addresses and STEGO_REQUIRE_ entries), nil, a call of a function of the package that gives
 // one, or a variable, field or parameter whose every value is one; and it must not set a go setting that GoEnv sets
 // (innerGoSettings), except an entry of innerGoAllowed and the GOWORK entry of localtest.RuntimeWorkspace, whose work
 // file it checks.
@@ -796,7 +797,7 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 		return ""
 	case *ast.CallExpr:
 		pkg, name := qualified(v.Fun)
-		if pkg == "localtest" && name == "PostgresEnv" {
+		if pkg == "localtest" && (name == "PostgresEnv" || name == "PostgresVersionsEnv") {
 			return ""
 		}
 		// A copy of a slice holds its entries (sec-8 F3).

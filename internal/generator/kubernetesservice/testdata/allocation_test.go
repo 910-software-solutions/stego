@@ -528,13 +528,10 @@ func TestAllocationRecoversForegroundBindingDeletion(t *testing.T) {
 			if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
 				t.Fatal("binding removal must be observed", err)
 			}
-			// A profile binding written again is pending once more. Without a
-			// present proof binding, Ensure cannot tell a removed binding from
-			// a first allocation, so the proof mode is not pending.
-			if mode != "proof" {
-				if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
-					t.Fatal("a binding written again must be observed", err)
-				}
+			// A binding written again into a namespace that existed before the
+			// call is pending once more, the proof binding too (ST-SUP-Q228 (b)).
+			if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+				t.Fatal("a binding written again must be observed", err)
 			}
 			if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 				t.Fatal("foreground binding did not recover", err)
@@ -904,6 +901,59 @@ func TestAllocationPendingUntilComplete(t *testing.T) {
 		defer s.mu.Unlock()
 		if !kube.Contains(s.objects[path], binding) || kube.String(s.objects[path], "metadata", "deletionTimestamp") != "" {
 			t.Fatal("the binding is not present and active after the pending calls")
+		}
+		proofPath := "/apis/rbac.authorization.k8s.io/v1/namespaces/" + name + "/rolebindings/stego-" + a.marker + "-proof"
+		if s.objects[proofPath] == nil {
+			t.Fatal("the proof binding is missing after Ensure:", proofPath)
+		}
+		// ST-SUP-Q228 (b): the proof binding and a declared binding are both absent.
+		delete(s.objects, path)
+		delete(s.objects, proofPath)
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			s.mu.Lock()
+			t.Fatalf("proof and binding absent from an existing namespace: %v", err)
+		}
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			s.mu.Lock()
+			t.Fatalf("every binding present again: %v", err)
+		}
+		s.mu.Lock()
+		if s.objects[path] == nil || s.objects[proofPath] == nil {
+			t.Fatal("the bindings are not written again")
+		}
+		// Only the proof binding is absent.
+		delete(s.objects, proofPath)
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			s.mu.Lock()
+			t.Fatalf("proof binding absent from an existing namespace: %v", err)
+		}
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			s.mu.Lock()
+			t.Fatalf("proof binding present again: %v", err)
+		}
+		s.mu.Lock()
+	})
+	t.Run("ST-SUP-RC26-OC03-T02 An interrupted first allocation is pending once", func(t *testing.T) {
+		a, s := fixture(t)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		// Keep only the namespace: the first call stopped after the namespace write.
+		s.mu.Lock()
+		for path := range s.objects {
+			if strings.Contains(path, "/rolebindings/") || strings.HasPrefix(path, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/") {
+				delete(s.objects, path)
+			}
+		}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("every binding absent from an existing namespace: %v", err)
+		}
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatalf("every binding present: %v", err)
 		}
 	})
 	t.Run("ST-SUP-RC26-OC03-T04 A worker checks an allocation's identity without a write", func(t *testing.T) {

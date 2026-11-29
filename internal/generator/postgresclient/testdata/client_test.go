@@ -148,6 +148,84 @@ func sqlFixture(t *testing.T) Options {
 		}
 		t.Skip("set STEGO_TEST_POSTGRES_DSN")
 	}
+	return sqlProxy(t, dsn, nil)
+}
+
+// statementLog keeps each statement that a client sends through sqlProxy: the text of each simple Query and each
+// Parse message, and the parameters of each startup message.
+type statementLog struct {
+	mu         sync.Mutex
+	statements []string
+	startups   []map[string]string
+}
+
+func (l *statementLog) snapshot() ([]string, []map[string]string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.statements...), append([]map[string]string(nil), l.startups...)
+}
+
+// frontendParser reads the frontend messages of one connection after its TLS handshake.
+type frontendParser struct {
+	log     *statementLog
+	buf     []byte
+	started bool
+}
+
+func (p *frontendParser) Write(b []byte) (int, error) {
+	p.buf = append(p.buf, b...)
+	for {
+		if !p.started {
+			if len(p.buf) < 8 {
+				break
+			}
+			n := int(binary.BigEndian.Uint32(p.buf))
+			if n < 8 || len(p.buf) < n {
+				break
+			}
+			params := map[string]string{}
+			fields := strings.Split(string(p.buf[8:n]), "\x00")
+			for i := 0; i+1 < len(fields); i += 2 {
+				if fields[i] != "" {
+					params[fields[i]] = fields[i+1]
+				}
+			}
+			p.log.mu.Lock()
+			p.log.startups = append(p.log.startups, params)
+			p.log.mu.Unlock()
+			p.buf, p.started = p.buf[n:], true
+			continue
+		}
+		if len(p.buf) < 5 {
+			break
+		}
+		n := int(binary.BigEndian.Uint32(p.buf[1:5]))
+		if n < 4 || len(p.buf) < 1+n {
+			break
+		}
+		kind, body := p.buf[0], string(p.buf[5:1+n])
+		query, found := "", false
+		switch kind {
+		case 'Q':
+			query, found = strings.TrimSuffix(body, "\x00"), true
+		case 'P':
+			if _, rest, ok := strings.Cut(body, "\x00"); ok {
+				query, _, found = strings.Cut(rest, "\x00")
+			}
+		}
+		if found {
+			p.log.mu.Lock()
+			p.log.statements = append(p.log.statements, query)
+			p.log.mu.Unlock()
+		}
+		p.buf = p.buf[1+n:]
+	}
+	return len(b), nil
+}
+
+// sqlProxy relays verified TLS to the server of dsn. With a log, it also keeps each frontend statement.
+func sqlProxy(t *testing.T, dsn string, log *statementLog) Options {
+	t.Helper()
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +272,11 @@ func sqlFixture(t *testing.T) Options {
 				defer upstream.Close()
 				_ = upstream.SetDeadline(time.Now().Add(45 * time.Second))
 				done := make(chan struct{})
-				go func() { _, _ = io.Copy(upstream, secure); upstream.Close(); close(done) }()
+				var frontend io.Writer = upstream
+				if log != nil {
+					frontend = io.MultiWriter(upstream, &frontendParser{log: log})
+				}
+				go func() { _, _ = io.Copy(frontend, secure); upstream.Close(); close(done) }()
 				_, _ = io.Copy(secure, upstream)
 				conn.Close()
 				<-done

@@ -617,8 +617,11 @@ func sealColumns(ctx gen.Context) (string, int, error) {
 		// The first page takes NULL, so it starts before every ID, also the zero UUID (FirstNull; confirmation
 		// review of PR #20, F2).
 		fmt.Fprintf(&b, "\t{Change: %q, Entity: %q, Table: %q, Clear: %q, Sealed: %q, FirstNull: true,\n", change.ID, change.Entity, tableName(change.Entity), clear, sealed)
-		fmt.Fprintf(&b, "\t\tSelect: %q,\n", fmt.Sprintf("SELECT %s::text, %s::text, %s FROM %s WHERE %s = $1 AND ($2::uuid IS NULL OR %s > $2::uuid) ORDER BY %s LIMIT $3 FOR UPDATE",
-			id, sqlIdentifier(clear), sqlIdentifier(sealed), table, tenant, id, id))
+		// The ORDER BY names the column with its table: a bare "id" is the text column of the select list, which
+		// PostgreSQL sorts as text. The uuid column is in the order of the primary key, so its index gives the page
+		// with no sort (security review sec-20d, I2).
+		fmt.Fprintf(&b, "\t\tSelect: %q,\n", fmt.Sprintf("SELECT %s::text, %s::text, %s FROM %s WHERE %s = $1 AND ($2::uuid IS NULL OR %s > $2::uuid) ORDER BY %s.%s LIMIT $3 FOR UPDATE",
+			id, sqlIdentifier(clear), sqlIdentifier(sealed), table, tenant, id, table, id))
 		fmt.Fprintf(&b, "\t\tUpdate: %q},\n", fmt.Sprintf("UPDATE %s SET %s = $3 WHERE %s = $1 AND %s = $2::uuid", table, sqlIdentifier(sealed), tenant, id))
 		count++
 	}
@@ -812,9 +815,10 @@ func relateChanges(ctx gen.Context) (string, int, error) {
 		subjectKind := map[string]string{"tenant": "command.RelateTenant", "field": "command.RelateField", "reference": "command.RelateReference"}[target.subject]
 		fmt.Fprintf(&b, "\t{Change: %q, Entity: %q, ResourceType: %q, Relation: %q, Subject: %s, SubjectType: %q, Resource: %t,\n",
 			change.ID, change.Entity, target.resourceType, change.Relation, subjectKind, target.subjectType, target.resource)
-		// The first page takes NULL for $2, so it reads the zero UUID too.
-		fmt.Fprintf(&b, "\t\tSelect: %q},\n", fmt.Sprintf("SELECT %s::text, %s FROM %s WHERE %s = $1 AND ($2::uuid IS NULL OR %s > $2::uuid) ORDER BY %s LIMIT $3 FOR SHARE",
-			id, subject, table, sqlIdentifier(key), id, id))
+		// The first page takes NULL for $2, so it reads the zero UUID too. The ORDER BY names the uuid column with its
+		// table, so the primary key index gives the page with no sort of the text column (security review sec-20d, I2).
+		fmt.Fprintf(&b, "\t\tSelect: %q},\n", fmt.Sprintf("SELECT %s::text, %s FROM %s WHERE %s = $1 AND ($2::uuid IS NULL OR %s > $2::uuid) ORDER BY %s.%s LIMIT $3 FOR SHARE",
+			id, subject, table, sqlIdentifier(key), id, table, id))
 		count++
 	}
 	return b.String(), count, nil
