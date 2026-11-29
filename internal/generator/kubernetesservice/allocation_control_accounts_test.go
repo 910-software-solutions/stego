@@ -9,6 +9,7 @@ import (
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
+	"cel.dev/cel-go/ext"
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
@@ -505,7 +506,8 @@ func selects(selector, labels map[string]string) bool {
 
 func evalCEL(t *testing.T, expression string, vars map[string]any) bool {
 	t.Helper()
-	options := []cel.EnvOption{}
+	// Kubernetes admission CEL holds the string extension library (substring of a peer binding's subject namespace).
+	options := []cel.EnvOption{ext.Strings()}
 	for name := range vars {
 		options = append(options, cel.Variable(name, cel.DynType))
 	}
