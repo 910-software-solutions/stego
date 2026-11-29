@@ -1358,6 +1358,9 @@ each fill, and `stego apply` again. The rules:
   follow. So `example.com/erp` lists the module `example.com/erp/workflow`,
   and `example.com/erp/workflow` lists the module `example.com/erp` that
   holds the package: each file of that module counts.
+- A package of the service's own module is no fill module, whatever
+  `fill_modules` lists: a fill may not import one, other than its own
+  packages and its slot contract. Put shared code in a module of its own.
 - When the go command cannot load a package that the fill reaches, such as a
   module that is not in the module cache, the fill digest cannot be computed
   and the fill is untested: run `stego deps`.
