@@ -395,6 +395,11 @@ func TestAllocationServiceAccountPeerCycle(t *testing.T) {
 	if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err != nil {
 		t.Fatal("second profile did not recover", err)
 	}
+	// The first call wrote the proof binding but no profile binding. The
+	// call that writes them is pending once more.
+	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+		t.Fatal("bindings written after the proof must be observed", err)
+	}
 	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 		t.Fatal("cyclic account dependency did not recover", err)
 	}
@@ -458,4 +463,121 @@ func TestAllocationServiceAccountPeerRejectsChangedSeal(t *testing.T) {
 	if len(s.writes) != before {
 		t.Fatal("changed imported identity caused a write")
 	}
+}
+
+func TestAllocationPeerPending(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC03-T03 An allocation whose peer allocation is absent is pending", func(t *testing.T) {
+		a, _ := accountPeerFixture(t, false)
+		if err := a.Ensure(context.Background(), "jobs", "jobs-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("Ensure without the source allocation: %v", err)
+		}
+	})
+}
+
+func TestAllocationServiceAccountTokenAndOwner(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC05-T01 Every ServiceAccount the allocator creates mounts no token", func(t *testing.T) {
+		a, s := accountFixture(t)
+		const name = "tenant-12345678"
+		if err := a.Ensure(context.Background(), "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		prefix := "/api/v1/namespaces/" + name + "/serviceaccounts/"
+		accounts := 0
+		for path, object := range s.objects {
+			if !strings.HasPrefix(path, prefix) {
+				continue
+			}
+			accounts++
+			if object["automountServiceAccountToken"] != false {
+				t.Fatalf("%s: automountServiceAccountToken %v, want false", path, object["automountServiceAccountToken"])
+			}
+		}
+		if accounts != 2 {
+			t.Fatalf("%d ServiceAccounts in the namespace, want the 2 managed accounts", accounts)
+		}
+	})
+	t.Run("ST-SUP-RC26-OC05-T02 Two owners never share one allocated account name", func(t *testing.T) {
+		a, s := accountFixture(t)
+		ctx := context.Background()
+		names := map[string]string{}
+		for _, owner := range []string{"owner-1", "owner-2"} {
+			name, err := a.ServiceAccountName("tenant", "tenant-12345678", owner, "gateway")
+			if err != nil {
+				t.Fatal(err)
+			}
+			names[owner] = name
+		}
+		if names["owner-1"] == names["owner-2"] {
+			t.Fatalf("owners share the account name %s", names["owner-1"])
+		}
+		again, err := a.ServiceAccountName("tenant", "tenant-12345678", "owner-1", "gateway")
+		if err != nil || again != names["owner-1"] {
+			t.Fatalf("repeated name for owner-1: %q %v, want %q", again, err, names["owner-1"])
+		}
+		namespaces := map[string]string{"owner-1": "tenant-11111111", "owner-2": "tenant-22222222"}
+		for owner, namespace := range namespaces {
+			if err := a.Ensure(ctx, "tenant", namespace, owner); err != nil {
+				t.Fatal(owner, err)
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for owner, namespace := range namespaces {
+			for other, name := range names {
+				object := s.objects["/api/v1/namespaces/"+namespace+"/serviceaccounts/"+name]
+				if (other == owner) != (object != nil) {
+					t.Fatalf("namespace of %s: account %s of %s present %v", owner, name, other, object != nil)
+				}
+			}
+		}
+	})
+}
+
+func TestAllocationPeerGrantSource(t *testing.T) {
+	t.Run("ST-SUP-RC26-OC12-T02 An imported subject account is recorded in the sealed annotations and not created locally", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		for _, p := range a.config.Profiles {
+			if err := a.Ensure(ctx, p.Name, p.Prefix+"12345678", "owner-1"); err != nil {
+				t.Fatal(p.Name, err)
+			}
+		}
+		imported := a.serviceAccountName(a.config.Profiles[0], "owner-1", "gateway")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if got := kube.Nested(s.objects["/api/v1/namespaces/jobs-12345678"], "metadata", "annotations", serviceAccountAnnotation+"gateway"); got != imported {
+			t.Fatalf("sealed annotation %v, want the source account %s", got, imported)
+		}
+		if _, ok := s.objects["/api/v1/namespaces/tenant-12345678/serviceaccounts/"+imported]; !ok {
+			t.Fatal("the source account is missing in the source namespace")
+		}
+		for path := range s.objects {
+			if strings.HasPrefix(path, "/api/v1/namespaces/jobs-12345678/serviceaccounts/") && strings.HasSuffix(path, "/"+imported) {
+				t.Fatal("the imported account was created in the destination:", path)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC12-T03 A source with a foreign owner stops the grant", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		source := a.config.Profiles[0]
+		s.mu.Lock()
+		s.objects["/api/v1/namespaces/tenant-12345678"]["metadata"].(map[string]any)["labels"].(map[string]any)[source.OwnerLabel] = "owner-2"
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err == nil || errors.Is(err, ErrPending) {
+			t.Fatalf("Ensure with a foreign source owner: %v, want an error that is not ErrPending", err)
+		}
+		peer := a.config.Profiles[1]
+		collection, want := a.bindingObject(peer, "jobs-12345678", 0, kube.Owner{peer.OwnerLabel: "owner-1"})
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.objects[collection+"/"+kube.String(want, "metadata", "name")]; ok {
+			t.Fatal("a RoleBinding for the peer subject was written")
+		}
+	})
 }

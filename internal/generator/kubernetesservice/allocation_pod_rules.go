@@ -20,7 +20,7 @@ func allocationPodRules(values object, p *allocationProfile) error {
 	}
 	entries, ok := raw.([]any)
 	if !ok || len(entries) == 0 || len(entries) > 16 || (p.PodRuntimeClass == "" && p.PodServiceAccount == "") {
-		return fmt.Errorf("pod_validations requires 1..16 rules and a Pod runtime or account restriction")
+		return fmt.Errorf("pod_validations requires 1..16 rules (the Pod rule limit is 16) and a Pod runtime or account restriction")
 	}
 	// Use only standard CEL. Kubernetes performs the final check against the
 	// installed Pod schema. Dynamic fields here do not prove that schema check.
@@ -44,7 +44,13 @@ func allocationPodRules(values object, p *allocationProfile) error {
 		}
 		expression, eok := entry["expression"].(string)
 		message, mok := entry["message"].(string)
-		if !eok || !mok || len(expression) == 0 || len(expression) > 4096 || len(message) == 0 || len(message) > 256 || !utf8.ValidString(expression) || !utf8.ValidString(message) || strings.TrimSpace(expression) != expression || strings.TrimSpace(message) != message || strings.ContainsAny(expression, "\x00") || strings.Contains(expression, "{{") || strings.Contains(expression, "}}") || strings.Contains(message, "{{") || strings.Contains(message, "}}") || strings.ContainsFunc(message, unicode.IsControl) || seen[expression] {
+		if eok && len(expression) > 4096 {
+			return fmt.Errorf("Pod rule %d expression is %d bytes, more than the bound of 4096", i+1, len(expression))
+		}
+		if mok && len(message) > 256 {
+			return fmt.Errorf("Pod rule %d message is %d bytes, more than the bound of 256", i+1, len(message))
+		}
+		if !eok || !mok || len(expression) == 0 || len(message) == 0 || !utf8.ValidString(expression) || !utf8.ValidString(message) || strings.TrimSpace(expression) != expression || strings.TrimSpace(message) != message || strings.ContainsAny(expression, "\x00") || strings.Contains(expression, "{{") || strings.Contains(expression, "}}") || strings.Contains(message, "{{") || strings.Contains(message, "}}") || strings.ContainsFunc(message, unicode.IsControl) || seen[expression] {
 			return fmt.Errorf("Pod rule %d has an invalid expression or message", i+1)
 		}
 		ast, issues := env.Compile(expression)

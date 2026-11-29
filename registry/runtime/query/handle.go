@@ -78,6 +78,11 @@ type Spec struct {
 	// the provider. Otherwise a list pages the table and filters each page with one batch evaluation
 	// (ST-SUP-RP11-LC07).
 	Search bool
+	// Unsearched are the columns of the fields out of the search: a string field that sets searchable: false, or
+	// one of a max_length over 500 characters with no searchable setting. Such a column has no search index, so a
+	// list refuses a filter and an order on it, as the generated list handler does, also for a hand-written query
+	// fill (ST-SUP-RP11-LC24). NewEntity refuses a name that is not one of Columns.
+	Unsearched []string
 	// ValidID is the generated check of the form of a key, such as ValidUUID. Get runs no statement for a key that
 	// it refuses, decides it as a missing row, and answers ErrNotFound, so a malformed key never fails the read
 	// statement with 500 (walkthrough 10, B4). Nil checks no form.
@@ -433,7 +438,13 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			}
 		}
 	}
+	for _, column := range spec.Unsearched {
+		if !seen[column] {
+			return nil, fmt.Errorf("query: the entity %s declares %q out of the search, which is not one of its columns", spec.Name, column)
+		}
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
+	spec.Unsearched = append([]string(nil), spec.Unsearched...)
 	spec.Types = maps.Clone(spec.Types)
 	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii},
 		load: load}, nil
