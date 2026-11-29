@@ -1047,6 +1047,12 @@ func (p localProof) pinnedServiceFaults() []string {
 		if strings.Contains(text, "localtest.PostgresEnv(") {
 			sets[folder]["STEGO_TEST_POSTGRES_DSN"] = true
 		}
+		// localtest.PostgresVersionsEnv starts the servers of the version tests of the provisioning lifecycle.
+		if strings.Contains(text, "localtest.PostgresVersionsEnv(") {
+			for _, variable := range []string{"STEGO_TEST_POSTGRES16_DSN", "STEGO_TEST_POSTGRES_NEWEST_DSN", "STEGO_TEST_POSTGRES15_DSN"} {
+				sets[folder][variable] = true
+			}
+		}
 	}
 	for file, data := range files {
 		record(path.Dir(file), data, file)
