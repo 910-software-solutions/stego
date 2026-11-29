@@ -64,9 +64,11 @@
 {"source_id":"ST-DECL-Q51","target_id":"ST-GEN-INV42"}
 {"source_id":"ST-DECL-Q51","target_id":"ST-SUP-RC01-OC53"}
 {"source_id":"ST-DECL-Q52","target_id":"ST-DECL-INV111"}
+{"source_id":"ST-DECL-Q52","target_id":"ST-DECL-INV112"}
 {"source_id":"ST-DECL-Q52","target_id":"ST-DECL-INV99"}
 {"source_id":"ST-DECL-Q52","target_id":"ST-DECL-Q51"}
 {"source_id":"ST-DECL-Q52","target_id":"ST-GEN-INV42"}
+{"source_id":"ST-DECL-Q52","target_id":"ST-GEN-INV43"}
 {"source_id":"ST-DLV-Q04","target_id":"ST-DLV-DS01"}
 {"source_id":"ST-DLV-Q04","target_id":"ST-DLV-INV01"}
 {"source_id":"ST-DLV-Q04","target_id":"ST-DLV-TD01"}
@@ -466,3 +468,5 @@
 {"source_id":"ST-SUP-Q228","target_id":"ST-SUP-RC26-OC03-T02"}
 {"source_id":"ST-SUP-Q229","target_id":"ST-SUP-RC19-OC18-T01"}
 {"source_id":"ST-SUP-Q230","target_id":"ST-SUP-RC19-OC18-T03"}
+{"source_id":"ST-SUP-Q231","target_id":"ST-SUP-RC01-OC13-T02"}
+{"source_id":"ST-SUP-Q231","target_id":"ST-SUP-RC01-OC13-T03"}

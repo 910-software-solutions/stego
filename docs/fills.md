@@ -1307,6 +1307,73 @@ import each package of a listed module. The rules:
   imports.
 - A test file of a fill does not need the list: it can import any module of
   `go.mod`.
+- `stego validate` refuses an entry whose path has no dot in its first
+  element, such as `workflow`, at the entry `fill_modules[<n>].module`.
+
+### A fill module in the project folder
+
+Fills can share code in a module of the project folder, such as the rules of
+one workflow. Put the module next to `fills/`, and replace it in `go.mod`
+with its folder:
+
+```
+service/
+  go.mod
+  service.yaml
+  fills/<fill-a>/...    import "example.com/erp/workflow"
+  fills/<fill-b>/...
+  workflow/
+    go.mod              module example.com/erp/workflow
+    workflow.go
+```
+
+Add these lines to the `go.mod` of the service. `stego apply` keeps them:
+
+```
+require example.com/erp/workflow v0.0.0
+
+replace example.com/erp/workflow => ./workflow
+```
+
+List the module in the declaration, under `fill_modules` as above, such as
+`{module: example.com/erp/workflow, reason: the fills share the workflow rules}`.
+
+Then run `stego apply`, `stego deps`, `stego test` and `stego fill sign` for
+each fill, and `stego apply` again. The rules:
+
+- The fill digest counts each file of each local fill module that the fill
+  reaches: a module that the go command builds from a folder, and a package of which the fill imports, directly or through any
+  other package, also one of a module that is not local. The go command
+  decides the folder and the packages, as for the build: `go list -deps` of
+  the fill's packages and their tests, offline, with the module cache of the
+  host (`stego test`, `stego fill status`, `stego apply`) or the one that
+  `stego build download` recorded (`stego build`). So the replace directive
+  that counts is the one that `go build` uses. A change to `workflow/` makes
+  each fill that imports it stale, as a change to a file of the fill does:
+  run `stego test` and sign the fill again. `stego fill status` names the
+  changed file as `module:example.com/erp/workflow/<file>`. A change to a
+  local module that the fill does not reach leaves the fill as it was.
+- A module is a fill module when a `fill_modules` entry is its module path,
+  a path above it or a package path in it, as for the imports that a fill may
+  follow. So `example.com/erp` lists the module `example.com/erp/workflow`,
+  and `example.com/erp/workflow` lists the module `example.com/erp` that
+  holds the package: each file of that module counts.
+- A package of the service's own module is no fill module, whatever
+  `fill_modules` lists: a fill may not import one, other than its own
+  packages and its slot contract. Put shared code in a module of its own.
+- When the go command cannot load a package that the fill reaches, such as a
+  module that is not in the module cache, the fill digest cannot be computed
+  and the fill is untested: run `stego deps`.
+- The module may import only the packages that a fill may import.
+- Use a folder inside the project, `./workflow`. The fill digest refuses a
+  folder that `go.mod` names by an absolute path or that is outside the
+  project folder, such as `../workflow`: the generated Containerfile does not
+  copy it, and a copy of the source revision does not hold it.
+- The local fill modules that one fill reaches may hold at most 5000 files
+  and folders and 64 MiB together; the fill digest refuses more. A folder
+  that holds a `go.mod` of its own counts too.
+- A path in a fill folder may not start with `module:`.
+- Keep the folder name plain: no space, and no leading `_` or `.`.
 
 ## Change events
 

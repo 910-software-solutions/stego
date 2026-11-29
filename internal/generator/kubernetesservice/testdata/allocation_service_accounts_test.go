@@ -424,6 +424,11 @@ func TestAllocationServiceAccountPeerNamespaceRecovery(t *testing.T) {
 	if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); !errors.Is(err, ErrPending) {
 		t.Fatal("absent source namespace was accepted", err)
 	}
+	// The cluster bindings of the deleted namespace are still there, so the new
+	// namespace is no first allocation: the call is pending once (sec-45 L1).
+	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+		t.Fatal("a namespace written again next to its old cluster bindings must be observed", err)
+	}
 	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -580,4 +585,84 @@ func TestAllocationPeerGrantSource(t *testing.T) {
 			t.Fatal("a RoleBinding for the peer subject was written")
 		}
 	})
+	t.Run("ST-SUP-RC26-OC12-T04 A source with a changed identity stops the grant", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		for _, p := range a.config.Profiles {
+			if err := a.Ensure(ctx, p.Name, p.Prefix+"12345678", "owner-1"); err != nil {
+				t.Fatal(p.Name, err)
+			}
+		}
+		peer := a.config.Profiles[1]
+		collection, want := a.bindingObject(peer, "jobs-12345678", 0, kube.Owner{peer.OwnerLabel: "owner-1"})
+		path := collection + "/" + kube.String(want, "metadata", "name")
+		s.mu.Lock()
+		if _, ok := s.objects[path]; !ok {
+			s.mu.Unlock()
+			t.Fatal("the first grant wrote no peer RoleBinding")
+		}
+		source := s.objects["/api/v1/namespaces/tenant-12345678"]
+		source["metadata"].(map[string]any)["annotations"].(map[string]any)[serviceAccountAnnotation+"gateway"] = a.serviceAccountName(a.config.Profiles[0], "owner-2", "gateway")
+		delete(s.objects, path)
+		before := len(s.writes)
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err == nil || errors.Is(err, ErrPending) {
+			t.Fatalf("Ensure with a changed source identity: %v, want an error that is not ErrPending", err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, write := range s.writes[before:] {
+			if strings.HasSuffix(write, " "+path) || strings.HasSuffix(write, " "+collection) {
+				t.Fatal("the peer RoleBinding was written again:", write)
+			}
+		}
+		if _, ok := s.objects[path]; ok {
+			t.Fatal("the peer RoleBinding was written again")
+		}
+	})
+	t.Run("ST-SUP-RC26-OC12-T05 A source account with an automounted token stops the grant", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		account := "/api/v1/namespaces/tenant-12345678/serviceaccounts/" + a.serviceAccountName(a.config.Profiles[0], "owner-1", "gateway")
+		s.mu.Lock()
+		if s.objects[account] == nil {
+			s.mu.Unlock()
+			t.Fatal("the source account is missing")
+		}
+		s.objects[account]["automountServiceAccountToken"] = true
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err == nil || errors.Is(err, ErrPending) {
+			t.Fatalf("Ensure with an automounted source token: %v, want an error that is not ErrPending", err)
+		}
+		requireNoPeerGrant(t, a, s)
+	})
+	t.Run("ST-SUP-RC26-OC12-T06 A denied read of the source stops the grant", func(t *testing.T) {
+		a, s := accountPeerFixture(t, false)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		s.failAccountReadPrefix = "/api/v1/namespaces/tenant-12345678/serviceaccounts/"
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); err == nil || errors.Is(err, ErrPending) {
+			t.Fatalf("Ensure with a denied read of the source account: %v, want an error that is not ErrPending", err)
+		}
+		requireNoPeerGrant(t, a, s)
+	})
+}
+
+// requireNoPeerGrant fails the test when the destination jobs-12345678 holds a RoleBinding for the peer subject.
+func requireNoPeerGrant(t *testing.T, a *Allocator, s *api) {
+	t.Helper()
+	peer := a.config.Profiles[1]
+	collection, want := a.bindingObject(peer, "jobs-12345678", 0, kube.Owner{peer.OwnerLabel: "owner-1"})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.objects[collection+"/"+kube.String(want, "metadata", "name")]; ok {
+		t.Fatal("a RoleBinding for the peer subject was written")
+	}
 }
