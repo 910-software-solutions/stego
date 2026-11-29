@@ -591,16 +591,12 @@ var (
 )
 
 // pinnedRoot gives the GOROOT of the go command goTool itself: the GOROOT that it takes with no GOROOT entry in the
-// environment of the test.
+// environment of the test, no go env file (GOENV=off) and no toolchain switch (GOTOOLCHAIN=local), so neither a
+// GOROOT nor a GOTOOLCHAIN of the go env file or of the environment can name another root. It refuses a root whose
+// bin/go is not goTool (security review after the merge of PR #19, F1).
 func pinnedRoot(goTool string) (string, error) {
-	var env []string
-	for _, entry := range os.Environ() {
-		if key, _, _ := strings.Cut(entry, "="); key != "GOROOT" {
-			env = append(env, entry)
-		}
-	}
 	command := exec.Command(goTool, "env", "GOROOT")
-	command.Env = env
+	command.Env = ownGoEnv("GOROOT")
 	out, err := command.Output()
 	if err != nil {
 		return "", fmt.Errorf("find the GOROOT of %s: %v", goTool, err)
@@ -609,7 +605,31 @@ func pinnedRoot(goTool string) (string, error) {
 	if root == "" {
 		return "", fmt.Errorf("%s gives no GOROOT", goTool)
 	}
+	found, err := exec.LookPath(goTool)
+	if err != nil {
+		return "", fmt.Errorf("find the go command %s: %v", goTool, err)
+	}
+	tool, err := os.Stat(found)
+	if err != nil {
+		return "", fmt.Errorf("read the go command %s: %v", goTool, err)
+	}
+	if own, err := os.Stat(filepath.Join(root, "bin", "go")); err != nil || !os.SameFile(tool, own) {
+		return "", fmt.Errorf("the GOROOT %s that %s gives does not hold that go command as bin/go", root, goTool)
+	}
 	return root, nil
+}
+
+// ownGoEnv is the environment of the test with no entry of the names drop, no GOENV and no GOTOOLCHAIN, then
+// GOENV=off and GOTOOLCHAIN=local: a go command of localtest that reads a setting reads neither the go env file nor
+// another toolchain.
+func ownGoEnv(drop ...string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		if key, _, _ := strings.Cut(entry, "="); key != "GOENV" && key != "GOTOOLCHAIN" && !slices.Contains(drop, key) {
+			env = append(env, entry)
+		}
+	}
+	return append(env, "GOENV=off", "GOTOOLCHAIN=local")
 }
 
 // checkEffective refuses the environment env when the go command goTool does not take each setting of want in effect,
@@ -847,18 +867,26 @@ func cacheDirs(cache string, dirs []fillDir, lines map[string]bool) ([]fillDir, 
 			named[filepath.Clean(d.Dir)] = true
 		}
 	}
+	// WalkDir does not go into a root that is a symbolic link, so a cache that a user moved to another disk and
+	// linked back would give no folder, and no unlisted folder would be hashed (security review sec-21-14c, L-14a).
+	// The walk starts at the folder that the link names, and gives each folder below cache, as the go command does.
+	walkRoot, err := filepath.EvalSymlinks(cache)
+	if err != nil {
+		return nil, err
+	}
 	var found []fillDir
-	err := filepath.WalkDir(cache, func(name string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(walkRoot, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if name == cache {
+		if name == walkRoot {
 			return nil
 		}
-		rel, err := filepath.Rel(cache, name)
+		rel, err := filepath.Rel(walkRoot, name)
 		if err != nil {
 			return err
 		}
+		name = filepath.Join(cache, rel)
 		rel = filepath.ToSlash(rel)
 		if entry.Type()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("the module cache %s holds the symbolic link %s, which no go command makes: remove the cache", cache, rel)
@@ -1429,7 +1457,22 @@ func cacheFolder(goTool string) (string, error) {
 	if tmp != "" && (folder == tmp || strings.HasPrefix(folder, tmp+string(filepath.Separator))) {
 		return "", fmt.Errorf("the module cache of localtest %s is in the temporary folder %s; set STEGO_TEST_RUNS to a persistent folder", folder, tmp)
 	}
-	if shared, err := exec.Command(goTool, "env", "GOMODCACHE").Output(); err == nil {
+	// The shared GOMODCACHE is read with no toolchain switch: once with no go env file, as the inner go commands read
+	// it, and once with the go env file of the user, which can name the cache that the go commands of the user fill
+	// (security review after the merge of PR #19, F1).
+	var userEnv []string
+	for _, entry := range os.Environ() {
+		if key, _, _ := strings.Cut(entry, "="); key != "GOTOOLCHAIN" {
+			userEnv = append(userEnv, entry)
+		}
+	}
+	for _, env := range [][]string{ownGoEnv(), append(userEnv, "GOTOOLCHAIN=local")} {
+		command := exec.Command(goTool, "env", "GOMODCACHE")
+		command.Env = env
+		shared, err := command.Output()
+		if err != nil {
+			return "", fmt.Errorf("read the shared GOMODCACHE with %s: %v", goTool, err)
+		}
 		if abs, err := filepath.Abs(strings.TrimSpace(string(shared))); err == nil && (abs == folder || strings.HasPrefix(folder, abs+string(filepath.Separator))) {
 			return "", fmt.Errorf("the module cache of localtest %s is in the shared GOMODCACHE %s", folder, abs)
 		}
