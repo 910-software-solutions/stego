@@ -473,6 +473,32 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-EXT-DS01-T15 A fill_modules entry in the service's own module does not let a fill import that package", func(t *testing.T) {
+		// Re-review of PR #15, beside N1: with the entry github.com/example/service/lib, the closure check followed
+		// the package lib of the project folder, which the fill digest does not count.
+		project := t.TempDir()
+		for name, data := range map[string]string{
+			"go.mod":               "module github.com/example/service\n\ngo 1.26.11\n",
+			"fills/gate/fill.yaml": "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
+			"fills/gate/policy.go": "package gate\n\nimport \"github.com/example/service/lib\"\n\nfunc allowed(role string) bool { return lib.MayCreate(role) }\n",
+			"lib/lib.go":           "package lib\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
+		} {
+			writeProjectFile(t, project, name, data)
+		}
+		for _, entry := range []string{"github.com/example/service/lib", "github.com/example/service", "github.com/example"} {
+			check := builtInCheck()
+			check.ProjectDir, check.Module, check.FillModules = project, "github.com/example/service", []string{entry}
+			packages, err := listFills(check, []string{"gate"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			faults := closureFaults(check, "gate", "github.com/example/service/fills/gate", []string{"github.com/example/service/out/slots"}, packages)
+			if len(faults) == 0 || !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
+				t.Errorf("with the entry %s, the closure check gave %v, want a fault that names the import github.com/example/service/lib", entry, faults)
+			}
+		}
+	})
+
 	t.Run("ST-EXT-DS01-T14 The folders of a local fill module, with the nested modules that the digest passes over, count against the file limit", func(t *testing.T) {
 		// Security review of PR #15, N2: the walk counted only the files that it read, so a module of very many
 		// folders, each with a go.mod of its own, was walked with no limit.
