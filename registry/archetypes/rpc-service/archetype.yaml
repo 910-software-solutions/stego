@@ -8,7 +8,7 @@ version: 1.296.0
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
   version: v0.217.0
-  sum: h1:gapTiKyMSaD93gvybtu01Zg2vJsJZNuJPjAQXyn35WE=
+  sum: h1:x3Wm+wVguCRcW9olDAAdFxjLmQnVOdc99RL+Xj1js4Q=
 components:
   - postgres-adapter
   - domain-probe

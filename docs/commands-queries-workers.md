@@ -1781,6 +1781,8 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
 
 ### Release notes for runtime v0.217.0
 
+Runtime v0.217.0 holds each change of runtime v0.216.0 too.
+
 - A dead letter of the outbox keeps the failure code of its last attempt
   when its attempts run out, such as the code that the handler gave with
   `outbox.WithFailureCode`. Before, the worker wrote `attempts-exhausted`
