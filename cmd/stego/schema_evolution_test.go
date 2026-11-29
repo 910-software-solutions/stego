@@ -90,7 +90,7 @@ var evolutionV3 = [2]string{"  - {change: organization-quota-retype, phase: expa
 func newEvolution(t *testing.T) *evolution {
 	t.Helper()
 	stego := stegoBinary(t)
-	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+	top, err := exec.Command("git", slices.Concat(noMaintenance, []string{"rev-parse", "--show-toplevel"})...).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

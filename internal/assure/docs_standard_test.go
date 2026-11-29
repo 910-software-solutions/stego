@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -142,7 +143,7 @@ func TestDocsLagChange(t *testing.T) {
 // workingTree reads the tracked and new files of the working tree at root, for the -update-docs mode.
 func workingTree(t *testing.T, root string) (Spec, Tree) {
 	t.Helper()
-	out, err := exec.Command("git", "-C", root, "ls-files", "-co", "--exclude-standard", "-z").Output()
+	out, err := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", root, "ls-files", "-co", "--exclude-standard", "-z"})...).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

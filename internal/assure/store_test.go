@@ -8,9 +8,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+// noMaintenance stops the automatic maintenance of git in the test repositories (as in cmd/stego): from git 2.4x a
+// commit can start a maintenance in the background, which makes and removes .git/objects/maintenance.lock while a
+// test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
+var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 
 // gitRepository makes a git repository with a committed spec: lathe.config.json, a table with no tests, and a
 // table with one automated test record. It returns the repository's folder.
@@ -42,7 +48,7 @@ func gitRepository(t *testing.T) string {
 
 func gitIn(t *testing.T, root string, args ...string) string {
 	t.Helper()
-	command := exec.Command("git", append([]string{"-C", root}, args...)...)
+	command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", root}, args)...)
 	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	out, err := command.CombinedOutput()
 	if err != nil {

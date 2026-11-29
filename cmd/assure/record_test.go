@@ -107,7 +107,7 @@ func writeFile(t *testing.T, file, content string) {
 
 func (f fixture) git(t *testing.T, args ...string) string {
 	t.Helper()
-	command := exec.Command("git", append([]string{"-C", f.repository}, args...)...)
+	command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", f.repository}, args)...)
 	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	out, err := command.CombinedOutput()
 	if err != nil {

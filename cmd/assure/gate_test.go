@@ -13,12 +13,18 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/assure"
 	"gopkg.in/yaml.v3"
 )
+
+// noMaintenance stops the automatic maintenance of git in the test repositories (as in cmd/stego): from git 2.4x a
+// commit can start a maintenance in the background, which makes and removes .git/objects/maintenance.lock while a
+// test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
+var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 
 // fixtureProvider stands for GitHub's attestation store and Sigstore's signature check at the adapter's edge, in
 // the assure process the tests start. ASSURE_TEST_ATTESTATIONS names a JSON file of signed statements, which
@@ -81,7 +87,7 @@ func (s fixtureStore) Fetch(commit string) ([][]byte, error) {
 // commits; and none for any other commit. The commits of the repository are those its refs and its reflog
 // reach, as each fixture commit is made on a detached HEAD.
 func (s fixtureStore) Parents(commit string) ([]string, error) {
-	listed, err := exec.Command("git", "rev-list", "--all", "--reflog", "--parents").Output()
+	listed, err := exec.Command("git", slices.Concat(noMaintenance, []string{"rev-list", "--all", "--reflog", "--parents"})...).Output()
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +240,7 @@ func newGateRepository(t *testing.T) gateRepository {
 
 func (g gateRepository) git(t *testing.T, args ...string) string {
 	t.Helper()
-	command := exec.Command("git", append([]string{"-C", g.root}, args...)...)
+	command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", g.root}, args)...)
 	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
 	out, err := command.CombinedOutput()
 	if err != nil {
@@ -2074,7 +2080,7 @@ func newFindBaseRepository(t *testing.T) findBaseRepository {
 	r := findBaseRepository{origin: filepath.Join(folder, "origin"), checkout: filepath.Join(folder, "stego")}
 	git := func(dir string, args ...string) string {
 		t.Helper()
-		command := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", dir}, args)...)
 		command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=t",
 			"GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
 		out, err := command.CombinedOutput()
