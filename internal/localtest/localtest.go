@@ -71,6 +71,22 @@ import (
 // services of STEGO run.
 const PostgresImage = "docker.io/library/postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2"
 
+// PostgresVersion is one PostgreSQL server of the version tests of the provisioning lifecycle: the variable that
+// gives its superuser URL, its pinned image and the initdb arguments that give it its own server settings.
+type PostgresVersion struct{ Variable, Image, InitdbArgs string }
+
+// PostgresVersions are the servers of the version tests (ST-SUP-RC19-OC18-T01, T03, ST-SUP-Q229): PostgreSQL 16 and
+// the newest major version, with data checksums on and off, and PostgreSQL 15, which the lifecycle refuses. Each
+// image is the alpine image of its version by digest, the image of the services of the postgres-provisioning CI job.
+var PostgresVersions = []PostgresVersion{
+	{Variable: "STEGO_TEST_POSTGRES16_DSN", InitdbArgs: "--data-checksums", // postgres:16.16-alpine
+		Image: "docker.io/library/postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"},
+	{Variable: "STEGO_TEST_POSTGRES_NEWEST_DSN", InitdbArgs: "--no-data-checksums", // postgres:19.0-alpine
+		Image: "docker.io/library/postgres@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f"},
+	{Variable: "STEGO_TEST_POSTGRES15_DSN", // postgres:15.20-alpine
+		Image: "docker.io/library/postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d"},
+}
+
 // SpiceDBImage is the pinned SpiceDB image of the local stand-in: version 1.57.0 at its digest, the image of the
 // runtime's own SpiceDB tests.
 const SpiceDBImage = "authzed/spicedb:v1.57.1@sha256:9ea6df2d3cca23ed63aa7205639cf6babaaf1dc9a264ffb1f50c6455658fd6ba"
@@ -88,6 +104,10 @@ var (
 	postgresOnce sync.Once
 	dsn          string
 	failWhy      string
+
+	versionsOnce sync.Once
+	versionsEnv  []string
+	versionsWhy  string
 
 	mu sync.Mutex
 	// running holds each container that localtest started and did not remove yet, by its name.
@@ -184,9 +204,67 @@ func startPostgres() {
 	failWhy = "start the PostgreSQL container: " + strings.Join(errs, "; then: ")
 }
 
-// runPostgres starts the container with the tool, waits until the server accepts TCP connections inside it, and
-// gives the superuser URL on the published port and the name of the container.
+// PostgresVersionsEnv gives the environment entries that hand the servers of PostgresVersions to the tests of a
+// generated module, and STEGO_REQUIRE_POSTGRES_VERSIONS=1, so that such a test fails, never skips, when it finds no
+// server. A variable that is set names an existing server, and no container starts for it; for each other one, a
+// container of its image starts the first time a test of the binary asks. It fails the test with the reason when a
+// server cannot start.
+func PostgresVersionsEnv(t testing.TB) []string {
+	t.Helper()
+	versionsOnce.Do(startPostgresVersions)
+	if versionsWhy != "" {
+		t.Fatal("localtest: " + versionsWhy)
+	}
+	return versionsEnv
+}
+
+// startPostgresVersions finds or starts each server of PostgresVersions. It sets versionsEnv, or versionsWhy.
+func startPostgresVersions() {
+	env := []string{"STEGO_REQUIRE_POSTGRES_VERSIONS=1"}
+	for _, version := range PostgresVersions {
+		if value := os.Getenv(version.Variable); value != "" {
+			if u, err := url.Parse(value); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+				versionsWhy = version.Variable + " must be a postgres:// URL"
+				return
+			}
+			env = append(env, version.Variable+"="+value)
+			continue
+		}
+		found := containerTools()
+		if len(found) == 0 {
+			versionsWhy = "neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one, or set " +
+				version.Variable + " to a local server"
+			return
+		}
+		var errs []string
+		got := ""
+		for _, path := range found {
+			value, name, err := runPostgresImage(path, version.Image, version.InitdbArgs)
+			if err == nil {
+				got = value
+				break
+			}
+			removeContainer(name)
+			errs = append(errs, err.Error())
+		}
+		if got == "" {
+			versionsWhy = "start the PostgreSQL container of " + version.Variable + ": " + strings.Join(errs, "; then: ")
+			return
+		}
+		env = append(env, version.Variable+"="+got)
+	}
+	versionsEnv = env
+}
+
+// runPostgres starts the container of PostgresImage with the tool, as runPostgresImage does.
 func runPostgres(path string) (string, string, error) {
+	return runPostgresImage(path, PostgresImage, "")
+}
+
+// runPostgresImage starts the container of the image with the tool, with initdbArgs after the authentication
+// arguments of initdb, waits until the server accepts TCP connections inside it, and gives the superuser URL on the
+// published port and the name of the container.
+func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
 	defer cancel()
 	password := suffix() + suffix()
@@ -202,9 +280,9 @@ func runPostgres(path string) (string, string, error) {
 		"--publish", "127.0.0.1::5432",
 		// The password is in the environment of the tool, not in its arguments, which any local user can read.
 		"--env", "POSTGRES_PASSWORD",
-		"--env", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust",
+		"--env", strings.TrimSpace("POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust " + initdbArgs),
 		"--entrypoint", "timeout",
-		PostgresImage,
+		image,
 		fmt.Sprintf("%ds", int(life.Seconds())), "docker-entrypoint.sh", "postgres",
 		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"}
 	if err := runContainer(ctx, path, name, life, append(os.Environ(), "POSTGRES_PASSWORD="+password), args); err != nil {
