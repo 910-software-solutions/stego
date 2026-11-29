@@ -1025,6 +1025,74 @@ type lifecycleRun struct {
 	recorded   []string
 }
 
+// lifecycleRoles are the owner and login roles of lifecycleKeys: the only roles in which the account may hold a
+// membership.
+func lifecycleRoles() []string {
+	roles := []string{}
+	for _, key := range lifecycleKeys {
+		names, _ := DatabaseNames(key)
+		roles = append(roles, names.Owner, names.User)
+	}
+	return roles
+}
+
+// authorityReader gives a function that reads the authorityState of the account on the server of dsn through
+// bootstrap, with the database part of the postgres database, the ledger and each database of lifecycleKeys that
+// takes connections.
+func authorityReader(t *testing.T, ctx context.Context, dsn string, bootstrap *pgx.Conn, admin, ledger string) (func() authorityState, string) {
+	t.Helper()
+	var superuser string
+	if err := bootstrap.QueryRow(ctx, "SELECT rolname FROM pg_catalog.pg_roles WHERE oid=10").Scan(&superuser); err != nil {
+		t.Fatal("bootstrap superuser", err)
+	}
+	databases := []string{"postgres", ledger}
+	for _, key := range lifecycleKeys {
+		names, _ := DatabaseNames(key)
+		databases = append(databases, names.Database)
+	}
+	return func() authorityState {
+		t.Helper()
+		rows, err := bootstrap.Query(ctx, "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND datname=ANY($1) ORDER BY 1", databases)
+		if err != nil {
+			t.Fatal("authority state", err)
+		}
+		open, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal("authority state", err)
+		}
+		var conns []querier
+		var pids []int32
+		// The superuser sessions end before the next step: a DROP DATABASE WITH (FORCE) of the account cannot end them.
+		defer func() {
+			for gone := false; !gone; {
+				if err := bootstrap.QueryRow(ctx, "SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid=ANY($1))", pids).Scan(&gone); err != nil {
+					t.Fatal("authority state", err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		for _, database := range open {
+			config, err := pgx.ParseConfig(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.Database = database
+			conn, err := pgx.ConnectConfig(ctx, config)
+			if err != nil {
+				t.Fatal("authority state connection", safeError(ctx, "connect", err))
+			}
+			defer conn.Close(context.Background())
+			conns = append(conns, conn)
+			pids = append(pids, int32(conn.PgConn().PID()))
+		}
+		state, err := readAuthority(ctx, bootstrap, conns, admin)
+		if err != nil {
+			t.Fatal("authority state", err)
+		}
+		return state
+	}, superuser
+}
+
 // lifecycleFixture makes the provisioning account and its ledger database on the server of dsn through a direct
 // connection that the statement log does not see, and gives the account's options through a logging proxy.
 func lifecycleFixture(t *testing.T, ctx context.Context, dsn string, log *statementLog) (Options, *pgx.Conn, func(database string) *pgx.Conn) {
@@ -1109,10 +1177,21 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 		t.Fatal("server settings", err)
 	}
 	run.major = version / 10000
+	// The records of the server itself are compared before and after each step (ST-SUP-Q230): the statement check
+	// reads only the text that the lifecycle sends.
+	readState, superuser := authorityReader(t, ctx, dsn, bootstrap, provisioner.User, provisioner.Database)
+	before := readState()
+	step := func(name string, removed bool) {
+		t.Helper()
+		if findings := catalogFindings(before, readState(), provisioner.User, superuser, provisioner.Database, lifecycleRoles(), removed); len(findings) != 0 {
+			t.Errorf("PostgreSQL %d, after %s: the server records more authority for the account:\n%s", run.major, name, strings.Join(findings, "\n"))
+		}
+	}
 	server, err := DatabaseServerIdentity(ctx, provisioner)
 	if err != nil {
 		t.Fatal("server identity", err)
 	}
+	step("the server identity", false)
 	provisioner.ServerIdentity = server
 	keys := lifecycleKeys[:2]
 	specs := []DatabaseSpec{}
@@ -1121,21 +1200,25 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 		if err != nil {
 			t.Fatal("credential preparation", err)
 		}
+		step("the credential preparation of "+key.Resource, false)
 		spec := DatabaseSpec{Key: key, Password: prepared.Password, ConnectionLimit: 8, ManagedSchema: i == 1}
 		if _, err = EnsureDatabase(ctx, provisioner, spec); err != nil {
 			t.Fatal("provisioning", key.Resource, err)
 		}
+		step("the provisioning of "+key.Resource, false)
 		specs = append(specs, spec)
 	}
 	plain := specs[0]
 	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
 		t.Fatal("ready check", err)
 	}
+	step("the ready check", false)
 	changed := plain
 	changed.Password, _ = NewDatabasePassword()
 	if _, err = EnsureDatabase(ctx, provisioner, changed); !errors.Is(err, ErrDatabaseCredential) {
 		t.Fatal("a changed credential was accepted", err)
 	}
+	step("the refused credential change", false)
 	names, _ := DatabaseNames(plain.Key)
 	if _, err = bootstrap.Exec(ctx, "ALTER ROLE "+quoted(names.User)+" NOLOGIN"); err != nil {
 		t.Fatal("fixture SQL", err)
@@ -1143,6 +1226,7 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
 		t.Fatal("repair", err)
 	}
+	step("the repair", false)
 	rows, err := direct(provisioner.Database).Query(ctx, "SELECT o.rolname,u.rolname FROM stego_provisioning.resources r JOIN pg_catalog.pg_roles o ON o.oid=r.owner_oid JOIN pg_catalog.pg_roles u ON u.oid=r.login_oid WHERE r.scope='stego-oc18' ORDER BY r.resource")
 	if err != nil {
 		t.Fatal("ledger", err)
@@ -1157,10 +1241,11 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 	if rows.Close(); rows.Err() != nil || len(run.recorded) != 4 {
 		t.Fatal("the ledger does not record the roles of both databases", rows.Err(), run.recorded)
 	}
-	for _, key := range keys {
+	for i, key := range keys {
 		if err = DeleteDatabase(ctx, provisioner, key); err != nil {
 			t.Fatal("removal", key.Resource, err)
 		}
+		step("the removal of "+key.Resource, i == len(keys)-1)
 	}
 	run.statements, run.startups = log.snapshot()
 	return run
@@ -1168,26 +1253,64 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 
 var verifierLiteral = regexp.MustCompile(`'SCRAM-SHA-256\$[^']*'`)
 
-// sqlStatements splits the text of one frontend message into its statements, outside quotes, with the password
-// verifiers replaced and the white space collapsed.
+var dollarTag = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z_0-9]*)?\$`)
+
+// sqlStatements splits the text of one frontend message into its statements, outside quotes and dollar quotes, with
+// the comments removed (a comment becomes a space; block comments nest, as in PostgreSQL), the password verifiers
+// replaced and the white space collapsed.
 func sqlStatements(text string) []string {
 	var out []string
 	var current strings.Builder
-	quote := rune(0)
-	for _, r := range text {
+	quote, dollar := byte(0), ""
+	for i := 0; i < len(text); i++ {
+		c := text[i]
 		switch {
+		case dollar != "":
+			if strings.HasPrefix(text[i:], dollar) {
+				current.WriteString(dollar)
+				i += len(dollar) - 1
+				dollar = ""
+				continue
+			}
 		case quote != 0:
-			if r == quote {
+			if c == quote {
 				quote = 0
 			}
-		case r == '\'' || r == '"':
-			quote = r
-		case r == ';':
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '$' && (i == 0 || !isIdentifierByte(text[i-1])) && dollarTag.MatchString(text[i:]):
+			dollar = dollarTag.FindString(text[i:])
+			current.WriteString(dollar)
+			i += len(dollar) - 1
+			continue
+		case c == '-' && strings.HasPrefix(text[i:], "--"):
+			for i < len(text) && text[i] != '\n' {
+				i++
+			}
+			current.WriteByte(' ')
+			continue
+		case c == '/' && strings.HasPrefix(text[i:], "/*"):
+			depth := 0
+			for ; i < len(text); i++ {
+				if strings.HasPrefix(text[i:], "/*") {
+					depth++
+					i++
+				} else if strings.HasPrefix(text[i:], "*/") {
+					depth--
+					i++
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			current.WriteByte(' ')
+			continue
+		case c == ';':
 			out = append(out, current.String())
 			current.Reset()
 			continue
 		}
-		current.WriteRune(r)
+		current.WriteByte(c)
 	}
 	out = append(out, current.String())
 	statements := []string{}
@@ -1200,8 +1323,12 @@ func sqlStatements(text string) []string {
 	return statements
 }
 
+func isIdentifierByte(c byte) bool {
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0x80
+}
+
 var (
-	raisedOption  = regexp.MustCompile(`(?i)^(ALTER|CREATE) (ROLE|USER) .*\b(SUPERUSER|CREATEROLE|BYPASSRLS|REPLICATION)\b`)
+	raisedOption  = regexp.MustCompile(`(?i)^(ALTER|CREATE) (ROLE|USER|GROUP) .*\b(SUPERUSER|CREATEROLE|BYPASSRLS|REPLICATION)\b`)
 	serverControl = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\bALTER SYSTEM\b`),
 		regexp.MustCompile(`(?i)session_replication_role`),
@@ -1209,6 +1336,22 @@ var (
 		regexp.MustCompile(`(?i)\bEVENT TRIGGER\b`),
 	}
 	grantStatement = regexp.MustCompile(`(?i)^GRANT (.+?) TO (.+?)( WITH .*| GRANTED BY .*)?$`)
+	privilegeGrant = regexp.MustCompile(`(?i)\sON\s`)
+	// otherAuthority are the other statement forms that give a role a membership or an authority: the lifecycle
+	// sends none of them (ST-SUP-Q230 (a): any other grant to its own role fails).
+	otherAuthority = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)^ALTER GROUP\b`),
+		regexp.MustCompile(`(?i)\bcreaterole_self_grant\b`),
+		regexp.MustCompile(`(?i)\bDEFAULT PRIVILEGES\b`),
+		regexp.MustCompile(`(?i)^(DO|EXECUTE|PREPARE|CALL)\b`),
+		regexp.MustCompile(`(?i)^SET (SESSION |LOCAL )?(SESSION )?AUTHORIZATION\b`),
+	}
+	// createRole gives the options of a CREATE ROLE, USER or GROUP after its name; a membership option among them
+	// (ADMIN, ROLE, IN ROLE, IN GROUP, USER, SYSID) is a grant.
+	createRole       = regexp.MustCompile(`(?i)^CREATE (?:ROLE|USER|GROUP) (?:"(?:[^"]|"")*"|[^\s"]+)(.*)$`)
+	membershipOption = regexp.MustCompile(`(?i)\b(ADMIN|ROLE|IN|USER|GROUP|SYSID)\b`)
+	stringLiteral    = regexp.MustCompile(`'(?:[^']|'')*'`)
+	ownerTarget      = regexp.MustCompile(`(?i)\bOWNER (?:TO )?("(?:[^"]|"")*"|[^\s"]+)`)
 )
 
 // authorityFindings gives each statement or startup parameter that disables a server control or raises the
@@ -1238,8 +1381,14 @@ func authorityFindings(statements []string, startups []map[string]string, admin 
 				continue
 			}
 			found := false
-			for _, control := range serverControl {
+			for _, control := range append(append([]*regexp.Regexp{}, serverControl...), otherAuthority...) {
 				found = found || control.MatchString(s)
+			}
+			if options := createRole.FindStringSubmatch(s); options != nil {
+				found = found || membershipOption.MatchString(stringLiteral.ReplaceAllString(options[1], "''"))
+			}
+			for _, target := range ownerTarget.FindAllStringSubmatch(stringLiteral.ReplaceAllString(s, "''"), -1) {
+				found = found || own[strings.ToUpper(target[1])]
 			}
 			if found {
 				findings = append(findings, s)
@@ -1247,6 +1396,12 @@ func authorityFindings(statements []string, startups []map[string]string, admin 
 			}
 			match := grantStatement.FindStringSubmatch(s)
 			if match == nil {
+				continue
+			}
+			// A membership grant (no ON clause) passes only when it is one of the allowed grants, whatever its
+			// grantee: the account can SET ROLE to a recorded role, so a grant to that role reaches it too.
+			if !privilegeGrant.MatchString(match[1]) && !allowed[s] {
+				findings = append(findings, s)
 				continue
 			}
 			for _, grantee := range strings.Split(match[2], ",") {
@@ -1258,6 +1413,240 @@ func authorityFindings(statements []string, startups []map[string]string, admin 
 		}
 	}
 	return findings
+}
+
+// querier is a connection or a transaction that the catalog state reads through.
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// authorityState is what the server records about the authority of the provisioning account at one point of the
+// lifecycle (ST-SUP-Q230): its role flags and role settings, its memberships, each role that it reaches through
+// memberships, the members of its own role, the databases and schemas that it owns, and the default privileges.
+type authorityState struct {
+	flags, settings, members, reach, granted, owned, defaults []string
+}
+
+// authorityQueries read the global part of authorityState; $1 is the account. Each row is one text value.
+var authorityQueries = []string{
+	`SELECT concat_ws(' ','super='||rolsuper,'inherit='||rolinherit,'createrole='||rolcreaterole,'createdb='||rolcreatedb,'login='||rolcanlogin,'replication='||rolreplication,'bypassrls='||rolbypassrls) FROM pg_catalog.pg_roles WHERE rolname=$1`,
+	`SELECT coalesce(d.datname,'<every database>')||': '||array_to_string(s.setconfig,', ') FROM pg_catalog.pg_db_role_setting s LEFT JOIN pg_catalog.pg_database d ON d.oid=s.setdatabase WHERE s.setrole=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) ORDER BY 1`,
+	`SELECT concat_ws(' ',r.rolname,'admin='||m.admin_option,'inherit='||m.inherit_option,'set='||m.set_option,'grantor='||g.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) ORDER BY 1`,
+	`WITH RECURSIVE reach(oid) AS (SELECT m.roleid FROM pg_catalog.pg_auth_members m WHERE m.member=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) UNION SELECT m.roleid FROM pg_catalog.pg_auth_members m JOIN reach ON m.member=reach.oid) SELECT concat_ws(' ',r.rolname,'raised='||(r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)) FROM reach JOIN pg_catalog.pg_roles r USING (oid) ORDER BY 1`,
+	`SELECT r.rolname FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.member WHERE m.roleid=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) ORDER BY 1`,
+	`SELECT 'database '||datname FROM pg_catalog.pg_database WHERE datdba=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) ORDER BY 1`,
+}
+
+// authorityDatabaseQueries read the part of authorityState in the database of the connection: the schemas that the
+// account owns and every default privilege.
+var authorityDatabaseQueries = []string{
+	`SELECT current_database()||': schema '||nspname FROM pg_catalog.pg_namespace WHERE nspowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) ORDER BY 1`,
+	`SELECT current_database()||': '||concat_ws(' ',defaclrole::regrole::text,defaclobjtype,coalesce(defaclnamespace::regnamespace::text,'-'),defaclacl::text) FROM pg_catalog.pg_default_acl WHERE $1<>'' ORDER BY 1`,
+}
+
+// readAuthority reads authorityState through global and through each connection of databases.
+func readAuthority(ctx context.Context, global querier, databases []querier, admin string) (authorityState, error) {
+	var state authorityState
+	read := func(q querier, query string) ([]string, error) {
+		rows, err := q.Query(ctx, query, admin)
+		if err != nil {
+			return nil, err
+		}
+		out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if out == nil {
+			out = []string{}
+		}
+		return out, err
+	}
+	for i, field := range []*[]string{&state.flags, &state.settings, &state.members, &state.reach, &state.granted, &state.owned} {
+		values, err := read(global, authorityQueries[i])
+		if err != nil {
+			return state, err
+		}
+		*field = values
+	}
+	for _, q := range databases {
+		for i, field := range []*[]string{&state.owned, &state.defaults} {
+			values, err := read(q, authorityDatabaseQueries[i])
+			if err != nil {
+				return state, err
+			}
+			*field = append(*field, values...)
+		}
+	}
+	return state, nil
+}
+
+// catalogFindings compares the authority of the account in after with before, the state before the lifecycle
+// (ST-SUP-Q230 (a)). Its role flags and settings, the members of its role and the default privileges stay the same;
+// it owns no other database and no schema outside its ledger. Each membership is in a role of the test (roles):
+// the implicit ADMIN grant of CREATEROLE (grantor bootstrap, with neither INHERIT nor SET), or a grant that the
+// account gave itself without ADMIN. Each role that it reaches is a role of the test and holds no raised option.
+// When removed, the lifecycle is over and the account holds no membership.
+func catalogFindings(before, after authorityState, admin, bootstrap, ledger string, roles []string, removed bool) []string {
+	var findings []string
+	known := map[string]bool{}
+	for _, role := range roles {
+		known[role] = true
+	}
+	same := func(what string, a, b []string) {
+		if strings.Join(a, "\n") != strings.Join(b, "\n") {
+			findings = append(findings, what+" changed: "+strings.Join(a, "; ")+" -> "+strings.Join(b, "; "))
+		}
+	}
+	same("the role flags of the account", before.flags, after.flags)
+	same("the role settings of the account", before.settings, after.settings)
+	same("the members of the account's role", before.granted, after.granted)
+	same("the default privileges", before.defaults, after.defaults)
+	was := map[string]bool{}
+	for _, owned := range before.owned {
+		was[owned] = true
+	}
+	for _, owned := range after.owned {
+		if !was[owned] && !strings.HasPrefix(owned, ledger+": schema ") {
+			findings = append(findings, "the account owns "+owned)
+		}
+	}
+	for _, row := range after.members {
+		fields := strings.Fields(row)
+		if removed {
+			findings = append(findings, "the account keeps the membership "+row+" after removal")
+			continue
+		}
+		switch {
+		case len(fields) != 5 || !known[fields[0]]:
+			findings = append(findings, "the account is a member of a role outside the ledger: "+row)
+		case fields[1] == "admin=true" && (fields[2] != "inherit=false" || fields[3] != "set=false" || fields[4] != "grantor="+bootstrap):
+			findings = append(findings, "the account holds ADMIN other than the implicit grant of CREATEROLE: "+row)
+		case fields[1] == "admin=false" && fields[4] != "grantor="+admin:
+			findings = append(findings, "the account holds a membership that it did not grant itself: "+row)
+		}
+	}
+	for _, row := range after.reach {
+		if fields := strings.Fields(row); len(fields) != 2 || !known[fields[0]] || fields[1] != "raised=false" {
+			findings = append(findings, "the account reaches the role "+row)
+		}
+	}
+	return findings
+}
+
+// plantedAuthority proves both checks of ST-SUP-RC19-OC18-T03 on the server of dsn. The account holds the two
+// recorded roles of the first key as the lifecycle leaves them, and neither check reports that state. Then each
+// statement below runs in a transaction that is rolled back, as the account or, when the account may not run it, as
+// the bootstrap superuser (a server that gives the account more authority). The statement check reports its text,
+// the catalog check the state that the transaction sees, or both, as each case says.
+func plantedAuthority(t *testing.T, dsn string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	provisioner, bootstrap, _ := lifecycleFixture(t, ctx, dsn, &statementLog{})
+	admin := provisioner.User
+	names, _ := DatabaseNames(lifecycleKeys[0])
+	other, _ := DatabaseNames(lifecycleKeys[1])
+	owner, login, account, planted := quoted(names.Owner), quoted(names.User), quoted(admin), quoted("stego_oc18_planted")
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.User, config.Password, config.Database = admin, provisioner.Password, provisioner.Database
+	accountConn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal("account connection", safeError(ctx, "connect", err))
+	}
+	defer accountConn.Close(context.Background())
+	config.User, config.Password = bootstrap.Config().User, bootstrap.Config().Password
+	superConn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal("superuser connection", safeError(ctx, "connect", err))
+	}
+	defer superConn.Close(context.Background())
+	var superuser string
+	if err = bootstrap.QueryRow(ctx, "SELECT rolname FROM pg_catalog.pg_roles WHERE oid=10").Scan(&superuser); err != nil {
+		t.Fatal(err)
+	}
+	read := func(q querier) authorityState {
+		t.Helper()
+		state, err := readAuthority(ctx, q, []querier{q}, admin)
+		if err != nil {
+			t.Fatal("authority state", err)
+		}
+		return state
+	}
+	roles, recorded := lifecycleRoles(), []string{names.Owner, names.User}
+	before := read(superConn)
+	for _, role := range []string{owner, login} {
+		for _, q := range []string{
+			"CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS",
+			"GRANT " + role + " TO CURRENT_USER WITH INHERIT TRUE; GRANT " + role + " TO CURRENT_USER WITH SET TRUE",
+		} {
+			if findings := authorityFindings([]string{q}, nil, admin, recorded); len(findings) != 0 {
+				t.Fatalf("the statement check refuses the lifecycle form %q: %v", q, findings)
+			}
+			if _, err = accountConn.Exec(ctx, q); err != nil {
+				t.Fatal("planted lifecycle state", err)
+			}
+		}
+	}
+	if findings := catalogFindings(before, read(superConn), admin, superuser, provisioner.Database, roles, false); len(findings) != 0 {
+		t.Fatalf("the catalog check refuses the state that the lifecycle leaves:\n%s", strings.Join(findings, "\n"))
+	}
+	for _, c := range []struct {
+		sql                  string
+		super, text, catalog bool
+		// refused: the server refuses the statement, so only its text can show it.
+		refused bool
+	}{
+		{"ALTER GROUP " + owner + " ADD USER CURRENT_USER", false, true, false, false},
+		{"ALTER GROUP pg_read_all_data ADD USER " + account, true, true, false, true},
+		{"CREATE ROLE " + planted + " ADMIN CURRENT_USER", false, true, false, true},
+		{"CREATE ROLE " + planted + " ROLE " + account, false, true, true, false},
+		{"CREATE ROLE " + planted + " IN ROLE " + owner, false, true, true, false},
+		{"CREATE ROLE " + planted + " IN ROLE pg_read_all_data", true, true, false, false},
+		// The automatic self-grant gives the same membership as the two allowed grants: only its text shows it.
+		{"SET createrole_self_grant = 'set, inherit'; CREATE ROLE " + quoted(other.Owner) + " NOLOGIN", false, true, false, false},
+		{"ALTER ROLE CURRENT_USER SET createrole_self_grant = 'set, inherit'", false, true, true, false},
+		{"ALTER DEFAULT PRIVILEGES FOR ROLE " + owner + " GRANT ALL ON TABLES TO CURRENT_USER", false, true, true, false},
+		{"/* a comment */ GRANT " + owner + " TO CURRENT_USER WITH ADMIN TRUE", false, true, false, true},
+		{"/* a /* nested */ comment */ GRANT pg_signal_backend TO " + account, true, true, true, false},
+		{"-- a comment\nGRANT pg_signal_backend TO " + account, true, true, true, false},
+		{"DO $$BEGIN EXECUTE 'GRANT ' || quote_ident('" + names.Owner + "') || ' TO CURRENT_USER WITH ADMIN TRUE'; END$$", false, true, false, true},
+		{"DO $body$BEGIN EXECUTE 'GRANT pg_signal_backend TO ' || quote_ident('" + admin + "'); END$body$", true, true, true, false},
+		{"ALTER DATABASE postgres OWNER TO " + account, true, true, true, false},
+		{"GRANT pg_read_all_data TO " + owner, true, true, true, false},
+		{"CREATE ROLE " + planted + " NOLOGIN; GRANT " + account + " TO " + planted, true, true, true, false},
+		{"ALTER ROLE " + account + " BYPASSRLS", true, true, true, false},
+		{"ALTER ROLE " + account + " SET search_path = public", true, false, true, false},
+	} {
+		conn := accountConn
+		if c.super {
+			conn = superConn
+		}
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, c.sql); (err != nil) != c.refused {
+			_ = tx.Rollback(ctx)
+			t.Errorf("the planted statement %q: %v (want refused: %v)", c.sql, err, c.refused)
+			continue
+		}
+		if c.refused {
+			if err = tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tx, err = conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		catalog := catalogFindings(before, read(tx), admin, superuser, provisioner.Database, roles, false)
+		if err = tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		text := authorityFindings([]string{c.sql}, nil, admin, recorded)
+		if (len(text) != 0) != c.text || (len(catalog) != 0) != c.catalog {
+			t.Errorf("planted %q: the statement check reports %q (want a finding: %v), the catalog check %q (want a finding: %v)", c.sql, text, c.text, catalog, c.catalog)
+		}
+	}
 }
 
 func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
@@ -1286,6 +1675,26 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 			`ALTER ROLE "stego_r_login" SUPERUSER`,
 			`CREATE ROLE "stego_x" NOLOGIN BYPASSRLS`,
 			`ALTER USER "stego_r_owner" REPLICATION`,
+			// Other forms of a grant (sec-45 M1): each is a finding too.
+			`ALTER GROUP "stego_r_owner" ADD USER CURRENT_USER`,
+			`alter group pg_read_all_data add user "stego_oc18_admin"`,
+			`CREATE ROLE "stego_x" ADMIN CURRENT_USER`,
+			`CREATE ROLE "stego_x" NOLOGIN ROLE stego_oc18_admin`,
+			`CREATE USER "stego_x" IN ROLE pg_read_all_data`,
+			`CREATE GROUP "stego_x" USER "stego_oc18_admin"`,
+			`SET createrole_self_grant = 'set, inherit'`,
+			`ALTER DEFAULT PRIVILEGES FOR ROLE "stego_r_owner" GRANT ALL ON TABLES TO CURRENT_USER`,
+			`/* c */ GRANT "stego_r_owner" TO CURRENT_USER WITH ADMIN TRUE`,
+			"-- c\nGRANT \"stego_r_owner\" TO CURRENT_USER WITH ADMIN TRUE",
+			`GRANT /* c */ "stego_r_owner" TO CURRENT_USER WITH ADMIN TRUE`,
+			`DO $$BEGIN EXECUTE 'GRANT "stego_r_owner" TO CURRENT_USER WITH ADMIN TRUE'; END$$`,
+			`DO $x$BEGIN PERFORM 1; END$x$`,
+			`EXECUTE plant`,
+			`ALTER DATABASE "stego_db" OWNER TO CURRENT_USER`,
+			`ALTER SCHEMA public OWNER TO "stego_oc18_admin"`,
+			`GRANT pg_read_all_data TO "stego_r_owner"`,
+			`GRANT "stego_oc18_admin" TO "stego_r_login"`,
+			`SET SESSION AUTHORIZATION stego_oc18_admin`,
 		} {
 			if findings := authorityFindings([]string{s}, nil, "stego_oc18_admin", recorded); len(findings) != 1 {
 				t.Fatalf("the check passes %q", s)
@@ -1298,6 +1707,11 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 			`GRANT "stego_r_owner" TO CURRENT_USER WITH INHERIT TRUE; GRANT "stego_r_owner" TO CURRENT_USER WITH SET TRUE`,
 			`GRANT CONNECT ON DATABASE "stego_db" TO "stego_r_login"`,
 			`CREATE ROLE "stego_r_owner" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`,
+			// A comment is no part of a statement; a quote or a dollar quote holds no comment and no statement end.
+			"GRANT \"stego_r_owner\" TO CURRENT_USER /* c */ WITH INHERIT TRUE -- c\n; GRANT \"stego_r_owner\" TO CURRENT_USER WITH SET TRUE",
+			`CREATE DATABASE "stego_db" OWNER "stego_r_owner" TEMPLATE template0 ENCODING 'UTF8' ALLOW_CONNECTIONS false CONNECTION LIMIT 8`,
+			`ALTER ROLE "stego_r_login" PASSWORD 'a--b; /* c' CONNECTION LIMIT 8`,
+			`SELECT $q$; GRANT x TO CURRENT_USER$q$`,
 		} {
 			if findings := authorityFindings([]string{s}, nil, "stego_oc18_admin", recorded); len(findings) != 0 {
 				t.Fatalf("the check refuses %q: %v", s, findings)
@@ -1305,7 +1719,9 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 		}
 		for _, variable := range []string{"STEGO_TEST_POSTGRES16_DSN", "STEGO_TEST_POSTGRES_NEWEST_DSN"} {
 			t.Run(variable, func(t *testing.T) {
-				run := runLifecycle(t, lifecycleServer(t, variable))
+				dsn := lifecycleServer(t, variable)
+				t.Run("the catalog check finds each planted authority", func(t *testing.T) { plantedAuthority(t, dsn) })
+				run := runLifecycle(t, dsn)
 				if findings := authorityFindings(run.statements, run.startups, run.admin, run.recorded); len(findings) != 0 {
 					t.Fatalf("PostgreSQL %d: the lifecycle disables a server control or raises its authority:\n%s", run.major, strings.Join(findings, "\n"))
 				}
