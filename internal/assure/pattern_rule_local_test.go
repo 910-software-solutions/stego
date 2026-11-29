@@ -1466,7 +1466,10 @@ func TestLocalChecks(t *testing.T) {
 			"lib/pgx/vars.go":      []byte("package pgx\n\nconst Dot = \"STEGO_PLANT_DOT\"\n"),
 			"lib/v2/vars.go":       []byte("package pgxv2\n\nconst Name = \"STEGO_PLANT_RENAMED\"\n"),
 			"a/dot_test.go":        []byte("package plant\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t. \"" + repositoryPrefix + "lib/pgx\"\n)\n\nfunc TestPlant(t *testing.T) {\n" + fmt.Sprintf(skip, `os.Getenv(Dot)`) + "}\n"),
-			"a/renamed_test.go":    []byte("package plant\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"" + repositoryPrefix + "lib/v2\"\n)\n\nfunc TestPlant(t *testing.T) {\n" + fmt.Sprintf(skip, `os.Getenv(pgxv2.Name)`) + "}\n"),
+			// Security review after the merge of PR #18, F2: a name that a function defines holds a STEGO_ variable,
+			// and the function reads the variable through it.
+			"a/local_test.go":   plantFile("\tv := \"STEGO_PLANT_LOCAL\"\n" + fmt.Sprintf(skip, `os.Getenv(v)`)),
+			"a/renamed_test.go": []byte("package plant\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"" + repositoryPrefix + "lib/v2\"\n)\n\nfunc TestPlant(t *testing.T) {\n" + fmt.Sprintf(skip, `os.Getenv(pgxv2.Name)`) + "}\n"),
 		}
 		tree := NewTree(files)
 		proof := localProof{files: map[string][]byte{}, tree: tree, suites: localSuites(tree)}
@@ -1483,7 +1486,7 @@ func TestLocalChecks(t *testing.T) {
 			}
 		}
 		slices.Sort(needed)
-		want := []string{"STEGO_PLANT_COLLIDE", "STEGO_PLANT_CONSTANT", "STEGO_PLANT_DOT", "STEGO_PLANT_DUMP", "STEGO_PLANT_HELPER", "STEGO_PLANT_OTHER", "STEGO_PLANT_PKGCOLLIDE", "STEGO_PLANT_RENAMED", "STEGO_PLANT_WRAPPED"}
+		want := []string{"STEGO_PLANT_COLLIDE", "STEGO_PLANT_CONSTANT", "STEGO_PLANT_DOT", "STEGO_PLANT_DUMP", "STEGO_PLANT_HELPER", "STEGO_PLANT_LOCAL", "STEGO_PLANT_OTHER", "STEGO_PLANT_PKGCOLLIDE", "STEGO_PLANT_RENAMED", "STEGO_PLANT_WRAPPED"}
 		if !slices.Equal(needed, want) {
 			t.Errorf("the check finds %v, want %v: %v", needed, want, faults)
 		}
