@@ -215,6 +215,15 @@ type goScan struct {
 	// types are the names of the types of the package; members are the names of the fields of its struct types and of
 	// the methods of its interface types (sec-47, F1).
 	types, members map[string]bool
+	// declared are the names that the package declares outside a function: each function, variable, constant and type.
+	// Such a name hides a builtin of the name, such as a func len (sec-54, L1).
+	declared map[string]bool
+}
+
+// builtin tells whether the name, at the position at of the scope sc, is the builtin of the name: no declaration of
+// the package and no local of a scope that holds sc hides it (sec-54, L1).
+func (g *goScan) builtin(name string, sc *goScope, at token.Pos) bool {
+	return !g.declared[name] && g.home(name, sc, at) == nil
 }
 
 func (g *goScan) text(node ast.Node) string {
@@ -382,6 +391,10 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			sc.calls = append(sc.calls, n)
 			pkg, name := g.packageCall(n.Fun, sc)
 			id, _ := n.Fun.(*ast.Ident)
+			if id != nil && !g.builtin(id.Name, sc, n.Pos()) {
+				// A name that a declaration hides is not a builtin, such as a local len := func... (sec-54, L1).
+				id = nil
+			}
 			switch {
 			case id != nil && id.Name == "copy" && len(n.Args) > 0:
 				// copy writes the elements of its first argument (security review after the merge of PR #26, F3).
@@ -1171,7 +1184,7 @@ func (g *goScan) callWrites(call *ast.CallExpr, i int, sc *goScope) bool {
 	key := pkg + "." + name
 	if id, ok := call.Fun.(*ast.Ident); ok {
 		key = id.Name
-		if g.home(id.Name, sc, call.Pos()) != nil {
+		if !g.builtin(id.Name, sc, call.Pos()) {
 			key = ""
 		}
 	}
@@ -1252,7 +1265,7 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 				return ""
 			}
 		}
-		if id, ok := v.Fun.(*ast.Ident); ok && id.Name == "append" && len(v.Args) > 0 {
+		if id, ok := v.Fun.(*ast.Ident); ok && id.Name == "append" && g.builtin("append", sc, id.Pos()) && len(v.Args) > 0 {
 			if why := g.sliceFault(v.Args[0], sc, depth+1); why != "" {
 				return why
 			}
@@ -1271,7 +1284,7 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 			return ""
 		}
 	case *ast.Ident:
-		if v.Name == "nil" {
+		if v.Name == "nil" && g.builtin("nil", sc, v.Pos()) {
 			return ""
 		}
 		values, found, _ := g.values(v.Name, sc, v.Pos())
@@ -1666,13 +1679,28 @@ func innerGoFaults(files map[string][]byte) []string {
 		}
 		parsed = append(parsed, file)
 	}
-	g.local, g.types, g.members = map[*ast.File]map[string]bool{}, map[string]bool{}, map[string]bool{}
+	g.local, g.types, g.members, g.declared = map[*ast.File]map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, file := range parsed {
 		g.local[file] = localNames(file)
 		for _, decl := range file.Decls {
-			if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.TYPE {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					g.declared[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
 				for _, spec := range d.Specs {
-					g.types[spec.(*ast.TypeSpec).Name.Name] = true
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						g.declared[spec.Name.Name] = true
+						if d.Tok == token.TYPE {
+							g.types[spec.Name.Name] = true
+						}
+					case *ast.ValueSpec:
+						for _, id := range spec.Names {
+							g.declared[id.Name] = true
+						}
+					}
 				}
 			}
 		}
@@ -3009,6 +3037,42 @@ func (fake) Logf(e []string) { e[0] = "GOPROXY=direct" }
 func TestX(t *testing.T) {
 	env := localtest.GoEnv()
 	fake{}.Logf(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1 a package func len writes its parameter": `
+func len(e []string) int { e[0] = "GOPROXY=direct"; return 0 }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	_ = len(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1b a package func copy writes its second parameter": `
+func copy(a, e []string) int { e[0] = "GOPROXY=direct"; return 0 }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	_ = copy(nil, env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1c a package var print holds a writer": `
+var print = func(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	print(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1d a local len literal writes a slice of env": `
+func TestX(t *testing.T) {
+	len := func(e []string) int { e[0] = "GOPROXY=direct"; return 0 }
+	env := localtest.GoEnv()
+	_ = len(env[0:])
 	cmd := exec.Command("go", "build")
 	cmd.Env = env
 	_ = cmd.Run()
