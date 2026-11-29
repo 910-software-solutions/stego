@@ -186,6 +186,11 @@ type goScope struct {
 	body *ast.BlockStmt
 	// jumps is true when the body has a goto, outside its function literals (sec-47, F3).
 	jumps bool
+	// kind is the type of the function; receiver and receiverType are the name and the type of the receiver of a
+	// method, or "" (sec-54, L2).
+	kind         *ast.FuncType
+	receiver     *ast.Ident
+	receiverType ast.Expr
 }
 
 // goSite is one call of a function, in the scope that makes it.
@@ -218,6 +223,8 @@ type goScan struct {
 	// declared are the names that the package declares outside a function: each function, variable, constant and type.
 	// Such a name hides a builtin of the name, such as a func len (sec-54, L1).
 	declared map[string]bool
+	// typeSpecs are the declarations of the types of the package, by name (sec-54, L2).
+	typeSpecs map[string]*ast.TypeSpec
 }
 
 // builtin tells whether the name, at the position at of the scope sc, is the builtin of the name: no declaration of
@@ -271,7 +278,7 @@ func stringLiteral(expr ast.Expr) (string, bool) {
 
 // newScope reads one function body into a scope, and each function literal in it into a scope of its own.
 func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStmt, name string, method bool, parent *goScope) *goScope {
-	sc := &goScope{params: map[string]int{}, variadic: -1, name: name, method: method, parent: parent, file: file, addressed: map[string]bool{}, types: map[string]string{}, body: body}
+	sc := &goScope{params: map[string]int{}, variadic: -1, name: name, method: method, parent: parent, file: file, addressed: map[string]bool{}, types: map[string]string{}, body: body, kind: kind}
 	index := 0
 	if kind.Params != nil {
 		for _, field := range kind.Params.List {
@@ -988,9 +995,12 @@ func (g *goScan) callees(call *ast.CallExpr, sc *goScope) ([]*goScope, bool) {
 		if g.members[fun.Sel.Name] || len(g.fields[fun.Sel.Name]) > 0 {
 			return nil, false
 		}
+		// A method is a method of the package of the name only on a value of a type of the package that embeds no type
+		// of another package; a value of another type, such as w of w := other.New(), can have a method of the name
+		// that writes (sec-54, L2).
 		var found []*goScope
 		for _, other := range g.scopes {
-			if other.method && other.name == fun.Sel.Name && other.origin == nil {
+			if other.method && other.name == fun.Sel.Name && other.origin == nil && g.packageValue(fun.X, sc, call.Pos(), 0) {
 				found = append(found, other)
 			}
 		}
@@ -1000,6 +1010,103 @@ func (g *goScan) callees(call *ast.CallExpr, sc *goScope) ([]*goScope, bool) {
 		return found, len(found) > 0
 	}
 	return nil, false
+}
+
+// packageValue tells whether x, at the position at of the scope sc, is a value of a type of the package that
+// packageType accepts: a composite literal of it or its address, a receiver, a parameter of the type, a local whose
+// each value is one, or the result of new or of a function of the package whose first result is of the type. Each
+// other value, such as a name of an import or a result of a call of another package, is not (sec-54, L2).
+func (g *goScan) packageValue(x ast.Expr, sc *goScope, at token.Pos, depth int) bool {
+	if depth > 8 || sc == nil {
+		return false
+	}
+	switch v := ast.Unparen(x).(type) {
+	case *ast.CompositeLit:
+		return g.packageType(v.Type, 0)
+	case *ast.UnaryExpr:
+		return v.Op == token.AND && g.packageValue(v.X, sc, at, depth+1)
+	case *ast.CallExpr:
+		id, ok := ast.Unparen(v.Fun).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if id.Name == "new" && g.builtin("new", sc, v.Pos()) && len(v.Args) == 1 {
+			return g.packageType(v.Args[0], 0)
+		}
+		f := g.funcs[id.Name]
+		if f == nil || g.home(id.Name, sc, v.Pos()) != nil || f.kind.Results == nil || len(f.kind.Results.List) == 0 {
+			return false
+		}
+		return g.packageType(f.kind.Results.List[0].Type, 0)
+	case *ast.Ident:
+		home := g.home(v.Name, sc, at)
+		if home == nil {
+			for s := sc.base(); s != nil; s = s.parent {
+				if s.parent == nil && s.receiver != nil && s.receiver.Name == v.Name {
+					return g.packageType(s.receiverType, 0)
+				}
+			}
+			return false
+		}
+		if _, param := home.params[v.Name]; param {
+			for _, field := range home.kind.Params.List {
+				for _, id := range field.Names {
+					if id.Name == v.Name {
+						return g.packageType(field.Type, 0)
+					}
+				}
+			}
+			return false
+		}
+		if g.escapes(v.Name, home) {
+			return false
+		}
+		values, found, _ := g.values(v.Name, sc, at)
+		if !found || len(values) == 0 {
+			return false
+		}
+		for _, value := range values {
+			if value.expr == nil || !g.packageValue(value.expr, value.scope, value.expr.Pos(), depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// packageType tells whether the type expression t is a type of the package, or a pointer to one or an instance of a
+// generic one, whose methods are all methods of the package: not an alias, not an interface or a type whose
+// underlying type is named (such as type w other.Writer), and a struct that embeds only such types.
+func (g *goScan) packageType(t ast.Expr, depth int) bool {
+	if depth > 8 || t == nil {
+		return false
+	}
+	switch v := ast.Unparen(t).(type) {
+	case *ast.StarExpr:
+		return g.packageType(v.X, depth+1)
+	case *ast.IndexExpr:
+		return g.packageType(v.X, depth+1)
+	case *ast.IndexListExpr:
+		return g.packageType(v.X, depth+1)
+	case *ast.Ident:
+		spec := g.typeSpecs[v.Name]
+		if spec == nil || spec.Assign.IsValid() {
+			return false
+		}
+		switch underlying := spec.Type.(type) {
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.ParenExpr, *ast.InterfaceType:
+			return false
+		case *ast.StructType:
+			for _, field := range underlying.Fields.List {
+				if len(field.Names) == 0 && !g.packageType(field.Type, depth+1) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // messageReader tells whether x, the receiver of a call of a name of messageReaders, is the import fmt, or a
@@ -1694,7 +1801,7 @@ func innerGoFaults(files map[string][]byte) []string {
 		}
 		parsed = append(parsed, file)
 	}
-	g.local, g.types, g.members, g.declared = map[*ast.File]map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	g.local, g.types, g.members, g.declared, g.typeSpecs = map[*ast.File]map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]*ast.TypeSpec{}
 	for _, file := range parsed {
 		g.local[file] = localNames(file)
 		for _, decl := range file.Decls {
@@ -1708,6 +1815,7 @@ func innerGoFaults(files map[string][]byte) []string {
 					switch spec := spec.(type) {
 					case *ast.TypeSpec:
 						g.declared[spec.Name.Name] = true
+						g.typeSpecs[spec.Name.Name] = spec
 						if d.Tok == token.TYPE {
 							g.types[spec.Name.Name] = true
 						}
@@ -1746,6 +1854,12 @@ func innerGoFaults(files map[string][]byte) []string {
 					continue
 				}
 				sc := g.newScope(file, d.Type, d.Body, d.Name.Name, d.Recv != nil, nil)
+				if d.Recv != nil && len(d.Recv.List) == 1 {
+					sc.receiverType = d.Recv.List[0].Type
+					if names := d.Recv.List[0].Names; len(names) == 1 {
+						sc.receiver = names[0]
+					}
+				}
 				if d.Recv == nil {
 					g.funcs[d.Name.Name] = sc
 				}
@@ -3147,6 +3261,51 @@ func TestX(t *testing.T) {
 	cmd.Env = env
 	_ = cmd.Run()
 }`,
+	"sec-54 N2 a method of a value of another package, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	w := strings.NewFiller()
+	w.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2b an embedded type of another package, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+type holder struct{ *strings.Filler }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	h := holder{}
+	h.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2c a defined type of a type of another package, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+type filler strings.Filler
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	var f *filler
+	(*strings.Filler)(f).Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2d a method of an import, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	strings.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
 }
 
 // innerGoImportPlants are plants of sec-54 that need imports of their own, as a whole file of the package plant:
@@ -3384,11 +3543,21 @@ func TestX(t *testing.T) {
 	_ = sort.SearchStrings(readers, "GOPROXY=off")
 	look := func(e []string) { _ = len(e) }
 	look(readers)
+	// A reading method of a type of the package on a value of the type: a local, a composite literal, a parameter
+	// and a receiver (sec-54, L2).
+	counter := &counted{}
+	counter.count(readers)
+	counted{}.count(readers)
+	countWith(counter, readers)
 	read := exec.Command("go", "env")
 	read.Env = readers
 	_ = read.Run()
 }
-func show(t *testing.T, entries []string) { _ = len(entries) }`
+func show(t *testing.T, entries []string) { _ = len(entries) }
+type counted struct{ n int }
+func (c *counted) count(e []string) { c.n = len(e) }
+func (c *counted) again(e []string) { c.count(e) }
+func countWith(c *counted, e []string) { c.again(e) }`
 
 // innerGoStegoFile is the planted test file of cmd/stego, and innerGoStegoMain its planted production file.
 const (
