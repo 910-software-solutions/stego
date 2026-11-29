@@ -54,7 +54,7 @@ type ociImage struct {
 			DiffIDs []string `json:"diff_ids"`
 		} `json:"rootfs"`
 	}
-	entries map[string]*tar.Header
+	headers map[string]*tar.Header
 	files   map[string][]byte
 }
 
@@ -76,7 +76,7 @@ func readOCIImage(t *testing.T, folder, manifest string) ociImage {
 	if err := json.Unmarshal(blob(image.manifest.Config.Digest), &image.config); err != nil {
 		t.Fatal(err)
 	}
-	image.entries, image.files = map[string]*tar.Header{}, map[string][]byte{}
+	image.headers, image.files = map[string]*tar.Header{}, map[string][]byte{}
 	for _, layer := range image.manifest.Layers {
 		var stream io.Reader = bytes.NewReader(blob(layer.Digest))
 		if data := blob(layer.Digest); len(data) > 2 && data[0] == 0x1f && data[1] == 0x8b {
@@ -95,7 +95,7 @@ func readOCIImage(t *testing.T, folder, manifest string) ociImage {
 			if err != nil {
 				t.Fatal(err)
 			}
-			image.entries[header.Name] = header
+			image.headers[header.Name] = header
 			if header.Typeflag == tar.TypeReg {
 				data, err := io.ReadAll(reader)
 				if err != nil {
@@ -200,17 +200,17 @@ func TestImageBuildThroughTheCommand(t *testing.T) {
 			t.Fatalf("the image has %d layers and %d layer IDs; an image on scratch has exactly its own one", len(image.manifest.Layers), len(image.config.RootFS.DiffIDs))
 		}
 		var names []string
-		for name := range image.entries {
+		for name := range image.headers {
 			names = append(names, name)
 		}
 		sort.Strings(names)
 		if strings.Join(names, " ") != "etc/ etc/ssl/ etc/ssl/certs/ etc/ssl/certs/ca-certificates.crt service" {
 			t.Fatalf("the layer holds %v; expected only the folders of the CA bundle, the CA bundle and the executable", names)
 		}
-		if mode := image.entries["service"].Mode; mode != 0555 {
+		if mode := image.headers["service"].Mode; mode != 0555 {
 			t.Errorf("the executable has mode %o; expected 0555, which no user can write", mode)
 		}
-		if mode := image.entries["etc/ssl/certs/ca-certificates.crt"].Mode; mode != 0444 {
+		if mode := image.headers["etc/ssl/certs/ca-certificates.crt"].Mode; mode != 0444 {
 			t.Errorf("the CA bundle has mode %o; expected 0444", mode)
 		}
 		if strings.Join(image.config.Config.Env, " ") != "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" || strings.Join(image.config.Config.Entrypoint, " ") != "/service" {
