@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,7 +26,7 @@ func TestNoPrefixPassMatch(t *testing.T) {
 			t.Fatal("the check finds the match of ownPass, which is not by a prefix")
 		}
 		root := filepath.Join("..", "..")
-		list, err := exec.Command("git", "-C", root, "ls-files", "*_test.go").Output()
+		list, err := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", root, "ls-files", "*_test.go"})...).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
