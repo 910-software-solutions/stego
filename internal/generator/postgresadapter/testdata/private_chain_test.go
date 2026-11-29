@@ -17,6 +17,53 @@ import (
 // database code may hold (ST-SUP-RC01-OC13-T01).
 const privateMarker = "pw-MARK-7f3"
 
+func TestPrivateChainSearch(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC13-T01 No credential reaches a log, a metric or an error of the emitted database code", testPrivateChainSearch)
+}
+
+// testPrivateChainSearch proves the search of the other cases of the test: it finds the marker in a field that is not
+// exported, behind a pointer and in each error of Unwrap() []error, and a *pgconn.ConnectError anywhere in the chain;
+// and it finds nothing in an error without the marker. A search that finds nothing would let every case pass.
+func testPrivateChainSearch(t *testing.T) {
+	type hidden struct{ value *string }
+	marker := "dial " + privateMarker
+	for name, err := range map[string]error{
+		"a field that is not exported": fmt.Errorf("outer: %w", &privateHolder{held: hidden{value: &marker}}),
+		"an error of a joined chain":   errors.Join(errors.New("first"), fmt.Errorf("second: %w", errors.New(marker))),
+		"the text of the error":        errors.New("text " + privateMarker),
+		"a connect error of pgx":       fmt.Errorf("wrapped: %w", privateConnect{}),
+	} {
+		if len(privateChainFaults(err)) == 0 {
+			t.Errorf("the search finds nothing in %s", name)
+		}
+	}
+	if len(privateChainFaults(errors.New("x"), "a log line with "+privateMarker)) == 0 {
+		t.Error("the search finds nothing in a log line")
+	}
+	if faults := privateChainFaults(errors.Join(errors.New("database connection failed"), &pgconn.PgError{Code: "28P01"})); len(faults) != 0 {
+		t.Errorf("the search finds faults in an error without the marker: %v", faults)
+	}
+}
+
+// privateHolder is an error that holds a value in a field that is not exported.
+type privateHolder struct{ held any }
+
+func (privateHolder) Error() string { return "holder" }
+
+// privateConnect is an error that errors.As reads as a *pgconn.ConnectError, whose own Error needs a configuration
+// and a cause that only pgx can set.
+type privateConnect struct{}
+
+func (privateConnect) Error() string { return "connect" }
+
+func (privateConnect) As(target any) bool {
+	if connect, ok := target.(**pgconn.ConnectError); ok {
+		*connect = &pgconn.ConnectError{}
+		return true
+	}
+	return false
+}
+
 // privateChainFaults gives a fault for each pgx error in the chain of err that keeps the connection settings, and for
 // each text of the chain, each string that its values hold and each text of others that holds the marker.
 func privateChainFaults(err error, others ...string) []string {
