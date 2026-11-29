@@ -184,7 +184,7 @@ go 1.26.11
 require (
  github.com/google/uuid v1.6.0
  github.com/jackc/pgx/v5 v5.11.0
- github.com/910-software-solutions/stego/registry/runtime v0.215.0
+ github.com/910-software-solutions/stego/registry/runtime v0.216.0
 )
 
 replace github.com/910-software-solutions/stego/registry/runtime => ` + runtimeDir + "\n"
@@ -196,6 +196,12 @@ replace github.com/910-software-solutions/stego/registry/runtime => ` + runtimeD
 	}
 	if err := os.WriteFile(filepath.Join(project, "ledger/schema_evolution_test.go"), schemaEvolutionTests, 0644); err != nil {
 		t.Fatal(err)
+	}
+	// ST-SUP-RC01-OC13-T01 for the runtime library's connectors, with the TenantConfig of the storage package.
+	for name, body := range map[string][]byte{"storage/private_chain_test.go": privateChainTests, "storage/private_runtime_test.go": privateRuntimeTests} {
+		if err := os.WriteFile(filepath.Join(project, name), body, 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, args := range [][]string{{"mod", "tidy"}, {"test", "-race", "-mod=readonly", "-count=1", "-timeout=90s", "-v", "./..."}} {
 		cmd := exec.Command("go", args...)

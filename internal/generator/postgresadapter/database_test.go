@@ -35,6 +35,19 @@ var databaseTLSTests []byte
 //go:embed testdata/private_values_test.go
 var privateValueTests []byte
 
+// privateChainTests are the helpers of ST-SUP-RC01-OC13-T01 that the database module and the module of the runtime
+// data path share: the search of an error chain for the marker, and stand-ins of a server that refuses or does not
+// answer.
+//
+//go:embed testdata/private_chain_test.go
+var privateChainTests []byte
+
+// privateRuntimeTests is the case of ST-SUP-RC01-OC13-T01 for the runtime library's connectors, which run in the
+// module of TestGeneratedSchemaGeneration with TenantConfig (security review sec-46b, N1).
+//
+//go:embed testdata/private_runtime_test.go
+var privateRuntimeTests []byte
+
 //go:embed testdata/database_timing_test.go
 var databaseTimingTests []byte
 
@@ -69,6 +82,7 @@ func TraceDatabase(ctx context.Context,call string)(context.Context,func(string)
 	if traced {
 		files = append(files, gen.File{Path: "storage/database_test.go", Content: databaseTests},
 			gen.File{Path: "storage/private_values_test.go", Content: privateValueTests},
+			gen.File{Path: "storage/private_chain_test.go", Content: privateChainTests},
 			gen.File{Path: "storage/database_timing_test.go", Content: databaseTimingTests})
 	}
 	for _, f := range files {
