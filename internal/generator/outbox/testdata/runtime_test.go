@@ -568,3 +568,214 @@ func TestDelivery(t *testing.T) {
 		}
 	})
 }
+
+// sinkDown is the failure code of the failing destination of the dead letter tests (ST-SUP-RC18-OC26).
+const sinkDown = "E_SINK_DOWN"
+
+// partner is a destination that the dead letter tests register on the generated worker beside audit-sink: it does
+// not have to land, so a message whose attempts reach the limit is parked. It fails each message whose resource key
+// is in failing with the code E_SINK_DOWN and keeps the other messages in the order of their delivery.
+type partner struct {
+	mu        sync.Mutex
+	failing   map[string]bool
+	attempts  map[string]int
+	delivered []string
+	// tries holds, for each delivered message, the attempts of the failing keys at its delivery.
+	tries []map[string]int
+}
+
+func newPartner(failing ...string) *partner {
+	p := &partner{failing: map[string]bool{}, attempts: map[string]int{}}
+	for _, key := range failing {
+		p.failing[key] = true
+	}
+	return p
+}
+
+func (p *partner) handle(_ context.Context, _ *sql.Tx, d outbox.Delivery) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := d.Tenant.ID() + "/" + d.ResourceKey
+	if p.failing[key] {
+		p.attempts[key]++
+		return outbox.WithFailureCode(outbox.TransientRefusal(errors.New("the partner is down")), sinkDown)
+	}
+	p.delivered = append(p.delivered, key+"/"+d.Kind)
+	now := map[string]int{}
+	for k, n := range p.attempts {
+		now[k] = n
+	}
+	p.tries = append(p.tries, now)
+	return nil
+}
+
+func (p *partner) got() ([]string, []map[string]int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.delivered...), append([]map[string]int(nil), p.tries...)
+}
+
+// enqueue writes one message of the partner destination for the tenant and the resource key, with the kind as its
+// name, in a transaction of the tenant, as the runtime role.
+func (e *env) enqueue(tenantID, key, kind string) uuid.UUID {
+	e.t.Helper()
+	queue, err := NewQueue(e.runtime, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	tn := e.tn(tenantID)
+	tx, err := tenant.Begin(e.ctx, e.runtime, tn, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	m := outbox.Message{ID: uuid.New(), Destination: "partner", ResourceKey: key, Kind: kind, Payload: []byte(`{}`), Idempotent: true}
+	if err := queue.Enqueue(e.ctx, tx, m); err != nil {
+		_ = tx.Rollback()
+		e.t.Fatal(err)
+	}
+	if err := tenant.Commit(e.ctx, tx, tn); err != nil {
+		e.t.Fatal(err)
+	}
+	return m.ID
+}
+
+// runPartner runs the generated worker with the partner destination, at most four attempts for each message and
+// short retry waits, until done holds or 20 seconds pass. It fails the test when done does not hold then.
+func (e *env) runPartner(p *partner, done func() bool) {
+	e.t.Helper()
+	workerQueue, err := NewQueue(e.worker, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	config := outbox.DefaultWorkerConfig()
+	config.PollInterval, config.RetryMin, config.RetryMax, config.MaxAttempts = 20*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond, 4
+	worker, err := NewWorker(workerQueue, config, Ports{AuditSink: &recordingSink{}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := worker.Register(outbox.Destination{Name: "partner", Handler: p.handle, Idempotent: true}); err != nil {
+		e.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(e.ctx)
+	ended := make(chan error, 1)
+	go func() { ended <- worker.Run(ctx) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for !done() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	held := done()
+	cancel()
+	if err := <-ended; err != nil && !errors.Is(err, context.Canceled) {
+		e.t.Fatalf("the worker ended with %v", err)
+	}
+	if !held {
+		got, _ := p.got()
+		e.t.Fatalf("the worker did not reach the expected state in 20 s: delivered %v, stats %+v", got, worker.Stats())
+	}
+}
+
+// deadLetters lists the dead letters of the tenant through the generated queue, in a transaction of the tenant.
+func (e *env) deadLetters(tenantID string) []outbox.DeadLetter {
+	e.t.Helper()
+	queue, err := NewQueue(e.runtime, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	tn := e.tn(tenantID)
+	tx, err := tenant.Begin(e.ctx, e.runtime, tn, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	dead, err := queue.DeadLetters(e.ctx, tx, 10)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return dead
+}
+
+func TestDeadLetters(t *testing.T) {
+	t.Run("ST-SUP-RC18-OC26-T01 The migration creates no dead-letter table", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		if got := e.value(`SELECT string_agg(table_name, ',' ORDER BY table_name) FROM information_schema.tables
+			WHERE table_schema = 'stego_outbox'`); got != "messages" {
+			t.Fatalf("the tables of stego_outbox are %s, want only the queue table messages", got)
+		}
+		if got := e.value(`SELECT count(*) FROM information_schema.tables WHERE table_name ILIKE '%dead%'
+			OR table_name ILIKE '%dlq%' OR table_name ILIKE '%poison%'`); got != "0" {
+			t.Fatalf("the database has %s dead-letter tables, want none", got)
+		}
+		for _, column := range []string{"state", "parked_from", "failure_code"} {
+			if e.value(`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'stego_outbox'
+				AND table_name = 'messages' AND column_name = $1`, column) != "1" {
+				t.Fatalf("the queue table has no column %s", column)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC18-OC26-T03 A message that fails does not hold back another key", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		p := newPartner("t1/a")
+		e.enqueue("t1", "a", "a1")
+		e.enqueue("t1", "b", "b1")
+		e.enqueue("t1", "b", "b2")
+		e.runPartner(p, func() bool {
+			got, _ := p.got()
+			return len(got) == 2 && e.messages("state = 'parked'") == "1"
+		})
+		got, tries := p.got()
+		if len(got) != 2 || got[0] != "t1/b/b1" || got[1] != "t1/b/b2" {
+			t.Fatalf("the partner got %v, want b1 then b2", got)
+		}
+		// Both messages of key b reached the partner while key a still had attempts left.
+		if tries[1]["t1/a"] >= 4 {
+			t.Fatalf("b2 reached the partner only after key a had %d attempts", tries[1]["t1/a"])
+		}
+		// After key a is parked, a new message of key b is delivered too.
+		e.enqueue("t1", "b", "b3")
+		e.runPartner(p, func() bool {
+			got, _ := p.got()
+			return len(got) == 3
+		})
+		if got, _ := p.got(); got[2] != "t1/b/b3" {
+			t.Fatalf("the partner got %v, want b3 after key a was parked", got)
+		}
+	})
+
+	t.Run("ST-SUP-RC18-OC28-T03 The queue table is walled by tenant, and a parked key of one tenant does not hold back another", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		if got := e.value(`SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = 'stego_outbox.messages'::regclass`); got != "true" {
+			t.Fatalf("row level security of the queue table is %s, want enabled and forced", got)
+		}
+		if got := e.value(`SELECT string_agg(policyname, ',' ORDER BY policyname) FROM pg_policies
+			WHERE schemaname = 'stego_outbox' AND tablename = 'messages'`); got != "messages_relay_delete,messages_relay_select,messages_relay_update,messages_tenant" {
+			t.Fatalf("the policies of the queue table are %s, want the tenant policy and the relay policies", got)
+		}
+		if got := e.value(`SELECT pg_get_indexdef('stego_outbox.messages_open_order'::regclass)`); !strings.Contains(got, "(tenant_id, destination, resource_key, sequence)") {
+			t.Fatalf("the order index is %s, want tenant_id first", got)
+		}
+		p := newPartner("t1/k")
+		e.enqueue("t1", "k", "t1-k1")
+		e.enqueue("t2", "k", "t2-k1")
+		e.runPartner(p, func() bool {
+			got, _ := p.got()
+			return len(got) == 1 && e.messages("state = 'parked'") == "1"
+		})
+		got, tries := p.got()
+		if len(got) != 1 || got[0] != "t2/k/t2-k1" {
+			t.Fatalf("the partner got %v, want the message of t2 on key k", got)
+		}
+		if tries[0]["t1/k"] >= 4 {
+			t.Fatal("the message of t2 reached the partner only after the message of t1 on the same key was parked")
+		}
+		if dead := e.deadLetters("t2"); len(dead) != 0 {
+			t.Fatalf("t2 lists %+v as dead letters, want none: the parked message is of t1", dead)
+		}
+		if dead := e.deadLetters("t1"); len(dead) != 1 || dead[0].Kind != "t1-k1" {
+			t.Fatalf("t1 lists %+v as dead letters, want its message on key k", dead)
+		}
+	})
+}
