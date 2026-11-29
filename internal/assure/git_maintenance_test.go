@@ -144,11 +144,12 @@ const gitMaintenanceDefinition = `var noMaintenance = []string{"-c", "maintenanc
 func TestGitCommandsTurnOffMaintenance(t *testing.T) {
 	t.Run("ST-STD-LOCAL-R05-T11 Each git command of a test turns off the automatic maintenance of git", func(t *testing.T) {
 		plants := map[string]string{
-			"a commit with no settings":      gitMaintenanceDefinition + "\nfunc f(dir string) { _ = exec.Command(\"git\", \"-C\", dir, \"commit\", \"-m\", \"x\").Run() }",
-			"a context and a path to git":    gitMaintenanceDefinition + "\nfunc f(args []string) { _ = exec.CommandContext(context.Background(), \"/usr/bin/git\", args...).Run() }",
-			"a helper with other settings":   gitMaintenanceDefinition + "\nfunc git(args ...string) { _ = exec.Command(\"git\", append([]string{\"-c\", \"user.name=x\"}, args...)...).Run() }",
-			"no definition":                  "func git(args ...string) { _ = exec.Command(\"git\", slices.Concat(noMaintenance, args)...).Run() }",
-			"a definition with gc.auto only": "var noMaintenance = []string{\"-c\", \"gc.auto=0\"}\nfunc git(args ...string) { _ = exec.Command(\"git\", slices.Concat(noMaintenance, args)...).Run() }",
+			"a commit with no settings":               gitMaintenanceDefinition + "\nfunc f(dir string) { _ = exec.Command(\"git\", \"-C\", dir, \"commit\", \"-m\", \"x\").Run() }",
+			"a context and a path to git":             gitMaintenanceDefinition + "\nfunc f(args []string) { _ = exec.CommandContext(context.Background(), \"/usr/bin/git\", args...).Run() }",
+			"a helper with other settings":            gitMaintenanceDefinition + "\nfunc git(args ...string) { _ = exec.Command(\"git\", append([]string{\"-c\", \"user.name=x\"}, args...)...).Run() }",
+			"no definition":                           "func git(args ...string) { _ = exec.Command(\"git\", slices.Concat(noMaintenance, args)...).Run() }",
+			"a definition with gc.auto only":          "var noMaintenance = []string{\"-c\", \"gc.auto=0\"}\nfunc git(args ...string) { _ = exec.Command(\"git\", slices.Concat(noMaintenance, args)...).Run() }",
+			"a definition with maintenance.auto only": "var noMaintenance = []string{\"-c\", \"maintenance.auto=false\"}\nfunc git(args ...string) { _ = exec.Command(\"git\", slices.Concat(noMaintenance, args)...).Run() }",
 		}
 		for name, body := range plants {
 			if faults := gitMaintenanceFaults(gitMaintenancePlant(body)); len(faults) != 1 {
