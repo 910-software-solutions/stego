@@ -1,6 +1,9 @@
 kind: component
 name: kubernetes-service
-version: 1.31.0
+# Version 1.32.0: Ensure counts a namespace as existing when its create by this call finds it there, or when a binding
+# of an earlier call is there. Before, a concurrent call for the same name that read the namespace as absent wrote a
+# removed binding again and returned no ErrPending (security review sec-45, L1).
+version: 1.32.0
 stage: ga
 output_namespace: deploy
 config:

@@ -258,7 +258,9 @@ func podSecurityLevel(p profile)string{if p.PodSecurity=="isolated-runtime"{retu
 // When the namespace existed before the call and the proof binding or a
 // declared binding is absent, Ensure writes it again and returns ErrPending,
 // so that the caller observes the allocation again before use. An interrupted
-// first allocation thus needs one more call.
+// first allocation thus needs one more call. The namespace counts as existing
+// unless this call's create wrote it and no binding was there, so a concurrent
+// call for the same name cannot make a rewrite look like a first allocation.
 func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID string) error {
  p, owner, err := a.request(profileName, name, ownerID); if err != nil { return err }
  if err=a.checkExistingServiceAccountNames(ctx,p,name,ownerID,owner);err!=nil{return err}
@@ -271,13 +273,24 @@ func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID strin
   for _,alias:=range accountIdentities(p){annotations[serviceAccountAnnotation+alias]=a.serviceAccountName(p,ownerID,alias)}
   meta["annotations"]=annotations
  }
- current,err:=a.client.Ensure(ctx, "/api/v1/namespaces", kube.Object{"apiVersion":"v1", "kind":"Namespace", "metadata":meta}, owner);if err != nil { return err }
+ namespace:=kube.Object{"apiVersion":"v1", "kind":"Namespace", "metadata":meta}
+ var current kube.Object
+ if !existed{
+  // Create directly: a conflict shows that another call created the namespace
+  // after the read above, and a create by this call is then not the first.
+  current,_,err=a.client.Request(ctx,http.MethodPost,"/api/v1/namespaces",namespace)
+  var apiErr *kube.APIError
+  if errors.As(err,&apiErr)&&apiErr.StatusCode==http.StatusConflict{existed=true}else if err!=nil{return err}else if !owner.Matches(current)||kube.String(current,"metadata","name")!=name{return errors.New("Kubernetes namespace create returned a different object")}
+ }
+ if existed{current,err=a.client.Ensure(ctx, "/api/v1/namespaces", namespace, owner);if err != nil { return err }}
  if err=a.requireServiceAccountNames(p,current,ownerID);err!=nil{return err}
  quota := kube.Object{"apiVersion":"v1", "kind":"ResourceQuota", "metadata":metadata("stego-allocation", owner), "spec":kube.Object{"hard":p.Quota}}
  quota["metadata"].(kube.Object)["namespace"] = name
  if _, err = a.client.Ensure(ctx, "/api/v1/namespaces/"+name+"/resourcequotas", quota, owner); err != nil { return err }
  if p.NetworkIsolation { if err = a.requireNetwork(ctx,p,name,owner,true); err != nil { return err } }
  present,proofActive,err:=a.prune(ctx,p,name,owner); if err != nil { return err }
+ // A binding that is already there shows an earlier call for this namespace.
+ existed=existed||proofActive||len(present)!=0
  for _,alias:=range p.ServiceAccounts{
   accountMeta:=metadata(a.serviceAccountName(p,ownerID,alias),owner);accountMeta["namespace"]=name
   desired:=kube.Object{"apiVersion":"v1","kind":"ServiceAccount","metadata":accountMeta,"automountServiceAccountToken":false}

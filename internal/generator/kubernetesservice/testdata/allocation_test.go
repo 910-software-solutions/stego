@@ -34,6 +34,8 @@ type api struct {
 	incomplete            bool
 	networkList           func(kube.Object)
 	networkPatch          func(kube.Object, kube.Object) int
+	// respond can answer a request with a status before the fixture does; 0 lets the fixture answer.
+	respond func(*http.Request) int
 }
 
 func fixture(t *testing.T) (*Allocator, *api) {
@@ -43,6 +45,12 @@ func fixture(t *testing.T) (*Allocator, *api) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.requests++
+		if state.respond != nil {
+			if status := state.respond(r); status != 0 {
+				w.WriteHeader(status)
+				return
+			}
+		}
 		if r.Header.Get("Authorization") != "Bearer one" {
 			t.Error("missing token")
 		}
@@ -954,6 +962,59 @@ func TestAllocationPendingUntilComplete(t *testing.T) {
 		}
 		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
 			t.Fatalf("every binding present: %v", err)
+		}
+	})
+	t.Run("ST-SUP-Q228 (c) A concurrent call for the same name gives a binding written again as pending", func(t *testing.T) {
+		a, s := fixture(t)
+		ctx := context.Background()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		p := a.config.Profiles[0]
+		collection, binding := a.bindingObject(p, name, 0, kube.Owner{p.OwnerLabel: "owner-1"})
+		path := collection + "/" + kube.String(binding, "metadata", "name")
+		// sec-45 L1: this call read the namespace as absent before another call
+		// for the same name created it with its bindings, and then the bindings
+		// were removed. The create of this call then finds the namespace.
+		s.mu.Lock()
+		for key := range s.objects {
+			if strings.Contains(key, "/rolebindings/") || strings.HasPrefix(key, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/") {
+				delete(s.objects, key)
+			}
+		}
+		hidden := false
+		s.respond = func(r *http.Request) int {
+			if r.Method == http.MethodGet && r.URL.Path == namespacePath && !hidden {
+				hidden = true
+				return http.StatusNotFound
+			}
+			return 0
+		}
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("bindings written again after another call created the namespace: %v", err)
+		}
+		s.mu.Lock()
+		if !hidden || s.objects[path] == nil {
+			s.mu.Unlock()
+			t.Fatal("the namespace read was not answered as absent, or the binding is not written again")
+		}
+		s.respond = nil
+		// The namespace is absent, but a binding of an earlier call is there:
+		// the create of this call is no first allocation either.
+		delete(s.objects, namespacePath)
+		delete(s.objects, path)
+		s.mu.Unlock()
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatalf("binding written again next to a binding of an earlier call: %v", err)
+		}
+		if err := a.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatalf("every binding present: %v", err)
+		}
+		// A first allocation, with no binding there, is not pending.
+		b, _ := fixture(t)
+		if err := b.Ensure(ctx, "tenant", name, "owner-1"); err != nil {
+			t.Fatalf("first allocation: %v", err)
 		}
 	})
 	t.Run("ST-SUP-RC26-OC03-T04 A worker checks an allocation's identity without a write", func(t *testing.T) {
