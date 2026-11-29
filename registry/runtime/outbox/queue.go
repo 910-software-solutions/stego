@@ -184,10 +184,9 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 	var functions []manifest.Function
 	for _, signature := range relayFunctions {
 		name, args, _ := strings.Cut(strings.TrimSuffix(signature, ")"), "(")
-		_, rest, found := strings.Cut(text, "CREATE OR REPLACE FUNCTION "+name+"(")
-		head, body, opened := strings.Cut(rest, "AS $fn$")
+		head, body, found := functionText(text, name, strings.Count(args, ",")+1)
 		source, _, closed := strings.Cut(body, "$fn$")
-		if !found || !opened || !closed {
+		if !found || !closed {
 			return manifest.Manifest{}, fmt.Errorf("outbox: the migration has no function %s", name)
 		}
 		language := "plpgsql"
@@ -226,6 +225,23 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 		Confined: []string{relayRole}}, nil
 }
 
+// functionText finds the CREATE OR REPLACE FUNCTION of name with arguments parameters in the migration text, since
+// move has two overloads (ST-SUP-RP01-LC16), and gives its head before "AS $fn$" and the text after it.
+func functionText(text, name string, arguments int) (string, string, bool) {
+	for rest := text; ; {
+		_, after, found := strings.Cut(rest, "CREATE OR REPLACE FUNCTION "+name+"(")
+		if !found {
+			return "", "", false
+		}
+		rest = after
+		head, body, opened := strings.Cut(after, "AS $fn$")
+		parameters, _, closed := strings.Cut(head, ")")
+		if opened && closed && strings.Count(parameters, ",")+1 == arguments {
+			return head, body, true
+		}
+	}
+}
+
 // relayResults are the results of the relay functions, as pg_get_function_result gives them.
 var relayResults = map[string]string{
 	"stego_outbox.claim": "TABLE(r_tenant text, r_id uuid, r_destination text, r_resource_key text, r_kind text, r_payload bytea, " +
@@ -251,6 +267,7 @@ var relayFunctions = []string{
 	"stego_outbox.claim(timestamptz, integer, uuid, bigint)",
 	"stego_outbox.claim_destination(timestamptz, integer, uuid, bigint, text)",
 	"stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)",
+	"stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)",
 	"stego_outbox.release(timestamptz, uuid, uuid, bigint, text)",
 	"stego_outbox.purge_parked(timestamptz, integer, bigint, jsonb)",
 	"stego_outbox.purge_done(timestamptz, integer, bigint)",
@@ -613,11 +630,13 @@ BEGIN
 END
 $fn$;
 
--- The move of an earlier migration has no park cause. It is dropped, so the schema holds one move only; a worker of
--- the earlier release that calls it with twelve arguments gets the move with the cause '' (ST-SUP-RP01-LC16).
+-- The move of thirteen arguments has no default, so a call of twelve arguments matches only the move of twelve
+-- arguments below. A move of thirteen arguments with a default for p_cause, of a build before this rule, is dropped
+-- first: CREATE OR REPLACE cannot remove a default (security review sec-52, L1).
 DO $do$ BEGIN
-	IF pg_catalog.to_regprocedure('stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)') IS NOT NULL THEN
-		DROP FUNCTION stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint);
+	IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc AS p WHERE p.oid = pg_catalog.to_regprocedure('stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)')
+		AND p.pronargdefaults > 0) THEN
+		DROP FUNCTION stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text);
 	END IF;
 END $do$;
 
@@ -625,7 +644,7 @@ END $do$;
 -- to another state keeps no cause.
 CREATE OR REPLACE FUNCTION stego_outbox.move(p_now timestamptz, p_id uuid, p_token uuid, p_from text, p_to text,
 	p_delay_ms bigint, p_due timestamptz, p_attempts bigint, p_conflict boolean, p_lookup boolean, p_code text,
-	p_lease_ms bigint, p_cause text DEFAULT '')
+	p_lease_ms bigint, p_cause text)
 RETURNS TABLE (r_result text, r_state text, r_delay double precision, r_attempts bigint, r_conflicts bigint,
 	r_lookups bigint)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -692,6 +711,24 @@ BEGIN
 		RETURN NEXT;
 	END IF;
 	RETURN;
+END
+$fn$;
+
+-- The move of twelve arguments is the move of the releases before the park cause. It stays, as a move with the cause
+-- '', so that a worker of such a release that calls it during a rollout moves its messages (ST-SUP-RP01-LC16-T05),
+-- and so that the migration of such a release, run again over this one, replaces only this function: a call of
+-- twelve arguments then still matches one move, and this migration, run again, makes this function the wrapper again
+-- (ST-SUP-RP01-LC16-T06; security review sec-52, L1).
+CREATE OR REPLACE FUNCTION stego_outbox.move(p_now timestamptz, p_id uuid, p_token uuid, p_from text, p_to text,
+	p_delay_ms bigint, p_due timestamptz, p_attempts bigint, p_conflict boolean, p_lookup boolean, p_code text,
+	p_lease_ms bigint)
+RETURNS TABLE (r_result text, r_state text, r_delay double precision, r_attempts bigint, r_conflicts bigint,
+	r_lookups bigint)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+	RETURN QUERY SELECT * FROM stego_outbox.move(p_now, p_id, p_token, p_from, p_to, p_delay_ms, p_due, p_attempts,
+		p_conflict, p_lookup, p_code, p_lease_ms, ''::text);
 END
 $fn$;
 
@@ -926,6 +963,7 @@ BEGIN
 		'stego_outbox.claim(timestamptz, integer, uuid, bigint)',
 		'stego_outbox.claim_destination(timestamptz, integer, uuid, bigint, text)',
 		'stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint, text)',
+		'stego_outbox.move(timestamptz, uuid, uuid, text, text, bigint, timestamptz, bigint, boolean, boolean, text, bigint)',
 		'stego_outbox.release(timestamptz, uuid, uuid, bigint, text)',
 		'stego_outbox.purge_parked(timestamptz, integer, bigint, jsonb)',
 		'stego_outbox.purge_done(timestamptz, integer, bigint)',

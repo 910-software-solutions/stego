@@ -23,6 +23,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
+	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -775,6 +776,42 @@ func TestQueuePurge(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP01-LC16-T07 A message that a release before the park cause parked as not understood lists as not_understood", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		ctx := context.Background()
+		codes := map[string]string{NotUnderstoodCode: CauseNotUnderstood, "authz-payload-newer": CauseNotUnderstood,
+			"authz-relation-unknown": CauseNotUnderstood, "authz-type-unknown": CauseNotUnderstood, "poison": CauseRefused,
+			"delivery-refused-permanent": CauseRefused, "attempts-exhausted": CauseAttemptsExhausted}
+		ids := map[uuid.UUID]string{}
+		for code := range codes {
+			m := message("audit", code)
+			enqueue(t, db, q, m)
+			ids[m.ID] = code
+		}
+		claimed, err := q.Claim(ctx, 32, time.Minute)
+		if err != nil || len(claimed) != len(codes) {
+			t.Fatalf("the claim gave %d messages: %v", len(claimed), err)
+		}
+		// Each message parked as a release before the park cause parked it: with its code and no cause.
+		for _, d := range claimed {
+			if r := olderMoveOn(t, db, clock, d, Parked, ids[d.ID]); r != "moved" {
+				t.Fatalf("the park of %s gave %s", ids[d.ID], r)
+			}
+		}
+		dead, err := deadLetters(t, db, q, MaxBatchSize)
+		if err != nil || len(dead) != len(codes) {
+			t.Fatalf("the dead letters are %+v %v", dead, err)
+		}
+		for _, letter := range dead {
+			if letter.FailureCode != ids[letter.ID] || letter.Cause != codes[letter.FailureCode] {
+				t.Errorf("the dead letter of the code %s has the code %s and the cause %s, want %s", ids[letter.ID], letter.FailureCode,
+					letter.Cause, codes[ids[letter.ID]])
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP01-LC16-T02 Purge keeps a parked message whose outcome is unknown", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		clock := newClock()
@@ -1074,7 +1111,9 @@ func TestQueueTenancy(t *testing.T) {
 			names = append(names, name)
 		}
 		rows.Close()
-		if strings.Join(names, ",") != "blocked,claim,claim_destination,expire_leases,free_successors,move,oldest,purge_done,purge_parked,release,resolve" {
+		// move has two overloads: the move with the park cause and the move of twelve arguments of the releases before
+		// it (ST-SUP-RP01-LC16-T05); each is checked above.
+		if strings.Join(names, ",") != "blocked,claim,claim_destination,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
 			t.Fatalf("the relay functions are %v", names)
 		}
 		var relayCommands []string
@@ -1735,4 +1774,196 @@ func (f *migrationFixture) run(owner string) error {
 func sortedRoles(roles ...string) []string {
 	sort.Strings(roles)
 	return roles
+}
+
+// olderMove is the statement with which a worker of runtime v0.215.0 moves a claimed message.
+const olderMove = `SELECT * FROM stego_outbox.move($1::timestamptz, $2::uuid, $3::uuid, $4::text, $5::text, $6::bigint, $7::timestamptz, $8::bigint, $9::boolean, $10::boolean, $11::text, $12::bigint)`
+
+// queueRoles gives the relay, runtime and worker roles of the test database of db.
+func queueRoles(t testing.TB, db *sql.DB) (string, string, string) {
+	t.Helper()
+	var runtimeRole, workerRole string
+	if err := requestPool(t, db).QueryRow("SELECT current_user").Scan(&runtimeRole); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow("SELECT current_user").Scan(&workerRole); err != nil {
+		t.Fatal(err)
+	}
+	return relayRole(t, db), runtimeRole, workerRole
+}
+
+// migrateOlder runs the migration of runtime v0.215.0 on the test database of db as its superuser.
+func migrateOlder(t testing.TB, db *sql.DB) {
+	t.Helper()
+	relay, runtimeRole, workerRole := queueRoles(t, db)
+	text := strings.NewReplacer("{{relay}}", `"`+relay+`"`, "{{relay_text}}", "'"+relay+"'", "{{runtime}}", `"`+runtimeRole+`"`,
+		"{{worker}}", `"`+workerRole+`"`).Replace(olderMigration)
+	if _, err := admin(t, db).ExecContext(context.Background(), text); err != nil {
+		t.Fatalf("the migration of runtime v0.215.0: %v", err)
+	}
+}
+
+// migrate runs Migration of this release on the test database of db again.
+func migrate(t testing.TB, db *sql.DB) {
+	t.Helper()
+	ddl, err := Migration(queueRoles(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin(t, db).ExecContext(context.Background(), ddl); err != nil {
+		t.Fatalf("the migration: %v", err)
+	}
+}
+
+// checkManifest checks the test database of db against Manifest: each relay function, also each move, SECURITY
+// DEFINER with its search path, owned by the relay role, run only by the roles of the manifest, and no other function
+// in the schema.
+func checkManifest(t testing.TB, db *sql.DB) {
+	t.Helper()
+	m, err := Manifest(queueRoles(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin(t, db).QueryRow("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'stego_outbox.messages'::regclass").Scan(&m.Owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.Check(context.Background(), admin(t, db), m); err != nil {
+		t.Fatalf("the database does not satisfy the manifest: %v", err)
+	}
+}
+
+// moves gives each move of the schema with the number of its argument defaults.
+func moves(t testing.TB, db *sql.DB) map[string]int {
+	t.Helper()
+	rows, err := admin(t, db).Query(`SELECT p.oid::regprocedure::text, p.pronargdefaults FROM pg_proc AS p
+		WHERE p.proname = 'move' AND p.pronamespace = 'stego_outbox'::regnamespace`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := map[string]int{}
+	for rows.Next() {
+		var signature string
+		var defaults int
+		if err := rows.Scan(&signature, &defaults); err != nil {
+			t.Fatal(err)
+		}
+		found[signature] = defaults
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// olderMoveOn moves the claimed message of d to the state to with the statement of a worker of runtime v0.215.0 on
+// the connection c, and gives the result of the move.
+func olderMoveOn(t testing.TB, c interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, clock *fakeClock, d Delivery, to State, code string) string {
+	t.Helper()
+	var result, state string
+	var seconds sql.NullFloat64
+	var attempts, conflicts, lookups int64
+	if err := c.QueryRowContext(context.Background(), olderMove, clock.Now(), d.Receipt.ID, d.Receipt.Token, string(d.Receipt.State), string(to),
+		int64(0), nil, int64(0), false, false, code, int64(0)).Scan(&result, &state, &seconds, &attempts, &conflicts, &lookups); err != nil {
+		t.Fatalf("the move of twelve arguments of a worker of runtime v0.215.0: %v", err)
+	}
+	return result
+}
+
+func TestQueueOlderRelease(t *testing.T) {
+	const (
+		twelve   = "stego_outbox.move(timestamp with time zone,uuid,uuid,text,text,bigint,timestamp with time zone,bigint,boolean,boolean,text,bigint)"
+		thirteen = "stego_outbox.move(timestamp with time zone,uuid,uuid,text,text,bigint,timestamp with time zone,bigint,boolean,boolean,text,bigint,text)"
+	)
+	wantMoves := func(t *testing.T, db *sql.DB) {
+		t.Helper()
+		if found := moves(t, db); len(found) != 2 || found[twelve] != 0 || found[thirteen] != 0 {
+			t.Fatalf("the moves are %v, want the move of twelve and of thirteen arguments, with no default", found)
+		}
+	}
+	t.Run("ST-SUP-RP01-LC16-T05 A worker of the release before the park cause moves its messages during the rollout", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		ctx := context.Background()
+		// The database as the migration of runtime v0.215.0 made it.
+		if _, err := admin(t, db).ExecContext(ctx, "DROP SCHEMA stego_outbox CASCADE"); err != nil {
+			t.Fatal(err)
+		}
+		migrateOlder(t, db)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		first, second, third := message("audit", "first"), message("audit", "second"), message("audit", "third")
+		enqueue(t, db, q, first, second, third)
+		claimed, err := q.Claim(ctx, 8, time.Minute)
+		if err != nil || len(claimed) != 3 {
+			t.Fatalf("the claim gave %d messages: %v", len(claimed), err)
+		}
+		byID := map[uuid.UUID]Delivery{}
+		for _, d := range claimed {
+			byID[d.ID] = d
+		}
+		// The older worker's connection prepares its move before the migration of this release.
+		older, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = older.Close() }()
+		if r := olderMoveOn(t, older, clock, byID[first.ID], Done, ""); r != "moved" {
+			t.Fatalf("the older move before the migration gave %s", r)
+		}
+		migrate(t, db)
+		// The same connection with its prepared move, and a new connection, after the migration.
+		if r := olderMoveOn(t, older, clock, byID[second.ID], Parked, "delivery-refused"); r != "moved" {
+			t.Fatalf("the older move on its prepared connection after the migration gave %s", r)
+		}
+		if r := olderMoveOn(t, db, clock, byID[third.ID], Done, ""); r != "moved" {
+			t.Fatalf("the older move on a new connection after the migration gave %s", r)
+		}
+		if a, b, c := readRow(t, db, first.ID), readRow(t, db, second.ID), readRow(t, db, third.ID); a.State != Done || b.State != Parked ||
+			b.FailureCode != "delivery-refused" || b.ParkedFrom.String != "dispatching" || c.State != Done {
+			t.Fatalf("the messages are %+v, %+v and %+v", a, b, c)
+		}
+		if count(t, db, "SELECT count(*) FROM stego_outbox.messages WHERE id = $1 AND park_cause IS NULL", second.ID) != 1 {
+			t.Fatal("the older move wrote a park cause")
+		}
+		if dead, err := deadLetters(t, db, q, MaxBatchSize); err != nil || len(dead) != 1 || dead[0].ID != second.ID ||
+			dead[0].FailureCode != "delivery-refused" || dead[0].Cause != CauseRefused {
+			t.Fatalf("the dead letters are %+v %v", dead, err)
+		}
+		wantMoves(t, db)
+		checkManifest(t, db)
+	})
+	t.Run("ST-SUP-RP01-LC16-T06 The migration of the release before the park cause, run again over this one, leaves each move one match", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		ctx := context.Background()
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		migrateOlder(t, db)
+		older, newer := message("audit", "older"), message("audit", "newer")
+		enqueue(t, db, q, older, newer)
+		claimed, err := q.Claim(ctx, 8, time.Minute)
+		if err != nil || len(claimed) != 2 {
+			t.Fatalf("the claim gave %d messages: %v", len(claimed), err)
+		}
+		for _, d := range claimed {
+			if d.ID == older.ID {
+				if r := olderMoveOn(t, db, clock, d, Done, ""); r != "moved" {
+					t.Fatalf("the older move after the older migration gave %s", r)
+				}
+				continue
+			}
+			if ok, err := q.acknowledge(ctx, d.Receipt); err != nil || !ok {
+				t.Fatalf("the move of this release after the older migration: %v %v", ok, err)
+			}
+		}
+		if a, b := readRow(t, db, older.ID), readRow(t, db, newer.ID); a.State != Done || b.State != Done {
+			t.Fatalf("the messages are %+v and %+v", a, b)
+		}
+		wantMoves(t, db)
+		// This migration, run again, makes the move of twelve arguments the wrapper again.
+		migrate(t, db)
+		wantMoves(t, db)
+		checkManifest(t, db)
+	})
 }
