@@ -58,7 +58,10 @@ name: postgres-adapter
 # with its table name. A bare "id" is the text column of the select list, so PostgreSQL sorted the rows of a tenant as
 # text; the uuid column is in the order of the primary key, whose index gives the page with no sort (security review
 # sec-20d, I2).
-version: 6.35.0
+# Version 6.36.0 gives a failed connect as an error without the pgx configuration, which holds the password, and
+# without the user and database names; its chain keeps the cause and the SQLSTATE (security review sec-46, F1 and F3;
+# ST-SUP-RC01-OC13).
+version: 6.36.0
 stage: ga
 output_namespace: internal/storage
 

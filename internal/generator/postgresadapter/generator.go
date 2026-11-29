@@ -239,6 +239,8 @@ var reservedTypeNames = map[string]bool{
 	"stegotenancy":             true,
 	"OpenDatabase":             true,
 	"databaseConnector":        true,
+	"databaseConnectError":     true,
+	"pgconn":                   true,
 	"databaseLoopbackTestMode": true,
 	"databaseTransport":        true,
 	"tls":                      true,

@@ -506,8 +506,20 @@ func selects(selector, labels map[string]string) bool {
 
 func evalCEL(t *testing.T, expression string, vars map[string]any) bool {
 	t.Helper()
-	// Kubernetes admission CEL holds the string extension library (substring of a peer binding's subject namespace).
-	options := []cel.EnvOption{ext.Strings()}
+	admitted, err := evalCELOutcome(t, expression, vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admitted
+}
+
+// evalCELOutcome compiles expression as Kubernetes admission CEL and evaluates it with vars. It gives the error of
+// the evaluation, which failurePolicy Fail turns into a deny, and fails the test when the expression does not compile.
+func evalCELOutcome(t *testing.T, expression string, vars map[string]any) (bool, error) {
+	t.Helper()
+	// Kubernetes admission CEL holds the string extension library at version 2 (substring of a peer binding's
+	// subject namespace). A later version could let a policy pass here that does not compile in the cluster.
+	options := []cel.EnvOption{ext.Strings(ext.StringsVersion(2))}
 	for name := range vars {
 		options = append(options, cel.Variable(name, cel.DynType))
 	}
@@ -532,9 +544,9 @@ func evalCEL(t *testing.T, expression string, vars map[string]any) bool {
 	}
 	out, _, err := program.Eval(plain)
 	if err != nil {
-		t.Fatal(err)
+		return false, err
 	}
-	return out == types.True
+	return out == types.True, nil
 }
 
 func evalMatch(t *testing.T, expression string, obj, old, request object) bool {
