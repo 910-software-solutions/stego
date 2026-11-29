@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -11,7 +12,13 @@ import (
 // given, and gives its key-bytes faults.
 func keyBytesFaults(t *testing.T, field, collection, top string) []ValidationError {
 	t.Helper()
-	data := strings.Replace(strings.Replace(keyLengthDeclaration, "%s", field, 1), "%c", collection, 1) + top
+	return keyBytesFaultsOf(t, keyLengthDeclaration, field, collection, top)
+}
+
+// keyBytesFaultsOf is keyBytesFaults on the declaration text given in place of keyLengthDeclaration.
+func keyBytesFaultsOf(t *testing.T, declaration, field, collection, top string) []ValidationError {
+	t.Helper()
+	data := strings.Replace(strings.Replace(declaration, "%s", field, 1), "%c", collection, 1) + top
 	service, undeclared, err := parser.ReadServiceDeclaration([]byte(data), "service.yaml")
 	if err != nil || len(undeclared) != 0 {
 		t.Fatalf("read the declaration: %v %v", err, undeclared)
@@ -81,6 +88,56 @@ func TestValidateKeyBytes(t *testing.T) {
 			if faults := keyBytesFaults(t, c.field, c.collection, c.top); len(faults) != 0 {
 				t.Errorf("%s %s %s: got %+v, want no key-bytes fault", c.field, c.collection, c.top, faults)
 			}
+		}
+		// The size of each type of a key field, at the bound (security review sec-53, L1): a key of the tenant column
+		// (255 bytes), a string field code and one field of the type is refused at 2001 to 2004 bytes, and 1999 or
+		// 2000 bytes pass. An enum counts the bytes of its longest value, not of its first one.
+		long := func(n int) string { return strings.Repeat("v", n) }
+		code := func(n int) string {
+			return fmt.Sprintf("\n      - {name: code, type: string, max_length: %d, unique_composite: [code, ref]}", n)
+		}
+		for _, c := range []struct {
+			name, field, path string
+			bytes             int
+		}{
+			{"an enum", "{name: ref, type: enum, values: [a, " + long(1746) + "], unique: true}", "entities[1].fields[1]", 2001},
+			{"a reference", "{name: ref, type: ref, to: Project}" + code(433), "entities[1].fields[2]", 2003},
+			{"an int64", "{name: ref, type: int64}" + code(435), "entities[1].fields[2]", 2003},
+			{"a double", "{name: ref, type: double}" + code(435), "entities[1].fields[2]", 2003},
+			{"a timestamp", "{name: ref, type: timestamp}" + code(435), "entities[1].fields[2]", 2003},
+			{"an int32", "{name: ref, type: int32}" + code(436), "entities[1].fields[2]", 2003},
+			{"a float", "{name: ref, type: float}" + code(436), "entities[1].fields[2]", 2003},
+			{"a bool", "{name: ref, type: bool}" + code(437), "entities[1].fields[2]", 2004},
+		} {
+			faults := keyBytesFaults(t, c.field, "", "")
+			if len(faults) != 1 || faults[0].Path != c.path || faults[0].Found != fmt.Sprint(c.bytes) {
+				t.Errorf("%s at %d bytes: got %+v, want one key-bytes fault at %s with the value found %d", c.name, c.bytes, faults, c.path, c.bytes)
+			}
+		}
+		for _, c := range []struct{ name, field string }{
+			{"an enum", "{name: ref, type: enum, values: [a, " + long(1745) + "], unique: true}"},
+			{"a reference", "{name: ref, type: ref, to: Project}" + code(432)},
+			{"an int64", "{name: ref, type: int64}" + code(434)},
+			{"a double", "{name: ref, type: double}" + code(434)},
+			{"a timestamp", "{name: ref, type: timestamp}" + code(434)},
+			{"an int32", "{name: ref, type: int32}" + code(435)},
+			{"a float", "{name: ref, type: float}" + code(435)},
+			{"a bool", "{name: ref, type: bool}" + code(436)},
+		} {
+			if faults := keyBytesFaults(t, c.field, "", ""); len(faults) != 0 {
+				t.Errorf("%s below the bound: got %+v, want no key-bytes fault", c.name, faults)
+			}
+		}
+		// A shared entity has no tenant column on a pooled service, so a unique string of 500 characters (2000 bytes)
+		// passes, and 501 characters do not.
+		shared := func(n int) []ValidationError {
+			return keyBytesFaultsOf(t, strings.Replace(keyLengthDeclaration, "  - name: Todo\n", "  - name: Todo\n    tenant: shared\n", 1), fmt.Sprintf("{name: ref, type: string, max_length: %d, unique: true}", n), "", "")
+		}
+		if faults := shared(500); len(faults) != 0 {
+			t.Errorf("a shared entity with a unique string of 500 characters: got %+v, want no key-bytes fault", faults)
+		}
+		if faults := shared(501); len(faults) != 1 || faults[0].Found != "2004" {
+			t.Errorf("a shared entity with a unique string of 501 characters: got %+v, want one key-bytes fault with the value found 2004", faults)
 		}
 	})
 }
