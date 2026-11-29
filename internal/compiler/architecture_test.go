@@ -801,7 +801,7 @@ func TestArchitectureViewRefusals(t *testing.T) {
 					}
 				}
 			}
-			if _, err := query.ViewFile("data", names, svc.Entities); err != nil {
+			if _, err := query.ViewFile("data", names, svc.Entities, nil); err != nil {
 				return err
 			}
 			sets := [][]string{names}
