@@ -618,8 +618,9 @@ their own (walkthrough 29, GRPC-UNAUTH):
 
 | Answer | HTTP | gRPC status | Message |
 |---|---|---|---|
-| No `authorization` metadata, or a value that is not one `Bearer` token | 401 | `Unauthenticated` | `authentication is required` |
+| No `authorization` metadata, more than one `authorization` value, a value of more than 16400 bytes, or a value that is not one `Bearer` token | 401 | `Unauthenticated` | `authentication is required` |
 | A token that the service cannot verify | 401 | `Unauthenticated` | `invalid access token` |
+| A verifier that gives `PermissionDenied`, `Internal` or `Unavailable`, such as when the identity provider or its keys cannot be reached | none | the status of the verifier, such as `Unavailable` | the message of the verifier |
 | No idempotency key, where the command requires one | 400 | `InvalidArgument` | `idempotency-key-missing` |
 | A key that is not one structured string of 1 to 255 characters | 400 | `InvalidArgument` | `idempotency-key-invalid` |
 | The same key with another request | 422 | `FailedPrecondition` | `idempotency-key-reused` |
