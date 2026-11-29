@@ -212,6 +212,11 @@ const (
 	UTF8Bytes        = 4
 )
 
+// TenantKeyBytes is the most bytes of the tenant column of a pooled service: the runtime library refuses a tenant
+// claim of more bytes (authn.MaxTenantBytes). The tenant column leads each unique index of an owned entity, so the
+// check of the bytes of a key counts it (ST-DECL-INV112).
+const TenantKeyBytes = 255
+
 // LongText tells whether the field is a string with a max_length whose values can pass SearchIndexBytes in UTF-8:
 // a max_length of more than 500 characters. A string with no max_length is not long text here: its search index
 // stays as before (decision ST-DECL-Q50). The check divides the limit and does not multiply the max_length, so a very

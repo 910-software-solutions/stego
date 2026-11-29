@@ -43,6 +43,7 @@
 {"id":"ST-DECL-INV109-RL","title":"declaration.validateSearchable","invariant_id":"ST-DECL-INV109","file":"internal/declaration/searchable.go"}
 {"id":"ST-DECL-INV110-RL","title":"declaration.validateFillModules","invariant_id":"ST-DECL-INV110","file":"internal/declaration/fill_modules.go"}
 {"id":"ST-DECL-INV111-RL","title":"declaration.validateKeyLength","invariant_id":"ST-DECL-INV111","file":"internal/declaration/key_length.go"}
+{"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV17-RL","title":"gen.ValidateGoImportNamespace","invariant_id":"ST-DECL-INV17","file":"internal/gen/go_namespace.go"}
@@ -175,6 +176,7 @@
 {"id":"ST-GEN-INV40-RL","title":"compiler.withLongTextIndexes","invariant_id":"ST-GEN-INV40","file":"internal/compiler/base_compat.go"}
 {"id":"ST-GEN-INV41-RL","title":"compiler.resourceTypeFaults","invariant_id":"ST-GEN-INV41","file":"internal/compiler/resource_types.go"}
 {"id":"ST-GEN-INV42-RL","title":"compiler.longKeyFaults","invariant_id":"ST-GEN-INV42","file":"internal/compiler/base_compat.go"}
+{"id":"ST-GEN-INV43-RL","title":"compiler.keyBytesFaults","invariant_id":"ST-GEN-INV43","file":"internal/compiler/base_compat.go"}
 {"id":"ST-SUP-INV01-RL","title":"registry.LoadSources","invariant_id":"ST-SUP-INV01","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-INV02-RL","title":"registry.WritesOwnNamespace","invariant_id":"ST-SUP-INV02","file":"internal/registry/namespace.go"}
 {"id":"ST-SUP-INV03-RL","title":"registry.checkExperimentPorts","invariant_id":"ST-SUP-INV03","file":"internal/registry/stage.go"}

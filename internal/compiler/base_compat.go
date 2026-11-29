@@ -161,6 +161,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
 	check.Faults = append(check.Faults, longKeyFaults(declared, head)...)
+	check.Faults = append(check.Faults, keyBytesFaults(declared, head)...)
 	return check, nil
 }
 
@@ -193,6 +194,34 @@ func longKeyFaults(base, head *types.ServiceDeclaration) []BaseFault {
 
 // LongKeyRule is the rule that a fault of longKeyFaults names.
 const LongKeyRule = "ST-GEN-INV42"
+
+// keyBytesFaults gives a fault for each unique index and each upsert key of the base that ST-DECL-INV112 refuses
+// (declaration.OversizedKeys) and that the head keeps as a refused key of the same fields: stego validate refuses
+// the head for it, and this fault tells that a release with it runs now, so the write of long values can fail at its
+// index there (ST-GEN-INV43; decision ST-DECL-Q52 (a)). A head that drops the key, makes its fields fit or drops the
+// entity gets no such fault.
+func keyBytesFaults(base, head *types.ServiceDeclaration) []BaseFault {
+	kept := map[string]bool{}
+	for _, key := range declaration.OversizedKeys(head) {
+		kept[key.Entity+"\x00"+strings.Join(key.Fields, "\x00")] = true
+	}
+	var faults []BaseFault
+	for _, key := range declaration.OversizedKeys(base) {
+		if !kept[key.Entity+"\x00"+strings.Join(key.Fields, "\x00")] {
+			continue
+		}
+		what := fmt.Sprintf("can hold %d bytes, more than the %d bytes of an index entry, so the write of long values fails at its unique index", key.Bytes, types.SearchIndexBytes)
+		if len(key.Unbounded) > 0 {
+			what = "holds " + strings.Join(key.Unbounded, " and ") + ", whose values have no bound, so the write of a long value fails at its unique index"
+		}
+		faults = append(faults, BaseFault{Rule: KeyBytesRule, Entity: key.Entity, Field: key.Fields[0], Message: fmt.Sprintf("the base runs %s of the entity %s, which %s; stego validate now refuses such a key. Add new fields that fit in its place, and drop the fields that do not with a schema change of kind drop",
+			key.Describe, key.Entity, what)})
+	}
+	return faults
+}
+
+// KeyBytesRule is the rule that a fault of keyBytesFaults names.
+const KeyBytesRule = "ST-GEN-INV43"
 
 // SecretStorageVersion is the first postgres-adapter version that stores a secret field sealed or hashed, as the
 // introduced_in of ST-SUP-RC01-OC48 names it; SecretRuntimeVersion is the first runtime library version that seals
