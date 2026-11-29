@@ -1,12 +1,15 @@
 package localtest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestPostgresVersionsFixed: a test cannot change the servers of the version tests, and a list with other variables,
@@ -61,7 +64,8 @@ func TestPostgresVersionsFixed(t *testing.T) {
 }
 
 // TestWorkflowPostgresDigests: the PostgreSQL images of the CI job services are the images of localtest, and the
-// other way round, so the local runs and CI test the same servers (sec-45 L4).
+// other way round, so the local runs and CI test the same servers (sec-45 L4). The images are the image values of
+// the job services in the parsed workflow (sec-48 L-b): a comment or another key holds no image.
 func TestWorkflowPostgresDigests(t *testing.T) {
 	t.Run("ST-STD-LOCAL-R04-T07 The PostgreSQL images of the CI job services are the pinned images of localtest", func(t *testing.T) {
 		digest := regexp.MustCompile(`postgres(?::[^@\s]+)?@(sha256:[0-9a-f]{64})`)
@@ -70,24 +74,74 @@ func TestWorkflowPostgresDigests(t *testing.T) {
 			want = append(want, digest.FindStringSubmatch(version.Image)[1])
 		}
 		slices.Sort(want)
+		check := func(workflow string, data []byte) []string {
+			got, problems := workflowPostgresDigests(data)
+			slices.Sort(got)
+			got = slices.Compact(got)
+			if !slices.Equal(got, want) {
+				problems = append(problems, fmt.Sprintf("the PostgreSQL digests of %s are %v, but localtest gives %v", workflow, got, want))
+			}
+			return problems
+		}
 		for _, workflow := range []string{"checks.yml", "postgres-recovery.yml"} {
 			data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", workflow))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []string
-			for _, match := range digest.FindAllStringSubmatch(string(data), -1) {
-				got = append(got, match[1])
+			for _, problem := range check(workflow, data) {
+				t.Error(problem)
 			}
-			slices.Sort(got)
-			got = slices.Compact(got)
-			if !slices.Equal(got, want) {
-				t.Errorf("the PostgreSQL digests of %s are %v, but localtest gives %v", workflow, got, want)
+			// The check itself: a service image by tag, with no tag, from another repository or by another
+			// digest is refused, also when the old digest stays in a comment.
+			line := "image: " + strings.TrimPrefix(PostgresVersions()[0].Image, "docker.io/library/")
+			if !strings.Contains(string(data), line) {
+				t.Fatalf("%s has no service line %q", workflow, line)
 			}
-			// An image by tag only in a workflow is not pinned.
-			if tagged := regexp.MustCompile(`image:\s*postgres:[^@\s]+\s`).FindString(string(data)); tagged != "" {
-				t.Errorf("%s gives a PostgreSQL image by tag only: %q", workflow, tagged)
+			old := strings.TrimPrefix(line, "image: ")
+			for _, planted := range []string{
+				"image: postgres:16 # was " + old,
+				`image: "postgres:16" # was ` + old,
+				"image: postgres # was " + old,
+				"image: bitnami/postgresql:16 # " + old,
+				"image: " + old[:len(old)-1] + "0",
+				"image: docker.io/library/" + old,
+				"image: " + strings.TrimPrefix(PostgresImage, "docker.io/library/") + " # " + old,
+			} {
+				if len(check(workflow, []byte(strings.Replace(string(data), line, planted, 1)))) == 0 {
+					t.Errorf("the check passes the planted service %q in %s", planted, workflow)
+				}
 			}
 		}
 	})
+}
+
+// workflowImage is the image of a job service that the PostgreSQL tests use: the postgres repository, an optional
+// tag, and a digest.
+var workflowImage = regexp.MustCompile(`^postgres(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64})$`)
+
+// workflowPostgresDigests gives the digest of each job service image of the GitHub workflow data, and a problem for
+// each service whose image is not a postgres image by digest, or for a workflow that does not parse.
+func workflowPostgresDigests(data []byte) ([]string, []string) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Services map[string]struct {
+				Image string `yaml:"image"`
+			} `yaml:"services"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		return nil, []string{"the workflow does not parse: " + err.Error()}
+	}
+	var digests, problems []string
+	for job, value := range workflow.Jobs {
+		for service, container := range value.Services {
+			match := workflowImage.FindStringSubmatch(container.Image)
+			if match == nil {
+				problems = append(problems, fmt.Sprintf("the service %s of the job %s has the image %q, want postgres@sha256:<digest>", service, job, container.Image))
+				continue
+			}
+			digests = append(digests, match[1])
+		}
+	}
+	return digests, problems
 }
