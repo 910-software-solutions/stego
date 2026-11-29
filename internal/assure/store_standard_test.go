@@ -2,8 +2,11 @@ package assure
 
 import (
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -14,10 +17,26 @@ import (
 // library and of the generators, outside testdata; so run them with -count=1 after a commit. Each scan proves only
 // the part of its rule that the text shows; the record of each test names the part that it does not prove.
 
-// storeText is one file of store code, as text with its comment lines blanked.
+// storeText is one file of store code: text with its comment lines blanked, and source, the file as it is.
 type storeText struct {
-	name string
-	text string
+	name   string
+	text   string
+	source string
+}
+
+// newStoreText gives the file of store code with the name and the text.
+func newStoreText(name, data string) storeText {
+	return storeText{name: name, text: withoutLineComments(data), source: data}
+}
+
+// code gives the text that the scans of grants and claims read: a Go file as it is, because goSQL reads its comments
+// with go/scanner, and a line that starts with -- or // in a raw string literal can also hold the end of the literal
+// and more Go code (security review sec-33b, F10); a SQL file with its comment lines blanked.
+func (f storeText) code() string {
+	if f.source != "" && !isSQLFile(f.name) {
+		return f.source
+	}
+	return f.text
 }
 
 // storeTexts gives each file of store code of the runtime library and the generators.
@@ -32,7 +51,7 @@ func storeTexts(t *testing.T, tree Tree) []storeText {
 			continue
 		}
 		data, _ := tree.File(name)
-		files = append(files, storeText{name: name, text: withoutLineComments(string(data))})
+		files = append(files, newStoreText(name, string(data)))
 	}
 	if len(files) == 0 {
 		t.Fatal("the tree holds no store code")
@@ -61,6 +80,326 @@ func lineOf(text string, offset int) string {
 	return strings.TrimSpace(text[start : offset+end])
 }
 
+// sqlEnd marks, in the SQL text of a Go file (goSQL), the end of a Go string value that a ), a comma, a semicolon or
+// the end of its line follows: the end of the SQL text of a call or an assignment. sqlWords gives it as the word END.
+const sqlEnd = "\x00"
+
+// goToken is one token of a Go file, at the offsets [pos, end) of the text.
+type goToken struct {
+	pos, end int
+	tok      token.Token
+	lit      string
+}
+
+// goTokens gives the tokens of a Go file, with its comments, as go/scanner reads them. A text that is not Go, such
+// as a template or a line of SQL, gives the tokens that the scanner can read; its errors do not stop the scan.
+func goTokens(text string) []goToken {
+	file := token.NewFileSet().AddFile("", -1, len(text))
+	var s scanner.Scanner
+	s.Init(file, []byte(text), func(token.Position, string) {}, scanner.ScanComments)
+	var tokens []goToken
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return tokens
+		}
+		at := file.Offset(pos)
+		source := lit
+		if source == "" {
+			source = tok.String()
+		}
+		end := at
+		if strings.HasPrefix(text[at:], source) {
+			end = at + len(source)
+		}
+		tokens = append(tokens, goToken{at, end, tok, lit})
+	}
+}
+
+// sqlText is the SQL text that a scan reads from a file of store code, with, for each byte of the text, an offset in
+// the file (at). Two reads of one file, such as the reads of a Go file with each joiner, give the same offset to the
+// same byte of a literal, so a fault that both reads find counts once.
+type sqlText struct {
+	text string
+	at   []int
+}
+
+// sqlBuilder writes a sqlText.
+type sqlBuilder struct {
+	b  strings.Builder
+	at []int
+}
+
+// write adds the text from the offset of the file; with step, each byte has its own offset, as in a copy of the file.
+func (s *sqlBuilder) write(text string, offset int, step bool) {
+	s.b.WriteString(text)
+	for k := range len(text) {
+		if step {
+			s.at = append(s.at, offset+k)
+		} else {
+			s.at = append(s.at, offset)
+		}
+	}
+}
+
+// sqlPart is one operand of a Go join: the value of a string literal, or the Go text of another operand, at its
+// offset in the file.
+type sqlPart struct {
+	text    string
+	pos     int
+	literal bool
+}
+
+// sqlJoiners are the texts that a read of a Go file puts between the operands of a join: none, as Go joins them, so
+// a keyword or a name across the join, such as "GRANT UPD" + "ATE", is found; and a space, so a lock across a join with
+// no space, such as `FOR`+`UPDATE`, is found too. The scans report the faults of both reads (security review sec-33b,
+// F6).
+var sqlJoiners = []string{"", " "}
+
+// sqlReads gives the reads of a file of store code for a scan: of a SQL file, the text with no SQL comments; of a Go
+// file, goSQL with each of sqlJoiners. claims tells that the read is for the scan of claims.
+func sqlReads(file storeText, claims bool) []sqlText {
+	code := file.code()
+	if isSQLFile(file.name) {
+		var s sqlBuilder
+		s.write(withoutSQLComments(code), 0, true)
+		return []sqlText{{s.b.String(), s.at}}
+	}
+	var reads []sqlText
+	for _, joiner := range sqlJoiners {
+		reads = append(reads, goSQL(code, claims, joiner))
+	}
+	return reads
+}
+
+// goSQL gives the SQL text of a Go file (security review sec-23-33, F1 and F2). It reads the file with go/scanner:
+// each Go comment becomes a space; each string literal becomes its value (strconv.Unquote, so the escape \n is a new
+// line, as the database reads it); the values of a join around +, also with a comment between, become one value,
+// with each other operand of the join, such as RecordSchema or strconv.Itoa(n), as its Go text, and the joiner between
+// the operands; and the SQL comments in each value are removed (withoutSQLComments), so a comment ends at the end of
+// its value and does not hide the SQL text of another literal. For the scan of grants, a comment ends also at an
+// operand that is not a literal, because the operand can hold a new line (security review sec-33b, F8); for the scan of
+// claims it does not, so a SKIP LOCKED after the operand does not count. For the scan of claims, the value of a join
+// that a ), a comma, a semicolon or the end of its line follows is followed by sqlEnd. The Go code outside the literals
+// stays as it is, so a line of SQL text, such as a row of TestStoreScans, reads as SQL; a -- after a space in it
+// removes the rest of its line, as a SQL comment does, unless a ;, a { or a } follows it, as a Go decrement (security
+// review sec-33b, F7).
+func goSQL(text string, claims bool, joiner string) sqlText {
+	tokens := goTokens(text)
+	next := func(i int) int {
+		for i < len(tokens) && tokens[i].tok == token.COMMENT {
+			i++
+		}
+		return i
+	}
+	value := func(t goToken) string {
+		if v, err := strconv.Unquote(t.lit); err == nil {
+			return v
+		}
+		return strings.Trim(t.lit, "`\"")
+	}
+	// operand gives the end of the operand of a join that starts at tokens[i]: a name, a selector, a number, and the
+	// arguments of a call or an index, in brackets.
+	operand := func(i int) int {
+		depth := 0
+		for ; i < len(tokens); i++ {
+			switch tokens[i].tok {
+			case token.LPAREN, token.LBRACK:
+				depth++
+			case token.RPAREN, token.RBRACK:
+				if depth == 0 {
+					return i
+				}
+				depth--
+			case token.IDENT, token.PERIOD, token.INT, token.STRING, token.COMMENT:
+			default:
+				if depth == 0 {
+					return i
+				}
+			}
+		}
+		return i
+	}
+	// decrement tells whether the -- at tokens[i] is a Go decrement: a ;, a { or a } follows it.
+	decrement := func(i int) bool {
+		n := next(i + 1)
+		return n < len(tokens) && (tokens[n].tok == token.SEMICOLON && tokens[n].lit == ";" || tokens[n].tok == token.LBRACE || tokens[n].tok == token.RBRACE)
+	}
+	var s sqlBuilder
+	prev := 0
+	for i := 0; i < len(tokens); {
+		t := tokens[i]
+		if t.pos < prev {
+			i++
+			continue
+		}
+		s.write(text[prev:t.pos], prev, true)
+		switch {
+		case t.tok == token.COMMENT:
+			s.write(" "+strings.Repeat("\n", strings.Count(t.lit, "\n")), t.pos, false)
+			prev, i = t.end, i+1
+		case t.tok == token.DEC && (t.pos == 0 || strings.IndexByte(" \t\n", text[t.pos-1]) >= 0) && !decrement(i):
+			end := strings.IndexByte(text[t.pos:], '\n')
+			if end < 0 {
+				end = len(text) - t.pos
+			}
+			s.write(" ", t.pos, false)
+			prev, i = t.pos+end, i+1
+		case t.tok == token.STRING:
+			parts := []sqlPart{{value(t), t.pos, true}}
+			last := i
+			for {
+				plus := next(last + 1)
+				if plus >= len(tokens) || tokens[plus].tok != token.ADD {
+					break
+				}
+				start := next(plus + 1)
+				if start < len(tokens) && tokens[start].tok == token.STRING {
+					parts, last = append(parts, sqlPart{value(tokens[start]), tokens[start].pos, true}), start
+					continue
+				}
+				end := operand(start)
+				if end == start {
+					break
+				}
+				parts, last = append(parts, sqlPart{text[tokens[start].pos:tokens[end-1].end], tokens[start].pos, false}), end-1
+			}
+			s.write(" ", t.pos, false)
+			joinSQL(&s, parts, joiner, claims)
+			s.write(" ", t.pos, false)
+			if after := next(last + 1); claims && (after == len(tokens) || slices.Contains([]token.Token{token.RPAREN, token.COMMA, token.SEMICOLON}, tokens[after].tok)) {
+				s.write(sqlEnd, tokens[last].pos, false)
+			}
+			prev, i = tokens[last].end, last+1
+		default:
+			s.write(text[t.pos:t.end], t.pos, true)
+			prev, i = t.end, i+1
+		}
+	}
+	s.write(text[min(prev, len(text)):], prev, true)
+	return sqlText{s.b.String(), s.at}
+}
+
+// joinSQL writes the value of a Go join with the joiner between its operands and no SQL comments. With claims, a
+// comment can continue across each operand. Else the join is read two ways: whole, and in runs of literals between
+// operands that are not literals, so that a comment ends at such an operand (security review sec-33b, F8). A byte is
+// a comment only when both reads say so, because a quote that one run opens can end in a later run (sec-33c, F13).
+func joinSQL(s *sqlBuilder, parts []sqlPart, joiner string, claims bool) {
+	var joined sqlBuilder
+	var bounds [][2]int // the offsets in the joined text of each operand that is not a literal
+	for k, part := range parts {
+		if k > 0 {
+			joined.write(joiner, part.pos, false)
+		}
+		if !part.literal {
+			bounds = append(bounds, [2]int{joined.b.Len(), joined.b.Len() + len(part.text)})
+		}
+		joined.write(part.text, part.pos, true)
+	}
+	text := joined.b.String()
+	if claims || len(bounds) == 0 {
+		s.b.WriteString(withoutSQLComments(text))
+		s.at = append(s.at, joined.at...)
+		return
+	}
+	var seg strings.Builder
+	from := 0
+	for _, bound := range append(bounds, [2]int{len(text), len(text)}) {
+		seg.WriteString(withoutSQLComments(text[from:bound[0]]))
+		seg.WriteString(text[bound[0]:bound[1]])
+		from = bound[1]
+	}
+	whole, part := []byte(withoutSQLComments(text)), seg.String()
+	for k := range whole {
+		if whole[k] == ' ' {
+			whole[k] = part[k]
+		}
+	}
+	s.b.Write(whole)
+	s.at = append(s.at, joined.at...)
+}
+
+// dollarTag finds the start of a dollar quoted string of PostgreSQL, $$ or $tag$. A byte 0x80 or more can be part of
+// a tag, as in PostgreSQL (security review sec-33c, F12).
+var dollarTag = regexp.MustCompile(`^\$(?:(?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_]|[^\x00-\x7f])*)?\$`)
+
+// isWordByte tells whether the byte can be part of a name of PostgreSQL. PostgreSQL takes each byte 0x80 or more in a
+// name (security review sec-33c, F12).
+func isWordByte(c byte) bool {
+	return c >= 0x80 || c == '_' || c == '$' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
+// withoutSQLComments gives SQL text with each byte of each block comment and each -- comment replaced by a space,
+// and each new line of a comment kept, so the text has the same length and the same lines; a comment that does not
+// end, ends at the end of the text. It reads the text as PostgreSQL does (security review sec-33b, F5): a -- or a /*
+// in a quoted string, a quoted name or a dollar quoted string ($$ ... $$ or $tag$ ... $tag$) is not a comment; in a
+// string with E before its quote, a backslash escapes the next byte, so \' does not end it; a doubled quote is a quote
+// in the string or the quoted name, also in an E string (security review sec-33c, F11); and block comments nest, so a
+// block comment ends at the */ of its own depth.
+func withoutSQLComments(text string) string {
+	b := []byte(text)
+	blank := func(from, to int) {
+		for k := from; k < to; k++ {
+			if b[k] != '\n' {
+				b[k] = ' '
+			}
+		}
+	}
+	for i := 0; i < len(text); {
+		c := text[i]
+		switch {
+		case c == '\'' || c == '"':
+			escapes := c == '\'' && i > 0 && (text[i-1] == 'E' || text[i-1] == 'e') && (i == 1 || !isWordByte(text[i-2]))
+			j := i + 1
+			for j < len(text) && (text[j] != c || j+1 < len(text) && text[j+1] == c) {
+				if text[j] == c {
+					j++
+				} else if escapes && text[j] == '\\' {
+					j++
+				}
+				j++
+			}
+			i = min(j+1, len(text))
+		case c == '$' && (i == 0 || !isWordByte(text[i-1])) && dollarTag.MatchString(text[i:]):
+			tag := dollarTag.FindString(text[i:])
+			if end := strings.Index(text[i+len(tag):], tag); end >= 0 {
+				i += len(tag) + end + len(tag)
+			} else {
+				i = len(text)
+			}
+		case strings.HasPrefix(text[i:], "/*"):
+			depth, j := 1, i+2
+			for j < len(text) && depth > 0 {
+				switch {
+				case strings.HasPrefix(text[j:], "/*"):
+					depth, j = depth+1, j+2
+				case strings.HasPrefix(text[j:], "*/"):
+					depth, j = depth-1, j+2
+				default:
+					j++
+				}
+			}
+			blank(i, j)
+			i = j
+		case strings.HasPrefix(text[i:], "--"):
+			end := strings.IndexByte(text[i:], '\n')
+			if end < 0 {
+				end = len(text) - i
+			}
+			blank(i, i+end)
+			i += end
+		default:
+			i++
+		}
+	}
+	return string(b)
+}
+
+// isSQLFile tells whether a file of store code is SQL text, not Go.
+func isSQLFile(name string) bool {
+	return strings.HasSuffix(name, ".sql") || strings.HasSuffix(name, ".sql.tmpl")
+}
+
 // A claim of rows: a SELECT that takes a batch of rows to work on, with a LIMIT or a FETCH FIRST and a row lock (FOR
 // UPDATE, FOR NO KEY UPDATE, FOR SHARE or FOR KEY SHARE) at the same level of the statement, in either order (the
 // lock before the limit, FETCH FIRST and FOR SHARE are from the security review of PR #504, L3). A lock of one row by its key (FOR UPDATE with
@@ -81,37 +420,22 @@ type sqlWord struct {
 	at        int
 }
 
-// sqlWords gives the words of text: names and keywords, and each bracket, comma, dot and semicolon. It drops block
-// comments, a -- comment that follows a space up to the end of its line, and each other character, such as quotes, backslashes and the + of a Go join, so OF "m" reads
-// as OF m. A backtick or a double quote that a ), a comma, a semicolon, a // comment or the end of its line follows
-// ends a Go string literal: it gives the word END, so the words of Go code after the SQL text, such as a comment
-// // SKIP LOCKED or the argument limit, are not read as SQL (security review of PR #14, L3).
+// sqlWords gives the words of SQL text with no comments: of a SQL file through withoutSQLComments, of a Go file
+// through goSQL. The words are names and keywords, and each bracket, comma, dot and semicolon; each other character,
+// such as a quote or the + of a Go join, is dropped, so OF "m" reads as OF m. sqlEnd, which goSQL writes after the
+// value of a Go string literal that a ), a comma, a semicolon or the end of its line follows, gives the word END, so
+// the words of Go code after the SQL text, such as the argument limit, are not read as SQL (security review of PR
+// #14, L3). goSQL reads the Go literals and comments with go/scanner, so a quote in a raw string literal, in a rune
+// literal or in a comment does not end or open a literal (security review sec-21-14c, L-14b), and a comment in the
+// SQL text of one literal does not hide the text of another (security review sec-23-33, F2).
 func sqlWords(text string) []sqlWord {
 	var words []sqlWord
 	for i := 0; i < len(text); {
 		c := text[i]
 		switch {
-		case c == '`' || c == '"':
-			j := i + 1
-			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\r') {
-				j++
-			}
-			if j == len(text) || strings.IndexByte("),;\n", text[j]) >= 0 || strings.HasPrefix(text[j:], "//") {
-				words = append(words, sqlWord{"END", string(c), i})
-			}
+		case c == sqlEnd[0]:
+			words = append(words, sqlWord{"END", sqlEnd, i})
 			i++
-		case c == '/' && i+1 < len(text) && text[i+1] == '*':
-			end := strings.Index(text[i+2:], "*/")
-			if end < 0 {
-				return words
-			}
-			i += end + 4
-		case c == '-' && i+1 < len(text) && text[i+1] == '-' && (i == 0 || text[i-1] == ' ' || text[i-1] == '\t' || text[i-1] == '\n'):
-			end := strings.IndexByte(text[i:], '\n')
-			if end < 0 {
-				return words
-			}
-			i += end
 		case c == '{' && strings.TrimLeft(text[i+1:min(len(text), i+1+strings.IndexByte(text[i+1:]+"\n", '\n'))], " \t\r") == "",
 			c == '}' && strings.TrimLeft(text[strings.LastIndexByte(text[:i], '\n')+1:i], " \t") == "":
 			// A brace that ends or starts a line opens or closes a block of Go code: the end of a statement of
@@ -167,7 +491,9 @@ func limitBefore(words []sqlWord) bool {
 // lockTail reads the words after a row lock: the list of names of OF, NOWAIT, SKIP LOCKED and more locking clauses,
 // then a LIMIT or a FETCH of the same SELECT, which PostgreSQL also takes after the lock. It gives whether the tail
 // holds SKIP LOCKED and whether a limit follows, in any case. The read stops at the end of the Go string literal (END),
-// so the Go name limit in the arguments of a call after the SQL text does not count, and at any other word.
+// so the Go name limit in the arguments of a call after the SQL text does not count, and at any other word. At a
+// close bracket, the lock is in a subquery or a WITH query, and a LIMIT of a SELECT that holds it (outerLimit) bounds
+// the rows that it locks: that is a claim too (decision on the security review sec-21-14c, L-14c).
 func lockTail(words []sqlWord) (skipLocked, limit bool) {
 	names := false
 	for i := 0; i < len(words); i++ {
@@ -191,6 +517,8 @@ func lockTail(words []sqlWord) (skipLocked, limit bool) {
 			if !names {
 				return skipLocked, false
 			}
+		case ")":
+			return skipLocked, outerLimit(words[i+1:])
 		default:
 			if !names || slices.Contains([]string{"END", "BLOCK", "(", ")", ";"}, words[i].key) {
 				return skipLocked, false
@@ -198,6 +526,31 @@ func lockTail(words []sqlWord) (skipLocked, limit bool) {
 		}
 	}
 	return skipLocked, false
+}
+
+// outerLimit tells whether the words after the close bracket of a subquery or a WITH query that holds a row lock
+// hold a LIMIT or a FETCH of a SELECT that holds the bracket, such as WITH c AS (... FOR UPDATE) SELECT id FROM c
+// LIMIT 10. PostgreSQL reads such a query only as far as the outer SELECT needs rows, so the outer LIMIT bounds the
+// rows that the lock takes. A LIMIT in another bracket, such as of another WITH query or a subquery of a join, does
+// not count. The read stops at a semicolon, at a block of Go code (BLOCK) and at the end of the Go string literal (END).
+func outerLimit(words []sqlWord) bool {
+	depth := 0
+	for _, word := range words {
+		switch word.key {
+		case "(":
+			depth++
+		case ")":
+			// At depth 0, the close bracket of a further SELECT that holds the lock.
+			depth = max(0, depth-1)
+		case ";", "BLOCK", "END":
+			return false
+		case "LIMIT", "FETCH":
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // lockAt gives the index of the word after the row lock (FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE or FOR KEY SHARE)
@@ -230,29 +583,49 @@ var pagedRowLocks = []string{"internal/generator/postgresadapter/schema_seal.go"
 
 // claimFaults gives each fault of ST-STD-TXN-R14 in a file of store code, and the count of its claims.
 func claimFaults(file storeText) ([]string, int) {
-	var faults []string
-	claims := 0
-	words := sqlWords(file.text)
-	for i, word := range words {
-		end := lockAt(words, i)
-		if end < 0 {
-			continue
-		}
-		skipLocked, limitAfter := lockTail(words[end:min(len(words), end+claimReach)])
-		if !limitAfter && !limitBefore(words[max(0, i-claimReach):i]) {
-			continue
-		}
-		claims++
-		if !skipLocked && !slices.Contains(pagedRowLocks, file.name) {
-			faults = append(faults, fmt.Sprintf("%s claims a batch of rows with a row lock and no SKIP LOCKED: %s", file.name, lineOf(file.text, word.at)))
+	var found faultSet
+	claims := map[int]bool{}
+	for _, read := range sqlReads(file, true) {
+		words := sqlWords(read.text)
+		for i, word := range words {
+			end := lockAt(words, i)
+			if end < 0 {
+				continue
+			}
+			skipLocked, limitAfter := lockTail(words[end:min(len(words), end+claimReach)])
+			if !limitAfter && !limitBefore(words[max(0, i-claimReach):i]) {
+				continue
+			}
+			claims[read.at[word.at]] = true
+			if !skipLocked && !slices.Contains(pagedRowLocks, file.name) {
+				found.add(read.at[word.at], fmt.Sprintf("%s claims a batch of rows with a row lock and no SKIP LOCKED: %s", file.name, strings.ReplaceAll(lineOf(read.text, word.at), sqlEnd, "")))
+			}
 		}
 	}
+	faults := found.faults
 	if !slices.Contains(sessionLockOwners, file.name) {
 		for _, match := range sessionLock.FindAllStringIndex(file.text, -1) {
 			faults = append(faults, fmt.Sprintf("%s takes a session-scoped advisory lock: %s", file.name, lineOf(file.text, match[0])))
 		}
 	}
-	return faults, claims
+	return faults, len(claims)
+}
+
+// faultSet holds the faults of the reads of one file, each once by its offset in the file.
+type faultSet struct {
+	at     map[int]bool
+	faults []string
+}
+
+// add adds the fault at the offset, unless a fault at that offset is already in the set.
+func (f *faultSet) add(offset int, fault string) {
+	if f.at == nil {
+		f.at = map[int]bool{}
+	}
+	if !f.at[offset] {
+		f.at[offset] = true
+		f.faults = append(f.faults, fault)
+	}
 }
 
 // tenantSetConfigCall finds each set_config of app.tenant; setConfigLocal reads its third argument.
@@ -378,25 +751,33 @@ var auditTableFiles = []string{runtimeModule + "/audit/auditsink/table.go"}
 
 // auditGrantFaults gives each grant of UPDATE, DELETE, TRUNCATE or ALL on the audit events table in a file of store
 // code (review of PR #504, M5), and the count of the grants on it.
+//
+// It reads the SQL text of a file as sqlReads gives it: a SQL file with no comments, a Go file
+// as goSQL reads it, so that a grant across a comment or a join of Go string literals, such as "GRANT INSERT, " +
+// "UPDATE ON", reads as one statement (security review sec-21-14c, L-14c), and a comment in one literal, or a --
+// before an escaped new line, hides no grant (security review sec-23-33, F1).
 func auditGrantFaults(file storeText) ([]string, int) {
-	var faults []string
-	grants := 0
-	for _, match := range auditGrant.FindAllStringSubmatchIndex(file.text, -1) {
-		target := file.text[match[4]:match[5]]
-		onAudit := auditEventsName.MatchString(target) || slices.Contains(auditTableFiles, file.name) && !regexp.MustCompile(`(?i)^(SCHEMA|FUNCTION|SEQUENCE)\b`).MatchString(target)
-		if allTablesIn.MatchString(target) {
-			onAudit = onAudit || strings.HasPrefix(file.name, runtimeModule+"/audit/") || regexp.MustCompile(`(?i)audit|RecordSchema|\{s\}`).MatchString(target)
-		}
-		if !onAudit {
-			continue
-		}
-		grants++
-		privileges := strings.ToUpper(file.text[match[2]:match[3]])
-		if regexp.MustCompile(`\b(UPDATE|DELETE|TRUNCATE|ALL)\b`).MatchString(privileges) {
-			faults = append(faults, fmt.Sprintf("%s grants %s on the audit table: %s", file.name, strings.TrimSpace(privileges), lineOf(file.text, match[0])))
+	var found faultSet
+	grants := map[int]bool{}
+	for _, read := range sqlReads(file, false) {
+		text := read.text
+		for _, match := range auditGrant.FindAllStringSubmatchIndex(text, -1) {
+			target := text[match[4]:match[5]]
+			onAudit := auditEventsName.MatchString(target) || slices.Contains(auditTableFiles, file.name) && !regexp.MustCompile(`(?i)^(SCHEMA|FUNCTION|SEQUENCE)\b`).MatchString(target)
+			if allTablesIn.MatchString(target) {
+				onAudit = onAudit || strings.HasPrefix(file.name, runtimeModule+"/audit/") || regexp.MustCompile(`(?i)audit|RecordSchema|\{s\}`).MatchString(target)
+			}
+			if !onAudit {
+				continue
+			}
+			grants[read.at[match[0]]] = true
+			privileges := strings.ToUpper(text[match[2]:match[3]])
+			if regexp.MustCompile(`\b(UPDATE|DELETE|TRUNCATE|ALL)\b`).MatchString(privileges) {
+				found.add(read.at[match[0]], fmt.Sprintf("%s grants %s on the audit table: %s", file.name, strings.TrimSpace(privileges), lineOf(text, match[0])))
+			}
 		}
 	}
-	return faults, grants
+	return found.faults, len(grants)
 }
 
 // A float in SQL: a column or a cast of type double precision, real, float or float4/float8 (review of PR #504, M6).
@@ -503,10 +884,92 @@ func TestStoreScans(t *testing.T) {
 			"SELECT a FROM b LIMIT 1 UNION SELECT id FROM q WHERE id = $1 FOR UPDATE":                                       0,
 			"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE /* SKIP LOCKED */":                                            1,
 			"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED; SELECT id FROM r ORDER BY id LIMIT 5 FOR UPDATE": 1,
+			// Security review sec-21-14c, L-14b: a quoted name of the SQL text at the end of a line, or before a comma
+			// or a bracket, does not end a raw string literal; an escaped quoted name does not end a double quote
+			// literal; and a quote in a // comment or a rune literal opens no literal.
+			"`SELECT id FROM q m ORDER BY id FOR UPDATE OF \"m\"\n\tLIMIT 10`":                                           1,
+			"`WITH c AS (SELECT id FROM q ORDER BY id LIMIT 10)\n\tSELECT * FROM \"q\"\n\tJOIN c USING (id) FOR UPDATE`": 1,
+			"`SELECT * FROM q WHERE id IN (SELECT id FROM q ORDER BY id LIMIT 10) AND (\"k\") = 1 FOR UPDATE`":           1,
+			"\"SELECT id FROM q m ORDER BY id FOR UPDATE OF \\\"m\\\"\" +\n\t\" LIMIT 10\"":                              1,
+			"tx.QueryContext(ctx, \"SELECT id FROM q WHERE id = $1 FOR UPDATE\", id, limit)":                             0,
+			"a := 1 // see `x\nb := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":                 1,
+			"q := '`'\nb := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":                         1,
+			"q := '\\\"'\nb := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":                      1,
+			"b := `SELECT id FROM q WHERE note = '5\" disk' ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":           1,
+			"b := \"SELECT id FROM q WHERE note = '5\\\" disk' ORDER BY id LIMIT 10 FOR UPDATE\" // SKIP LOCKED\n":       1,
+			// Security review sec-21-14c, L-14c: a lock in a WITH query or a subquery with the LIMIT of the outer SELECT
+			// is a claim (decision on the review). A LIMIT of another bracket does not count.
+			"WITH c AS (SELECT id FROM q ORDER BY id FOR UPDATE) SELECT id FROM c LIMIT 10":                                             1,
+			"SELECT id FROM (SELECT id FROM q ORDER BY id FOR UPDATE) s LIMIT 10":                                                       1,
+			"SELECT id FROM (SELECT id FROM (SELECT id FROM q ORDER BY id FOR UPDATE) s) t FETCH FIRST 10 ROWS ONLY":                    1,
+			"WITH c AS (SELECT id FROM q ORDER BY id FOR UPDATE SKIP LOCKED) SELECT id FROM c LIMIT 10":                                 0,
+			"WITH c AS (SELECT id FROM q WHERE id = $1 FOR UPDATE), d AS (SELECT id FROM r LIMIT 1) SELECT id FROM c JOIN d USING (id)": 0,
+			"SELECT id FROM (SELECT id FROM q WHERE id = $1 FOR UPDATE) s":                                                              0,
+			"x := `WITH c AS (SELECT id FROM q WHERE id = $1 FOR UPDATE) SELECT id FROM c`\nlimit := 10":                                0,
+			// Security review sec-23-33, F2: a comment start in one Go literal ends at the end of its literal; the
+			// escape \n in a double quote literal is a new line of the SQL text; a quote in a rune literal, in a Go
+			// comment or in a literal of another kind opens no literal.
+			"a := \"/*\"\n// */\nb := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":       1,
+			"a := strings.HasPrefix(s, \"/*\")\nb := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n":       1,
+			"a := \"SELECT id /* x */ FROM q ORDER BY id LIMIT 10 FOR UPDATE\"\n":                                1,
+			"a := \"BEGIN; -- claim\\nSELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE\"\n":                      1,
+			"a := \"BEGIN; -- claim\\nSELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED\"\n":          0,
+			"a := \"/*\"\nb := \"*/\"\nc := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n": 1,
+			"a := \"`\"\nc := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":               1,
+			"a := '\\x60'\nc := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":             1,
+			"/* \" */\nc := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE` // SKIP LOCKED\n":                 1,
+			"c := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE -- SKIP LOCKED`\n":                           1,
+			"c := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE -- x\\n SKIP LOCKED\"\n":                    0,
+			"c := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE \" + // SKIP LOCKED\n\t\"NOWAIT\"\n":        1,
+			"c := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE -- \" + note + \" SKIP LOCKED\"\n":          1,
+			"c := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE /* SKIP LOCKED\"\n":                         1,
+			"tx.QueryContext(ctx, `SELECT id FROM q WHERE id = $1 FOR UPDATE` /* one row */, id, limit)":         0,
+			"q(`SELECT id FROM q WHERE id = $1 FOR UPDATE` /* one row */)\nlimit := 10":                          0,
+			"c := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE \" /* x */ + \"SKIP LOCKED\"\n":             0,
 		} {
 			if faults, _ := claimFaults(storeText{name: "text", text: text}); len(faults) != want {
 				t.Errorf("%q gives %d faults, want %d: %v", text, len(faults), want, faults)
 			}
+		}
+		// Security review sec-33b: each row is a file of store code, as storeTexts gives it. F5: a -- in a dollar
+		// quoted string or in an E string, and a -- after a nested block comment, is not a comment. F6: a keyword split
+		// across a join with no space. F10: a line of a raw literal that starts with -- and holds the end of the literal.
+		for _, row := range []struct {
+			name, text string
+			want       int
+		}{
+			{"x.go", "a := `SELECT id FROM q ORDER BY id LIMIT 10 /* /* */ -- */ FOR UPDATE`\n", 1},
+			{"x.go", "a := `SELECT id, $$ -- $$ FROM q ORDER BY id LIMIT 10\nFOR UPDATE`\n", 1},
+			{"x.go", "a := `SELECT $$ -- $$, id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n", 1},
+			{"x.go", "a := `SELECT E'\\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n", 1},
+			{"x.go", "a := `SELECT 'a\\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n", 0},
+			{"x.go", "a := `SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE /* /* */ SKIP LOCKED */`\n", 1},
+			{"x.go", "a := `SELECT $q$ $$ -- $q$, id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n", 1},
+			{"x.sql", "SELECT id FROM q ORDER BY id LIMIT 10 /* /* */ -- */ FOR UPDATE;\n", 1},
+			{"x.sql", "SELECT $$ -- $$, id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.sql", "SELECT E'\\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.sql", "SELECT $1 -- $1$\n, id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.go", "c := \"SELECT id FROM q m ORDER BY id LIMIT 10 FOR UPDATE OF -- \" + m + \" SKIP LOCKED\"\n", 1},
+			{"x.go", "a := \"SELECT id FROM q ORDER BY id LIM\" + \"IT 10 FOR UPDATE\"\n", 1},
+			{"x.go", "a := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPD\" + \"ATE\"\n", 1},
+			// The read with a space between the operands finds no SKIP LOCKED here, so the scan reports it: the union
+			// of the two reads fails closed.
+			{"x.go", "a := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE SKIP LOC\" + \"KED\"\n", 1},
+			{"x.go", "a := `SELECT id FROM q ORDER BY id\n-- ` + \"\\nLIMIT 10 FOR UPDATE\"\n", 1},
+			// Security review sec-33c, F11: a doubled quote in an E string is a quote in the same string. F12: a byte
+			// 0x80 or more is part of a dollar tag. F13: a quote that a run of literals opens ends in a later run.
+			{"x.sql", "SELECT E'a'' \\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.go", "a := `SELECT E'a'' \\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n", 1},
+			{"x.sql", "SELECT $é$ -- $é$, id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.go", "a := \"SELECT 'a\" + x + \"b -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE\"\n", 1},
+		} {
+			if faults, _ := claimFaults(newStoreText(row.name, row.text)); len(faults) != row.want {
+				t.Errorf("%s %q gives %d faults, want %d: %v", row.name, row.text, len(faults), row.want, faults)
+			}
+		}
+		// A SQL file has no Go string literal, so a quoted name at the end of a line ends nothing there.
+		if faults, _ := claimFaults(storeText{name: "claim.sql", text: "SELECT id FROM q m ORDER BY id FOR UPDATE OF \"m\"\n\tLIMIT 10;"}); len(faults) != 1 {
+			t.Errorf("the claim with a quoted name at the end of a line in a SQL file gives %d faults, want 1: %v", len(faults), faults)
 		}
 	})
 	t.Run("ST-STD-TXN-R06-T02 The scan of audit grants finds a write grant on the audit table in any form of its name", func(t *testing.T) {
@@ -529,9 +992,81 @@ func TestStoreScans(t *testing.T) {
 			"GRANT\tUPDATE,\tDELETE ON stego_audit.audit_event TO app;":              1,
 			"GRANT SELECT,\n  INSERT (id,\n\tat) ON stego_audit.audit_event TO app;": 0,
 			"GRANT UPDATE (\"a b\") ON stego_audit.audit_event TO app;":              1,
+			// Security review sec-21-14c, L-14c: a grant across a comment or a join of two Go string literals.
+			"GRANT /* x */ UPDATE ON stego_audit.audit_event TO app;":               1,
+			"GRANT UPDATE -- x\n ON stego_audit.audit_event TO app;":                1,
+			"`GRANT INSERT, ` + `UPDATE ON stego_audit.audit_event TO app;`":        1,
+			"\"GRANT INSERT, \" +\n\t\"DELETE ON stego_audit.audit_event TO app;\"": 1,
+			"\"GRANT SELECT, \" +\n\t\"INSERT ON stego_audit.audit_event TO app;\"": 0,
+			"GRANT SELECT /* , UPDATE */ ON stego_audit.audit_event TO app;":        0,
+			// Security review sec-23-33, F1: a -- before the escape \n of a double quote literal ends at that new line;
+			// a comment start in one Go literal ends at the end of its literal; a join of literals reads across a Go
+			// comment between them.
+			"db.Exec(ctx, \"BEGIN; -- grants\\nGRANT UPDATE ON stego_audit.audit_event TO app\")\n":                                       1,
+			"x, q := \" --\", \"GRANT UPDATE ON stego_audit.audit_event TO app\"\n":                                                       1,
+			"a := \"/*\"\nb := \"GRANT DELETE ON stego_audit.audit_event TO app\"\nc := \"*/\"\n":                                         1,
+			"a := \"/* GRANT DELETE ON stego_audit.audit_event TO app */\"\n":                                                             0,
+			"a := \"GRANT INSERT, \" + // x\n\t\"UPDATE ON stego_audit.audit_event TO app\"\n":                                            1,
+			"a := \"GRANT INSERT, \" + /* x */ \"UPDATE ON stego_audit.audit_event TO app\"\n":                                            1,
+			"a := \"GRANT INSERT, \" /* x */ + \"UPDATE ON stego_audit.audit_event TO app\"\n":                                            1,
+			"a := \"GRANT SELECT ON stego_audit.audit_event TO app -- \" + note + \"; GRANT DELETE ON stego_audit.audit_event TO app\"\n": 1,
+			"a := \"GRANT \" + \"INSERT, \" + \"UPDATE ON stego_audit.audit_event TO app\"\n":                                             1,
+			"a := \"GRANT INSERT, \" + priv + \" ON stego_audit.audit_event TO app\"\n":                                                   0,
+			"a := \"GRANT INSERT, -- x\\n UPDATE ON stego_audit.audit_event TO app\"\n":                                                   1,
+			"a := `-- x\nGRANT UPDATE ON stego_audit.audit_event TO app`\n":                                                               1,
+			"a := \"GRANT SELECT ON stego_audit.audit_event TO app -- , UPDATE\"\n":                                                       0,
+			"a := \"GRANT SELECT ON stego_audit.audit_event TO app; SELECT '--'; GRANT DELETE ON stego_audit.audit_event TO app\"\n":      1,
 		} {
 			if faults, _ := auditGrantFaults(storeText{name: "text", text: text}); len(faults) != want {
 				t.Errorf("%q gives %d faults, want %d: %v", text, len(faults), want, faults)
+			}
+		}
+		// Security review sec-33b: each row is a file of store code, as storeTexts gives it. F5: a -- in a dollar
+		// quoted string or in an E string, and a -- after a nested block comment, is not a comment. F6: a keyword or a
+		// name split across a join with no space. F7: a Go decrement. F9: a SQL file. F10: a line of a raw literal that
+		// starts with -- and holds the end of the literal.
+		for _, row := range []struct {
+			name, text string
+			want       int
+		}{
+			{"x.go", "a := `/* /* */ -- */ GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			{"x.go", "a := `/* /* */ GRANT UPDATE ON stego_audit.audit_event TO app */`\n", 0},
+			{"x.go", "a := `SELECT $$ -- $$; GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			{"x.go", "a := `SELECT $$x$$; -- GRANT UPDATE ON stego_audit.audit_event TO app`\n", 0},
+			{"x.go", "a := `SELECT E'\\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			{"x.go", "a := `SELECT 'a\\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app`\n", 0},
+			{"x.sql", "/* /* */ -- */ GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.sql", "/* /* */ GRANT UPDATE ON stego_audit.audit_event TO app; */\n", 0},
+			{"x.sql", "SELECT $$ -- $$; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.sql", "SELECT $q$'$q$; GRANT UPDATE ON stego_audit.audit_event TO app; -- '\n", 1},
+			{"x.sql", "SELECT E'\\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.sql", "GRANT UPDATE -- x\n ON stego_audit.audit_event TO app;\n", 1},
+			{"x.sql", "GRANT SELECT /* , UPDATE */ ON stego_audit.audit_event TO app;\n", 0},
+			{"x.sql", "-- GRANT UPDATE ON stego_audit.audit_event TO app;\n", 0},
+			{"x.go", "a := \"GRANT UPD\" + \"ATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.go", "a := \"GRANT UPDATE ON stego_audit.audit_ev\" + \"ent TO app\"\n", 1},
+			{"x.go", "a := \"GRANT SELECT, IN\" + \"SERT ON stego_audit.audit_event TO app\"\n", 0},
+			{"x.go", "i --; db.Exec(ctx, \"GRANT UPDATE ON stego_audit.audit_event TO app\")\n", 1},
+			{"x.go", "for i := n; i > 0; i -- { db.Exec(ctx, \"GRANT DELETE ON stego_audit.audit_event TO app\") }\n", 1},
+			{"x.go", "if ok { i -- }; db.Exec(ctx, \"GRANT DELETE ON stego_audit.audit_event TO app\")\n", 1},
+			{"x.go", "a := \"GRANT INSERT, \" + priv + \", UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.sql", "SELECT x$y$ -- GRANT UPDATE ON stego_audit.audit_event TO app;\n", 0},
+			{"x.go", "a := `SELECT 1\n-- ` + \"\\nGRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.go", "a := `SELECT 1\n-- `; b := `GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			// Security review sec-33c, F11: a doubled quote in an E string is a quote in the same string. F12: a byte
+			// 0x80 or more is part of a name and of a dollar tag. F13: a quote, a block comment or a dollar quote that a
+			// run of literals between Go names opens can end in a later run.
+			{"x.sql", "SELECT E'a'' \\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.go", "a := `SELECT E'a'' \\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			{"x.sql", "SELECT $é$ -- $é$; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.go", "a := \"SELECT $é$ -- $é$; GRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.sql", "SELECT 1 AS é$$, $$ -- $$; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.go", "a := \"SELECT 'a\" + x + \"b -- '; GRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.go", "a := \"SELECT '\" + x + \"/*'; GRANT UPDATE ON stego_audit.audit_event TO app; -- */\"\n", 1},
+			{"x.go", "a := \"SELECT $$\" + x + \" -- $$; GRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+		} {
+			if faults, _ := auditGrantFaults(newStoreText(row.name, row.text)); len(faults) != row.want {
+				t.Errorf("%s %q gives %d faults, want %d: %v", row.name, row.text, len(faults), row.want, faults)
 			}
 		}
 	})
