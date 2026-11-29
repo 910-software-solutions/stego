@@ -232,6 +232,20 @@ func (f Field) Unsearched() bool {
 	return f.LongText()
 }
 
+// UnsearchedFields gives the public fields of the entity that are out of the search (Field.Unsearched), in the
+// entity's order, but the fields that implicit names: a list filters on those already. The generated list handler
+// refuses a search and an order on each of them, and the entity declaration of the query runtime carries their
+// columns, so the runtime refuses a filter and an order on them too (ST-SUP-RC20-OC57, ST-SUP-RP11-LC24).
+func (e Entity) UnsearchedFields(implicit map[string]bool) []Field {
+	var out []Field
+	for _, f := range e.Fields {
+		if f.Public() && f.Unsearched() && !implicit[f.Name] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // Secret tells whether the field is of the sensitivity secret (ST-DECL-EN03).
 func (f Field) Secret() bool { return f.Sensitivity == "secret" }
 
