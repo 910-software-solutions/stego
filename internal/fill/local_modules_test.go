@@ -305,7 +305,13 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		t.Setenv("GOMODCACHE", t.TempDir())
 		t.Setenv("GOFLAGS", "-modcacherw")
 		check := builtInCheck()
-		check.ProjectDir, check.FillModules = project, modules
+		// A package that does not load in a module that is not listed is not followed: the closure check of the
+		// fill refuses its import, and names it.
+		check.ProjectDir, check.FillModules = project, localFillModules
+		if files, err := localModuleFiles(check, filepath.Join(project, "fills", "gate")); err != nil || files["module:example.com/erp/rules/roles/roles.go"] != "" {
+			t.Fatalf("with example.com/erp/remote not listed and not loadable, the digest gave %v, %v, want no refusal and no file of rules", files, err)
+		}
+		check.FillModules = modules
 		if _, err := localModuleFiles(check, filepath.Join(project, "fills", "gate")); err == nil || !strings.Contains(err.Error(), "the go command cannot") {
 			t.Fatalf("with no module cache that holds example.com/erp/remote, the digest gave %v, want a refusal", err)
 		}

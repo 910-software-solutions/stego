@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -162,9 +163,11 @@ func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the go list output of the fill cannot be read: %w", err)
 		}
-		if p.Error != nil && !p.Standard && (p.Module == nil || !p.Module.Main) {
-			// The packages of this module, and so the local modules that the fill reaches through it, are not
-			// known: the digest cannot be computed.
+		if p.Error != nil && !p.Standard && inListedModule(p, listed) {
+			// The imports of this package of a listed fill module, and so the local modules that the fill reaches
+			// through it, are not known: the digest cannot be computed. A package that does not load in another
+			// module is not followed into a fill module (a fill reaches a listed module only through its own
+			// packages and those of listed modules), and the closure check of the fill names it.
 			return nil, fmt.Errorf("the go command cannot load the package %s, which the fill reaches, to find its local fill modules: %s; run stego deps", p.ImportPath, strings.TrimSpace(p.Error.Err))
 		}
 		m := p.Module
@@ -190,6 +193,15 @@ func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
 	}
 	sort.Slice(modules, func(i, j int) bool { return modules[i].path < modules[j].path })
 	return modules, nil
+}
+
+// inListedModule tells whether the package is in a module of listed: by the module that go list gives, or, when it
+// gives none, such as for a module that go.mod or go.sum does not hold, by its import path.
+func inListedModule(p modulePackage, listed map[string]bool) bool {
+	if p.Module != nil {
+		return listed[p.Module.Path]
+	}
+	return inModules(p.ImportPath, slices.Collect(maps.Keys(listed)))
 }
 
 // modulePackage is one package as go list -deps -json reports it, with the module that the go command builds it
