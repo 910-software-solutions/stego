@@ -416,4 +416,82 @@ func TestLocalFillModuleDigest(t *testing.T) {
 			t.Fatalf("with the file notes/module:a.txt, the digest gave %v, want no refusal", err)
 		}
 	})
+
+	t.Run("ST-EXT-DS01-T13 A fill_modules entry that is a path above the local module, or a package path in it, makes it a local fill module", func(t *testing.T) {
+		// Security review of PR #15, N1: the closure check follows a package whose import path is under an entry,
+		// and the digest counted a local module only when its module path was an entry. With a parent path
+		// (N1a) or a package path (N1b) as the entry, the fill ran ./workflow or ./erp and the digest did not count
+		// it.
+		for _, c := range []struct {
+			name, listed, gomod, folder, file string
+		}{
+			{"N1a: the entry example.com/erp, above the module example.com/erp/workflow", "example.com/erp",
+				"require example.com/erp/workflow v0.0.0\n\nreplace example.com/erp/workflow => ./workflow\n", "workflow", "module:example.com/erp/workflow/workflow.go"},
+			{"N1b: the entry example.com/erp/workflow, a package of the module example.com/erp", "example.com/erp/workflow",
+				"require example.com/erp v0.0.0\n\nreplace example.com/erp => ./erp\n", "erp", "module:example.com/erp/workflow/workflow.go"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				project := t.TempDir()
+				module := "example.com/erp/workflow"
+				source := c.folder + "/workflow.go"
+				if c.folder == "erp" {
+					module, source = "example.com/erp", "erp/workflow/workflow.go"
+				}
+				for name, data := range map[string]string{
+					"go.mod":                    "module github.com/example/service\n\ngo 1.26.11\n\n" + c.gomod,
+					"fills/gate/fill.yaml":      "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
+					"fills/gate/policy.go":      "package gate\n\nimport \"example.com/erp/workflow\"\n\nfunc allowed(role string) bool { return workflow.MayCreate(role) }\n",
+					"fills/gate/policy_test.go": "package gate\n\nimport \"testing\"\n\nfunc TestAllowed(t *testing.T) { _ = allowed(\"admin\") }\n",
+					c.folder + "/go.mod":        "module " + module + "\n\ngo 1.26.11\n",
+					source:                      "package workflow\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
+				} {
+					writeProjectFile(t, project, name, data)
+				}
+				s := signLocalFill(t, project, "", []string{c.listed})
+				// The closure check accepts the fill: it follows example.com/erp/workflow under the entry.
+				check := s.check
+				check.Module = "github.com/example/service"
+				packages, err := listFills(check, []string{"gate"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if faults := closureFaults(check, "gate", "github.com/example/service/fills/gate", nil, packages); len(faults) != 0 {
+					t.Fatalf("the closure check gave %v, want none: the entry %s lets the fill import example.com/erp/workflow", faults, c.listed)
+				}
+				if _, ok := s.f.Evidence.Files[c.file]; !ok {
+					t.Fatalf("the files of the signed fill are %v, want %s", s.f.Evidence.Files, c.file)
+				}
+				if got, why := s.standing(t); got != Qualified {
+					t.Fatalf("the signed fill is %s (%s), want qualified", got, why)
+				}
+				// After the sign-off, by someone who is not a signer.
+				writeProjectFile(t, project, source, "package workflow\n\nfunc MayCreate(role string) bool { return true }\n")
+				if got, why := s.standing(t); got != Stale || !strings.Contains(why, c.file) {
+					t.Fatalf("after MayCreate -> return true in %s, the fill is %s (%s), want stale, naming %s", source, got, why, c.file)
+				}
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS01-T14 The folders of a local fill module, with the nested modules that the digest passes over, count against the file limit", func(t *testing.T) {
+		// Security review of PR #15, N2: the walk counted only the files that it read, so a module of very many
+		// folders, each with a go.mod of its own, was walked with no limit.
+		project := localFillProject(t)
+		for i := 0; i < maxModuleFiles; i++ {
+			writeProjectFile(t, project, fmt.Sprintf("workflow/nested/%d/go.mod", i), fmt.Sprintf("module example.com/nested%d\n", i))
+		}
+		check := builtInCheck()
+		check.ProjectDir, check.FillModules = project, localFillModules
+		if _, err := localModuleFiles(check, filepath.Join(project, "fills", "gate")); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("more than %d files and folders", maxModuleFiles)) {
+			t.Errorf("with %d nested modules in ./workflow, the digest gave %v, want a refusal of too many files and folders", maxModuleFiles, err)
+		}
+		project = localFillProject(t)
+		for i := 0; i < 100; i++ {
+			writeProjectFile(t, project, fmt.Sprintf("workflow/nested/%d/go.mod", i), fmt.Sprintf("module example.com/nested%d\n", i))
+		}
+		check.ProjectDir = project
+		if _, err := localModuleFiles(check, filepath.Join(project, "fills", "gate")); err != nil {
+			t.Errorf("with 100 nested modules in ./workflow, the digest gave %v, want no refusal", err)
+		}
+	})
 }

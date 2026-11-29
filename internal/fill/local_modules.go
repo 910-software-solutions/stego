@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -31,7 +30,8 @@ import (
 const localModulePrefix = "module:"
 
 // maxModuleFiles and maxModuleBytes bound the files of the local fill modules
-// that one fill digest reads: their number and the sum of their sizes.
+// that one fill digest reads: their number, with the folders that the walk
+// reads, and the sum of their sizes.
 const (
 	maxModuleFiles = 5000
 	maxModuleBytes = 64 << 20
@@ -80,12 +80,12 @@ func fillFiles(check compiler.FillCheck, dir string) (map[string]string, bool, e
 // localModuleFiles gives the digest of each file of each local fill module that
 // the fill in the folder dir reaches, by its name localModulePrefix + module
 // path + "/" + its slash-separated path in the module folder. A local fill
-// module is a module of check.FillModules that the go command builds from a
+// module is a fill module (inFillModule) that the go command builds from a
 // folder (localModules). The module counts whole: each file of its folder,
 // outside a sub-folder that holds a go.mod of its own. It refuses a module
 // folder that holds a symbolic link or another file that is not regular, as
 // FileDigests refuses it in the fill folder, and modules that hold more than
-// maxModuleFiles files or maxModuleBytes bytes together.
+// maxModuleFiles files and folders or maxModuleBytes bytes together.
 func localModuleFiles(check compiler.FillCheck, dir string) (map[string]string, error) {
 	modules, err := localModules(check, dir)
 	if err != nil || len(modules) == 0 {
@@ -107,8 +107,9 @@ func localModuleFiles(check compiler.FillCheck, dir string) (map[string]string, 
 // the build of the service: go list -deps of the fill's packages and their
 // tests gives each package that the fill reaches, directly or through another
 // package of any module, with the module that the go command builds it from
-// and that module's replacement. A module of check.FillModules whose
-// replacement is a folder is a local fill module. So the replace directive
+// and that module's replacement. A fill module (inFillModule: by the same
+// rule as the closure check, N1) whose replacement is a folder is a local
+// fill module. So the replace directive
 // that counts is the one that the go command uses, such as the one with the
 // version of the module that the build selects before the one with no
 // version, and a local module that the fill reaches only through a module
@@ -117,8 +118,8 @@ func localModuleFiles(check compiler.FillCheck, dir string) (map[string]string, 
 // outside the project folder (L2).
 //
 // The go command runs only when go.mod, or the go.mod that apply plans,
-// replaces a module of check.FillModules with a folder: else no fill module is
-// local. It runs offline, with the module cache of the host, or with the
+// replaces with a folder a module that can be a fill module
+// (replacesListedModule): else no fill module is local. It runs offline, with the module cache of the host, or with the
 // module cache that stego build download recorded (check.ModuleCache), so the
 // digest reads no network.
 func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
@@ -148,10 +149,6 @@ func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the go command cannot list the packages that the fill reaches, to find its local fill modules: %w: %s", err, strings.TrimSpace(stderr))
 	}
-	listed := map[string]bool{}
-	for _, module := range check.FillModules {
-		listed[module] = true
-	}
 	found := map[string]localModule{}
 	decoder := json.NewDecoder(bytes.NewReader(stdout))
 	for {
@@ -163,7 +160,7 @@ func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the go list output of the fill cannot be read: %w", err)
 		}
-		if p.Error != nil && !p.Standard && inListedModule(p, listed) {
+		if p.Error != nil && !p.Standard && inFillModule(p, check.FillModules) {
 			// The imports of this package of a listed fill module, and so the local modules that the fill reaches
 			// through it, are not known: the digest cannot be computed. A package that does not load in another
 			// module is not followed into a fill module (a fill reaches a listed module only through its own
@@ -171,7 +168,7 @@ func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
 			return nil, fmt.Errorf("the go command cannot load the package %s, which the fill reaches, to find its local fill modules: %s; run stego deps", p.ImportPath, strings.TrimSpace(p.Error.Err))
 		}
 		m := p.Module
-		if m == nil || m.Main || !listed[m.Path] || m.Replace == nil || m.Replace.Version != "" {
+		if m == nil || m.Main || !inFillModule(p, check.FillModules) || m.Replace == nil || m.Replace.Version != "" {
 			continue
 		}
 		if _, ok := found[m.Path]; ok {
@@ -195,13 +192,27 @@ func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
 	return modules, nil
 }
 
-// inListedModule tells whether the package is in a module of listed: by the module that go list gives, or, when it
-// gives none, such as for a module that go.mod or go.sum does not hold, by its import path.
-func inListedModule(p modulePackage, listed map[string]bool) bool {
-	if p.Module != nil {
-		return listed[p.Module.Path]
+// inFillModule tells whether the package is in a fill module of fillModules (the fill_modules entries): its import
+// path is an entry or under one, as the closure check of the fill takes it (inModules); or its module path, as go
+// list gives it, is an entry, under one, or above one. So an entry that is a parent path of the module
+// (example.com/erp for the module example.com/erp/workflow) or a package path in it (example.com/erp/workflow for
+// the module example.com/erp) makes the module a fill module, as the closure check follows its packages (security
+// review of PR #15, N1).
+func inFillModule(p modulePackage, fillModules []string) bool {
+	if inModules(p.ImportPath, fillModules) {
+		return true
 	}
-	return inModules(p.ImportPath, slices.Collect(maps.Keys(listed)))
+	return p.Module != nil && relatedModule(p.Module.Path, fillModules)
+}
+
+// relatedModule tells whether the module path is a fill_modules entry, under one or above one (N1).
+func relatedModule(path string, fillModules []string) bool {
+	for _, module := range fillModules {
+		if module != "" && (underPath(path, module) || underPath(module, path)) {
+			return true
+		}
+	}
+	return false
 }
 
 // modulePackage is one package as go list -deps -json reports it, with the module that the go command builds it
@@ -224,13 +235,11 @@ type listedModule struct {
 const modulePackageFields = "ImportPath,Standard,Module,Error"
 
 // replacesListedModule tells whether the module file that the go command reads for the check (check.ModFile, else
-// the project's go.mod), or the go.mod that apply plans, replaces a module of check.FillModules with a folder: a
-// replace directive with no version on its right side. With none, no fill module is local.
+// the project's go.mod), or the go.mod that apply plans, replaces with a folder (a replace directive with no version
+// on its right side) a module whose path is a fill_modules entry, under one or above one, as inFillModule matches
+// them: a package that inFillModule takes has an import path under both its module path and an entry, so one of the
+// two paths is under the other. With none, no fill module is local.
 func replacesListedModule(check compiler.FillCheck) (bool, error) {
-	listed := map[string]bool{}
-	for _, module := range check.FillModules {
-		listed[module] = true
-	}
 	name := check.ModFile
 	if name == "" {
 		name = filepath.Join(check.ProjectDir, "go.mod")
@@ -252,7 +261,7 @@ func replacesListedModule(check compiler.FillCheck) (bool, error) {
 			return false, err
 		}
 		for _, replace := range file.Replace {
-			if listed[replace.Old.Path] && replace.New.Version == "" {
+			if replace.New.Version == "" && relatedModule(replace.Old.Path, check.FillModules) {
 				return true, nil
 			}
 		}
@@ -367,7 +376,9 @@ func listModulesResolved(check compiler.FillCheck, overlay, pattern string) ([]b
 // moduleFolderFiles adds the digest of each file of the folder of the local
 // module to files, by its name in the files of a fill digest. count and size
 // are the number and the bytes of the module files that the digest has read;
-// it refuses more than maxModuleFiles files or maxModuleBytes bytes.
+// it refuses more than maxModuleFiles files and folders, or maxModuleBytes
+// bytes. A folder counts, so a module of very many folders, each a nested
+// module that the walk passes over, is refused too (N2).
 func moduleFolderFiles(module localModule, files map[string]string, count *int, size *int64) error {
 	err := filepath.WalkDir(module.dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -379,7 +390,16 @@ func moduleFolderFiles(module localModule, files map[string]string, count *int, 
 		}
 		relative = filepath.ToSlash(relative)
 		if entry.IsDir() {
-			if relative != "." && nestedModule(name) {
+			if relative == "." {
+				return nil
+			}
+			// Each folder, and so each nested module that the walk passes over, counts against the file limit,
+			// as the walk reads it (security review of PR #15, N2).
+			*count++
+			if *count > maxModuleFiles {
+				return fmt.Errorf("the local fill modules that the fill reaches hold more than %d files and folders, the most that the fill digest reads", maxModuleFiles)
+			}
+			if nestedModule(name) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -394,7 +414,7 @@ func moduleFolderFiles(module localModule, files map[string]string, count *int, 
 		*count++
 		*size += info.Size()
 		if *count > maxModuleFiles {
-			return fmt.Errorf("the local fill modules that the fill reaches hold more than %d files, the most that the fill digest reads", maxModuleFiles)
+			return fmt.Errorf("the local fill modules that the fill reaches hold more than %d files and folders, the most that the fill digest reads", maxModuleFiles)
 		}
 		if *size > maxModuleBytes {
 			return fmt.Errorf("the local fill modules that the fill reaches hold more than %d bytes, the most that the fill digest reads", maxModuleBytes)
