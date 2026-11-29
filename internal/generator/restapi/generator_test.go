@@ -4550,8 +4550,8 @@ func TestRuntimeList(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC20-OC10-T01 The emitted list handler refuses an order field that is not an entity field", func(t *testing.T) {
 		inOrder(t, "orders List", list, `listOrder(parameters.Get("orderBy"), map[string]bool{"sku": true, "qty": true})`, "handleError(w, r, BadRequest(err.Error()))")
-		// A pii or secret field orders no list (ST-SUP-RP11-LC20).
-		if customers := handlerMethod(t, files, "customers", "List"); !strings.Contains(customers, `listOrder(parameters.Get("orderBy"), map[string]bool{"plan": true})`) {
+		// A pii or secret field orders no list (ST-SUP-RP11-LC20); the public fields plan and prefs order it.
+		if customers := handlerMethod(t, files, "customers", "List"); !strings.Contains(customers, `listOrder(parameters.Get("orderBy"), map[string]bool{"plan": true, "prefs": true})`) {
 			t.Error("the customers list orders by a sensitive field")
 		}
 		// A field written sensitivity: public is a public field, as one with no sensitivity: a list orders and
@@ -4565,7 +4565,7 @@ func TestRuntimeList(t *testing.T) {
 			}
 		}
 		writtenFiles := crudFiles(t, written)
-		if customers := handlerMethod(t, writtenFiles, "customers", "List"); !strings.Contains(customers, `listOrder(parameters.Get("orderBy"), map[string]bool{"plan": true})`) {
+		if customers := handlerMethod(t, writtenFiles, "customers", "List"); !strings.Contains(customers, `listOrder(parameters.Get("orderBy"), map[string]bool{"plan": true, "prefs": true})`) {
 			t.Error("the customers list does not order by a field written public")
 		}
 		searched := false
@@ -4958,6 +4958,52 @@ func TestEnvelopeMembers(t *testing.T) {
 			if err := (&Generator{}).ValidateContext(onRuntime(ctx)); err != nil {
 				t.Errorf("an entity that no collection serves is refused for its field %s: %v", member, err)
 			}
+		}
+	})
+}
+
+func TestViewUnsearched(t *testing.T) {
+	t.Run("ST-SUP-RC33-OC15-T02 The view of an entity leaves out of its Unsearched the implicit fields of its collections and keeps the other fields out of the search", func(t *testing.T) {
+		long, off := 600, false
+		ctx := gen.Context{
+			Conventions: types.Convention{Layout: "flat"},
+			Entities: []types.Entity{
+				{Name: "Folder", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString}}},
+				{Name: "Note", Fields: []types.Field{
+					{Name: "folder_id", Type: types.FieldTypeRef, To: "Folder"},
+					{Name: "title", Type: types.FieldTypeString},
+					{Name: "source", Type: types.FieldTypeString, Searchable: &off},
+					{Name: "body", Type: types.FieldTypeString, MaxLength: &long},
+					{Name: "label", Type: types.FieldTypeString, Searchable: &off},
+				}},
+			},
+			Collections: []types.Collection{
+				{Name: "folders", Entity: "Folder", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
+				{Name: "folder-notes", Entity: "Note", Scope: map[string]string{"folder_id": "Folder"}, Implicit: map[string]string{"source": "user"},
+					PathPrefix: "/folders/{folder_id}/notes", Operations: []types.Operation{types.OpCreate, types.OpList}},
+			},
+			OutputNamespace: "internal/api",
+		}
+		files, _, err := new(Generator).Generate(onRuntime(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view string
+		for _, f := range files {
+			if strings.HasSuffix(f.Path, "/views.go") {
+				view = string(f.Bytes())
+			}
+		}
+		i := strings.Index(view, `query.Spec{Name: "Note",`)
+		if i < 0 {
+			t.Fatalf("the views have no query entity of Note:\n%s", view)
+		}
+		spec := view[i : i+strings.Index(view[i:], "}, ")]
+		// source is implicit in folder-notes, whose list filters on it by itself; body (long text) and label
+		// (searchable: false) stay out of the search. The scope field folder_id is a ref, which is never out of the
+		// search (security review sec-41, L1).
+		if want := `Unsearched: []string{"body", "label"},`; !strings.Contains(spec, want) {
+			t.Errorf("the view entity of Note is %q, want %s", spec, want)
 		}
 	})
 }

@@ -7,7 +7,11 @@
 # gRPC, before any statement or decision (walkthrough 10, B4; ST-SUP-RC33-OC05).
 kind: component
 name: query
-version: 1.7.0
+# Version 1.8.0 gives the declared type of each column to an entity with a pii field (ST-SUP-RC33-OC14, erp-demo
+# G11). Version 1.9.0 gives the query runtime the columns of the fields out of the search of each entity
+# (Spec.Unsearched), so the runtime refuses a filter and an order on them, also for a hand-written query fill
+# (ST-SUP-RC33-OC15, ST-SUP-RP11-LC24; security review sec-22, I2). It needs runtime v0.215.0.
+version: 1.9.0
 stage: ga
 output_namespace: queries
 

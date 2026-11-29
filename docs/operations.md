@@ -113,6 +113,14 @@ line has `stego.action`, `stego.step` and `stego.sqlstate_class`: the class
 of the SQLSTATE only, never the full code and never the message. From runtime
 v0.202.0 (rest-crud 3.269.0, rpc-service and browser-service 1.269.0):
 
+The tenant gate of a service that declares provisioning reads the tenant
+list before each command or query. When the database cannot serve it, such as
+a pool that cannot connect for SQLSTATE 53300, the call gets 503 or
+`Unavailable` before any command runs. From runtime v0.214.0 the gate
+writes the same line, with `stego.action` `tenant-gate` and `stego.step`
+`http` or `grpc`. Before, it wrote no line, so the page on class 53 did not
+fire (walkthrough 29, SQL53-LOG).
+
 | `stego.sqlstate_class` | Cause | Action |
 |---|---|---|
 | `53` | The server has no resources: a full disk (53100), no memory (53200) or too many connections (53300). | Page the database operator. A retry does not help until the operator adds disk or memory, or lowers the load. |
@@ -195,6 +203,11 @@ each level too:
 - `command.authz.undecided` and `query.authz.undecided` (WARN, `command: the
   authorization provider could not decide` and `query: the authorization
   provider could not decide the read`).
+- `query.fill.failed` (ERROR, `query: the fill failed`, from runtime
+  v0.211.0): a query fill ended with an answer of 500. The line gives the
+  query and the fixed cause class `fill_error`, `audit`, `closed`, `panic`,
+  `deadline` or `canceled`, and `held_back`. It holds no error text, no value
+  and no ID. A refusal, a missing row and a bad request write no line.
 - `command.seal.pass` and `command.reseal.pass` (INFO): a pass of the seal or
   the re-seal of a secret column.
  The export to an OpenTelemetry collector does not

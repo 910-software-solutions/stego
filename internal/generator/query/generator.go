@@ -98,6 +98,10 @@ type entity struct {
 	// search is true for an entity of small expected cardinality: its list reads the rows of the provider's
 	// resource search (ST-SUP-RP11-LC20).
 	search bool
+	// filtered are the fields that a generated list filters on by itself, by field name: the scope and the implicit
+	// fields of the rest-api collections of the entity. They stay out of the unsearched set of its Spec, so the query
+	// runtime takes the list's own filter (ST-SUP-RP11-LC24).
+	filtered map[string]bool
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool

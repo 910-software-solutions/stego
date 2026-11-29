@@ -55,7 +55,7 @@ const crudModule = "example.com/crud"
 // service of ST-SUP-RC20-OC37: pooled tenancy, spicedb-authz with the subject type user, idempotency required on
 // create and patch with the problem base https://errors.example.com/crud/, and three collections: orders over the
 // owned entity Order (sku, qty) with create, read, list, patch and delete, a short-circuit chain on before_create and a gate on after_create; customers
-// over Customer (name pii, api_token secret, plan, vault a secret jsonb, contact a pii jsonb) with create, read, list, update and delete and a gate on
+// over Customer (name pii, api_token secret, plan, vault a secret jsonb, contact a pii jsonb, prefs a jsonb) with create, read, list, update and delete and a gate on
 // validate (ST-SUP-RC28); and todos over Todo (title, done, and meta of type jsonb) with create, read, list, patch,
 // update and delete (ST-SUP-RC30).
 func crudContext() gen.Context {
@@ -74,7 +74,9 @@ func crudContext() gen.Context {
 		{Name: "Customer", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString, Sensitivity: "pii"},
 			{Name: "api_token", Type: types.FieldTypeString, Sensitivity: "secret"}, {Name: "plan", Type: types.FieldTypeString},
 			{Name: "vault", Type: types.FieldTypeJsonb, Sensitivity: "secret", Optional: true},
-			{Name: "contact", Type: types.FieldTypeJsonb, Sensitivity: "pii", Optional: true}},
+			{Name: "contact", Type: types.FieldTypeJsonb, Sensitivity: "pii", Optional: true},
+			// prefs is a jsonb field that is not pii: the read audit of a Customer holds its JSON value (erp-demo G11).
+			{Name: "prefs", Type: types.FieldTypeJsonb, Optional: true}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "customer", Permissions: permissions(types.OpUpdate, types.OpDelete), PublicReasons: reasons}},
 		{Name: "Todo", Fields: []types.Field{{Name: "title", Type: types.FieldTypeString}, {Name: "done", Type: types.FieldTypeBool, Optional: true},
 			{Name: "meta", Type: types.FieldTypeJsonb, Optional: true}, {Name: "due_at", Type: types.FieldTypeTimestamp, Optional: true}, {Name: "seen_at", Type: types.FieldTypeTimestamp},
@@ -146,6 +148,18 @@ func crudContext() gen.Context {
 		types.Entity{Name: "Mark", Fields: []types.Field{{Name: "card_id", Type: types.FieldTypeRef, To: "Card"}, {Name: "label", Type: types.FieldTypeString}, {Name: "note", Type: types.FieldTypeString}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "mark", Permissions: permissions(types.OpUpdate, types.OpPatch, types.OpDelete, types.OpUpsert), PublicReasons: reasons,
 				References: map[string]types.Reference{"card_id": {Relation: "parent", Permission: "edit"}}}},
+		// Memo gives long text fields on a listed entity (erp-demo G10, decision ST-DECL-Q50): body of at most 4000
+		// characters and summary of at most 1000, which can each pass the size of a b-tree entry, so they are out of the
+		// search; tag of at most 40 with searchable: false; title of at most 200, which a list searches; aside, pii of
+		// at most 1000, which a 400 never names (security review of PR #22, MK); and lead of at most 500, the longest
+		// string that keeps its search index (security review of PR #22, test gap 6).
+		types.Entity{Name: "Memo", Fields: []types.Field{{Name: "title", Type: types.FieldTypeString, MaxLength: memoLength(200)},
+			{Name: "body", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(4000)},
+			{Name: "summary", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(1000)},
+			{Name: "tag", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(40), Searchable: memoSearchable(false)},
+			{Name: "aside", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(1000), Sensitivity: "pii"},
+			{Name: "lead", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(500)}},
+			EntityAuthorization: types.EntityAuthorization{ResourceType: "memo", Permissions: permissions(types.OpUpdate, types.OpDelete), PublicReasons: reasons}},
 	)
 	return withSchema(gen.Context{
 		ModuleName:      crudModule,
@@ -174,6 +188,7 @@ func crudContext() gen.Context {
 			// /folders/{folder_id}/racks/{rack_id}/cards/{card_id}/marks.
 			{Name: "folder-racks", Entity: "Rack", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
 			{Name: "rack-cards", Entity: "Card", Scope: map[string]string{"rack_id": "Rack"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
+			{Name: "memos", Entity: "Memo", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpDelete}},
 			{Name: "card-marks", Entity: "Mark", Scope: map[string]string{"card_id": "Card"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpUpsert}, Patchable: []string{"note"}, UpsertKey: []string{"label"}},
 		},
 		SlotBindings: []types.SlotDeclaration{
@@ -191,6 +206,12 @@ func crudContext() gen.Context {
 		PeerNamespaces: map[string]string{"idempotency": "idempotency", "postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"},
 	})
 }
+
+// memoLength gives a max_length of the Memo fixture.
+func memoLength(n int) *int { return &n }
+
+// memoSearchable gives a searchable setting of the Memo fixture.
+func memoSearchable(b bool) *bool { return &b }
 
 // crudFiles generates the rest-api files of ctx, by path.
 func crudFiles(t testing.TB, ctx gen.Context) map[string][]byte {
@@ -387,7 +408,7 @@ func newCrudProject(t *testing.T, ctx gen.Context, files map[string][]byte) *cru
 		t.Fatal(err)
 	}
 	p.write("go.sum", sums)
-	p.write("go.mod", []byte("module "+ctx.ModuleName+"\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.208.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
+	p.write("go.mod", []byte("module "+ctx.ModuleName+"\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.215.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	return p
@@ -808,6 +829,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC28-OC03-T01 A denied mutation writes one audit row with outcome denied after the rollback",
 	"ST-SUP-RC28-OC04-T01 A single read of an entity with a pii field writes one read audit row",
 	"ST-SUP-RC28-OC04-T03 A list that returns a pii field writes one read audit row per returned resource, at most one page",
+	"ST-SUP-RC28-OC04-T04 A read and a list of an entity with a pii field and a jsonb field answer 200 and audit the JSON value",
 	"ST-SUP-RC28-OC01-T03 A secret field reaches neither before, after nor the stored row",
 	"ST-SUP-RC20-OC38-T01 A list on the runtime data path pages by cursor in the requested order, with no total",
 	"ST-SUP-RC20-OC37-T08 A jsonb field is written, read and patched as JSON on the runtime data path",
@@ -836,6 +858,9 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC24-T12 A missing, wrong or denied path gives the same 404 with the same calls to the authorization port, and changes nothing",
 	"ST-SUP-RC20-OC24-T13 The parent chain check reads the ancestors only after the decision on the deepest resource, and decides nothing on them",
 	"ST-SUP-RP11-LC20-T04 A search of the generated service uses the index of its field, and a sensitive field neither searches nor orders",
+	"ST-SUP-RC20-OC57-T01 A create stores a long text value of 4000 characters and of 1000 four-byte characters",
+	"ST-SUP-RC20-OC57-T02 A search or an order of a field out of the search answers 400 that names the field, and the table has no search index of it",
+	"ST-SUP-RC20-OC57-T03 A value of 500 four-byte characters with a tenant of 255 bytes writes, reads, searches and orders through the API",
 	"ST-SUP-RC20-OC17-T05 A client-set timestamp keeps the client's time in UTC and refuses a value that is not an RFC 3339 time",
 	"ST-SUP-RC33-OC09-T02 A search of an entity of small expected cardinality reads only the rows that the caller may see, so hidden rows that match do not fill its pages",
 }
