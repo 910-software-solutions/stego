@@ -142,3 +142,83 @@ func TestAllocationPeerBindingRefusals(t *testing.T) {
 		})
 	}
 }
+
+// TestAllocationPeerGrantPolicy evaluates the compiled admission policy of a peer grant: a RoleBinding in the
+// destination namespace jobs-12345678 that grants the declared role to the gateway account of the source namespace
+// tenant-12345678, by the name that the sealed annotations of the destination record. It evaluates the RoleBinding
+// validation of the policy with cel-go.
+func TestAllocationPeerGrantPolicy(t *testing.T) {
+	config, err := allocationConfig(peerAllocationContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := allocationObjects(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := strings.Repeat("a", 32)
+	installed := renderInstallation(t, config, items, "install-a", marker)
+	var validation string
+	for policy, checks := range installed.checks {
+		if check, ok := checks["Binding must match its allocated namespace"]; ok {
+			if validation != "" {
+				t.Fatal("two policies hold the RoleBinding validation; the test needs one:", policy)
+			}
+			// The other validations of the policy check quotas with the Kubernetes quantity library, which cel-go
+			// does not hold, and check no RoleBinding field.
+			validation = check
+		}
+	}
+	if validation == "" {
+		t.Fatal("no policy validates the RoleBindings of the allocator")
+	}
+	peer := config.Profiles[1]
+	account := "sa-" + marker + "-" + strings.Repeat("b", 26)
+	other := "sa-" + marker + "-" + strings.Repeat("c", 26)
+	labels := object{KeyPrefix + "allocator": marker, KeyPrefix + "allocation-profile": peer.Name, peer.OwnerLabel: "owner-1", "app.kubernetes.io/managed-by": peer.Manager}
+	namespaceLabels := object{"kubernetes.io/metadata.name": "jobs-12345678", "pod-security.kubernetes.io/enforce": allocationPodSecurityLevel(peer)}
+	for key, value := range labels {
+		namespaceLabels[key] = value
+	}
+	namespace := object{"metadata": object{"name": "jobs-12345678", "labels": namespaceLabels, "annotations": object{
+		allocationServiceAccountPrefix + "runner": "sa-" + marker + "-" + strings.Repeat("d", 26), allocationServiceAccountPrefix + "gateway": account}}}
+	role := strings.ReplaceAll(allocationRoleName(config, "data"), "{{.Namespace}}", "install-a")
+	grant := func(roleName, subjectNamespace, subjectName string) object {
+		return object{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+			"metadata": object{"name": "stego-" + marker + "-0", "namespace": "jobs-12345678", "labels": labels},
+			"roleRef":  object{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": roleName},
+			"subjects": []any{object{"kind": "ServiceAccount", "name": subjectName, "namespace": subjectNamespace}}}
+	}
+	request := object{"operation": "CREATE", "namespace": "jobs-12345678", "name": "stego-" + marker + "-0", "resource": object{"resource": "rolebindings"},
+		"userInfo": object{"username": "system:serviceaccount:install-a:" + config.Allocator}}
+	admits := func(binding object) bool {
+		return evalCEL(t, strings.ReplaceAll(validation, "variables.o", "object"), map[string]any{"object": binding, "oldObject": nil, "namespaceObject": namespace, "request": request})
+	}
+	if !admits(grant(role, "tenant-12345678", account)) {
+		t.Fatal("the policy denies the declared peer grant")
+	}
+	t.Run("ST-SUP-RC26-OC12-T07 The admission policy denies a peer grant with another role", func(t *testing.T) {
+		for _, roleName := range []string{strings.ReplaceAll(allocationRoleName(config, "review"), "{{.Namespace}}", "install-a"), "install-a." + config.Allocator + ".proof", "cluster-admin", role + "x"} {
+			if admits(grant(roleName, "tenant-12345678", account)) {
+				t.Fatalf("the policy admits a peer grant of the role %s", roleName)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC12-T08 The admission policy denies a peer grant with another subject namespace", func(t *testing.T) {
+		for _, subjectNamespace := range []string{"tenant-87654321", "jobs-12345678", "install-a", "tenant-123456789"} {
+			if admits(grant(role, subjectNamespace, account)) {
+				t.Fatalf("the policy admits a peer grant to the subject namespace %s", subjectNamespace)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC26-OC12-T09 The admission policy denies a peer grant with another subject name", func(t *testing.T) {
+		for _, subjectName := range []string{other, "sa-" + marker + "-" + strings.Repeat("d", 26), config.Allocator, "default"} {
+			if admits(grant(role, "tenant-12345678", subjectName)) {
+				t.Fatalf("the policy admits a peer grant to the subject name %s", subjectName)
+			}
+		}
+		if !admits(grant(role, "tenant-12345678", account)) {
+			t.Fatal("the policy denies the correct peer grant")
+		}
+	})
+}
