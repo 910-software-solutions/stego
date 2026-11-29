@@ -1056,9 +1056,19 @@ func (g *goScan) packageCall(fun ast.Expr, sc *goScope) (string, string) {
 // composite literal. A set of the Env of a command to it is read by the check of the command (sec-47, I1).
 func (g *goScan) keeps(name string, sc *goScope) bool {
 	kept := false
-	is := func(expr ast.Expr) bool {
-		id, ok := ast.Unparen(expr).(*ast.Ident)
-		return ok && id.Name == name
+	// is tells whether expr is the name, or a slice or the address of it, such as e[1:] or &e, which shares its
+	// elements (sec-54, L4). A conversion is a call that callWrites reads.
+	var is func(expr ast.Expr) bool
+	is = func(expr ast.Expr) bool {
+		switch v := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			return v.Name == name
+		case *ast.SliceExpr:
+			return is(v.X)
+		case *ast.UnaryExpr:
+			return v.Op == token.AND && is(v.X)
+		}
+		return false
 	}
 	ast.Inspect(sc.body, func(node ast.Node) bool {
 		switch n := node.(type) {
@@ -3089,6 +3099,50 @@ func TestX(t *testing.T) {
 	*p = func(e []string) { e[0] = "GOPROXY=direct" }
 	env := localtest.GoEnv()
 	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4 a callee writes through a subslice of its parameter": `
+func fill(e []string) { x := e[0:]; x[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4b a callee keeps a subslice in a package variable": `
+var held []string
+func keep(e []string) { held = e[:] }
+func spoil() { held[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	keep(env)
+	spoil()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4c a callee returns a subslice of its parameter": `
+func same(e []string) []string { return e[:] }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	x := same(env)
+	x[0] = "GOPROXY=direct"
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4d (control) a callee keeps a conversion of its parameter": `
+type entries []string
+var held entries
+func keep(e []string) { held = (entries)(e) }
+func spoil() { held[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	keep(env)
+	spoil()
 	cmd := exec.Command("go", "build")
 	cmd.Env = env
 	_ = cmd.Run()
