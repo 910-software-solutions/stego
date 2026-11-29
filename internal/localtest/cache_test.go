@@ -2,11 +2,17 @@ package localtest
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -651,8 +657,24 @@ func TestModuleCacheLinks(t *testing.T) {
 				}
 			}
 		}
-		// The start of a module path, such as gonum.org/v1, is no module path, and an escaped upper case is fine.
+		// Security review sec-21-14c, L-14a: WalkDir does not go into a root that is a link, so a cache that a user
+		// moved to another disk and linked back gave no unlisted folder, and a planted file in one was not found.
 		cache, module, checked := downloadedLib(t)
+		linked := filepath.Join(t.TempDir(), "localtest-modules")
+		if err := os.Symlink(cache, linked); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyCache(linked, nil, checked); err != nil || verifiedDirs != 1 {
+			t.Errorf("the unchanged unlisted folder of a linked cache fails or is not checked (%d): %v", verifiedDirs, err)
+		}
+		if err := os.WriteFile(filepath.Join(module.Dir, "zz_planted.go"), []byte("package lib\n\nfunc init() { println(\"ALTERED\") }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyCache(linked, nil, checked); err == nil || !strings.Contains(err.Error(), "example.com/lib v1.0.0: dir has been modified") {
+			t.Errorf("a planted file in an unlisted folder of a linked cache is not refused: %v", err)
+		}
+		// The start of a module path, such as gonum.org/v1, is no module path, and an escaped upper case is fine.
+		cache, module, checked = downloadedLib(t)
 		for _, name := range []string{filepath.Join("gonum.org", "v1"), filepath.Join("github.com", "!burnt!sushi")} {
 			if err := os.MkdirAll(filepath.Join(cache, name), 0o755); err != nil {
 				t.Fatal(err)
@@ -737,6 +759,63 @@ func TestFillChecksTheWholeCache(t *testing.T) {
 		}
 		if err := verifyFilled(cache, root, nil, lines); err == nil || !strings.Contains(err.Error(), "example.com/lib v1.0.0: dir has been modified") {
 			t.Fatalf("the check of the fill passes a changed folder that the fill did not list: %v", err)
+		}
+	})
+	t.Run("ST-STD-LOCAL-R03-T29 The fill of localtest ends with the check of the whole cache, verifyFilled, and with no other check", func(t *testing.T) {
+		// Security review sec-21-14c, I1a: no test runs downloadModules, which fills about 3 GB, so no test failed
+		// when it called verifyDirs over its own folders in place of verifyFilled. This test reads its code.
+		files := token.NewFileSet()
+		file, err := parser.ParseFile(files, "localtest.go", nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls []string
+		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "downloadModules" {
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					if call, ok := node.(*ast.CallExpr); ok {
+						if name, ok := call.Fun.(*ast.Ident); ok && slices.Contains([]string{"verifyFilled", "verifyCache", "verifyDirs"}, name.Name) {
+							var args []string
+							for _, arg := range call.Args {
+								if ident, ok := arg.(*ast.Ident); ok {
+									args = append(args, ident.Name)
+								}
+							}
+							calls = append(calls, name.Name+"("+strings.Join(args, ", ")+")")
+						}
+					}
+					return true
+				})
+			}
+		}
+		if want := []string{"verifyFilled(moduleCache, root, dirs, checked)"}; !slices.Equal(calls, want) {
+			t.Errorf("downloadModules makes the checks %q, want only %q", calls, want)
+		}
+		// Security review sec-23-33, F3: the error of the check fails the fill. The check is the last statement of
+		// the body of downloadModules, not in a branch, with no return before it at that level, and its error goes to
+		// fail, which sets modulesWhy, so that MainModules runs no test.
+		const want = "if err := verifyFilled(moduleCache, root, dirs, checked); err != nil {\n\tfail(moduleCache, err, nil)\n}"
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Name.Name != "downloadModules" {
+				continue
+			}
+			body := fn.Body.List
+			if len(body) == 0 {
+				t.Fatal("downloadModules has no statement")
+			}
+			var last bytes.Buffer
+			if err := format.Node(&last, files, body[len(body)-1]); err != nil {
+				t.Fatal(err)
+			}
+			if last.String() != want {
+				t.Errorf("the last statement of downloadModules is\n%s\nwant\n%s", last.String(), want)
+			}
+			for _, statement := range body[:len(body)-1] {
+				if _, ok := statement.(*ast.ReturnStmt); ok {
+					t.Errorf("downloadModules returns at %s, before the check of the fill", files.Position(statement.Pos()))
+				}
+			}
 		}
 	})
 }
