@@ -1691,22 +1691,30 @@ decided with the grant. A wait that stays pending for the whole wait cap
 writes the warn line `authz.revocation.pending_past_cap`: check that the
 worker mode, which runs the relay, runs.
 
-In one command, the fill cannot do this yet. When a fill creates a row and
+With no opt-in, one command cannot do this. When a fill creates a row and
 then a row that refers to it, with the loaded value that the first `Create`
 returned, the runtime decides the reference at SpiceDB. SpiceDB does not
 hold the tuples of the new row before the relay writes them after the
 commit, so the decision is a deny: `Create` gives `command.ErrNotFound`,
 the command answers 404 `not_found`, and the transaction commits nothing
-(ST-SUP-RP10-LC05-T26). Today, create the row in one call and the rows that
+(ST-SUP-RP10-LC05-T26). Then create the row in one call and the rows that
 refer to it in a second call that sends `Authz-Revocation-After`, and make
 each call idempotent.
 
-ST-SUP-Q221 decided a declared opt-in, `creates_with_children: true` on a
-command or a worker (ST-SUP-RP10-LC59, ST-DECL-INV108). It is not built.
-With it, the `Create` of a row that refers to a row that a `Create` of the
-same attempt wrote is decided with no call of SpiceDB, only when validate
-proved from the schema that the decisions and tuples of the first create
-give the permission of the reference:
+From runtime v0.209.0 (rest-crud 3.279.0, rpc-service and browser-service
+1.279.0), a command or a worker can declare `creates_with_children: true`
+(ST-SUP-Q221, ST-SUP-RP10-LC59, ST-DECL-INV108), beside its `writes`, such
+as a command `add-cost-item` with `writes: [Org, CostItem, PriceHistory]`,
+`resource_type: org` and `permission: catalog_edit`.
+
+Then the `Create` of a row that refers to a row that a `Create` of the same
+attempt wrote is decided with no call of SpiceDB, only when validate proved
+from the schema that the decisions and tuples of the first create give the
+permission of the reference. The fill does not change: it gives the loaded
+value that the first `Create` returned, as before. Use that value only: a
+value of a later `Update` or a `Get` of the row is decided at SpiceDB, and the
+value of a `Create` whose row a later `Update` or `Delete` changed is an
+internal error.
 
 - **The union-subset rule.** Holding D proves X when D is a term of X's
   union, directly or through more unions only; arrows are followed when
@@ -1766,6 +1774,55 @@ when the revocation of the create completed, because the wait ends then. This
 is true in the same tenant only. Give the location only to users who may know
 when the create completed.
 This is the recommendation (a) of the open question ST-SUP-Q206.
+
+### Release notes for runtime v0.215.0
+
+- `query.Spec.Unsearched` gives the columns of the fields of an entity that
+  are out of the search: a string field with `searchable: false`, or with a
+  `max_length` over 500 characters and no `searchable` setting.
+  `Repository.List` refuses a filter condition and an order field on such a
+  column with `query.ErrBadRequest`, before it reads a row. The error names
+  the field and the entity, and holds no value (ST-SUP-RP11-LC24). Before,
+  only the generated list handler refused these fields, so a query fill
+  could filter or order by a column with no search index (security review
+  sec-22, I2).
+- `query.NewEntity` refuses a name in `Unsearched` that is not one of the
+  columns, and keeps its own copy of the list.
+- The query generator of query 1.9.0 and the rest-api generator of rest-api
+  4.46.0 give `Unsearched` to each entity. The views of rest-api keep the
+  scope and the implicit fields of each collection out of it, because the
+  generated list filters on them by itself.
+
+### Release notes for runtime v0.211.0
+
+- A read of an entity with a `pii` field and a `jsonb` field answers again
+  (erp-demo G11). Before, each read, list and fill `Get` or `List` of such
+  an entity answered 500: a `jsonb` column scans as bytes, and the read
+  audit had no encoding for bytes.
+- `query.Spec.Types` gives the declared type of each column
+  (`query.ColumnType`: `ColumnText`, `ColumnInt`, `ColumnFloat`,
+  `ColumnBool`, `ColumnTime`, `ColumnBytes`, `ColumnJSON`). The read audit
+  converts each value by this type: a `json` column is its JSON value, which
+  the audit redacts at any depth; a `bytes` column is the standard base64
+  text of its bytes, also when the bytes are JSON text; NULL is null. The
+  query generator of query 1.8.0 gives `Types` to each entity with a `pii`
+  field.
+- `query.NewEntity` refuses an entity with a `pii` field when a column has
+  no type, and any entity that declares an unknown type or a type of a
+  column that it does not have. A value that is not of its declared type
+  fails the read with no result; the error names the column and the type,
+  never the value.
+- A query fill that ends with 500 writes one error line `query.fill.failed`
+  with the query and a fixed cause class (`fill_error`, `audit`, `closed`,
+  `panic`, `deadline` or `canceled`) and `held_back`, at most one line for
+  each query and class in ten seconds. The line holds no error text, no
+  value and no ID. A refusal, a missing row and a bad request write no line.
+- rest-crud 3.281.0, rpc-service 1.281.0 and browser-service 1.281.0 pin
+  this runtime. It holds each change of v0.209.0 too.
+- API against v0.209.0: added `query.ColumnType`, its constants and
+  `query.Spec.Types`. A hand-written `query.Spec` of an entity with a `pii`
+  field must now give `Types`.
+
 
 ### Release notes for runtime v0.208.0
 
@@ -2048,8 +2105,8 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
   code.
 - The failure record of the migration Job names the fault, the object and
   the remedy of the steps `open`, `authorization_schema`,
-  `authorization_schema_again` and `authorization_schema_served`
-  (`service.StepError.FaultClass`, `FaultObject` and `FaultRemedy`), and a
+  `authorization_schema_again`, `authorization_schema_served` and
+  `authorization_schema_read_back` (`service.StepError.FaultClass`, `FaultObject` and `FaultRemedy`), and a
   refused key source of a start names its fault (`authn.Keys*Fault`).
 - A unique violation of an index that the entity does not declare names the
   declared fields of its key when the name of the index is

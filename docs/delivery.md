@@ -356,6 +356,7 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.connection` | `spicedb` | The job cannot reach SpiceDB, such as with the cause `unavailable`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_refused` | `spicedb` | SpiceDB refuses the schema, such as with the cause `invalid_argument.relationships_exist`. |
   | `migrate.authorization_schema_served` | `spicedb.schema_not_served` | `spicedb` | SpiceDB does not serve each definition before the time limit of the job. |
+  | `migrate.authorization_schema_read_back` | `spicedb.schema_read_back` | `spicedb` | After the write, SpiceDB serves another schema than the schema of the release, such as one that another job or an operator wrote at the same time (runtime v0.209.0, a service that declares `creates_with_children`, ST-SUP-RP10-LC59). |
   | `migrate.tables` | `schema_change.unique_duplicates` | the unique index | Two or more rows hold one value of the key of a unique step (cause `constraint_violation`, SQLSTATE 23505). |
   | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step (SQLSTATE 23503). |
 
@@ -372,7 +373,7 @@ was only on a separate log line:
 |---|---|---|---|---|
 | `service.start.spicedb` | `spicedb.connection` | `spicedb` | `unavailable`, `timeout` or another class of the gRPC status code, or `not_serving` | The start cannot reach SpiceDB in 10 s, or SpiceDB answers that it does not serve. The fault is the fault of the migration Job for the same cause. |
 | `service.start.spicedb` | `spicedb.settings` | `spicedb` | `invalid_setting` | `STEGO_SPICEDB_ENDPOINT` or `STEGO_SPICEDB_KEY_FILE` gives no value. |
-| `service.start.setting.spicedb-authz.STEGO_SPICEDB_CA_FILE` | none | none | none | The record gives the stage only, as for each refused setting. From runtime v0.203.0 (rest-crud 3.271.0, rpc-service and browser-service 1.271.0): the file of `STEGO_SPICEDB_CA_FILE` is not there, is not a regular file, is larger than the limit of a setting file, holds no PEM certificate, or has a mode that gives other users access or the group write access (such as 0644). A value together with `STEGO_SPICEDB_INSECURE_LOOPBACK=1` is refused too. See [Trust a SpiceDB that a private CA signs](#trust-a-spicedb-that-a-private-ca-signs). |
+| `service.start.setting.spicedb-authz.STEGO_SPICEDB_CA_FILE` | `setting` (from runtime v0.214.0; before, none) | `stego_spicedb_ca_file` (before, none) | none | From runtime v0.214.0 the record of each refused setting gives the fault `setting`, the variable in lower case as the object, and a remedy that names the setting and what is wrong with it, such as `the setting STEGO_SPICEDB_CA_FILE names a file that holds no PEM certificate: correct it, then start the process again`. The migration Job gives the same fault, object and remedy at the stage `migrate.settings`. Before, the record gave the stage only (walkthrough 29, CA-CAUSE). From runtime v0.203.0 (rest-crud 3.271.0, rpc-service and browser-service 1.271.0): the file of `STEGO_SPICEDB_CA_FILE` is not there, is not a regular file, is larger than the limit of a setting file, holds no PEM certificate, or has a mode that gives other users access or the group write access (such as 0644). A value together with `STEGO_SPICEDB_INSECURE_LOOPBACK=1` is refused too. See [Trust a SpiceDB that a private CA signs](#trust-a-spicedb-that-a-private-ca-signs). |
 | `service.start.migration` | `migration.pending` | `migration_ledger` | `ledger_missing`, `ledger_not_granted` or `migration_missing` | The ledger is not there, the runtime role may not read it, or it does not hold a migration of the release. Run the migration Job of the release. |
 | `service.start.migration` | `migration.changed` | `migration_ledger` | `digest_changed` | The ledger holds another body of a migration of the release. |
 
@@ -674,7 +675,8 @@ The kubelet tries again, and the pod starts when the Secret holds the key.
 From runtime v0.203.0 (rest-crud 3.271.0, rpc-service and browser-service 1.271.0), a service connects to a SpiceDB
 whose certificate a private certificate authority signs, such as a CA issuer of cert-manager. Without
 `STEGO_SPICEDB_CA_FILE`, the service verifies SpiceDB with the system roots only, and the start fails with the stage
-`service.start.spicedb` and the cause `unavailable`. `STEGO_SPICEDB_CA_FILE` names a PEM file of certificate
+`service.start.spicedb` and the cause `unavailable`. From runtime v0.214.0 its remedy, and the remedy of the
+migration Job, also names `STEGO_SPICEDB_CA_FILE`. `STEGO_SPICEDB_CA_FILE` names a PEM file of certificate
 authorities. The process adds them to the system roots, and still verifies the name of the server. The api, worker
 and controller modes and the migration Job read the file. The generated Deployments and the migration Job take the
 variable from the ConfigMap. STEGO does not mount the file: the overlay mounts it.

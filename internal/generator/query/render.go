@@ -185,16 +185,19 @@ func renderEntity(w *writer, e *entity) {
 	w.p("func Entity%s() *query.Entity[%s] { return %s }\n", v.GoType, v.GoType, e.variable)
 }
 
-// renderSpec writes the query.Entity of one entity: its table, its columns, its authorization and the sensitivity of
-// its fields.
+// renderSpec writes the query.Entity of one entity: its table, its columns, its authorization, the sensitivity of
+// its fields and its fields out of the search.
 func renderSpec(w *writer, e *entity, load string) {
 	v := e.value
 	columns := make([]string, 0, len(v.Fields))
-	var sensitive []string
+	var sensitive, typed []string
+	pii := false
 	for _, f := range v.Fields {
 		columns = append(columns, strconv.Quote(f.Column))
+		typed = append(typed, strconv.Quote(f.Column)+": query."+columnType(f))
 		switch f.Sensitivity {
 		case "pii":
+			pii = true
 			sensitive = append(sensitive, strconv.Quote(f.Column)+": audit.PII")
 		case "secret":
 			sensitive = append(sensitive, strconv.Quote(f.Column)+": audit.Secret")
@@ -224,7 +227,45 @@ func renderSpec(w *writer, e *entity, load string) {
 	if len(sensitive) > 0 {
 		w.p("Fields: audit.Fields{%s},", strings.Join(sensitive, ", "))
 	}
+	// A field out of the search has no search index: the runtime refuses a filter and an order on its column, also
+	// for a hand-written query fill (ST-SUP-RP11-LC24). These are the fields that the generated list refuses
+	// (types.Entity.UnsearchedFields), but the ones that the list filters on by itself.
+	var unsearched []string
+	for _, f := range v.Entity.UnsearchedFields(e.filtered) {
+		unsearched = append(unsearched, strconv.Quote(f.ColumnName()))
+	}
+	if len(unsearched) > 0 {
+		w.p("Unsearched: []string{%s},", strings.Join(unsearched, ", "))
+	}
+	if pii {
+		// The read audit of an entity with a pii field converts each column by its declared type, so a jsonb column
+		// is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11).
+		w.p("Types: map[string]query.ColumnType{%s},", strings.Join(typed, ", "))
+	}
 	w.p("}, %s))\n", load)
+}
+
+// columnType is the name of the query.ColumnType of the field's read: the type by which the read audit converts the
+// value of its column.
+func columnType(f capability.Field) string {
+	switch f.Read {
+	case capability.ReadText:
+		return "ColumnText"
+	case capability.ReadInt, capability.ReadInt32:
+		return "ColumnInt"
+	case capability.ReadBool:
+		return "ColumnBool"
+	case capability.ReadTime:
+		return "ColumnTime"
+	case capability.ReadFloat:
+		return "ColumnFloat"
+	case capability.ReadBytes:
+		return "ColumnBytes"
+	case capability.ReadJSON:
+		return "ColumnJSON"
+	}
+	// A read with no column type gives a type that NewEntity refuses, so the service does not start (fail closed).
+	return "ColumnType(" + strconv.Quote(f.Read) + ")"
 }
 
 // readExpr is the expression that reads the field's column from the row r.
@@ -728,7 +769,11 @@ func pointerFields(v *capability.Value) {
 // It is for a generator that declares queries of its own, such as the rest-api generator for generated CRUD
 // (ST-SUP-RC20-OC37), so the read-only value has one source (ST-SUP-RC33-G02). It refuses an entity that a query
 // cannot read.
-func ViewFile(pkg string, names []string, entities []types.Entity) ([]byte, error) {
+//
+// filtered gives, by entity name, the fields that the caller's lists filter on by themselves (the scope and the
+// implicit fields of a collection): a field out of the search among them stays out of the unsearched set of the
+// entity's Spec (ST-SUP-RP11-LC24).
+func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool) ([]byte, error) {
 	declared := map[string]types.Entity{}
 	for _, e := range entities {
 		declared[e.Name] = e
@@ -741,6 +786,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity) ([]byte, erro
 			return nil, fmt.Errorf("query: the entity %s: %w", name, err)
 		}
 		e.value.GoType = e.value.Entity.Name + "View"
+		e.filtered = filtered[name]
 		e.variable = capability.LowerFirst(e.value.GoType) + "Entity"
 		pointerFields(&e.value)
 	}

@@ -193,6 +193,45 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The version tests of the provisioning lifecycle (ST-SUP-RC19-OC18-T01, T03): PostgreSQL 16 and the newest
+      # major version with different server settings, and PostgreSQL 15, which the lifecycle refuses. The digests are
+      # the images of localtest.PostgresVersions.
+      postgres16:
+        image: postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d # 16.16-alpine
+        env:
+          POSTGRES_PASSWORD: stego_provision_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust --data-checksums
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres-newest:
+        image: postgres@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f # 19.0-alpine
+        env:
+          POSTGRES_PASSWORD: stego_provision_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust --no-data-checksums
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres15:
+        image: postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d # 15.20-alpine
+        env:
+          POSTGRES_PASSWORD: stego_provision_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -207,6 +246,10 @@ jobs:
           STEGO_REQUIRE_POSTGRES: '1'
           STEGO_REQUIRE_PROVISIONING_POSTGRES: '1'
           STEGO_TEST_POSTGRES_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          STEGO_REQUIRE_POSTGRES_VERSIONS: '1'
+          STEGO_TEST_POSTGRES16_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres16.ports['5432'] }}/postgres?sslmode=disable
+          STEGO_TEST_POSTGRES_NEWEST_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres-newest.ports['5432'] }}/postgres?sslmode=disable
+          STEGO_TEST_POSTGRES15_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres15.ports['5432'] }}/postgres?sslmode=disable
       - name: Check managed browser schema, limited login, and startup signals
         run: go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/generator/browserbackend -run '^TestGenerated(ManagedBrowserSchema|BrowserStartup)$'
         env:
