@@ -11,6 +11,7 @@ import (
 	"errors"
 	telemetry "github.com/example/service/out/tracing"
 	pgx "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"net"
 	"os"
@@ -52,8 +53,27 @@ func (c databaseConnector) Connect(parent context.Context) (driver.Conn, error) 
 		}
 		return nil, ctx.Err()
 	}
+	var failed *pgconn.ConnectError
+	if errors.As(err, &failed) {
+		return nil, databaseConnectError{err: failed.Unwrap()}
+	}
 	return conn, err
 }
+
+// databaseConnectError is a failed connect without the pgx configuration, which holds the password, and without
+// the user and database names, which a password that the URL does not encode can fill. Its chain keeps the cause,
+// so the SQLSTATE of a refusal by the server stays readable with errors.As.
+type databaseConnectError struct{ err error }
+
+func (e databaseConnectError) Error() string {
+	var refused *pgconn.PgError
+	if errors.As(e.err, &refused) {
+		return "database connection failed: SQLSTATE " + refused.Code
+	}
+	return "database connection failed"
+}
+
+func (e databaseConnectError) Unwrap() error { return e.err }
 
 type databasePoolSettings struct {
 	open, idle         int
