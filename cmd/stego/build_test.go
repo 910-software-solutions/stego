@@ -345,7 +345,7 @@ func realRuntime(t *testing.T) (map[string]string, string, string) {
 }
 
 func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
-	const version = "v0.208.0"
+	const version = "v0.214.0"
 	t.Run("ST-BLD-UC02-R05-T01 The runtime folder that is STEGO's registry pin supplies it with no module proxy", func(t *testing.T) {
 		runtimeModuleSources(t)
 		files, pinned, goSum := realRuntime(t)
@@ -564,7 +564,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 	})
 	t.Run("ST-BLD-UC02-R05-T12 A --runtime-folder is refused for a source with its own runtime folder, a module with no runtime pin, and a folder with no go.mod", func(t *testing.T) {
 		runtimeModuleSources(t)
-		const version = "v0.208.0"
+		const version = "v0.214.0"
 		folder, sum, modSum := runtimeCheckout(t, fixtureRuntime(), version)
 		own, ownRevision, _ := commitRuntimeSource(t, fixtureRuntime(), version, "", "", "probe")
 		plain, plainRevision := commitUserSource(t, version, sum, modSum, "", "probe")
@@ -939,7 +939,7 @@ func stegoBuild(t *testing.T, env []string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, stegoBinary(t), append([]string{"build"}, args...)...)
-	command.Env = append(os.Environ(), env...)
+	command.Env = stegoEnv(env...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	if err := command.Run(); err != nil {
