@@ -1164,7 +1164,7 @@ func lifecycleFixture(t *testing.T, ctx context.Context, dsn string, log *statem
 
 // runLifecycle runs the whole lifecycle once on the server of dsn: credential preparation, provisioning of a plain
 // and a managed-schema database, the ready check, a refused credential change, a repair that sets the login
-// credential again, and removal. It returns each statement that the lifecycle sent.
+// credential again, the schema step of the managed database (WithDatabaseOwner), and removal. It returns each statement that the lifecycle sent.
 func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -1227,6 +1227,14 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 		t.Fatal("repair", err)
 	}
 	step("the repair", false)
+	// The schema step of the managed database (sec-45 L3) connects with the startup parameter role of the owner.
+	if err = WithDatabaseOwner(ctx, provisioner, specs[1], func(ctx context.Context, conn *sql.Conn, _ DatabaseIdentity) error {
+		_, err := conn.ExecContext(ctx, "CREATE TABLE public.stego_oc18_schema_step(id integer)")
+		return err
+	}); err != nil {
+		t.Fatal("schema step", err)
+	}
+	step("the schema step", false)
 	rows, err := direct(provisioner.Database).Query(ctx, "SELECT o.rolname,u.rolname FROM stego_provisioning.resources r JOIN pg_catalog.pg_roles o ON o.oid=r.owner_oid JOIN pg_catalog.pg_roles u ON u.oid=r.login_oid WHERE r.scope='stego-oc18' ORDER BY r.resource")
 	if err != nil {
 		t.Fatal("ledger", err)
@@ -1821,9 +1829,16 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 		_, err = EnsureDatabase(ctx, provisioner, DatabaseSpec{Key: key, Password: pw, ConnectionLimit: 8})
 		refused("EnsureDatabase", err)
 		refused("DeleteDatabase", DeleteDatabase(ctx, provisioner, key))
+		// WithDatabaseOwner needs a server identity before it connects (sec-45 L3).
+		withIdentity := provisioner
+		withIdentity.ServerIdentity = strings.Repeat("ab", 32)
+		refused("WithDatabaseOwner", WithDatabaseOwner(ctx, withIdentity, DatabaseSpec{Key: key, Password: pw, ConnectionLimit: 8, ManagedSchema: true}, func(context.Context, *sql.Conn, DatabaseIdentity) error {
+			t.Error("WithDatabaseOwner applied a step on PostgreSQL 15")
+			return nil
+		}))
 		statements, _ := log.snapshot()
-		if len(statements) != 4 {
-			t.Fatalf("the refused calls sent %d statements, want the permission query of each of the four", len(statements))
+		if len(statements) != 5 {
+			t.Fatalf("the refused calls sent %d statements, want the permission query of each of the five", len(statements))
 		}
 		for _, s := range statements {
 			if !strings.HasPrefix(s, "SELECT rolcreatedb AND rolcreaterole AND NOT (rolsuper OR rolreplication OR rolbypassrls) AND current_setting('server_version_num')::int>=160000 ") {
