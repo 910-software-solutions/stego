@@ -943,6 +943,11 @@ func (g *goScan) callees(call *ast.CallExpr, sc *goScope) ([]*goScope, bool) {
 			if _, param := home.params[fun.Name]; param {
 				return nil, false
 			}
+			// A name whose address is taken can be set through it, such as *p = func..., and a function literal in
+			// it can set it: its value is not known (sec-54, L3).
+			if g.escapes(fun.Name, home) {
+				return nil, false
+			}
 			sets := 0
 			var found *goScope
 			for _, other := range g.scopes {
@@ -3073,6 +3078,17 @@ func TestX(t *testing.T) {
 	len := func(e []string) int { e[0] = "GOPROXY=direct"; return 0 }
 	env := localtest.GoEnv()
 	_ = len(env[0:])
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N3 a local literal set again through its address": `
+func TestX(t *testing.T) {
+	fill := func(e []string) { _ = len(e) }
+	p := &fill
+	*p = func(e []string) { e[0] = "GOPROXY=direct" }
+	env := localtest.GoEnv()
+	fill(env)
 	cmd := exec.Command("go", "build")
 	cmd.Env = env
 	_ = cmd.Run()
