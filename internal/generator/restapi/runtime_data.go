@@ -158,13 +158,11 @@ func searchKind(f types.Field) string {
 }
 
 // unsearchedFields gives the public string fields of the entity that are out of the search (types.Field.Unsearched),
-// in the entity's order, but the implicit fields, which the list filters on already.
+// in the entity's order, but the implicit fields, which the list filters on already (types.Entity.UnsearchedFields).
 func unsearchedFields(e types.Entity, implicit map[string]bool) []string {
 	var out []string
-	for _, f := range e.Fields {
-		if f.Public() && f.Unsearched() && !implicit[f.Name] {
-			out = append(out, f.Name)
-		}
+	for _, f := range e.UnsearchedFields(implicit) {
+		out = append(out, f.Name)
 	}
 	return out
 }
@@ -485,7 +483,23 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 	if err != nil {
 		return nil, fmt.Errorf("rest-api: %w", err)
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities)
+	// The query runtime refuses a filter and an order on a field out of the search, but on the scope and the
+	// implicit fields of each collection of the entity, which its list filters on (ST-SUP-RP11-LC24).
+	filtered := map[string]map[string]bool{}
+	for _, c := range collections {
+		set := filtered[c.entity.Name]
+		if set == nil {
+			set = map[string]bool{}
+			filtered[c.entity.Name] = set
+		}
+		if c.scope != "" {
+			set[c.scope] = true
+		}
+		for _, kv := range c.implicit {
+			set[kv[0]] = true
+		}
+	}
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered)
 	if err != nil {
 		return nil, fmt.Errorf("rest-api: %w", err)
 	}
