@@ -41,6 +41,7 @@
 {"id":"ST-DECL-INV107-RL","title":"declaration.validateSharedResourceTypes","invariant_id":"ST-DECL-INV107","file":"internal/declaration/authz.go"}
 {"id":"ST-DECL-INV108-RL","title":"declaration.CreatesWithChildrenFaults","invariant_id":"ST-DECL-INV108","file":"internal/declaration/creates_with_children.go"}
 {"id":"ST-DECL-INV109-RL","title":"declaration.validateSearchable","invariant_id":"ST-DECL-INV109","file":"internal/declaration/searchable.go"}
+{"id":"ST-DECL-INV110-RL","title":"declaration.validateFillModules","invariant_id":"ST-DECL-INV110","file":"internal/declaration/fill_modules.go"}
 {"id":"ST-DECL-INV111-RL","title":"declaration.validateKeyLength","invariant_id":"ST-DECL-INV111","file":"internal/declaration/key_length.go"}
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
