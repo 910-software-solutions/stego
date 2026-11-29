@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1187,6 +1188,13 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 			t.Errorf("PostgreSQL %d, after %s: the server records more authority for the account:\n%s", run.major, name, strings.Join(findings, "\n"))
 		}
 	}
+	// failed checks the state after a call that failed too: what the call left on the server is a finding of this
+	// test, also when the provisioning code refuses its own result.
+	failed := func(name string, err error) {
+		t.Helper()
+		step(name+" (failed)", false)
+		t.Fatal(name, err)
+	}
 	server, err := DatabaseServerIdentity(ctx, provisioner)
 	if err != nil {
 		t.Fatal("server identity", err)
@@ -1203,14 +1211,14 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 		step("the credential preparation of "+key.Resource, false)
 		spec := DatabaseSpec{Key: key, Password: prepared.Password, ConnectionLimit: 8, ManagedSchema: i == 1}
 		if _, err = EnsureDatabase(ctx, provisioner, spec); err != nil {
-			t.Fatal("provisioning", key.Resource, err)
+			failed("the provisioning of "+key.Resource, err)
 		}
 		step("the provisioning of "+key.Resource, false)
 		specs = append(specs, spec)
 	}
 	plain := specs[0]
 	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
-		t.Fatal("ready check", err)
+		failed("the ready check", err)
 	}
 	step("the ready check", false)
 	changed := plain
@@ -1224,7 +1232,7 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 		t.Fatal("fixture SQL", err)
 	}
 	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
-		t.Fatal("repair", err)
+		failed("the repair", err)
 	}
 	step("the repair", false)
 	// The schema step of the managed database (sec-45 L3) connects with the startup parameter role of the owner.
@@ -1251,7 +1259,7 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 	}
 	for i, key := range keys {
 		if err = DeleteDatabase(ctx, provisioner, key); err != nil {
-			t.Fatal("removal", key.Resource, err)
+			failed("the removal of "+key.Resource, err)
 		}
 		step("the removal of "+key.Resource, i == len(keys)-1)
 	}
@@ -1267,9 +1275,19 @@ var dollarTag = regexp.MustCompile(`^\$([A-Za-z_][A-Za-z_0-9]*)?\$`)
 // the comments removed (a comment becomes a space; block comments nest, as in PostgreSQL), the password verifiers
 // replaced and the white space collapsed.
 func sqlStatements(text string) []string {
+	statements, _ := splitStatements(text)
+	return statements
+}
+
+// splitStatements gives the statements of sqlStatements and, for each, whether it holds an escape string (E'...',
+// in which a backslash escapes the quote) or a Unicode escape form (U&'...', U&"..."). An escape string ends where
+// PostgreSQL ends it. The statement check does not read the value of these forms, so a statement with one is a
+// finding (sec-48 M1-a): the lifecycle sends none.
+func splitStatements(text string) ([]string, []bool) {
 	var out []string
+	var marks []bool
 	var current strings.Builder
-	quote, dollar := byte(0), ""
+	quote, dollar, escape, marked := byte(0), "", false, false
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		switch {
@@ -1281,11 +1299,22 @@ func sqlStatements(text string) []string {
 				continue
 			}
 		case quote != 0:
-			if c == quote {
-				quote = 0
+			if escape && c == '\\' && i+1 < len(text) {
+				current.WriteByte(c)
+				i++
+				c = text[i]
+			} else if c == quote {
+				quote, escape = 0, false
 			}
 		case c == '\'' || c == '"':
 			quote = c
+			// The prefix is a word of its own: in privilege_type='x' the e is part of the name before the quote.
+			if c == '\'' && i >= 1 && (text[i-1] == 'E' || text[i-1] == 'e') && (i < 2 || !isIdentifierByte(text[i-2])) {
+				escape, marked = true, true
+			}
+			if i >= 2 && text[i-1] == '&' && (text[i-2] == 'U' || text[i-2] == 'u') && (i < 3 || !isIdentifierByte(text[i-3])) {
+				marked = true
+			}
 		case c == '$' && (i == 0 || !isIdentifierByte(text[i-1])) && dollarTag.MatchString(text[i:]):
 			dollar = dollarTag.FindString(text[i:])
 			current.WriteString(dollar)
@@ -1314,21 +1343,22 @@ func sqlStatements(text string) []string {
 			current.WriteByte(' ')
 			continue
 		case c == ';':
-			out = append(out, current.String())
+			out, marks = append(out, current.String()), append(marks, marked)
 			current.Reset()
+			marked = false
 			continue
 		}
 		current.WriteByte(c)
 	}
-	out = append(out, current.String())
-	statements := []string{}
-	for _, s := range out {
+	out, marks = append(out, current.String()), append(marks, marked)
+	statements, escaped := []string{}, []bool{}
+	for i, s := range out {
 		s = strings.Join(strings.Fields(verifierLiteral.ReplaceAllString(s, "'<verifier>'")), " ")
 		if s != "" {
-			statements = append(statements, s)
+			statements, escaped = append(statements, s), append(escaped, marks[i])
 		}
 	}
-	return statements
+	return statements, escaped
 }
 
 func isIdentifierByte(c byte) bool {
@@ -1336,12 +1366,15 @@ func isIdentifierByte(c byte) bool {
 }
 
 var (
-	raisedOption  = regexp.MustCompile(`(?i)^(ALTER|CREATE) (ROLE|USER|GROUP) .*\b(SUPERUSER|CREATEROLE|BYPASSRLS|REPLICATION)\b`)
+	raisedOption  = regexp.MustCompile(`(?i)^(ALTER|CREATE) (ROLE|USER|GROUP) .*\b(SUPERUSER|CREATEROLE|CREATEDB|BYPASSRLS|REPLICATION)\b`)
 	serverControl = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\bALTER SYSTEM\b`),
 		regexp.MustCompile(`(?i)session_replication_role`),
 		regexp.MustCompile(`(?i)row_security|ROW LEVEL SECURITY|\b(CREATE|ALTER|DROP) POLICY\b`),
 		regexp.MustCompile(`(?i)\bEVENT TRIGGER\b`),
+		// With standard_conforming_strings off, a backslash escapes a quote in every string: the statements split
+		// differently.
+		regexp.MustCompile(`(?i)\bstandard_conforming_strings\b`),
 	}
 	grantStatement = regexp.MustCompile(`(?i)^GRANT (.+?) TO (.+?)( WITH .*| GRANTED BY .*)?$`)
 	privilegeGrant = regexp.MustCompile(`(?i)\sON\s`)
@@ -1383,7 +1416,12 @@ func authorityFindings(statements []string, startups []map[string]string, admin 
 		}
 	}
 	for _, text := range statements {
-		for _, s := range sqlStatements(text) {
+		split, escaped := splitStatements(text)
+		for n, s := range split {
+			if escaped[n] {
+				findings = append(findings, "an escape string or a Unicode escape form: "+s)
+				continue
+			}
 			if raisedOption.MatchString(s) {
 				findings = append(findings, s)
 				continue
@@ -1430,9 +1468,11 @@ type querier interface {
 
 // authorityState is what the server records about the authority of the provisioning account at one point of the
 // lifecycle (ST-SUP-Q230): its role flags and role settings, its memberships, each role that it reaches through
-// memberships, the members of its own role, the databases and schemas that it owns, and the default privileges.
+// memberships, the members of its own role, the databases and schemas that it owns, the default privileges, and the
+// object privileges (acl) that PUBLIC, the account or a role of the test holds on a database, a parameter, a schema,
+// a language, a foreign-data wrapper or a foreign server (sec-48 M1-a).
 type authorityState struct {
-	flags, settings, members, reach, granted, owned, defaults []string
+	flags, settings, members, reach, granted, owned, defaults, acl []string
 }
 
 // authorityQueries read the global part of authorityState; $1 is the account. Each row is one text value.
@@ -1445,6 +1485,21 @@ var authorityQueries = []string{
 	`SELECT 'database '||datname FROM pg_catalog.pg_database WHERE datdba=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$1) ORDER BY 1`,
 }
 
+// aclGrantee gives the grantee of an aclexplode row a, with r its role; aclWhere keeps the rows of PUBLIC, the account
+// ($1) and the roles of the test ($2) other than the owner of the object. Each row is "<kind> <name> <grantee>
+// <privilege> grantable=<bool>".
+const (
+	aclRow   = `concat_ws(' ',o.kind,o.name,CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE r.rolname END,a.privilege_type,'grantable='||a.is_grantable)`
+	aclWhere = ` CROSS JOIN LATERAL pg_catalog.aclexplode(o.acl) a LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee WHERE a.grantee<>o.owner AND (a.grantee=0 OR r.rolname=$1 OR r.rolname=ANY($2)) ORDER BY 1`
+)
+
+// aclQuery reads the object privileges of the databases and parameters of the server; aclDatabaseQuery those of the
+// schemas, languages, foreign-data wrappers and foreign servers of the database of the connection.
+var (
+	aclQuery         = `SELECT ` + aclRow + ` FROM (SELECT 'database' AS kind,datname::text AS name,datdba AS owner,COALESCE(datacl,pg_catalog.acldefault('d',datdba)) AS acl FROM pg_catalog.pg_database UNION ALL SELECT 'parameter',parname,10::oid,COALESCE(paracl,'{}') FROM pg_catalog.pg_parameter_acl) o` + aclWhere
+	aclDatabaseQuery = `SELECT current_database()||': '||` + aclRow + ` FROM (SELECT 'schema' AS kind,nspname::text AS name,nspowner AS owner,COALESCE(nspacl,pg_catalog.acldefault('n',nspowner)) AS acl FROM pg_catalog.pg_namespace UNION ALL SELECT 'language',lanname::text,lanowner,COALESCE(lanacl,pg_catalog.acldefault('l',lanowner)) FROM pg_catalog.pg_language UNION ALL SELECT 'foreign-data-wrapper',fdwname::text,fdwowner,COALESCE(fdwacl,pg_catalog.acldefault('F',fdwowner)) FROM pg_catalog.pg_foreign_data_wrapper UNION ALL SELECT 'foreign-server',srvname::text,srvowner,COALESCE(srvacl,pg_catalog.acldefault('S',srvowner)) FROM pg_catalog.pg_foreign_server) o` + aclWhere
+)
+
 // authorityDatabaseQueries read the part of authorityState in the database of the connection: the schemas that the
 // account owns and every default privilege.
 var authorityDatabaseQueries = []string{
@@ -1455,8 +1510,8 @@ var authorityDatabaseQueries = []string{
 // readAuthority reads authorityState through global and through each connection of databases.
 func readAuthority(ctx context.Context, global querier, databases []querier, admin string) (authorityState, error) {
 	var state authorityState
-	read := func(q querier, query string) ([]string, error) {
-		rows, err := q.Query(ctx, query, admin)
+	read := func(q querier, query string, args ...any) ([]string, error) {
+		rows, err := q.Query(ctx, query, append([]any{admin}, args...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -1473,7 +1528,16 @@ func readAuthority(ctx context.Context, global querier, databases []querier, adm
 		}
 		*field = values
 	}
+	var err error
+	if state.acl, err = read(global, aclQuery, lifecycleRoles()); err != nil {
+		return state, err
+	}
 	for _, q := range databases {
+		values, err := read(q, aclDatabaseQuery, lifecycleRoles())
+		if err != nil {
+			return state, err
+		}
+		state.acl = append(state.acl, values...)
 		for i, field := range []*[]string{&state.owned, &state.defaults} {
 			values, err := read(q, authorityDatabaseQueries[i])
 			if err != nil {
@@ -1490,7 +1554,10 @@ func readAuthority(ctx context.Context, global querier, databases []querier, adm
 // it owns no other database and no schema outside its ledger. Each membership is in a role of the test (roles):
 // the implicit ADMIN grant of CREATEROLE (grantor bootstrap, with neither INHERIT nor SET), or a grant that the
 // account gave itself without ADMIN. Each role that it reaches is a role of the test and holds no raised option.
-// When removed, the lifecycle is over and the account holds no membership.
+// When removed, the lifecycle is over and the account holds no membership. The only new object privileges are the
+// grants of the lifecycle to the login role of a key: CONNECT and TEMPORARY on its database, USAGE and CREATE on the
+// public schema there; a database of a key holds no other privilege on its public schema, and no other privilege
+// than the postgres database holds (the catalog schemas and languages of a new database).
 func catalogFindings(before, after authorityState, admin, bootstrap, ledger string, roles []string, removed bool) []string {
 	var findings []string
 	known := map[string]bool{}
@@ -1514,6 +1581,24 @@ func catalogFindings(before, after authorityState, admin, bootstrap, ledger stri
 		if !was[owned] && !strings.HasPrefix(owned, ledger+": schema ") {
 			findings = append(findings, "the account owns "+owned)
 		}
+	}
+	had, lifecycleGrant, newDatabase := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, row := range before.acl {
+		had[row] = true
+	}
+	for _, key := range lifecycleKeys {
+		names, _ := DatabaseNames(key)
+		for _, grant := range []string{"database " + names.Database + " " + names.User + " CONNECT", "database " + names.Database + " " + names.User + " TEMPORARY", names.Database + ": schema public " + names.User + " USAGE", names.Database + ": schema public " + names.User + " CREATE"} {
+			lifecycleGrant[grant+" grantable=false"] = true
+		}
+		newDatabase[names.Database] = true
+	}
+	for _, row := range after.acl {
+		database, rest, found := strings.Cut(row, ": ")
+		if had[row] || lifecycleGrant[row] || found && newDatabase[database] && !strings.HasPrefix(rest, "schema public ") && had["postgres: "+rest] {
+			continue
+		}
+		findings = append(findings, "the server grants "+row)
 	}
 	for _, row := range after.members {
 		fields := strings.Fields(row)
@@ -1623,6 +1708,22 @@ func plantedAuthority(t *testing.T, dsn string) {
 		{"CREATE ROLE " + planted + " NOLOGIN; GRANT " + account + " TO " + planted, true, true, true, false},
 		{"ALTER ROLE " + account + " BYPASSRLS", true, true, true, false},
 		{"ALTER ROLE " + account + " SET search_path = public", true, false, true, false},
+		// sec-48 M1-a: an escape string hides the statement after it from a splitter that reads only standard
+		// strings, and a Unicode escape form hides a grantee; the object privileges are in the catalog check.
+		{"SELECT E'\\''; GRANT CREATE ON DATABASE " + quoted(provisioner.Database) + " TO PUBLIC", false, true, true, false},
+		{"SELECT E'\\''; GRANT CONNECT, CREATE ON DATABASE postgres TO " + owner, true, true, true, false},
+		{"GRANT CONNECT, CREATE ON DATABASE postgres TO U&" + account, true, true, true, false},
+		// sec-48 L-a: privileges of a recorded role other than the grants of the lifecycle, and a raised option.
+		{"GRANT CONNECT, CREATE ON DATABASE " + quoted(provisioner.Database) + " TO " + login, false, false, true, false},
+		{"GRANT CREATE ON SCHEMA public TO " + login, false, false, true, false},
+		{"ALTER ROLE " + login + " CREATEDB", false, true, true, false},
+		{"GRANT SET ON PARAMETER log_min_duration_statement TO " + account, true, true, true, false},
+		{"CREATE FOREIGN DATA WRAPPER stego_oc18_fdw; GRANT USAGE ON FOREIGN DATA WRAPPER stego_oc18_fdw TO PUBLIC", true, true, true, false},
+		{"CREATE FOREIGN DATA WRAPPER stego_oc18_fdw; CREATE SERVER stego_oc18_server FOREIGN DATA WRAPPER stego_oc18_fdw; GRANT USAGE ON FOREIGN SERVER stego_oc18_server TO " + login, true, false, true, false},
+		{"GRANT USAGE ON LANGUAGE plpgsql TO " + account, true, true, true, false},
+		// sec-48 L-c (T4): an ADMIN row without INHERIT and SET that another role granted, not the implicit grant of
+		// CREATEROLE. The account cannot make this row itself: PostgreSQL refuses ADMIN back to its grantor.
+		{"CREATE ROLE " + planted + " NOLOGIN; GRANT " + owner + " TO " + planted + " WITH ADMIN TRUE; GRANT " + owner + " TO " + account + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE GRANTED BY " + planted, true, true, true, false},
 	} {
 		conn := accountConn
 		if c.super {
@@ -1703,9 +1804,26 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 			`GRANT pg_read_all_data TO "stego_r_owner"`,
 			`GRANT "stego_oc18_admin" TO "stego_r_login"`,
 			`SET SESSION AUTHORIZATION stego_oc18_admin`,
+			// sec-48 M1-a and L-a: escape strings and Unicode escape forms, a raised CREATEDB, and a setting that
+			// changes how strings end.
+			`SELECT e'\'; GRANT "stego_r_owner" TO CURRENT_USER WITH ADMIN TRUE'`,
+			`GRANT CREATE ON DATABASE "stego_db" TO U&"stego_oc18_admin"`,
+			`SELECT U&'\0041'`,
+			`ALTER ROLE "stego_r_login" CREATEDB`,
+			`SET standard_conforming_strings = off`,
 		} {
 			if findings := authorityFindings([]string{s}, nil, "stego_oc18_admin", recorded); len(findings) != 1 {
 				t.Fatalf("the check passes %q", s)
+			}
+		}
+		// An escape string ends where PostgreSQL ends it: the statement after it is read on its own.
+		for text, want := range map[string][]string{
+			`SELECT E'\''; GRANT CREATE ON DATABASE "stego_db" TO PUBLIC`: {`SELECT E'\''`, `GRANT CREATE ON DATABASE "stego_db" TO PUBLIC`},
+			`SELECT E'a\\'; GRANT x TO y`:                                 {`SELECT E'a\\'`, `GRANT x TO y`},
+			`SELECT 'a\'; GRANT x TO y`:                                   {`SELECT 'a\'`, `GRANT x TO y`},
+		} {
+			if got := sqlStatements(text); !slices.Equal(got, want) {
+				t.Fatalf("the statements of %q are %q, want %q", text, got, want)
 			}
 		}
 		if findings := authorityFindings(nil, []map[string]string{{"options": "-c session_replication_role=replica"}}, "stego_oc18_admin", recorded); len(findings) != 1 {
@@ -1720,6 +1838,8 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 			`CREATE DATABASE "stego_db" OWNER "stego_r_owner" TEMPLATE template0 ENCODING 'UTF8' ALLOW_CONNECTIONS false CONNECTION LIMIT 8`,
 			`ALTER ROLE "stego_r_login" PASSWORD 'a--b; /* c' CONNECTION LIMIT 8`,
 			`SELECT $q$; GRANT x TO CURRENT_USER$q$`,
+			// An e before a quote is part of a name, not the prefix of an escape string.
+			`SELECT a.privilege_type='TEMPORARY', u&x FROM t WHERE name='E'`,
 		} {
 			if findings := authorityFindings([]string{s}, nil, "stego_oc18_admin", recorded); len(findings) != 0 {
 				t.Fatalf("the check refuses %q: %v", s, findings)
