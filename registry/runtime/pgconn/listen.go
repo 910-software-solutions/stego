@@ -54,7 +54,9 @@ func Listen(ctx context.Context, cfg tenant.Config) (*Listener, error) {
 	config.OnNotification = nil
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("pgconn: open the listener session: %w", err)
+		// The error of pgx holds the configuration with the password and names the user and the database; the
+		// error of tenant.ConnectFailure keeps only the SQLSTATE and the class of the cause (ST-SUP-RC01-OC13).
+		return nil, fmt.Errorf("pgconn: open the listener session: %w", tenant.ConnectFailure(ctx, err))
 	}
 	if err := tenant.CheckSession(ctx, conn); err != nil {
 		_ = conn.Close(ctx)
