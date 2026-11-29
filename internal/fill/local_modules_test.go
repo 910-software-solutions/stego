@@ -188,6 +188,9 @@ func remoteModuleProject(t *testing.T) (string, string) {
 	writeProjectFile(t, project, "go.mod", strings.Replace(string(gomod), "require (\n", "require (\n\texample.com/erp/remote v1.0.0\n", 1))
 	writeProjectFile(t, project, "go.sum", sum)
 	writeProjectFile(t, project, "fills/gate/policy.go", "package gate\n\nimport \"example.com/erp/remote\"\n\nfunc allowed(role string) bool { return remote.MayCreate(role) }\n")
+	// The test of the fill reaches the local fill module example.com/erp/other, which the evidence of its tests
+	// depends on.
+	writeProjectFile(t, project, "fills/gate/policy_test.go", "package gate\n\nimport (\n\t\"testing\"\n\n\t_ \"example.com/erp/other\"\n)\n\nfunc TestAllowed(t *testing.T) { _ = allowed(\"admin\") }\n")
 	return project, cache
 }
 
@@ -311,8 +314,10 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if files["module:example.com/erp/rules/roles/roles.go"] == "" {
-			t.Fatalf("the files of the local modules are %v, want module:example.com/erp/rules/roles/roles.go", files)
+		for _, name := range []string{"module:example.com/erp/rules/roles/roles.go", "module:example.com/erp/other/other.go"} {
+			if files[name] == "" {
+				t.Fatalf("the files of the local modules are %v, want %s", files, name)
+			}
 		}
 		for name := range files {
 			if strings.HasPrefix(name, "module:example.com/erp/remote/") || strings.HasPrefix(name, "module:example.com/erp/workflow/") {
