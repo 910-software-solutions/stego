@@ -1,54 +1,72 @@
 package fill
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	goparser "go/parser"
-	"go/token"
+	"io"
 	"io/fs"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
+	"time"
 
+	"github.com/910-software-solutions/stego/internal/compiler"
 	"golang.org/x/mod/modfile"
 )
 
 // localModulePrefix starts the name of a file of a local fill module in the
 // files of a fill digest: "module:<module path>/<path in the module folder>".
-// A file of the fill folder has no such name: its names are paths in the
-// folder, and a folder name has no colon.
+// fillFiles refuses a file of the fill folder whose path starts with it, so
+// the two kinds of names never meet.
 const localModulePrefix = "module:"
 
-// localModule is a fill module that the go.mod of the project replaces with a
-// folder of the project (replace <module> => ./dir).
+// maxModuleFiles and maxModuleBytes bound the files of the local fill modules
+// that one fill digest reads: their number and the sum of their sizes.
+const (
+	maxModuleFiles = 5000
+	maxModuleBytes = 64 << 20
+)
+
+// localModule is a fill module that the go command builds from a folder of the
+// project, by a replace directive of go.mod such as replace <module> => ./dir:
+// its module path, its folder and the folder as go.mod names it.
 type localModule struct {
-	path, dir string
+	path, dir, replace string
 }
 
 // fillFiles gives the digest of each file that a fill digest counts: each file
 // of the fill folder dir (FileDigests), and each file of each local fill
 // module that the fill reaches (localModuleFiles). hasTests tells whether the
-// fill folder holds a test file; a test file of a module does not count.
+// fill folder holds a test file; a test file of a module does not count. It
+// refuses a file of the fill folder whose path starts with localModulePrefix.
 //
 // A local fill module is code of the project that the fill runs, as its own
 // files are, so a change to it must make the evidence of the fill stale and
 // its sign-off void (spike-localfill, 2026-11-27).
-func fillFiles(projectDir, dir string, fillModules []string) (map[string]string, bool, error) {
+func fillFiles(check compiler.FillCheck, dir string) (map[string]string, bool, error) {
 	files, err := FileDigests(dir)
 	if err != nil {
 		return nil, false, err
 	}
 	hasTests := false
 	for name := range files {
+		if strings.HasPrefix(name, localModulePrefix) {
+			return nil, false, fmt.Errorf("fill file %s: a path in a fill folder may not start with %q, which the fill digest gives to the files of a local fill module", name, localModulePrefix)
+		}
 		if strings.HasSuffix(name, "_test.go") {
 			hasTests = true
 		}
 	}
-	modules, err := localModuleFiles(projectDir, dir, fillModules)
+	modules, err := localModuleFiles(check, dir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -59,101 +77,286 @@ func fillFiles(projectDir, dir string, fillModules []string) (map[string]string,
 }
 
 // localModuleFiles gives the digest of each file of each local fill module that
-// the Go files of the fill folder dir reach, by its name localModulePrefix +
-// module path + "/" + its slash-separated path in the module folder. A local
-// fill module is a module of fillModules that the go.mod of the project in
-// projectDir replaces with a folder. The fill reaches a module when a Go file
-// of the fill imports a package of it, or a Go file of a module that it reaches
-// does. The module counts whole: each file of its folder, outside a sub-folder
-// that holds a go.mod of its own. It refuses a module folder that holds a
-// symbolic link or another file that is not regular, as FileDigests refuses it
-// in the fill folder.
-func localModuleFiles(projectDir, dir string, fillModules []string) (map[string]string, error) {
-	modules, err := localModules(projectDir, fillModules)
+// the fill in the folder dir reaches, by its name localModulePrefix + module
+// path + "/" + its slash-separated path in the module folder. A local fill
+// module is a module of check.FillModules that the go command builds from a
+// folder (localModules). The module counts whole: each file of its folder,
+// outside a sub-folder that holds a go.mod of its own. It refuses a module
+// folder that holds a symbolic link or another file that is not regular, as
+// FileDigests refuses it in the fill folder, and modules that hold more than
+// maxModuleFiles files or maxModuleBytes bytes together.
+func localModuleFiles(check compiler.FillCheck, dir string) (map[string]string, error) {
+	modules, err := localModules(check, dir)
 	if err != nil || len(modules) == 0 {
 		return map[string]string{}, err
 	}
-	imports, err := goImports(dir, true)
-	if err != nil {
-		return nil, err
-	}
-	reached := map[string]bool{}
-	var queue []localModule
-	reach := func(paths []string) {
-		for _, path := range paths {
-			for _, module := range modules {
-				if (path == module.path || strings.HasPrefix(path, module.path+"/")) && !reached[module.path] {
-					reached[module.path] = true
-					queue = append(queue, module)
-				}
-			}
-		}
-	}
-	reach(imports)
 	files := map[string]string{}
-	for len(queue) > 0 {
-		module := queue[0]
-		queue = queue[1:]
-		found, err := moduleFolderFiles(module)
-		if err != nil {
+	var count int
+	var size int64
+	for _, module := range modules {
+		if err := moduleFolderFiles(module, files, &count, &size); err != nil {
 			return nil, err
 		}
-		for name, digest := range found {
-			files[name] = digest
-		}
-		next, err := goImports(module.dir, true)
-		if err != nil {
-			return nil, err
-		}
-		reach(next)
 	}
 	return files, nil
 }
 
-// localModules gives each module of fillModules that the go.mod of the project
-// replaces with a folder, with its folder. A project with no go.mod has none.
-func localModules(projectDir string, fillModules []string) ([]localModule, error) {
-	if len(fillModules) == 0 {
+// localModules gives each local fill module that the fill in the folder dir
+// reaches, in the order of the module paths. The go command decides it, as for
+// the build of the service: go list -deps of the fill's packages and their
+// tests gives each package that the fill reaches, directly or through another
+// package of any module, with the module that the go command builds it from
+// and that module's replacement. A module of check.FillModules whose
+// replacement is a folder is a local fill module. So the replace directive
+// that counts is the one that the go command uses, such as the one with the
+// version of the module that the build selects before the one with no
+// version, and a local module that the fill reaches only through a module
+// that is not local counts too (security review of PR #15, M1 and L1). It
+// refuses a module folder that go.mod names by an absolute path, and one
+// outside the project folder (L2).
+//
+// The go command runs only when go.mod, or the go.mod that apply plans,
+// replaces a module of check.FillModules with a folder: else no fill module is
+// local. It runs offline, with the module cache of the host, or with the
+// module cache that stego build download recorded (check.ModuleCache), so the
+// digest reads no network.
+func localModules(check compiler.FillCheck, dir string) ([]localModule, error) {
+	if len(check.FillModules) == 0 {
 		return nil, nil
 	}
-	name := filepath.Join(projectDir, "go.mod")
-	data, err := os.ReadFile(name)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	replaced, err := replacesListedModule(check)
+	if err != nil || !replaced {
+		return nil, err
 	}
+	relative, err := filepath.Rel(check.ProjectDir, dir)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("the fill folder %s is not in the project folder %s", dir, check.ProjectDir)
+	}
+	pattern := "./" + filepath.ToSlash(relative) + "/..."
+	overlay, remove, err := StageOverlay(check)
 	if err != nil {
 		return nil, err
 	}
-	// Parse, not ParseLax: ParseLax leaves out the replace directives.
-	file, err := modfile.Parse(name, data, nil)
+	defer remove()
+	stdout, stderr, err := listModules(check, check.ModFile, "readonly", "", overlay, pattern)
+	if err != nil && check.ModFile == "" && check.ModuleCache == "" && unresolvedModules(stderr) {
+		// The project's go.mod does not hold every module that the fill reaches yet, as for listFills: a copy
+		// that go list completes, from the module cache only.
+		stdout, stderr, err = listModulesResolved(check, overlay, pattern)
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the go command cannot list the packages that the fill reaches, to find its local fill modules: %w: %s", err, strings.TrimSpace(stderr))
 	}
 	listed := map[string]bool{}
-	for _, module := range fillModules {
+	for _, module := range check.FillModules {
 		listed[module] = true
 	}
-	var modules []localModule
-	seen := map[string]bool{}
-	for _, replace := range file.Replace {
-		if !listed[replace.Old.Path] || replace.New.Version != "" || seen[replace.Old.Path] {
+	found := map[string]localModule{}
+	decoder := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		var p modulePackage
+		err := decoder.Decode(&p)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the go list output of the fill cannot be read: %w", err)
+		}
+		if p.Error != nil && !p.Standard && (p.Module == nil || !p.Module.Main) {
+			// The packages of this module, and so the local modules that the fill reaches through it, are not
+			// known: the digest cannot be computed.
+			return nil, fmt.Errorf("the go command cannot load the package %s, which the fill reaches, to find its local fill modules: %s; run stego deps", p.ImportPath, strings.TrimSpace(p.Error.Err))
+		}
+		m := p.Module
+		if m == nil || m.Main || !listed[m.Path] || m.Replace == nil || m.Replace.Version != "" {
 			continue
 		}
-		seen[replace.Old.Path] = true
-		folder := filepath.FromSlash(replace.New.Path)
-		if !filepath.IsAbs(folder) {
-			folder = filepath.Join(projectDir, folder)
+		if _, ok := found[m.Path]; ok {
+			continue
 		}
-		modules = append(modules, localModule{path: replace.Old.Path, dir: folder})
+		folder := m.Replace.Dir
+		if folder == "" {
+			folder = m.Dir
+		}
+		module := localModule{path: m.Path, dir: folder, replace: m.Replace.Path}
+		if err := insideProject(check.ProjectDir, module); err != nil {
+			return nil, err
+		}
+		found[m.Path] = module
+	}
+	modules := make([]localModule, 0, len(found))
+	for _, module := range found {
+		modules = append(modules, module)
 	}
 	sort.Slice(modules, func(i, j int) bool { return modules[i].path < modules[j].path })
 	return modules, nil
 }
 
-// moduleFolderFiles gives the digest of each file of the folder of the local
-// module, by its name in the files of a fill digest.
-func moduleFolderFiles(module localModule) (map[string]string, error) {
-	files := map[string]string{}
+// modulePackage is one package as go list -deps -json reports it, with the module that the go command builds it
+// from.
+type modulePackage struct {
+	ImportPath string
+	Standard   bool
+	Module     *listedModule
+	Error      *struct{ Err string }
+}
+
+// listedModule is a module as go list reports it: its path, version and folder, and its replacement.
+type listedModule struct {
+	Path, Version, Dir string
+	Main               bool
+	Replace            *listedModule
+}
+
+// modulePackageFields are the fields of modulePackage that go list writes.
+const modulePackageFields = "ImportPath,Standard,Module,Error"
+
+// replacesListedModule tells whether the module file that the go command reads for the check (check.ModFile, else
+// the project's go.mod), or the go.mod that apply plans, replaces a module of check.FillModules with a folder: a
+// replace directive with no version on its right side. With none, no fill module is local.
+func replacesListedModule(check compiler.FillCheck) (bool, error) {
+	listed := map[string]bool{}
+	for _, module := range check.FillModules {
+		listed[module] = true
+	}
+	name := check.ModFile
+	if name == "" {
+		name = filepath.Join(check.ProjectDir, "go.mod")
+	}
+	sources := map[string][]byte{}
+	data, err := os.ReadFile(name)
+	if err == nil {
+		sources[name] = data
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if planned, ok := check.Planned[filepath.Join(check.ProjectDir, "go.mod")]; ok {
+		sources[filepath.Join(check.ProjectDir, "go.mod")+" (planned)"] = planned
+	}
+	for source, data := range sources {
+		// Parse, not ParseLax: ParseLax leaves out the replace directives.
+		file, err := modfile.Parse(source, data, nil)
+		if err != nil {
+			return false, err
+		}
+		for _, replace := range file.Replace {
+			if listed[replace.Old.Path] && replace.New.Version == "" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// insideProject refuses a local fill module that go.mod names by an absolute path, or whose folder is not in the
+// project folder: the project folder, as a copy of a source revision holds it, is what the fill digest counts and
+// what the image build copies.
+func insideProject(projectDir string, module localModule) error {
+	refuse := func() error {
+		return fmt.Errorf("go.mod replaces the fill module %s with %s, a folder outside the project folder; the fill digest counts a local fill module only in a folder of the project, named from go.mod, such as ./workflow", module.path, module.replace)
+	}
+	if filepath.IsAbs(filepath.FromSlash(module.replace)) || module.dir == "" {
+		return refuse()
+	}
+	project, err := filepath.EvalSymlinks(projectDir)
+	if err != nil {
+		return err
+	}
+	folder, err := filepath.EvalSymlinks(module.dir)
+	if err != nil {
+		return fmt.Errorf("the folder of the fill module %s: %w", module.path, err)
+	}
+	relative, err := filepath.Rel(project, folder)
+	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return refuse()
+	}
+	return nil
+}
+
+// listModules runs go list -e -deps -test -json on pattern in the project folder, offline, with the module mode
+// mode and, when modFile is set, that module file in place of the project's go.mod, and the go -overlay file overlay
+// when it is set: the same settings as the fill check (runList), with the go command of the check and the module
+// sources of moduleSources replaced by offline ones. With check.ModuleCache, the modules come from the download
+// folder of that cache into a module cache of the call's own, which goes when the call ends. It gives the standard
+// output and the standard error.
+func listModules(check compiler.FillCheck, modFile, mode, runtimeProxy, overlay, pattern string) ([]byte, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), closureTimeout)
+	defer cancel()
+	args := []string{"list", "-e", "-deps", "-test", "-json=" + modulePackageFields}
+	if modFile != "" {
+		args = append(args, "-modfile="+modFile)
+	}
+	if overlay != "" {
+		args = append(args, "-overlay="+overlay)
+	}
+	goCommand := GoCommand
+	if check.Go != "" {
+		goCommand = check.Go
+	}
+	cmd := exec.CommandContext(ctx, goCommand, append(args, pattern)...)
+	cmd.Dir = check.ProjectDir
+	flags := "-mod=" + mode
+	privateCache := ""
+	if check.ModuleCache != "" {
+		cache, err := os.MkdirTemp("", "stego-fill-module-cache-")
+		if err != nil {
+			return nil, "", err
+		}
+		defer os.RemoveAll(cache)
+		privateCache = cache
+		// A module cache of the call's own is writable, so it can be removed.
+		flags += " -modcacherw"
+	} else if slices.Contains(strings.Fields(os.Getenv("GOFLAGS")), "-modcacherw") {
+		flags += " -modcacherw"
+	}
+	cmd.Env = append(os.Environ(), "GOFLAGS="+flags)
+	for key, value := range compiler.TargetBuildSettings() {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	// The later entry of a key wins: the module sources of the fill check, then no network.
+	cmd.Env = append(cmd.Env, moduleSources(runtimeProxy)...)
+	proxy := "off"
+	if runtimeProxy != "" {
+		proxy = (&url.URL{Scheme: "file", Path: filepath.ToSlash(runtimeProxy)}).String() + ",off"
+	}
+	if privateCache != "" {
+		proxy = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(check.ModuleCache, "cache", "download"))}).String() + ",off"
+		cmd.Env = append(cmd.Env, "GOMODCACHE="+privateCache)
+	}
+	cmd.Env = append(cmd.Env, "GOPROXY="+proxy, "GOSUMDB=off")
+	cmd.WaitDelay = time.Second
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.String(), err
+}
+
+// listModulesResolved lists the packages of pattern with a copy of the project's go.mod and go.sum in a folder of
+// its own, which go list may complete from the module cache (-mod=mod), as listResolved does for the fill check. The
+// project's files do not change.
+func listModulesResolved(check compiler.FillCheck, overlay, pattern string) ([]byte, string, error) {
+	stage, err := os.MkdirTemp("", "stego-fill-modules-")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(stage)
+	if err := stageModuleFiles(check, stage); err != nil {
+		return nil, "", err
+	}
+	runtimeProxy := ""
+	if check.RuntimeProxy != nil {
+		if runtimeProxy, err = check.RuntimeProxy(stage); err != nil {
+			return nil, "", err
+		}
+	}
+	return listModules(check, filepath.Join(stage, "go.mod"), "mod", runtimeProxy, overlay, pattern)
+}
+
+// moduleFolderFiles adds the digest of each file of the folder of the local
+// module to files, by its name in the files of a fill digest. count and size
+// are the number and the bytes of the module files that the digest has read;
+// it refuses more than maxModuleFiles files or maxModuleBytes bytes.
+func moduleFolderFiles(module localModule, files map[string]string, count *int, size *int64) error {
 	err := filepath.WalkDir(module.dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -172,6 +375,18 @@ func moduleFolderFiles(module localModule) (map[string]string, error) {
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("file %s of the fill module %s is not a regular file", relative, module.path)
 		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		*count++
+		*size += info.Size()
+		if *count > maxModuleFiles {
+			return fmt.Errorf("the local fill modules that the fill reaches hold more than %d files, the most that the fill digest reads", maxModuleFiles)
+		}
+		if *size > maxModuleBytes {
+			return fmt.Errorf("the local fill modules that the fill reaches hold more than %d bytes, the most that the fill digest reads", maxModuleBytes)
+		}
 		data, err := os.ReadFile(name)
 		if err != nil {
 			return err
@@ -181,46 +396,13 @@ func moduleFolderFiles(module localModule) (map[string]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("the fill module %s: %w", module.path, err)
+		return fmt.Errorf("the fill module %s: %w", module.path, err)
 	}
-	return files, nil
+	return nil
 }
 
 // nestedModule tells whether the folder holds a go.mod: a module of its own.
 func nestedModule(dir string) bool {
 	info, err := os.Lstat(filepath.Join(dir, "go.mod"))
 	return err == nil && info.Mode().IsRegular()
-}
-
-// goImports gives the import paths of the Go files of dir, and of its
-// sub-folders when deep is true, outside a sub-folder that holds a go.mod of
-// its own. A file that does not parse gives no imports: the closure check of
-// the fill names it.
-func goImports(dir string, deep bool) ([]string, error) {
-	var paths []string
-	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if name != dir && (!deep || nestedModule(name)) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(name, ".go") || !entry.Type().IsRegular() {
-			return nil
-		}
-		file, err := goparser.ParseFile(token.NewFileSet(), name, nil, goparser.ImportsOnly)
-		if err != nil {
-			return nil
-		}
-		for _, spec := range file.Imports {
-			if path, err := strconv.Unquote(spec.Path.Value); err == nil {
-				paths = append(paths, path)
-			}
-		}
-		return nil
-	})
-	return paths, err
 }

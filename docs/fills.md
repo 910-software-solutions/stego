@@ -1336,19 +1336,29 @@ Then run `stego apply`, `stego deps`, `stego test` and `stego fill sign` for
 each fill, and `stego apply` again. The rules:
 
 - The fill digest counts each file of each local fill module that the fill
-  reaches: a module of `fill_modules` that `go.mod` replaces with a folder,
-  and that a Go file of the fill, or of another such module that the fill
-  reaches, imports. So a change to `workflow/` makes each fill that imports
-  it stale, as a change to a file of the fill does: run `stego test` and sign
-  the fill again. `stego fill status` names the changed file as
-  `module:example.com/erp/workflow/<file>`. A change to a local module that
-  the fill does not reach leaves the fill as it was.
+  reaches: a module of `fill_modules` that the go command builds from a
+  folder, and a package of which the fill imports, directly or through any
+  other package, also one of a module that is not local. The go command
+  decides the folder and the packages, as for the build: `go list -deps` of
+  the fill's packages and their tests, offline, with the module cache of the
+  host (`stego test`, `stego fill status`, `stego apply`) or the one that
+  `stego build download` recorded (`stego build`). So the replace directive
+  that counts is the one that `go build` uses. A change to `workflow/` makes
+  each fill that imports it stale, as a change to a file of the fill does:
+  run `stego test` and sign the fill again. `stego fill status` names the
+  changed file as `module:example.com/erp/workflow/<file>`. A change to a
+  local module that the fill does not reach leaves the fill as it was.
+- When the go command cannot load a package that the fill reaches, such as a
+  module that is not in the module cache, the fill digest cannot be computed
+  and the fill is untested: run `stego deps`.
 - The module may import only the packages that a fill may import.
-- Use a folder inside the project, `./workflow`. A folder outside it, such as
-  `../workflow`, works for `stego validate`, `stego test`, `stego deps` and
-  `go build`, but the generated Containerfile does not copy it, so the image
-  build fails, and `stego build download` refuses it unless one repository
-  holds both folders and you give `--module <service folder>`.
+- Use a folder inside the project, `./workflow`. The fill digest refuses a
+  folder that `go.mod` names by an absolute path or that is outside the
+  project folder, such as `../workflow`: the generated Containerfile does not
+  copy it, and a copy of the source revision does not hold it.
+- The local fill modules that one fill reaches may hold at most 5000 files
+  and 64 MiB together; the fill digest refuses more.
+- A path in a fill folder may not start with `module:`.
 - Keep the folder name plain: no space, and no leading `_` or `.`.
 
 ## Change events

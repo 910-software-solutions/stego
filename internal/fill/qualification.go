@@ -277,7 +277,9 @@ func RevisionFaults(dir string, fills []string, capability compiler.FillCheck) (
 			faults = append(faults, fmt.Sprintf("fill %q is untested: %v; %s", name, err, nextSteps(name, Untested, nil)))
 			continue
 		}
-		files, hasTests, err := fillFiles(dir, folder, capability.FillModules)
+		project := capability
+		project.ProjectDir = dir
+		files, hasTests, err := fillFiles(project, folder)
 		if err != nil {
 			faults = append(faults, fmt.Sprintf("fill %q is untested: %v; %s", name, err, nextSteps(name, Untested, nil)))
 			continue
@@ -512,7 +514,7 @@ func slotsNamed(check compiler.FillCheck, name string) []types.SlotRef {
 // CurrentState reads the fill's files, the files of each local fill module that
 // it reaches (fillFiles), and its slot contract as they are now.
 func CurrentState(dir string, f *Fill, check compiler.FillCheck) (Current, error) {
-	files, hasTests, err := fillFiles(check.ProjectDir, dir, check.FillModules)
+	files, hasTests, err := fillFiles(check, dir)
 	if err != nil {
 		return Current{}, err
 	}
