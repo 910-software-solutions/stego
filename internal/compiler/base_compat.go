@@ -160,8 +160,39 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, sealRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
+	check.Faults = append(check.Faults, longKeyFaults(declared, head)...)
 	return check, nil
 }
+
+// longKeyFaults gives a fault for each long text field of the base that is in a unique index or in the index of a
+// list filter (declaration.LongKeyUses) and that the head keeps so: stego validate refuses the head for it, and this
+// fault tells that a release with it runs now, so the field cannot only lose its key. The write of a value of more
+// than about 2700 bytes fails at the index there (security review of PR #22, sec-22 L1).
+func longKeyFaults(base, head *types.ServiceDeclaration) []BaseFault {
+	var faults []BaseFault
+	for _, entity := range base.Entities {
+		at := slices.IndexFunc(head.Entities, func(e types.Entity) bool { return e.Name == entity.Name })
+		if at < 0 {
+			continue
+		}
+		for _, field := range entity.Fields {
+			uses := declaration.LongKeyUses(base, entity, field)
+			if len(uses) == 0 {
+				continue
+			}
+			now := slices.IndexFunc(head.Entities[at].Fields, func(f types.Field) bool { return f.Name == field.Name })
+			if now < 0 || len(declaration.LongKeyUses(head, head.Entities[at], head.Entities[at].Fields[now])) == 0 {
+				continue
+			}
+			faults = append(faults, BaseFault{Rule: LongKeyRule, Entity: entity.Name, Field: field.Name, Message: fmt.Sprintf("the base runs %s.%s as %s with a max_length of %d, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most %d in its place, and drop this field with a schema change of kind drop",
+				entity.Name, field.Name, strings.Join(uses, " and "), *field.MaxLength, types.SearchIndexBytes/types.UTF8Bytes)})
+		}
+	}
+	return faults
+}
+
+// LongKeyRule is the rule that a fault of longKeyFaults names.
+const LongKeyRule = "ST-GEN-INV42"
 
 // SecretStorageVersion is the first postgres-adapter version that stores a secret field sealed or hashed, as the
 // introduced_in of ST-SUP-RC01-OC48 names it; SecretRuntimeVersion is the first runtime library version that seals

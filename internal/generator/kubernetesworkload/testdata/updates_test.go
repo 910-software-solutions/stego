@@ -275,3 +275,33 @@ func TestWidgetDeclarationUpdatesRemoveOldValues(t *testing.T) {
 		})
 	}
 }
+
+func TestWidgetRollingUpdateStrategy(t *testing.T) {
+	t.Run("ST-SUP-RC16-OC14-T01 A RollingUpdate Deployment keeps one extra replica and none unavailable", func(t *testing.T) {
+		d := widget()
+		if d.Strategy != "RollingUpdate" || d.Replicas != 3 {
+			t.Fatalf("fixture strategy %s with %d replicas, want RollingUpdate with 3", d.Strategy, d.Replicas)
+		}
+		built := render(t, d)[0]
+		raw, typed := deploymentBytes(t, built.Object)
+		var spec struct {
+			Spec struct {
+				Strategy struct {
+					Type          string                     `json:"type"`
+					RollingUpdate map[string]json.RawMessage `json:"rollingUpdate"`
+				} `json:"strategy"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			t.Fatal(err)
+		}
+		s := spec.Spec.Strategy
+		if s.Type != "RollingUpdate" || len(s.RollingUpdate) != 2 || string(s.RollingUpdate["maxSurge"]) != "1" || string(s.RollingUpdate["maxUnavailable"]) != "0" {
+			t.Fatalf("strategy %s with rollingUpdate %s, want maxSurge 1 and maxUnavailable 0 as integers", s.Type, raw)
+		}
+		r := typed.Spec.Strategy.RollingUpdate
+		if r == nil || r.MaxSurge == nil || r.MaxUnavailable == nil || r.MaxSurge.Type != 0 || r.MaxUnavailable.Type != 0 || r.MaxSurge.IntValue() != 1 || r.MaxUnavailable.IntValue() != 0 {
+			t.Fatalf("Kubernetes reads rollingUpdate %+v, want integer values 1 and 0", r)
+		}
+	})
+}

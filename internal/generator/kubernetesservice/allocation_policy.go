@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// allocationPolicyLimit keeps the policy source below the API server object
+// limit. allocationProfileLimit is the largest profile count that fits it.
+const (
+	allocationPolicyLimit  = 200000
+	allocationProfileLimit = 12
+)
+
 func celString(value string) string { return strconv.Quote(value) }
 func allocationMarker(config allocationConfiguration) string {
 	return "{{allocationID .Namespace `" + config.Allocator + "`}}"
@@ -24,6 +31,14 @@ func allocationPolicy(name string, rules []any, condition string, variables, val
 		}},
 		object{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding", "metadata": object{"name": name}, "spec": object{"policyName": name, "validationActions": []string{"Deny"}}},
 	}
+}
+
+// allocationBoundTo sets the namespace selector of a policy binding. Use it
+// only for a policy whose validations admit each request in a namespace that
+// the selector does not select, so that the selector never makes it looser.
+func allocationBoundTo(items []any, labels object) []any {
+	items[1].(object)["spec"].(object)["matchResources"] = object{"namespaceSelector": object{"matchLabels": labels}}
+	return items
 }
 func allocationRule(group string, resources ...string) object {
 	return object{"apiGroups": []string{group}, "apiVersions": []string{"v1"}, "operations": []string{"CREATE", "UPDATE", "DELETE"}, "resources": resources}
@@ -238,7 +253,18 @@ func allocationObjects(config allocationConfiguration) ([]any, error) {
 	// A namespace worker must not remove the quota or change reserved bindings,
 	// even if an external role has broad permissions in that namespace.
 	reserved := "!has(request.name) || (request.resource.resource == 'resourcequotas' ? request.name == 'stego-allocation' : request.name.startsWith(" + celString("stego-"+marker+"-") + "))"
-	resourceRule := "!(" + marked("namespaceObject") + ") || " + isAllocator + " || (request.operation == 'DELETE' && has(namespaceObject.metadata.deletionTimestamp))"
+	// Missing namespace data denies the request. The allocator writes only in a
+	// namespace that carries its profile and owner labels.
+	// The check names no profile: the network guard below lists only the
+	// isolated profiles.
+	ownerPresent, ownerSeen := []string{}, map[string]bool{}
+	for _, p := range config.Profiles {
+		if !ownerSeen[p.OwnerLabel] {
+			ownerSeen[p.OwnerLabel] = true
+			ownerPresent = append(ownerPresent, "('"+KeyPrefix+"allocation-profile' in namespaceObject.metadata.labels && "+celString(p.OwnerLabel)+" in namespaceObject.metadata.labels)")
+		}
+	}
+	resourceRule := "!(" + marked("namespaceObject") + ") || (" + isAllocator + " && " + join(ownerPresent) + ") || (request.operation == 'DELETE' && has(namespaceObject.metadata.deletionTimestamp))"
 	resourceRules := []any{allocationRule("", "resourcequotas"), allocationRule("rbac.authorization.k8s.io", "rolebindings")}
 	message := "Only the allocator can change allocation limits and bindings"
 	if len(networkCases) > 0 {
@@ -248,7 +274,10 @@ func allocationObjects(config allocationConfiguration) ([]any, error) {
 		resourceRule = "(request.resource.resource == 'networkpolicies' && has(request.name) && request.name != 'stego-allocation' && !(" + isolated + ")) || (" + resourceRule + ")"
 		message = "Only the allocator can change allocation limits, bindings, and isolated network policies"
 	}
-	guarded = append(guarded, allocationPolicy(base+".resources", resourceRules, reserved, variables, []any{validate(resourceRule, message)})...)
+	// The validation admits each request in a namespace without this
+	// installation's marker. Bind the policy to those namespaces only.
+	ownNamespaces := object{KeyPrefix + "allocator": marker}
+	guarded = append(guarded, allocationBoundTo(allocationPolicy(base+".resources", resourceRules, reserved, variables, []any{validate("namespaceObject != null && ("+resourceRule+")", message)}), ownNamespaces)...)
 	if len(serviceAccountCases) > 0 {
 		// Kubernetes 1.35 passes no namespace object to match conditions.
 		// Select by the request namespace, then check ownership in validation.
@@ -265,7 +294,7 @@ func allocationObjects(config allocationConfiguration) ([]any, error) {
 		// retain the owner, generated name, and explicit token opt-in default.
 		allowed := "variables.o.metadata.name == 'default' || (" + join(serviceAccountCases) + " && (" + isAllocator + " || request.operation == 'UPDATE' || (request.operation == 'DELETE' && has(namespaceObject.metadata.deletionTimestamp))))"
 		allowed = "namespaceObject != null && (!(" + ownedProfile + ") || (" + allowed + "))"
-		guarded = append(guarded, allocationPolicy(base+".service-accounts", []any{allocationRule("", "serviceaccounts")}, selected, variables, []any{validate(allowed, "ServiceAccount identity must match its allocation owner")})...)
+		guarded = append(guarded, allocationBoundTo(allocationPolicy(base+".service-accounts", []any{allocationRule("", "serviceaccounts")}, selected, variables, []any{validate(allowed, "ServiceAccount identity must match its allocation owner")}), ownNamespaces)...)
 		// An unmarked replacement namespace must not recreate a prior owner's
 		// account. A common RBAC capability permits other trusted allocator
 		// installations to use the same patterns under their own owner rules.
@@ -273,7 +302,9 @@ func allocationObjects(config allocationConfiguration) ([]any, error) {
 		capable := "authorizer.path(" + celString(allocationNamespaceCapability) + ").check('get').allowed()"
 		guarded = append(guarded, allocationPolicy(base+".namespace-reservations", []any{allocationRule("", "namespaces")}, reserved, nil, []any{validate(capable, "Allocated namespace patterns require a trusted allocator")})...)
 		// A different trusted installation must not create this installation's
-		// account names, even if its profile uses literal account names.
+		// account names, even if its profile uses literal account names. This
+		// policy and namespace-reservations have no namespace selector: they
+		// must also select a namespace without an allocator marker.
 		generatedAccount := "((has(variables.o.metadata.name) && variables.o.metadata.name.matches('^sa-[0-9a-f]{32}-[a-z2-7]{26}$')) || (has(variables.o.metadata.generateName) && variables.o.metadata.generateName.startsWith('sa-')))"
 		issuerCheck := "namespaceObject != null && (request.operation == 'DELETE' || !" + generatedAccount + " || (has(namespaceObject.metadata.labels) && '" + KeyPrefix + "allocator' in namespaceObject.metadata.labels && namespaceObject.metadata.labels['" + KeyPrefix + "allocator'].matches('^[0-9a-f]{32}$') && has(variables.o.metadata.name) && variables.o.metadata.name.startsWith('sa-' + namespaceObject.metadata.labels['" + KeyPrefix + "allocator'] + '-')))"
 		guarded = append(guarded, allocationPolicy(base+".account-issuers", []any{allocationRule("", "serviceaccounts")}, selected, variables, []any{validate(issuerCheck, "ServiceAccount issuer must match its namespace allocator")})...)
@@ -312,8 +343,8 @@ func allocationObjects(config allocationConfiguration) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 200000 {
-		return nil, fmt.Errorf("allocation policy exceeds its size limit")
+	if len(data) > allocationPolicyLimit {
+		return nil, fmt.Errorf("allocation policy is %d bytes, and its size limit is %d bytes", len(data), allocationPolicyLimit)
 	}
 	return items, nil
 }

@@ -4961,3 +4961,49 @@ func TestEnvelopeMembers(t *testing.T) {
 		}
 	})
 }
+
+func TestViewUnsearched(t *testing.T) {
+	t.Run("ST-SUP-RC33-OC15-T02 The view of an entity leaves out of its Unsearched the implicit fields of its collections and keeps the other fields out of the search", func(t *testing.T) {
+		long, off := 600, false
+		ctx := gen.Context{
+			Conventions: types.Convention{Layout: "flat"},
+			Entities: []types.Entity{
+				{Name: "Folder", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString}}},
+				{Name: "Note", Fields: []types.Field{
+					{Name: "folder_id", Type: types.FieldTypeRef, To: "Folder"},
+					{Name: "title", Type: types.FieldTypeString},
+					{Name: "source", Type: types.FieldTypeString, Searchable: &off},
+					{Name: "body", Type: types.FieldTypeString, MaxLength: &long},
+					{Name: "label", Type: types.FieldTypeString, Searchable: &off},
+				}},
+			},
+			Collections: []types.Collection{
+				{Name: "folders", Entity: "Folder", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
+				{Name: "folder-notes", Entity: "Note", Scope: map[string]string{"folder_id": "Folder"}, Implicit: map[string]string{"source": "user"},
+					PathPrefix: "/folders/{folder_id}/notes", Operations: []types.Operation{types.OpCreate, types.OpList}},
+			},
+			OutputNamespace: "internal/api",
+		}
+		files, _, err := new(Generator).Generate(onRuntime(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view string
+		for _, f := range files {
+			if strings.HasSuffix(f.Path, "/views.go") {
+				view = string(f.Bytes())
+			}
+		}
+		i := strings.Index(view, `query.Spec{Name: "Note",`)
+		if i < 0 {
+			t.Fatalf("the views have no query entity of Note:\n%s", view)
+		}
+		spec := view[i : i+strings.Index(view[i:], "}, ")]
+		// source is implicit in folder-notes, whose list filters on it by itself; body (long text) and label
+		// (searchable: false) stay out of the search. The scope field folder_id is a ref, which is never out of the
+		// search (security review sec-41, L1).
+		if want := `Unsearched: []string{"body", "label"},`; !strings.Contains(spec, want) {
+			t.Errorf("the view entity of Note is %q, want %s", spec, want)
+		}
+	})
+}
