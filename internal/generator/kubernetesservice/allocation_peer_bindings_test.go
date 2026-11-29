@@ -226,7 +226,7 @@ func TestAllocationPeerGrantPolicy(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC26-OC12-T09 The admission policy denies a peer grant with another subject name", func(t *testing.T) {
-		for _, subjectName := range []string{other, "sa-" + marker + "-" + strings.Repeat("d", 26), config.Allocator, "default", "", strings.ToUpper(account)} {
+		for _, subjectName := range []string{other, "sa-" + marker + "-" + strings.Repeat("d", 26), config.Allocator, "default", "", strings.ToUpper(account), account + "x", account[:len(account)-1]} {
 			if admits(grant(role, "tenant-12345678", subjectName)) {
 				t.Fatalf("the policy admits a peer grant to the subject name %s", subjectName)
 			}

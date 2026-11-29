@@ -2,14 +2,19 @@ package tenant
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"weak"
 
 	"github.com/jackc/pgx/v5"
@@ -135,7 +140,9 @@ func open(ctx context.Context, cfg Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := stdlib.OpenDB(*conn,
+	// The connector gives a failed connect as ConnectFailure does, so no error of a pool holds the pgx configuration
+	// or a text of the connection (ST-SUP-RC01-OC13; security review sec-46b, N1).
+	db := sql.OpenDB(connector{stdlib.GetConnector(*conn,
 		stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
 			conn.PgConn().CustomData()[planGeneration] = planResets.Load()
 			return checkConn(ctx, conn)
@@ -152,7 +159,7 @@ func open(ctx context.Context, cfg Config) (*sql.DB, error) {
 			}
 			return nil
 		}),
-	)
+	)})
 	if b := cfg.Pool; b.MaxOpen > 0 || b.MaxIdle > 0 || b.MaxLifetime > 0 || b.MaxIdleTime > 0 {
 		if b.MaxOpen > 0 {
 			db.SetMaxOpenConns(b.MaxOpen)
@@ -168,6 +175,114 @@ func open(ctx context.Context, cfg Config) (*sql.DB, error) {
 		return nil, fmt.Errorf("tenant: open the database: %w", err)
 	}
 	return db, nil
+}
+
+// connector is the connector of the pools of Open and OpenOwner: a failed connect, an error that holds a
+// *pgconn.ConnectError, comes back as ConnectFailure gives it. Another error, such as a refusal of the pooler guard
+// after the connect, comes back as it is.
+type connector struct{ driver.Connector }
+
+func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	var failed *pgconn.ConnectError
+	if err != nil && errors.As(err, &failed) {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, ConnectFailure(ctx, err)
+	}
+	return conn, err
+}
+
+// ConnectFailure gives the error of a failed connect of the runtime library's connectors, the pools of Open and
+// OpenOwner and the listener session of pgconn (ST-SUP-RC01-OC13). It keeps no part of err: the
+// *pgconn.ConnectError of pgx holds the configuration with the password, the texts of pgx and of the server name the
+// user, the database and the host, which a password that the URL does not encode can fill, and a DNS error names
+// the host (security review sec-46b, N1). Its text is "tenant: the database connection failed", with
+// ": SQLSTATE <code>" when the server refused the connection. Its chain holds only values with no text of the
+// connection: a *pgconn.PgError with that SQLSTATE and nothing else, the end of ctx when ctx ended, and the errors of
+// the standard library that class the cause, such as syscall.ECONNREFUSED, io.ErrUnexpectedEOF and a DNS or
+// certificate error without the host name. Unavailable reports it as it reports err. It gives nil for a nil err.
+func ConnectFailure(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	failure := &connectError{unavailable: Unavailable(err)}
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && sqlState(refused.Code) {
+		failure.code = refused.Code
+		failure.causes = append(failure.causes, &pgconn.PgError{Code: refused.Code})
+	}
+	if ctx != nil && ctx.Err() != nil {
+		failure.causes = append(failure.causes, ctx.Err())
+	}
+	failure.causes = append(failure.causes, connectCauses(err)...)
+	return failure
+}
+
+// connectError is the error that ConnectFailure gives.
+type connectError struct {
+	code        string
+	causes      []error
+	unavailable bool
+}
+
+func (e *connectError) Error() string {
+	if e.code != "" {
+		return "tenant: the database connection failed: SQLSTATE " + e.code
+	}
+	return "tenant: the database connection failed"
+}
+
+func (e *connectError) Unwrap() []error { return e.causes }
+
+// Unavailable tells what Unavailable told of the error of the connect, which the chain no longer holds in full: a
+// SQLSTATE 55000 counts only at connect, through the *pgconn.ConnectError.
+func (e *connectError) Unavailable() bool { return e.unavailable }
+
+// connectCauses gives the errors of the standard library in the chain of err that class its cause, each without a
+// value of the connection.
+func connectCauses(err error) []error {
+	var causes []error
+	for _, cause := range []error{syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EPIPE,
+		syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.EADDRNOTAVAIL, syscall.ETIMEDOUT, syscall.EACCES, io.EOF,
+		io.ErrUnexpectedEOF, net.ErrClosed, os.ErrDeadlineExceeded, context.DeadlineExceeded, context.Canceled,
+		driver.ErrBadConn} {
+		if errors.Is(err, cause) {
+			causes = append(causes, cause)
+		}
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		causes = append(causes, &net.DNSError{Err: "the host name did not resolve", IsNotFound: dns.IsNotFound,
+			IsTimeout: dns.IsTimeout, IsTemporary: dns.IsTemporary})
+	}
+	var authority x509.UnknownAuthorityError
+	if errors.As(err, &authority) {
+		causes = append(causes, authority)
+	}
+	var invalid x509.CertificateInvalidError
+	if errors.As(err, &invalid) {
+		causes = append(causes, x509.CertificateInvalidError{Cert: invalid.Cert, Reason: invalid.Reason})
+	}
+	var hostname x509.HostnameError
+	if errors.As(err, &hostname) {
+		causes = append(causes, x509.HostnameError{Certificate: hostname.Certificate})
+	}
+	return causes
+}
+
+// sqlState tells whether code has the form of a SQLSTATE, five digits or upper case letters.
+func sqlState(code string) bool {
+	if len(code) != 5 {
+		return false
+	}
+	for _, r := range code {
+		if (r < '0' || r > '9') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 // planResets counts the calls of ResetStatements, and planGeneration is the key of the custom data of a connection

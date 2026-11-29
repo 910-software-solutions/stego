@@ -1803,6 +1803,22 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
   the last code of the handler in `failure_code`, and `attempts_exhausted`
   in `cause`, as before.
 
+### Release notes for runtime v0.216.0
+
+- `tenant.ConnectFailure` gives the error of a failed connect of the runtime
+  library's connectors: the pools of `tenant.Open` and `tenant.OpenOwner`,
+  and the listener session of `pgconn.Listen` (ST-SUP-RC01-OC13). Its text is
+  `tenant: the database connection failed`, with `: SQLSTATE <code>` when
+  the server refused the connection. It keeps no part of the pgx error: the
+  `*pgconn.ConnectError` of pgx holds the configuration with the password,
+  and the texts of pgx and of the server name the user, the database and the
+  host, which a password that the URL does not encode can fill (security
+  review sec-46b, N1). Its chain holds only a `*pgconn.PgError` with the
+  SQLSTATE, the end of the context when the context ended, and the errors of
+  the standard library that class the cause, each with no value of the
+  connection. `tenant.Unavailable` reports it as it reported the pgx error.
+  A refusal of the pooler guard after the connect does not change.
+
 ### Release notes for runtime v0.215.0
 
 - `query.Spec.Unsearched` gives the columns of the fields of an entity that

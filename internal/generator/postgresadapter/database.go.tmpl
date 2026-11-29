@@ -4,13 +4,16 @@ package {{.Package}}
 import (
  "context"
  "crypto/tls"
+ "crypto/x509"
  "database/sql"
  "database/sql/driver"
  "errors"
+ "io"
  "net"
  "os"
  "strconv"
  "strings"
+ "syscall"
  "time"
  pgx "github.com/jackc/pgx/v5"
  "github.com/jackc/pgx/v5/pgconn"
@@ -45,23 +48,61 @@ func(c databaseConnector)Connect(parent context.Context)(driver.Conn,error){
   if conn!=nil{conn.Close()}
   return nil,ctx.Err()
  }
- var failed *pgconn.ConnectError
- if errors.As(err,&failed){return nil,databaseConnectError{err:failed.Unwrap()}}
- return conn,err
+ if err!=nil{return nil,databaseConnectFailure(err)}
+ return conn,nil
 }
 
-// databaseConnectError is a failed connect without the pgx configuration, which holds the password, and without
-// the user and database names, which a password that the URL does not encode can fill. Its chain keeps the cause,
-// so the SQLSTATE of a refusal by the server stays readable with errors.As.
-type databaseConnectError struct { err error }
+// databaseConnectError is a failed connect. It keeps no part of the pgx error: the pgx configuration holds the
+// password, the texts of pgx and of the server name the user, the database and the host, which a password that the
+// URL does not encode can fill, and a DNS error names the host (security reviews sec-46 F1 F3, sec-46b N2). Its chain
+// holds only values with no text of the connection: a *pgconn.PgError with the SQLSTATE of a refusal by the server
+// and nothing else, so errors.As still finds the code, and the errors of the standard library that class the cause,
+// such as syscall.ECONNREFUSED, io.ErrUnexpectedEOF, os.ErrDeadlineExceeded and a DNS or certificate error without
+// the host name.
+type databaseConnectError struct { code string; causes []error }
+
+func databaseConnectFailure(err error)error{
+ failure:=databaseConnectError{}
+ var refused *pgconn.PgError
+ if errors.As(err,&refused)&&databaseSQLState(refused.Code){
+  failure.code=refused.Code
+  failure.causes=append(failure.causes,&pgconn.PgError{Code:refused.Code})
+ }
+ failure.causes=append(failure.causes,databaseConnectCauses(err)...)
+ return failure
+}
+
+// databaseConnectCauses gives the errors of the standard library in the chain of err that class its cause, each
+// without a value of the connection.
+func databaseConnectCauses(err error)[]error{
+ var causes []error
+ for _,cause:=range []error{syscall.ECONNREFUSED,syscall.ECONNRESET,syscall.ECONNABORTED,syscall.EPIPE,syscall.EHOSTUNREACH,syscall.ENETUNREACH,syscall.EADDRNOTAVAIL,syscall.ETIMEDOUT,syscall.EACCES,io.EOF,io.ErrUnexpectedEOF,net.ErrClosed,os.ErrDeadlineExceeded,context.DeadlineExceeded,context.Canceled}{
+  if errors.Is(err,cause){causes=append(causes,cause)}
+ }
+ var dns *net.DNSError
+ if errors.As(err,&dns){causes=append(causes,&net.DNSError{Err:"the host name did not resolve",IsNotFound:dns.IsNotFound,IsTimeout:dns.IsTimeout,IsTemporary:dns.IsTemporary})}
+ var authority x509.UnknownAuthorityError
+ if errors.As(err,&authority){causes=append(causes,authority)}
+ var invalid x509.CertificateInvalidError
+ if errors.As(err,&invalid){causes=append(causes,x509.CertificateInvalidError{Cert:invalid.Cert,Reason:invalid.Reason})}
+ var hostname x509.HostnameError
+ if errors.As(err,&hostname){causes=append(causes,x509.HostnameError{Certificate:hostname.Certificate})}
+ return causes
+}
+
+// databaseSQLState tells whether code has the form of a SQLSTATE, five digits or upper case letters.
+func databaseSQLState(code string)bool{
+ if len(code)!=5{return false}
+ for _,r:=range code{if (r<'0'||r>'9')&&(r<'A'||r>'Z'){return false}}
+ return true
+}
 
 func(e databaseConnectError)Error()string{
- var refused *pgconn.PgError
- if errors.As(e.err,&refused){return "database connection failed: SQLSTATE "+refused.Code}
+ if e.code!=""{return "database connection failed: SQLSTATE "+e.code}
  return "database connection failed"
 }
 
-func(e databaseConnectError)Unwrap()error{return e.err}
+func(e databaseConnectError)Unwrap()[]error{return e.causes}
 
 
 type databasePoolSettings struct { open,idle int; lifetime,idleTime time.Duration }
@@ -102,6 +143,7 @@ func databasePoolDuration(name string,fallback time.Duration)(time.Duration,erro
 func databaseConfiguration(dsn string)(*pgx.ConnConfig,error){
  insecure,err:=databaseLoopbackTestMode()
  if err!=nil{return nil,err}
+ if databaseURLMovesPassword(dsn){return nil,errors.New("invalid database configuration: the connection URL holds a character that it does not encode")}
  config,err:=pgx.ParseConfig(databaseWithoutHomeFiles(dsn))
  if err!=nil{return nil,errors.New("invalid database configuration")}
  if err:=databaseTransport(config.Host,config.TLSConfig,insecure);err!=nil{return nil,err}
@@ -126,6 +168,20 @@ func databaseWithoutHomeFiles(dsn string)string{
  const settings="passfile=&servicefile=&sslrootcert=&sslcert=&sslkey="
  if i:=strings.IndexByte(rest,'?');i>=0{return dsn[:start+i+1]+settings+"&"+dsn[start+i+1:]}
  return dsn+"?"+settings
+}
+
+// databaseURLMovesPassword tells whether the connection URL dsn holds a '@' after its user info, in its hosts or its
+// path. pgx ends the user info at the first '@' before the first '/', so a '@' or a '/' of a password that the URL
+// does not encode moves the rest of the password into the host name, which a DNS query sends to the resolver, or into
+// the database name, which the server names in its refusal (security review sec-46b, N2). It refuses before any
+// lookup; the URL encodes such a character as %40 or %2F.
+func databaseURLMovesPassword(dsn string)bool{
+ rest,isURL:=strings.CutPrefix(dsn,"postgresql://")
+ if !isURL{rest,isURL=strings.CutPrefix(dsn,"postgres://")}
+ if !isURL{return false}
+ if i:=strings.IndexAny(rest,"@/");i>=0&&rest[i]=='@'{rest=rest[i+1:]}
+ if i:=strings.IndexByte(rest,'?');i>=0{rest=rest[:i]}
+ return strings.ContainsRune(rest,'@')
 }
 
 func databaseLoopbackTestMode()(bool,error){
