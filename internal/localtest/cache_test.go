@@ -474,6 +474,14 @@ func TestPinnedRootReadsNoGoEnvFile(t *testing.T) {
 		if root, err := pinnedRoot(goTool()); err != nil || root != real {
 			t.Errorf("with GOTOOLCHAIN=go1.99.0, the pinned GOROOT is %q (%v), want %s", root, err, real)
 		}
+		// A GOROOT of the environment that names the planted root, whose bin is a link to the bin of the real root, so
+		// its bin/go is the same file as the go command: pinnedRoot drops GOROOT (security review of PR #44, N7).
+		t.Setenv("GOROOT", planted)
+		if root, err := pinnedRoot(goTool()); err != nil || root != real {
+			t.Errorf("with GOROOT=%s in the environment, the pinned GOROOT is %q (%v), want %s", planted, root, err, real)
+		}
+		t.Setenv("GOROOT", "")
+		os.Unsetenv("GOROOT")
 		// A go command whose GOROOT does not hold it as bin/go: a copy of the go command, which takes the GOROOT of
 		// its build or none.
 		lookedUp, err := exec.LookPath(goTool())
