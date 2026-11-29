@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -988,6 +989,434 @@ func TestSchemaOperationValidation(t *testing.T) {
 		spec.Password = "invalid"
 		if err := WithDatabaseOwner(context.Background(), Options{}, spec, callback); err == nil {
 			t.Fatal("invalid credential accepted")
+		}
+	})
+}
+
+// lifecycleServer gives the address of one PostgreSQL server of the version tests, by its variable. They run when
+// STEGO_REQUIRE_POSTGRES_VERSIONS=1; the host test then starts each server that no variable names
+// (localtest.PostgresVersionsEnv), and a missing server is a failure.
+func lifecycleServer(t *testing.T, variable string) string {
+	t.Helper()
+	if os.Getenv("STEGO_REQUIRE_POSTGRES_VERSIONS") != "1" {
+		t.Skip("set STEGO_REQUIRE_POSTGRES_VERSIONS=1 to run the version tests on three dedicated servers")
+	}
+	servers := map[string]string{
+		"STEGO_TEST_POSTGRES16_DSN":      os.Getenv("STEGO_TEST_POSTGRES16_DSN"),
+		"STEGO_TEST_POSTGRES_NEWEST_DSN": os.Getenv("STEGO_TEST_POSTGRES_NEWEST_DSN"),
+		"STEGO_TEST_POSTGRES15_DSN":      os.Getenv("STEGO_TEST_POSTGRES15_DSN"),
+	}
+	if servers[variable] == "" {
+		t.Fatal(variable + " is required")
+	}
+	return servers[variable]
+}
+
+// lifecycleKeys are the resource keys of the version tests.
+var lifecycleKeys = []DatabaseKey{{"stego-oc18", "plain"}, {"stego-oc18", "managed"}, {"stego-oc18", "old-server"}}
+
+// lifecycleRun is what one run of the whole lifecycle sent to its server.
+type lifecycleRun struct {
+	major      int
+	checksums  string
+	statements []string
+	startups   []map[string]string
+	admin      string
+	recorded   []string
+}
+
+// lifecycleFixture makes the provisioning account and its ledger database on the server of dsn through a direct
+// connection that the statement log does not see, and gives the account's options through a logging proxy.
+func lifecycleFixture(t *testing.T, ctx context.Context, dsn string, log *statementLog) (Options, *pgx.Conn, func(database string) *pgx.Conn) {
+	t.Helper()
+	direct := func(database string) *pgx.Conn {
+		t.Helper()
+		config, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if database != "" {
+			config.Database = database
+		}
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatal("fixture connection", safeError(ctx, "connect", err))
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	bootstrap := direct("")
+	password, err := NewDatabasePassword()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fixed names give the same statements on each server. Only the password verifiers differ.
+	admin, ledger := "stego_oc18_admin", "stego_oc18_ledger"
+	for _, q := range []string{
+		"CREATE ROLE " + quoted(admin) + " LOGIN NOSUPERUSER CREATEDB CREATEROLE PASSWORD '" + password + "'",
+		"CREATE DATABASE " + quoted(ledger) + " OWNER " + quoted(admin),
+		"REVOKE CONNECT ON DATABASE postgres,template1," + quoted(ledger) + " FROM PUBLIC",
+	} {
+		if _, err := bootstrap.Exec(ctx, q); err != nil {
+			t.Fatal("fixture SQL", safeError(ctx, "fixture", err))
+		}
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		config, _ := pgx.ParseConfig(dsn)
+		conn, err := pgx.ConnectConfig(cleanCtx, config)
+		if err != nil {
+			t.Error("cleanup connection failed")
+			return
+		}
+		defer conn.Close(cleanCtx)
+		// Only the names of this test: the ledger, the account, and the names of its keys.
+		statements := []string{"DROP DATABASE IF EXISTS " + quoted(ledger) + " WITH (FORCE)"}
+		roles := []string{}
+		for _, key := range lifecycleKeys {
+			names, _ := DatabaseNames(key)
+			statements = append(statements, "DROP DATABASE IF EXISTS "+quoted(names.Database)+" WITH (FORCE)")
+			roles = append(roles, names.Owner, names.User)
+		}
+		for _, name := range append(roles, admin) {
+			statements = append(statements, "DROP ROLE IF EXISTS "+quoted(name))
+		}
+		statements = append(statements, "GRANT CONNECT ON DATABASE postgres,template1 TO PUBLIC")
+		for _, q := range statements {
+			if _, err := conn.Exec(cleanCtx, q); err != nil {
+				t.Error("fixture cleanup failed", safeError(cleanCtx, "cleanup", err))
+			}
+		}
+	})
+	provisioner := sqlProxy(t, dsn, log)
+	provisioner.User, provisioner.Database, provisioner.Password = admin, ledger, password
+	return provisioner, bootstrap, direct
+}
+
+// runLifecycle runs the whole lifecycle once on the server of dsn: credential preparation, provisioning of a plain
+// and a managed-schema database, the ready check, a refused credential change, a repair that sets the login
+// credential again, and removal. It returns each statement that the lifecycle sent.
+func runLifecycle(t *testing.T, dsn string) lifecycleRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	log := &statementLog{}
+	provisioner, bootstrap, direct := lifecycleFixture(t, ctx, dsn, log)
+	run := lifecycleRun{admin: provisioner.User}
+	var version int
+	if err := bootstrap.QueryRow(ctx, "SELECT current_setting('server_version_num')::int, current_setting('data_checksums')").Scan(&version, &run.checksums); err != nil {
+		t.Fatal("server settings", err)
+	}
+	run.major = version / 10000
+	server, err := DatabaseServerIdentity(ctx, provisioner)
+	if err != nil {
+		t.Fatal("server identity", err)
+	}
+	provisioner.ServerIdentity = server
+	keys := lifecycleKeys[:2]
+	specs := []DatabaseSpec{}
+	for i, key := range keys {
+		prepared, err := PrepareDatabaseCredentials(ctx, provisioner, key)
+		if err != nil {
+			t.Fatal("credential preparation", err)
+		}
+		spec := DatabaseSpec{Key: key, Password: prepared.Password, ConnectionLimit: 8, ManagedSchema: i == 1}
+		if _, err = EnsureDatabase(ctx, provisioner, spec); err != nil {
+			t.Fatal("provisioning", key.Resource, err)
+		}
+		specs = append(specs, spec)
+	}
+	plain := specs[0]
+	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
+		t.Fatal("ready check", err)
+	}
+	changed := plain
+	changed.Password, _ = NewDatabasePassword()
+	if _, err = EnsureDatabase(ctx, provisioner, changed); !errors.Is(err, ErrDatabaseCredential) {
+		t.Fatal("a changed credential was accepted", err)
+	}
+	names, _ := DatabaseNames(plain.Key)
+	if _, err = bootstrap.Exec(ctx, "ALTER ROLE "+quoted(names.User)+" NOLOGIN"); err != nil {
+		t.Fatal("fixture SQL", err)
+	}
+	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
+		t.Fatal("repair", err)
+	}
+	rows, err := direct(provisioner.Database).Query(ctx, "SELECT o.rolname,u.rolname FROM stego_provisioning.resources r JOIN pg_catalog.pg_roles o ON o.oid=r.owner_oid JOIN pg_catalog.pg_roles u ON u.oid=r.login_oid WHERE r.scope='stego-oc18' ORDER BY r.resource")
+	if err != nil {
+		t.Fatal("ledger", err)
+	}
+	for rows.Next() {
+		var owner, login string
+		if err = rows.Scan(&owner, &login); err != nil {
+			t.Fatal(err)
+		}
+		run.recorded = append(run.recorded, owner, login)
+	}
+	if rows.Close(); rows.Err() != nil || len(run.recorded) != 4 {
+		t.Fatal("the ledger does not record the roles of both databases", rows.Err(), run.recorded)
+	}
+	for _, key := range keys {
+		if err = DeleteDatabase(ctx, provisioner, key); err != nil {
+			t.Fatal("removal", key.Resource, err)
+		}
+	}
+	run.statements, run.startups = log.snapshot()
+	return run
+}
+
+var verifierLiteral = regexp.MustCompile(`'SCRAM-SHA-256\$[^']*'`)
+
+// sqlStatements splits the text of one frontend message into its statements, outside quotes, with the password
+// verifiers replaced and the white space collapsed.
+func sqlStatements(text string) []string {
+	var out []string
+	var current strings.Builder
+	quote := rune(0)
+	for _, r := range text {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == ';':
+			out = append(out, current.String())
+			current.Reset()
+			continue
+		}
+		current.WriteRune(r)
+	}
+	out = append(out, current.String())
+	statements := []string{}
+	for _, s := range out {
+		s = strings.Join(strings.Fields(verifierLiteral.ReplaceAllString(s, "'<verifier>'")), " ")
+		if s != "" {
+			statements = append(statements, s)
+		}
+	}
+	return statements
+}
+
+var (
+	raisedOption  = regexp.MustCompile(`(?i)^(ALTER|CREATE) (ROLE|USER) .*\b(SUPERUSER|CREATEROLE|BYPASSRLS|REPLICATION)\b`)
+	serverControl = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\bALTER SYSTEM\b`),
+		regexp.MustCompile(`(?i)session_replication_role`),
+		regexp.MustCompile(`(?i)row_security|ROW LEVEL SECURITY|\b(CREATE|ALTER|DROP) POLICY\b`),
+		regexp.MustCompile(`(?i)\bEVENT TRIGGER\b`),
+	}
+	grantStatement = regexp.MustCompile(`(?i)^GRANT (.+?) TO (.+?)( WITH .*| GRANTED BY .*)?$`)
+)
+
+// authorityFindings gives each statement or startup parameter that disables a server control or raises the
+// authority of the provisioning account admin. The only grants to its own role that pass are the exact INHERIT and
+// SET membership grants of a role that the ledger recorded (ST-SUP-Q230, decided (a)).
+func authorityFindings(statements []string, startups []map[string]string, admin string, recorded []string) []string {
+	allowed := map[string]bool{}
+	for _, role := range recorded {
+		allowed["GRANT "+quoted(role)+" TO CURRENT_USER WITH INHERIT TRUE"] = true
+		allowed["GRANT "+quoted(role)+" TO CURRENT_USER WITH SET TRUE"] = true
+	}
+	own := map[string]bool{"CURRENT_USER": true, "CURRENT_ROLE": true, "SESSION_USER": true, "PUBLIC": true, strings.ToUpper(admin): true, strings.ToUpper(quoted(admin)): true}
+	var findings []string
+	for _, params := range startups {
+		for key, value := range params {
+			for _, control := range serverControl {
+				if control.MatchString(key) || control.MatchString(value) {
+					findings = append(findings, "startup parameter "+key)
+				}
+			}
+		}
+	}
+	for _, text := range statements {
+		for _, s := range sqlStatements(text) {
+			if raisedOption.MatchString(s) {
+				findings = append(findings, s)
+				continue
+			}
+			found := false
+			for _, control := range serverControl {
+				found = found || control.MatchString(s)
+			}
+			if found {
+				findings = append(findings, s)
+				continue
+			}
+			match := grantStatement.FindStringSubmatch(s)
+			if match == nil {
+				continue
+			}
+			for _, grantee := range strings.Split(match[2], ",") {
+				if own[strings.ToUpper(strings.TrimSpace(grantee))] && !allowed[s] {
+					findings = append(findings, s)
+					break
+				}
+			}
+		}
+	}
+	return findings
+}
+
+func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
+	t.Run("ST-SUP-RC19-OC18-T03 The lifecycle disables no server control and raises no authority", func(t *testing.T) {
+		// The check itself: each statement below is a finding, and only the two exact membership grants of a
+		// recorded role pass.
+		recorded := []string{"stego_r_owner", "stego_r_login"}
+		for _, s := range []string{
+			`GRANT "stego_r_owner" TO CURRENT_USER WITH ADMIN TRUE`,
+			`GRANT "stego_r_owner" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE`,
+			`GRANT "stego_r_owner" TO CURRENT_USER`,
+			`GRANT "stego_other" TO CURRENT_USER WITH INHERIT TRUE`,
+			`GRANT pg_read_all_data TO CURRENT_USER WITH INHERIT TRUE`,
+			`GRANT "stego_r_owner" TO "stego_oc18_admin" WITH SET TRUE`,
+			`GRANT "stego_r_owner" TO stego_oc18_admin WITH SET TRUE`,
+			`GRANT CONNECT ON DATABASE "stego_db" TO CURRENT_USER`,
+			`GRANT ALL ON SCHEMA public TO session_user`,
+			`GRANT CONNECT ON DATABASE "stego_db" TO "stego_r_login", PUBLIC`,
+			`ALTER SYSTEM SET fsync = off`,
+			`SET session_replication_role = replica`,
+			`SELECT pg_catalog.set_config('row_security','off',false)`,
+			`ALTER TABLE t DISABLE ROW LEVEL SECURITY`,
+			`CREATE POLICY p ON t USING (true)`,
+			`ALTER EVENT TRIGGER e DISABLE`,
+			`ALTER ROLE CURRENT_USER CREATEROLE`,
+			`ALTER ROLE "stego_r_login" SUPERUSER`,
+			`CREATE ROLE "stego_x" NOLOGIN BYPASSRLS`,
+			`ALTER USER "stego_r_owner" REPLICATION`,
+		} {
+			if findings := authorityFindings([]string{s}, nil, "stego_oc18_admin", recorded); len(findings) != 1 {
+				t.Fatalf("the check passes %q", s)
+			}
+		}
+		if findings := authorityFindings(nil, []map[string]string{{"options": "-c session_replication_role=replica"}}, "stego_oc18_admin", recorded); len(findings) != 1 {
+			t.Fatal("the check passes a startup parameter that disables a server control")
+		}
+		for _, s := range []string{
+			`GRANT "stego_r_owner" TO CURRENT_USER WITH INHERIT TRUE; GRANT "stego_r_owner" TO CURRENT_USER WITH SET TRUE`,
+			`GRANT CONNECT ON DATABASE "stego_db" TO "stego_r_login"`,
+			`CREATE ROLE "stego_r_owner" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`,
+		} {
+			if findings := authorityFindings([]string{s}, nil, "stego_oc18_admin", recorded); len(findings) != 0 {
+				t.Fatalf("the check refuses %q: %v", s, findings)
+			}
+		}
+		for _, variable := range []string{"STEGO_TEST_POSTGRES16_DSN", "STEGO_TEST_POSTGRES_NEWEST_DSN"} {
+			t.Run(variable, func(t *testing.T) {
+				run := runLifecycle(t, lifecycleServer(t, variable))
+				if findings := authorityFindings(run.statements, run.startups, run.admin, run.recorded); len(findings) != 0 {
+					t.Fatalf("PostgreSQL %d: the lifecycle disables a server control or raises its authority:\n%s", run.major, strings.Join(findings, "\n"))
+				}
+				// The log is complete: it holds both membership grants of each recorded role.
+				grants := map[string]int{}
+				for _, text := range run.statements {
+					for _, s := range sqlStatements(text) {
+						grants[s]++
+					}
+				}
+				for _, role := range run.recorded {
+					for _, option := range []string{"INHERIT", "SET"} {
+						if grants["GRANT "+quoted(role)+" TO CURRENT_USER WITH "+option+" TRUE"] != 1 {
+							t.Fatalf("PostgreSQL %d: the statement log misses the %s grant of %s", run.major, option, role)
+						}
+					}
+				}
+			})
+		}
+	})
+	t.Run("ST-SUP-RC19-OC18-T01 Every PostgreSQL server gets the same lifecycle statements", func(t *testing.T) {
+		sixteen := runLifecycle(t, lifecycleServer(t, "STEGO_TEST_POSTGRES16_DSN"))
+		newest := runLifecycle(t, lifecycleServer(t, "STEGO_TEST_POSTGRES_NEWEST_DSN"))
+		if sixteen.major != 16 || newest.major <= 16 {
+			t.Fatalf("the servers are PostgreSQL %d and %d, want 16 and the newest major version", sixteen.major, newest.major)
+		}
+		if sixteen.checksums == newest.checksums {
+			t.Fatal("the two servers have the same data_checksums setting, want different server settings")
+		}
+		normalize := func(run lifecycleRun) []string {
+			out := []string{}
+			for _, text := range run.statements {
+				out = append(out, strings.Join(sqlStatements(text), "; "))
+			}
+			return out
+		}
+		a, b := normalize(sixteen), normalize(newest)
+		if len(a) < 20 {
+			t.Fatalf("the statement log holds only %d statements", len(a))
+		}
+		for i := 0; i < len(a) || i < len(b); i++ {
+			if i >= len(a) || i >= len(b) || a[i] != b[i] {
+				left, right := "<none>", "<none>"
+				if i < len(a) {
+					left = a[i]
+				}
+				if i < len(b) {
+					right = b[i]
+				}
+				t.Fatalf("statement %d differs:\nPostgreSQL 16: %s\nPostgreSQL %d: %s", i, left, newest.major, right)
+			}
+		}
+		// The emitted code has one SQL path: no branch on a provider or a server version. The only version
+		// read is the refusal of a server below PostgreSQL 16 in the permission query of openProvision.
+		provider := regexp.MustCompile(`(?i)\b(rds|aurora|azure|cloudsql|cloud_sql|gcp|alloydb|neon|supabase|crunchy|aiven|heroku|timescale|citus|cockroach|yugabyte)\b|server_version|version\(\)`)
+		var versionReads int
+		for _, name := range []string{"client.go", "provision.go", "schema.go", "credentials.go"} {
+			source, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(string(source), "\n") {
+				for _, match := range provider.FindAllString(line, -1) {
+					if match != "server_version" || !strings.Contains(line, "current_setting('server_version_num')::int>=160000 FROM pg_catalog.pg_roles") {
+						t.Fatalf("%s branches on a provider or server version: %q", name, strings.TrimSpace(line))
+					}
+					versionReads++
+				}
+			}
+		}
+		if versionReads != 1 {
+			t.Fatalf("the emitted code reads the server version %d times, want once", versionReads)
+		}
+	})
+	t.Run("ST-SUP-RC19-OC18-T01 A PostgreSQL 15 server is refused before any statement that changes it", func(t *testing.T) {
+		dsn := lifecycleServer(t, "STEGO_TEST_POSTGRES15_DSN")
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		log := &statementLog{}
+		provisioner, bootstrap, direct := lifecycleFixture(t, ctx, dsn, log)
+		var version int
+		if err := bootstrap.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version); err != nil || version/10000 != 15 {
+			t.Fatal("the server is not PostgreSQL 15", version, err)
+		}
+		pw, _ := NewDatabasePassword()
+		key := lifecycleKeys[2]
+		refused := func(name string, err error) {
+			t.Helper()
+			if err == nil || !strings.Contains(err.Error(), "PostgreSQL 16 or later") {
+				t.Fatalf("%s on PostgreSQL 15: %v", name, err)
+			}
+		}
+		_, err := DatabaseServerIdentity(ctx, provisioner)
+		refused("DatabaseServerIdentity", err)
+		_, err = PrepareDatabaseCredentials(ctx, provisioner, key)
+		refused("PrepareDatabaseCredentials", err)
+		_, err = EnsureDatabase(ctx, provisioner, DatabaseSpec{Key: key, Password: pw, ConnectionLimit: 8})
+		refused("EnsureDatabase", err)
+		refused("DeleteDatabase", DeleteDatabase(ctx, provisioner, key))
+		statements, _ := log.snapshot()
+		if len(statements) != 4 {
+			t.Fatalf("the refused calls sent %d statements, want the permission query of each of the four", len(statements))
+		}
+		for _, s := range statements {
+			if !strings.HasPrefix(s, "SELECT rolcreatedb AND rolcreaterole AND NOT (rolsuper OR rolreplication OR rolbypassrls) AND current_setting('server_version_num')::int>=160000 ") {
+				t.Fatalf("a refused call sent a statement other than the permission query: %q", s)
+			}
+		}
+		var changed bool
+		if err := direct(provisioner.Database).QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='stego_provisioning') OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE starts_with(rolname,'stego_') AND rolname<>$1) OR EXISTS(SELECT 1 FROM pg_catalog.pg_database WHERE starts_with(datname,'stego_') AND datname<>$2)", provisioner.User, provisioner.Database).Scan(&changed); err != nil || changed {
+			t.Fatal("a refused call changed the PostgreSQL 15 server", err)
 		}
 	})
 }

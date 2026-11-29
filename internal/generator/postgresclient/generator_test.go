@@ -96,16 +96,28 @@ func testGeneratedPostgresClient(t *testing.T, pattern string) {
 		args = append(args, "-run", pattern)
 	}
 	commands = append(commands, append(args, "./..."))
+	env := localtest.PostgresEnv(t)
+	// The version tests of the lifecycle (ST-SUP-RC19-OC18-T01, T03) need three more servers; they run when asked.
+	versions := os.Getenv("STEGO_REQUIRE_POSTGRES_VERSIONS") == "1"
+	if versions {
+		env = append(env, localtest.PostgresVersionsEnv(t)...)
+	}
 	for _, args := range commands {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = dir
-		cmd.Env = localtest.GoEnv(localtest.PostgresEnv(t)...)
+		cmd.Env = localtest.GoEnv(env...)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("generated SQL client: %v\n%s", err, output)
 		}
 		if args[0] == "test" {
 			t.Logf("%s", output)
+			// A run that asks for the version tests fails when they skip, so a lost server address is not a pass.
+			// The parent test passes also when its subtests skip, so a skip of any of them is a failure too.
+			if versions && pattern == "" && (!strings.Contains(string(output), "--- PASS: TestDatabaseLifecycleOnEveryServer ") ||
+				strings.Contains(string(output), "--- SKIP: TestDatabaseLifecycleOnEveryServer")) {
+				t.Fatal("STEGO_REQUIRE_POSTGRES_VERSIONS=1, but the version tests of the lifecycle did not pass")
+			}
 		}
 	}
 	localtest.CheckSums(t, dir)

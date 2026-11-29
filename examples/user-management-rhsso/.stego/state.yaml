@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: d1778405d6f856cb5b4b0721f8b919e29b5e12bb7ace0d78bc452e13caf54ada
+    registry_content_sha256: 8a9ed679655c27da42b2024cb0fd93e99e305acbb87d11808c307bd037245433
     components:
         audit-log:
             version: 1.2.0
@@ -65,8 +65,8 @@ last_applied:
             version: 2.1.0
             sha: b29b2848da2274c2486d5cf6f9440b36e6d6b030a7b6936c786c6d92e2cbd779
         postgres-adapter:
-            version: 6.34.0
-            sha: e1aa6af903ac1d7574e5aed6c03a6ad65d213bdc8645f06a66c46360bcedd4dd
+            version: 6.35.0
+            sha: 335bd602bbd9f412e0f32d25f866acfba5092fc9393bf807fefa69599d08d4c9
         query:
             version: 1.9.0
             sha: 5974cd449253f4435fb8baa3285dc071c4c7c73db6801ef6b3ae1c3ff0155eed
@@ -196,8 +196,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: fc8936ea21821204d33f04daf91376ceb2be71791e1df883ab4aa096be3e46b3
-        architecture/index.html: d15aa29da85979320045c41e94a1fc3ef8c8df6814cbbd1dda37f37d4a41f0b9
+        architecture/architecture.json: c1a4d02013df66760d488c4cab2714efe7ca4451d77407db93e25ed8caa8092c
+        architecture/index.html: 20cca93c223d96e929366aac1392f7e330437b1b9fc6f753a47b18ba0af79ac3
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: 5b4c08fa7e27b8ccbfbb762e65ad27c7090cfd84ae97801034913ad3fe7a7147
         deploy/base/migration-job.yaml: 36986e81e704d8fd4d3b0f1ca0a382f709627ecf734d4a0e8caae21e884d6916
@@ -220,7 +220,7 @@ last_applied:
         deploy/platform-requirements.yaml: 539d70cd343c515a84275c4f8b04b3b3361bd921f581314885568531083d79a1
     archetype:
         name: rest-crud
-        version: 3.288.0
+        version: 3.290.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
             version: v0.215.0

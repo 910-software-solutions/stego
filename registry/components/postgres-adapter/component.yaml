@@ -54,7 +54,11 @@ name: postgres-adapter
 # 500 characters with no searchable setting, whose value can pass the 2000 bytes of a b-tree entry in UTF-8. A relax
 # with the item searchable drops the search index of its field in its step (ST-SUP-RC01-OC53, decision ST-DECL-Q50;
 # erp-demo G10).
-version: 6.34.0
+# Version 6.35.0 orders the page statements of the seal job, the relate job and the re-seal job by the uuid column
+# with its table name. A bare "id" is the text column of the select list, so PostgreSQL sorted the rows of a tenant as
+# text; the uuid column is in the order of the primary key, whose index gives the page with no sort (security review
+# sec-20d, I2).
+version: 6.35.0
 stage: ga
 output_namespace: internal/storage
 

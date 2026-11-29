@@ -255,12 +255,15 @@ func podSecurityLevel(p profile)string{if p.PodSecurity=="isolated-runtime"{retu
 
 // Ensure applies limits before it grants permissions. Each write checks the
 // existing owner. A conflict requires a new observation by the controller.
-// When an earlier call reached the binding step (the proof binding is present)
-// and a declared binding is absent, Ensure writes it again and returns
-// ErrPending, so that the caller observes the allocation again before use.
+// When the namespace existed before the call and the proof binding or a
+// declared binding is absent, Ensure writes it again and returns ErrPending,
+// so that the caller observes the allocation again before use. An interrupted
+// first allocation thus needs one more call.
 func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID string) error {
  p, owner, err := a.request(profileName, name, ownerID); if err != nil { return err }
  if err=a.checkExistingServiceAccountNames(ctx,p,name,ownerID,owner);err!=nil{return err}
+ _,namespaceCode,err:=a.client.Request(ctx,http.MethodGet,"/api/v1/namespaces/"+name,nil);if err!=nil{return err}
+ existed:=namespaceCode!=http.StatusNotFound
  meta := metadata(name, owner)
  meta["labels"].(kube.Object)["pod-security.kubernetes.io/enforce"] = podSecurityLevel(p)
  if len(p.ServiceAccounts)!=0{
@@ -290,10 +293,10 @@ func (a *Allocator) Ensure(ctx context.Context, profileName, name, ownerID strin
   peerName:=b.SubjectPrefix+strings.TrimPrefix(name,p.Prefix)
   if _,err=a.RequireServiceAccount(ctx,b.SubjectProfile,peerName,ownerID,b.ServiceAccount);err!=nil{return err}
  }
- rewritten:=false
+ rewritten:=existed&&!proofActive
  for i := range p.Bindings {
   collection, desired := a.bindingObject(p, name, i, owner)
-  rewritten=rewritten||(proofActive&&!present[collection+"/"+kube.String(desired,"metadata","name")])
+  rewritten=rewritten||(existed&&!present[collection+"/"+kube.String(desired,"metadata","name")])
   if _, err = a.client.Ensure(ctx, collection, desired, owner); err != nil { return err }
  }
  if err=a.sealIdentity(ctx,p,name,owner);err!=nil{return err}
