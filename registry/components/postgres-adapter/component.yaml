@@ -58,7 +58,16 @@ name: postgres-adapter
 # with its table name. A bare "id" is the text column of the select list, so PostgreSQL sorted the rows of a tenant as
 # text; the uuid column is in the order of the primary key, whose index gives the page with no sort (security review
 # sec-20d, I2).
-version: 6.35.0
+# Version 6.36.0 gives a failed connect of the pool of OpenDatabase as the error "database connection failed", with
+# ": SQLSTATE <code>" for a refusal by the server. The error keeps no part of the pgx error: not the pgx
+# configuration, which holds the password, not the user, database and host names, which a password that the URL does
+# not encode can fill, and not the message of the server. Its chain holds only a *pgconn.PgError with the SQLSTATE and
+# the errors of the standard library that class the cause, with no value of the connection. It refuses a connection
+# URL with a '@' after its user info before any lookup (security reviews sec-46 F1 F3, sec-46b N2; ST-SUP-RC01-OC13).
+# OpenDatabase opens only the schema owner pool of the browser backend; the pools of a service, which TenantConfig
+# gives to the runtime library's connectors tenant.Open, tenant.OpenOwner and pgconn.Listen, get the same error from
+# runtime v0.216.0 (tenant.ConnectFailure; sec-46b N1).
+version: 6.36.0
 stage: ga
 output_namespace: internal/storage
 
