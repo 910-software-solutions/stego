@@ -281,8 +281,9 @@ func goSQL(text string, claims bool, joiner string) sqlText {
 }
 
 // joinSQL writes the value of a Go join with the joiner between its operands and no SQL comments. With claims, a
-// comment can continue across each operand; else each run of literals between operands that are not literals is read
-// alone, so a comment ends at such an operand (security review sec-33b, F8).
+// comment can continue across each operand. Else the join is read two ways: whole, and in runs of literals between
+// operands that are not literals, so that a comment ends at such an operand (security review sec-33b, F8). A byte is
+// a comment only when both reads say so, because a quote that one run opens can end in a later run (sec-33c, F13).
 func joinSQL(s *sqlBuilder, parts []sqlPart, joiner string, claims bool) {
 	var joined sqlBuilder
 	var bounds [][2]int // the offsets in the joined text of each operand that is not a literal
@@ -301,29 +302,40 @@ func joinSQL(s *sqlBuilder, parts []sqlPart, joiner string, claims bool) {
 		s.at = append(s.at, joined.at...)
 		return
 	}
+	var seg strings.Builder
 	from := 0
 	for _, bound := range append(bounds, [2]int{len(text), len(text)}) {
-		s.b.WriteString(withoutSQLComments(text[from:bound[0]]))
-		s.b.WriteString(text[bound[0]:bound[1]])
+		seg.WriteString(withoutSQLComments(text[from:bound[0]]))
+		seg.WriteString(text[bound[0]:bound[1]])
 		from = bound[1]
 	}
+	whole, part := []byte(withoutSQLComments(text)), seg.String()
+	for k := range whole {
+		if whole[k] == ' ' {
+			whole[k] = part[k]
+		}
+	}
+	s.b.Write(whole)
 	s.at = append(s.at, joined.at...)
 }
 
-// dollarTag finds the start of a dollar quoted string of PostgreSQL, $$ or $tag$.
-var dollarTag = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
+// dollarTag finds the start of a dollar quoted string of PostgreSQL, $$ or $tag$. A byte 0x80 or more can be part of
+// a tag, as in PostgreSQL (security review sec-33c, F12).
+var dollarTag = regexp.MustCompile(`^\$(?:(?:[A-Za-z_]|[^\x00-\x7f])(?:[A-Za-z0-9_]|[^\x00-\x7f])*)?\$`)
 
-// isWordByte tells whether the byte can be part of a name of PostgreSQL.
+// isWordByte tells whether the byte can be part of a name of PostgreSQL. PostgreSQL takes each byte 0x80 or more in a
+// name (security review sec-33c, F12).
 func isWordByte(c byte) bool {
-	return c == '_' || c == '$' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+	return c >= 0x80 || c == '_' || c == '$' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
 }
 
 // withoutSQLComments gives SQL text with each byte of each block comment and each -- comment replaced by a space,
 // and each new line of a comment kept, so the text has the same length and the same lines; a comment that does not
 // end, ends at the end of the text. It reads the text as PostgreSQL does (security review sec-33b, F5): a -- or a /*
 // in a quoted string, a quoted name or a dollar quoted string ($$ ... $$ or $tag$ ... $tag$) is not a comment; in a
-// string with E before its quote, a backslash escapes the next byte, so \' does not end it; and block comments nest,
-// so a block comment ends at the */ of its own depth.
+// string with E before its quote, a backslash escapes the next byte, so \' does not end it; a doubled quote is a quote
+// in the string or the quoted name, also in an E string (security review sec-33c, F11); and block comments nest, so a
+// block comment ends at the */ of its own depth.
 func withoutSQLComments(text string) string {
 	b := []byte(text)
 	blank := func(from, to int) {
@@ -339,8 +351,10 @@ func withoutSQLComments(text string) string {
 		case c == '\'' || c == '"':
 			escapes := c == '\'' && i > 0 && (text[i-1] == 'E' || text[i-1] == 'e') && (i == 1 || !isWordByte(text[i-2]))
 			j := i + 1
-			for j < len(text) && text[j] != c {
-				if escapes && text[j] == '\\' {
+			for j < len(text) && (text[j] != c || j+1 < len(text) && text[j+1] == c) {
+				if text[j] == c {
+					j++
+				} else if escapes && text[j] == '\\' {
 					j++
 				}
 				j++
@@ -942,6 +956,12 @@ func TestStoreScans(t *testing.T) {
 			// of the two reads fails closed.
 			{"x.go", "a := \"SELECT id FROM q ORDER BY id LIMIT 10 FOR UPDATE SKIP LOC\" + \"KED\"\n", 1},
 			{"x.go", "a := `SELECT id FROM q ORDER BY id\n-- ` + \"\\nLIMIT 10 FOR UPDATE\"\n", 1},
+			// Security review sec-33c, F11: a doubled quote in an E string is a quote in the same string. F12: a byte
+			// 0x80 or more is part of a dollar tag. F13: a quote that a run of literals opens ends in a later run.
+			{"x.sql", "SELECT E'a'' \\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.go", "a := `SELECT E'a'' \\' -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE`\n", 1},
+			{"x.sql", "SELECT $é$ -- $é$, id FROM q ORDER BY id LIMIT 10 FOR UPDATE;\n", 1},
+			{"x.go", "a := \"SELECT 'a\" + x + \"b -- ', id FROM q ORDER BY id LIMIT 10 FOR UPDATE\"\n", 1},
 		} {
 			if faults, _ := claimFaults(newStoreText(row.name, row.text)); len(faults) != row.want {
 				t.Errorf("%s %q gives %d faults, want %d: %v", row.name, row.text, len(faults), row.want, faults)
@@ -1033,6 +1053,17 @@ func TestStoreScans(t *testing.T) {
 			{"x.sql", "SELECT x$y$ -- GRANT UPDATE ON stego_audit.audit_event TO app;\n", 0},
 			{"x.go", "a := `SELECT 1\n-- ` + \"\\nGRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
 			{"x.go", "a := `SELECT 1\n-- `; b := `GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			// Security review sec-33c, F11: a doubled quote in an E string is a quote in the same string. F12: a byte
+			// 0x80 or more is part of a name and of a dollar tag. F13: a quote, a block comment or a dollar quote that a
+			// run of literals between Go names opens can end in a later run.
+			{"x.sql", "SELECT E'a'' \\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.go", "a := `SELECT E'a'' \\' -- '; GRANT UPDATE ON stego_audit.audit_event TO app`\n", 1},
+			{"x.sql", "SELECT $é$ -- $é$; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.go", "a := \"SELECT $é$ -- $é$; GRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.sql", "SELECT 1 AS é$$, $$ -- $$; GRANT UPDATE ON stego_audit.audit_event TO app;\n", 1},
+			{"x.go", "a := \"SELECT 'a\" + x + \"b -- '; GRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
+			{"x.go", "a := \"SELECT '\" + x + \"/*'; GRANT UPDATE ON stego_audit.audit_event TO app; -- */\"\n", 1},
+			{"x.go", "a := \"SELECT $$\" + x + \" -- $$; GRANT UPDATE ON stego_audit.audit_event TO app\"\n", 1},
 		} {
 			if faults, _ := auditGrantFaults(newStoreText(row.name, row.text)); len(faults) != row.want {
 				t.Errorf("%s %q gives %d faults, want %d: %v", row.name, row.text, len(faults), row.want, faults)
