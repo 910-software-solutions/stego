@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -34,6 +35,7 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
@@ -125,6 +127,45 @@ func execAll(t *testing.T, db *sql.DB, statements ...string) {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("%.100s: %v", statement, err)
 		}
+	}
+}
+
+// hookLockWait is the longest time that a statement of runDDL waits for one lock.
+const hookLockWait = 50 * time.Millisecond
+
+// runDDL runs the DDL statements on db in one transaction under a short lock_timeout (hookLockWait), and runs them
+// again when a lock wait times out or ends in a deadlock, for at most 30 s. The running service holds locks on
+// public.audit_event and its partitions. A DROP TRIGGER on the partitioned table takes AccessExclusiveLock on the
+// partitions one at a time, so it can hold a later partition and wait for the current one, while a transaction of the
+// service holds the current partition and waits for the later one: PostgreSQL then cancels one of the two. On run
+// 46218527379 of PR #44 it cancelled the DROP TRIGGER ("deadlock detected"), so the trigger stayed, the CREATE of
+// the next check failed, and each later start logged it as a fault of the schema manifest. With the short wait the
+// transaction of the check gives its locks back before the deadlock check of the other transaction
+// (deadlock_timeout, 1 s) runs, so the service does not lose its transaction.
+func runDDL(db *sql.DB, statements ...string) error {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := func() error {
+			tx, err := db.Begin()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, err := tx.Exec(fmt.Sprintf("SET LOCAL lock_timeout = '%dms'", hookLockWait.Milliseconds())); err != nil {
+				return err
+			}
+			for _, statement := range statements {
+				if _, err := tx.Exec(statement); err != nil {
+					return fmt.Errorf("%.100s: %w", statement, err)
+				}
+			}
+			return tx.Commit()
+		}()
+		var pgErr *pgconn.PgError
+		if err == nil || !errors.As(err, &pgErr) || (pgErr.Code != "55P03" && pgErr.Code != "40P01") || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -983,11 +1024,29 @@ func TestWiring(t *testing.T) {
 		// SpiceDB serves it at its quantized revision (ST-SUP-RC35-OC13).
 		s.canProvision(t, listedOp)
 		failing := "org-d-" + short()
-		execAll(t, s.admin, `CREATE FUNCTION public.wiring_fail_hook() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+		// The hook is made and dropped by runDDL, which waits out the locks of the running service, and the drop runs
+		// also when the provision stops the check, so no later start finds the trigger.
+		if err := runDDL(s.admin, `CREATE FUNCTION public.wiring_fail_hook() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
 	IF NEW.tenant_id = '`+failing+`' THEN RAISE EXCEPTION 'the hook of the check fails'; END IF; RETURN NEW; END $f$`,
-			`CREATE TRIGGER wiring_fail_hook BEFORE INSERT ON public.audit_event FOR EACH ROW EXECUTE FUNCTION public.wiring_fail_hook()`)
+			`CREATE TRIGGER wiring_fail_hook BEFORE INSERT ON public.audit_event FOR EACH ROW EXECUTE FUNCTION public.wiring_fail_hook()`); err != nil {
+			t.Fatalf("make the fail hook: %v", err)
+		}
+		dropped := false
+		dropHook := func() error {
+			dropped = true
+			return runDDL(s.admin, `DROP TRIGGER wiring_fail_hook ON public.audit_event`, `DROP FUNCTION public.wiring_fail_hook()`)
+		}
+		t.Cleanup(func() {
+			if !dropped {
+				if err := dropHook(); err != nil {
+					t.Errorf("drop the fail hook: %v", err)
+				}
+			}
+		})
 		got := s.provision(&listedOp, failing, "k-"+uuid.NewString())
-		execAll(t, s.admin, `DROP TRIGGER wiring_fail_hook ON public.audit_event`, `DROP FUNCTION public.wiring_fail_hook()`)
+		if err := dropHook(); err != nil {
+			t.Fatalf("drop the fail hook: %v", err)
+		}
 		if got.status != http.StatusInternalServerError {
 			t.Errorf("the provision whose hook fails answered %d %s, want 500", got.status, got.body)
 		}
