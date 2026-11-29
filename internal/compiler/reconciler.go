@@ -294,6 +294,12 @@ type FillCheck struct {
 	RuntimeProxy func(stage string) (string, error)
 	// FillModules are the modules that the declaration lets fills import.
 	FillModules []string
+	// Go is the go command that the fill digest lists the packages of a fill with, to find the local fill modules
+	// that the fill reaches, such as the selected SDK of stego build; "" for the go command of the fill check.
+	Go string
+	// ModuleCache is the module cache that stego build download recorded, which the fill digest takes the modules
+	// from, offline, when it lists the packages of a fill; "" for the module cache of the host, offline.
+	ModuleCache string
 	// CommandFills are the fills that the commands of the declaration name, with the import path of the command
 	// slot contract, whose import closure the qualifier checks (ST-SUP-RC32-OC03).
 	CommandFills []CommandFill

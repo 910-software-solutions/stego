@@ -1364,7 +1364,7 @@ func TestCheckBuildFillsGeneratedTree(t *testing.T) {
 		return dir
 	}
 	t.Run(t12+": the generated folder of the example is accepted", func(t *testing.T) {
-		if err := checkBuildFills(project(t)); err != nil {
+		if err := checkBuildFills(project(t), "go", ""); err != nil {
 			t.Fatalf("the source check refused the example with no fills folder: %v", err)
 		}
 	})
@@ -1373,7 +1373,7 @@ func TestCheckBuildFillsGeneratedTree(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "out", "internal", "api", "stub.s"), []byte("x\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		err := checkBuildFills(dir)
+		err := checkBuildFills(dir, "go", "")
 		if err == nil || !strings.Contains(err.Error(), `the generated package "out/internal/api" holds "stub.s", which is not a Go file`) {
 			t.Fatalf("the source check gave %v, want a refusal of out/internal/api/stub.s", err)
 		}
@@ -1383,7 +1383,7 @@ func TestCheckBuildFillsGeneratedTree(t *testing.T) {
 		if err := os.Remove(filepath.Join(dir, ".stego", "state.yaml")); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkBuildFills(dir); err == nil || !strings.Contains(err.Error(), "no complete generation state") {
+		if err := checkBuildFills(dir, "go", ""); err == nil || !strings.Contains(err.Error(), "no complete generation state") {
 			t.Fatalf("the source check gave %v, want a refusal of the missing state", err)
 		}
 	})
