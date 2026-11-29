@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,16 +18,18 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const privateMarker = "pw-MARK-7f3"
-
 func TestNoPrivateValueLeavesTheDatabaseCode(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC13-T01 No credential reaches a log, a metric or an error of the emitted database code", testNoCredentialLeavesTheDatabaseCode)
 }
 
+// unencodedURL is the fixed error of a connection URL with a character that it does not encode.
+const unencodedURL = "invalid database configuration: the connection URL holds a character that it does not encode"
+
 // testNoCredentialLeavesTheDatabaseCode opens the pool with the marker in its password, runs one read with a log
 // handler and a telemetry stand-in that record everything, and looks for the marker in each log record, each
 // telemetry record and each value that an error of the chain holds. It does this for a password that the server
-// refuses, for a password that the URL does not encode, and for a connection string that does not parse.
+// refuses, for a password that the URL does not encode, for a connection string that does not parse, for a server
+// that names the database in its refusal, for a closed port and for a server that does not answer in time.
 func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -43,7 +45,7 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 	refused := *target
 	refused.User = url.UserPassword(target.User.Username(), privateMarker)
 	t.Run("a password that the server refuses", func(t *testing.T) {
-		err := privateValueRun(t, refused.String())
+		err := privateValueRun(t, refused.String(), 15*time.Second)
 		var answer *pgconn.PgError
 		if !errors.As(err, &answer) || answer.Code != "28P01" {
 			t.Fatalf("the open did not fail on the refused password: %v", err)
@@ -54,12 +56,26 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 			t.Errorf("the error text names the user %s: %q", user, err.Error())
 		}
 	})
-	t.Run("a password with a slash that the URL does not encode", func(t *testing.T) {
-		// url.Parse reads the user and the start of the password as the host and its port, and the rest of the
-		// password, with the real host, as the database name.
-		unencoded := "postgres://" + target.Host + "/" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable"
-		if privateValueRun(t, unencoded) == nil {
-			t.Fatal("the server accepted the connection; the test needs a server that checks passwords")
+	t.Run("a password with a slash or an @ that the URL does not encode", func(t *testing.T) {
+		// pgx ends the user info at the first '@' before the first '/'. With a '/' in the password it reads the user
+		// and the start of the password as the host and its port, and the rest of the password, with the real host,
+		// as the database name. With a '@' in the password it reads the rest of the password as the host name, which
+		// a DNS query sends to the resolver (security review sec-46b, N2). The URL is refused before any lookup.
+		for _, unencoded := range []string{
+			"postgres://" + target.Host + "/" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable",
+			"postgres://postgres:x@" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable",
+			"postgres://postgres:x@" + privateMarker + "/y@" + target.Host + "/postgres?sslmode=disable",
+		} {
+			err := privateValueRun(t, unencoded, 15*time.Second)
+			if err == nil || err.Error() != unencodedURL {
+				t.Errorf("the open gave %v, want the fixed error %s", err, unencodedURL)
+			}
+		}
+		// The same characters encoded, and a '@' in the query, are a valid URL.
+		encoded := *target
+		encoded.User = url.UserPassword(target.User.Username(), privateMarker+"/@")
+		if err := privateValueRun(t, encoded.String(), 15*time.Second); err == nil || err.Error() != "database connection failed: SQLSTATE 28P01" {
+			t.Errorf("the open with the encoded password gave %v, want the refusal of the password", err)
 		}
 	})
 	t.Run("a connection string that does not parse", func(t *testing.T) {
@@ -67,17 +83,52 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 		query.Set("connect_timeout", "abc")
 		malformed := refused
 		malformed.RawQuery = query.Encode()
-		err := privateValueRun(t, malformed.String())
+		err := privateValueRun(t, malformed.String(), 15*time.Second)
 		if err == nil || err.Error() != "invalid database configuration" {
 			t.Fatalf("the open gave %v, want the fixed error invalid database configuration", err)
 		}
 	})
+	t.Run("a server that names the database in its refusal", func(t *testing.T) {
+		// A server whose pg_hba.conf names its databases refuses another database with SQLSTATE 28000 and a message
+		// that names the user and the database (security review sec-46b, N2). The stand-in answers so; the real server
+		// refuses a database that it does not have with 3D000 and a message that names it. The database name stands
+		// for a password that the URL moved there.
+		hba := privateServer(t, func(conn net.Conn, settings map[string]string) {
+			privateRefusal(conn, "28000", fmt.Sprintf("no pg_hba.conf entry for host \"127.0.0.1\", user %q, database %q, no encryption", settings["user"], settings["database"]))
+		})
+		for address, code := range map[string]string{hba: "28000", target.Host: "3D000"} {
+			named := *target
+			named.Host, named.Path = address, "/"+privateMarker
+			err := privateValueRun(t, named.String(), 15*time.Second)
+			var answer *pgconn.PgError
+			if !errors.As(err, &answer) || answer.Code != code || err.Error() != "database connection failed: SQLSTATE "+code {
+				t.Errorf("the open gave %v, want the refusal with SQLSTATE %s", err, code)
+			}
+		}
+	})
+	t.Run("a closed port", func(t *testing.T) {
+		// No server answers, so the chain holds no PgError; the error still holds no pgx error and no text of it.
+		closed := *target
+		closed.Host = privateClosedPort(t)
+		err := privateValueRun(t, closed.String(), 15*time.Second)
+		if err == nil || err.Error() != "database connection failed" {
+			t.Fatalf("the open gave %v, want the fixed error database connection failed", err)
+		}
+	})
+	t.Run("a server that does not answer before the deadline of the caller", func(t *testing.T) {
+		silent := *target
+		silent.Host = privateServer(t, func(conn net.Conn, _ map[string]string) { time.Sleep(3 * time.Second) })
+		err := privateValueRun(t, silent.String(), 300*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the open gave %v, want the end of the deadline of the caller", err)
+		}
+	})
 }
 
-// privateValueRun opens the pool for dsn and runs one read, and fails the test when the marker reaches a log record,
-// a telemetry record or a value that an error of the chain holds, or when the chain holds a pgx error that keeps
-// the connection settings. It gives the error of the open or of the read.
-func privateValueRun(t *testing.T, dsn string) error {
+// privateValueRun opens the pool for dsn and runs one read within timeout, and fails the test when the marker
+// reaches a log record, a telemetry record or a value that an error of the chain holds, or when the chain holds a
+// pgx error that keeps the connection settings. It gives the error of the open or of the read.
+func privateValueRun(t *testing.T, dsn string, timeout time.Duration) error {
 	t.Helper()
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -92,90 +143,17 @@ func privateValueRun(t *testing.T, dsn string) error {
 	pool, err := OpenDatabase(dsn)
 	if err == nil {
 		defer pool.Close()
-		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), tracing.Key{}, "owner"), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), tracing.Key{}, "owner"), timeout)
 		defer cancel()
 		var one int
 		err = pool.QueryRowContext(ctx, "SELECT 1").Scan(&one)
 	}
-	var connect *pgconn.ConnectError
-	if errors.As(err, &connect) {
-		t.Errorf("the error chain holds a *pgconn.ConnectError, whose Config holds the password: %T", err)
-	}
-	var parse *pgconn.ParseConfigError
-	if errors.As(err, &parse) {
-		t.Errorf("the error chain holds a *pgconn.ParseConfigError, whose ConnString holds the password: %T", err)
-	}
-	texts := errorTexts(err)
+	var events []string
 	for len(tracing.Events) > 0 {
-		texts = append(texts, fmt.Sprintf("%#v", <-tracing.Events))
+		events = append(events, fmt.Sprintf("%#v", <-tracing.Events))
 	}
-	texts = append(texts, logs.String())
-	for _, text := range texts {
-		if strings.Contains(text, privateMarker) {
-			t.Errorf("the credential reached the output of the database code: %q", strings.ReplaceAll(text, privateMarker, "<marker>"))
-		}
+	for _, fault := range privateChainFaults(err, append(events, logs.String())...) {
+		t.Error(fault)
 	}
 	return err
-}
-
-// errorTexts gives the text of err and of each error that it wraps, with each string that their fields hold,
-// exported or not.
-func errorTexts(err error) []string {
-	if err == nil {
-		return nil
-	}
-	texts := []string{err.Error(), fmt.Sprintf("%+v", err)}
-	texts = append(texts, valueStrings(reflect.ValueOf(err), map[uintptr]bool{}, 0)...)
-	switch wrapped := err.(type) {
-	case interface{ Unwrap() error }:
-		texts = append(texts, errorTexts(wrapped.Unwrap())...)
-	case interface{ Unwrap() []error }:
-		for _, inner := range wrapped.Unwrap() {
-			texts = append(texts, errorTexts(inner)...)
-		}
-	}
-	return texts
-}
-
-// valueStrings gives each string that v holds, through pointers, interfaces, structs, slices and maps, to a depth
-// of 8. It reads fields that are not exported too, and visits each pointer once.
-func valueStrings(v reflect.Value, seen map[uintptr]bool, depth int) []string {
-	if !v.IsValid() || depth > 8 {
-		return nil
-	}
-	switch v.Kind() {
-	case reflect.String:
-		return []string{v.String()}
-	case reflect.Pointer:
-		if v.IsNil() || seen[v.Pointer()] {
-			return nil
-		}
-		seen[v.Pointer()] = true
-		return valueStrings(v.Elem(), seen, depth+1)
-	case reflect.Interface:
-		return valueStrings(v.Elem(), seen, depth+1)
-	case reflect.Struct:
-		var texts []string
-		for i := range v.NumField() {
-			texts = append(texts, valueStrings(v.Field(i), seen, depth+1)...)
-		}
-		return texts
-	case reflect.Slice, reflect.Array:
-		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
-			return []string{string(v.Bytes())}
-		}
-		var texts []string
-		for i := range v.Len() {
-			texts = append(texts, valueStrings(v.Index(i), seen, depth+1)...)
-		}
-		return texts
-	case reflect.Map:
-		var texts []string
-		for _, key := range v.MapKeys() {
-			texts = append(texts, valueStrings(key, seen, depth+1)...)
-			texts = append(texts, valueStrings(v.MapIndex(key), seen, depth+1)...)
-		}
-		return texts
-	}
-	return nil
 }

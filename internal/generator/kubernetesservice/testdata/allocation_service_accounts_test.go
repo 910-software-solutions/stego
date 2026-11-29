@@ -424,6 +424,11 @@ func TestAllocationServiceAccountPeerNamespaceRecovery(t *testing.T) {
 	if err := a.Ensure(ctx, "jobs", "jobs-12345678", "owner-1"); !errors.Is(err, ErrPending) {
 		t.Fatal("absent source namespace was accepted", err)
 	}
+	// The cluster bindings of the deleted namespace are still there, so the new
+	// namespace is no first allocation: the call is pending once (sec-45 L1).
+	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); !errors.Is(err, ErrPending) {
+		t.Fatal("a namespace written again next to its old cluster bindings must be observed", err)
+	}
 	if err := a.Ensure(ctx, "tenant", "tenant-12345678", "owner-1"); err != nil {
 		t.Fatal(err)
 	}
