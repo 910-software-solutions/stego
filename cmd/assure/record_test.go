@@ -895,6 +895,11 @@ func TestSuitesJob(t *testing.T) {
 		// The test runs the step of each part with a stand-in go that writes its arguments (and one package for go
 		// list), adds the -timeout values of the go test runs that run tests, and expects the sum and listMargin to
 		// end before the step's timeout. The go list and go test -list runs use the test builds in the build cache.
+		// go test -timeout applies to each package's test binary, not to the run, and does not count the build.
+		// So the sum bounds the step only for runs that each have one test package with a cached build, as the
+		// assure part has (internal/assure and cmd/assure have one test package each). For a run of many packages
+		// (the parts rest and generators) the check holds each package under the step, not the run: those
+		// packages together can take longer, and the cancelled step then fails the join closed.
 		const listMargin = 3 * time.Minute
 		tests := readWorkflow(t).Jobs["tests"]
 		var step workflowStep
