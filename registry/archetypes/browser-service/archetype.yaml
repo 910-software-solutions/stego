@@ -7,8 +7,8 @@ version: 1.303.0
 # of that folder at the version. A new runtime version moves it in a new archetype version.
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
-  version: v0.219.0
-  sum: h1:LqiGAdHiTKbvoDuGPXdGQWp8pU/fANGXdcUndHzlpbI=
+  version: v0.220.0
+  sum: h1:XMyD72Ed4sMKcEwe3RNRfSDpkFI2cGd4mvRcqddB8l8=
 components:
   - postgres-adapter
   - domain-probe
