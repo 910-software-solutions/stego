@@ -336,23 +336,50 @@ type fixture struct {
 	// Authz-Revocation-Location that the API answers.
 	hold, held         chan struct{}
 	revocationLocation string
+	// revocationState, when set, is the state of each revocation that the status route of the test API answers to
+	// the session, with 200; when it is empty, the route answers 404, as for a revocation that another user made.
+	// While it is pending, a request with Authz-Revocation-After and wait=0 answers 404, as the read that the API
+	// runs before the grants of the write exist does (decision ST-SUP-Q238).
+	revocationState string
+	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
+	// line, and not with a timeout of the package.
+	done chan struct{}
 }
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	db := database(t)
 	migrate(t, db)
-	f := &fixture{db: db, oidc: provider(t), status: 201}
+	f := &fixture{db: db, oidc: provider(t), status: 201, done: make(chan struct{})}
 	f.upstream = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.requests = append(f.requests, r.Header.Clone())
 		f.paths = append(f.paths, r.URL.RequestURI())
 		status := f.status
-		hold, held, revocationLocation := f.hold, f.held, f.revocationLocation
+		hold, held, revocationLocation, revocationState := f.hold, f.held, f.revocationLocation, f.revocationState
 		f.mu.Unlock()
+		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
+			if revocationState == "" {
+				http.Error(w, "not found", 404)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"`+id+`","state":"`+revocationState+`"}`)
+			return
+		}
+		if revocationState == "pending" && r.Header.Get("Authz-Revocation-After") != "" && r.Header.Get("Prefer") == "wait=0" {
+			http.Error(w, "not found", 404)
+			return
+		}
 		if hold != nil && r.Header.Get("Authz-Revocation-After") != "" && r.Header.Get("Prefer") != "wait=0" {
-			held <- struct{}{}
-			<-hold
+			select {
+			case held <- struct{}{}:
+			case <-f.done:
+			}
+			select {
+			case <-hold:
+			case <-f.done:
+			}
 		}
 		if revocationLocation == "" {
 			revocationLocation = "/authz/revocations/0b8a9f1e-3c55-4c1e-9d55-6c3a0f6f7a10"
@@ -370,6 +397,7 @@ func setup(t *testing.T) *fixture {
 		io.WriteString(w, `{"id":"record-1","name":"one"}`)
 	}))
 	t.Cleanup(f.upstream.Close)
+	t.Cleanup(func() { close(f.done) })
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		t.Fatal(err)

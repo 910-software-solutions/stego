@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,9 +128,19 @@ func errorCodes(config map[string]any) ([]string, error) {
 			codes = append(codes, code)
 		}
 	}
+	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
+	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
+	if !slices.Contains(codes, revocationPendingCode) {
+		codes = append(codes, revocationPendingCode)
+	}
 	sort.Strings(codes)
 	return codes, nil
 }
+
+// revocationPendingCode is the problem code of the answer 503 of a request over a waiter limit whose revocation is
+// still pending (decision ST-SUP-Q238 (b)).
+const revocationPendingCode = "revocation_pending"
+
 func raw(v any) (schema, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -299,7 +310,52 @@ func compile(ctx gen.Context) (compiled, error) {
 			}
 		}
 	}
+	// The contract is valid. Only now does the generator change it, in a step of its own, so that checkSchema only
+	// reads (infra review of PR #25).
+	for _, s := range c.Models {
+		dropPatterns(s)
+	}
+	for _, o := range c.Operations {
+		for _, p := range o.Parameters {
+			dropPatterns(p.Schema)
+		}
+		dropPatterns(o.Body)
+		for _, s := range o.Responses {
+			dropPatterns(s)
+		}
+	}
 	return c, nil
+}
+
+// dropPatterns removes each pattern from a schema that checkSchema accepted, and from each schema in it. A pattern of
+// a string field is a field attribute of the declaration, which the service checks (walkthrough 29, TS-PATTERN). The
+// client does not check it: the client would run each pattern of the document in the browser, and a pattern such as
+// (a+)+$ takes exponential time on some values. So the contract of the client holds no pattern, and no code of the
+// client reads one. The OpenAPI loader refuses a pattern that is not a string. checkSchema limits the depth, and a
+// reference is a model, which the caller gives on its own.
+func dropPatterns(s schema) {
+	if s == nil {
+		return
+	}
+	if _, ok := s["$ref"].(string); ok {
+		return
+	}
+	delete(s, "pattern")
+	for _, key := range []string{"allOf", "oneOf", "anyOf"} {
+		if values, ok := s[key].([]any); ok {
+			for _, v := range values {
+				dropPatterns(child(v))
+			}
+		}
+	}
+	if props, ok := s["properties"].(map[string]any); ok {
+		for _, v := range props {
+			dropPatterns(child(v))
+		}
+	}
+	for _, key := range []string{"items", "additionalProperties"} {
+		dropPatterns(child(s[key]))
+	}
 }
 func keys[T any](m map[string]T) []string {
 	out := make([]string, 0, len(m))
@@ -366,14 +422,6 @@ func checkSchema(s schema, models map[string]schema, depth int) error {
 				return fmt.Errorf("TypeScript constraint %q requires an explicit matching type", key)
 			}
 		}
-	}
-	if _, present := s["pattern"]; present {
-		// A pattern of a string field is a field attribute of the declaration, which the service checks (walkthrough
-		// 29, TS-PATTERN). The client does not check it: the client would run each pattern of the document in the
-		// browser, and a pattern such as (a+)+$ takes exponential time on some values. The generator removes the
-		// pattern from the contract of the client, so no code of the client reads it. The OpenAPI loader refuses a
-		// pattern that is not a string.
-		delete(s, "pattern")
 	}
 	if format, ok := s["format"].(string); ok {
 		switch format {

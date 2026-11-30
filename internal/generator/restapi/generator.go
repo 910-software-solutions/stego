@@ -3453,7 +3453,51 @@ func revocationHeaders(method string, op openAPIOperation) openAPIOperation {
 	if _, ok := op.Responses["400"]; !ok {
 		op.Responses["400"] = openAPIResponse{Description: "Bad request: the " + revocationAfterHeader + " header is not the identity of a revocation, or the request is not valid"}
 	}
+	addRevocationPending(op.Responses)
 	return op
+}
+
+// The waiter limits of the runtime (ST-SUP-RP06-LC24, ST-SUP-RP06-LC26) that the answer of a call over a limit
+// names: the defaults of authz.DefaultWaiters, authz.DefaultTenantWaiters and authz.DefaultPrincipalWaiters, and
+// authz.SharedWaitCallers. A test reads them in the source of the runtime.
+const (
+	defaultWaiters          = 100
+	defaultTenantWaiters    = 10
+	defaultPrincipalWaiters = 4
+	sharedWaitCallers       = 16
+)
+
+// revocationPendingDescription is the description of the answer 503 revocation_pending of a request that names a
+// revocation in Authz-Revocation-After (decision ST-SUP-Q238 (b), (d)).
+var revocationPendingDescription = "Service unavailable. With the problem code revocation_pending: the revocation that " +
+	revocationAfterHeader + " names was still pending, and the request did not wait for it because the service " +
+	"already waits for as many revocations as its waiter limits let it (by default " + fmt.Sprint(defaultWaiters) +
+	" waits in all, " + fmt.Sprint(defaultTenantWaiters) + " of one tenant and " + fmt.Sprint(defaultPrincipalWaiters) +
+	" of one caller; the requests of one caller for one revocation share one wait, at most " +
+	fmt.Sprint(sharedWaitCallers) + " of them). The request did not run, so the " +
+	"answer is not final: send it again after Retry-After (1 second). " + revocationHeader + " is pending, or unknown " +
+	"for a revocation that the caller did not make. Without this code, the database or the authorization provider " +
+	"could not serve the request now; send it again after Retry-After."
+
+// addRevocationPending adds the answer 503 revocation_pending, with its headers Retry-After and Authz-Revocation, to
+// the responses of an operation that takes Authz-Revocation-After (decision ST-SUP-Q238 (b), (d)).
+func addRevocationPending(responses map[string]openAPIResponse) {
+	response := responses["503"]
+	if response.Description == "" {
+		response.Description = revocationPendingDescription
+	} else {
+		response.Description += "; or " + revocationPendingDescription
+	}
+	headers := make(map[string]openAPIHeader, len(response.Headers)+2)
+	for name, header := range response.Headers {
+		headers[name] = header
+	}
+	headers["Retry-After"] = openAPIHeader{Description: "The seconds after which to send the request again: 1 for revocation_pending",
+		Schema: openAPISchema{Type: "integer"}}
+	headers[revocationHeader] = openAPIHeader{Description: "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+		Schema: openAPISchema{Type: "string", Enum: []string{"pending", "unknown"}}}
+	response.Headers = headers
+	responses["503"] = response
 }
 
 // revocationStatusOperation is the operation of the revocation status route (ST-SUP-RC29-OC17, ST-SUP-RC29-OC19).

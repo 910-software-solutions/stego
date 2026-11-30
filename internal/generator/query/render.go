@@ -848,8 +848,9 @@ const awaitWriteSource = `// awaitWrite waits, after the verifier and before nex
 // caller's own write that the request names in Authz-Revocation-After, at most the wait of Prefer: wait=N and the
 // wait cap, through AwaitWrite of the query runtime (ST-SUP-RP11-LC21, ST-SUP-RC33-OC10). It answers the state in
 // Authz-Revocation, a value that is not the identity of a revocation with 400, a client that went away during the
-// wait with nothing, and any other failure with 500. A request with no verified identity goes to next, which answers
-// it 401.
+// wait with nothing, a call over a waiter limit whose revocation is still pending with 503 revocation_pending and
+// Retry-After: 1 (decision ST-SUP-Q238 (b)), and any other failure with 500. A request with no verified identity goes
+// to next, which answers it 401.
 func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := authn.FromContext(r.Context())
@@ -877,6 +878,13 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			if r.Context().Err() != nil {
 				// The client went away during the wait: no one reads the answer, and it is no internal error of
 				// the service (review of PR #428, L1).
+				return
+			}
+			if errors.Is(err, query.ErrRevocationPending) {
+				// Over a waiter limit, the revocation is still pending: the read would answer as if the write had
+				// not happened, so the client reads again after Retry-After (decision ST-SUP-Q238 (b)).
+				otel.SetErrorCode(r.Context(), query.ErrorCodeRevocationPending)
+				h.cfg.Runtime.WriteProblem(w, http.StatusServiceUnavailable, query.ErrorCodeRevocationPending)
 				return
 			}
 			// The completion log of the request holds the fixed code, never the error text (ST-SUP-RP03-LC12).

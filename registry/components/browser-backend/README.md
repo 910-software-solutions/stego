@@ -288,9 +288,16 @@ second less than the request timeout of the API prefix: the API prefix sends
 `wait=4` when the browser gives no wait or a longer one. At most 4 such
 requests wait at one time for the whole service, shared among the APIs, so
 that they never take the capacity of the other requests, and one session
-waits in at most one of them. A request past either limit is not refused: it
-goes to the API with `wait=0`, so it reads the state of the revocation once and
-does not wait.
+waits for at most one revocation at one time. The requests of one session for
+one revocation, such as the reads that a page sends at once after a create,
+share one wait, at most 6 of them. A request past these limits is not sent
+with `wait=0` while its revocation is pending, because its read would not show
+the write yet, such as a 404 for the new object. The API prefix reads the
+state of the revocation once and answers `503` with `Retry-After: 1`, the
+problem code `revocation_pending` and `Authz-Revocation: pending`, or
+`unknown` for a revocation that the session did not make. Send the request
+again after `Retry-After`. A revocation that is complete goes on to the API
+at once.
 
 The API prefix returns to the browser only the API response headers
 `Content-Type`, `ETag`, `Retry-After`, `Idempotent-Replayed`,

@@ -72,6 +72,19 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 			// A '@' and then a '?' in the password of a URL with user info: pgx reads the rest of the password as the
 			// host name, and the '@' after it is in the query (security review sec-62, L1).
 			"postgres://app:Xy@" + privateMarker + "-k9.invalid?Qz@db.example.com/app?application_name=a&sslmode=verify-full",
+			// A '?' or a '#' before the first '@': pgx reads the password of the query or the fragment as user info
+			// and the rest of it as the host name, with no '/' (check of PR #62) and with a '/' after the moved host
+			// (security review sec-65, L1).
+			"postgres://" + target.Host + "?password=" + privateMarker + "@" + privateMarker + "-k9.invalid?sslmode=verify-full",
+			"postgres://" + target.Host + "#" + privateMarker + "@" + privateMarker + "-k9.invalid?sslmode=verify-full",
+			"postgres://db.example.com?password=Ab@" + privateMarker + "-k9.invalid/Zz?sslmode=verify-full",
+			"postgres://db.example.com#" + privateMarker + "@" + privateMarker + "-k9.invalid/db?sslmode=verify-full",
+			"postgres://h1,h2?password=" + privateMarker + "@cret/db",
+			"postgres://[::1]?password=" + privateMarker + "@cret/db",
+			"postgres://db.example.com:5432?password=Ab@" + privateMarker + "-k9.invalid:99/Zz",
+			// A '?' and a '#' in the password of a URL with user info and a path: pgx keeps them in the password, but
+			// the URL must encode them as %3F and %23 (ST-SUP-RC01-OC01-T02; security review sec-65, L1).
+			"postgres://" + target.User.Username() + ":" + privateMarker + "?a#b@" + target.Host + target.Path + "?" + target.RawQuery,
 		} {
 			err := privateValueRun(t, unencoded, 15*time.Second)
 			if err == nil || err.Error() != unencodedURL {
@@ -80,7 +93,7 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 		}
 		// The same characters encoded, and an encoded '@' (%40) in the query, are a valid URL.
 		encoded := *target
-		encoded.User = url.UserPassword(target.User.Username(), privateMarker+"/@")
+		encoded.User = url.UserPassword(target.User.Username(), privateMarker+"/@?a#b")
 		encoded.RawQuery = strings.TrimPrefix(encoded.RawQuery+"&application_name=a%40b", "&")
 		if err := privateValueRun(t, encoded.String(), 15*time.Second); err == nil || err.Error() != "database connection failed: SQLSTATE 28P01" {
 			t.Errorf("the open with the encoded password gave %v, want the refusal of the password", err)

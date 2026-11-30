@@ -35,6 +35,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/grpcapplication"
 	"github.com/910-software-solutions/stego/internal/generator/healthcheck"
 	"github.com/910-software-solutions/stego/internal/generator/httpapplication"
+	"github.com/910-software-solutions/stego/internal/generator/httpsdestination"
 	"github.com/910-software-solutions/stego/internal/generator/idempotency"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
 	"github.com/910-software-solutions/stego/internal/generator/kafkaconsumer"
@@ -1521,6 +1522,7 @@ func defaultGenerators() map[string]gen.Generator {
 		"kafka-consumer":        &kafkaconsumer.Generator{},
 		"ledger":                &ledger.Generator{},
 		"kafka-producer":        &kafkaproducer.Generator{},
+		"https-destination":     &httpsdestination.Generator{},
 		"postgres-adapter":      &postgresadapter.Generator{},
 		"tenancy":               &tenancy.Generator{},
 		"jwt-auth":              &jwtauth.Generator{},

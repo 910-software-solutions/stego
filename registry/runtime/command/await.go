@@ -28,10 +28,11 @@ import (
 // gives one, at most the wait cap and at most half of the time that the deadline of the request leaves. It sets no
 // response header: Authz-Revocation of a command names the revocation of the command's own write. A revocation of
 // another tenant, and one still pending at the end of the wait, is no error: the command then decides as it does
-// with no wait. A value that is not an identity, and more
-// than one value, is ErrBadRequest. A request with no such header waits for nothing.
+// with no wait. A call over a waiter limit whose revocation is still pending at its one read is ErrRevocationPending:
+// the command does not run (decision ST-SUP-Q238 (b)). A value that is not an identity, and more than one value, is
+// ErrBadRequest. A request with no such header waits for nothing.
 func (rt *Runtime) AwaitRevocation(r *http.Request, t tenant.Tenant, p authz.Principal) error {
-	_, err := rt.awaitRevocation(r.Context(), t, p, r.Header.Values(authz.RevocationAfterHeader), r.Header.Values("Prefer"))
+	_, _, err := rt.awaitRevocation(r.Context(), t, p, r.Header.Values(authz.RevocationAfterHeader), r.Header.Values("Prefer"))
 	return err
 }
 
@@ -39,8 +40,20 @@ func (rt *Runtime) AwaitRevocation(r *http.Request, t tenant.Tenant, p authz.Pri
 // Prefer: wait=N and the command waited for the revocation, it sets Preference-Applied to wait= and the whole seconds
 // that the wait allowed, as the status route of a revocation does (RFC 7240; walkthrough 23, small items). It sets no
 // other header, and none for a request with no Prefer: wait, for a revocation of another tenant and for a failed wait.
+//
+// A call over a waiter limit whose revocation was still pending at its one read gives ErrRevocationPending, and sets
+// on w Retry-After: 1 and Authz-Revocation: pending, or unknown for a revocation that the caller did not make, so the
+// handler answers 503 with the code ErrorCodeRevocationPending (decision ST-SUP-Q238 (b)).
 func (rt *Runtime) AwaitRevocationOn(w http.ResponseWriter, r *http.Request, t tenant.Tenant, p authz.Principal) error {
-	allowed, err := rt.awaitRevocation(r.Context(), t, p, r.Header.Values(authz.RevocationAfterHeader), r.Header.Values("Prefer"))
+	allowed, own, err := rt.awaitRevocation(r.Context(), t, p, r.Header.Values(authz.RevocationAfterHeader), r.Header.Values("Prefer"))
+	if errors.Is(err, ErrRevocationPending) && w != nil {
+		state := "unknown"
+		if own {
+			state = string(authz.RevocationPending)
+		}
+		w.Header().Set(authz.RevocationHeader, state)
+		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	}
 	if err == nil && allowed > 0 && w != nil {
 		if _, asked := authz.PreferWait(r.Header); asked {
 			w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(int(allowed/time.Second)))
@@ -54,26 +67,28 @@ func (rt *Runtime) AwaitRevocationOn(w http.ResponseWriter, r *http.Request, t t
 // metadata: authz-revocation of a command names the revocation of the command's own write (ST-SUP-RP10-LC40).
 func (rt *Runtime) AwaitRevocationRPC(ctx context.Context, t tenant.Tenant, p authz.Principal) error {
 	md, _ := metadata.FromIncomingContext(ctx)
-	_, err := rt.awaitRevocation(ctx, t, p, md.Get(authz.RevocationAfterMetadata), md.Get(authz.PreferMetadata))
+	_, _, err := rt.awaitRevocation(ctx, t, p, md.Get(authz.RevocationAfterMetadata), md.Get(authz.PreferMetadata))
 	return err
 }
 
 // awaitRevocation is the wait of AwaitRevocation and AwaitRevocationRPC for the values of the revocation and of the
-// wait preference that the request gives. It gives the wait that it allowed, zero when it did not wait.
-func (rt *Runtime) awaitRevocation(ctx context.Context, t tenant.Tenant, p authz.Principal, values, prefer []string) (time.Duration, error) {
+// wait preference that the request gives. It gives the wait that it allowed, zero when it did not wait, and whether
+// p made the revocation. A call over a waiter limit whose revocation was still pending at its one read gives
+// ErrRevocationPending (decision ST-SUP-Q238 (b)).
+func (rt *Runtime) awaitRevocation(ctx context.Context, t tenant.Tenant, p authz.Principal, values, prefer []string) (time.Duration, bool, error) {
 	if len(values) == 0 || len(values) == 1 && values[0] == "" {
-		return 0, nil
+		return 0, false, nil
 	}
 	if len(values) != 1 {
-		return 0, fmt.Errorf("%w: more than one %s value", ErrBadRequest, authz.RevocationAfterHeader)
+		return 0, false, fmt.Errorf("%w: more than one %s value", ErrBadRequest, authz.RevocationAfterHeader)
 	}
 	text := strings.TrimPrefix(values[0], authz.RevocationPath)
 	id, err := uuid.Parse(text)
 	if err != nil || id.String() != text {
-		return 0, fmt.Errorf("%w: %s is not the identity of a revocation", ErrBadRequest, authz.RevocationAfterHeader)
+		return 0, false, fmt.Errorf("%w: %s is not the identity of a revocation", ErrBadRequest, authz.RevocationAfterHeader)
 	}
 	if rt == nil || rt.cfg.Authz == nil {
-		return 0, errors.New("command: no authorization runtime to wait for a revocation")
+		return 0, false, errors.New("command: no authorization runtime to wait for a revocation")
 	}
 	wait, ok := authz.PreferWait(http.Header{"Prefer": prefer})
 	if !ok {
@@ -85,15 +100,29 @@ func (rt *Runtime) awaitRevocation(ctx context.Context, t tenant.Tenant, p authz
 	// Any principal of the tenant that holds the revocation, such as a second user to whom the maker of a row gave
 	// it, waits for it; the wait gives the command nothing but time (decision ST-SUP-Q206 (a), recommended;
 	// walkthrough 22, P3-A).
-	_, _, allowed, err := rt.cfg.Authz.WaitInTenant(ctx, t, p, id, wait)
+	status, own, allowed, err := rt.cfg.Authz.WaitInTenant(ctx, t, p, id, wait)
 	if errors.Is(err, authz.ErrRevocationNotFound) {
-		return 0, ctx.Err()
+		return 0, false, ctx.Err()
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return allowed, ctx.Err()
+	if status.OverLimit && status.State == authz.RevocationPending {
+		// Over a waiter limit with the revocation still pending: the command would decide before the tuples of the
+		// write exist, so it does not run (decision ST-SUP-Q238 (b)).
+		return 0, own, ErrRevocationPending
+	}
+	return allowed, own, ctx.Err()
 }
+
+// ErrRevocationPending is the error of AwaitRevocation, AwaitRevocationOn and AwaitRevocationRPC for a call over a
+// waiter limit whose revocation was still pending at its one read: the command did not run, and the handler answers
+// 503 with the code ErrorCodeRevocationPending and Retry-After: 1, or Unavailable over gRPC (decision ST-SUP-Q238
+// (b)). It is authz.ErrRevocationPending, the same value as query.ErrRevocationPending.
+var ErrRevocationPending = authz.ErrRevocationPending
+
+// ErrorCodeRevocationPending is the fixed code of the answer of ErrRevocationPending.
+const ErrorCodeRevocationPending = authz.RevocationPendingCode
 
 // awaitAnswer is the answer of an error of AwaitRevocation (ST-SUP-RP10-LC47): 400 for a bad value, 503 unavailable
 // for a database that cannot serve the wait now, and 500 internal for every other error. ok is false for a client
@@ -104,6 +133,9 @@ func awaitAnswer(ctx context.Context, err error) (httpStatus int, code string, o
 		return http.StatusBadRequest, "", true
 	case ctx.Err() != nil:
 		return 0, "", false
+	case errors.Is(err, ErrRevocationPending):
+		otel.SetErrorCode(ctx, ErrorCodeRevocationPending)
+		return http.StatusServiceUnavailable, ErrorCodeRevocationPending, true
 	case tenant.Unavailable(err):
 		otel.SetErrorCode(ctx, ErrorCodeUnavailable)
 		return http.StatusServiceUnavailable, ErrorCodeUnavailable, true

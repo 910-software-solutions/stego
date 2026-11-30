@@ -517,10 +517,14 @@ func TestRevocationWait(t *testing.T) {
 		if a.state != "pending" || a.applied != "wait=0" {
 			t.Fatalf("a wait of 30 s with a cap of 0.4 s answered %+v, want pending with the cap in whole seconds, wait=0", a)
 		}
-		// Three waits at one time with a limit of two: one answers at once with no Preference-Applied, and two wait
-		// for the bound of their wait.
+		// Three waits at one time for three revocations with a limit of two: one answers at once with no
+		// Preference-Applied, and two wait for the bound of their wait. The waits of one principal for one revocation
+		// share one place (decision ST-SUP-Q238 (c)), so each wait names its own revocation.
+		locations := []string{location,
+			r.create("u-7@t1", "k-lc24-1b", "o4b", nil).Response.Header.Get(authz.RevocationLocationHeader),
+			r.create("u-7@t1", "k-lc24-1c", "o4c", nil).Response.Header.Get(authz.RevocationLocationHeader)}
 		merged := make(chan statusAnswer, 3)
-		for range 3 {
+		for _, location := range locations {
 			answers := r.statusAsync("u-7@t1", location, "wait=1")
 			go func() { merged <- <-answers }()
 		}
@@ -587,11 +591,16 @@ func TestTenantWaiters(t *testing.T) {
 		// ends on the clock of the test.
 		clock := newWaitClock(t)
 		r := newRevocationEnvClock(t, 2*time.Second, 100, 2, clock)
-		hog := r.create("u-7@t2", "k-lc24-3", "o7", nil).Response.Header.Get(authz.RevocationLocationHeader)
+		// The waits of one principal for one revocation share one place (decision ST-SUP-Q238 (c)), so each wait of
+		// t2 names its own revocation.
+		var hog []string
+		for _, id := range []string{"o7", "o7b", "o7c"} {
+			hog = append(hog, r.create("u-7@t2", "k-lc24-3-"+id, id, nil).Response.Header.Get(authz.RevocationLocationHeader))
+		}
 		own := r.create("u-7@t1", "k-lc24-4", "o8", nil).Response.Header.Get(authz.RevocationLocationHeader)
 		var hogs []<-chan statusAnswer
-		for range 2 {
-			answers := r.statusAsync("u-7@t2", hog, "wait=5")
+		for i := range 2 {
+			answers := r.statusAsync("u-7@t2", hog[i], "wait=5")
 			hogs = append(hogs, answers)
 			if b := clock.waitBound(t, answers); b.d != 2*time.Second {
 				t.Fatalf("a wait of 5 s of t2 with a cap of 2 s is bounded at %s", b.d)
@@ -599,7 +608,7 @@ func TestTenantWaiters(t *testing.T) {
 			clock.polled(t, answers)
 		}
 		// A third wait of t2 is over the limit of its tenant: it answers at once and does not wait.
-		third := r.statusAsync("u-7@t2", hog, "wait=5")
+		third := r.statusAsync("u-7@t2", hog[2], "wait=5")
 		select {
 		case a := <-third:
 			if a.applied != "" || a.state != "pending" {

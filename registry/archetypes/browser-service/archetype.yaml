@@ -1,14 +1,14 @@
 kind: archetype
 name: browser-service
 language: go
-version: 1.298.0
+version: 1.300.0
 # The runtime library that every service of this archetype imports (ST-SUP-INV10). It is the module in
 # registry/runtime, released with the common registry by the tag registry/runtime/<version>; sum is the go.sum hash
 # of that folder at the version. A new runtime version moves it in a new archetype version.
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
-  version: v0.217.0
-  sum: h1:hTPIvpKJ34xXPqB2s6L8cTrXJlS7uPtU8iplGbfL2B8=
+  version: v0.218.0
+  sum: h1:fihUWFytHme+jqJI1cw6o+ryz3BQxwuK68l5llo5Urw=
 components:
   - postgres-adapter
   - domain-probe

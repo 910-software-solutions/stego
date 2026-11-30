@@ -5,6 +5,7 @@ import (
  "crypto/sha256"
  "crypto/subtle"
  "encoding/base64"
+ "encoding/json"
  "errors"
  "io"
  "html/template"
@@ -164,6 +165,11 @@ const MaxWaitingReads=4
 // session that sends requests in a loop on a pending revocation cannot take the pool of the other users (security
 // review of PR #440, L2).
 const MaxWaitsPerSession=1
+// MaxReadsPerWait is the most requests of one session for one revocation that share its slot of the wait pool at one
+// time: the reads that a browser page opens at once after a write, such as the six connections of a browser to one
+// origin. The service makes one wait of them too (decision ST-SUP-Q238 (c)); a request past it is answered as a
+// request with no slot.
+const MaxReadsPerWait=6
 // revocationLocation is the only form of Authz-Revocation-Location that the proxy returns: the path of a
 // revocation with its identity, which the browser gives back in Authz-Revocation-After.
 var revocationLocation=regexp.MustCompile(`^/authz/revocations/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -181,6 +187,28 @@ func preferWait(prefer string,waiting bool)string{
  }
  if waiting{return "wait="+strconv.Itoa(maxWait)}
  return ""
+}
+// revocationID gives the identity of the revocation of Authz-Revocation-After, the path of a revocation or its bare
+// identity, and false when the header holds no identity in the canonical form that the API accepts.
+func revocationID(value string)(string,bool){
+ text:=strings.TrimPrefix(value,"/authz/revocations/");if !revocationLocation.MatchString("/authz/revocations/"+text){return "",false};return text,true
+}
+// revocationState reads the state of the revocation once, with no wait, from the status route of the API, as the
+// session: pending, complete or expired for its maker, and unknown for any other answer, such as the 404 of a
+// revocation that another user made (decision ST-SUP-Q206 (a)).
+func revocationState(ctx context.Context,api *client.Client,authorization,revocation string)string{
+ status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"}},nil)
+ if err!=nil||status.StatusCode!=200{return "unknown"}
+ var body struct{ID string `json:"id"`;State string `json:"state"`}
+ if json.Unmarshal(status.Body,&body)!=nil||body.ID!=revocation{return "unknown"}
+ switch body.State{case "pending","complete","expired":return body.State};return "unknown"
+}
+// revocationPending answers a request whose revocation is pending, or whose state the proxy cannot tell, and that has
+// no slot of the wait pool: 503 with Retry-After: 1, Authz-Revocation (pending for the maker, unknown otherwise) and
+// the problem code revocation_pending, as the service answers over its waiter limits (decision ST-SUP-Q238 (b)).
+func revocationPending(w http.ResponseWriter,state string){
+ w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation",state);w.Header().Set("Content-Type","application/problem+json")
+ w.WriteHeader(503);_ = json.NewEncoder(w).Encode(map[string]any{"type":"about:blank","title":"Service Unavailable","status":503,"code":"revocation_pending"})
 }
 // forwardedResponseHeaders is the allow list of the API response headers that the proxy returns to the browser,
 // beside a checked Location: the headers of content and cache, and the response headers of the STEGO API contract.
@@ -211,14 +239,26 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  route:=b.apiPrefix(r.URL.Path);if route==nil{route=&b.main}
  prefix,api:=route.prefix,route.upstream
  select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
- // A request that waits takes a slot of its session and a slot of the wait pool of its API. When either is full, it
- // goes on with wait=0, as the service does over its waiter limits: it reads the state once and does not wait, and
- // is never refused for the wait (security review of PR #440, L2).
+ // A request that waits takes a slot of its session for its revocation and a slot of the wait pool of its API. The
+ // requests of one session for one revocation share one slot, at most MaxReadsPerWait of them, as the service makes
+ // one wait of them (decision ST-SUP-Q238 (c)). A request that gets no slot is never sent with wait=0 while its
+ // revocation is pending: that read would run before the grants exist and answer a 404 that looks final. The proxy
+ // reads the state of the revocation once and, while it is pending or the proxy cannot tell, answers 503 with
+ // Retry-After: 1 and the code revocation_pending itself, as the service does over its waiter limits (decision
+ // ST-SUP-Q238 (b); security review of PR #63, M1). A revocation that is complete or expired goes on with wait=0.
  if waiting{
-  if route.sessions.take(id){
-   select{case route.waits<-struct{}{}:defer func(){<-route.waits;route.sessions.give(id)}();default:route.sessions.give(id);waiting=false}
-  }else{waiting=false}
-  if !waiting{headers.Set("Prefer","wait=0")}
+  revocation,valid:=revocationID(headers.Get("Authz-Revocation-After"))
+  switch{
+  case !valid:
+   // The API refuses the header at once (400), and does not wait.
+   headers.Set("Prefer","wait=0")
+  case route.sessions.take(route.waits,id,revocation):
+   defer route.sessions.give(route.waits,id,revocation)
+  default:
+   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation)
+   if state!="complete"&&state!="expired"{revocationPending(w,state);return}
+   headers.Set("Prefer","wait=0")
+  }
  }
  upstream,err:=api.Do(r.Context(),r.Method,r.URL.RequestURI(),headers,body);if err!=nil{failure(w,502);return}
  if upstream.StatusCode==401{if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie);reauthenticate(w);return}

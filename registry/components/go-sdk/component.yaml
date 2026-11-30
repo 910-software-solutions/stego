@@ -11,7 +11,10 @@ kind: component
 name: go-sdk
 # Version 2.1.0: the common HTTPS client gives ErrTransport for a request that failed in transport or stopped
 # before the end of its answer, and ErrDeadline for a request whose time limit ended (security review of PR #447, I-2).
-version: 2.3.0
+# Version 2.4.0 gives RevocationPending and RevocationPendingCode, which tell the answer 503 revocation_pending of a
+# request over a waiter limit whose revocation is still pending and its Retry-After (ST-SUP-RC06-OC11; decision
+# ST-SUP-Q238 (b), (d)).
+version: 2.4.0
 stage: ga
 output_namespace: sdk
 config:
