@@ -1443,7 +1443,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Name:        "search",
 					In:          "query",
 					Required:    false,
-					Description: "TSL filter expression for searching entities",
+					Description: searchDescription(entityMap[eb.Entity], eb.Implicit),
 					Schema:      openAPISchema{Type: "string"},
 				})
 				// When scope is set without a parent, the scope value is passed
@@ -3593,3 +3593,20 @@ func nullRequired(body []byte, request *openapi3.RequestBody) string {
 }
 
 `
+
+// searchDescription is the description of the search parameter of a list of the entity: conditions field = value
+// joined by and, and field ^= 'text', which matches the start of a string field in any case, on each public string
+// field in the search that is not implicit (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
+func searchDescription(e types.Entity, implicit map[string]string) string {
+	description := "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false"
+	var prefix []string
+	for _, f := range e.Fields {
+		if _, ok := implicit[f.Name]; !ok && searchKind(f) == "KindString" {
+			prefix = append(prefix, f.Name)
+		}
+	}
+	if len(prefix) > 0 {
+		description += ". field ^= 'text' matches each value that starts with the text in any case, where a % or _ of the text matches only itself, on the fields " + strings.Join(prefix, ", ")
+	}
+	return description
+}

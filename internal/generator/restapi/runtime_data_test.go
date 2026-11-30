@@ -212,6 +212,9 @@ func crudContext() gen.Context {
 		Tenancy:        &gen.Tenancy{Key: "tenant_id"},
 		Idempotency:    &types.Idempotency{RequiredOn: []types.Operation{types.OpCreate, types.OpPatch}, Retention: "24h", Fingerprint: "body"},
 		PeerNamespaces: map[string]string{"idempotency": "idempotency", "postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"},
+		// An add step adds Invoice, so its table has the prefix index of number (ST-SUP-RC01-OC55, ST-SUP-RC20-OC60).
+		SchemaChanges: []types.SchemaChange{{ID: "add-invoice", Kind: "add", Entity: "Invoice"}},
+		SchemaHistory: []types.SchemaStep{{Change: "add-invoice", Phase: "expand"}},
 	})
 }
 
@@ -811,6 +814,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC15-T03 A patch refuses a member that is not kind, a patchable field or a kept field, also in another letter case, and changes nothing",
 	"ST-SUP-RC20-OC15-T06 A patch clears an optional field with null, keeps an absent one, and refuses null of a required field with 422",
 	"ST-SUP-RC20-OC59-T01 A list searches a ref with searchable true by equality, takes only a UUID, and uses its index",
+	"ST-SUP-RC20-OC60-T01 A prefix search of the generated service finds the rows by the start of a text field and uses its index",
 	"ST-SUP-RC20-OC44-T02 A secret kept field is refused whenever the body gives it, so the answer tells nothing of its value",
 	"ST-SUP-RC20-OC48-T03 A compare-only secret with writable never is refused whenever a body gives it, and no write stores it",
 	"ST-SUP-RC20-OC48-T04 No answer holds a member of a secret field, also not of a required one",

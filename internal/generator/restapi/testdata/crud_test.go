@@ -3474,6 +3474,91 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC60-T01 A prefix search of the generated service finds the rows by the start of a text field and uses its index", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		other := e.as("u-1", newTenant())
+		folder := e.create(a, "folders", "folder", `{"name":"f"}`)
+		otherFolder := e.create(other, "folders", "folder", `{"name":"g"}`)
+		alpha := e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"Alpha"}`)
+		alpine := e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"alpine"}`)
+		e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"beta"}`)
+		percent := e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"50%_off"}`)
+		e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"50Xoff"}`)
+		// A row of another tenant that the search would match is never listed.
+		e.create(other, "invoices", "invoice", `{"folder_id":"`+otherFolder+`","number":"Alfa"}`)
+		list := func(search string) reply {
+			return e.send(a, http.MethodGet, "/api/v1/invoices?search="+url.QueryEscape(search), "", "")
+		}
+		sorted := func(ids ...string) string {
+			slices.Sort(ids)
+			return strings.Join(ids, ",")
+		}
+		for _, c := range []struct {
+			search string
+			want   []string
+		}{
+			{"number ^= 'al'", []string{alpha, alpine}},
+			{"number ^= 'AL'", []string{alpha, alpine}},
+			{"number ^= 'alp' and folder_id = '" + folder + "'", []string{alpha, alpine}},
+			{"number ^= '50%_'", []string{percent}},
+			{"number ^= '50_'", nil},
+			{"number ^= 'lph'", nil},
+		} {
+			r := list(c.search)
+			if got := sorted(memoIDs(t, r)...); r.status != http.StatusOK || got != sorted(c.want...) {
+				t.Errorf("the search %s answered %d with %s, want 200 with %s", c.search, r.status, got, sorted(c.want...))
+			}
+		}
+		// Pages of one row give each row once.
+		var paged []string
+		next := ""
+		for range 5 {
+			r := e.send(a, http.MethodGet, "/api/v1/invoices?pageSize=1&search="+url.QueryEscape("number ^= 'al'")+next, "", "")
+			if r.status != http.StatusOK {
+				t.Fatalf("a page of the prefix search answered %d %s", r.status, r.body)
+			}
+			paged = append(paged, memoIDs(t, r)...)
+			cursor := r.member(t, "next")
+			if cursor == "" {
+				break
+			}
+			next = "&cursor=" + url.QueryEscape(cursor)
+		}
+		if sorted(paged...) != sorted(alpha, alpine) || len(paged) != 2 {
+			t.Errorf("the pages of one row of the prefix search gave %v, want %s", paged, sorted(alpha, alpine))
+		}
+		// A prefix on a ref, on a field that the entity does not declare, and with an empty text are 400 before any row.
+		for _, search := range []string{"folder_id ^= '" + folder[:4] + "'", "payer_id ^= 'a'", "number ^= ''", "total ^= 'a'"} {
+			if r := list(search); r.status != http.StatusBadRequest {
+				t.Errorf("the search %s answered %d %s, want 400", search, r.status, r.body)
+			}
+		}
+		// The statement of a prefix search uses the prefix index of number among 20000 invoices.
+		if _, err := e.admin.ExecContext(e.ctx, `INSERT INTO invoices (tenant_id, id, folder_id, number) SELECT $1, gen_random_uuid(), $2::uuid, 'x-' || g FROM generate_series(1, 20000) g`, a.tenant.ID(), folder); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND lower(number) LIKE (lower($2::text) || '%') ESCAPE '\' ORDER BY id LIMIT 101`, a.tenant.ID(), "al")
+		must(t, err)
+		var plan strings.Builder
+		for rows.Next() {
+			var line string
+			must(t, rows.Scan(&line))
+			plan.WriteString(line + "\n")
+		}
+		must(t, rows.Err())
+		rows.Close()
+		if !strings.Contains(plan.String(), "invoices_number_prefix") {
+			t.Errorf("the plan of a prefix search of number uses no prefix index:\n%s", plan.String())
+		}
+		if r := list("number ^= 'AL'"); r.status != http.StatusOK || sorted(memoIDs(t, r)...) != sorted(alpha, alpine) {
+			t.Errorf("the prefix search among 20000 invoices answered %d, want 200 with the two invoices", r.status)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC57-T01 A create stores a long text value of 4000 characters and of 1000 four-byte characters", func(t *testing.T) {
 		e := service(t)
 		a := e.as("u-1", newTenant())

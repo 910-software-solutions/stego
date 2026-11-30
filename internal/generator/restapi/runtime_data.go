@@ -138,7 +138,9 @@ func (c *runtimeCollection) hrefExpr(v string) string {
 // search does not take: a pii or secret field, whose match would tell its value (ST-SUP-RP11-LC20), a string field
 // out of the search (types.Field.Unsearched, ST-SUP-RC20-OC57), a ref with no searchable: true, and a field of a
 // jsonb, bytes or timestamp type. A ref with searchable: true is searched for equality with a text value, which the
-// list checks is a UUID (searchRefs, decision ST-SUP-Q242 (a)).
+// list checks is a UUID (searchRefs, decision ST-SUP-Q242 (a)). A string field is KindString, which a search compares
+// for equality and with field ^= 'text' by a case-insensitive prefix; an enum and a ref are KindText, for equality
+// only (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
 func searchKind(f types.Field) string {
 	if !f.Public() || f.Unsearched() {
 		return ""
@@ -148,7 +150,11 @@ func searchKind(f types.Field) string {
 		if f.SearchedRef() {
 			return "KindText"
 		}
-	case types.FieldTypeString, types.FieldTypeEnum:
+	case types.FieldTypeString:
+		// A public string field in the search takes a case-insensitive prefix condition too, which its index of
+		// lower(column) text_pattern_ops serves (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
+		return "KindString"
+	case types.FieldTypeEnum:
 		return "KindText"
 	case types.FieldTypeInt32:
 		return "KindInt32"
@@ -1548,7 +1554,7 @@ func (w *runtimeHandlerWriter) declarations() {
 		if out := unsearchedFields(e, implicit); len(out) > 0 {
 			w.f("// %sUnsearchedFields are the public string fields that a list neither searches nor orders, as they have no\n// search index: each sets searchable: false or has a max_length over 500 (ST-SUP-RC20-OC57).\nvar %sUnsearchedFields = map[string]query.FieldKind{", c.camel, c.camel)
 			for _, name := range out {
-				w.f("%q: query.KindText, ", name)
+				w.f("%q: query.KindString, ", name)
 			}
 			w.f("}\n\n")
 		}

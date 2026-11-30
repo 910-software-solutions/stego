@@ -320,6 +320,11 @@ type tableModel struct {
 	// indexes, each after lead.
 	search []string
 	unique [][]string
+	// prefix are the columns of the prefix indexes, each lower(column) text_pattern_ops after lead: the string
+	// fields in the search of a listed entity that an add step adds (ST-SUP-RC01-OC55, decision ST-SUP-Q244). An
+	// entity of 001_initial has none, so the migration 001_initial and its ledger digest stay those of the first
+	// release; a prefix search of its fields reads the rows of its tenant (ST-SUP-Q245).
+	prefix []string
 	// secret are the columns that hold the sealed bytes or the hash of a secret field, which the manifest marks
 	// Secret, so the schema check of the release before takes no unique index of a later step on them
 	// (ST-SUP-RP15-LC01; security review of PR #484, L2).
@@ -355,6 +360,9 @@ func uniqueName(table string, columns []string) string {
 
 func searchName(table, column string) string { return sqlName(table, column, "search") }
 
+// prefixName gives the name of the prefix index of a column of a table (ST-SUP-RC01-OC55).
+func prefixName(table, column string) string { return sqlName(table, column, "prefix") }
+
 // UniqueIndexes gives the unique indexes of the declared keys of entity, by the name that the migration gives each
 // index, with the columns of its key after the tenant column: each unique field and each unique_composite group
 // (uniqueKeys with no upsert key). The command generator names the fields of a key that a unique violation broke from
@@ -388,6 +396,13 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 	within, err := withinKeys(ctx.Entities, owned)
 	if err != nil {
 		return nil, err
+	}
+	// The entities that an add step adds get a prefix index of each string field in the search (ST-SUP-RC01-OC55).
+	added := map[string]bool{}
+	for _, change := range ctx.SchemaChanges {
+		if change.Kind == "add" && change.Field == "" {
+			added[change.Entity] = true
+		}
 	}
 	var models []tableModel
 	for _, entity := range ordered {
@@ -441,6 +456,9 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 			}
 		}
 		table.search = searchColumns(entity, ctx.Collections)
+		if added[entity.Name] {
+			table.prefix = prefixColumns(entity, ctx.Collections)
+		}
 		table.unique = uniqueKeys(entity, upsertKeys[entity.Name])
 		for _, columns := range within.to[entity.Name] {
 			if !slices.ContainsFunc(table.unique, func(u []string) bool { return slices.Equal(u, columns) }) {
@@ -500,6 +518,11 @@ func checkNamesApart(models []tableModel) error {
 		}
 		for _, column := range table.search {
 			if err := claim(relations, searchName(table.name, column), "the search index of "+table.name+" ("+column+")"); err != nil {
+				return err
+			}
+		}
+		for _, column := range table.prefix {
+			if err := claim(relations, prefixName(table.name, column), "the prefix index of "+table.name+" ("+column+")"); err != nil {
 				return err
 			}
 		}
@@ -701,6 +724,26 @@ func searchIndexSQL(table tableModel, column string) string {
 		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), column)), ", "))
 }
 
+// prefixIndexSQL gives the statement of the prefix index of a column (ST-SUP-RC01-OC55): the tenant column, then
+// lower(column) with the operator class text_pattern_ops, so the LIKE of a prefix search uses it whatever the
+// collation of the database (ST-SUP-RP11-LC25). The function is named with its schema, so no function of another
+// schema on the search path of the migration takes its place.
+func prefixIndexSQL(table tableModel, column string) string {
+	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(prefixName(table.name, column)),
+		sqlIdentifier(table.name), strings.Join(append(quoted(table.lead), "pg_catalog.lower("+sqlIdentifier(column)+") text_pattern_ops"), ", "))
+}
+
+// prefixIndexDefinition gives the definition of the prefix index of a column as pg_get_indexdef writes it.
+func prefixIndexDefinition(table tableModel, column string) string {
+	keys := []string{}
+	if len(table.lead) > 0 {
+		keys = append(keys, deparsedList(table.lead))
+	}
+	keys = append(keys, "lower("+deparsedName(column)+") text_pattern_ops")
+	return "CREATE INDEX " + deparsedName(prefixName(table.name, column)) + " ON public." + deparsedName(table.name) +
+		" USING btree (" + strings.Join(keys, ", ") + ")"
+}
+
 func uniqueIndexSQL(table tableModel, columns []string) string {
 	return fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s);\n", sqlIdentifier(uniqueName(table.name, columns)),
 		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), columns...)), ", "))
@@ -751,6 +794,10 @@ func indexSQL(table tableModel) string {
 	for _, column := range table.search {
 		out.WriteString(searchIndexSQL(table, column))
 	}
+	// A prefix search of a string field in the search uses its prefix index (ST-SUP-RC01-OC55).
+	for _, column := range table.prefix {
+		out.WriteString(prefixIndexSQL(table, column))
+	}
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))
 	}
@@ -782,6 +829,25 @@ func searchColumns(entity types.Entity, collections []types.Collection) []string
 	var columns []string
 	for _, f := range entity.Fields {
 		if filtered[f.Name] || Searchable(f) {
+			columns = append(columns, f.ColumnName())
+		}
+	}
+	return columns
+}
+
+// prefixColumns gives the columns of the string fields that the search of a list of the entity takes, in the
+// entity's order, each of which a list searches by a case-insensitive prefix too (ST-SUP-RC01-OC55, decision
+// ST-SUP-Q244); none when no collection lists the entity.
+func prefixColumns(entity types.Entity, collections []types.Collection) []string {
+	listed := slices.ContainsFunc(collections, func(c types.Collection) bool {
+		return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
+	})
+	if !listed {
+		return nil
+	}
+	var columns []string
+	for _, f := range entity.Fields {
+		if f.Type == types.FieldTypeString && Searchable(f) {
 			columns = append(columns, f.ColumnName())
 		}
 	}

@@ -1,13 +1,13 @@
 package postgresadapter
 
 import (
-	"slices"
 	"fmt"
 	"go/format"
 	"math"
 	"math/big"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -236,6 +236,10 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 		}
 		for _, column := range table.search {
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", searchName(table.name, column), append(append([]string{}, table.lead...), column))
+		}
+		for _, column := range table.prefix {
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true, Definition: %q},\n", prefixName(table.name, column),
+				append(append([]string{}, table.lead...), column), prefixIndexDefinition(table, column))
 		}
 		b.WriteString("},\n")
 		if triggers := optional[table.name]; len(triggers) > 0 {

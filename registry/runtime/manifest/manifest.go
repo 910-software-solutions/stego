@@ -210,11 +210,19 @@ type Constraint struct {
 // have no expression column, and each key column must have the default operator class and the default or the C
 // collation. A Lookup index is an index that is not unique, such as a partial index that orders the open messages
 // of the outbox, with the same rules but uniqueness.
+//
+// An index with a Definition is an index on an expression or with an operator class that is not the default, such
+// as the prefix index (tenant_id, lower(name) text_pattern_ops) of a text field in the search of a list
+// (ST-SUP-RC01-OC55): its definition as pg_get_indexdef gives it with the search path pg_catalog, pg_temp must be
+// Definition exactly, so the expression calls no function but the one that the manifest names. Its Columns name the
+// columns that its keys read, for the rules of Validate; the check of the key columns and the rule of the default
+// operator class do not apply to it. The other rules do.
 type Index struct {
-	Name      string
-	Columns   []string
-	Predicate string
-	Lookup    bool
+	Name       string
+	Columns    []string
+	Predicate  string
+	Lookup     bool
+	Definition string
 }
 
 // CommandAll is the command of a policy for every command.
@@ -1806,13 +1814,14 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 
 	type index struct {
 		columns                                   []string
-		predicate                                 string
+		predicate, definition                     string
 		unique, valid, ready, immediate, distinct bool
 		expressions, plainKeys, primary           bool
 	}
 	indexes := map[string]*index{}
 	rows, err = tx.QueryContext(ctx, `SELECT ic.relname, i.indisunique, i.indisvalid, i.indisready, i.indimmediate, i.indisprimary,
   NOT i.indnullsnotdistinct, i.indexprs IS NOT NULL, COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), ''),
+  pg_catalog.pg_get_indexdef(i.indexrelid),
   NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(i.indclass::pg_catalog.oid[]) WITH ORDINALITY AS k(opclass, o)
     JOIN pg_catalog.pg_opclass oc ON oc.oid = k.opclass WHERE k.o <= i.indnkeyatts AND NOT oc.opcdefault)
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(i.indcollation::pg_catalog.oid[]) WITH ORDINALITY AS k(coll, o)
@@ -1824,7 +1833,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 	for rows.Next() {
 		var n string
 		i := &index{}
-		if err := rows.Scan(&n, &i.unique, &i.valid, &i.ready, &i.immediate, &i.primary, &i.distinct, &i.expressions, &i.predicate, &i.plainKeys); err != nil {
+		if err := rows.Scan(&n, &i.unique, &i.valid, &i.ready, &i.immediate, &i.primary, &i.distinct, &i.expressions, &i.predicate, &i.definition, &i.plainKeys); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1864,7 +1873,9 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 			fault("index %s is not unique", want.Name)
 		case got.unique && want.Lookup:
 			fault("index %s is unique, and the manifest needs a lookup index", want.Name)
-		case got.expressions || !slices.Equal(got.columns, want.Columns):
+		case want.Definition != "" && got.definition != want.Definition:
+			fault("index %s does not have the definition of the manifest", want.Name)
+		case want.Definition == "" && (got.expressions || !slices.Equal(got.columns, want.Columns)):
 			fault("index %s does not have the columns (%s) of the manifest", want.Name, strings.Join(want.Columns, ", "))
 		case got.predicate != want.Predicate:
 			fault("index %s does not have the predicate of the manifest", want.Name)
@@ -1874,7 +1885,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 			fault("index %s is deferrable", want.Name)
 		case !got.distinct:
 			fault("index %s treats nulls as not distinct", want.Name)
-		case !got.plainKeys:
+		case want.Definition == "" && !got.plainKeys:
 			fault("index %s has an operator class or a collation that is not the default", want.Name)
 		}
 	}

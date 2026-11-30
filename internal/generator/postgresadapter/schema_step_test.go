@@ -233,6 +233,13 @@ func TestSchemaSteps(t *testing.T) {
 		cardTable := initial[strings.Index(initial, `CREATE TABLE public."cards"`):]
 		security := generated(t, tenancyFiles(t, baseline), "boardtenancy/migrations/row_security.sql")
 		cardSecurity := security[strings.Index(security, `ALTER TABLE public."cards"`):]
+		// The table of an entity that an add step adds has the prefix index of each string field in its search too,
+		// which an entity of 001_initial has not (ST-SUP-RC01-OC55, decision ST-SUP-Q244).
+		prefix := `CREATE INDEX "cards_code_prefix" ON public."cards" ("tenant_id", pg_catalog.lower("code") text_pattern_ops);` + "\n"
+		if !strings.Contains(card, prefix) || strings.Contains(cardTable, "_prefix") {
+			t.Errorf("the step of Card has no prefix index of code, or the baseline has one:\n%s", card)
+		}
+		card = strings.Replace(card, prefix, "", 1)
 		if card != cardTable+cardSecurity {
 			t.Errorf("the step of Card is not the table and the row-level security of a Card of the baseline:\n got %s\nwant %s%s", card, cardTable, cardSecurity)
 		}

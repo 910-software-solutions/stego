@@ -294,6 +294,7 @@ func normalized(table tableModel) tableModel {
 	table.checks = slices.SortedFunc(slices.Values(table.checks), func(a, b checkModel) int { return strings.Compare(a.name, b.name) })
 	table.foreign = slices.SortedFunc(slices.Values(table.foreign), func(a, b foreignModel) int { return strings.Compare(a.name, b.name) })
 	table.search = slices.Sorted(slices.Values(table.search))
+	table.prefix = slices.Sorted(slices.Values(table.prefix))
 	table.unique = slices.SortedFunc(slices.Values(table.unique), func(a, b []string) int { return slices.Compare(a, b) })
 	// Which columns hold a secret is a mark of the manifest, not of the schema that a step changes.
 	table.secret = nil

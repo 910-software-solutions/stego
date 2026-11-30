@@ -1828,6 +1828,32 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.220.0
+
+Runtime v0.220.0 holds each change of runtime v0.219.0 too.
+
+- A list search takes the condition `field ^= 'text'` on a field of the new
+  kind `query.KindString`, a public string field in the search: the field
+  matches when it starts with the text in any case (decision ST-SUP-Q244,
+  ST-SUP-RP11-LC25). A `%`, `_` or `\` of the text matches only itself.
+  `query.ParseSearch` refuses `^=` on a field of another kind, such as an
+  enum or a ref (`query.KindText`), and an empty text. Substring and
+  full-text search stay out.
+- `query.Equal` has the new field `Prefix`. With `Prefix` true,
+  `Repository.List` keeps the rows whose column, in lower case, starts with
+  the text in lower case: the statement compares `lower(column) LIKE
+  (lower($n::text) || '%') ESCAPE '\'` with the escaped text bound as a
+  parameter, in the same statement as the tenant scope, the permission
+  search and the order. The cursor of a prefix filter is refused for the
+  equal filter of the same text. `List` refuses a prefix condition with an
+  empty text, a value that is not a text, or a column whose declared type
+  in `Spec.Types` is not text.
+- `manifest.Index` has the new field `Definition`. An index of the manifest
+  with a definition, such as the prefix index `(tenant_id, lower(name)
+  text_pattern_ops)`, must have exactly that definition as
+  `pg_get_indexdef` gives it; its columns and the rule of the default
+  operator class do not apply to it (ST-SUP-RP15-LC01).
+
 ### Release notes for runtime v0.219.0
 
 Runtime v0.219.0 holds each change of runtime v0.218.0 too.

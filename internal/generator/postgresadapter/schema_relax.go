@@ -123,6 +123,9 @@ func relaxSteps(ctx gen.Context, position int, before, after []tableModel, chang
 		return nil, fmt.Errorf("a relax of %s.%s with the item searchable has no search index of the field to drop: the field before the step has none, or the field after it is still in the search", name, change.Field)
 	case !searched && stays:
 		return nil, fmt.Errorf("a relax of %s.%s puts the field in the search, and no step builds its search index", name, change.Field)
+	case searched != stays && slices.Contains(old.prefix, change.Field):
+		// No step drops a prefix index yet (ST-SUP-RC01-OC55).
+		return nil, fmt.Errorf("a relax of %s.%s takes the field out of the search, and its prefix index, which no step drops yet", name, change.Field)
 	case searched != stays:
 		same.search = old.search
 	}

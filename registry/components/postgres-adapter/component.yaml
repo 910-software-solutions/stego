@@ -76,7 +76,10 @@ name: postgres-adapter
 # sends to the resolver (security review sec-62, L1). A '@' of a query value is %40 in each URL.
 # Version 6.39.0 (after 6.38.0 of PR #65) gives a listed entity a search index of each ref field that sets
 # searchable: true (ST-SUP-RC01-OC54, decision ST-SUP-Q242 (a)).
-version: 6.39.0
+# Version 6.40.0 gives a listed entity that an add step adds a prefix index (tenant_id, lower(field)
+# text_pattern_ops) of each string field in the search, which the schema manifest names by its definition; an
+# entity of 001_initial gets none (ST-SUP-RC01-OC55, decision ST-SUP-Q244). It needs runtime v0.220.0.
+version: 6.40.0
 stage: ga
 output_namespace: internal/storage
 

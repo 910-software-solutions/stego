@@ -518,7 +518,7 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 		}
 		fmt.Fprintf(&out.body, "ALTER TABLE %s ADD COLUMN %s;\n", table, columnSQL(column))
 	}
-	if !subset(old.checks, next.checks) || !subset(old.foreign, next.foreign) || !subset(old.search, next.search) || !subset(old.unique, next.unique) {
+	if !subset(old.checks, next.checks) || !subset(old.foreign, next.foreign) || !subset(old.search, next.search) || !subset(old.prefix, next.prefix) || !subset(old.unique, next.unique) {
 		return fmt.Errorf("the step changes or removes a constraint or an index of the table %s, and an add step only adds", old.name)
 	}
 	validate := func(name string, foreign bool) {
@@ -544,6 +544,12 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 		if !slices.Contains(old.search, column) {
 			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(searchName(next.name, column)), statement: concurrently(searchIndexSQL(next, column)),
 				definition: searchIndexDefinition(next, column)})
+		}
+	}
+	for _, column := range next.prefix {
+		if !slices.Contains(old.prefix, column) {
+			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(prefixName(next.name, column)), statement: concurrently(prefixIndexSQL(next, column)),
+				definition: prefixIndexDefinition(next, column)})
 		}
 	}
 	for _, columns := range next.unique {
@@ -817,6 +823,10 @@ func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaC
 		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(searchName(next.name, pair.u)),
 			statement: concurrently(searchIndexSQL(next, pair.u)), definition: searchIndexDefinition(next, pair.u)})
 	}
+	if slices.Contains(next.prefix, pair.u) {
+		out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(prefixName(next.name, pair.u)),
+			statement: concurrently(prefixIndexSQL(next, pair.u)), definition: prefixIndexDefinition(next, pair.u)})
+	}
 	for _, columns := range next.unique {
 		if slices.Contains(columns, pair.u) {
 			out.indexes = append(out.indexes, stepIndex{name: "public." + sqlIdentifier(uniqueName(next.name, columns)),
@@ -966,6 +976,9 @@ func withColumnOf(after, before []tableModel, change types.SchemaChange, k strin
 		}
 		if slices.Contains(old.search, k) {
 			t.search = append(slices.Clone(t.search), k)
+		}
+		if slices.Contains(old.prefix, k) {
+			t.prefix = append(slices.Clone(t.prefix), k)
 		}
 		for _, columns := range old.unique {
 			if slices.Contains(columns, k) {

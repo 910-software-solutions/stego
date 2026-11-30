@@ -438,6 +438,14 @@ that names it gets 400 with a detail that names the field.
   table has its search index, and a value that is not a UUID gets 400. On
   an entity that a release already has, `stego compat` refuses the new
   index until a schema change builds it (ST-SUP-Q245, open).
+- A list also searches a string field in the search by a case-insensitive
+  prefix, such as `search=name ^= 'smi'`, which finds Smith and smithers
+  (rest-api 4.50.0 and runtime v0.220.0, decision ST-SUP-Q244). A `%` or
+  `_` of the text matches only itself. An entity that an add step adds has
+  a prefix index of each such field: `(tenant_id, lower(field)
+  text_pattern_ops)` (postgres-adapter 6.40.0). An entity of `001_initial`
+  has none, so its prefix search reads the rows of its tenant until a
+  schema change builds the index (ST-SUP-Q245, open).
 
 <!-- excerpt -->
 ```yaml
