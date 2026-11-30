@@ -19,7 +19,8 @@ name: browser-backend
 # browser.settings, the variable and a fixed remedy too (infra review of PR #25; ST-SUP-RC02-OC36, ST-SUP-RC02-OC58).
 # Version 4.22.0: the requests that wait on one API, also those that share a slot, are at most half of its permits
 # (at least one); a request past that limit is answered as a request with no slot, and the state read takes an answer
-# only for the revocation that the request names (security review of PR #63, L5 and I6; ST-SUP-RC02-OC07).
+# only for the revocation that the request names (security review of PR #63, L5 and I6; ST-SUP-RC02-OC07); the
+# requests that share a slot keep a waiting place for each free place of the wait pool (security review of PR #72, L7).
 version: 4.22.0
 stage: ga
 output_namespace: browser

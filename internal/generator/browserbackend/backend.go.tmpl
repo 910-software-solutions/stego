@@ -116,15 +116,20 @@ type apiRoute struct{name,prefix string;upstream *client.Client;permits,waits ch
 // each revocation that its requests wait for, the requests that share each slot (MaxReadsPerWait), and the requests
 // that wait on the API in all (waiting), at most limit: half of the permits of the API, so that the requests that
 // share slots never hold more permits than that and the other half stays for the requests that do not wait (security
-// review of PR #63, L5).
+// review of PR #63, L5). The waiting requests and the free places of the wait pool together stay at most limit, so
+// that the requests that share the slot of one session cannot take the places that a free slot of another session
+// needs (security review of PR #72, L7).
 type waitSessions struct{mu sync.Mutex;held,shared map[string]int;waiting,limit int}
 // take joins the slot of the session id for the revocation, or else takes a slot of the session and of pool for it,
-// and tells whether the request got one: false when the API has limit waiting requests, the slot has
-// MaxReadsPerWait requests, the session holds MaxWaitsPerSession slots or pool is full.
+// and tells whether the request got one: false when the waiting requests with this one and the free places of pool
+// after it would be more than limit, the slot has MaxReadsPerWait requests, the session holds MaxWaitsPerSession
+// slots or pool is full. A request that joins a slot takes no place of pool, so it waits only while a waiting place
+// stays for each free place of pool; the places of pool are at most limit (poolAPIs).
 func(s *waitSessions)take(pool chan struct{},id,revocation string)bool{
  s.mu.Lock();defer s.mu.Unlock();key:=id+"\x00"+revocation
- if s.waiting>=s.limit{return false}
- if n:=s.shared[key];n>0{if n>=MaxReadsPerWait{return false};s.shared[key]++;s.waiting++;return true}
+ n,free:=s.shared[key],cap(pool)-len(pool);if n==0{free--}
+ if s.waiting+1+free>s.limit{return false}
+ if n>0{if n>=MaxReadsPerWait{return false};s.shared[key]++;s.waiting++;return true}
  if s.held[id]>=MaxWaitsPerSession{return false}
  select{case pool<-struct{}{}:default:return false}
  s.held[id]++;s.shared[key]=1;s.waiting++;return true
