@@ -1781,6 +1781,8 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
 
 ### Release notes for runtime v0.217.0
 
+Runtime v0.217.0 holds each change of runtime v0.216.0 too.
+
 - A dead letter of the outbox keeps the failure code of its last attempt
   when its attempts run out, such as the code that the handler gave with
   `outbox.WithFailureCode`. Before, the worker wrote `attempts-exhausted`
@@ -1791,11 +1793,16 @@ This is the recommendation (a) of the open question ST-SUP-Q206.
   queue table has the new nullable column `park_cause`. The migration adds
   it when it is not there, and changes no row. A message that an earlier
   release parked has no cause in its row: `DeadLetters` gives it the class
-  of its failure code.
-- The relay function `stego_outbox.move` takes the cause as a thirteenth
-  argument `p_cause`, with the default `''`. The migration drops the move of
-  twelve arguments, so a worker of the earlier release that calls it during
-  a rollout gets the new move with no cause.
+  of its failure code, and `not_understood` for the codes `not-understood`,
+  `authz-payload-newer`, `authz-relation-unknown` and `authz-type-unknown`,
+  with which an earlier release parked a message that no handler read.
+- The relay function `stego_outbox.move` has a new overload with the cause
+  as a thirteenth argument `p_cause`, with no default. The move of twelve
+  arguments stays, as a move with no cause: a worker of the earlier release
+  that calls it during a rollout moves its messages. The migration of an
+  earlier release, run again over this one, replaces only the move of twelve
+  arguments, so no call matches two moves; run the migration of this release
+  again to make it the move with no cause again (security review sec-52, L1).
 - A parked poison message of the Kafka inbox goes back to pending after the
   earlier message of its key is done only when its cause is `refused`. A
   message whose attempts ran out with the code `poison` stays parked.

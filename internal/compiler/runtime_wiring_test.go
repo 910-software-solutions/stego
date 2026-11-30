@@ -20,6 +20,11 @@ import (
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
+// noMaintenance stops the automatic maintenance of git in the test repositories (as in cmd/stego): from git 2.4x a
+// commit can start a maintenance in the background, which makes and removes .git/objects/maintenance.lock while a
+// test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
+var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
+
 // The proofs of the runtime data path through the stego binary: a service with data access on the runtime data path
 // only (ST-SUP-RC01-OC41, ST-SUP-RC20-OC39), the examples on it, and a service generated from testdata/runtime_wiring/project/service.yaml whose
 // migration job and binary run against a local PostgreSQL server and a local SpiceDB container.
@@ -338,7 +343,7 @@ func (p *wiringProject) qualifyFills() {
 // git runs git in the project.
 func (p *wiringProject) git(args ...string) {
 	p.t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=wiring", "-c", "user.email=wiring@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd := exec.Command("git", slices.Concat(noMaintenance, []string{"-c", "user.name=wiring", "-c", "user.email=wiring@example.com", "-c", "commit.gpgsign=false"}, args)...)
 	cmd.Dir = p.dir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		p.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
@@ -442,7 +447,7 @@ func (p *wiringProject) applyWithAfterSlot() {
 		t.Fatal(err)
 	}
 	for _, pair := range [][2]string{{"gpg.format", "ssh"}, {"user.signingkey", key}} {
-		cmd := exec.Command("git", "config", "--global", pair[0], pair[1])
+		cmd := exec.Command("git", slices.Concat(noMaintenance, []string{"config", "--global", pair[0], pair[1]})...)
 		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git config: %v\n%s", err, output)

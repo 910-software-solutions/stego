@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/appbuild"
 	"github.com/910-software-solutions/stego/internal/appbuild/proxytest"
+	"github.com/910-software-solutions/stego/internal/fill"
 	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/google/go-containerregistry/pkg/registry"
 )
@@ -53,9 +55,13 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fixtureRoot = root
+	// The fill checks that the tests run in this process take their modules from the checked module cache of
+	// localtest, with no fall back to proxy.golang.org (ST-STD-LOCAL-R03-T31).
+	restore := checkedFillSources()
 	// localtest.MainModules fills the checked module cache first and runs no test without it, and removes the
 	// PostgreSQL container that a test started (ST-STD-LOCAL-R03, R04, R05).
 	code := localtest.MainModules(m)
+	restore()
 	// A build keeps read-only module sources; make them writable to remove them.
 	_ = filepath.WalkDir(root, func(name string, entry os.DirEntry, err error) error {
 		if err == nil && entry.IsDir() {
@@ -65,6 +71,54 @@ func TestMain(m *testing.M) {
 	})
 	_ = os.RemoveAll(root)
 	os.Exit(code)
+}
+
+// checkedFillSources gives the in-process fill checks of this test binary (internal/fill moduleSources) the download
+// folder of the checked module cache of localtest as their only module proxy (fill.UseTestModuleSources), in place of
+// proxy.golang.org: the go commands of stego get localtest.GoEnv, but a fill check that a test runs in this process
+// does not (follow-up of the security review sec-23-33 of #28). localtest.GoEnv fills the cache once, as MainModules
+// does. When the cache cannot be made, GoEnv gives no proxy and MainModules runs no test.
+func checkedFillSources() (restore func()) {
+	proxy := ""
+	for _, entry := range localtest.GoEnv() {
+		if value, ok := strings.CutPrefix(entry, "GOPROXY="); ok {
+			proxy = value
+		}
+	}
+	folder, ok := strings.CutSuffix(proxy, ",off")
+	if !ok {
+		return func() {}
+	}
+	restore, err := fill.UseTestModuleSources(folder)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return restore
+}
+
+// TestFillChecksTakeTheCheckedCache: the fill checks of this test binary hold the checked module cache of localtest.
+func TestFillChecksTakeTheCheckedCache(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R03-T31 The in-process fill checks of the cmd/stego tests take the checked module cache of localtest and no hosted proxy", func(t *testing.T) {
+		var proxy string
+		for _, entry := range localtest.GoEnv() {
+			if value, ok := strings.CutPrefix(entry, "GOPROXY="); ok {
+				proxy = value
+			}
+		}
+		if !strings.HasPrefix(proxy, "file://") || !strings.HasSuffix(proxy, ",off") {
+			t.Fatalf("localtest gives the module proxy %q, want the file URL of its checked module cache and off", proxy)
+		}
+		// TestMain holds the test module sources of internal/fill, so a second hold is refused.
+		restore, err := fill.UseTestModuleSources(strings.TrimSuffix(proxy, ",off"))
+		if err == nil {
+			restore()
+			t.Fatal("the test module sources of internal/fill are free: the fill checks of this binary take proxy.golang.org")
+		}
+		if !strings.Contains(err.Error(), "another test holds the test module sources") {
+			t.Fatalf("a second hold of the test module sources gave %v, want the refusal of a second holder", err)
+		}
+	})
 }
 
 // onceFixture makes one part of the fixture once. A failure fails every test
@@ -108,7 +162,7 @@ var stegoPath string
 func stegoBinary(t *testing.T) string {
 	t.Helper()
 	binaryFixture.get(t, func() (string, error) {
-		top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+		top, err := exec.Command("git", slices.Concat(noMaintenance, []string{"rev-parse", "--show-toplevel"})...).Output()
 		if err != nil {
 			return "", fmt.Errorf("find the source tree: %v", err)
 		}

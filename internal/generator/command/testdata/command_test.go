@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -101,6 +102,8 @@ type env struct {
 	rtConfig command.Config
 	fills    handlers.Fills
 	mux      *http.ServeMux
+	// workerDSN and relayDSN reach the database as the outbox worker and the relay role.
+	workerDSN, relayDSN string
 	// codes are the error codes that the completion log of each call holds, by the Idempotency-Key of the call.
 	codes sync.Map
 }
@@ -195,6 +198,9 @@ func (e *env) database(dsn string) {
 	}
 	u.User = url.UserPassword(roles[0], password)
 	runtimeDSN := u.String()
+	worker, relay := *u, *u
+	worker.User, relay.User = url.UserPassword(roles[1], password), url.UserPassword(roles[2], password)
+	e.workerDSN, e.relayDSN = worker.String(), relay.String()
 	pool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
@@ -576,6 +582,122 @@ func (e *env) holdDelete(t *testing.T, c caller, key, order, id string) {
 	}
 }
 
+// holders reads from SpiceDB the subjects of the relation holder on the order of the caller's tenant.
+func (e *env) holders(t *testing.T, c caller, order string) []string {
+	t.Helper()
+	resourceID, err := authz.ResourceID(c.tenant, order)
+	must(t, err)
+	stream, err := v1.NewPermissionsServiceClient(e.spice).ReadRelationships(e.ctx, &v1.ReadRelationshipsRequest{
+		Consistency:        &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
+		RelationshipFilter: &v1.RelationshipFilter{ResourceType: "order", OptionalResourceId: resourceID, OptionalRelation: "holder"}})
+	must(t, err)
+	var out []string
+	for {
+		r, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		must(t, err)
+		out = append(out, r.GetRelationship().GetSubject().GetObject().GetObjectId())
+	}
+}
+
+// holderMessages reads the authz outbox messages of the relation holder on the order of the caller's tenant, as
+// op relation@subject_type:subject_id in enqueue order.
+func (e *env) holderMessages(t *testing.T, c caller, order string) []string {
+	t.Helper()
+	resourceID, err := authz.ResourceID(c.tenant, order)
+	must(t, err)
+	rows, err := e.admin.QueryContext(e.ctx, `SELECT p->>'op', p->'tuple'->>'relation', p->'tuple'->>'subject_type', p->'tuple'->>'subject_id'
+ FROM (SELECT convert_from(payload, 'UTF8')::jsonb AS p, sequence FROM stego_outbox.messages WHERE destination = 'authz' AND tenant_id = $1) m
+ WHERE p->'tuple'->>'resource_type' = 'order' AND p->'tuple'->>'resource_id' = $2 AND p->'tuple'->>'relation' = 'holder' ORDER BY sequence`, c.tenant.ID(), resourceID)
+	must(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var op, relation, subjectType, subjectID string
+		must(t, rows.Scan(&op, &relation, &subjectType, &subjectID))
+		out = append(out, op+" "+relation+"@"+subjectType+":"+subjectID)
+	}
+	must(t, rows.Err())
+	return out
+}
+
+// spiceToken writes a relationship of a mark resource to SpiceDB and gives the token of the write: a token that
+// the provider gave, newer than each earlier write.
+func (e *env) spiceToken(t *testing.T, mark string) string {
+	t.Helper()
+	written, err := v1.NewPermissionsServiceClient(e.spice).WriteRelationships(e.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
+		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: mark}, Relation: "owner",
+			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: "nobody"}}}}}})
+	must(t, err)
+	return written.GetWrittenAt().GetToken()
+}
+
+// fillEvaluate runs reserve-and-charge on the order as c with a fill that loads the order and lets the handle's
+// Evaluate decide view on it, and gives the decision port calls of that Evaluate alone and its answer.
+func (e *env) fillEvaluate(t *testing.T, c caller, key, order string) ([]authz.EvaluationRequest, bool) {
+	t.Helper()
+	var calls []authz.EvaluationRequest
+	var allowed bool
+	var evaluated error = errors.New("the fill did not run")
+	e.behave(t, func(ctx context.Context, _ *commands.ReserveAndChargeRequest, h *commands.ReserveAndChargeHandle) (*commands.ReserveAndChargeResponse, error) {
+		orders, err := commands.OrderRepository(h)
+		if err != nil {
+			return nil, err
+		}
+		loaded, err := orders.Get(ctx, order)
+		if err != nil {
+			return nil, err
+		}
+		e.decision.taken()
+		allowed, evaluated = h.Authz().Evaluate(ctx, "view", loaded, nil)
+		calls = e.decision.taken()
+		return &commands.ReserveAndChargeResponse{}, evaluated
+	})
+	if got := e.post(c.token, key, order, body); got.status != http.StatusCreated {
+		t.Fatalf("the command answered %d %s, want 201 (the fill's Evaluate: %v)", got.status, got.body, evaluated)
+	}
+	return calls, allowed
+}
+
+// relay runs the authorization relay on an outbox worker of the worker role until the test ends, as the worker
+// mode of the service runs it. Its floor marker is a relationship of order, as the schema of the check declares no
+// stego_floor; it writes only the relation holder.
+func (e *env) relay(t *testing.T) {
+	t.Helper()
+	relayDB, err := sql.Open("pgx", e.relayDSN)
+	must(t, err)
+	t.Cleanup(func() { _ = relayDB.Close() })
+	workerDB, err := sql.Open("pgx", e.workerDSN)
+	must(t, err)
+	t.Cleanup(func() { _ = workerDB.Close() })
+	provider, err := authz.NewSpiceDB(e.spice)
+	must(t, err)
+	relay, err := authz.NewRelay(authz.RelayConfig{Name: "authz-relay", Relationships: provider, DB: relayDB, Schema: "authz",
+		Marker: authz.Tuple{Resource: authz.Resource{Type: "order", ID: "relay-floor"}, Relation: "viewer",
+			Subject: authz.Subject{Type: "user", ID: "relay-floor"}},
+		Relations: []authz.Relation{{ResourceType: "order", Name: "holder"}},
+		Owners:    map[string]authz.Owner{"order": {Schema: "public", Table: "orders", Key: "id"}}})
+	must(t, err)
+	queue, err := outbox.New(workerDB, outbox.Options{})
+	must(t, err)
+	config := outbox.DefaultWorkerConfig()
+	config.PollInterval = 10 * time.Millisecond
+	config.RetryMin = 10 * time.Millisecond
+	config.RetryMax = 50 * time.Millisecond
+	config.AttemptTimeout = 2 * time.Second
+	config.LeaseDuration = 15 * time.Second
+	worker, err := outbox.NewWorker(queue, config)
+	must(t, err)
+	must(t, worker.Register(relay.Destination()))
+	ctx, cancel := context.WithCancel(e.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = worker.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
 // behave sets what the fill does for one test, and the default again when it ends.
 func (e *env) behave(t *testing.T, fill commands.ReserveAndChargeFill) {
 	reservecharge.Behavior = fill
@@ -794,6 +916,139 @@ func TestCommand(t *testing.T) {
 		}
 		if got[0].revocation == got[2].revocation {
 			t.Error("the create and the delete name one revocation")
+		}
+	})
+
+	// The checks of ST-SUP-RC29-OC09 run on the fill of a declared command, whose handle gives the tenant, the
+	// principal and the authorization part (decision ST-SUP-Q235 (a)); a collection slot fill decides nothing.
+	t.Run("ST-SUP-RC29-OC09-T01 The command handle gives the fill the tenant, the subject and an authz handle", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u1", "tA", time.Now().Add(time.Hour))
+		order := e.order(a)
+		var seenTenant string
+		var seenSubject authz.Subject
+		var seenAuthz *command.Authz
+		e.behave(t, func(ctx context.Context, _ *commands.ReserveAndChargeRequest, h *commands.ReserveAndChargeHandle) (*commands.ReserveAndChargeResponse, error) {
+			seenTenant, seenSubject, seenAuthz = h.Tenant().ID(), h.Principal().Subject(), h.Authz()
+			return &commands.ReserveAndChargeResponse{}, nil
+		})
+		if got := e.post(a.token, "rc29-oc09-t01", order, body); got.status != http.StatusCreated {
+			t.Fatalf("the command answered %d %s, want 201", got.status, got.body)
+		}
+		if e.calls.Load() != 1 {
+			t.Fatalf("the fill ran %d times, want once", e.calls.Load())
+		}
+		if seenTenant != "tA" {
+			t.Errorf("the fill got the tenant %q, want tA", seenTenant)
+		}
+		// The SpiceDB subject of u1 is built from the issuer of its token and u1 (ST-SUP-RP06-LC07).
+		u1 := base64.RawURLEncoding.EncodeToString([]byte(issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte("u1"))
+		if seenSubject != (authz.Subject{Type: "user", ID: u1}) {
+			t.Errorf("the fill got the subject %+v, want user:%s (u1 of the issuer)", seenSubject, u1)
+		}
+		if seenAuthz == nil {
+			t.Error("the fill got no authz handle")
+		}
+	})
+
+	t.Run("ST-SUP-RC29-OC09-T02 The fill's Evaluate decides at the row's consistency floor", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u1", "tA", time.Now().Add(time.Hour))
+		order := e.order(a)
+		// t5 is a token that SpiceDB gave, of a write after the order's relationship; the floor is zero.
+		t5 := e.spiceToken(t, "oc09-t02-row")
+		_, err := e.admin.ExecContext(e.ctx, `UPDATE orders SET authz_token = $1 WHERE id = $2`, t5, order)
+		must(t, err)
+		_, err = e.admin.ExecContext(e.ctx, `UPDATE authz.authz_floor SET token = ''`)
+		must(t, err)
+		calls, allowed := e.fillEvaluate(t, a, "rc29-oc09-t02", order)
+		if !allowed {
+			t.Error("the fill's Evaluate denied view on the order that the caller owns")
+		}
+		want, err := authz.ParseToken(t5)
+		must(t, err)
+		if len(calls) != 1 || calls[0].Consistency != authz.AtLeast(want) {
+			t.Fatalf("the fill's Evaluate gave the decision port %+v, want one call at least the row token t5 %q", calls, t5)
+		}
+	})
+
+	t.Run("ST-SUP-RC29-OC09-T03 The fill's Evaluate uses the service floor when it is fresher", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u1", "tA", time.Now().Add(time.Hour))
+		order := e.order(a)
+		// t5 is the row's token and t-9 the service floor, a token of a later write that SpiceDB gave.
+		t5 := e.spiceToken(t, "oc09-t03-row")
+		_, err := e.admin.ExecContext(e.ctx, `UPDATE orders SET authz_token = $1 WHERE id = $2`, t5, order)
+		must(t, err)
+		t9 := e.spiceToken(t, "oc09-t03-floor")
+		_, err = e.admin.ExecContext(e.ctx, `UPDATE authz.authz_floor SET token = $1`, t9)
+		must(t, err)
+		defer func() { _, _ = e.admin.ExecContext(e.ctx, `UPDATE authz.authz_floor SET token = ''`) }()
+		calls, allowed := e.fillEvaluate(t, a, "rc29-oc09-t03", order)
+		if !allowed {
+			t.Error("the fill's Evaluate denied view on the order that the caller owns")
+		}
+		want, err := authz.ParseToken(t9)
+		must(t, err)
+		if len(calls) != 1 || calls[0].Consistency != authz.AtLeast(want) {
+			t.Fatalf("the fill's Evaluate gave the decision port %+v, want one call at least the service floor t-9 %q", calls, t9)
+		}
+	})
+
+	t.Run("ST-SUP-RC29-OC10-T01 Relate and Unrelate enqueue in the current transaction and write nothing to the provider", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-7", "tA", time.Now().Add(time.Hour))
+		for _, c := range []struct {
+			name, key, subject string
+			fail               bool
+			status, messages   int
+		}{
+			{"committed", "rc29-oc10-t01-commit", "u-oc10-commit", false, http.StatusCreated, 2},
+			{"rolled back", "rc29-oc10-t01-rollback", "u-oc10-rollback", true, http.StatusInternalServerError, 0},
+		} {
+			order := e.order(a)
+			var during []string
+			var related error = errors.New("the fill did not run")
+			e.behave(t, func(ctx context.Context, _ *commands.ReserveAndChargeRequest, h *commands.ReserveAndChargeHandle) (*commands.ReserveAndChargeResponse, error) {
+				orders, err := commands.OrderRepository(h)
+				if err != nil {
+					return nil, err
+				}
+				loaded, err := orders.Get(ctx, order)
+				if err != nil {
+					return nil, err
+				}
+				if related = commands.ReserveAndChargeRelateHolder(ctx, h, loaded, "user", c.subject); related != nil {
+					return nil, related
+				}
+				if related = commands.ReserveAndChargeUnrelateHolder(ctx, h, loaded, "user", c.subject); related != nil {
+					return nil, related
+				}
+				during = e.holders(t, a, order)
+				if c.fail {
+					return nil, errors.New("the fill fails after Relate and Unrelate")
+				}
+				return &commands.ReserveAndChargeResponse{}, nil
+			})
+			if got := e.post(a.token, c.key, order, body); got.status != c.status {
+				t.Fatalf("%s: the command answered %d %s, want %d (Relate and Unrelate: %v)", c.name, got.status, got.body, c.status, related)
+			}
+			if related != nil {
+				t.Fatalf("%s: Relate or Unrelate failed: %v", c.name, related)
+			}
+			if len(during) != 0 {
+				t.Errorf("%s: SpiceDB held %v during the fill, want no holder tuple", c.name, during)
+			}
+			if after := e.holders(t, a, order); len(after) != 0 {
+				t.Errorf("%s: SpiceDB holds %v after the command, want no holder tuple: only the relay writes", c.name, after)
+			}
+			got := e.holderMessages(t, a, order)
+			if len(got) != c.messages {
+				t.Fatalf("%s: the authz outbox holds %v for the order, want %d messages", c.name, got, c.messages)
+			}
+			if c.messages == 2 && (got[0] != "touch holder@user:"+c.subject || got[1] != "delete holder@user:"+c.subject) {
+				t.Errorf("%s: the authz outbox holds %v, want the touch and then the delete of holder@user:%s", c.name, got, c.subject)
+			}
 		}
 	})
 
@@ -1101,6 +1356,45 @@ func TestCommand(t *testing.T) {
 		want := "orders.v1.ReserveAndChargeRequest " + order + " 2"
 		if len(seen) != 2 || seen[0] != want || seen[1] != want {
 			t.Errorf("the fill got %q, want the message %q twice", seen, want)
+		}
+	})
+
+	// The relay runs in this check alone, and last: it delivers every authz entry that the earlier checks left.
+	t.Run("ST-SUP-RC29-OC08-T02 A fill's tuple reaches the provider only through the relay", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-7", "tA", time.Now().Add(time.Hour))
+		order := e.order(a)
+		const subject = "u-oc08-viewer"
+		var related error = errors.New("the fill did not run")
+		e.behave(t, func(ctx context.Context, _ *commands.ReserveAndChargeRequest, h *commands.ReserveAndChargeHandle) (*commands.ReserveAndChargeResponse, error) {
+			orders, err := commands.OrderRepository(h)
+			if err != nil {
+				return nil, err
+			}
+			loaded, err := orders.Get(ctx, order)
+			if err != nil {
+				return nil, err
+			}
+			related = commands.ReserveAndChargeRelateHolder(ctx, h, loaded, "user", subject)
+			return &commands.ReserveAndChargeResponse{}, related
+		})
+		if got := e.post(a.token, "rc29-oc08-t02", order, body); got.status != http.StatusCreated {
+			t.Fatalf("the command answered %d %s, want 201 (Relate: %v)", got.status, got.body, related)
+		}
+		if before := e.holders(t, a, order); len(before) != 0 {
+			t.Fatalf("SpiceDB holds %v before the relay runs, want no holder tuple", before)
+		}
+		// The relay raises the floor; the later checks seed owners in SpiceDB past the relay and expect a zero floor.
+		t.Cleanup(func() { _, _ = e.admin.ExecContext(e.ctx, `UPDATE authz.authz_floor SET token = ''`) })
+		e.relay(t)
+		var after []string
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if after = e.holders(t, a, order); len(after) != 0 {
+				break
+			}
+		}
+		if len(after) != 1 || after[0] != subject {
+			t.Errorf("SpiceDB holds %v after the relay ran, want the holder %s", after, subject)
 		}
 	})
 }

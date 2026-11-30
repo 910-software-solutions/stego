@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"slices"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -12,6 +13,11 @@ import (
 	"github.com/910-software-solutions/stego/internal/registry"
 	"gopkg.in/yaml.v3"
 )
+
+// noMaintenance stops the automatic maintenance of git in the test repositories (as in cmd/stego): from git 2.4x a
+// commit can start a maintenance in the background, which makes and removes .git/objects/maintenance.lock while a
+// test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
+var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 
 func TestResolveRegistryEnvOverride(t *testing.T) {
 	tmp := t.TempDir()
@@ -484,7 +490,7 @@ func cloneAndPopulate(t *testing.T, bareRepo, workTree string) {
 
 func getHeadSHA(t *testing.T, dir string) string {
 	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "HEAD")
+	cmd := exec.Command("git", slices.Concat(noMaintenance, []string{"rev-parse", "HEAD"})...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -495,7 +501,7 @@ func getHeadSHA(t *testing.T, dir string) string {
 
 func gitCmd(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", slices.Concat(noMaintenance, args)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

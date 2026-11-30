@@ -73,7 +73,7 @@ func committedDigest(t *testing.T, repositories ...string) string {
 			if name == "" || !(strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".proto") || strings.Contains(name, "/example/")) {
 				continue
 			}
-			blob := exec.Command("git", "cat-file", "blob", "HEAD:"+name)
+			blob := exec.Command("git", slices.Concat(noMaintenance, []string{"cat-file", "blob", "HEAD:" + name})...)
 			blob.Dir = repository
 			raw, err := blob.Output()
 			if err != nil {

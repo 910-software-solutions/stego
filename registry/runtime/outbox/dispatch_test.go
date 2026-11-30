@@ -680,6 +680,41 @@ func TestDispatchPark(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP01-LC12-T03 A message whose outcome is unknown and whose attempts ran out parks as attempts_exhausted with the code of its last attempt", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		unknown := message("billing", "charge:3")
+		enqueue(t, db, q, unknown)
+		w := newWorker(t, q, func(c *WorkerConfig) { c.MaxAttempts = 1 })
+		register(t, w, Destination{Name: "billing", Idempotent: true, Handler: func(context.Context, *sql.Tx, Delivery) error {
+			return errors.New("the connection broke")
+		}})
+		// The claim of a slot of the destination, as Run claims, gives the code of the last attempt.
+		step := func() {
+			if _, err := w.cycleOf(context.Background(), context.Background(), "billing"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step()
+		before := readRow(t, db, unknown.ID)
+		if before.State != OutcomeUnknown || before.FailureCode == "" {
+			t.Fatalf("the message after its attempt is %+v, want outcome unknown with a failure code", before)
+		}
+		for i := 0; i < 3 && readRow(t, db, unknown.ID).State != Parked; i++ {
+			clock.Advance(time.Hour)
+			step()
+		}
+		after := readRow(t, db, unknown.ID)
+		if after.State != Parked || after.ParkedFrom.String != string(OutcomeUnknown) || after.FailureCode != before.FailureCode {
+			t.Fatalf("the message is %+v, want parked from outcome unknown with the code %s", after, before.FailureCode)
+		}
+		if dead, err := deadLetters(t, db, q, MaxBatchSize); err != nil || len(dead) != 1 || dead[0].Cause != CauseAttemptsExhausted ||
+			dead[0].FailureCode != before.FailureCode {
+			t.Fatalf("the dead letters are %+v %v, want the cause attempts_exhausted and the code %s", dead, err, before.FailureCode)
+		}
+	})
+
 	t.Run("ST-SUP-RP01-LC12-T02 A parked key of one tenant does not hold back the same key of another tenant", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, newClock())
@@ -1767,6 +1802,69 @@ func TestKeyOrder(t *testing.T) {
 		}
 		if got := handled(); len(got) != 5 || got[3] != created.ID || got[4] != update.ID {
 			t.Fatalf("the destination got %v, want the created record and then the update last", got)
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC39-T03 A message parked with the code poison for another cause stays parked when an earlier message of its key is done", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		q := newQueue(t, db, newClock())
+		keys := []string{"shipment:1", "shipment:2", "shipment:3"}
+		// The cause of each parked update: attempts that ran out and a message that no handler read stay parked; a row
+		// of a release before the park cause has none, and is freed as a refusal of poison was.
+		causes := []any{CauseAttemptsExhausted, CauseNotUnderstood, nil}
+		updates, created := map[string]Message{}, map[string]Message{}
+		invoiced := map[uuid.UUID]bool{}
+		var mu sync.Mutex
+		for i, key := range keys {
+			updates[key], created[key] = inboxMessage(key, 0, int64(20+i)), inboxMessage(key, 0, int64(10+i))
+		}
+		w := resolvingWorker(t, q, &fakeDecider{allow: true})
+		orderedDestination(t, w, func(id uuid.UUID) error {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, key := range keys {
+				switch id {
+				case created[key].ID:
+					invoiced[updates[key].ID] = true
+				case updates[key].ID:
+					if !invoiced[id] {
+						return poisoned()
+					}
+				}
+			}
+			return nil
+		})
+		for _, key := range keys {
+			enqueue(t, db, q, updates[key])
+		}
+		for i := 0; i < 3; i++ {
+			cycle(t, w)
+		}
+		for i, key := range keys {
+			if row := readRow(t, db, updates[key].ID); row.State != Parked || row.FailureCode != "poison" {
+				t.Fatalf("the update of %s is %+v, want parked as poison", key, row)
+			}
+			if _, err := admin(t, db).Exec(`UPDATE stego_outbox.messages SET park_cause = $2 WHERE id = $1`, updates[key].ID, causes[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, key := range keys {
+			enqueue(t, db, q, created[key])
+		}
+		for i := 0; i < 3; i++ {
+			cycle(t, w)
+		}
+		for i, key := range keys {
+			if row := readRow(t, db, created[key].ID); row.State != Done {
+				t.Fatalf("the created record of %s is %s, want done", key, row.State)
+			}
+			row := readRow(t, db, updates[key].ID)
+			if causes[i] != nil && (row.State != Parked || row.FailureCode != "poison" || auditRows(t, db, updates[key].ID) != 0) {
+				t.Fatalf("the update of %s parked with the cause %v is %+v, want parked as poison and not resolved", key, causes[i], row)
+			}
+			if causes[i] == nil && (row.State == Parked || row.Resolution.String != "not_acted" || auditRows(t, db, updates[key].ID) != 1) {
+				t.Fatalf("the update of %s parked by an earlier release is %+v, want freed as not_acted", key, row)
+			}
 		}
 	})
 

@@ -732,11 +732,17 @@ func ParkCauses() []string {
 
 // parkCause gives the fixed cause class of the park c: the class that the step set, else the class of the failure
 // code of the worker, else refused, for a permanent refusal of the handler with a code of its own, such as poison.
+// A release before the park cause parked a message that no handler read with NotUnderstoodCode or with a code of the
+// authorization relay, authz.NewerPayloadCode, authz.UnknownRelationCode or authz.UnknownTypeCode (ST-SUP-RP01-LC40),
+// which this package cannot import; the row of such a park has no cause, so its dead letter gets not_understood
+// from its code (ST-SUP-RP01-LC16-T07; security review sec-52, L3).
 func parkCause(c change) string {
 	if c.cause != "" {
 		return c.cause
 	}
 	switch c.failureCode {
+	case NotUnderstoodCode, "authz-payload-newer", "authz-relation-unknown", "authz-type-unknown":
+		return CauseNotUnderstood
 	case "attempts-exhausted":
 		return CauseAttemptsExhausted
 	case "lookups-exhausted":

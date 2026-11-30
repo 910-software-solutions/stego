@@ -154,7 +154,7 @@ func testFillKeys(t *testing.T) *fillKeys {
 				return "", err
 			}
 			for _, pair := range config {
-				cmd := exec.Command("git", "config", "--global", pair[0], pair[1])
+				cmd := exec.Command("git", slices.Concat(noMaintenance, []string{"config", "--global", pair[0], pair[1]})...)
 				cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
 				if out, err := cmd.CombinedOutput(); err != nil {
 					return "", fmt.Errorf("git config: %v\n%s", err, out)
@@ -751,7 +751,7 @@ func TestFillQualification(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, pair := range [][2]string{{"gpg.format", "openpgp"}, {"user.signingkey", p.keys.keyringGPG}, {"gpg.program", program}} {
-				cmd := exec.Command("git", "config", "--global", pair[0], pair[1])
+				cmd := exec.Command("git", slices.Concat(noMaintenance, []string{"config", "--global", pair[0], pair[1]})...)
 				cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("git config: %v\n%s", err, out)
