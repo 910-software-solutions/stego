@@ -225,6 +225,9 @@ type goScan struct {
 	declared map[string]bool
 	// typeSpecs are the declarations of the types of the package, by name (sec-54, L2).
 	typeSpecs map[string]*ast.TypeSpec
+	// localTypes are the names of the types that a function body declares and of the type parameters of the package:
+	// such a name can hide a type of typeSpecs (sec-54b, L2-1).
+	localTypes map[string]bool
 }
 
 // builtin tells whether the name, at the position at of the scope sc, is the builtin of the name: no declaration of
@@ -624,7 +627,9 @@ func (g *goScan) program(expr ast.Expr, sc *goScope, depth int) goProgram {
 		// The variadic arguments of one call: index 0 is read by IndexExpr.
 		return programUnknown
 	case *ast.IndexExpr:
-		if pkg, name := qualified(v.X); pkg == "os" && name == "Args" {
+		// os.Args is read by the path of its import, as each package of knownPackages: a local or a parameter named os,
+		// or an import of another path as os, is not os.Args (sec-54b, M1-1).
+		if pkg, name := g.packageCall(v.X, sc); pkg == "os" && name == "Args" {
 			return programNotGo
 		}
 		id, ok := v.X.(*ast.Ident)
@@ -1090,8 +1095,10 @@ func (g *goScan) packageType(t ast.Expr, depth int) bool {
 	case *ast.IndexListExpr:
 		return g.packageType(v.X, depth+1)
 	case *ast.Ident:
+		// A type of a function body or a type parameter can hide a type of the package: such a name is not known
+		// (sec-54b, L2-1).
 		spec := g.typeSpecs[v.Name]
-		if spec == nil || spec.Assign.IsValid() {
+		if spec == nil || spec.Assign.IsValid() || g.localTypes[v.Name] {
 			return false
 		}
 		switch underlying := spec.Type.(type) {
@@ -1710,17 +1717,20 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 	// An Env set counts only where it runs before the command can run: in the block of the assignment of the command,
 	// before the first use of the variable other than a set of a field of it, such as cmd.Dir = dir, and with no goto
 	// of the function between the assignment and the set. An Env set in an if or a loop, after cmd.Run() or run(cmd),
-	// or after a goto that can jump over it, does not count (sec-54, L5).
-	firstUse, jumps := token.NoPos, []token.Pos(nil)
+	// or after a goto that can jump over it, does not count (sec-54, L5). A use in the statement of the set itself, such
+	// as cmd.Env, err = localtest.GoEnv(), cmd.Run(), runs before the set (sec-54b, L5-2), and a break, continue or
+	// fallthrough between the assignment and the set that leaves a statement around the set is a jump too (sec-54b,
+	// L5-1).
+	firstUse, jumps := token.NoPos, []commandJump(nil)
 	if variable != "" {
 		firstUse, jumps = commandUses(sc.body, variable, from)
 	}
 	runsFirst := func(def goDef) bool {
-		if def.from != created.from || def.to != created.to || firstUse.IsValid() && def.pos > firstUse {
+		if def.from != created.from || def.to != created.to || firstUse.IsValid() && firstUse < def.end {
 			return false
 		}
 		for _, jump := range jumps {
-			if jump > from && jump < def.pos {
+			if jump.pos > from && jump.pos < def.pos && jump.leaves >= def.end {
 				return false
 			}
 		}
@@ -1772,14 +1782,47 @@ var commandFields = map[string]bool{"Path": true, "Args": true, "Env": true, "Di
 	"Stderr": true, "ExtraFiles": true, "SysProcAttr": true, "Process": true, "ProcessState": true, "Cancel": true,
 	"WaitDelay": true}
 
+// commandJump is a jump of a body at pos, which leaves the statements up to the position leaves: the end of the loop,
+// switch or select that a break, continue or fallthrough leaves, and the end of the body for a goto. A jump can skip
+// an Env set only before leaves (sec-54b, L5-1).
+type commandJump struct{ pos, leaves token.Pos }
+
+// jumpLeaves gives the end of the statement that the branch n leaves, with stack the nodes from body down to n.
+func jumpLeaves(n *ast.BranchStmt, stack []ast.Node, body *ast.BlockStmt) token.Pos {
+	if n.Tok == token.GOTO {
+		return body.End()
+	}
+	for i := len(stack) - 2; i >= 0; i-- {
+		if n.Label != nil {
+			if labelled, ok := stack[i].(*ast.LabeledStmt); ok && labelled.Label.Name == n.Label.Name {
+				return labelled.End()
+			}
+			continue
+		}
+		switch stack[i].(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return stack[i].End()
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			if n.Tok != token.CONTINUE {
+				return stack[i].End()
+			}
+		}
+	}
+	return body.End()
+}
+
 // commandUses gives the position of the first use of the name variable in body after the position from, other than a
 // set of it or of a field or an entry of a field of it, such as cmd = ..., cmd.Dir = dir or cmd.Env[0] = ..., and a
-// read of a field of commandFields, also in a function literal, and the positions of the goto statements of body
-// outside its function literals (sec-54, L5). Each other use, such as cmd.Run() or run(cmd), can run the command.
-func commandUses(body *ast.BlockStmt, variable string, from token.Pos) (token.Pos, []token.Pos) {
+// read of a field of commandFields, also in a function literal, and the positions of the jumps of body outside its
+// function literals: goto (sec-54, L5), and break, continue and fallthrough, which can leave the block before the Env
+// set while a later turn of a loop runs the command (sec-54b, L5-1). Each other use, such as cmd.Run() or run(cmd), can
+// run the command. A use in a function literal before from is a use at from: the literal can run after the
+// assignment, such as a deferred call or a closure (sec-54b, L5-1). A return or a panic needs no jump: after it only a
+// deferred call or a closure can run the command, and each such use is a use at its place or at from.
+func commandUses(body *ast.BlockStmt, variable string, from token.Pos) (token.Pos, []commandJump) {
 	sets := map[*ast.Ident]bool{}
 	first := token.NoPos
-	var jumps []token.Pos
+	var jumps []commandJump
 	literals := 0
 	var stack []ast.Node
 	ast.Inspect(body, func(node ast.Node) bool {
@@ -1795,8 +1838,8 @@ func commandUses(body *ast.BlockStmt, variable string, from token.Pos) (token.Po
 		case *ast.FuncLit:
 			literals++
 		case *ast.BranchStmt:
-			if n.Tok == token.GOTO && literals == 0 {
-				jumps = append(jumps, n.Pos())
+			if literals == 0 {
+				jumps = append(jumps, commandJump{n.Pos(), jumpLeaves(n, stack, body)})
 			}
 		case *ast.AssignStmt:
 			for _, left := range n.Lhs {
@@ -1822,13 +1865,71 @@ func commandUses(body *ast.BlockStmt, variable string, from token.Pos) (token.Po
 					return true
 				}
 			}
-			if n.Name == variable && n.Pos() > from && !sets[n] && (!first.IsValid() || n.Pos() < first) {
-				first = n.Pos()
+			at := n.Pos()
+			if literals > 0 && at <= from {
+				// A function literal that declares the name in its parameters or in its body before the use, such
+				// as t.Run(..., func(t *testing.T) { cmd := ...; cmd.Run() }), uses a variable of its own.
+				for _, outer := range stack {
+					if lit, ok := outer.(*ast.FuncLit); ok && n.Name == variable {
+						if own := literalDeclares(lit, variable); own.IsValid() && own <= at {
+							return true
+						}
+					}
+				}
+				at = from
+			}
+			if n.Name == variable && (at > from || literals > 0) && !sets[n] && (!first.IsValid() || at < first) {
+				first = at
 			}
 		}
 		return true
 	})
 	return first, jumps
+}
+
+// literalDeclares gives the position of the first declaration of name by the function literal lit, in its parameters
+// and results or in a statement of its body outside a block, or token.NoPos when it declares none. A declaration in
+// a block of the body, such as an if, does not count: a use after the block is of the outer variable. A declaration
+// of a statement holds from its end, so the right side of cmd := cmd is of the outer variable.
+func literalDeclares(lit *ast.FuncLit, name string) token.Pos {
+	for _, list := range []*ast.FieldList{lit.Type.Params, lit.Type.Results} {
+		if list == nil {
+			continue
+		}
+		for _, field := range list.List {
+			for _, id := range field.Names {
+				if id.Name == name {
+					return lit.Pos()
+				}
+			}
+		}
+	}
+	for _, statement := range lit.Body.List {
+		switch s := statement.(type) {
+		case *ast.AssignStmt:
+			if s.Tok != token.DEFINE {
+				continue
+			}
+			for _, left := range s.Lhs {
+				if id, ok := left.(*ast.Ident); ok && id.Name == name {
+					return s.End()
+				}
+			}
+		case *ast.DeclStmt:
+			if d, ok := s.Decl.(*ast.GenDecl); ok {
+				for _, spec := range d.Specs {
+					if value, ok := spec.(*ast.ValueSpec); ok {
+						for _, id := range value.Names {
+							if id.Name == name {
+								return s.End()
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return token.NoPos
 }
 
 // newCommand tells whether the assignment def sets the variable to a call of Command or CommandContext of os/exec.
@@ -1887,8 +1988,50 @@ func innerGoFaults(files map[string][]byte) []string {
 		parsed = append(parsed, file)
 	}
 	g.local, g.types, g.members, g.declared, g.typeSpecs = map[*ast.File]map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]*ast.TypeSpec{}
+	g.localTypes = map[string]bool{}
 	for _, file := range parsed {
 		g.local[file] = localNames(file)
+		// A second import of os/exec gives the package a second name, which the scan does not read (sec-54b, I-1).
+		execs := 0
+		for _, spec := range file.Imports {
+			if spec.Path.Value == `"os/exec"` {
+				execs++
+			}
+		}
+		if execs > 1 {
+			g.faults = append(g.faults, g.fset.Position(file.Pos()).Filename+" imports os/exec more than once, so the scan cannot read each name of it")
+		}
+		// Each type of a function body and each type parameter: a type of the package is a TypeSpec of file.Decls.
+		packageSpecs := map[*ast.TypeSpec]bool{}
+		for _, decl := range file.Decls {
+			if d, ok := decl.(*ast.GenDecl); ok {
+				for _, spec := range d.Specs {
+					if spec, ok := spec.(*ast.TypeSpec); ok {
+						packageSpecs[spec] = true
+					}
+				}
+			}
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			var params *ast.FieldList
+			switch n := node.(type) {
+			case *ast.FuncDecl:
+				params = n.Type.TypeParams
+			case *ast.TypeSpec:
+				params = n.TypeParams
+				if !packageSpecs[n] {
+					g.localTypes[n.Name.Name] = true
+				}
+			}
+			if params != nil {
+				for _, field := range params.List {
+					for _, id := range field.Names {
+						g.localTypes[id.Name] = true
+					}
+				}
+			}
+			return true
+		})
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
@@ -2100,6 +2243,109 @@ func innerGoFaults(files map[string][]byte) []string {
 // refused GOFLAGS=-modcacherw (F1), each as a test file of a package with one inner go command; the check must name
 // exactly one fault in each. innerGoClean is a package that it must pass.
 var innerGoPlants = map[string]string{
+	// sec-54b L5-1: a use of the command in a function literal written before the command, and a return, a panic or
+	// a continue that skips the Env set while a deferred call or a later turn of the loop runs the command.
+	"sec-54b Q1 a deferred Run written before the command and a return before the Env set": `
+func TestX(t *testing.T) {
+	var cmd *exec.Cmd
+	defer func() { _ = cmd.Run() }()
+	cmd = exec.Command("go", "build")
+	if os.Getenv("CI") == "" {
+		return
+	}
+	cmd.Env = localtest.GoEnv()
+}`,
+	"sec-54b Q2 a closure written before the command and called before the Env set": `
+func TestX(t *testing.T) {
+	var cmd *exec.Cmd
+	run := func() { _ = cmd.Run() }
+	cmd = exec.Command("go", "build")
+	run()
+	cmd.Env = localtest.GoEnv()
+}`,
+	"sec-54b Q4 a panic before the Env set and a deferred recover that runs the command": `
+func TestX(t *testing.T) {
+	var cmd *exec.Cmd
+	defer func() { recover(); _ = cmd.Run() }()
+	cmd = exec.Command("go", "build")
+	panic("skip")
+	cmd.Env = localtest.GoEnv()
+}`,
+	"sec-54b Q7 a continue that skips the Env set, and the next turn of the loop runs the command": `
+func TestX(t *testing.T) {
+	var cmd *exec.Cmd
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			_ = cmd.Run()
+			break
+		}
+		cmd = exec.Command("go", "build")
+		if os.Getenv("CI") == "" {
+			continue
+		}
+		cmd.Env = localtest.GoEnv()
+	}
+}`,
+	"sec-54b Q7b a labelled continue that skips the Env set": `
+func TestX(t *testing.T) {
+	var cmd *exec.Cmd
+outer:
+	for i := 0; i < 2; i++ {
+		for i == 1 {
+			_ = cmd.Run()
+			break outer
+		}
+		cmd = exec.Command("go", "build")
+		continue outer
+		cmd.Env = localtest.GoEnv()
+	}
+}`,
+	// sec-54b L5-2: the right side of the Env set runs before the set.
+	"sec-54b Q10 a Run in the right side of the Env set": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	var err error
+	cmd.Env, err = localtest.GoEnv(), cmd.Run()
+	_ = err
+}`,
+	// sec-54b L2-1: a type of the function body that hides a type of the package with a reading method.
+	"sec-54b R1 a local type that hides a type of the package and embeds a type of another package": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	type reader struct{ *strings.Filler }
+	env := localtest.GoEnv()
+	r := reader{strings.NewFiller()}
+	r.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54b R1b a local alias that hides a type of the package": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	type reader = strings.Filler
+	env := localtest.GoEnv()
+	r := &reader{}
+	r.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	// sec-54b M1-1: os.Args by the path of its import, not by its name.
+	"sec-54b T1 a local named os with an Args field": `
+func TestX(t *testing.T) {
+	os := struct{ Args []string }{Args: []string{"go", "build"}}
+	cmd := exec.Command(os.Args[0], os.Args[1:]...)
+	_ = cmd.Run()
+}`,
+	"sec-54b T1b a parameter named os with an Args field": `
+type argv struct{ Args []string }
+func run(os argv) { cmd := exec.Command(os.Args[0], os.Args[1:]...); _ = cmd.Run() }
+func TestX(t *testing.T) {
+	run(argv{Args: []string{"go", "build"}})
+}`,
 	// The fix of PR #7 reads an entry through a constant name and through a function of the package.
 	"a go setting held in a constant after localtest": `
 const proxyVariable = "GOPROXY"
@@ -3436,6 +3682,44 @@ func TestX(t *testing.T) {
 // an import of another package under the name slices, sort or localtest, or of slices under the name sort, is not read
 // as that package (M1, N10, N10b; I1, N9). The check must name exactly one fault in each.
 var innerGoImportPlants = map[string]string{
+	// sec-54b M1-1: os.Args of an import of another path under the name os is not os.Args.
+	"sec-54b T1c os imported from another path, os.Args[0]": `package plant
+
+import (
+	"os/exec"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/localtest"
+	os "example.com/fakeos"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "build")
+	_ = cmd.Run()
+}
+`,
+	// sec-54b I-1: a second import of os/exec, whose name the scan does not read.
+	"sec-54b T2 os/exec imported twice, the second name runs go": `package plant
+
+import (
+	"os"
+	"os/exec"
+	x "os/exec"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/localtest"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	_ = exec.ErrNotFound
+	cmd := x.Command("go", "build")
+	_ = cmd.Run()
+}
+`,
 	"sec-54 N10 golang.org/x/exp/slices.Replace writes env (the name slices, another path)": `package plant
 
 import (
@@ -3558,6 +3842,38 @@ func startBrowser(t *testing.T) {
 
 // innerGoClean is a package that the check must pass: each form that the generator tests use.
 const innerGoClean = `
+// sec-54b controls: a loop or a switch that a break or a continue leaves before the Env set, reads of fields before
+// the set, and a closure written after the set.
+func TestJumpsBeforeTheSet(t *testing.T) {
+	cmd := exec.Command("go", "build")
+loop:
+	for i := 0; i < 1; i++ {
+		continue loop
+	}
+	for _, arg := range []string{"-v", "-x"} {
+		if arg == "-x" {
+			break
+		}
+		switch arg {
+		case "-v":
+			cmd.Args = append(cmd.Args, arg)
+			break
+		}
+	}
+	cmd.Dir = filepath.Join(cmd.Dir, "x")
+	cmd.Env = localtest.GoEnv()
+	run := func() { _ = cmd.Run() }
+	run()
+	// A function literal with a command variable of its own before the command of the name.
+	t.Run("own command", func(t *testing.T) {
+		vet := exec.Command("go", "vet")
+		vet.Env = localtest.GoEnv()
+		_ = vet.Run()
+	})
+	vet := exec.Command("go", "vet")
+	vet.Env = localtest.GoEnv()
+	_ = vet.Run()
+}
 type service struct{ env []string }
 const processVariable = "STEGO_PROCESS_BINARY"
 const emptyFlags = "GOFLAGS="
