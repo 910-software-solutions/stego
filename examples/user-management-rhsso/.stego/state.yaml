@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: f9cd53f7038d2c329032d342d45176acd08fbe31402dc89ceba7a449be0b1b4e
+    registry_content_sha256: b6799cecebfda671924ac70841185fca31024aae0124eef7caa212cf16574bea
     components:
         audit-log:
             version: 1.2.0
@@ -72,7 +72,7 @@ last_applied:
             sha: 5974cd449253f4435fb8baa3285dc071c4c7c73db6801ef6b3ae1c3ff0155eed
         rest-api:
             version: 4.49.0
-            sha: a885ce73d9973780802d67228d9bd3a99591e017fec27b8adad7faf892faa71f
+            sha: 9e62f27cb1f01892c553dffff2d805baf02a174788a9be2ce8dc136b699258a2
         rh-sso-auth:
             version: 2.2.0
             sha: b30e541e47e930936ebfbac00e4b49afc51445c0ee29d067e9622f5959749a3e
@@ -163,7 +163,7 @@ last_applied:
         slots/after_create_operators.go: c72f22f8bd303c7e04c678806d36c11c7c95f7d0519c9fc34bf80d1d597c5e5b
         slots/after_delete.go: 4bef3c50640584d2414a8413ccacd72bd6b6415d0b61ac45523f26f948490ed5
         slots/after_delete_operators.go: a6b4a84c52b3eebdf56e0818c7c8f28b11c36cf75569310f51a2d5333c38a7f0
-        slots/after_patch.go: fa67b9e53655df455fce58164c308760c4ef6d151a51cad15d5f0ce5bc9110ec
+        slots/after_patch.go: 85409f3ba26a111956403410dc16a98818a213224f77f00c38f7159bf776edaf
         slots/after_patch_operators.go: d7a6ccff0d8b64925a245a297d3a71985d2478ccc1b3930f10d35adfe0bd5ffa
         slots/after_upsert.go: 3badde9ce0097b0a4e08e9b6b162d9818536993b007a36a89203dad2cc8d113b
         slots/after_upsert_operators.go: 632c66e371b1b59d52eb017907f9a253c8852238e41605597362a665dc606086
@@ -171,7 +171,7 @@ last_applied:
         slots/before_create_operators.go: e15d5fd7d4a97ec052417842126a4b336ddccf0c9b82bc501a50e9e34186e5ab
         slots/before_delete.go: 573cf94aec922bb61cdc473d2c221e1e788c9d54f182b2394679aebf8492b3ca
         slots/before_delete_operators.go: 63dfa5feab857c381d4d9a9e1fe37522042de5855579d73e5f9b962dd6fbd231
-        slots/before_patch.go: 1463e251d293459c98131610cd78fca96c703a3f1a6eccb684ef6d35c12fe2af
+        slots/before_patch.go: 7d49ca7723941f84c26cd8c8fc58e24a0a4b5966e4a7a3d81fa9149230597759
         slots/before_patch_operators.go: aa59114eb81469cad9b2465d9029ef43a866f494f28794a1d0e16744de5d4b48
         slots/before_upsert.go: 4c3f39b8315075d959877b31b366185a43671a0a72fda3f373037ee3253a57d8
         slots/before_upsert_operators.go: b49a19832dfdc35f4bee4c1a9d86a0ef7d79b24f14bc8cfa18af34453c2357a1
