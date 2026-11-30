@@ -10,4 +10,7 @@ message AfterPatchRequest {
   string entity = 1;
   map<string, string> updated_fields = 2;
   stego.common.Identity caller = 3;
+  // cleared_fields names each optional field that the patch clears with a JSON null (decision ST-SUP-Q243); the
+  // field is also in updated_fields with the value "".
+  map<string, bool> cleared_fields = 4;
 }

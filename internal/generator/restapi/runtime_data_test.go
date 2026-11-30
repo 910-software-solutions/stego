@@ -205,6 +205,10 @@ func crudContext() gen.Context {
 			{Slot: "validate", Collection: "customers", Gate: []string{"customer-gate"}},
 			{Slot: "validate", Collection: "folder-settings", Gate: []string{"setting-gate"}},
 			{Slot: "on_entity_changed", Collection: "folder-settings", Gate: []string{"setting-changed"}},
+			// todos has a before_patch gate and an after_patch gate, which see each field that a null clears
+			// (ST-SUP-RC20-OC15-T09, T10).
+			{Slot: "before_patch", Collection: "todos", Gate: []string{"todo-patch-gate"}},
+			{Slot: "after_patch", Collection: "todos", Gate: []string{"todo-after-patch"}},
 		},
 		SlotsPackage:   "slots",
 		Conventions:    types.Convention{ResponseFormat: "envelope"},
@@ -813,6 +817,8 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC46-T01 A patch refuses a create or never field that the body names with another value, and changes nothing",
 	"ST-SUP-RC20-OC15-T03 A patch refuses a member that is not kind, a patchable field or a kept field, also in another letter case, and changes nothing",
 	"ST-SUP-RC20-OC15-T06 A patch clears an optional field with null, keeps an absent one, and refuses null of a required field with 422",
+	"ST-SUP-RC20-OC15-T09 The before_patch gate sees each field that a null clears, and can refuse the clear",
+	"ST-SUP-RC20-OC15-T10 The after_patch slot gets each field that a null cleared",
 	"ST-SUP-RC20-OC59-T01 A list searches a ref with searchable true by equality, takes only a UUID, and uses its index",
 	"ST-SUP-RC20-OC60-T01 A prefix search of the generated service finds the rows by the start of a text field and uses its index",
 	"ST-SUP-RC20-OC44-T02 A secret kept field is refused whenever the body gives it, so the answer tells nothing of its value",

@@ -10,6 +10,7 @@ type BeforePatchRequest struct {
 	PatchFields    map[string]string
 	ExistingEntity map[string]string
 	Caller         *Identity
+	ClearedFields  map[string]bool
 }
 
 // BeforePatchSlot is the interface that fills implement for the BeforePatch slot.
