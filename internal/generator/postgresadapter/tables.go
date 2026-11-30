@@ -794,8 +794,13 @@ func searchColumns(entity types.Entity, collections []types.Collection) []string
 // postgres-adapter 6.34.0 a string field that is out of the search (types.Field.Unsearched: searchable: false, or a
 // max_length over 500 with no searchable setting) is not: a b-tree entry of its value could pass the size that
 // PostgreSQL takes, and the write would fail (ST-SUP-RC01-OC53, decision ST-DECL-Q50). The check against the base
-// reads it too (ST-GEN-INV33).
+// reads it too (ST-GEN-INV33). From postgres-adapter 6.39.0 a ref field that sets searchable: true is in the search
+// with its search index too (types.Field.SearchedRef, decision ST-SUP-Q242 (a)).
 func Searchable(f types.Field) bool {
+	// A ref field is in the search only with searchable: true (decision ST-SUP-Q242 (a)).
+	if f.Type == types.FieldTypeRef {
+		return f.Public() && f.SearchedRef()
+	}
 	return f.Public() && !f.Unsearched() && (f.Type == types.FieldTypeString || f.Type == types.FieldTypeEnum ||
 		f.Type == types.FieldTypeInt32 || f.Type == types.FieldTypeInt64 || f.Type == types.FieldTypeFloat ||
 		f.Type == types.FieldTypeDouble || f.Type == types.FieldTypeBool)

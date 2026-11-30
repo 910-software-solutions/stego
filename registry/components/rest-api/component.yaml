@@ -105,7 +105,12 @@ name: rest-api
 # ST-SUP-RP11-LC24; security review sec-22, I2). It needs runtime v0.215.0.
 # Version 4.47.0 names the ID in the detail of a 404 only when the ID is a UUID, so a read by a text that is not an
 # ID does not give that text back in the detail (ST-SUP-RC20-OC58, decision ST-SUP-Q231 (a)).
-version: 4.47.0
+# Version 4.49.0 (after 4.48.0 of PR #63) puts a ref field with searchable: true in the search of its list, for
+# equality with a UUID, which the list checks before any row is read (ST-SUP-RC20-OC59, decision ST-SUP-Q242
+# (a)); and reads a patch as a JSON merge patch (RFC 7396): null clears an optional patchable field, whose member
+# the document marks nullable, and null of a required field answers 422 before the schema check (ST-SUP-RC20-OC15,
+# decision ST-SUP-Q243 (a)).
+version: 4.49.0
 stage: ga
 output_namespace: internal/api
 

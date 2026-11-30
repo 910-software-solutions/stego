@@ -4783,6 +4783,37 @@ func TestRuntimeWrites(t *testing.T) {
 		decode := handlerFunc(t, files, "orders", "decodeOrdersPatch")
 		inOrder(t, "decodeOrdersPatch", decode, `case "kind", "qty":`, "if unknown != \"\" {", "Validation([]ValidationError{{Field: memberName(unknown),", "json.Unmarshal(bodyBytes, &patch)")
 	})
+	t.Run("ST-SUP-RC20-OC15-T07 The patch request marks each optional patchable member nullable, and the decode and the schema check read null as a merge patch", func(t *testing.T) {
+		var document struct {
+			Components struct {
+				Schemas map[string]map[string]any `json:"schemas"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal(files["api/openapi.json"], &document); err != nil {
+			t.Fatal(err)
+		}
+		properties, _ := document.Components.Schemas["TodosPatchRequest"]["properties"].(map[string]any)
+		for member, nullable := range map[string]bool{"title": false, "done": true, "meta": true, "note": true, "tally": true, "kind": false} {
+			property, _ := properties[member].(map[string]any)
+			if property == nil || (property["nullable"] == true) != nullable {
+				t.Errorf("the member %s of TodosPatchRequest is %v, want nullable %t", member, property, nullable)
+			}
+		}
+		// The create and the update keep their members not nullable: only a patch clears with null.
+		for _, name := range []string{"Todo"} {
+			create, _ := document.Components.Schemas[name]["properties"].(map[string]any)
+			if note, _ := create["note"].(map[string]any); note == nil || note["nullable"] == true {
+				t.Errorf("the member note of %s is %v, want it not nullable", name, note)
+			}
+		}
+		decode := handlerFunc(t, files, "todos", "decodeTodosPatch")
+		inOrder(t, "decodeTodosPatch", decode, "json.Unmarshal(bodyBytes, &patch)", `if !isNull(value) {`, `case "done", "meta", "note", "tally":`, `patch.cleared[member] = true`,
+			`case "title":`, "return TodosPatchRequest{}, &invalidRequest{problem: NullRequired(nulled)}", "return patch, nil")
+		inOrder(t, "todos Patch", handlerMethod(t, files, "todos", "Patch"), "if patch.Note != nil {", `} else if patch.cleared["note"] {`, "todo.Note = nil", "repo.Repository.Update(")
+		if errors := string(files["api/errors.go"]); !strings.Contains(errors, "Status:           http.StatusUnprocessableEntity,") || !strings.Contains(errors, "func NullRequired(member string) *ServiceError") {
+			t.Error("errors.go has no NullRequired of status 422")
+		}
+	})
 	t.Run("ST-SUP-RC20-OC16-T01 The emitted patch handler records who changed the record and when", func(t *testing.T) {
 		inOrder(t, "todos Patch", handlerMethod(t, files, "todos", "Patch"), "todo.UpdatedBy = ptrOf(callerName(r.Context()))", "repo.Repository.Update(")
 		// The command runtime sets updated_time at each update of a row, a patch too.

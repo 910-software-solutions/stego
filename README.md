@@ -409,13 +409,16 @@ field that is not patchable or the new name of a renamed field, and changes
 nothing. The OpenAPI document gives the body of the patch as the schema
 `<Collection>PatchRequest`, with `additionalProperties: false`.
 
-A patch only sets values. It does not clear an optional field: `null` gets
-400 `Value is not nullable`, and an empty text gets 400 when the field has a
-`min_length` (decision ST-SUP-Q214, open). To clear an optional field, send
-an update (`PUT <path>/{id}`) with the whole row and leave the field out:
-an update replaces the row, so the field becomes empty. Thus a collection
-whose optional fields a client must clear needs `update` in its
-`operations`. A field that is the subject of a relationship
+A patch is a JSON merge patch (RFC 7396, from rest-api 4.49.0, decision
+ST-SUP-Q243): a member that the body leaves out keeps its field, and a
+member whose value is `null` clears an optional patchable field. The
+OpenAPI document marks the member of each optional patchable field
+`nullable`. `null` of a required field gets 422 with a validation problem
+that names the member, and changes nothing. The Go client gives a nullable
+member the type `nullable.Nullable[T]` (go-sdk 3.0.0): call `SetNull` to
+clear the field. The `before_patch` slot still gets only the members with a
+value. An update (`PUT <path>/{id}`) replaces the whole row, so it also
+clears an optional field that it leaves out. A field that is the subject of a relationship
 (`subject_source: field`) is set at the create only: an update or a patch
 that changes it, also to empty, gets 400 with the name of the field. Thus
 an update must give that field with its stored value: an update that leaves

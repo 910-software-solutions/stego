@@ -342,7 +342,7 @@ Each field of an entity is one item of `fields`:
 | `sensitivity` | `public`, `pii` or `secret`. The default is `public`: `sensitivity: public` and no `sensitivity` are the same, and a list searches and orders the field. See below. |
 | `compare_only` | `true` for a `secret` that the service only checks and never reads back, such as a PIN. See below. |
 | `writable` | `always`, `create` or `never`: which collection writes can set the field. The default is `always`. See below. |
-| `searchable` | For a `string` only: `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
+| `searchable` | For a `string`, and for a `ref` (equality only): `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
 | `attempts` | For a compare-only secret only: `{limit: <1 to 100>, unlock_after: <1m to 24h>}`, the limit of wrong checks and, when you give it, the time after which a locked row opens again. See [Limit the wrong attempts](#limit-the-wrong-attempts). |
 
 An entity can also declare `events`, the fields that its change events carry.
@@ -432,6 +432,12 @@ that names it gets 400 with a detail that names the field.
 - A string with no `max_length` keeps its search index. A value of it over
   about 2,700 bytes still fails its write. Give such a field a `max_length`,
   or `searchable: false`.
+- A `ref` field is out of the search unless it sets `searchable: true`
+  (postgres-adapter 6.39.0 and rest-api 4.49.0, decision ST-SUP-Q242). Then
+  a list searches it for equality, such as `search=vendor_id = '<id>'`, the
+  table has its search index, and a value that is not a UUID gets 400. On
+  an entity that a release already has, `stego compat` refuses the new
+  index until a schema change builds it (ST-SUP-Q245, open).
 
 <!-- excerpt -->
 ```yaml

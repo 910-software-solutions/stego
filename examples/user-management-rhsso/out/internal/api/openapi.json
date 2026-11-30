@@ -1745,7 +1745,8 @@
             ]
           },
           "metadata": {
-            "description": "Arbitrary JSON value"
+            "description": "Arbitrary JSON value",
+            "nullable": true
           },
           "role": {
             "type": "string",
