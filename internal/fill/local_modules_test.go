@@ -498,6 +498,12 @@ func TestLocalFillModuleDigest(t *testing.T) {
 			if len(faults) == 0 || !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
 				t.Errorf("with the entry %s, the closure check gave %v, want a fault that names the import github.com/example/service/lib", entry, faults)
 			}
+			// The fill rules, which read the files of the fill folder too, refuse it as well (ERP regression G-S5:
+			// that check now takes the module of the import from go list).
+			faults, err = fillFaults(check, filepath.Join(project, "fills", "gate"), "gate", []string{"github.com/example/service/out/slots"}, packages)
+			if err != nil || !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
+				t.Errorf("with the entry %s, the fill rules gave %v, %v, want a fault that names the import github.com/example/service/lib", entry, faults, err)
+			}
 		}
 	})
 
@@ -525,6 +531,16 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		if faults := closureFaults(check, "gate", "github.com/example/service/fills/gate", []string{"github.com/example/service/out/slots"}, packages); len(faults) != 0 {
 			t.Fatalf("the closure check gave %v, want none: the module github.com/example/service/workflow is listed and is not the service's own module", faults)
 		}
+		// ERP regression G-S5: the check of the files of the fill folder judged each import by its path alone, so it
+		// refused the import that the closure check allowed. The fill rules (fillFaults) run both.
+		gate := filepath.Join(project, "fills", "gate")
+		if faults, err := fillFaults(check, gate, "gate", []string{"github.com/example/service/out/slots"}, packages); err != nil || len(faults) != 0 {
+			t.Fatalf("the fill rules gave %v, %v, want no fault: the module github.com/example/service/workflow is listed and is not the service's own module", faults, err)
+		}
+		// Before the first generation there is no go list, so the module of the import is not known: refused.
+		if faults, err := fillFaults(check, gate, "gate", []string{"github.com/example/service/out/slots"}, nil); err != nil || !strings.Contains(fmt.Sprint(faults), "imports github.com/example/service/workflow, which ") {
+			t.Fatalf("before the first generation, the fill rules gave %v, %v, want a fault that names the import github.com/example/service/workflow", faults, err)
+		}
 		before, _, err := fillFiles(check, filepath.Join(project, "fills", "gate"))
 		if err != nil {
 			t.Fatal(err)
@@ -550,6 +566,12 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		faults := closureFaults(check, "gate", "github.com/example/service/fills/gate", []string{"github.com/example/service/out/slots"}, packages)
 		if !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
 			t.Errorf("with workflow importing github.com/example/service/lib, the closure check gave %v, want a fault that names the import github.com/example/service/lib", faults)
+		}
+		// The same with github.com/example/service/lib listed too: a package of the service's own module is no fill
+		// module, whatever fill_modules lists.
+		check.FillModules = append(check.FillModules, "github.com/example/service/lib")
+		if faults, err := fillFaults(check, gate, "gate", []string{"github.com/example/service/out/slots"}, packages); err != nil || !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
+			t.Errorf("with github.com/example/service/lib listed, the fill rules gave %v, %v, want a fault that names the import github.com/example/service/lib", faults, err)
 		}
 	})
 

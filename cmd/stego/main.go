@@ -40,6 +40,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
 	"github.com/910-software-solutions/stego/internal/generator/kafkaconsumer"
 	"github.com/910-software-solutions/stego/internal/generator/kafkaproducer"
+	"github.com/910-software-solutions/stego/internal/generator/ledger"
 	"github.com/910-software-solutions/stego/internal/generator/keycloakprovider"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesclient"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesservice"
@@ -1519,6 +1520,7 @@ func defaultGenerators() map[string]gen.Generator {
 		"grpc-processes":        &grpcapplication.ProcessGenerator{},
 		"outbox":                &outbox.Generator{},
 		"kafka-consumer":        &kafkaconsumer.Generator{},
+		"ledger":                &ledger.Generator{},
 		"kafka-producer":        &kafkaproducer.Generator{},
 		"https-destination":     &httpsdestination.Generator{},
 		"postgres-adapter":      &postgresadapter.Generator{},
