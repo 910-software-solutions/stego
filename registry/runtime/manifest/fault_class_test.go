@@ -283,6 +283,7 @@ var faultSamples = map[string]string{
 	"table public.orders: index i is not unique":                                                                   "other",
 	"table public.orders: index i is unique, and the manifest needs a lookup index":                                "other",
 	"table public.orders: index i does not have the columns (tenant_id, id) of the manifest":                       "other",
+	"table public.orders: index i does not have the definition of the manifest":                                    "other",
 	"table public.orders: index i does not have the predicate of the manifest":                                     "other",
 	"table public.orders: index i is not valid":                                                                    "other",
 	"table public.orders: index i is deferrable":                                                                   "other",
