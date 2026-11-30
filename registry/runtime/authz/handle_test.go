@@ -2088,7 +2088,9 @@ func TestSharedWait(t *testing.T) {
 			t.Fatalf("alice and bob wait for one revocation in %d shared waits, want 2", shared)
 		}
 		start := time.Now()
-		if _, _, err := rt.WaitFor(context.Background(), t2, alice, first, time.Second); !errors.Is(err, ErrRevocationNotFound) || time.Since(start) > 500*time.Millisecond {
+		// The call of t2 has the subject and the form (WaitInTenant) of the wait of alice of t1 that waits now, so a
+		// key of a shared wait without the tenant would join it.
+		if _, _, _, err := rt.WaitInTenant(context.Background(), t2, alice, first, time.Second); !errors.Is(err, ErrRevocationNotFound) || time.Since(start) > 500*time.Millisecond {
 			t.Fatalf("alice of t2 on a revocation of t1 answered %v after %s, want ErrRevocationNotFound at once", err, time.Since(start))
 		}
 		if m := <-mine; m.err != nil || !m.own || m.status.State != RevocationPending {
