@@ -4351,10 +4351,17 @@ func managedContext() gen.Context {
 			ctx.Entities[i].Fields = append(append([]types.Field(nil), ctx.Entities[i].Fields...), managed...)
 		}
 	}
+	// todos binds each lifecycle slot once: the slots of todos in crudContext are left out.
+	ctx.SlotBindings = withoutSlotsOf(ctx.SlotBindings, "todos")
 	for _, slot := range []string{"before_create", "before_patch", "before_delete", "validate", "after_create", "after_patch", "after_delete", "on_entity_changed"} {
 		ctx.SlotBindings = append(ctx.SlotBindings, types.SlotDeclaration{Slot: slot, Collection: "todos", Gate: []string{"todo-" + slot}})
 	}
 	return ctx
+}
+
+// withoutSlotsOf gives the slot bindings that are not of the collection.
+func withoutSlotsOf(bindings []types.SlotDeclaration, collection string) []types.SlotDeclaration {
+	return slices.DeleteFunc(slices.Clone(bindings), func(b types.SlotDeclaration) bool { return b.Collection == collection })
 }
 
 // handlerMethod gives the source of the method name of the handler file of the collection collection in files.
@@ -4458,7 +4465,9 @@ func TestRuntimeSlots(t *testing.T) {
 			"return idempotency.Response{}, &slotRefusal{", "repo.Delete(ctx, from)")
 	})
 	t.Run("ST-SUP-RC20-OC31-T01 An unbound slot is never called", func(t *testing.T) {
-		plain := crudFiles(t, crudContext())
+		ctx := crudContext()
+		ctx.SlotBindings = withoutSlotsOf(ctx.SlotBindings, "todos")
+		plain := crudFiles(t, ctx)
 		source := string(plain["api/todos_handler.go"])
 		if strings.Contains(source, ".Evaluate(") || strings.Contains(source, "\tslots \"") {
 			t.Errorf("the handler of todos, which binds no slot, calls a slot:\n%s", source)

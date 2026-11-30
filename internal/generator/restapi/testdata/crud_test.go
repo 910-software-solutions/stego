@@ -4042,18 +4042,24 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		a := e.as("u-1", newTenant())
 		id := e.create(a, "todos", "todo", `{"title":"first","note":"keep","done":true}`)
 		path := "/api/v1/todos/" + id
-		_, before := e.todoSlotCalls()
-		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":null,"title":"second"}`); r.status != http.StatusOK {
+		// The title is of this check only: the slot gets the after_patch requests of the other checks of the service
+		// too, in the order in which the outbox worker delivers them.
+		title := "t10-" + uuid.NewString()
+		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":null,"title":"`+title+`"}`); r.status != http.StatusOK {
 			t.Fatalf("a patch that clears note answered %d %s, want 200", r.status, r.body)
 		}
+		var got *slots.AfterPatchRequest
 		e.eventually("the outbox worker runs the after_patch slot of the patch", func() bool {
 			_, after := e.todoSlotCalls()
-			return len(after) > len(before)
+			for _, request := range after {
+				if request.UpdatedFields["title"] == title {
+					got = request
+				}
+			}
+			return got != nil
 		})
-		_, after := e.todoSlotCalls()
-		got := after[len(after)-1]
-		if v, ok := got.UpdatedFields["note"]; !ok || v != "" || !got.ClearedFields["note"] || got.UpdatedFields["title"] != "second" || len(got.ClearedFields) != 1 {
-			t.Errorf("the after_patch slot got updated_fields %v and cleared_fields %v, want note \"\" and cleared, title second", got.UpdatedFields, got.ClearedFields)
+		if v, ok := got.UpdatedFields["note"]; !ok || v != "" || !got.ClearedFields["note"] || len(got.ClearedFields) != 1 {
+			t.Errorf("the after_patch slot got updated_fields %v and cleared_fields %v, want note \"\" and cleared", got.UpdatedFields, got.ClearedFields)
 		}
 		if _, ok := got.UpdatedFields["done"]; ok {
 			t.Errorf("the after_patch slot got done in updated_fields %v, which the patch leaves out", got.UpdatedFields)
