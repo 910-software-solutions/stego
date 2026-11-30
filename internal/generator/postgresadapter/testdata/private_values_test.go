@@ -66,6 +66,9 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 			"postgres://" + target.Host + "/" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable",
 			"postgres://postgres:x@" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable",
 			"postgres://postgres:x@" + privateMarker + "/y@" + target.Host + "/postgres?sslmode=disable",
+			// A '/' and then a '?' in the password: with no user info, the '?' starts the query, which holds the '@'
+			// (security review sec-46c, L1).
+			"postgres://" + target.Host + "/" + privateMarker + "?sslmode=disable&application_name=" + privateMarker + "@" + target.Host + "/postgres",
 		} {
 			err := privateValueRun(t, unencoded, 15*time.Second)
 			if err == nil || err.Error() != unencodedURL {
