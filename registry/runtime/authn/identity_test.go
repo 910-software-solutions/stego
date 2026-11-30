@@ -237,6 +237,8 @@ func TestIdentityClaims(t *testing.T) {
 				c["tenant_id"] = "t1"
 			}, errTenant},
 			{"a tenant of 256 bytes", func(c map[string]any) { c["tenant"] = strings.Repeat("t", MaxTenantBytes+1) }, errTenant},
+			// 64 characters of four bytes: the limit counts bytes, not characters (security review of PR #42, L1).
+			{"a tenant of 64 four-byte characters (256 bytes)", func(c map[string]any) { c["tenant"] = strings.Repeat("\U00020000", 64) }, errTenant},
 			{"an empty tenant", func(c map[string]any) { c["tenant"] = "" }, errTenant},
 		}
 		for _, c := range cases {

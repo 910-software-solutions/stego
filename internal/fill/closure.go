@@ -653,7 +653,14 @@ func treeFaults(check compiler.FillCheck, fill, dir, fillPackage string, contrac
 						fill, relative, path)})
 					continue
 				}
-				listed := listedPackage{ImportPath: path, Standard: standardLibrary(path) && path != "C"}
+				// The module that go list gives for the package decides whether it is of the service's own module
+				// (ownModule): a separate module under the service module path, listed in fill_modules, is allowed
+				// (ERP regression G-S5). A package that go list does not report, and every package before the first
+				// generation, is judged by its import path, which refuses a path under the service module.
+				listed, reported := packages[path]
+				if !reported {
+					listed = listedPackage{ImportPath: path, Standard: standardLibrary(path) && path != "C"}
+				}
 				follow, allowed := judgeImport(check, contracts, fillPackage, path, listed)
 				switch {
 				case pending && (pendingContract(check, contracts, path) && !slices.Contains(contracts, path) || allowed && follow && !underPath(path, fillPackage)):

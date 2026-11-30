@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestTenantTransaction(t *testing.T) {
@@ -430,3 +432,25 @@ type sqlStateError string
 
 func (e sqlStateError) Error() string    { return "sqlstate " + string(e) }
 func (e sqlStateError) SQLState() string { return string(e) }
+
+func TestConnectionStringError(t *testing.T) {
+	t.Run("ST-SUP-RP04-LC09-T03 A connection string that does not parse is refused with an error that holds no part of it", func(t *testing.T) {
+		ctx := context.Background()
+		for _, dsn := range []string{
+			"postgres://app:s3cret-pw@db.example:port/app?sslmode=verify-full",
+			"postgres://app:s3cret-pw@db.example/app?sslmode=verify-full&connect_timeout=x",
+			"host=db.example user=app password=s3cret-pw sslmode=verify-full port=x",
+			"postgres://app:s3cret-pw%zz@db.example/app",
+		} {
+			_, openErr := Open(ctx, Config{DSN: dsn})
+			_, ownerErr := OpenOwner(ctx, MigrationJob, Config{DSN: dsn})
+			for _, err := range []error{openErr, ownerErr, Guard(Config{DSN: dsn})} {
+				var parse *pgconn.ParseConfigError
+				if !errors.Is(err, errDSN) || errors.As(err, &parse) || errors.Unwrap(err) != nil ||
+					strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "db.example") {
+					t.Errorf("the connection string %d gave %v, want the error of a connection string that does not parse and no part of it", len(dsn), err)
+				}
+			}
+		}
+	})
+}
