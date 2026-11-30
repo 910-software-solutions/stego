@@ -3,9 +3,11 @@ package fill
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -499,12 +501,66 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-EXT-DS01-T16 A separate module under the service module path, listed in fill_modules, is a local fill module", func(t *testing.T) {
+		// Security review sec-15d, L1: the own-module rule matched by import path, so the module
+		// github.com/example/service/workflow, with a go.mod of its own in ./workflow and a replace directive, was
+		// refused as a package of the service's own module. The module that go list gives decides.
+		project := t.TempDir()
+		for name, data := range map[string]string{
+			"go.mod":               "module github.com/example/service\n\ngo 1.26.11\n\nrequire github.com/example/service/workflow v0.0.0\n\nreplace github.com/example/service/workflow => ./workflow\n",
+			"fills/gate/fill.yaml": "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
+			"fills/gate/policy.go": "package gate\n\nimport \"github.com/example/service/workflow\"\n\nfunc allowed(role string) bool { return workflow.MayCreate(role) }\n",
+			"workflow/go.mod":      "module github.com/example/service/workflow\n\ngo 1.26.11\n",
+			"workflow/workflow.go": "package workflow\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
+			"lib/lib.go":           "package lib\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
+		} {
+			writeProjectFile(t, project, name, data)
+		}
+		check := builtInCheck()
+		check.ProjectDir, check.Module, check.FillModules = project, "github.com/example/service", []string{"github.com/example/service/workflow"}
+		packages, err := listFills(check, []string{"gate"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if faults := closureFaults(check, "gate", "github.com/example/service/fills/gate", []string{"github.com/example/service/out/slots"}, packages); len(faults) != 0 {
+			t.Fatalf("the closure check gave %v, want none: the module github.com/example/service/workflow is listed and is not the service's own module", faults)
+		}
+		before, _, err := fillFiles(check, filepath.Join(project, "fills", "gate"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := before["module:github.com/example/service/workflow/workflow.go"]; !ok {
+			t.Fatalf("the files of the fill are %v, want module:github.com/example/service/workflow/workflow.go", slices.Collect(maps.Keys(before)))
+		}
+		writeProjectFile(t, project, "workflow/workflow.go", "package workflow\n\nfunc MayCreate(role string) bool { return true }\n")
+		after, _, err := fillFiles(check, filepath.Join(project, "fills", "gate"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if combine(before) == combine(after) {
+			t.Errorf("after MayCreate -> return true in workflow/workflow.go, the fill digest did not change")
+		}
+		// The package lib of the service's own module stays refused (ST-EXT-DS01-T15), under the same entry.
+		writeProjectFile(t, project, "workflow/workflow.go", "package workflow\n\nimport \"github.com/example/service/lib\"\n\nfunc MayCreate(role string) bool { return lib.MayCreate(role) }\n")
+		writeProjectFile(t, project, "workflow/go.mod", "module github.com/example/service/workflow\n\ngo 1.26.11\n\nrequire github.com/example/service v0.0.0\n")
+		packages, err = listFills(check, []string{"gate"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		faults := closureFaults(check, "gate", "github.com/example/service/fills/gate", []string{"github.com/example/service/out/slots"}, packages)
+		if !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
+			t.Errorf("with workflow importing github.com/example/service/lib, the closure check gave %v, want a fault that names the import github.com/example/service/lib", faults)
+		}
+	})
+
 	t.Run("ST-EXT-DS01-T14 The folders of a local fill module, with the nested modules that the digest passes over, count against the file limit", func(t *testing.T) {
 		// Security review of PR #15, N2: the walk counted only the files that it read, so a module of very many
 		// folders, each with a go.mod of its own, was walked with no limit.
+		// The nested folders sort after the files of the module, so no file read after them checks the count
+		// (sec-15d test gap): the check must come at each folder.
 		project := localFillProject(t)
 		for i := 0; i < maxModuleFiles; i++ {
-			writeProjectFile(t, project, fmt.Sprintf("workflow/nested/%d/go.mod", i), fmt.Sprintf("module example.com/nested%d\n", i))
+			writeProjectFile(t, project, fmt.Sprintf("workflow/zz-nested/%d/go.mod", i), fmt.Sprintf("module example.com/nested%d\n", i))
 		}
 		check := builtInCheck()
 		check.ProjectDir, check.FillModules = project, localFillModules
@@ -513,7 +569,7 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		}
 		project = localFillProject(t)
 		for i := 0; i < 100; i++ {
-			writeProjectFile(t, project, fmt.Sprintf("workflow/nested/%d/go.mod", i), fmt.Sprintf("module example.com/nested%d\n", i))
+			writeProjectFile(t, project, fmt.Sprintf("workflow/zz-nested/%d/go.mod", i), fmt.Sprintf("module example.com/nested%d\n", i))
 		}
 		check.ProjectDir = project
 		if _, err := localModuleFiles(check, filepath.Join(project, "fills", "gate")); err != nil {

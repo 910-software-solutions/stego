@@ -24,7 +24,7 @@ func TestNoPrivateValueLeavesTheRuntimeConnectors(t *testing.T) {
 // worker, relay, audit, charge and migration pools, and pgconn.Listen, which opens the listener session (security
 // review sec-46b, N1). It looks for the marker in each value that an error of the chain holds, for a password that
 // the server refuses, for a password that the URL does not encode, and for a server that does not answer before the
-// deadline of the caller.
+// deadline of the caller. It checks that a closed port and a database that takes no new connection stay unavailable.
 func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -117,6 +117,25 @@ func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 			var answer *pgconn.PgError
 			if err := run(t, name, cfg, 15*time.Second); !errors.As(err, &answer) || answer.Code != "28000" {
 				t.Errorf("%s gave %v, want the refusal with SQLSTATE 28000", name, err)
+			}
+		}
+	})
+	t.Run("a database that takes no new connection now is unavailable", func(t *testing.T) {
+		// SQLSTATE 55000 at connect tells that the server is up and the database takes no new connection now, so the
+		// service answers 503. The chain no longer holds the *pgconn.ConnectError that tells it, so the error of the
+		// connector must keep it (security review sec-46c, L3).
+		busy := refused
+		busy.Host = privateServer(t, func(conn net.Conn, _ map[string]string) {
+			privateRefusal(conn, "55000", "the database takes no new connection now")
+		})
+		cfg, err := TenantConfig(busy.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range connectors {
+			var answer *pgconn.PgError
+			if err := run(t, name, cfg, 15*time.Second); !errors.As(err, &answer) || answer.Code != "55000" || !tenant.Unavailable(err) {
+				t.Errorf("%s gave %v, want the refusal with SQLSTATE 55000 that Unavailable reports", name, err)
 			}
 		}
 	})

@@ -355,7 +355,7 @@ func TestServiceRecordIsCommittedWithItsCode(t *testing.T) {
 				t.Errorf("the commit does not hold %s, which the record lists", path)
 				continue
 			}
-			show := exec.Command("git", "show", "HEAD:"+path)
+			show := exec.Command("git", slices.Concat(noMaintenance, []string{"show", "HEAD:" + path})...)
 			show.Dir, show.Env = s.service, serviceEnv(s)
 			data, err := show.Output()
 			if err != nil {
@@ -376,7 +376,7 @@ func (s *smallService) unreleased(t *testing.T) {
 	t.Helper()
 	git(t, s.service, "branch", "-m", "work")
 	blob := git(t, s.service, "rev-parse", "HEAD:service.yaml")
-	command := exec.Command("git", "mktree")
+	command := exec.Command("git", slices.Concat(noMaintenance, []string{"mktree"})...)
 	command.Dir = s.service
 	command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	command.Stdin = strings.NewReader("100644 blob " + blob + "\tservice.yaml\n")

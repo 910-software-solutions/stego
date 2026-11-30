@@ -20,8 +20,10 @@ import (
 //
 // The scan finds the forms that come by accident. It does not claim to find deliberate aliasing: a second slice that
 // shares the Env of a command, a second name for the *exec.Cmd, or a function that takes the *exec.Cmd and sets its
-// Env. The backstop for the effect is the fill of localtest, which hashes each module folder again, as go mod verify
-// does, and fails on a folder that has been modified (ST-STD-LOCAL-R03-T13).
+// Env. A function of the package that returns or keeps its parameter is read as a write of it (sec-47, I1), but a
+// second name made in the function of the command, such as env2 := env or x := append(env), is not followed. The
+// backstop for the effect is the fill of localtest, which hashes each module folder again, as go mod verify does, and
+// fails on a folder that has been modified (ST-STD-LOCAL-R03-T13).
 //
 // A command is a call of Command or CommandContext of the package os/exec, by any import name. It is in scope unless
 // its program is shown not to be go: a string, a constant, a local variable, a parameter (through each call of its
@@ -113,6 +115,8 @@ type goDef struct {
 	from, to token.Pos
 	define   bool
 	by       *ast.CallExpr
+	// addressed is true for the address of an element of a field, such as &h.e[0] (sec-47, F4).
+	addressed bool
 }
 
 // visible tells whether the declaration def is a variable at the position at: at is in its block, after the
@@ -176,6 +180,17 @@ type goScope struct {
 	literal bool
 	// addressed are the names whose address the body takes, such as p := &name, outside its function literals.
 	addressed map[string]bool
+	// types are the types of the named parameters, as text, such as *testing.T.
+	types map[string]string
+	// body is the function body.
+	body *ast.BlockStmt
+	// jumps is true when the body has a goto, outside its function literals (sec-47, F3).
+	jumps bool
+	// kind is the type of the function; receiver and receiverType are the name and the type of the receiver of a
+	// method, or "" (sec-54, L2).
+	kind         *ast.FuncType
+	receiver     *ast.Ident
+	receiverType ast.Expr
 }
 
 // goSite is one call of a function, in the scope that makes it.
@@ -199,6 +214,23 @@ type goScan struct {
 	seen     map[string]bool
 	// commands is the number of inner go commands in scope.
 	commands int
+	// local are the names that a file declares in a function: a parameter, a result, a receiver or a local variable,
+	// constant or type. Such a name in a file is not read as the name of an import (sec-47, F2).
+	local map[*ast.File]map[string]bool
+	// types are the names of the types of the package; members are the names of the fields of its struct types and of
+	// the methods of its interface types (sec-47, F1).
+	types, members map[string]bool
+	// declared are the names that the package declares outside a function: each function, variable, constant and type.
+	// Such a name hides a builtin of the name, such as a func len (sec-54, L1).
+	declared map[string]bool
+	// typeSpecs are the declarations of the types of the package, by name (sec-54, L2).
+	typeSpecs map[string]*ast.TypeSpec
+}
+
+// builtin tells whether the name, at the position at of the scope sc, is the builtin of the name: no declaration of
+// the package and no local of a scope that holds sc hides it (sec-54, L1).
+func (g *goScan) builtin(name string, sc *goScope, at token.Pos) bool {
+	return !g.declared[name] && g.home(name, sc, at) == nil
 }
 
 func (g *goScan) text(node ast.Node) string {
@@ -246,7 +278,7 @@ func stringLiteral(expr ast.Expr) (string, bool) {
 
 // newScope reads one function body into a scope, and each function literal in it into a scope of its own.
 func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStmt, name string, method bool, parent *goScope) *goScope {
-	sc := &goScope{params: map[string]int{}, variadic: -1, name: name, method: method, parent: parent, file: file, addressed: map[string]bool{}}
+	sc := &goScope{params: map[string]int{}, variadic: -1, name: name, method: method, parent: parent, file: file, addressed: map[string]bool{}, types: map[string]string{}, body: body, kind: kind}
 	index := 0
 	if kind.Params != nil {
 		for _, field := range kind.Params.List {
@@ -258,6 +290,7 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			}
 			for _, id := range names {
 				sc.params[id.Name] = index
+				sc.types[id.Name] = g.text(field.Type)
 				if variadic {
 					sc.variadic = index
 				}
@@ -283,6 +316,18 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 	write := func(arg ast.Expr, call *ast.CallExpr) {
 		sc.defs = append(sc.defs, goDef{lhs: []ast.Expr{arg}, rhs: []ast.Expr{nil}, pos: call.Pos(), end: call.End(), by: call})
 	}
+	// through is a set of an element of the result of a call, such as append(env)[0] = ... or &same(env)[0]: the
+	// result can share the elements of each name or field that the call takes, so each one is written (sec-47, I1).
+	through := func(left ast.Expr) {
+		if call := callBase(left); call != nil {
+			for _, arg := range call.Args {
+				switch ast.Unparen(arg).(type) {
+				case *ast.Ident, *ast.SelectorExpr:
+					write(&ast.SliceExpr{X: ast.Unparen(arg), Lbrack: arg.End(), Rbrack: arg.End()}, call)
+				}
+			}
+		}
+	}
 	ast.Inspect(body, func(node ast.Node) bool {
 		if node == nil {
 			blocks = blocks[:len(blocks)-1]
@@ -301,6 +346,9 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			}
 			in := block()
 			sc.defs = append(sc.defs, goDef{lhs: n.Lhs, rhs: right, pos: n.Pos(), end: n.End(), from: in.Pos(), to: in.End(), define: n.Tok == token.DEFINE})
+			for _, left := range n.Lhs {
+				through(left)
+			}
 			for i, right := range n.Rhs {
 				if lit, ok := right.(*ast.FuncLit); ok && i < len(n.Lhs) {
 					if id, ok := n.Lhs[i].(*ast.Ident); ok {
@@ -330,17 +378,30 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			}
 		case *ast.UnaryExpr:
 			// The address of a name, or of an element of it, such as &env or &env[0] (security review of PR #44, N3).
+			// The address of an element of a field, such as &h.e[0], is a write of the field (sec-47, F4).
 			if n.Op == token.AND {
 				if id, ok := n.X.(*ast.Ident); ok {
 					sc.addressed[id.Name] = true
 				} else if name := elementBase(n.X); name != "" {
 					sc.addressed[name] = true
+				} else if callBase(n.X) != nil {
+					through(n.X)
+				} else if fieldBase(n.X, false) != "" {
+					sc.defs = append(sc.defs, goDef{lhs: []ast.Expr{n.X}, rhs: []ast.Expr{nil}, pos: n.Pos(), end: n.End(), addressed: true})
 				}
+			}
+		case *ast.BranchStmt:
+			if n.Tok == token.GOTO {
+				sc.jumps = true
 			}
 		case *ast.CallExpr:
 			sc.calls = append(sc.calls, n)
-			pkg, name := qualified(n.Fun)
+			pkg, name := g.packageCall(n.Fun, sc)
 			id, _ := n.Fun.(*ast.Ident)
+			if id != nil && !g.builtin(id.Name, sc, n.Pos()) {
+				// A name that a declaration hides is not a builtin, such as a local len := func... (sec-54, L1).
+				id = nil
+			}
 			switch {
 			case id != nil && id.Name == "copy" && len(n.Args) > 0:
 				// copy writes the elements of its first argument (security review after the merge of PR #26, F3).
@@ -348,17 +409,19 @@ func (g *goScan) newScope(file *ast.File, kind *ast.FuncType, body *ast.BlockStm
 			case id != nil && (id.Name == "len" || id.Name == "cap"):
 			case id != nil && id.Name == "append" && len(n.Args) > 0:
 				// append writes into the array of its first argument, such as env[:len(env)-1] (security review of
-				// PR #44, N3).
-				if elementBase(n.Args[0]) != "" {
+				// PR #44, N3), also of a field, such as h.e[:0] (sec-47, F4).
+				if elementBase(n.Args[0]) != "" || fieldBase(n.Args[0], false) != "" {
 					write(n.Args[0], n)
 				}
 			case (pkg == "slices" || pkg == "sort") && !sliceReaders[pkg+"."+name] && len(n.Args) > 0:
 				// slices.Replace, sort.Strings and the like write the elements of their first argument.
 				write(n.Args[0], n)
+			case (pkg == "slices" || pkg == "sort") && sliceReaders[pkg+"."+name]:
 			default:
-				// A slice of a name given to any other call can be written through (security review of PR #44, N3).
+				// A slice of a name or of a field given to any other call can be written through (security review of
+				// PR #44, N3; sec-47, F4). A name slices or sort that is not the import is such a call (sec-47, F2).
 				for _, arg := range n.Args {
-					if _, ok := ast.Unparen(arg).(*ast.SliceExpr); ok && elementBase(arg) != "" {
+					if _, ok := ast.Unparen(arg).(*ast.SliceExpr); ok && (elementBase(arg) != "" || fieldBase(arg, false) != "") {
 						write(arg, n)
 					}
 				}
@@ -591,7 +654,7 @@ func (g *goScan) program(expr ast.Expr, sc *goScope, depth int) goProgram {
 		}
 		return result
 	case *ast.CallExpr:
-		pkg, name := qualified(v.Fun)
+		pkg, name := g.packageCall(v.Fun, sc)
 		switch {
 		case pkg == "os" && name == "Getenv" && len(v.Args) == 1:
 			if text, _ := stringLiteral(v.Args[0]); text == "STEGO_TEST_PINNED_GO" {
@@ -628,7 +691,7 @@ func (g *goScan) envFault(expr ast.Expr, sc *goScope, depth int) string {
 	case *ast.ParenExpr:
 		return g.envFault(v.X, sc, depth+1)
 	case *ast.CallExpr:
-		pkg, name := qualified(v.Fun)
+		pkg, name := g.packageCall(v.Fun, sc)
 		if pkg == "localtest" && name == "FillEnv" {
 			return ""
 		}
@@ -760,6 +823,30 @@ func elementBase(left ast.Expr) string {
 	}
 }
 
+// callBase gives the call whose result the left side left sets an element of, such as same(env) of same(env)[0], or
+// nil.
+func callBase(left ast.Expr) *ast.CallExpr {
+	element := false
+	for {
+		switch v := left.(type) {
+		case *ast.ParenExpr:
+			left = v.X
+			continue
+		case *ast.IndexExpr:
+			left, element = v.X, true
+			continue
+		case *ast.SliceExpr:
+			left, element = v.X, true
+			continue
+		case *ast.CallExpr:
+			if element {
+				return v
+			}
+		}
+		return nil
+	}
+}
+
 // mutated gives a reason when an element of the slice variable name, seen at the position at of the scope sc, is set:
 // by an index, by copy, append or a function of slices or sort, in the scope that declares the name or a function
 // literal in it, also one that sc does not call (security review after the merge of PR #26, F3), where the name is
@@ -799,6 +886,9 @@ func (g *goScan) fieldWritten(name string) string {
 				if def.by != nil {
 					return "an environment of localtest in the field " + name + ", whose entries a call can set: " + g.text(def.by)
 				}
+				if def.addressed {
+					return "an environment of localtest in the field " + name + ", the address of whose entry is taken: &" + g.text(left)
+				}
 				return "an environment of localtest in the field " + name + ", whose entry is set: " + g.text(left)
 			}
 		}
@@ -830,15 +920,17 @@ func fieldBase(left ast.Expr, call bool) string {
 	}
 }
 
-// callReaders are the calls that do not write the elements of a slice that they take by name and give no slice that
-// shares them: the builtins other than clear and copy (whose first argument newScope writes), and the environments of
-// localtest. The functions of slices and sort are read by newScope (sliceReaders).
+// callReaders are the calls that do not write the elements of a slice that they take by name: the builtins other than
+// clear and copy (whose first argument newScope writes), and the environments of localtest. The functions of slices
+// and sort are read by newScope (sliceReaders). append(env) can give a slice that shares the elements of env: a set of
+// an element of such a result is a write of env (sec-47, I1), and a second name for it is out of scope.
 var callReaders = map[string]bool{"len": true, "cap": true, "append": true, "copy": true, "print": true, "println": true,
 	"min": true, "max": true, "panic": true, "make": true, "new": true, "delete": true, "close": true,
 	"localtest.GoEnv": true, "localtest.FillEnv": true}
 
 // messageReaders are the methods of testing.T and the functions of fmt that format their arguments into a message and
-// do not write them. A method of the package of the same name is read in its place.
+// do not write them, on a parameter of a testing type or on the import fmt only (messageReader, sec-47 F1). A method
+// of the package of the same name is read in its place.
 var messageReaders = map[string]bool{"Log": true, "Logf": true, "Error": true, "Errorf": true, "Fatal": true,
 	"Fatalf": true, "Skip": true, "Skipf": true, "Sprint": true, "Sprintf": true, "Sprintln": true, "Print": true,
 	"Printf": true, "Println": true, "Fprint": true, "Fprintf": true, "Fprintln": true}
@@ -851,20 +943,68 @@ func (g *goScan) callees(call *ast.CallExpr, sc *goScope) ([]*goScope, bool) {
 	case *ast.FuncLit:
 		return []*goScope{g.literals[fun]}, g.literals[fun] != nil
 	case *ast.Ident:
-		for _, other := range g.scopes {
-			if other.parent != nil && !other.method && other.name == fun.Name && within(sc, other.parent) {
-				return []*goScope{other}, true
+		// A local name is the function literal that it holds only when its one value is that literal: a parameter, a
+		// name set again, two declarations of the name in the home scope or a value that is not a literal is not known
+		// (sec-47, F1, B4 and B5). A package name is a function of the package.
+		if home := g.home(fun.Name, sc, call.Pos()); home != nil {
+			if _, param := home.params[fun.Name]; param {
+				return nil, false
 			}
+			// A name whose address is taken can be set through it, such as *p = func..., and a function literal in
+			// it can set it: its value is not known (sec-54, L3).
+			if g.escapes(fun.Name, home) {
+				return nil, false
+			}
+			sets := 0
+			var found *goScope
+			for _, other := range g.scopes {
+				if !within(other, home) {
+					continue
+				}
+				for _, def := range other.defs {
+					for i, left := range def.lhs {
+						if id, ok := left.(*ast.Ident); !ok || id.Name != fun.Name || shadowed(fun.Name, other, home, def.pos) {
+							continue
+						}
+						sets++
+						if i < len(def.rhs) && len(def.rhs) == len(def.lhs) {
+							if lit, ok := def.rhs[i].(*ast.FuncLit); ok {
+								found = g.literals[lit]
+							}
+						}
+					}
+				}
+			}
+			if sets != 1 || found == nil {
+				return nil, false
+			}
+			return []*goScope{found}, true
 		}
 		return []*goScope{g.funcs[fun.Name]}, g.funcs[fun.Name] != nil
 	case *ast.SelectorExpr:
+		// A method expression, such as T.m(t, env) or (*T).m(t, env), takes the receiver as its first argument, and a
+		// field of the package of the name holds a function that the scan does not read (sec-47, F1, B2 and B3).
+		switch x := ast.Unparen(fun.X).(type) {
+		case *ast.Ident:
+			if g.types[x.Name] && g.home(x.Name, sc, call.Pos()) == nil {
+				return nil, false
+			}
+		case *ast.StarExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.ArrayType, *ast.MapType, *ast.FuncType, *ast.InterfaceType, *ast.StructType:
+			return nil, false
+		}
+		if g.members[fun.Sel.Name] || len(g.fields[fun.Sel.Name]) > 0 {
+			return nil, false
+		}
+		// A method is a method of the package of the name only on a value of a type of the package that embeds no type
+		// of another package; a value of another type, such as w of w := other.New(), can have a method of the name
+		// that writes (sec-54, L2).
 		var found []*goScope
 		for _, other := range g.scopes {
-			if other.method && other.name == fun.Sel.Name && other.origin == nil {
+			if other.method && other.name == fun.Sel.Name && other.origin == nil && g.packageValue(fun.X, sc, call.Pos(), 0) {
 				found = append(found, other)
 			}
 		}
-		if len(found) == 0 && messageReaders[fun.Sel.Name] {
+		if len(found) == 0 && messageReaders[fun.Sel.Name] && g.messageReader(fun.X, sc, call.Pos()) {
 			return nil, true
 		}
 		return found, len(found) > 0
@@ -872,16 +1012,306 @@ func (g *goScan) callees(call *ast.CallExpr, sc *goScope) ([]*goScope, bool) {
 	return nil, false
 }
 
+// packageValue tells whether x, at the position at of the scope sc, is a value of a type of the package that
+// packageType accepts: a composite literal of it or its address, a receiver, a parameter of the type, a local whose
+// each value is one, or the result of new or of a function of the package whose first result is of the type. Each
+// other value, such as a name of an import or a result of a call of another package, is not (sec-54, L2).
+func (g *goScan) packageValue(x ast.Expr, sc *goScope, at token.Pos, depth int) bool {
+	if depth > 8 || sc == nil {
+		return false
+	}
+	switch v := ast.Unparen(x).(type) {
+	case *ast.CompositeLit:
+		return g.packageType(v.Type, 0)
+	case *ast.UnaryExpr:
+		return v.Op == token.AND && g.packageValue(v.X, sc, at, depth+1)
+	case *ast.CallExpr:
+		id, ok := ast.Unparen(v.Fun).(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if id.Name == "new" && g.builtin("new", sc, v.Pos()) && len(v.Args) == 1 {
+			return g.packageType(v.Args[0], 0)
+		}
+		f := g.funcs[id.Name]
+		if f == nil || g.home(id.Name, sc, v.Pos()) != nil || f.kind.Results == nil || len(f.kind.Results.List) == 0 {
+			return false
+		}
+		return g.packageType(f.kind.Results.List[0].Type, 0)
+	case *ast.Ident:
+		home := g.home(v.Name, sc, at)
+		if home == nil {
+			for s := sc.base(); s != nil; s = s.parent {
+				if s.parent == nil && s.receiver != nil && s.receiver.Name == v.Name {
+					return g.packageType(s.receiverType, 0)
+				}
+			}
+			return false
+		}
+		if _, param := home.params[v.Name]; param {
+			for _, field := range home.kind.Params.List {
+				for _, id := range field.Names {
+					if id.Name == v.Name {
+						return g.packageType(field.Type, 0)
+					}
+				}
+			}
+			return false
+		}
+		if g.escapes(v.Name, home) {
+			return false
+		}
+		values, found, _ := g.values(v.Name, sc, at)
+		if !found || len(values) == 0 {
+			return false
+		}
+		for _, value := range values {
+			if value.expr == nil || !g.packageValue(value.expr, value.scope, value.expr.Pos(), depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// packageType tells whether the type expression t is a type of the package, or a pointer to one or an instance of a
+// generic one, whose methods are all methods of the package: not an alias, not an interface or a type whose
+// underlying type is named (such as type w other.Writer), and a struct that embeds only such types.
+func (g *goScan) packageType(t ast.Expr, depth int) bool {
+	if depth > 8 || t == nil {
+		return false
+	}
+	switch v := ast.Unparen(t).(type) {
+	case *ast.StarExpr:
+		return g.packageType(v.X, depth+1)
+	case *ast.IndexExpr:
+		return g.packageType(v.X, depth+1)
+	case *ast.IndexListExpr:
+		return g.packageType(v.X, depth+1)
+	case *ast.Ident:
+		spec := g.typeSpecs[v.Name]
+		if spec == nil || spec.Assign.IsValid() {
+			return false
+		}
+		switch underlying := spec.Type.(type) {
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.ParenExpr, *ast.InterfaceType:
+			return false
+		case *ast.StructType:
+			for _, field := range underlying.Fields.List {
+				if len(field.Names) == 0 && !g.packageType(field.Type, depth+1) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// messageReader tells whether x, the receiver of a call of a name of messageReaders, is the import fmt, or a
+// parameter of the type *testing.T, *testing.B, *testing.F or testing.TB that no declaration hides: a value of
+// another type, such as a struct with a function field Logf, is not a message reader (sec-47, F1, B1).
+func (g *goScan) messageReader(x ast.Expr, sc *goScope, at token.Pos) bool {
+	id, ok := x.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if g.imported(sc.file, id.Name, "fmt") {
+		return true
+	}
+	home := g.home(id.Name, sc, at)
+	if home == nil || home.decl(id.Name, at) >= 0 || !g.imported(sc.file, "testing", "testing") {
+		return false
+	}
+	_, param := home.params[id.Name]
+	switch home.types[id.Name] {
+	case "*testing.T", "*testing.B", "*testing.F", "testing.TB":
+		return param
+	}
+	return false
+}
+
+// knownPackages are the import paths of the packages whose functions the scan reads, by the name that it reads them
+// by. The scan decides by the path of the import, not by its name (sec-54, M1).
+var knownPackages = map[string]string{"slices": "slices", "sort": "sort", "fmt": "fmt", "os": "os",
+	"filepath": "path/filepath", "path": "path", "localtest": "github.com/910-software-solutions/stego/internal/localtest"}
+
+// packageCall gives the package and the name of a call such as localtest.GoEnv, as qualified does, or "" and "" when
+// the name before the dot is not the name of an import of the file of sc, such as a local variable localtest or slices
+// with a method of the name (sec-47, F2). The package is the name of knownPackages of the path of the import, also
+// when the file imports it under another name, such as sort for the path slices; an import of another path under a
+// name of knownPackages, such as golang.org/x/exp/slices, is "" and "", which the scan does not know (sec-54, M1).
+func (g *goScan) packageCall(fun ast.Expr, sc *goScope) (string, string) {
+	pkg, name := qualified(fun)
+	if pkg == "" || sc == nil || !g.imported(sc.file, pkg, "") {
+		return "", ""
+	}
+	for known, path := range knownPackages {
+		if g.imported(sc.file, pkg, path) {
+			return known, name
+		}
+	}
+	if knownPackages[pkg] != "" {
+		return "", ""
+	}
+	return pkg, name
+}
+
+// keeps tells whether the scope sc, or a function literal in it, gives the parameter name a second name that shares
+// its elements: it returns the name, sets a variable, a field or an element to it, sends it, or puts it in a
+// composite literal. A set of the Env of a command to it is read by the check of the command (sec-47, I1).
+func (g *goScan) keeps(name string, sc *goScope) bool {
+	kept := false
+	// is tells whether expr is the name, or a slice or the address of it, such as e[1:] or &e, which shares its
+	// elements (sec-54, L4). A conversion is a call that callWrites reads.
+	var is func(expr ast.Expr) bool
+	is = func(expr ast.Expr) bool {
+		switch v := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			return v.Name == name
+		case *ast.SliceExpr:
+			return is(v.X)
+		case *ast.UnaryExpr:
+			return v.Op == token.AND && is(v.X)
+		}
+		return false
+	}
+	ast.Inspect(sc.body, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.ReturnStmt:
+			kept = kept || slices.ContainsFunc(n.Results, is)
+		case *ast.AssignStmt:
+			for i, right := range n.Rhs {
+				if is(right) && (i >= len(n.Lhs) || len(n.Lhs) != len(n.Rhs) || commandEnv(n.Lhs[i]) == "") {
+					kept = true
+				}
+			}
+		case *ast.ValueSpec:
+			kept = kept || slices.ContainsFunc(n.Values, is)
+		case *ast.SendStmt:
+			kept = kept || is(n.Value)
+		case *ast.CompositeLit:
+			for _, elt := range n.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					elt = kv.Value
+				}
+				kept = kept || is(elt)
+			}
+		}
+		return !kept
+	})
+	return kept
+}
+
+// imported tells whether name in the file is the name of the import of the package path, or of any import when path
+// is "", and not a name that the file declares in a function (sec-47, F2). A name of the package cannot be the name of
+// an import of a file.
+func (g *goScan) imported(file *ast.File, name, path string) bool {
+	if file == nil || name == "" || g.local[file][name] {
+		return false
+	}
+	for _, spec := range file.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || path != "" && imported != path {
+			continue
+		}
+		as := imported[strings.LastIndex(imported, "/")+1:]
+		if spec.Name != nil {
+			as = spec.Name.Name
+		}
+		if as == name {
+			return true
+		}
+	}
+	return false
+}
+
+// localNames gives the names that the file declares in its functions: each parameter, result and receiver, and
+// each name of :=, var, const, type and range in a function body.
+func localNames(file *ast.File) map[string]bool {
+	names := map[string]bool{}
+	fields := func(list *ast.FieldList) {
+		if list == nil {
+			return
+		}
+		for _, field := range list.List {
+			for _, id := range field.Names {
+				names[id.Name] = true
+			}
+		}
+	}
+	var inspect func(node ast.Node) bool
+	inspect = func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncType:
+			fields(n.Params)
+			fields(n.Results)
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, left := range n.Lhs {
+					if id, ok := left.(*ast.Ident); ok {
+						names[id.Name] = true
+					}
+				}
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				for _, side := range []ast.Expr{n.Key, n.Value} {
+					if id, ok := side.(*ast.Ident); ok {
+						names[id.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				names[id.Name] = true
+			}
+		case *ast.TypeSpec:
+			names[n.Name.Name] = true
+		case *ast.LabeledStmt:
+			names[n.Label.Name] = true
+		}
+		return true
+	}
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.FuncDecl); ok {
+			fields(d.Recv)
+			ast.Inspect(d.Type, inspect)
+			if d.Body != nil {
+				ast.Inspect(d.Body, inspect)
+			}
+			continue
+		}
+		// A function literal in the value of a package variable declares names in its body too.
+		ast.Inspect(decl, func(node ast.Node) bool {
+			if lit, ok := node.(*ast.FuncLit); ok {
+				ast.Inspect(lit, inspect)
+				return false
+			}
+			return true
+		})
+	}
+	return names
+}
+
 // callWrites tells whether the call can write the elements of a slice given to it by name or as a field as the
 // argument i: a call that is not in callReaders, not of slices or sort, and not a function of the package, a method of
 // the package or a function literal whose parameter at that place is not written (sec-44b, L1). A call that the scan
 // cannot read, such as a function or method of another package, writes.
 func (g *goScan) callWrites(call *ast.CallExpr, i int, sc *goScope) bool {
-	pkg, name := qualified(call.Fun)
+	// A qualified name is a package only where the file imports it under that name and declares no local of it, read
+	// by the path of the import (sec-47, F2; sec-54, M1), and a builtin only where no local declaration hides it.
+	pkg, name := g.packageCall(call.Fun, sc)
 	key := pkg + "." + name
 	if id, ok := call.Fun.(*ast.Ident); ok {
 		key = id.Name
+		if !g.builtin(id.Name, sc, call.Pos()) {
+			key = ""
+		}
 	}
+	// A function of slices or sort, by the path of its import (packageCall, sec-54 M1), is read by newScope, which
+	// writes the first argument of each one that sliceReaders does not name.
 	if callReaders[key] || pkg == "slices" || pkg == "sort" {
 		return false
 	}
@@ -898,6 +1328,11 @@ func (g *goScan) callWrites(call *ast.CallExpr, i int, sc *goScope) bool {
 		}
 		if param == "" || param == "_" {
 			continue
+		}
+		// A callee that returns its parameter or keeps it in another variable, a field or a literal gives a second
+		// slice that shares it, which the scan does not follow (sec-47, I1).
+		if g.keeps(param, callee) {
+			return true
 		}
 		for _, other := range g.scopes {
 			if within(other, callee) && other.addressed[param] {
@@ -932,7 +1367,7 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 		}
 		return ""
 	case *ast.CallExpr:
-		pkg, name := qualified(v.Fun)
+		pkg, name := g.packageCall(v.Fun, sc)
 		if pkg == "localtest" && (name == "PostgresEnv" || name == "PostgresVersionsEnv") {
 			return ""
 		}
@@ -952,7 +1387,7 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 				return ""
 			}
 		}
-		if id, ok := v.Fun.(*ast.Ident); ok && id.Name == "append" && len(v.Args) > 0 {
+		if id, ok := v.Fun.(*ast.Ident); ok && id.Name == "append" && g.builtin("append", sc, id.Pos()) && len(v.Args) > 0 {
 			if why := g.sliceFault(v.Args[0], sc, depth+1); why != "" {
 				return why
 			}
@@ -971,7 +1406,7 @@ func (g *goScan) sliceFault(expr ast.Expr, sc *goScope, depth int) string {
 			return ""
 		}
 	case *ast.Ident:
-		if v.Name == "nil" {
+		if v.Name == "nil" && g.builtin("nil", sc, v.Pos()) {
 			return ""
 		}
 		values, found, _ := g.values(v.Name, sc, v.Pos())
@@ -1154,7 +1589,7 @@ func (g *goScan) entryFault(expr ast.Expr, sc *goScope, depth int) string {
 	case *ast.CallExpr:
 		// localtest.RuntimeWorkspace gives the one GOWORK entry that may follow GoEnv: a work file that it checks uses
 		// only the module folder and registry/runtime (sec-8 F3).
-		if pkg, name := qualified(v.Fun); pkg == "localtest" && name == "RuntimeWorkspace" {
+		if pkg, name := g.packageCall(v.Fun, sc); pkg == "localtest" && name == "RuntimeWorkspace" {
 			return ""
 		}
 		// A call of a function of the package whose every result is an entry that the scan reads, such as
@@ -1244,6 +1679,11 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 		// Only a set to a new command in the block of the assignment of the command ends the read: a set in another
 		// block, such as an if, may not run, and a set to another value, such as cmd = cmd, can hold the same command
 		// (sec-44b, L2). The new command is checked by itself.
+		// A goto can jump over that set, so with a goto in the function no set ends the read (sec-47, F3).
+		if end != 0 && sc.base().jumps {
+			g.faults = append(g.faults, fmt.Sprintf("%s runs an inner go command held in %s, which %s sets again in a function with a goto, which can jump over the set, so the scan cannot tell of which command an Env after that is", where, variable, g.where(again.lhs[0])))
+			return
+		}
 		if end != 0 && (again.from != created.from || again.to != created.to || !g.newCommand(again, variable, sc)) {
 			g.faults = append(g.faults, fmt.Sprintf("%s runs an inner go command held in %s, which %s sets again in another block or to a value that is not a new command, so the scan cannot tell of which command an Env after that is", where, variable, g.where(again.lhs[0])))
 			return
@@ -1266,6 +1706,25 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 				}
 			}
 		}
+	}
+	// An Env set counts only where it runs before the command can run: in the block of the assignment of the command,
+	// before the first use of the variable other than a set of a field of it, such as cmd.Dir = dir, and with no goto
+	// of the function between the assignment and the set. An Env set in an if or a loop, after cmd.Run() or run(cmd),
+	// or after a goto that can jump over it, does not count (sec-54, L5).
+	firstUse, jumps := token.NoPos, []token.Pos(nil)
+	if variable != "" {
+		firstUse, jumps = commandUses(sc.body, variable, from)
+	}
+	runsFirst := func(def goDef) bool {
+		if def.from != created.from || def.to != created.to || firstUse.IsValid() && def.pos > firstUse {
+			return false
+		}
+		for _, jump := range jumps {
+			if jump > from && jump < def.pos {
+				return false
+			}
+		}
+		return true
 	}
 	envs := 0
 	for _, def := range sc.defs {
@@ -1291,7 +1750,9 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 				g.faults = append(g.faults, fmt.Sprintf("%s runs an inner go command whose environment entry is set after localtest: %s", where, g.text(left)))
 				continue
 			}
-			envs++
+			if runsFirst(def) {
+				envs++
+			}
 			var right ast.Expr
 			if i < len(def.rhs) && len(def.rhs) == len(def.lhs) {
 				right = def.rhs[i]
@@ -1304,6 +1765,70 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 	if envs == 0 {
 		g.faults = append(g.faults, where+" runs an inner go command with the environment of the test, not of localtest")
 	}
+}
+
+// commandFields are the fields of exec.Cmd, whose read, such as append(cmd.Args, ...), does not run the command.
+var commandFields = map[string]bool{"Path": true, "Args": true, "Env": true, "Dir": true, "Stdin": true, "Stdout": true,
+	"Stderr": true, "ExtraFiles": true, "SysProcAttr": true, "Process": true, "ProcessState": true, "Cancel": true,
+	"WaitDelay": true}
+
+// commandUses gives the position of the first use of the name variable in body after the position from, other than a
+// set of it or of a field or an entry of a field of it, such as cmd = ..., cmd.Dir = dir or cmd.Env[0] = ..., and a
+// read of a field of commandFields, also in a function literal, and the positions of the goto statements of body
+// outside its function literals (sec-54, L5). Each other use, such as cmd.Run() or run(cmd), can run the command.
+func commandUses(body *ast.BlockStmt, variable string, from token.Pos) (token.Pos, []token.Pos) {
+	sets := map[*ast.Ident]bool{}
+	first := token.NoPos
+	var jumps []token.Pos
+	literals := 0
+	var stack []ast.Node
+	ast.Inspect(body, func(node ast.Node) bool {
+		if node == nil {
+			if _, ok := stack[len(stack)-1].(*ast.FuncLit); ok {
+				literals--
+			}
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, node)
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			literals++
+		case *ast.BranchStmt:
+			if n.Tok == token.GOTO && literals == 0 {
+				jumps = append(jumps, n.Pos())
+			}
+		case *ast.AssignStmt:
+			for _, left := range n.Lhs {
+				for x := left; x != nil; {
+					switch v := x.(type) {
+					case *ast.Ident:
+						sets[v] = true
+						x = nil
+					case *ast.SelectorExpr:
+						x = v.X
+					case *ast.IndexExpr:
+						x = v.X
+					case *ast.ParenExpr:
+						x = v.X
+					default:
+						x = nil
+					}
+				}
+			}
+		case *ast.Ident:
+			if len(stack) > 1 {
+				if selector, ok := stack[len(stack)-2].(*ast.SelectorExpr); ok && selector.X == n && commandFields[selector.Sel.Name] {
+					return true
+				}
+			}
+			if n.Name == variable && n.Pos() > from && !sets[n] && (!first.IsValid() || n.Pos() < first) {
+				first = n.Pos()
+			}
+		}
+		return true
+	})
+	return first, jumps
 }
 
 // newCommand tells whether the assignment def sets the variable to a call of Command or CommandContext of os/exec.
@@ -1361,6 +1886,51 @@ func innerGoFaults(files map[string][]byte) []string {
 		}
 		parsed = append(parsed, file)
 	}
+	g.local, g.types, g.members, g.declared, g.typeSpecs = map[*ast.File]map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]*ast.TypeSpec{}
+	for _, file := range parsed {
+		g.local[file] = localNames(file)
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					g.declared[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						g.declared[spec.Name.Name] = true
+						g.typeSpecs[spec.Name.Name] = spec
+						if d.Tok == token.TYPE {
+							g.types[spec.Name.Name] = true
+						}
+					case *ast.ValueSpec:
+						for _, id := range spec.Names {
+							g.declared[id.Name] = true
+						}
+					}
+				}
+			}
+		}
+		// The fields of each struct type and the methods of each interface type, also of a type in a function.
+		ast.Inspect(file, func(node ast.Node) bool {
+			var list *ast.FieldList
+			switch n := node.(type) {
+			case *ast.StructType:
+				list = n.Fields
+			case *ast.InterfaceType:
+				list = n.Methods
+			}
+			if list != nil {
+				for _, field := range list.List {
+					for _, id := range field.Names {
+						g.members[id.Name] = true
+					}
+				}
+			}
+			return true
+		})
+	}
 	for _, file := range parsed {
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
@@ -1369,6 +1939,12 @@ func innerGoFaults(files map[string][]byte) []string {
 					continue
 				}
 				sc := g.newScope(file, d.Type, d.Body, d.Name.Name, d.Recv != nil, nil)
+				if d.Recv != nil && len(d.Recv.List) == 1 {
+					sc.receiverType = d.Recv.List[0].Type
+					if names := d.Recv.List[0].Names; len(names) == 1 {
+						sc.receiver = names[0]
+					}
+				}
 				if d.Recv == nil {
 					g.funcs[d.Name.Name] = sc
 				}
@@ -2297,6 +2873,629 @@ func TestX(t *testing.T) {
 	cmd.Env = env
 	_ = cmd.Run()
 }`,
+	// Plants of the security review sec-47 (F1 to F4, I1; B) and its controls (C), which gave 0 faults before the fix (B)
+	// or 1 (C).
+	"sec-47 B1 func field named Logf (message reader name)": `
+type logger struct{ Logf func([]string) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	l := logger{Logf: func(e []string) { e[0] = "GOPROXY=direct" }}
+	l.Logf(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B1b a message name on a parameter of a type of another package": `
+func apply(p *pretty.Printer, e []string) { p.Print(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	apply(nil, env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B2 func field with the name of a reading method": `
+type reader struct{}
+func (reader) fill(e []string) { _ = len(e) }
+type holder struct{ fill func([]string) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	h := holder{fill: func(e []string) { e[0] = "GOPROXY=direct" }}
+	h.fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B3 method expression shifts the argument place": `
+type filler struct{}
+func (filler) fill(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	filler.fill(filler{}, env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B4 literal variable set again to a writing literal": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill := func(e []string) { _ = len(e) }
+	fill = func(e []string) { e[0] = "GOPROXY=direct" }
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B4b two literals of one name in two blocks": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	{
+		fill := func(e []string) { _ = len(e) }
+		fill(nil)
+	}
+	fill := func(e []string) { e[0] = "GOPROXY=direct" }
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B4c literal variable set again to a reader after the call": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill := func(e []string) { e[0] = "GOPROXY=direct" }
+	fill(env)
+	fill = func(e []string) { _ = len(e) }
+	_ = fill
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B5d func parameter set to a reader after the call": `
+func apply(e []string, show func([]string)) {
+	show(e)
+	show = func(e []string) { _ = len(e) }
+	_ = show
+}
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	apply(env, func(e []string) { e[0] = "GOPROXY=direct" })
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B5 local variable shadows a reading package function": `
+func show(e []string) { _ = len(e) }
+func writer() func([]string) { return func(e []string) { e[0] = "GOPROXY=direct" } }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	show := writer()
+	show(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B5b func parameter shadows a reading package function": `
+func show(e []string) { _ = len(e) }
+func apply(e []string, show func([]string)) { show(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	apply(env, func(e []string) { e[0] = "GOPROXY=direct" })
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B5c var-declared literal shadows a reading package function": `
+func show(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	var show = func(e []string) { e[0] = "GOPROXY=direct" }
+	show(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B6 index of the slice a reader returns": `
+func same(e []string) []string { return e }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	same(env)[0] = "GOPROXY=direct"
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B6b append(env)[0]": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	append(env)[0] = "GOPROXY=direct"
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B7 a reader keeps the slice in a package variable": `
+var held []string
+func keep(e []string) { held = e }
+func spoil() { held[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	keep(env)
+	spoil()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B8 a local variable named slices with a method Contains": `
+type finder struct{}
+func (finder) Contains(e []string, s string) bool { e[0] = s; return true }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	var slices finder
+	_ = slices.Contains(env, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B8b a local variable named sort, reader name": `
+type finder struct{}
+func (finder) SearchStrings(e []string, s string) int { e[0] = s; return 0 }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	sort := finder{}
+	_ = sort.SearchStrings(env, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 B9 goto over the new command": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv()
+	goto skip
+	cmd = exec.Command("true")
+skip:
+	cmd.Env = os.Environ()
+	_ = cmd.Run()
+}`,
+	"sec-47 B9b swap keeps the go command in a second name": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	var old *exec.Cmd
+	cmd, old = exec.Command("true"), cmd
+	old.Env = os.Environ()
+	_ = old.Run()
+	_ = cmd
+}`,
+	"sec-47 B10 append into a field slice": `
+type holder struct{ e []string }
+func TestX(t *testing.T) {
+	h := holder{e: localtest.GoEnv()}
+	_ = append(h.e[:0], "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = h.e
+	_ = cmd.Run()
+}`,
+	"sec-47 B10b a slice of a field given to a writing function": `
+type holder struct{ e []string }
+func fill(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	h := holder{e: localtest.GoEnv()}
+	fill(h.e[0:])
+	cmd := exec.Command("go", "build")
+	cmd.Env = h.e
+	_ = cmd.Run()
+}`,
+	"sec-47 B10c address of a field entry": `
+type holder struct{ e []string }
+func TestX(t *testing.T) {
+	h := holder{e: localtest.GoEnv()}
+	p := &h.e[0]
+	*p = "GOPROXY=direct"
+	cmd := exec.Command("go", "build")
+	cmd.Env = h.e
+	_ = cmd.Run()
+}`,
+	"sec-47 B10d fmt.Sscan into a field entry": `
+type holder struct{ e []string }
+func TestX(t *testing.T) {
+	h := holder{e: localtest.GoEnv()}
+	_, _ = fmt.Sscan("GOPROXY=direct", &h.e[0])
+	cmd := exec.Command("go", "build")
+	cmd.Env = h.e
+	_ = cmd.Run()
+}`,
+	"sec-47 B10e a field of extra entries, append into its slice": `
+type holder struct{ extra []string }
+func TestX(t *testing.T) {
+	h := holder{extra: []string{"X=1"}}
+	_ = append(h.extra[:0], "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv(h.extra...)
+	_ = cmd.Run()
+}`,
+	"sec-47 C1 fmt.Sscan into an entry of the name": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	_, _ = fmt.Sscan("GOPROXY=direct", &env[0])
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C2 explicit generic instance": `
+func fill[T any](e []T, v T) { e[0] = v }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill[string](env, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C2b inferred generic": `
+func fill[T any](e []T, v T) { e[0] = v }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C3 interface method of the package": `
+type filler struct{}
+func (filler) fill(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	var w interface{ fill([]string) } = filler{}
+	w.fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C4 method value": `
+type filler struct{}
+func (filler) fill(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	f := filler{}.fill
+	f(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C5 closure calls a writing literal": `
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill := func(e []string) { e[0] = "GOPROXY=direct" }
+	run := func() { fill(env) }
+	run()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C6 variadic spread": `
+func fill(e ...string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env...)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C7 deferred write": `
+func fill(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	defer fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C8 callee writes through an unknown call": `
+func fill(e []string) { strings.Fill(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C9 callee shadows in a block then writes": `
+func fill(e []string) {
+	{
+		e := 0
+		_ = e
+	}
+	e[0] = "GOPROXY=direct"
+}
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C10 package var struct holds a command": `
+var c = struct{ cmd *exec.Cmd }{exec.Command("go", "build")}
+func TestX(t *testing.T) {
+	c.cmd.Env = os.Environ()
+	_ = c.cmd.Run()
+}`,
+	"sec-47 C11 clear of a field": `
+type holder struct{ e []string }
+func TestX(t *testing.T) {
+	h := holder{e: localtest.GoEnv()}
+	clear(h.e)
+	cmd := exec.Command("go", "build")
+	cmd.Env = h.e
+	_ = cmd.Run()
+}`,
+	"sec-47 C12 goroutine in callee": `
+func fill(e []string) { go func() { e[0] = "GOPROXY=direct" }() }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-47 C13 method on pointer of package, field via receiver": `
+type holder struct{ e []string }
+func (h *holder) spoil() { h.e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	h := &holder{e: localtest.GoEnv()}
+	h.spoil()
+	cmd := exec.Command("go", "build")
+	cmd.Env = h.e
+	_ = cmd.Run()
+}`,
+	"sec-47 C14 t.Logf with a package method Logf that writes": `
+type fake struct{}
+func (fake) Logf(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fake{}.Logf(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1 a package func len writes its parameter": `
+func len(e []string) int { e[0] = "GOPROXY=direct"; return 0 }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	_ = len(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1b a package func copy writes its second parameter": `
+func copy(a, e []string) int { e[0] = "GOPROXY=direct"; return 0 }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	_ = copy(nil, env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1c a package var print holds a writer": `
+var print = func(e []string) { e[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	print(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N1d a local len literal writes a slice of env": `
+func TestX(t *testing.T) {
+	len := func(e []string) int { e[0] = "GOPROXY=direct"; return 0 }
+	env := localtest.GoEnv()
+	_ = len(env[0:])
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N3 a local literal set again through its address": `
+func TestX(t *testing.T) {
+	fill := func(e []string) { _ = len(e) }
+	p := &fill
+	*p = func(e []string) { e[0] = "GOPROXY=direct" }
+	env := localtest.GoEnv()
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4 a callee writes through a subslice of its parameter": `
+func fill(e []string) { x := e[0:]; x[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4b a callee keeps a subslice in a package variable": `
+var held []string
+func keep(e []string) { held = e[:] }
+func spoil() { held[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	keep(env)
+	spoil()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4c a callee returns a subslice of its parameter": `
+func same(e []string) []string { return e[:] }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	x := same(env)
+	x[0] = "GOPROXY=direct"
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N4d (control) a callee keeps a conversion of its parameter": `
+type entries []string
+var held entries
+func keep(e []string) { held = (entries)(e) }
+func spoil() { held[0] = "GOPROXY=direct" }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	keep(env)
+	spoil()
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2 a method of a value of another package, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	w := strings.NewFiller()
+	w.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2b an embedded type of another package, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+type holder struct{ *strings.Filler }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	h := holder{}
+	h.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2c a defined type of a type of another package, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+type filler strings.Filler
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	var f *filler
+	(*strings.Filler)(f).Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N2d a method of an import, the name of a reading method": `
+type reader struct{}
+func (reader) Fill(e []string) { _ = len(e) }
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	strings.Fill(env)
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}`,
+	"sec-54 N5 a goto over the Env set": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	goto run
+	cmd.Env = localtest.GoEnv()
+run:
+	_ = cmd.Run()
+}`,
+	"sec-54 N5b an Env set only in an if": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	if os.Getenv("CI") != "" {
+		cmd.Env = localtest.GoEnv()
+	}
+	_ = cmd.Run()
+}`,
+	"sec-54 N5c an Env set after Run": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	_ = cmd.Run()
+	cmd.Env = localtest.GoEnv()
+}`,
+	"sec-54 N5d a labelled break over the Env set": `
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+out:
+	for {
+		break out
+		cmd.Env = localtest.GoEnv()
+	}
+	_ = cmd.Run()
+}`,
+	"sec-54 N5e an Env set after the command is given to a call": `
+func run(cmd *exec.Cmd) { _ = cmd.Run() }
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	run(cmd)
+	cmd.Env = localtest.GoEnv()
+}`,
+}
+
+// innerGoImportPlants are plants of sec-54 that need imports of their own, as a whole file of the package plant:
+// an import of another package under the name slices, sort or localtest, or of slices under the name sort, is not read
+// as that package (M1, N10, N10b; I1, N9). The check must name exactly one fault in each.
+var innerGoImportPlants = map[string]string{
+	"sec-54 N10 golang.org/x/exp/slices.Replace writes env (the name slices, another path)": `package plant
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/localtest"
+	"golang.org/x/exp/slices"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	slices.Replace(env, 0, 1, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}
+`,
+	"sec-54 N10b import sort \"slices\": sort.Replace writes env": `package plant
+
+import (
+	"os"
+	"os/exec"
+	sort "slices"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/localtest"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	env := localtest.GoEnv()
+	sort.Replace(env, 0, 1, "GOPROXY=direct")
+	cmd := exec.Command("go", "build")
+	cmd.Env = env
+	_ = cmd.Run()
+}
+`,
+	"sec-54 N9 GoEnv of another package imported under the name localtest": `package plant
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+
+	localtest "example.com/fake/localtest"
+)
+
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
+func TestX(t *testing.T) {
+	cmd := exec.Command("go", "build")
+	cmd.Env = localtest.GoEnv()
+	_ = cmd.Run()
+}
+`,
 }
 
 // innerGoBrowserFile is the file of the one exemption of innerGoExempt.
@@ -2459,8 +3658,30 @@ func TestX(t *testing.T) {
 	again = exec.Command("go", "test")
 	again.Env = localtest.GoEnv()
 	_ = again.Run()
+	// The readers of sec-47 F1 and F2: a message of the testing.T parameter and of fmt, a reader of the imported
+	// slices and sort, and a function literal with one value that only reads.
+	readers := localtest.GoEnv()
+	t.Logf("%v", readers)
+	_ = fmt.Sprint(readers)
+	_ = slices.Contains(readers, "GOPROXY=off")
+	_ = sort.SearchStrings(readers, "GOPROXY=off")
+	look := func(e []string) { _ = len(e) }
+	look(readers)
+	// A reading method of a type of the package on a value of the type: a local, a composite literal, a parameter
+	// and a receiver (sec-54, L2).
+	counter := &counted{}
+	counter.count(readers)
+	counted{}.count(readers)
+	countWith(counter, readers)
+	read := exec.Command("go", "env")
+	read.Env = readers
+	_ = read.Run()
 }
-func show(t *testing.T, entries []string) { _ = len(entries) }`
+func show(t *testing.T, entries []string) { _ = len(entries) }
+type counted struct{ n int }
+func (c *counted) count(e []string) { c.n = len(e) }
+func (c *counted) again(e []string) { c.count(e) }
+func countWith(c *counted, e []string) { c.again(e) }`
 
 // innerGoStegoFile is the planted test file of cmd/stego, and innerGoStegoMain its planted production file.
 const (
@@ -2636,7 +3857,7 @@ func plantFile(name, pkg, body string) map[string][]byte {
 	if !strings.Contains(body, "func TestMain(") {
 		body = "\nfunc TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }\n" + body
 	}
-	imports := "import (\n\t\"context\"\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"runtime\"\n\t\"slices\"\n\t\"strings\"\n\t\"testing\"\n\n\t\"github.com/910-software-solutions/stego/internal/localtest\"\n)\n"
+	imports := "import (\n\t\"context\"\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"runtime\"\n\t\"slices\"\n\t\"sort\"\n\t\"strings\"\n\t\"testing\"\n\n\t\"github.com/910-software-solutions/stego/internal/localtest\"\n)\n"
 	if strings.Contains(body, "run.Command") {
 		imports = strings.Replace(imports, "\t\"os/exec\"\n", "\trun \"os/exec\"\n", 1)
 	}
@@ -2650,6 +3871,11 @@ func TestInnerGoCommandsTakeTheCheckedCache(t *testing.T) {
 	t.Run("ST-STD-LOCAL-R03-T12 Each inner go command of a generator test takes the checked module cache of localtest", func(t *testing.T) {
 		for name, body := range innerGoPlants {
 			if faults := innerGoFaults(plantPackage(body)); len(faults) != 1 {
+				t.Errorf("the scan names %d faults, not 1, in the plant %q: %v", len(faults), name, faults)
+			}
+		}
+		for name, source := range innerGoImportPlants {
+			if faults := innerGoFaults(map[string][]byte{"internal/generator/plant/plant_test.go": []byte(source)}); len(faults) != 1 {
 				t.Errorf("the scan names %d faults, not 1, in the plant %q: %v", len(faults), name, faults)
 			}
 		}

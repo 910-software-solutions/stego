@@ -6,10 +6,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+// noMaintenance stops the automatic maintenance of git in the test repositories (as in cmd/stego): from git 2.4x a
+// commit can start a maintenance in the background, which makes and removes .git/objects/maintenance.lock while a
+// test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
+var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 
 func TestSourceTreeRejectsLinksAndMalformedEntries(t *testing.T) {
 	object := strings.Repeat("a", 40)
@@ -67,7 +73,7 @@ func TestGitExportAttributesCannotChangeSelectedSource(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			run := func(args ...string) []byte {
-				cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
+				cmd := exec.CommandContext(ctx, "/usr/bin/git", slices.Concat(noMaintenance, args)...)
 				cmd.Dir = repo
 				cmd.Env = []string{"HOME=" + repo, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}
 				out, err := cmd.Output()

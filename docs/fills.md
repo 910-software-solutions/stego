@@ -1361,6 +1361,10 @@ each fill, and `stego apply` again. The rules:
 - A package of the service's own module is no fill module, whatever
   `fill_modules` lists: a fill may not import one, other than its own
   packages and its slot contract. Put shared code in a module of its own.
+  A module of its own can have a path under the service module path, such
+  as `github.com/example/service/workflow` with its own `go.mod` in
+  `workflow/` and `replace github.com/example/service/workflow =>
+  ./workflow`: list it in `fill_modules`, and each of its files counts.
 - When the go command cannot load a package that the fill reaches, such as a
   module that is not in the module cache, the fill digest cannot be computed
   and the fill is untested: run `stego deps`.

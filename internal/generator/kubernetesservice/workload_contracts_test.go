@@ -20,6 +20,11 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
+// noMaintenance stops the automatic maintenance of git in the test repositories (as in cmd/stego): from git 2.4x a
+// commit can start a maintenance in the background, which makes and removes .git/objects/maintenance.lock while a
+// test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
+var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
+
 // field reads a nested field of a decoded object by the keys given.
 func field(value any, keys ...string) any {
 	for _, key := range keys {
@@ -347,7 +352,7 @@ func upgradeRow(t *testing.T, root string) string {
 // no line matches and 0 when one does; any other end, such as 128 outside a checkout, is no reading.
 func oldPrefixLines(t *testing.T, root string) []string {
 	t.Helper()
-	list := exec.Command("git", "grep", "-I", "--no-color", "stego"+".dev", "--", ".", ":!data")
+	list := exec.Command("git", slices.Concat(noMaintenance, []string{"grep", "-I", "--no-color", "stego" + ".dev", "--", ".", ":!data"})...)
 	list.Dir = root
 	output, err := list.Output()
 	var exit *exec.ExitError

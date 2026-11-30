@@ -91,7 +91,12 @@ type listedPackage struct {
 	SysoFiles         []string
 	EmbedFiles        []string
 	IgnoredOtherFiles []string
-	Error             *struct{ Err string }
+	// Module is the module of the package; Main is true for the main module, the service's own module.
+	Module *struct {
+		Path string
+		Main bool
+	}
+	Error *struct{ Err string }
 }
 
 // otherFiles names the files of the package that are not plain Go source, which a fill package and a listed module
@@ -109,7 +114,7 @@ func (p listedPackage) otherFiles() []string {
 
 // listedFields are the fields of listedPackage that go list writes.
 const listedFields = "ImportPath,Dir,Standard,Imports,GoFiles,IgnoredGoFiles,CgoFiles,CFiles,CXXFiles,MFiles,HFiles," +
-	"FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,IgnoredOtherFiles,Error"
+	"FFiles,SFiles,SwigFiles,SwigCXXFiles,SysoFiles,EmbedFiles,IgnoredOtherFiles,Module,Error"
 
 // GoCommand is the go command that the import closure check runs. A test sets the pinned Go.
 var GoCommand = "go"
@@ -1031,7 +1036,7 @@ func judgeImport(check compiler.FillCheck, contracts []string, fillPackage, path
 		return false, false
 	case underPath(path, fillPackage):
 		return true, !hiddenPath(strings.TrimPrefix(path, fillPackage))
-	case check.Module != "" && underPath(path, strings.TrimSuffix(check.Module, "/")):
+	case ownModule(check, path, listed):
 		// Another package of the service's own module, such as a generated package or a package of the project
 		// folder, is no fill module, whatever fill_modules lists: the fill digest counts only the fill folder and
 		// the local fill modules, so a fill that ran it would keep its sign-off when it changed (re-review of PR
@@ -1044,6 +1049,18 @@ func judgeImport(check compiler.FillCheck, contracts []string, fillPackage, path
 	default:
 		return false, false
 	}
+}
+
+// ownModule tells whether the package path is of the service's own module. go list gives the module of each package
+// that it loads, and the main module is the service's own module. A separate module whose path is under the service
+// module path, with a go.mod of its own and a replace directive (github.com/example/service/workflow => ./workflow),
+// is not the service's own module, so a fill_modules entry can list it (security review sec-15d, L1). When go list
+// gives no module, the import path under check.Module decides.
+func ownModule(check compiler.FillCheck, path string, listed listedPackage) bool {
+	if listed.Module != nil {
+		return listed.Module.Main
+	}
+	return check.Module != "" && underPath(path, strings.TrimSuffix(check.Module, "/"))
 }
 
 // hiddenPath tells whether a relative package path has an element that starts with _ or . or is testdata, which the
