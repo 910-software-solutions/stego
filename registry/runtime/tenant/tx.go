@@ -232,10 +232,15 @@ func connConfig(cfg Config) (*pgx.ConnConfig, error) {
 	}
 	parsed, err := pgx.ParseConfig(cfg.DSN)
 	if err != nil {
-		return nil, fmt.Errorf("tenant: read the connection string: %w", err)
+		// The error of pgx holds the connection string, with its password, and the error of url.Parse under it holds
+		// parts of it too: give neither to the caller, which may log it (security review of PR #46, sec-46c).
+		return nil, errDSN
 	}
 	return parsed, nil
 }
+
+// errDSN is the error of a connection string that does not parse. It holds no part of the string.
+var errDSN = errors.New("tenant: the connection string does not parse")
 
 // errNoVerifiedTLS is the error of a connection configuration of the opener whose TLS is not verified.
 var errNoVerifiedTLS = errors.New("tenant: the connection configuration does not verify TLS")

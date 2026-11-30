@@ -204,6 +204,30 @@ func TestRevocationLimitAnswers(t *testing.T) {
 		}
 		<-hold
 	})
+
+	t.Run("ST-SUP-RP06-LC26-T06 The status route over a waiter limit with the revocation still pending answers 200 pending with Retry-After: 1", func(t *testing.T) {
+		// The waiter limit of a tenant is 1, and no relay runs: a status wait of u-7 for the first create holds the
+		// one place of t1 for its cap of 2 s.
+		r := newRevocationEnvOf(t, 2*time.Second, 0, 1)
+		held, pending := r.placed("u-7@t1", "st1"), r.placed("u-7@t1", "st2")
+		hold := r.statusAsync("u-7@t1", held, "wait=5")
+		time.Sleep(300 * time.Millisecond)
+		// A status wait for the second create finds no place: it answers its one read at once, 200 pending, and
+		// tells the client to ask again after 1 s (#63 Q238 q2).
+		answer, body, took := r.status("u-7@t1", pending, "wait=5")
+		if answer.Code != http.StatusOK || body["state"] != "pending" || answer.Header().Get("Retry-After") != "1" ||
+			answer.Header().Get(authz.RevocationHeader) != "pending" || took > time.Second {
+			t.Fatalf("a status read over the limit answered %d %v %v after %v, want 200 pending at once with Retry-After: 1", answer.Code, body, answer.Header(), took)
+		}
+		if got := <-hold; got.code != http.StatusOK || got.state != "pending" {
+			t.Fatalf("the held status read answered %+v, want 200 pending after the cap", got)
+		}
+		// A status wait that found a place and ended pending at its own wait has no Retry-After.
+		answer, body, _ = r.status("u-7@t1", pending, "wait=1")
+		if answer.Code != http.StatusOK || body["state"] != "pending" || answer.Header().Get("Retry-After") != "" {
+			t.Fatalf("a status read in the limit answered %d %v %v, want 200 pending with no Retry-After", answer.Code, body, answer.Header())
+		}
+	})
 }
 
 // problemCode gives the code of a problem body.
