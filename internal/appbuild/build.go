@@ -593,12 +593,8 @@ func Build(ctx context.Context, options Options) (*Record, error) {
 		if err = checkModules(snapshot, module, map[string]bool{}); err != nil {
 			return nil, err
 		}
-		if _, err = capture(ctx, module, env, o.Go, "telemetry", "off"); err != nil {
-			return nil, fmt.Errorf("Go telemetry setup: %w", err)
-		}
-		mode, err := capture(ctx, module, env, o.Go, "env", "GOTELEMETRY")
-		if err != nil || strings.TrimSpace(string(mode)) != "off" {
-			return nil, errors.New("Go telemetry is not disabled")
+		if err = telemetryOff(ctx, module, env, o.Go); err != nil {
+			return nil, err
 		}
 		// An explicit "all" request can add sums for pruned modules. Default
 		// download fills the cache without changing the recorded go.sum. With

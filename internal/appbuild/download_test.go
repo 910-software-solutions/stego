@@ -12,9 +12,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -881,3 +883,95 @@ type statInfo struct {
 }
 
 func (s statInfo) Sys() any { return s.stat }
+
+// TestDownloadTurnsTheGoTelemetryOff is the test ST-BLD-UC02-R03-T03.
+func TestDownloadTurnsTheGoTelemetryOff(t *testing.T) {
+	t.Run("ST-BLD-UC02-R03-T03 A download turns the Go telemetry off before its go commands, so no telemetry child writes into its tree", func(t *testing.T) {
+		goTool := filepath.Join(runtime.GOROOT(), "bin", "go")
+		if name := os.Getenv("STEGO_TEST_PINNED_GO"); name != "" {
+			goTool = name
+		}
+		// A committed module that needs a module that no proxy supplies: the download fails and runs the go commands
+		// of the diagnosis too, in their own home folder.
+		missing := "example.invalid/stego-missing"
+		sum := "h1:" + strings.Repeat("A", 42) + "E="
+		repository := t.TempDir()
+		for name, data := range map[string]string{
+			"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + missing + " v1.0.0\n",
+			"go.sum":           missing + " v1.0.0 " + sum + "\n" + missing + " v1.0.0/go.mod " + sum + "\n",
+			"cmd/tiny/main.go": "package main\n\nimport _ \"" + missing + "\"\n\nfunc main() {}\n",
+		} {
+			put(t, repository, name, data)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		gitRun := func(args ...string) string {
+			cmd := exec.CommandContext(ctx, "/usr/bin/git", slices.Concat(noMaintenance, args)...)
+			cmd.Dir = repository
+			cmd.Env = []string{"HOME=" + repository, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal("Git source fixture failed", err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		gitRun("init", "--quiet", "--object-format=sha1")
+		gitRun("add", ".")
+		gitRun("-c", "user.name=Source Test", "-c", "user.email=source@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "Source fixture")
+		revision := gitRun("rev-parse", "HEAD")
+
+		// No module source: the go commands of the download reach no network.
+		testModuleSources.Lock()
+		if testModuleSources.sources != nil {
+			testModuleSources.Unlock()
+			t.Fatal("another test holds the test module sources")
+		}
+		testModuleSources.sources = &moduleSources{proxy: "off", sumDB: "off"}
+		testModuleSources.Unlock()
+		t.Cleanup(func() {
+			testModuleSources.Lock()
+			testModuleSources.sources = nil
+			testModuleSources.Unlock()
+		})
+		// The home folders of the tree, read before its removal: each go command that ran there found the telemetry
+		// off, so none opened the counters (the folder local) or could start a telemetry child.
+		var read []string
+		removeDownloadTree = func(root string) error {
+			for _, home := range []string{filepath.Join(root, "home"), filepath.Join(root, "single", "home")} {
+				telemetry := filepath.Join(home, ".config", "go", "telemetry")
+				mode, err := os.ReadFile(filepath.Join(telemetry, "mode"))
+				if err != nil || !strings.HasPrefix(strings.TrimSpace(string(mode)), "off") {
+					t.Errorf("the telemetry mode of %s is %q (%v), want off", home, mode, err)
+				}
+				if _, err := os.Lstat(filepath.Join(telemetry, "local")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("a go command ran with the telemetry on in %s: it made %s", home, filepath.Join(telemetry, "local"))
+				}
+				read = append(read, home)
+			}
+			return removeTree(root)
+		}
+		t.Cleanup(func() { removeDownloadTree = removeTree })
+
+		parent := t.TempDir()
+		_, err := Download(ctx, DownloadOptions{Source: repository, Revision: revision, Module: ".", Target: "cmd/tiny", Go: goTool, Output: filepath.Join(parent, "cache")})
+		if err != nil && strings.Contains(err.Error(), "is not the pinned official release") {
+			if os.Getenv("STEGO_REQUIRE_PINNED_GO") == "1" {
+				t.Fatalf("the Go SDK of this run is not the pinned one (STEGO_REQUIRE_PINNED_GO=1): %v", err)
+			}
+			t.Skipf("the Go SDK of this run is not the pinned one; set STEGO_TEST_PINNED_GO: %v", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), missing+" v1.0.0") {
+			t.Fatalf("the download did not fail naming %s v1.0.0: %v", missing, err)
+		}
+		if len(read) != 2 {
+			t.Fatalf("the tree was not read before its removal: %v", read)
+		}
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("a failed download left %d entries in its parent folder", len(entries))
+		}
+	})
+}
