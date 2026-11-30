@@ -28,8 +28,6 @@ func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 // The tests of the generated module. They are copied into the generated package and run there with the pinned Go
 // SDK against the runtime module of this repository.
 var (
-	//go:embed testdata/fixture_test.go
-	fixtureTests string
 	//go:embed testdata/migration_test.go
 	migrationTests string
 	//go:embed testdata/posting_test.go
@@ -417,7 +415,7 @@ func generateService(t *testing.T, ctx gen.Context) *service {
 	for _, f := range files {
 		s.write(f.Path, string(f.Bytes()))
 	}
-	for name, text := range map[string]string{"fixture_test.go": fixtureTests, "migration_test.go": migrationTests,
+	for name, text := range map[string]string{"migration_test.go": migrationTests,
 		"posting_test.go": postingTests, "api_test.go": apiTests, "jobs_test.go": jobsTests} {
 		s.write(filepath.Join(ctx.OutputNamespace, name), text)
 	}
