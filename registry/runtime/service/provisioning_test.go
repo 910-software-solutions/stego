@@ -183,6 +183,35 @@ func TestTenantGate(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC27-OC16-T04 With no tenant list, GET of the tenants path answers 405 with Allow: POST in the problem form and runs no handler", func(t *testing.T) {
+		// The provisioning of gateFixture has no list_tenants, so the emitted router holds only the routes of Provision
+		// and Retire under /stego/tenants (sec-58). The fixture has no tenant gate: a request that reaches the tenant
+		// check fails it, so the test sees a request that the check does not leave to the router.
+		tp := gateFixture(t)
+		tp.problemType = "https://errors.example/orders/"
+		reached := ""
+		router := http.NewServeMux()
+		router.HandleFunc("POST /api/v1/stego/tenants", func(http.ResponseWriter, *http.Request) { reached = "provision" })
+		router.HandleFunc("POST /api/v1/stego/tenants/{tenantId}/retire", func(http.ResponseWriter, *http.Request) { reached = "retire" })
+		router.HandleFunc("GET /api/v1/orders", func(http.ResponseWriter, *http.Request) { reached = "orders" })
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			reached = ""
+			w := httptest.NewRecorder()
+			tp.gated(router, router).ServeHTTP(w, httptest.NewRequest(method, "/api/v1/stego/tenants?limit=2", nil))
+			var problem struct {
+				Type   string `json:"type"`
+				Status int    `json:"status"`
+			}
+			_ = json.Unmarshal(w.Body.Bytes(), &problem)
+			if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != "POST" || reached != "" ||
+				w.Header().Get("Content-Type") != "application/problem+json" || problem.Status != http.StatusMethodNotAllowed ||
+				!strings.HasPrefix(problem.Type, tp.problemType) {
+				t.Errorf("%s of the tenants path answered %d, Allow %q, %q %s and reached %q, want 405 with Allow: POST in the problem form and no handler",
+					method, w.Code, w.Header().Get("Allow"), w.Header().Get("Content-Type"), w.Body, reached)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC27-OC17-T01 The problems of the tenant check have the type of their code under the problem base", func(t *testing.T) {
 		const base = "https://errors.example.test/orders/"
 		for _, c := range []struct {

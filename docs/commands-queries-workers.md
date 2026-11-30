@@ -1851,13 +1851,37 @@ new object. It answers:
 
 This answer is not final. Send the same request again after `Retry-After`.
 You can also wait on the status route `/authz/revocations/<id>` with
-`Prefer: wait=N`, and then send the request again. The browser client gives
+`Prefer: wait=N`, and then send the request again. The status route also
+finds no place over a limit: from runtime v0.219.0 it then answers `200`
+with the state `pending` and `Retry-After: 1` at once, so ask it again after
+that time. The browser client gives
 the error `apiCode: "revocation_pending"` with `retryAfter: 1`. The Go SDK
 gives `RevocationPending(status, header, body)`, which tells this answer and
 its retry time. A 503 with another code, such as `unavailable`, is a database
 or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
+
+### Release notes for runtime v0.219.0
+
+Runtime v0.219.0 holds each change of runtime v0.218.0 too.
+
+- The revocation status route, `GET /authz/revocations/{id}`
+  (`command.ServeRevocationStatus`), sends `Retry-After: 1` with its answer
+  200 `pending` when the request found no place of a waiter limit, so it did
+  not wait. Before, it answered 200 `pending` at once with no `Retry-After`
+  (ST-SUP-RP06-LC26, review of PR #63).
+- `tenant.Open`, `tenant.OpenOwner` and `tenant.Guard` refuse a connection
+  string that does not parse with the error `tenant: the connection string
+  does not parse`, which holds no part of the string and wraps no error.
+  Before, the error wrapped the `*pgconn.ParseConfigError` of pgx, whose
+  field `ConnString` holds the password (security review sec-46c,
+  ST-SUP-RP04-LC09).
+- New tests only: the 405 with `Allow: POST` of `GET <base
+  path>/stego/tenants` with no tenant list (ST-SUP-RC27-OC16-T04), the dead
+  letter of a message whose conflicts ran out of attempts
+  (ST-SUP-RP01-LC12-T03) and a tenant claim of 64 four-byte characters
+  (ST-SUP-RP13-LC13-T01).
 
 ### Release notes for runtime v0.218.0
 
