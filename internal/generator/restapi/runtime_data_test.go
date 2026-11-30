@@ -160,6 +160,13 @@ func crudContext() gen.Context {
 			{Name: "aside", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(1000), Sensitivity: "pii"},
 			{Name: "lead", Type: types.FieldTypeString, Optional: true, MaxLength: memoLength(500)}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "memo", Permissions: permissions(types.OpUpdate, types.OpDelete), PublicReasons: reasons}},
+		// Invoice gives refs on a listed entity (decision ST-SUP-Q242 (a), the vendor filter of the ERP purchase
+		// orders): folder_id sets searchable: true, so a list searches it for equality; payer_id has no searchable
+		// setting, so a list does not search it.
+		types.Entity{Name: "Invoice", Fields: []types.Field{{Name: "folder_id", Type: types.FieldTypeRef, To: "Folder", Searchable: memoSearchable(true)},
+			{Name: "payer_id", Type: types.FieldTypeRef, To: "Folder", Optional: true}, {Name: "number", Type: types.FieldTypeString}},
+			EntityAuthorization: types.EntityAuthorization{ResourceType: "invoice", Permissions: permissions(types.OpDelete), PublicReasons: reasons,
+				References: map[string]types.Reference{"folder_id": {Relation: "folder", Permission: "edit"}}}},
 	)
 	return withSchema(gen.Context{
 		ModuleName:      crudModule,
@@ -189,6 +196,7 @@ func crudContext() gen.Context {
 			{Name: "folder-racks", Entity: "Rack", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
 			{Name: "rack-cards", Entity: "Card", Scope: map[string]string{"rack_id": "Rack"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
 			{Name: "memos", Entity: "Memo", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpDelete}},
+			{Name: "invoices", Entity: "Invoice", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
 			{Name: "card-marks", Entity: "Mark", Scope: map[string]string{"card_id": "Card"}, Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpUpsert}, Patchable: []string{"note"}, UpsertKey: []string{"label"}},
 		},
 		SlotBindings: []types.SlotDeclaration{
@@ -197,6 +205,10 @@ func crudContext() gen.Context {
 			{Slot: "validate", Collection: "customers", Gate: []string{"customer-gate"}},
 			{Slot: "validate", Collection: "folder-settings", Gate: []string{"setting-gate"}},
 			{Slot: "on_entity_changed", Collection: "folder-settings", Gate: []string{"setting-changed"}},
+			// todos has a before_patch gate and an after_patch gate, which see each field that a null clears
+			// (ST-SUP-RC20-OC15-T09, T10).
+			{Slot: "before_patch", Collection: "todos", Gate: []string{"todo-patch-gate"}},
+			{Slot: "after_patch", Collection: "todos", Gate: []string{"todo-after-patch"}},
 		},
 		SlotsPackage:   "slots",
 		Conventions:    types.Convention{ResponseFormat: "envelope"},
@@ -801,6 +813,10 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC45-T01 A create and an upsert that inserts store the default of a never field and refuse another value, and an upsert of a stored row keeps each kept field",
 	"ST-SUP-RC20-OC46-T01 A patch refuses a create or never field that the body names with another value, and changes nothing",
 	"ST-SUP-RC20-OC15-T03 A patch refuses a member that is not kind, a patchable field or a kept field, also in another letter case, and changes nothing",
+	"ST-SUP-RC20-OC15-T06 A patch clears an optional field with null, keeps an absent one, and refuses null of a required field with 422",
+	"ST-SUP-RC20-OC15-T09 The before_patch gate sees each field that a null clears, and can refuse the clear",
+	"ST-SUP-RC20-OC15-T10 The after_patch slot gets each field that a null cleared",
+	"ST-SUP-RC20-OC59-T01 A list searches a ref with searchable true by equality, takes only a UUID, and uses its index",
 	"ST-SUP-RC20-OC44-T02 A secret kept field is refused whenever the body gives it, so the answer tells nothing of its value",
 	"ST-SUP-RC20-OC48-T03 A compare-only secret with writable never is refused whenever a body gives it, and no write stores it",
 	"ST-SUP-RC20-OC48-T04 No answer holds a member of a secret field, also not of a required one",
@@ -1051,6 +1067,61 @@ func TestUnknownMember(t *testing.T) {
 }
 `
 
+// nullMemberCheck is a test of the generated validation.go: a patch is a JSON merge patch (decision ST-SUP-Q243), so
+// null of an optional patchable member passes the check, null of a required one answers 422 that names it before
+// the schema check, and null of kind or of a member of a create is still refused with 400.
+const nullMemberCheck = `package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestNullMember(t *testing.T) {
+	called := 0
+	handler := NewValidationMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	const todo = "/api/v1/todos/0b9c6a5e-6f7a-4c1e-9a52-2f1d3c4b5a69"
+	for _, c := range []struct {
+		method, path, body string
+		status              int
+		member              string
+	}{
+		{http.MethodPatch, todo, "{\"note\":null,\"done\":null,\"meta\":null,\"tally\":null}", http.StatusNoContent, ""},
+		{http.MethodPatch, todo, "{\"title\":null}", http.StatusUnprocessableEntity, "title"},
+		{http.MethodPatch, todo, "{\"note\":null,\"title\" : null }", http.StatusUnprocessableEntity, "title"},
+		{http.MethodPatch, todo, "{\"kind\":null}", http.StatusBadRequest, "kind"},
+		{http.MethodPost, "/api/v1/todos", "{\"title\":\"t\",\"note\":null}", http.StatusBadRequest, "note"},
+	} {
+		before := called
+		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", "\"k-1\"")
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, r)
+		if answer.Code != c.status || (called > before) != (c.status == http.StatusNoContent) {
+			t.Fatalf("%s %s got %d and called the handler %v: %s, want %d", c.method, c.body, answer.Code, called > before, answer.Body, c.status)
+		}
+		if c.member == "" {
+			continue
+		}
+		var problem struct {
+			Errors []struct {
+				Field string \x60json:"field"\x60
+			} \x60json:"validation_errors"\x60
+		}
+		if err := json.Unmarshal(answer.Body.Bytes(), &problem); err != nil || len(problem.Errors) == 0 || problem.Errors[0].Field != c.member {
+			t.Fatalf("%s %s got %s, want a validation problem whose first entry names %s", c.method, c.body, answer.Body, c.member)
+		}
+	}
+}
+`
+
 // keyFirstCheck is a test of the generated validation.go: the Idempotency-Key header of a create and a patch is read
 // before the body, as a command reads it, so a malformed key gets idempotency-key-invalid and an absent required key
 // idempotency-key-missing also when the body is not valid, and a valid key with a body that is not valid gets the
@@ -1137,6 +1208,7 @@ func TestValidationEveryField(t *testing.T) {
 	p.write("out/api/every_field_test.go", []byte(strings.ReplaceAll(everyFieldCheck, "\\x60", "`")))
 	p.write("out/api/required_member_test.go", []byte(strings.ReplaceAll(requiredMemberCheck, "\\x60", "`")))
 	p.write("out/api/unknown_member_test.go", []byte(strings.ReplaceAll(unknownMemberCheck, "\\x60", "`")))
+	p.write("out/api/null_member_test.go", []byte(strings.ReplaceAll(nullMemberCheck, "\\x60", "`")))
 	t.Run("ST-SUP-RC20-OC05-T04 A body with two bad members gets a validation problem with one entry for each", func(t *testing.T) {
 		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestEveryField$", "./out/api"); err != nil {
 			t.Fatalf("the check of every field failed: %v\n%s", err, output)
@@ -1145,6 +1217,11 @@ func TestValidationEveryField(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC05-T07 A create or a PUT that leaves out a required member gets a validation problem that names it", func(t *testing.T) {
 		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestRequiredMember$", "./out/api"); err != nil {
 			t.Fatalf("the check of a missing required member failed: %v\n%s", err, output)
+		}
+	})
+	t.Run("ST-SUP-RC20-OC15-T08 The request check of a patch passes null of an optional member, answers 422 for null of a required one before the schema check, and keeps 400 for null of kind and of a create member", func(t *testing.T) {
+		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestNullMember$", "./out/api"); err != nil {
+			t.Fatalf("the check of a null member failed: %v\n%s", err, output)
 		}
 	})
 	t.Run("ST-SUP-RC20-OC55-T06 The request check names an unknown member of a create, an update, an upsert and a patch in the field of its entry", func(t *testing.T) {

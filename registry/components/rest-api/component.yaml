@@ -109,7 +109,12 @@ name: rest-api
 # problem code revocation_pending, Retry-After: 1 and Authz-Revocation, not a 404 that looks final; its OpenAPI
 # document gives that answer and the waiter limits (ST-SUP-RC20-OC42, OC43, OC49; decision ST-SUP-Q238 (b), (d)). It
 # needs runtime v0.218.0.
-version: 4.48.0
+# Version 4.49.0 (after 4.48.0 of PR #63) puts a ref field with searchable: true in the search of its list, for
+# equality with a UUID, which the list checks before any row is read (ST-SUP-RC20-OC59, decision ST-SUP-Q242
+# (a)); and reads a patch as a JSON merge patch (RFC 7396): null clears an optional patchable field, whose member
+# the document marks nullable, and null of a required field answers 422 before the schema check (ST-SUP-RC20-OC15,
+# decision ST-SUP-Q243 (a)).
+version: 4.49.0
 stage: ga
 output_namespace: internal/api
 

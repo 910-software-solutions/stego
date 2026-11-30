@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,9 +162,26 @@ func TestApplicationRefreshAndLogout(t *testing.T) {
 
 func TestApplicationAddressIsCompilerOwned(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC36-T01 The application upstream address stays compiler-owned", func(t *testing.T) {
-		for _, o := range []options{{Origin: origin, Upstream: "http://127.0.0.1:8000"}, {Origin: origin, Upstream: "https://other.example"}, {Origin: origin, UpstreamCA: "unused.pem"}} {
-			_, err := newBackend(context.Background(), &sql.DB{}, o)
+		for _, c := range []struct {
+			variable string
+			o        options
+		}{
+			{"STEGO_BROWSER_API_URL", options{Origin: origin, Upstream: "http://127.0.0.1:8000"}},
+			{"STEGO_BROWSER_API_URL", options{Origin: origin, Upstream: "https://other.example", UpstreamCA: "unused.pem"}},
+			{"STEGO_BROWSER_API_URLS", options{Origin: origin, Upstreams: "second=https://other.example"}},
+			{"STEGO_BROWSER_API_CA_FILE", options{Origin: origin, UpstreamCA: "unused.pem"}},
+		} {
+			_, err := newBackend(context.Background(), &sql.DB{}, c.o)
 			require(t, err != nil && strings.Contains(err.Error(), "compiler-owned"), "runtime application address override accepted")
+			// The refusal names the fault class, the setting and the fixed remedy, and no value (infra review of PR #25).
+			var named interface {
+				FaultClass() string
+				FaultObject() string
+				FaultRemedy() string
+			}
+			require(t, errors.As(err, &named) && named.FaultClass() == "browser.settings" && named.FaultObject() == strings.ToLower(c.variable) &&
+				named.FaultRemedy() == localUpstreamRemedy, "the refusal of "+c.variable+" names no fault, setting and remedy: "+err.Error())
+			require(t, !strings.Contains(err.Error(), "other.example") && !strings.Contains(err.Error(), "unused.pem"), "the refusal shows the value of "+c.variable)
 		}
 	})
 }
