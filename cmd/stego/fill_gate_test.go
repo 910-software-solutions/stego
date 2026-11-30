@@ -857,3 +857,83 @@ func TestCapabilityFillFolderFailsClosed(t *testing.T) {
 		}
 	})
 }
+
+// withLocalModule makes the declaration list the fill modules, and gives the project the package
+// example.com/fills/workflow in the folder workflow. With separate true, workflow is a module of its own, with its own
+// go.mod and a replace directive in the project's go.mod, as erp-demo holds github.com/910-software-solutions/erp-demo/api/domain;
+// else it is a package of the service's own module example.com/fills. With lib true, workflow imports the package
+// example.com/fills/lib of the service's own module.
+func (p *fillProject) withLocalModule(t *testing.T, separate, lib bool, modules ...string) {
+	t.Helper()
+	p.declarationExtra = "fill_modules:\n"
+	for _, module := range modules {
+		p.declarationExtra += "  - {module: " + module + ", reason: the shared rules of the service}\n"
+	}
+	p.bind(t, slotBinding{"untested-fill", "before_create", "org-users"})
+	source := "package workflow\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n"
+	if lib {
+		p.write(t, "lib/lib.go", "package lib\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n")
+		source = "package workflow\n\nimport \"example.com/fills/lib\"\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return lib.MayCreate(role) }\n"
+	}
+	p.write(t, "workflow/workflow.go", source)
+	if separate {
+		module := "module example.com/fills/workflow\n\ngo 1.21\n"
+		if lib {
+			module += "\nrequire example.com/fills v0.0.0\n"
+		}
+		p.write(t, "workflow/go.mod", module)
+		p.write(t, "go.mod", string(p.read(t, "go.mod"))+"\nrequire example.com/fills/workflow v0.0.0\n\nreplace example.com/fills/workflow => ./workflow\n")
+	}
+	p.addImport(t, "fills/untested-fill/policy.go", "example.com/fills/workflow", "workflow.MayCreate")
+}
+
+// expectImportRefused runs validate, plan and apply, and expects each to exit non-zero with a fill-imports fault that
+// names the import.
+func expectImportRefused(t *testing.T, p *fillProject, path string) {
+	t.Helper()
+	for _, command := range []string{"validate", "plan", "apply"} {
+		stdout, stderr, err := p.stego(t, "no-key", command)
+		if err == nil || !strings.Contains(stdout+stderr, "[fill-imports]") || !strings.Contains(stdout+stderr, "may not import "+path) {
+			t.Fatalf("stego %s: %v, want a fill-imports fault that names the import %s\n%s\n%s", command, err, path, stdout, stderr)
+		}
+	}
+}
+
+func TestFillOwnModule(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-EXT-UC01-R03-T15 Validate and apply accept a fill that imports a separate module under the service module path, listed in fill_modules", func(t *testing.T) {
+		// ERP regression G-S5: the check of the files of the fill folder judged the import by its path alone, so it
+		// took the module example.com/fills/workflow for a package of the service's own module and refused it,
+		// although go list gives it a module of its own (sec-15d, L1).
+		p := newFillProject(t)
+		p.withLocalModule(t, true, false, "example.com/fills/workflow")
+		// no-tests-fill of ST-EXT-TD01 has no test, so stego test would exit non-zero for it.
+		if err := os.RemoveAll(p.path("fills/no-tests-fill")); err != nil {
+			t.Fatal(err)
+		}
+		p.must(t, "no-key", "test")
+		p.must(t, "listed-ssh", "fill", "sign", "untested-fill")
+		for _, command := range []string{"validate", "apply"} {
+			stdout, stderr, err := p.stego(t, "no-key", command)
+			if err != nil || strings.Contains(stdout+stderr, "fill-imports") {
+				t.Fatalf("stego %s: %v, want success with no fill-imports fault\n%s\n%s", command, err, stdout, stderr)
+			}
+		}
+	})
+
+	t.Run("ST-EXT-UC01-R03-T16 Validate, plan and apply refuse a fill that imports a package of the service's own module, listed in fill_modules", func(t *testing.T) {
+		// Re-review of PR #15, beside N1: the fill digest does not count a package of the service's own module, so
+		// a fill_modules entry does not let a fill import it.
+		p := newFillProject(t)
+		p.withLocalModule(t, false, false, "example.com/fills/workflow")
+		expectImportRefused(t, p, "example.com/fills/workflow")
+	})
+
+	t.Run("ST-EXT-UC01-R03-T17 Validate, plan and apply refuse a fill whose listed separate module imports a package of the service's own module, listed too", func(t *testing.T) {
+		// Security review sec-15d, L1: the module that go list gives decides, so the separate module is allowed and
+		// the package lib of the service's own module that it imports stays refused, whatever fill_modules lists.
+		p := newFillProject(t)
+		p.withLocalModule(t, true, true, "example.com/fills/workflow", "example.com/fills/lib")
+		expectImportRefused(t, p, "example.com/fills/lib")
+	})
+}
