@@ -3,9 +3,12 @@
 # Version 0.3.0 emits the fourth problem type idempotency-key-invalid, for a key header that is not one structured
 # string of 1 to 255 characters; idempotency-key-missing is only for an absent header (ST-SUP-RC30-OC02,
 # ST-SUP-RP07-LC04, decision ST-SUP-Q202 (a)).
+# Version 0.4.0 emits no purge loop: NewPurgeJob builds the purge job of the runtime (ST-SUP-RP07-LC09) on
+# PurgeInterval, and the service runs it as a background task (ST-SUP-RC30-OC07). Run returns context.Canceled when
+# the service stops.
 kind: component
 name: idempotency
-version: 0.3.0
+version: 0.4.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/idempotency

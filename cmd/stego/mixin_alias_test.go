@@ -233,7 +233,7 @@ var declarationVersion = regexp.MustCompile(`DeclarationVersion = "[0-9a-f]{64}"
 
 func TestScopedAccessWarning(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC24-T14 stego validate and stego plan warn about each permission of a scoped collection that does not need the read of its parent", func(t *testing.T) {
-		top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+		top, err := exec.Command("git", slices.Concat(noMaintenance, []string{"rev-parse", "--show-toplevel"})...).Output()
 		if err != nil {
 			t.Fatal(err)
 		}

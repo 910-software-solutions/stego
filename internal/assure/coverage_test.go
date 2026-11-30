@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -280,7 +281,7 @@ func TestCoverage(t *testing.T) {
 		root := newRepository(t)
 		outside := t.TempDir()
 		blob := func(content string) string {
-			command := exec.Command("git", "-C", root, "hash-object", "-w", "--stdin")
+			command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", root, "hash-object", "-w", "--stdin"})...)
 			command.Stdin = strings.NewReader(content)
 			out, err := command.Output()
 			if err != nil {
@@ -289,7 +290,7 @@ func TestCoverage(t *testing.T) {
 			return strings.TrimSpace(string(out))
 		}
 		tree := func(entries string) string {
-			command := exec.Command("git", "-C", root, "mktree")
+			command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", root, "mktree"})...)
 			command.Stdin = strings.NewReader(entries)
 			out, err := command.Output()
 			if err != nil {

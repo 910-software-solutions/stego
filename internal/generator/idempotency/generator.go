@@ -308,47 +308,17 @@ func renderFingerprints(s settings) []byte {
 func renderPurge(s settings) []byte {
 	var b bytes.Buffer
 	b.WriteString(generatedHeader)
-	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\t\"database/sql\"\n\t\"errors\"\n\t\"time\"\n\n\tstegoidempotency %q\n)\n\n", s.Package, RuntimePackage)
+	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"database/sql\"\n\t\"errors\"\n\t\"time\"\n\n\tstegoidempotency %q\n)\n\n", s.Package, RuntimePackage)
 	fmt.Fprintf(&b, "// PurgeInterval is the wait between two runs of Purge.\n")
 	fmt.Fprintf(&b, "const PurgeInterval = time.Duration(%d)\n\n", int64(purgeInterval))
-	b.WriteString(`// PurgeJob deletes the expired key rows of idempotency_keys with the runtime's Purge.
-type PurgeJob struct {
-	db *sql.DB
-	// Interval is the wait between two runs; zero is PurgeInterval.
-	Interval time.Duration
-	// Purged, when not nil, gets the count of rows of each run and its error.
-	Purged func(rows int64, err error)
-}
-
-// NewPurgeJob gives the purge job of the database db.
-func NewPurgeJob(db *sql.DB) (*PurgeJob, error) {
+	b.WriteString(`// NewPurgeJob gives the purge job of the runtime (ST-SUP-RP07-LC09) on the database db, which runs Purge on
+// PurgeInterval and deletes the key rows whose Retention has passed. The service only builds the job and runs it as
+// a background task; this package has no purge loop of its own (ST-SUP-RC30-OC07).
+func NewPurgeJob(db *sql.DB) (*stegoidempotency.PurgeJob, error) {
 	if db == nil {
 		return nil, errors.New("the idempotency purge job needs a database")
 	}
-	return &PurgeJob{db: db}, nil
-}
-
-// Run runs Purge at once and then once every interval, until ctx ends. A failed run is tried again at the next
-// interval, so a short database outage does not stop the service. Run returns nil when ctx ends.
-func (j *PurgeJob) Run(ctx context.Context) error {
-	interval := j.Interval
-	if interval <= 0 {
-		interval = PurgeInterval
-	}
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-timer.C:
-		}
-		rows, err := stegoidempotency.Purge(ctx, j.db, stegoidempotency.PurgeOptions{})
-		if j.Purged != nil && ctx.Err() == nil {
-			j.Purged(rows, err)
-		}
-		timer.Reset(interval)
-	}
+	return stegoidempotency.NewPurgeJob(db, stegoidempotency.PurgeJobConfig{Interval: PurgeInterval})
 }
 `)
 	return b.Bytes()
