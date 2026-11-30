@@ -141,6 +141,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -268,6 +289,36 @@
                   "enum": [
                     "1"
                   ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -411,6 +462,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -541,6 +613,36 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
@@ -603,6 +705,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -690,6 +813,27 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
@@ -838,6 +982,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -981,6 +1146,27 @@
           },
           "409": {
             "description": "Conflict — the row of the key changed during the request"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
@@ -1129,6 +1315,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -1267,6 +1474,36 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
@@ -1337,6 +1574,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -1432,6 +1690,27 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -1592,6 +1871,36 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -1695,6 +2004,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
@@ -1835,6 +2165,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       },
@@ -1962,6 +2313,36 @@
                   "enum": [
                     "1"
                   ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Idempotency-Kept": {
+                "description": "1 when the request carries an Idempotency-Key that the service keeps, so a second request with the same key and body is safe; absent when the request has no key",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "1"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
                 }
               }
             }
@@ -2105,6 +2486,27 @@
           },
           "400": {
             "description": "Bad request: the Authz-Revocation-After header is not the identity of a revocation, or the request is not valid"
+          },
+          "503": {
+            "description": "Service unavailable. With the problem code revocation_pending: the revocation that Authz-Revocation-After names was still pending, and the request did not wait for it because the service already waits for as many revocations as its waiter limits let it (by default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the answer is not final: send it again after Retry-After (1 second). Authz-Revocation is pending, or unknown for a revocation that the caller did not make. Without this code, the database or the authorization provider could not serve the request now; send it again after Retry-After.",
+            "headers": {
+              "Authz-Revocation": {
+                "description": "pending for revocation_pending, or unknown for a revocation that the caller did not make",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "unknown"
+                  ]
+                }
+              },
+              "Retry-After": {
+                "description": "The seconds after which to send the request again: 1 for revocation_pending",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
           }
         }
       }
