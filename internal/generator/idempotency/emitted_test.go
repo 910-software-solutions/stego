@@ -110,6 +110,9 @@ func TestEmittedPackage(t *testing.T) {
 	t.Run("ST-SUP-RC30-OC04-T06 The purge job deletes the expired key rows and keeps the live ones", func(t *testing.T) {
 		runEmitted(t, project, "ST-SUP-RC30-OC04-T06", true)
 	})
+	t.Run("ST-SUP-RC30-OC05-T01 A 5xx, 429 or 503 response keeps no key row, and the row rolls back with the write", func(t *testing.T) {
+		runEmitted(t, project, "ST-SUP-RC30-OC05-T01", true)
+	})
 }
 
 // ownPass tells whether output, the text of go test -v, holds the pass line of the subtest of id itself, directly

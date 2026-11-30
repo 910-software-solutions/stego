@@ -251,3 +251,61 @@ func runtimeConstant(t *testing.T, file, name string) string {
 	}
 	return text
 }
+
+// TestPurgeJob reads the emitted wiring and purge.go: the service registers the purge job of the runtime, and the
+// emitted code has no purge loop of its own.
+func TestPurgeJob(t *testing.T) {
+	t.Run("ST-SUP-RC30-OC07-T01 The generated service registers the runtime purge job", func(t *testing.T) {
+		files, wiring, err := new(Generator).Generate(todoContext([]types.Operation{types.OpCreate}, "48h", todoBase))
+		if err != nil {
+			t.Fatalf("generate: %v", err)
+		}
+		if !reflect.DeepEqual(wiring.Constructors, []string{"idempotency.NewPurgeJob()"}) ||
+			!reflect.DeepEqual(wiring.BackgroundTasks, []int{0}) ||
+			!reflect.DeepEqual(wiring.ConstructorResources[0], []gen.Resource{gen.SQLDatabase}) || !wiring.NeedsDB {
+			t.Fatalf("wiring %+v: want the one background task idempotency.NewPurgeJob on the database", wiring)
+		}
+		sources := map[string][]byte{}
+		for _, file := range files {
+			sources[file.Path] = file.Bytes()
+		}
+		if e := readSettings(t, sources["internal/idempotency/settings.go"]); e.retention != 48*time.Hour {
+			t.Fatalf("the emitted retention is %s, want the declared 48h", e.retention)
+		}
+		calls := map[string]bool{}
+		for name, source := range sources {
+			tree, err := parser.ParseFile(token.NewFileSet(), name, source, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", name, err)
+			}
+			ast.Inspect(tree, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.FuncDecl:
+					if n.Recv != nil && n.Name.Name == "Run" {
+						t.Errorf("%s declares a Run method: a purge loop of its own", name)
+					}
+				case *ast.ForStmt, *ast.SelectStmt:
+					if name == "internal/idempotency/purge.go" {
+						t.Errorf("purge.go holds a loop or a select: a purge loop of its own")
+					}
+				case *ast.SelectorExpr:
+					if x, ok := n.X.(*ast.Ident); ok {
+						calls[x.Name+"."+n.Sel.Name] = true
+					}
+				}
+				return true
+			})
+		}
+		for _, banned := range []string{"stegoidempotency.Purge", "time.NewTimer", "time.NewTicker", "time.After", "time.Tick"} {
+			if calls[banned] {
+				t.Errorf("the emitted code uses %s: a purge loop of its own", banned)
+			}
+		}
+		if !calls["stegoidempotency.NewPurgeJob"] || !calls["stegoidempotency.PurgeJob"] {
+			t.Errorf("purge.go does not build and return the runtime's PurgeJob")
+		}
+		if !bytes.Contains(sources["internal/idempotency/purge.go"], []byte("PurgeJobConfig{Interval: PurgeInterval}")) {
+			t.Errorf("purge.go does not give the job PurgeInterval")
+		}
+	})
+}

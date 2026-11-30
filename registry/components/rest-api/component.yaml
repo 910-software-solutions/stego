@@ -103,7 +103,9 @@ name: rest-api
 # Version 4.46.0 gives the views of the query runtime the columns of the fields out of the search, but the scope and
 # the implicit fields of each collection, so the runtime refuses a filter and an order on them too (ST-SUP-RC33-OC15,
 # ST-SUP-RP11-LC24; security review sec-22, I2). It needs runtime v0.215.0.
-version: 4.46.0
+# Version 4.47.0 names the ID in the detail of a 404 only when the ID is a UUID, so a read by a text that is not an
+# ID does not give that text back in the detail (ST-SUP-RC20-OC58, decision ST-SUP-Q231 (a)).
+version: 4.47.0
 stage: ga
 output_namespace: internal/api
 

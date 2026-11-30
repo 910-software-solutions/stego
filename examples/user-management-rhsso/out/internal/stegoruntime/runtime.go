@@ -250,9 +250,11 @@ func provisioning() *service.Provisioning {
 			p.List = o.Permission
 		}
 	}
-	// The tenant check exempts the route of the tenant list, which answers 404 when the schema declares no
-	// list_tenants (ST-SUP-RC27-OC16).
-	p.ListRoute = "GET " + strings.TrimSuffix(basePath, "/") + "/stego/tenants"
+	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
+	// such route and answers 404 (ST-SUP-RC27-OC16, decision ST-SUP-Q234 (a)).
+	if p.List != "" {
+		p.ListRoute = "GET " + strings.TrimSuffix(basePath, "/") + "/stego/tenants"
+	}
 	return p
 }
 

@@ -487,8 +487,14 @@ func TestDelivery(t *testing.T) {
 		e.work(t, destination(t, e.plain(topicName("parked"))), func(c *outbox.WorkerConfig) { c.MaxAttempts = 3 })
 		id := e.event(t, "t1", "order.changed", "order:o-5", map[string]any{"n": 1})
 		r := e.until(t, id, 30*time.Second, func(r row) bool { return r.state == string(outbox.Parked) })
-		if r.attempts != 3 || r.failure != "attempts-exhausted" {
-			t.Fatalf("the parked message is %+v, want 3 attempts and attempts-exhausted", r)
+		// The parked message keeps the code of its last attempt, and its cause class says that the attempts ran out
+		// (ST-SUP-RP01-LC16).
+		var cause string
+		if err := e.admin.QueryRowContext(context.Background(), `SELECT park_cause FROM stego_outbox.messages WHERE id = $1`, id).Scan(&cause); err != nil {
+			t.Fatal(err)
+		}
+		if r.attempts != 3 || r.failure != "delivery-not-sent" || cause != outbox.CauseAttemptsExhausted {
+			t.Fatalf("the parked message is %+v with the cause %q, want 3 attempts, delivery-not-sent and attempts_exhausted", r, cause)
 		}
 	})
 }

@@ -599,9 +599,21 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	emitErrorTypeField(&buf, errorTypeBase, "not-found")
 	fmt.Fprintf(&buf, "\t\tTitle:  \"Not Found\",\n")
 	fmt.Fprintf(&buf, "\t\tStatus: http.StatusNotFound,\n")
-	fmt.Fprintf(&buf, "\t\tDetail: entityKind + \" with id '\" + id + \"' not found\",\n")
+	fmt.Fprintf(&buf, "\t\tDetail: notFoundDetail(entityKind, id),\n")
 	fmt.Fprintf(&buf, "\t\tCode:   %q,\n", prefix+"-NTF-001")
 	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+	// The detail quotes the ID only when it is a UUID, the form of each generated ID: another text in its place is a
+	// value of the request that no row has, and the answer does not give it back (ST-SUP-RC20-OC58, ST-SUP-Q231).
+	fmt.Fprintf(&buf, "// notFoundDetail gives the detail of a 404: it names the id only when id is a UUID, so a value that is not an ID\n")
+	fmt.Fprintf(&buf, "// does not go back in the answer.\n")
+	fmt.Fprintf(&buf, "func notFoundDetail(entityKind, id string) string {\n")
+	fmt.Fprintf(&buf, "\tif len(id) != 36 {\n\t\treturn entityKind + \" not found: the id is not a UUID\"\n\t}\n")
+	fmt.Fprintf(&buf, "\tfor i, c := range id {\n")
+	fmt.Fprintf(&buf, "\t\tdash := i == 8 || i == 13 || i == 18 || i == 23\n")
+	fmt.Fprintf(&buf, "\t\tif dash != (c == '-') || !dash && !strings.ContainsRune(\"0123456789abcdefABCDEF\", c) {\n")
+	fmt.Fprintf(&buf, "\t\t\treturn entityKind + \" not found: the id is not a UUID\"\n\t\t}\n\t}\n")
+	fmt.Fprintf(&buf, "\treturn entityKind + \" with id '\" + id + \"' not found\"\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
 	// BadRequest
