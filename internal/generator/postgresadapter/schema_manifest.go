@@ -1,13 +1,13 @@
 package postgresadapter
 
 import (
-	"slices"
 	"fmt"
 	"go/format"
 	"math"
 	"math/big"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -237,7 +237,29 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 		for _, column := range table.search {
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", searchName(table.name, column), append(append([]string{}, table.lead...), column))
 		}
+		// The partial unique index of each unique invariant (ST-SUP-RC01-OC17).
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantUnique {
+				fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Predicate: %q},\n", invariant.name, append(append([]string{}, table.lead...), invariant.columns...), invariant.predicate)
+			}
+		}
 		b.WriteString("},\n")
+		// The constraint trigger of each sum_limit and its function (ST-SUP-RC01-OC19), which the schema check holds
+		// to its exact source and settings.
+		var limits []invariantModel
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantSumLimit {
+				limits = append(limits, invariant)
+			}
+		}
+		if len(limits) > 0 {
+			b.WriteString("Triggers: []manifest.Trigger{\n")
+			for _, invariant := range limits {
+				fmt.Fprintf(&b, "{Name: %q, Timing: \"AFTER\", Row: true, Events: []string{\"INSERT\", \"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
+					invariant.name, "public."+invariant.name, invariant.function, syncConfig)
+			}
+			b.WriteString("},\n")
+		}
 		if triggers := optional[table.name]; len(triggers) > 0 {
 			b.WriteString("OptionalTriggers: []manifest.Trigger{\n")
 			for _, trigger := range triggers {

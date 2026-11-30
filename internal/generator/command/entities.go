@@ -92,7 +92,10 @@ func ReadsPII(entities []types.Entity, names []string) bool {
 
 // entity is one entity that a command writes, with its repository declaration (ST-SUP-RP10-LC02).
 type entity struct {
-	decl         types.Entity
+	decl types.Entity
+	// invariants are the declared invariants of the service, whose index or trigger on the entity's table a refusal
+	// names (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	invariants   []types.DeclaredInvariant
 	goName       string
 	table        string
 	fields       []*entityField
@@ -726,6 +729,12 @@ func renderCheck(w *writer, e *entity) {
 			put(postgresadapter.ForeignKeyName(e.decl.Name, column), f.decl.Name)
 		}
 	}
+	// The trigger of a sum_limit on the entity names the invariant as its constraint (ST-SUP-RC01-OC19): a write
+	// that passes the limit is invalid, naming the summed field.
+	limits := postgresadapter.InvariantConstraints(e.invariants, e.decl)
+	for _, name := range slices.Sorted(maps.Keys(limits)) {
+		put(name, limits[name])
+	}
 	for _, f := range e.fields {
 		put(f.decl.ColumnName(), f.decl.Name)
 		if f.sealing() {
@@ -747,6 +756,8 @@ func renderUnique(w *writer, e *entity) {
 		fields[f.decl.ColumnName()] = f.decl.Name
 	}
 	indexes := postgresadapter.UniqueIndexes(e.decl)
+	// The partial unique index of each unique invariant on the entity (ST-SUP-RC01-OC17).
+	maps.Copy(indexes, postgresadapter.InvariantIndexes(e.invariants, e.decl))
 	var lines []string
 	for _, name := range slices.Sorted(maps.Keys(indexes)) {
 		var key []string

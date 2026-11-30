@@ -386,6 +386,7 @@ func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, plann
 			if p, err = planEntity(e, byName, m.tenantKey, m.relations); err != nil {
 				return nil, fmt.Errorf("command: the command %s writes %s: %w", decl.Name, name, err)
 			}
+			p.invariants = m.ctx.Invariants
 			planned[name] = p
 		}
 		cmd.writes = append(cmd.writes, p)

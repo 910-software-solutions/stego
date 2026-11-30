@@ -324,6 +324,9 @@ type tableModel struct {
 	// Secret, so the schema check of the release before takes no unique index of a later step on them
 	// (ST-SUP-RP15-LC01; security review of PR #484, L2).
 	secret []string
+	// invariants are the declared invariants on the entity of the table that the adapter emits after its indexes
+	// (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	invariants []invariantModel
 }
 
 // columnModel is one column: its name, its type, its NOT NULL, its DEFAULT clause, and its default as the schema
@@ -389,6 +392,10 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 	if err != nil {
 		return nil, err
 	}
+	invariants, err := invariantModels(ctx, owned, key)
+	if err != nil {
+		return nil, err
+	}
 	var models []tableModel
 	for _, entity := range ordered {
 		table := tableModel{name: tableName(entity.Name), entity: entity.Name, owned: owned[entity.Name]}
@@ -447,6 +454,7 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 				table.unique = append(table.unique, columns)
 			}
 		}
+		table.invariants = invariants[entity.Name]
 		models = append(models, table)
 	}
 	if err := checkNamesApart(models); err != nil {
@@ -501,6 +509,13 @@ func checkNamesApart(models []tableModel) error {
 		for _, column := range table.search {
 			if err := claim(relations, searchName(table.name, column), "the search index of "+table.name+" ("+column+")"); err != nil {
 				return err
+			}
+		}
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantUnique {
+				if err := claim(relations, invariant.name, "the index of the declared invariant "+invariant.name); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -753,6 +768,10 @@ func indexSQL(table tableModel) string {
 	}
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))
+	}
+	// The declared invariants on the entity of the table (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	for _, invariant := range table.invariants {
+		out.WriteString(invariant.sql(table))
 	}
 	return out.String()
 }
