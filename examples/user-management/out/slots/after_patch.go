@@ -9,6 +9,7 @@ type AfterPatchRequest struct {
 	Entity        string
 	UpdatedFields map[string]string
 	Caller        *Identity
+	ClearedFields map[string]bool
 }
 
 // AfterPatchSlot is the interface that fills implement for the AfterPatch slot.

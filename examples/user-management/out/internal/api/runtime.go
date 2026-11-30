@@ -682,6 +682,29 @@ func unsearchedSearch(text string, searched, unsearched map[string]query.FieldKi
 	return ""
 }
 
+// isNull tells whether a member of a body is the JSON null: a patch is a JSON merge patch, and null clears an
+// optional field (decision ST-SUP-Q243).
+func isNull(value json.RawMessage) bool {
+	return strings.TrimSpace(string(value)) == "null"
+}
+
+// searchRefs checks each condition of where on a ref field of refs: its value must be a UUID, as a ref holds one.
+// It gives false for a value that is not a UUID, which the list answers with 400 before any row is read, and not the
+// error of the database that a cast of the text to uuid would give. The column is a uuid, so an upper-case UUID
+// matches the same rows (decision ST-SUP-Q242 (a)).
+func searchRefs(where []query.Equal, refs map[string]bool) bool {
+	for _, condition := range where {
+		if !refs[condition.Field] {
+			continue
+		}
+		text, ok := condition.Value.(string)
+		if !ok || !command.ValidUUID(text) {
+			return false
+		}
+	}
+	return true
+}
+
 // unsearchedDetail is the detail of the 400 of a list whose parameter names a field that a list neither searches nor
 // orders (ST-SUP-RC20-OC57).
 func unsearchedDetail(parameter, field string) string {
