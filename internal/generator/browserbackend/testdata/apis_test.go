@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +122,8 @@ func TestDeclaredAPIs(t *testing.T) {
 			{"STEGO_BROWSER_ORIGIN", originRemedy, func(o *options) { o.Origin = "http://" + marked }},
 			{"STEGO_BROWSER_API_URL", apiURLRemedy, func(o *options) { o.Upstream = "https://" + marked + "/path" }},
 			{"STEGO_BROWSER_ISSUER", issuerRemedy, func(o *options) { o.Issuer = "http://" + marked }},
+			// A CA file that the client of the API of api_prefix cannot read (infra review of PR #25).
+			{"STEGO_BROWSER_API_CA_FILE", apiCARemedy, func(o *options) { o.UpstreamCA = "/" + marked + "/ca.pem" }},
 		} {
 			o := f.options
 			c.set(&o)
@@ -129,6 +133,20 @@ func TestDeclaredAPIs(t *testing.T) {
 			}
 			refused(err, c.variable, c.remedy)
 		}
+		// The client of each declared API refuses a CA file with no PEM certificate the same way (infra review of PR #25).
+		noCertificate := filepath.Join(t.TempDir(), marked+".pem")
+		if err := os.WriteFile(noCertificate, []byte("no certificate "+marked+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		consoleOrigin, err := url.Parse(f.options.Origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withoutCA := f.options
+		withoutCA.UpstreamCA = noCertificate
+		routes, err := declaredAPIs(withoutCA, consoleOrigin)
+		closeAPIs(routes)
+		refused(err, "STEGO_BROWSER_API_CA_FILE", apiCARemedy)
 		t.Setenv("STEGO_HTTP_TLS_CERT", "")
 		t.Setenv("STEGO_HTTP_TLS_KEY", "/"+marked+"/key.pem")
 		b, err := NewBrowserBackend(ctx, f.db)

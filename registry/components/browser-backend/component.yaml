@@ -10,7 +10,10 @@ name: browser-backend
 # Version 4.19.0: a start that refuses a setting of the browser backend, such as STEGO_BROWSER_API_URLS with no
 # origin for a declared API, gives the failure record the fault browser.settings, the variable and a fixed remedy
 # (walkthrough 29, BB-FAIL; ST-SUP-RC02-OC57).
-version: 4.19.0
+# Version 4.20.0: the start of a local application that refuses STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS or
+# STEGO_BROWSER_API_CA_FILE, and a start whose client of an API cannot load its CA certificates, give the fault
+# browser.settings, the variable and a fixed remedy too (infra review of PR #25; ST-SUP-RC02-OC36, ST-SUP-RC02-OC58).
+version: 4.20.0
 stage: ga
 output_namespace: browser
 config:

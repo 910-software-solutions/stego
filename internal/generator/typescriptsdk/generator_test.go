@@ -319,5 +319,11 @@ func TestPattern(t *testing.T) {
 				t.Fatalf("%s names a pattern", f.Path)
 			}
 		}
+		// The check of a schema only reads it; a step of its own removes the pattern (infra review of PR #25).
+		member := map[string]any{"type": "string", "pattern": evil}
+		checked := schema{"type": "object", "properties": map[string]any{"name": member}}
+		if err := checkSchema(checked, nil, 0); err != nil || member["pattern"] != evil {
+			t.Fatalf("the check of a schema gave %v and changed it: %v", err, checked)
+		}
 	})
 }

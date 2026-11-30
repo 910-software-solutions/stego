@@ -65,7 +65,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
   if ctx==nil||db==nil{return errors.New("browser startup requires a context and database")}
   var err error
   origin,err=httpsURL(o.Origin);if err!=nil||origin.Path!=""||origin.RawQuery!=""||origin.ForceQuery{return settingFaultOf("STEGO_BROWSER_ORIGIN","browser backend requires an HTTPS origin",originRemedy)}
-  {{if .LocalApplication}}if o.Upstream!=""||o.Upstreams!=""||o.UpstreamCA!="" {return errors.New("local application address is compiler-owned")}{{else}}upstreamURL,err:=httpsURL(o.Upstream);if err!=nil||upstreamURL.Path!=""||upstreamURL.RawQuery!=""||upstreamURL.ForceQuery||cookieHost(upstreamURL)==cookieHost(origin){return settingFaultOf("STEGO_BROWSER_API_URL","browser API requires a separate HTTPS cookie host",apiURLRemedy)}{{end}}
+  {{if .LocalApplication}}if variable:=localUpstreamSetting(o);variable!=""{return settingFaultOf(variable,"local application address is compiler-owned",localUpstreamRemedy)}{{else}}upstreamURL,err:=httpsURL(o.Upstream);if err!=nil||upstreamURL.Path!=""||upstreamURL.RawQuery!=""||upstreamURL.ForceQuery||cookieHost(upstreamURL)==cookieHost(origin){return settingFaultOf("STEGO_BROWSER_API_URL","browser API requires a separate HTTPS cookie host",apiURLRemedy)}{{end}}
   issuer,err:=httpsURL(o.Issuer);if err!=nil||cookieHost(issuer)==cookieHost(origin){return settingFaultOf("STEGO_BROWSER_ISSUER","browser issuer requires a separate HTTPS cookie host",issuerRemedy)}
   return nil
  });if err!=nil{return nil,err}
@@ -87,7 +87,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  var upstream *client.Client
  var apis []apiRoute
  err=startupStep(ctx,telemetry.StartupBrowserUpstream,func(context.Context)error{
-  {{if .LocalApplication}}upstream=client.NewLocalApplication();return nil{{else}}var err error;upstream,err=client.New(client.Options{BaseURL:o.Upstream,CAFile:o.UpstreamCA});if err!=nil{return err}
+  {{if .LocalApplication}}upstream=client.NewLocalApplication();return nil{{else}}var err error;upstream,err=client.New(client.Options{BaseURL:o.Upstream,CAFile:o.UpstreamCA});if err!=nil{return upstreamCAFault()}
   apis,err=declaredAPIs(o,origin);if err!=nil{upstream.Close()};return err{{end}}
  });if err!=nil{return nil,err}
  var provider *oauthProvider
@@ -148,7 +148,7 @@ func declaredAPIs(o options,origin *url.URL)([]apiRoute,error){
   address,ok:=given[api.Name];if !ok{closeAPIs(routes);return nil,apiURLsFault("STEGO_BROWSER_API_URLS gives no origin for the API "+api.Name)}
   delete(given,api.Name)
   target,err:=httpsURL(address);if err!=nil||target.Path!=""||target.RawQuery!=""||target.ForceQuery||cookieHost(target)==cookieHost(origin)||(cookieHost(target)==cookieHost(issuer)&&target.Port()==issuer.Port()){closeAPIs(routes);return nil,apiURLsFault("browser API "+api.Name+" requires an HTTPS origin other than those of the console and the issuer")}
-  c,err:=client.New(client.Options{BaseURL:address,CAFile:o.UpstreamCA});if err!=nil{closeAPIs(routes);return nil,err}
+  c,err:=client.New(client.Options{BaseURL:address,CAFile:o.UpstreamCA});if err!=nil{closeAPIs(routes);return nil,upstreamCAFault()}
   routes=append(routes,apiRoute{name:api.Name,prefix:api.Prefix,upstream:c})
  }
  for name:=range given{closeAPIs(routes);return nil,apiURLsFault("STEGO_BROWSER_API_URLS names the API "+name+", which the declaration does not give")}
@@ -164,12 +164,29 @@ func(f *settingFault)FaultObject()string{return strings.ToLower(f.variable)}
 func(f *settingFault)FaultRemedy()string{return f.remedy}
 func settingFaultOf(variable,text,remedy string)error{return &settingFault{variable:variable,text:text,remedy:remedy}}
 func apiURLsFault(text string)error{return settingFaultOf("STEGO_BROWSER_API_URLS",text,apiURLsRemedy)}
+// upstreamCAFault is the refusal of a client of an API that client.New does not make. The start checks each address
+// before, so the CA certificates are the cause: STEGO_BROWSER_API_CA_FILE is not a readable file of valid PEM
+// certificates, or the system has none when it is empty (infra review of PR #25).
+func upstreamCAFault()error{return settingFaultOf("STEGO_BROWSER_API_CA_FILE","browser API client cannot load its CA certificates",apiCARemedy)}
+{{if .LocalApplication}}// localUpstreamSetting gives the first setting of an API address that the start of a local application refuses,
+// or "" when none is set: the compiler owns the address of the local application (infra review of PR #25).
+func localUpstreamSetting(o options)string{
+ switch{
+ case o.Upstream!="":return "STEGO_BROWSER_API_URL"
+ case o.Upstreams!="":return "STEGO_BROWSER_API_URLS"
+ case o.UpstreamCA!="":return "STEGO_BROWSER_API_CA_FILE"
+ }
+ return ""
+}
+{{end}}
 // The fixed remedies of the refused settings of the browser backend.
 const(
  tlsRemedy="set STEGO_HTTP_TLS_CERT and STEGO_HTTP_TLS_KEY to the files of the certificate and the key of the service: the browser backend serves HTTPS only; then start the service again"
  originRemedy="set STEGO_BROWSER_ORIGIN to the HTTPS origin of the console, with no path, no query and no fragment; then start the service again"
  apiURLRemedy="set STEGO_BROWSER_API_URL to the HTTPS origin of the API of api_prefix, with no path and on a cookie host other than that of STEGO_BROWSER_ORIGIN; then start the service again"
  issuerRemedy="set STEGO_BROWSER_ISSUER to the HTTPS URL of the identity provider, on a cookie host other than that of STEGO_BROWSER_ORIGIN; then start the service again"
+ apiCARemedy="set STEGO_BROWSER_API_CA_FILE to a readable file of at most 64 KiB with the PEM CA certificates of the APIs, or leave it empty to use the CA certificates of the system; then start the service again"
+ localUpstreamRemedy="remove STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS and STEGO_BROWSER_API_CA_FILE from the environment: the compiler sets the address of the local application; then start the service again"
  apiURLsRemedy="set STEGO_BROWSER_API_URLS to name=origin for each API of the setting apis of the declaration, joined by commas: each declared name once and no other name, each origin an HTTPS origin with no path, on a cookie host other than those of the console and the issuer; then start the service again"
 )
 func closeAPIs(routes []apiRoute){for _,r:=range routes{r.upstream.Close()}}
