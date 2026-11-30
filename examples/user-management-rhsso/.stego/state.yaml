@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: 2b55634d5c7a027ebb6b1404c07a2a8702d36b675dbc23bca92ea385bb925d83
+    registry_content_sha256: 2b385ad0cd3d0ad6e41f1a2b33b10b6f797e7b1b8e20776fc53a7c61dba94d6a
     components:
         audit-log:
             version: 1.2.0
@@ -196,8 +196,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: b2be6dcc6e1392d2845056a1bb8730ee3ee8718918c07e5e41769f4858236430
-        architecture/index.html: a09b46b261afec4cfb120f263e46fd1712239f030b8979946ab70decbd12b0a6
+        architecture/architecture.json: 8f40799f8fcd0e1949588b9f3882ac0a30b397d606f19451dad4f3acc865fdd3
+        architecture/index.html: 223fa0b042c9bb62d8f0141bbad8afe9ef29eef485cf1cb47a8255f6dcdba45f
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: 5b4c08fa7e27b8ccbfbb762e65ad27c7090cfd84ae97801034913ad3fe7a7147
         deploy/base/migration-job.yaml: b42ec1b8e09832c2e917a70ec6d42efc1561298403decb87c1bc5e2a6640c24d
@@ -220,7 +220,7 @@ last_applied:
         deploy/platform-requirements.yaml: 539d70cd343c515a84275c4f8b04b3b3361bd921f581314885568531083d79a1
     archetype:
         name: rest-crud
-        version: 3.302.0
+        version: 3.304.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
             version: v0.219.0
