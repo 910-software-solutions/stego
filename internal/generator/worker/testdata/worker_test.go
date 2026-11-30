@@ -38,6 +38,8 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
@@ -75,19 +77,46 @@ func must(t testing.TB, err error) {
 	}
 }
 
-// allow is the decision port of the check: it allows each request.
+// allow is the decision port of the check: it allows each request, and records the subject and the action of each
+// evaluation in decisions, so a check can tell as whom a run decided (ST-SUP-RC29-OC12-T01).
 type allow struct{}
 
-func (allow) Evaluate(context.Context, authz.EvaluationRequest) (authz.EvaluationResult, error) {
+func (allow) Evaluate(_ context.Context, request authz.EvaluationRequest) (authz.EvaluationResult, error) {
+	decisions.add(request)
 	return authz.EvaluationResult{Allowed: true}, nil
 }
 
 func (allow) EvaluateBatch(_ context.Context, request authz.BatchRequest) ([]authz.EvaluationResult, error) {
 	out := make([]authz.EvaluationResult, len(request.Evaluations))
 	for i := range out {
+		decisions.add(request.Evaluations[i])
 		out[i].Allowed = true
 	}
 	return out, nil
+}
+
+// decisionLog is the record of the evaluations of the decision port: subject and action of each, in order.
+type decisionLog struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+// decisions is the record of every evaluation of the decision port of the check.
+var decisions decisionLog
+
+func (l *decisionLog) add(request authz.EvaluationRequest) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, request.Subject.String()+" "+request.Action.Name)
+}
+
+// take gives the evaluations recorded since the last take and forgets them.
+func (l *decisionLog) take() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	calls := l.calls
+	l.calls = nil
+	return calls
 }
 
 func (allow) Search(context.Context, authz.SearchRequest) (authz.SearchResult, error) {
@@ -648,6 +677,15 @@ func none(t *testing.T) {
 // the message.
 func stageReply(t *testing.T, e *env, tenantID, payload string) uuid.UUID {
 	t.Helper()
+	caller, err := authz.System("reserve-caller")
+	must(t, err)
+	return stageReplyAs(t, e, tenantID, payload, caller)
+}
+
+// stageReplyAs is stageReply with caller as the principal of the command reserve, the staging principal of the
+// message.
+func stageReplyAs(t *testing.T, e *env, tenantID, payload string, caller authz.Principal) uuid.UUID {
+	t.Helper()
 	var target tenant.Tenant
 	tenants, err := tenant.List(e.ctx, e.pool, "public")
 	must(t, err)
@@ -659,8 +697,6 @@ func stageReply(t *testing.T, e *env, tenantID, payload string) uuid.UUID {
 	if target.IsZero() {
 		t.Fatalf("the tenant list does not hold %s", tenantID)
 	}
-	caller, err := authz.System("reserve-caller")
-	must(t, err)
 	reserve, err := command.NewCommand(command.CommandSpec[struct{}]{Name: "reserve", Permission: "reserve",
 		Resource: &command.Resource{Type: "service", Service: "orders"}, Writes: []command.Declared{workers.OrderEntity},
 		Probe:        func(*probe.Probe) struct{} { return struct{}{} },
@@ -684,6 +720,25 @@ func stageReply(t *testing.T, e *env, tenantID, payload string) uuid.UUID {
 	must(t, e.admin.QueryRow(`SELECT id FROM stego_outbox.messages WHERE destination = 'partner-replies' AND tenant_id = $1
  ORDER BY sequence DESC LIMIT 1`, tenantID).Scan(&id))
 	return id
+}
+
+// person is the principal of the user subject of a verified token of a test issuer, as the authentication of a
+// generated service makes it: its subject ID is the one that the issuer builds (ST-SUP-RP06-LC07).
+func person(t *testing.T, subject string) authz.Principal {
+	t.Helper()
+	const issuer, audience = "https://issuer.orders.test/realms/r1", "orders"
+	key := authntest.NewKey(t, "k1")
+	token := authntest.Mint(t, authntest.Header("k1"), authntest.Claims(issuer, audience, subject, time.Now()), key)
+	keys, err := authn.ParseKeys(authntest.Document(key.JWK()))
+	must(t, err)
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys})
+	must(t, err)
+	defer verifier.Stop()
+	id, err := verifier.Verify(context.Background(), token)
+	must(t, err)
+	principal, err := authz.Person("user", id)
+	must(t, err)
+	return principal
 }
 
 // awaitMessage waits until the message has the state and the attempts, with no deadline; a state that is neither
@@ -1297,6 +1352,79 @@ func TestWorker(t *testing.T) {
 			t.Fatalf("the third tick started with %s, want %s, the tenant after the last one the second tick reached", third, ids[2])
 		}
 	})
+	t.Run("ST-SUP-RC29-OC12-T01 A declared worker and a consumer decide as their own service account", func(t *testing.T) {
+		prefix, ids := e.tenants(t, 1)
+		// The interval worker sync-partner-orders: one run, whose fill reads the order with a lock and writes it.
+		setBody(prefix, func(ctx context.Context, _ string, h *workers.SyncPartnerOrdersHandle) error {
+			return write(ctx, h, "decided")
+		})
+		in := start(t, e, newClock(), "")
+		decisions.take()
+		in.tick()
+		if r := next(t); r.tenant != ids[0] {
+			t.Fatalf("the fill was called for %s, want %s", r.tenant, ids[0])
+		}
+		committed(t, e, ids[0], "decided")
+		in.ticker.Stop()
+		got := decisions.take()
+		if len(got) == 0 {
+			t.Fatal("the run of sync-partner-orders made no decision call, want its decisions on the order")
+		}
+		for _, call := range got {
+			if call != "service_account:"+worker+" sync" {
+				t.Errorf("the run of %s made the decision call %q, want each as service_account:%s on sync", worker, call, worker)
+			}
+		}
+
+		// The consuming worker apply-partner-replies: one message that a user staged through the command reserve.
+		user := person(t, "u1")
+		staged := stageReplyAs(t, e, ids[0], `{"n":7}`, user)
+		queue, err := outbox.New(e.workerDB, outbox.Options{})
+		must(t, err)
+		config := outbox.DefaultWorkerConfig()
+		config.Concurrency, config.PollInterval = 1, 10*time.Millisecond
+		outboxWorker, err := outbox.NewWorker(queue, config)
+		must(t, err)
+		rec := newRecorder(t)
+		must(t, runners.Consumers(runners.BoundFills())(e.rt, outboxWorker, func(name string) command.WorkerObserver { return rec.Worker(name) }))
+		for _, name := range []string{"audit-sink", "authz"} {
+			must(t, outboxWorker.Register(outbox.Destination{Name: name, Idempotent: true,
+				Handler: func(context.Context, *sql.Tx, outbox.Delivery) error { return nil }}))
+		}
+		applyreplies.Behavior = func(ctx context.Context, _ json.RawMessage, _ string, h *workers.ApplyPartnerRepliesHandle) error {
+			if !strings.HasPrefix(h.Tenant().ID(), prefix) {
+				return nil
+			}
+			return write(ctx, h, "consumed")
+		}
+		defer func() { applyreplies.Behavior = nil }()
+		decisions.take()
+		ctx, cancel := context.WithCancel(e.ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); _ = outboxWorker.Run(ctx) }()
+		awaitMessage(t, e, staged, "done", 1)
+		cancel()
+		<-done
+		got = decisions.take()
+		// Each decision of the consumer as itself carries its own service account; the decision as the stager, which
+		// follows an allow, carries the staging principal of the message (ST-SUP-RP06-LC19), here the user.
+		own, stager := "service_account:apply-partner-replies ", user.Subject().String()+" "
+		var asOwn, asStager int
+		for _, call := range got {
+			switch {
+			case strings.HasPrefix(call, own):
+				asOwn++
+			case strings.HasPrefix(call, stager):
+				asStager++
+			default:
+				t.Errorf("the consumer made the decision call %q, want it as %q or as the stager %q", call, own, stager)
+			}
+		}
+		if asOwn == 0 || asStager == 0 || !strings.HasPrefix(got[0], own) {
+			t.Fatalf("the consumer made the decision calls %q, want the first as %q and both its own and the stager's", got, own)
+		}
+	})
+
 	t.Run("ST-SUP-RC35-OC09-T01 A worker run is one span with a fixed outcome, and a failure is one built-in event", func(t *testing.T) {
 		prefix, ids := e.tenants(t, 1)
 		since := uint64(time.Now().UnixNano())
