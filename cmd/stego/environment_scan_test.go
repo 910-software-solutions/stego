@@ -84,8 +84,9 @@ var (
 	// rh-sso-auth, which emits the jwt-auth middleware.
 	emitsAlso = map[string][]string{"internal/generator/rhssoauth": {"internal/generator/jwtauth"}}
 	// declarationNamed are the components whose variable names come from the declaration, whose fields state the
-	// same facts (ST-SUP-RC22-OC09).
-	declarationNamed = []string{"runtime-configuration"}
+	// same facts (ST-SUP-RC22-OC09), and https-destination, whose credential setting of each destination,
+	// STEGO_DESTINATION_<NAME>_CREDENTIAL_FILE, comes from the declared destination name (ST-SUP-RC36-OC06).
+	declarationNamed = []string{"runtime-configuration", "https-destination"}
 	// clientFixtures are the contexts in which the scan runs the generator of each component that declares a
 	// variable read by a client program alone (read_by_client), so that it can scan each emitted file by its path
 	// (security review of PR #468, L2).
