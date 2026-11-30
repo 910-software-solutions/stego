@@ -56,7 +56,8 @@ import (
 	"example.com/crud/out/slots"
 )
 
-// tablesSQL is the migration 001_initial of the PostgreSQL adapter for the declaration (ST-SUP-RC01-OC41).
+// tablesSQL is the migration 001_initial of the PostgreSQL adapter for the declaration (ST-SUP-RC01-OC41), then the
+// migration of each schema step: the add step of Invoice (ST-SUP-RC20-OC60).
 //
 //go:embed tables.sql
 var tablesSQL string

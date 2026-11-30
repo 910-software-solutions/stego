@@ -309,18 +309,37 @@ func crudTables(t testing.TB, ctx gen.Context) []byte {
 	t.Helper()
 	adapter := gen.Context{OutputNamespace: "storage", ModuleName: ctx.ModuleName, ServiceName: ctx.ServiceName,
 		Tenancy: ctx.Tenancy, Entities: ctx.Entities, Collections: ctx.Collections, PeerNamespaces: map[string]string{"postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"},
-		ComponentConfig: map[string]any{"schema_generation": "tables-v1", "writer_lease": "off"}}
+		ComponentConfig: map[string]any{"schema_generation": "tables-v1", "writer_lease": "off"},
+		SchemaChanges:   ctx.SchemaChanges, SchemaHistory: ctx.SchemaHistory}
 	files, _, err := new(postgresadapter.Generator).Generate(adapter)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The migration 001_initial, then the migration of each step in the order of the history: the add step of
+	// Invoice makes its table with the prefix index of number (ST-SUP-RC01-OC55, ST-SUP-RC20-OC60).
+	var initial []byte
+	steps := map[string][]byte{}
 	for _, f := range files {
-		if f.Path == "storage/migrations/001_initial.sql" {
-			return f.Content
+		switch {
+		case f.Path == "storage/migrations/001_initial.sql":
+			initial = f.Content
+		case strings.HasPrefix(f.Path, "storage/migrations/step_"):
+			steps[f.Path] = f.Content
 		}
 	}
-	t.Fatal("the PostgreSQL adapter gave no migration 001_initial")
-	return nil
+	if initial == nil {
+		t.Fatal("the PostgreSQL adapter gave no migration 001_initial")
+	}
+	out := slices.Clone(initial)
+	for i, step := range ctx.SchemaHistory {
+		name := postgresadapter.StepMigrationFile("storage", postgresadapter.StepMigrationName(i+1, step.Change, step.Phase))
+		body, ok := steps[name]
+		if !ok {
+			t.Fatalf("the PostgreSQL adapter gave no migration %s", name)
+		}
+		out = append(append(out, '\n'), body...)
+	}
+	return out
 }
 
 // TestDumpRuntimeData writes the generated files of the test service to STEGO_CRUD_DUMP, for a reader.
