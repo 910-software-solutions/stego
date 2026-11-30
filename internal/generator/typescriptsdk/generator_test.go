@@ -354,5 +354,52 @@ func TestPattern(t *testing.T) {
 				t.Fatalf("%s names a pattern", f.Path)
 			}
 		}
+		// The check of a schema only reads it; a step of its own removes the pattern (infra review of PR #25).
+		member := map[string]any{"type": "string", "pattern": evil}
+		checked := schema{"type": "object", "properties": map[string]any{"name": member}}
+		if err := checkSchema(checked, nil, 0); err != nil || member["pattern"] != evil {
+			t.Fatalf("the check of a schema gave %v and changed it: %v", err, checked)
+		}
+		// A pattern in each other place of a schema that the client holds: an array item, a map value, a parameter,
+		// a response and a member of allOf, oneOf and anyOf (security review sec-65).
+		nested := sample
+		for _, change := range []struct{ old, new string }{
+			{"        big: {type: string, format: int64}\n", "        big: {type: string, format: int64}\n        tags: {type: array, items: {type: string}}\n        labels: {type: object, additionalProperties: {type: string}}\n        all: {allOf: [{type: string}]}\n        one: {oneOf: [{type: string}, {type: integer}]}\n        any: {anyOf: [{type: string}, {type: integer}]}\n"},
+			{"      operationId: __proto__\n      responses:\n        '200':\n          description: Found\n          content:\n            application/json:\n              schema: {$ref: '#/components/schemas/Record'}\n", "      operationId: __proto__\n      responses:\n        '200':\n          description: Found\n          content:\n            application/json:\n              schema: {type: object, properties: {code: {type: string}}}\n"},
+		} {
+			if !strings.Contains(nested, change.old) {
+				t.Fatalf("the sample document has no %q", change.old)
+			}
+			nested = strings.Replace(nested, change.old, change.new, 1)
+		}
+		c = fixture()
+		c.Inputs["api.yaml"] = []byte(nested)
+		want, _, err = g.Generate(c)
+		if err != nil {
+			t.Fatalf("the document with nested schemas is refused: %v", err)
+		}
+		for place, change := range map[string]struct{ old, new string }{
+			"an array item":   {"items: {type: string}", "items: {type: string, pattern: '" + evil + "'}"},
+			"a map value":     {"additionalProperties: {type: string}", "additionalProperties: {type: string, pattern: '" + evil + "'}"},
+			"a parameter":     {"{name: search, in: query, schema: {type: string}}", "{name: search, in: query, schema: {type: string, pattern: '" + evil + "'}}"},
+			"a response":      {"code: {type: string}", "code: {type: string, pattern: '" + evil + "'}"},
+			"an allOf member": {"allOf: [{type: string}]", "allOf: [{type: string, pattern: '" + evil + "'}]"},
+			"a oneOf member":  {"oneOf: [{type: string}, ", "oneOf: [{type: string, pattern: '" + evil + "'}, "},
+			"an anyOf member": {"anyOf: [{type: string}, ", "anyOf: [{type: string, pattern: '" + evil + "'}, "},
+		} {
+			if strings.Count(nested, change.old) != 1 {
+				t.Fatalf("%s: the document has %d of %q", place, strings.Count(nested, change.old), change.old)
+			}
+			c := fixture()
+			c.Inputs["api.yaml"] = []byte(strings.Replace(nested, change.old, change.new, 1))
+			files, _, err := g.Generate(c)
+			if err != nil {
+				t.Errorf("a document with a pattern in %s is refused: %v", place, err)
+				continue
+			}
+			if !reflect.DeepEqual(files, want) {
+				t.Errorf("the client of a document with a pattern in %s is not the client of the same document with no pattern", place)
+			}
+		}
 	})
 }

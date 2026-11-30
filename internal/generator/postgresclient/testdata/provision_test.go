@@ -1165,7 +1165,9 @@ func lifecycleFixture(t *testing.T, ctx context.Context, dsn string, log *statem
 
 // runLifecycle runs the whole lifecycle once on the server of dsn: credential preparation, provisioning of a plain
 // and a managed-schema database, the ready check, a refused credential change, a repair that sets the login
-// credential again, the schema step of the managed database (WithDatabaseOwner), and removal. It returns each statement that the lifecycle sent.
+// credential again, the quarantine of a login role that gained an attribute and the recovery after it, the schema step
+// of the managed database (WithDatabaseOwner), and removal, the removal of a database that an interrupted drop left
+// invalid too. It returns each statement that the lifecycle sent.
 func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -1235,6 +1237,23 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 		failed("the repair", err)
 	}
 	step("the repair", false)
+	// The quarantine and the recovery after it (sec-45 L3): a login role with CREATEDB is not isolated, so the
+	// provisioning stops its sessions and its login. The fault is taken back before the check, so that the check reads
+	// only what the quarantine did.
+	if _, err = bootstrap.Exec(ctx, "ALTER ROLE "+quoted(names.User)+" CREATEDB"); err != nil {
+		t.Fatal("fixture SQL", err)
+	}
+	if _, err = EnsureDatabase(ctx, provisioner, plain); !errors.Is(err, ErrDatabaseIsolation) {
+		t.Fatal("the login role with CREATEDB was not quarantined", err)
+	}
+	if _, err = bootstrap.Exec(ctx, "ALTER ROLE "+quoted(names.User)+" NOCREATEDB"); err != nil {
+		t.Fatal("fixture SQL", err)
+	}
+	step("the quarantine", false)
+	if _, err = EnsureDatabase(ctx, provisioner, plain); err != nil {
+		failed("the recovery after the quarantine", err)
+	}
+	step("the recovery after the quarantine", false)
 	// The schema step of the managed database (sec-45 L3) connects with the startup parameter role of the owner.
 	if err = WithDatabaseOwner(ctx, provisioner, specs[1], func(ctx context.Context, conn *sql.Conn, _ DatabaseIdentity) error {
 		_, err := conn.ExecContext(ctx, "CREATE TABLE public.stego_oc18_schema_step(id integer)")
@@ -1256,6 +1275,13 @@ func runLifecycle(t *testing.T, dsn string) lifecycleRun {
 	}
 	if rows.Close(); rows.Err() != nil || len(run.recorded) != 4 {
 		t.Fatal("the ledger does not record the roles of both databases", rows.Err(), run.recorded)
+	}
+	// The removal of the plain database resumes the drop of a database that an interrupted drop left invalid
+	// (datconnlimit -2, sec-45 L3), as the provisioning test does on its own server.
+	for _, q := range []string{"ALTER DATABASE " + quoted(names.Database) + " ALLOW_CONNECTIONS false", "UPDATE pg_catalog.pg_database SET datconnlimit=-2 WHERE datname='" + names.Database + "'"} {
+		if _, err = bootstrap.Exec(ctx, q); err != nil {
+			t.Fatal("fixture SQL", err)
+		}
 	}
 	for i, key := range keys {
 		if err = DeleteDatabase(ctx, provisioner, key); err != nil {
