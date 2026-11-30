@@ -114,6 +114,8 @@ type Field struct {
 	// search index on it (ST-DECL-EN03, ST-DECL-INV109, decision ST-DECL-Q50). Nil is the default: a field whose
 	// max_length can pass SearchIndexBytes in UTF-8 is not searchable, and every other string field is. The
 	// declaration may set false on any string field, and true only on one whose max_length cannot pass the limit.
+	// On a ref field, true puts the ref in the search of a list for equality, with a search index; nil and false
+	// leave it out (SearchedRef, decision ST-SUP-Q242 (a)).
 	// Generation also sets true on the field before a relax with the item searchable, whose step drops the search
 	// index (types.SchemaChange.RelaxedFrom).
 	Searchable *bool `yaml:"searchable,omitempty" json:"Searchable,omitempty"`
@@ -223,6 +225,13 @@ const TenantKeyBytes = 255
 // large max_length cannot overflow to a small number (security review of PR #22, I1).
 func (f Field) LongText() bool {
 	return f.Type == FieldTypeString && f.MaxLength != nil && *f.MaxLength > SearchIndexBytes/UTF8Bytes
+}
+
+// SearchedRef tells whether a ref field is in the search of a list: it sets searchable: true, so a list search
+// may name it with equality and its table has a search index on it (decision ST-SUP-Q242 (a)). A ref with no
+// searchable setting, or with searchable: false, stays out of the search.
+func (f Field) SearchedRef() bool {
+	return f.Type == FieldTypeRef && f.Searchable != nil && *f.Searchable
 }
 
 // Unsearched tells whether a string field is out of the search of a list, its order and its search index, whatever

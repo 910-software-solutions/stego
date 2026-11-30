@@ -14,7 +14,10 @@ name: go-sdk
 # Version 2.4.0 gives RevocationPending and RevocationPendingCode, which tell the answer 503 revocation_pending of a
 # request over a waiter limit whose revocation is still pending and its Retry-After (ST-SUP-RC06-OC11; decision
 # ST-SUP-Q238 (b), (d)).
-version: 2.4.0
+# Version 3.0.0 (after 2.4.0 of PR #63), the major version that decision ST-SUP-Q214 names: from rest-api 4.49.0 the
+# patch request marks each optional patchable member nullable (decision ST-SUP-Q243 (a)), so the client gives such a
+# member the type nullable.Nullable[T] in place of *T, and a caller clears the field with SetNull.
+version: 3.0.0
 stage: ga
 output_namespace: sdk
 config:
