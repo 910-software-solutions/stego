@@ -405,7 +405,7 @@ func Download(ctx context.Context, options DownloadOptions) (*ModuleCacheRecord,
 	if err != nil {
 		return nil, err
 	}
-	defer removeTree(root)
+	defer removeDownloadTree(root)
 	for _, name := range []string{"source", "home", "tmp", "modules", "cache", "gopath", "single"} {
 		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
 			return nil, err
@@ -479,6 +479,9 @@ func Download(ctx context.Context, options DownloadOptions) (*ModuleCacheRecord,
 	// Download every module with the fixed environment. The go command checks
 	// every zip against go.sum, and asks the sum database only about a module
 	// that go.sum does not list.
+	if err := telemetryOff(ctx, module, env, o.Go); err != nil {
+		return nil, err
+	}
 	if _, err = capture(ctx, module, env, o.Go, "mod", "download"); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -550,6 +553,26 @@ func publishCache(result, output string) (err error) {
 
 // removeTree removes a folder that can hold the read-only module sources Go
 // extracts. It makes each folder writable first.
+// removeDownloadTree removes the private tree of a download. It is removeTree; a test of this package reads the tree
+// before its removal.
+var removeDownloadTree = removeTree
+
+// telemetryOff turns the Go telemetry off in the home folder of env before any other go command runs with env, and
+// checks that GOTELEMETRY is off, as a build does. With the telemetry on or local, a go command can start a telemetry
+// child in a new session: the kill of the process group of the command does not reach it, and it can write into the
+// home folder of the private tree after the download ends, so the removal of the tree can fail and leave it
+// (ST-BLD-UC02-R03-T03).
+func telemetryOff(ctx context.Context, directory string, env []string, goTool string) error {
+	if _, err := capture(ctx, directory, env, goTool, "telemetry", "off"); err != nil {
+		return fmt.Errorf("Go telemetry setup: %w", err)
+	}
+	mode, err := capture(ctx, directory, env, goTool, "env", "GOTELEMETRY")
+	if err != nil || strings.TrimSpace(string(mode)) != "off" {
+		return errors.New("Go telemetry is not disabled")
+	}
+	return nil
+}
+
 func removeTree(root string) error {
 	_ = filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err == nil && entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {
@@ -922,6 +945,9 @@ func diagnoseDownload(ctx context.Context, root string, env []string, goTool str
 		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
 			return err
 		}
+	}
+	if err := telemetryOff(ctx, filepath.Join(root, "tmp"), env, goTool); err != nil {
+		return err
 	}
 	for _, key := range keys {
 		if _, err := capture(ctx, filepath.Join(root, "tmp"), env, goTool, "mod", "download", "-json", key.path+"@"+key.version); err != nil {
