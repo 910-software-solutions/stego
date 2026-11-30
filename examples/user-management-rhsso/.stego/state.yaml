@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: c31025c86b38d66aa221ceb98af80f70931825319c39b8a96c302d220522d3d1
+    registry_content_sha256: 94bb2b6a0f0590528bd5ea60c627251c56c0a121208ced7c181f7fe5164b8da9
     components:
         audit-log:
             version: 1.2.0

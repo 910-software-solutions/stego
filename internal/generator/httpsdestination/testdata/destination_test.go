@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -52,6 +53,8 @@ const (
 	attemptTimeout = 3 * time.Second
 	settle         = time.Second
 	timeout        = 2 * time.Second
+	// proxyChild marks the process that ST-SUP-RC36-OC03-T01 starts with a proxy in its environment.
+	proxyChild = "PARTNER_TEST_PROXY_CHILD"
 )
 
 // env is one database with the roles of the service: owner, runtime, worker and outbox relay.
@@ -454,22 +457,19 @@ func TestPartnerDestinations(t *testing.T) {
 	t.Run("ST-SUP-RC36-OC03-T01 An unverified partner gets no request and a redirect is not followed", func(t *testing.T) {
 		e := newEnv(t)
 		e.credential("t-1", 0o400)
-		untrusted := e.partner(orders, true)
-		id, _ := e.stage(orders, `{"id":"o-1"}`)
-		e.run(untrusted.Targets(), time.Hour, 10*time.Second, func() bool { return e.row(id).code == "delivery-refused" })
-		if r := e.row(id); r.state != "pending" || len(untrusted.Requests()) != 0 {
-			t.Fatalf("the message to an untrusted partner is %+v with %d requests, want pending as refused and no request", r, len(untrusted.Requests()))
+		// A proxy that HTTPS_PROXY or HTTP_PROXY names gets no connection: the client goes only to the origin. net/http
+		// reads the proxy environment once per process, so the check runs in a new process of this test binary that
+		// starts with the environment set. The origin is a name that does not resolve, so a client that follows the
+		// environment would connect to the proxy and one that does not ends the attempt as not sent.
+		if os.Getenv(proxyChild) != "" {
+			elsewhere := partners.Targets{orders: {Origin: "https://partner.invalid:8443", CAFile: e.partner(orders, false).Targets()[orders].CAFile}}
+			id, _ := e.stage(orders, `{"id":"o-0"}`)
+			e.run(elsewhere, time.Hour, 10*time.Second, func() bool { return e.row(id).code != "" })
+			if r := e.row(id); r.state != "pending" || r.code != "delivery-not-sent" {
+				t.Fatalf("the message to an origin that does not resolve is %+v, want pending as not sent", r)
+			}
+			return
 		}
-		p := e.partner(orders, false)
-		p.Answer(partnertest.Answer{Status: http.StatusFound, Header: http.Header{"Location": {"/v1/elsewhere"}}})
-		id, _ = e.stage(orders, `{"id":"o-2"}`)
-		e.run(p.Targets(), time.Hour, 10*time.Second, func() bool { return e.row(id).state == "parked" })
-		if r := e.row(id); r.cause != "refused" || len(p.Requests()) != 1 || p.Requests()[0].Path != "/v1/orders" {
-			t.Fatalf("the redirected message is %+v after %d requests, want parked as refused after one request", r, len(p.Requests()))
-		}
-		// A proxy that HTTPS_PROXY or HTTP_PROXY names gets no connection: the client goes only to the origin. The
-		// origin is a name that does not resolve, so a client that follows the environment would connect to the
-		// proxy and one that does not ends the attempt as not sent.
 		proxy, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -486,20 +486,30 @@ func TestPartnerDestinations(t *testing.T) {
 				c.Close()
 			}
 		}()
+		child := exec.Command(os.Args[0], "-test.run=^TestPartnerDestinations$/^ST-SUP-RC36-OC03-T01", "-test.count=1", "-test.v")
+		child.Env = append(os.Environ(), proxyChild+"=1", "NO_PROXY=", "no_proxy=")
 		for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
-			t.Setenv(name, "http://"+proxy.Addr().String())
+			child.Env = append(child.Env, name+"=http://"+proxy.Addr().String())
 		}
-		t.Setenv("NO_PROXY", "")
-		t.Setenv("no_proxy", "")
-		elsewhere := partners.Targets{orders: {Origin: "https://partner.invalid:8443", CAFile: p.Targets()[orders].CAFile}}
-		id, _ = e.stage(orders, `{"id":"o-3"}`)
-		e.run(elsewhere, time.Hour, 10*time.Second, func() bool { return e.row(id).code != "" })
-		time.Sleep(200 * time.Millisecond)
+		out, err := child.CombinedOutput()
 		if n := proxied.Load(); n != 0 {
 			t.Fatalf("the proxy of the environment got %d connections, want none", n)
 		}
-		if r := e.row(id); r.state != "pending" || r.code != "delivery-not-sent" {
-			t.Fatalf("the message to an origin that does not resolve is %+v, want pending as not sent", r)
+		if err != nil {
+			t.Fatalf("the test process with a proxy in its environment failed: %v\n%s", err, out)
+		}
+		untrusted := e.partner(orders, true)
+		id, _ := e.stage(orders, `{"id":"o-1"}`)
+		e.run(untrusted.Targets(), time.Hour, 10*time.Second, func() bool { return e.row(id).code == "delivery-refused" })
+		if r := e.row(id); r.state != "pending" || len(untrusted.Requests()) != 0 {
+			t.Fatalf("the message to an untrusted partner is %+v with %d requests, want pending as refused and no request", r, len(untrusted.Requests()))
+		}
+		p := e.partner(orders, false)
+		p.Answer(partnertest.Answer{Status: http.StatusFound, Header: http.Header{"Location": {"/v1/elsewhere"}}})
+		id, _ = e.stage(orders, `{"id":"o-2"}`)
+		e.run(p.Targets(), time.Hour, 10*time.Second, func() bool { return e.row(id).state == "parked" })
+		if r := e.row(id); r.cause != "refused" || len(p.Requests()) != 1 || p.Requests()[0].Path != "/v1/orders" {
+			t.Fatalf("the redirected message is %+v after %d requests, want parked as refused after one request", r, len(p.Requests()))
 		}
 	})
 
