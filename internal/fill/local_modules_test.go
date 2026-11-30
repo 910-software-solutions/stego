@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -572,6 +573,49 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		check.FillModules = append(check.FillModules, "github.com/example/service/lib")
 		if faults, err := fillFaults(check, gate, "gate", []string{"github.com/example/service/out/slots"}, packages); err != nil || !strings.Contains(fmt.Sprint(faults), "may not import github.com/example/service/lib") {
 			t.Errorf("with github.com/example/service/lib listed, the fill rules gave %v, %v, want a fault that names the import github.com/example/service/lib", faults, err)
+		}
+	})
+
+	t.Run("ST-EXT-DS01-T17 A file of the fill folder that the service build does not build is judged by the module that go list gives, or by its path when go list does not report the package", func(t *testing.T) {
+		// Security review sec-74, L1 and I3: no test proved that the check of the files of the fill folder (treeFaults)
+		// uses Module.Main of the package that go list reports, or the import path of a package that it does not report.
+		// The file q_windows.go is not built for the service, so the closure check never reads it; only that check does.
+		const module = "github.com/example/service"
+		contracts := []string{module + "/out/slots"}
+		for _, c := range []struct{ name, entry string }{
+			// go list reports out/internal/x, which the contract out/slots imports, as a package of the main module.
+			{"reported", module + "/out/internal/x"},
+			// No built file reaches lib, so go list does not report it: its path, under the service module, decides.
+			{"not reported", module + "/lib"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				project := t.TempDir()
+				for name, data := range map[string]string{
+					"go.mod":                  "module " + module + "\n\ngo 1.26.11\n",
+					"out/slots/slots.go":      "package slots\n\nimport \"" + module + "/out/internal/x\"\n\n// Allowed tells whether the role may create.\nfunc Allowed(role string) bool { return x.Allowed(role) }\n",
+					"out/internal/x/x.go":     "package x\n\n// Allowed tells whether the role may create.\nfunc Allowed(role string) bool { return role == \"admin\" }\n",
+					"lib/lib.go":              "package lib\n\n// Allowed tells whether the role may create.\nfunc Allowed(role string) bool { return true }\n",
+					"fills/gate/fill.yaml":    "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
+					"fills/gate/policy.go":    "package gate\n\nimport \"" + module + "/out/slots\"\n\nfunc allowed(role string) bool { return slots.Allowed(role) }\n",
+					"fills/gate/q_windows.go": "package gate\n\nimport \"" + c.entry + "\"\n\nfunc other(role string) bool { return " + path.Base(c.entry) + ".Allowed(role) }\n",
+				} {
+					writeProjectFile(t, project, name, data)
+				}
+				check := builtInCheck()
+				check.ProjectDir, check.Module, check.FillModules = project, module, []string{c.entry}
+				packages, err := listFills(check, []string{"gate"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if listed, reported := packages[c.entry]; reported != (c.name == "reported") || reported && (listed.Module == nil || !listed.Module.Main) {
+					t.Fatalf("go list gave %+v (reported: %v) for %s, want the layout of the case %q", listed, reported, c.entry, c.name)
+				}
+				faults, err := fillFaults(check, filepath.Join(project, "fills", "gate"), "gate", contracts, packages)
+				want := "the file q_windows.go imports " + c.entry + ", which a fill may not import"
+				if err != nil || !strings.Contains(fmt.Sprint(faults), want) {
+					t.Errorf("with %s listed, the fill rules gave %v, %v, want a fault %q", c.entry, faults, err, want)
+				}
+			})
 		}
 	})
 
