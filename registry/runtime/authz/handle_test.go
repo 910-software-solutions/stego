@@ -1938,3 +1938,86 @@ func TestPendingPastCap(t *testing.T) {
 		}
 	})
 }
+
+func TestSharedWait(t *testing.T) {
+	t.Run("ST-SUP-RP06-LC26-T03 The waits of one principal for one revocation share one place and one poll, and a wait for another revocation over the limit is marked", func(t *testing.T) {
+		env := newPG(t)
+		rt, err := New(Config{Provider: &recorder{}, DB: env.runtime, Schema: env.schema, Outbox: env.queue,
+			Poll: 50 * time.Millisecond, WaitCap: 5 * time.Second, PrincipalWaiters: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t1, alice := mustTenant(t, "t1"), mustPerson(t, "alice")
+		pendingRevocation := func(key string) uuid.UUID {
+			tx, handle := env.begin(t, rt, "t1", alice, rel("document#viewer"))
+			revocation, err := handle.Relate(context.Background(), Tuple{Resource: doc(key), Relation: "viewer", Subject: user("bob")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.commit(t, tx, "t1")
+			return revocation.ID()
+		}
+		first, second := pendingRevocation("1"), pendingRevocation("2")
+		type answer struct {
+			status  RevocationStatus
+			allowed time.Duration
+			err     error
+		}
+		// No relay runs, so each wait of 1 s ends pending. Six waits of alice for one revocation, with a principal
+		// limit of 1: each waits, as one.
+		answers := make(chan answer, 6)
+		for range 6 {
+			go func() {
+				status, allowed, err := rt.WaitFor(context.Background(), t1, alice, first, time.Second)
+				answers <- answer{status, allowed, err}
+			}()
+		}
+		key := sharedKey(t1, alice, first, false)
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for {
+			rt.waitingMu.Lock()
+			callers := 0
+			if s := rt.shared[key]; s != nil {
+				callers = s.callers
+			}
+			places, principal := len(rt.waiters), rt.waitingPrincipal[waiterKey(t1, alice)]
+			rt.waitingMu.Unlock()
+			if callers == 6 {
+				if places != 1 || principal != 1 {
+					t.Fatalf("six waits for one revocation hold %d places, %d of alice, want 1", places, principal)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the shared wait has %d calls after 0.5 s, want 6", callers)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		// A wait of alice for another revocation is over her limit of 1: it reads once and is marked.
+		status, allowed, err := rt.WaitFor(context.Background(), t1, alice, second, time.Second)
+		if err != nil || status.State != RevocationPending || !status.OverLimit || allowed != 0 {
+			t.Fatalf("a wait over the principal limit answered %+v, %s, %v; want pending, OverLimit and no wait", status, allowed, err)
+		}
+		for range 6 {
+			a := <-answers
+			if a.err != nil || a.status.State != RevocationPending || a.status.OverLimit || a.allowed != time.Second {
+				t.Fatalf("a shared wait answered %+v, %s, %v; want pending after its wait of 1 s, not over the limit", a.status, a.allowed, a.err)
+			}
+		}
+		// One poll of 1 s reads at 0, 0.05, 0.15, 0.35 and 0.75 s; six polls would read about 30 times. The one read
+		// of the wait over the limit counts too.
+		if reads := rt.waitReads.Load(); reads > 8 {
+			t.Fatalf("six shared waits of 1 s read the status %d times, want one poll (at most 8 reads)", reads)
+		}
+		rt.waitingMu.Lock()
+		places, shared := len(rt.waiters), len(rt.shared)
+		rt.waitingMu.Unlock()
+		if places != 0 || shared != 0 {
+			t.Fatalf("after the waits the runtime holds %d places and %d shared waits, want none", places, shared)
+		}
+		// With no wait asked, a call is never marked over the limit.
+		if status, _, err := rt.WaitFor(context.Background(), t1, alice, second, 0); err != nil || status.OverLimit {
+			t.Fatalf("a call with no wait answered %+v, %v; want no OverLimit", status, err)
+		}
+	})
+}

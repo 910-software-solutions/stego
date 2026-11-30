@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,9 +128,19 @@ func errorCodes(config map[string]any) ([]string, error) {
 			codes = append(codes, code)
 		}
 	}
+	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
+	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
+	if !slices.Contains(codes, revocationPendingCode) {
+		codes = append(codes, revocationPendingCode)
+	}
 	sort.Strings(codes)
 	return codes, nil
 }
+
+// revocationPendingCode is the problem code of the answer 503 of a request over a waiter limit whose revocation is
+// still pending (decision ST-SUP-Q238 (b)).
+const revocationPendingCode = "revocation_pending"
+
 func raw(v any) (schema, error) {
 	data, err := json.Marshal(v)
 	if err != nil {

@@ -19,7 +19,8 @@ type revocationOperation struct {
 		Required bool   `json:"required"`
 	} `json:"parameters"`
 	Responses map[string]struct {
-		Headers map[string]struct {
+		Description string `json:"description"`
+		Headers     map[string]struct {
 			Schema struct {
 				Enum []string `json:"enum"`
 			} `json:"schema"`
@@ -153,6 +154,33 @@ func TestRevocationDocumentWrites(t *testing.T) {
 			if _, ok := op.Responses["400"]; !ok {
 				t.Errorf("the %s %s has no 400 response for a bad Authz-Revocation-After", write.method, write.path)
 			}
+		}
+	})
+}
+
+func TestRevocationPendingDocument(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC43-T02 The OpenAPI document describes the answer 503 revocation_pending of each read, list and write, with its headers and the waiter limits", func(t *testing.T) {
+		_, paths := revocationDocument(t)
+		const collection, item = "/api/todo/v1/todos", "/api/todo/v1/todos/{id}"
+		for _, op := range []struct{ path, method string }{{collection, "get"}, {item, "get"}, {collection, "post"},
+			{item, "put"}, {item, "patch"}, {item, "delete"}} {
+			response, ok := paths[op.path][op.method].Responses["503"]
+			if !ok {
+				t.Errorf("the %s %s has no 503 response", op.method, op.path)
+				continue
+			}
+			for _, text := range []string{"revocation_pending", "Retry-After (1 second)", "100 waits in all, 10 of one tenant and 4 of one caller", "share one wait", "not final"} {
+				if !strings.Contains(response.Description, text) {
+					t.Errorf("the 503 of the %s %s says %q, want %q", op.method, op.path, response.Description, text)
+				}
+			}
+			if _, ok := response.Headers["Retry-After"]; !ok || strings.Join(response.Headers["Authz-Revocation"].Schema.Enum, ",") != "pending,unknown" {
+				t.Errorf("the 503 of the %s %s has the headers %v, want Retry-After and Authz-Revocation pending or unknown", op.method, op.path, response.Headers)
+			}
+		}
+		// The limits that the document names are the defaults of the runtime (registry/runtime/authz).
+		if defaultWaiters != 100 || defaultTenantWaiters != 10 || defaultPrincipalWaiters != 4 {
+			t.Errorf("the document names the limits %d, %d and %d, want the runtime defaults 100, 10 and 4", defaultWaiters, defaultTenantWaiters, defaultPrincipalWaiters)
 		}
 	})
 }

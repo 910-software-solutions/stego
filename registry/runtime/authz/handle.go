@@ -163,6 +163,9 @@ type Runtime struct {
 	// principal of a tenant now.
 	principalWaiters int
 	waitingPrincipal map[string]int
+	// shared holds the wait of each principal of a tenant for each revocation that waits now, by sharedKey: the
+	// calls of one principal for one revocation share its one place and its one poll (decision ST-SUP-Q238 (c)).
+	shared map[string]*sharedWait
 	// waitReads counts the reads of WaitFor, for the test of its poll.
 	waitReads atomic.Int64
 
@@ -248,6 +251,7 @@ func New(cfg Config) (*Runtime, error) {
 		r.principalWaiters = DefaultPrincipalWaiters
 	}
 	r.waitingPrincipal = map[string]int{}
+	r.shared = map[string]*sharedWait{}
 	if cfg.Meter != nil {
 		r.droppedMetric, err = cfg.Meter.Meter(instrumentation).Int64Counter("authz.search.dropped",
 			metric.WithDescription("The resource search results that name another tenant or are not tenant-qualified, which a handle drops."))
@@ -884,11 +888,30 @@ type RevocationStatus struct {
 	ID    uuid.UUID
 	State RevocationState
 	Token Token
+	// OverLimit is true when a call of WaitFor or WaitInTenant that asked for a wait found no place of a waiter
+	// limit, so it read the status once and did not wait (ST-SUP-RP06-LC24, ST-SUP-RP06-LC26). A caller answers a
+	// call whose status is then pending as a revocation that is still pending, never as the read that the revocation
+	// does not yet allow (decision ST-SUP-Q238 (b)).
+	OverLimit bool
 }
 
 // ErrRevocationNotFound is the error of Status for a revocation that does not exist, or that another tenant or
 // another principal made: the two cases give the same answer (ST-SUP-RP06-LC15).
 var ErrRevocationNotFound = errors.New("authz: the revocation is not found")
+
+// ErrRevocationPending is the error of a read or a write that names a revocation in Authz-Revocation-After when the
+// call was over a waiter limit and the revocation was still pending at its one read (decision ST-SUP-Q238 (b)). The
+// read or the write did not run: its answer would not yet show the write, such as a 404 for the new object. A caller
+// answers it 503 with Retry-After: RevocationPendingRetryAfter, Authz-Revocation: pending (unknown for a revocation
+// that the caller did not make) and a problem of the code RevocationPendingCode, or over gRPC Unavailable with the
+// code.
+var ErrRevocationPending = errors.New("authz: the revocation is still pending and the call is over a waiter limit")
+
+// RevocationPendingCode is the problem code of ErrRevocationPending (decision ST-SUP-Q238 (b)).
+const RevocationPendingCode = "revocation_pending"
+
+// RevocationPendingRetryAfter is the Retry-After of the answer of ErrRevocationPending, in seconds.
+const RevocationPendingRetryAfter = "1"
 
 // ErrWaitBeforeCommit is the error of Wait inside the transaction that made the revocation (ST-SUP-RP06-LC12).
 var ErrWaitBeforeCommit = errors.New("authz: Wait is refused before the transaction commits")
@@ -1021,8 +1044,11 @@ func (h *Handle) Current(ctx context.Context) (Revocation, bool, error) {
 // until it is no longer pending, wait ends, the wait cap ends or ctx ends, whichever comes first
 // (ST-SUP-RP06-LC24). Each read is Status, in a short transaction of its own, so it holds no transaction and no
 // pooled connection between two reads; the time between two reads starts at the poll time and doubles up to
-// MaxPoll. At most the waiter limit of calls, and at most the waiter limit of a tenant of the calls of one tenant,
-// wait at one time: a call over a limit answers the first read at once. allowed is the wait that the call allowed,
+// MaxPoll. At most the waiter limit of calls, at most the waiter limit of a tenant of the calls of one tenant, and at
+// most the waiter limit of a principal of the calls of one principal of a tenant wait at one time: a call over a limit
+// answers the first read at once, with OverLimit set in the status. The calls of one principal for one revocation
+// share one wait, which holds one place of each limit and makes one poll, so many reads of one new object make one
+// wait (decision ST-SUP-Q238 (c)). allowed is the wait that the call allowed,
 // which is the cap when the cap cut wait; it is zero when wait is not positive or the call is over a limit. It
 // answers ErrRevocationNotFound to any other tenant and principal, as Status does, and also when the wait ends
 // before a read found the revocation of t and p: it answers pending only after a read found it.
@@ -1046,43 +1072,167 @@ func (r *Runtime) WaitInTenant(ctx context.Context, t tenant.Tenant, p Principal
 }
 
 // waitFor is WaitFor for the principal p alone, or WaitInTenant for any principal of tenant t when anyPrincipal is
-// true.
+// true. The calls of one principal of t for one revocation share one wait: the first call takes the places of the
+// waiter limits and starts the one poll of the wait, and each later call joins it, takes no place and makes no read
+// of its own, and ends at its own wait as before (decision ST-SUP-Q238 (c)).
 func (r *Runtime) waitFor(ctx context.Context, t tenant.Tenant, p Principal, id uuid.UUID, wait time.Duration, anyPrincipal bool) (status RevocationStatus, own bool, allowed time.Duration, err error) {
-	if wait <= 0 || !r.startWait(t, p) {
+	if wait <= 0 {
 		status, own, err = r.status(ctx, t, p, id, anyPrincipal)
 		return status, own, 0, err
 	}
-	defer r.endWait(t, p)
+	if p.IsZero() {
+		return RevocationStatus{}, false, 0, errors.New("authz: no principal")
+	}
+	s, first, ok := r.joinWait(ctx, t, p, id, anyPrincipal)
+	if !ok {
+		// Over a waiter limit: one read, and no wait. A pending status says so, so the caller answers it as a
+		// revocation that is still pending (decision ST-SUP-Q238 (b)).
+		status, own, err = r.status(ctx, t, p, id, anyPrincipal)
+		if err == nil && status.State == RevocationPending {
+			status.OverLimit = true
+		}
+		return status, own, 0, err
+	}
+	defer r.leaveWait(s)
 	allowed = min(wait, r.waitCap)
 	waitCtx, cancel := r.waitClock.WithTimeout(ctx, allowed)
 	defer cancel()
-	found := false
-	poll := r.poll
+	if first {
+		go r.pollShared(s)
+	}
 	for {
-		r.waitReads.Add(1)
-		var read bool
-		status, read, err = r.status(waitCtx, t, p, id, anyPrincipal)
-		if err != nil {
-			if waitCtx.Err() != nil && ctx.Err() == nil && !errors.Is(err, ErrRevocationNotFound) {
-				// The wait ended during a read. The last answer is pending only when a read of this call found the
-				// revocation of t and p; else the call cannot tell it from one that is not theirs.
-				if found {
-					return RevocationStatus{ID: id, State: RevocationPending}, own, allowed, nil
-				}
-				return RevocationStatus{}, false, allowed, ErrRevocationNotFound
+		r.waitingMu.Lock()
+		read, final, changed := s.read, s.final, s.changed
+		status, own, err = s.status, s.own, s.err
+		r.waitingMu.Unlock()
+		if final {
+			if err != nil {
+				return RevocationStatus{}, false, allowed, err
 			}
-			return RevocationStatus{}, false, allowed, err
-		}
-		found, own = true, read
-		if status.State != RevocationPending {
 			return status, own, allowed, nil
 		}
 		select {
+		case <-changed:
+			continue
 		case <-waitCtx.Done():
-			if ctx.Err() == nil && allowed == r.waitCap {
-				pendingPastCap(ctx, r.waitCap)
+		}
+		if !read {
+			// The wait ended before a read found the revocation of t and p: the call cannot tell it from one that
+			// is not theirs.
+			if ctx.Err() != nil {
+				return RevocationStatus{}, false, allowed, ctx.Err()
 			}
-			return status, own, allowed, ctx.Err()
+			return RevocationStatus{}, false, allowed, ErrRevocationNotFound
+		}
+		if ctx.Err() == nil && allowed == r.waitCap {
+			pendingPastCap(ctx, r.waitCap)
+		}
+		return status, own, allowed, ctx.Err()
+	}
+}
+
+// sharedWait is the one wait of the calls of one principal of a tenant for one revocation (decision ST-SUP-Q238
+// (c)). It holds one place of each waiter limit while a call waits on it, and one poll reads the status for all of
+// them. The fields after key are guarded by the waitingMu of the runtime.
+type sharedWait struct {
+	key          string
+	tenant       tenant.Tenant
+	principal    Principal
+	id           uuid.UUID
+	anyPrincipal bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+
+	// callers counts the calls that wait on it now; the last one to leave gives back its places and stops its poll.
+	callers int
+	// changed is closed and made again after each read, so the waiting calls see its result.
+	changed chan struct{}
+	// read is true once a read found the revocation of the tenant and the principal; status and own are of the
+	// last read.
+	read   bool
+	status RevocationStatus
+	own    bool
+	// final is true once a read found the revocation no longer pending, or failed with err.
+	final bool
+	err   error
+}
+
+// sharedKey is the key of the wait of principal p of tenant t for the revocation id in Runtime.shared.
+func sharedKey(t tenant.Tenant, p Principal, id uuid.UUID, anyPrincipal bool) string {
+	return waiterKey(t, p) + "\x00" + id.String() + "\x00" + strconv.FormatBool(anyPrincipal)
+}
+
+// joinWait joins the wait of principal p of tenant t for the revocation id that waits now, or else takes the places
+// of a new one. first tells that the call made the wait and starts its poll; ok is false when the call is over a
+// waiter limit and holds no place.
+func (r *Runtime) joinWait(ctx context.Context, t tenant.Tenant, p Principal, id uuid.UUID, anyPrincipal bool) (s *sharedWait, first, ok bool) {
+	key := sharedKey(t, p, id, anyPrincipal)
+	r.waitingMu.Lock()
+	defer r.waitingMu.Unlock()
+	if s = r.shared[key]; s != nil {
+		s.callers++
+		return s, false, true
+	}
+	if !r.takePlaces(t, p) {
+		return nil, false, false
+	}
+	// The poll outlives the call that started it while other calls wait on it, so it keeps the values of the
+	// call's context, such as its trace, and not its end.
+	pollCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s = &sharedWait{key: key, tenant: t, principal: p, id: id, anyPrincipal: anyPrincipal, ctx: pollCtx, cancel: cancel,
+		callers: 1, changed: make(chan struct{})}
+	r.shared[key] = s
+	return s, true, true
+}
+
+// leaveWait ends the wait of one call on s; the last call stops the poll and gives back the places.
+func (r *Runtime) leaveWait(s *sharedWait) {
+	r.waitingMu.Lock()
+	s.callers--
+	last := s.callers == 0
+	if last {
+		s.cancel()
+		if r.shared[s.key] == s {
+			delete(r.shared, s.key)
+		}
+		r.givePlaces(s.tenant, s.principal)
+	}
+	r.waitingMu.Unlock()
+}
+
+// pollShared is the one poll of the shared wait s: it reads the status and, while it is pending, reads it again
+// with a time between two reads that starts at the poll time and doubles up to MaxPoll, until it is no longer
+// pending, a read fails or the last call of s leaves. Each read is Status, in a short transaction of its own.
+func (r *Runtime) pollShared(s *sharedWait) {
+	poll := r.poll
+	for {
+		r.waitReads.Add(1)
+		status, own, err := r.status(s.ctx, s.tenant, s.principal, s.id, s.anyPrincipal)
+		if s.ctx.Err() != nil {
+			return
+		}
+		r.waitingMu.Lock()
+		switch {
+		case err != nil:
+			s.final, s.err = true, err
+		default:
+			s.read, s.status, s.own = true, status, own
+			s.final = status.State != RevocationPending
+		}
+		if s.final && r.shared[s.key] == s {
+			// A call that comes now starts a wait of its own, which reads the status again.
+			delete(r.shared, s.key)
+		}
+		close(s.changed)
+		s.changed = make(chan struct{})
+		final := s.final
+		r.waitingMu.Unlock()
+		if final {
+			return
+		}
+		select {
+		case <-s.ctx.Done():
+			return
 		case <-r.waitClock.After(poll):
 		}
 		poll = nextPoll(poll)
@@ -1119,13 +1269,18 @@ func pendingPastCap(ctx context.Context, waitCap time.Duration) {
 // startWait takes a place of the waiter limit, of the waiter limit of tenant t and of the waiter limit of principal p
 // in t, and tells whether it took all three; when it did not, it holds none.
 func (r *Runtime) startWait(t tenant.Tenant, p Principal) bool {
+	r.waitingMu.Lock()
+	defer r.waitingMu.Unlock()
+	return r.takePlaces(t, p)
+}
+
+// takePlaces is startWait with waitingMu held.
+func (r *Runtime) takePlaces(t tenant.Tenant, p Principal) bool {
 	select {
 	case r.waiters <- struct{}{}:
 	default:
 		return false
 	}
-	r.waitingMu.Lock()
-	defer r.waitingMu.Unlock()
 	principal := waiterKey(t, p)
 	if r.waiting[t.ID()] >= r.tenantWaiters || r.waitingPrincipal[principal] >= r.principalWaiters {
 		<-r.waiters
@@ -1144,6 +1299,12 @@ func waiterKey(t tenant.Tenant, p Principal) string {
 // endWait gives back the places that startWait took for tenant t and principal p.
 func (r *Runtime) endWait(t tenant.Tenant, p Principal) {
 	r.waitingMu.Lock()
+	defer r.waitingMu.Unlock()
+	r.givePlaces(t, p)
+}
+
+// givePlaces is endWait with waitingMu held.
+func (r *Runtime) givePlaces(t tenant.Tenant, p Principal) {
 	if r.waiting[t.ID()]--; r.waiting[t.ID()] <= 0 {
 		delete(r.waiting, t.ID())
 	}
@@ -1151,7 +1312,6 @@ func (r *Runtime) endWait(t tenant.Tenant, p Principal) {
 	if r.waitingPrincipal[principal]--; r.waitingPrincipal[principal] <= 0 {
 		delete(r.waitingPrincipal, principal)
 	}
-	r.waitingMu.Unlock()
 	<-r.waiters
 }
 

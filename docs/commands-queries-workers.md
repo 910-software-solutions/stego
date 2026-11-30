@@ -1684,7 +1684,10 @@ a write that waited with `Prefer: wait=N` answers `Preference-Applied:
 wait=<seconds>`, with the whole seconds that the wait allowed, as the status
 route does.
 A revocation of another tenant, or one that is still pending at the end of the
-wait, does not fail the write: the write is then decided as with no header. A
+wait, does not fail the write: the write is then decided as with no header.
+From runtime v0.218.0, a write that finds no place to wait while the
+revocation is pending answers 503 `revocation_pending` with `Retry-After: 1`
+(see "Waiter limits and the answer `revocation_pending`"). A
 value that is not a revocation is 400, or `InvalidArgument` over gRPC. The
 browser proxy of a browser-service sends the header to the API as it is.
 
@@ -1778,6 +1781,65 @@ when the revocation of the create completed, because the wait ends then. This
 is true in the same tenant only. Give the location only to users who may know
 when the create completed.
 This is the recommendation (a) of the open question ST-SUP-Q206.
+
+### Waiter limits and the answer `revocation_pending`
+
+A request that sends `Authz-Revocation-After` waits in the service, and the
+service bounds how many requests wait at one time. These are the waiter
+limits of the runtime (`authz.Config`):
+
+| Limit | Setting | Default |
+|---|---|---|
+| Waits in all | `Waiters` | 100 |
+| Waits of one tenant | `TenantWaiters` | 10 |
+| Waits of one caller (principal) of a tenant | `PrincipalWaiters` | 4 |
+| Longest wait | `WaitCap` | 10 seconds |
+
+From runtime v0.218.0, the requests of one caller for one revocation share
+one wait. They use one place of each limit and one poll of the database.
+Thus a page that sends six reads of a new object, each with the location of
+its create, makes one wait, and each read shows the object when the
+revocation is complete.
+
+A request that finds no place does not wait. It reads the state of the
+revocation once. When the revocation is still pending, the request does not
+run, because its answer would not show the write yet, such as a 404 for the
+new object. It answers:
+
+- HTTP: `503 Service Unavailable` with `Retry-After: 1`, the problem code
+  `revocation_pending`, and `Authz-Revocation: pending`, or `unknown` for a
+  revocation that you did not make.
+- gRPC: `Unavailable` with the message `revocation_pending`.
+
+This answer is not final. Send the same request again after `Retry-After`.
+You can also wait on the status route `/authz/revocations/<id>` with
+`Prefer: wait=N`, and then send the request again. The browser client gives
+the error `apiCode: "revocation_pending"` with `retryAfter: 1`. The Go SDK
+gives `RevocationPending(status, header, body)`, which tells this answer and
+its retry time. A 503 with another code, such as `unavailable`, is a database
+or an authorization provider that cannot serve now. The OpenAPI document
+gives the 503 of each read, list and write with these headers (decision
+ST-SUP-Q238).
+
+### Release notes for runtime v0.218.0
+
+Runtime v0.218.0 holds each change of runtime v0.217.0 too.
+
+- The waits of one principal for one revocation share one wait: one place of
+  each waiter limit and one poll. Each call still ends at its own wait, the
+  wait cap or its context (decision ST-SUP-Q238 (c), ST-SUP-RP06-LC24).
+- `authz.RevocationStatus.OverLimit` tells that a call of `WaitFor` or
+  `WaitInTenant` that asked for a wait found no place, so it read once.
+- A read or a write over a waiter limit whose revocation is still pending
+  does not run. `query.AwaitWrite`, `query.AwaitWriteRPC`,
+  `command.AwaitRevocation`, `command.AwaitRevocationOn` and
+  `command.AwaitRevocationRPC` give `ErrRevocationPending`
+  (`authz.ErrRevocationPending`), and set `Retry-After: 1` and
+  `Authz-Revocation` on the HTTP answer. `command.Serve` and the generated
+  handlers answer 503 with the code `revocation_pending`, and gRPC
+  `Unavailable` (decision ST-SUP-Q238 (b), ST-SUP-RP06-LC26). Before, a
+  read answered 404 with `Authz-Revocation: pending`, and a write was decided
+  as with no header.
 
 ### Release notes for runtime v0.217.0
 

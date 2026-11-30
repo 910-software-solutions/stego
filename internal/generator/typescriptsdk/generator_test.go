@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,40 @@ func TestErrorCodeConfiguration(t *testing.T) {
 	if _, _, err := g.Generate(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRevocationPendingCode(t *testing.T) {
+	t.Run("ST-SUP-RC24-OC16-T01 The browser client lists the code revocation_pending, with or without declared codes, once and in order", func(t *testing.T) {
+		for _, declared := range []any{nil, []any{"record_name_exists", "zebra"}, []any{"revocation_pending", "a_code"}} {
+			config := map[string]any{}
+			if declared != nil {
+				config["error_codes"] = declared
+			}
+			codes, err := errorCodes(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.IsSorted(codes) || slices.Index(codes, "revocation_pending") < 0 || len(codes) != len(slices.Compact(slices.Clone(codes))) {
+				t.Fatalf("with error_codes %v the client lists %v, want revocation_pending once, in order", declared, codes)
+			}
+		}
+		ctx := fixture()
+		delete(ctx.ComponentConfig, "error_codes")
+		files, _, err := new(Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, f := range files {
+			// The contract is JSON in a quoted JavaScript string: its codes are \"revocation_pending\".
+			if text := string(f.Content); strings.Contains(text, "errorCodes") && strings.Contains(text, `\"revocation_pending\"`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("no emitted file lists revocation_pending")
+		}
+	})
 }
 
 func TestPattern(t *testing.T) {

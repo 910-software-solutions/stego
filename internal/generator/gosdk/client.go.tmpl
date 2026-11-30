@@ -4,6 +4,7 @@ package {{.Package}}
 import (
  "bytes"
  "context"
+ "encoding/json"
  "errors"
  "io"
  "net/http"
@@ -16,6 +17,24 @@ import (
  transport {{printf "%q" .Transport}}
  {{if .Tracing}}tracing {{printf "%q" .Tracing}}{{end}}
 )
+
+// RevocationPendingCode is the problem code of the answer 503 of a request that names a pending revocation in
+// Authz-Revocation-After while the service already waits for as many revocations as its waiter limits let it (by
+// default 100 waits in all, 10 of one tenant and 4 of one caller; the requests of one caller for one revocation share
+// one wait). The request did not run, so the answer is not final.
+const RevocationPendingCode = "revocation_pending"
+
+// RevocationPending tells whether the answer of status, header and body is the answer 503 revocation_pending, and
+// gives the time after which to send the request again: Retry-After, 1 second. A 404 or an empty list in its place
+// would not be final, so a caller sends the request again after that time.
+func RevocationPending(status int, header http.Header, body []byte) (time.Duration, bool) {
+ if status != http.StatusServiceUnavailable { return 0, false }
+ var problem struct{ Code string `json:"code"` }
+ if json.Unmarshal(body, &problem) != nil || problem.Code != RevocationPendingCode { return 0, false }
+ after := time.Second
+ if n, err := strconv.Atoi(header.Get("Retry-After")); err == nil && n > 0 && n <= 3600 { after = time.Duration(n) * time.Second }
+ return after, true
+}
 
 type Options struct { BaseURL,Token,CAFile string; Timeout time.Duration }
 // Client owns a bounded HTTPS transport. Close releases its resources.

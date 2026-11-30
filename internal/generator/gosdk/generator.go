@@ -217,7 +217,7 @@ func publicAPI(source string, expected int, pkg, wireImport string) (string, err
 		return "", structureError
 	}
 	reserved := map[string]bool{"Client": true, "ClientOption": true, "ClientInterface": true, "ClientWithResponses": true, "ClientWithResponsesInterface": true, "HttpRequestDoer": true, "RequestEditorFn": true}
-	own := map[string]bool{"Client": true, "Options": true, "NewClient": true}
+	own := map[string]bool{"Client": true, "Options": true, "NewClient": true, "RevocationPending": true, "RevocationPendingCode": true}
 	seen := map[string]bool{}
 	imports := map[string]string{"context": "context", "errors": "errors", "wire": wireImport}
 	backendImports := map[string]string{}
