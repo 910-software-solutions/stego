@@ -594,7 +594,8 @@ func sendRevocation(ctx context.Context, header http.Header) {
 // and answers 404, the same answer, to an identity that is not a revocation of theirs or is not an identity
 // (ST-SUP-RC29-OC18). It honors Prefer: wait=N through authz WaitFor, which holds no transaction and no pooled
 // connection while it waits, and sends Preference-Applied with the seconds it allowed. It answers 200 with the
-// identity and the state, and no token, with Cache-Control: no-store.
+// identity and the state, and no token, with Cache-Control: no-store. A wait over a waiter limit whose revocation
+// was still pending at its one read also sends Retry-After: 1, so the client asks again soon (ST-SUP-RP06-LC26).
 func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -630,6 +631,10 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 		case err != nil:
 			rt.writeProblem(w, http.StatusInternalServerError, "", ErrorCodeInternal)
 			return
+		}
+		if status.OverLimit && status.State == authz.RevocationPending {
+			// Over a waiter limit the route did not wait: the client asks again after Retry-After (decision ST-SUP-Q238).
+			w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
 		}
 		if allowed > 0 {
 			w.Header().Set("Preference-Applied", "wait="+strconv.Itoa(int(allowed/time.Second)))

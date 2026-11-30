@@ -715,6 +715,34 @@ func TestDispatchPark(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP01-LC12-T03 A message whose conflicts ran out of attempts parks as attempts_exhausted with the code of its last conflict", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		busy := message("ledger", "account:9")
+		enqueue(t, db, q, busy)
+		w := newWorker(t, q, func(c *WorkerConfig) { c.MaxAttempts = 1 })
+		register(t, w, Destination{Name: "ledger", Idempotent: true, Handler: func(context.Context, *sql.Tx, Delivery) error {
+			return Conflict(errors.New("serialization failure"))
+		}})
+		// The first FreeConflicts conflicts are free; the next one counts the one attempt, and the one after it finds
+		// the attempts run out and parks the message (security review of PR #52, N1).
+		for n := 0; n <= FreeConflicts+2 && readRow(t, db, busy.ID).State != Parked; n++ {
+			cycle(t, w)
+			if row := readRow(t, db, busy.ID); row.State == Pending {
+				clock.Set(row.AvailableAt)
+			}
+		}
+		row := readRow(t, db, busy.ID)
+		if row.State != Parked || row.Attempts != 1 || row.FailureCode != "delivery-conflict" {
+			t.Fatalf("the message is %+v, want parked after its one attempt with the code delivery-conflict", row)
+		}
+		if dead, err := deadLetters(t, db, q, MaxBatchSize); err != nil || len(dead) != 1 || dead[0].Cause != CauseAttemptsExhausted ||
+			dead[0].FailureCode != "delivery-conflict" {
+			t.Fatalf("the dead letters are %+v %v, want the cause attempts_exhausted and the code delivery-conflict", dead, err)
+		}
+	})
+
 	t.Run("ST-SUP-RP01-LC12-T02 A parked key of one tenant does not hold back the same key of another tenant", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, newClock())
