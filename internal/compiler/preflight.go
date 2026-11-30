@@ -142,6 +142,13 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	if input.CheckOnly && unbuiltSchemaChanges(svcDecl) != nil {
 		schemaChanges, schemaHistory = nil, nil
 	}
+	// Checking takes a declared invariant on its form alone (ST-DECL-INV30); the fields that its emission needs and
+	// the kinds that a generator emits are for generation (ST-STD-TXN-R17), so a run that only checks gives the
+	// generators none.
+	invariants := svcDecl.Invariants
+	if input.CheckOnly {
+		invariants = nil
+	}
 	// A renamed field keeps its API name, the name before its first rename, and is stored in the column of its
 	// declared name (ST-GEN-UC12-R04).
 	entities, dropped, err := storedEntities(svcDecl, schemaChanges)
@@ -161,7 +168,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			Collections:     collections,
 			SchemaChanges:   schemaChanges,
 			SchemaHistory:   schemaHistory,
-			Invariants:      svcDecl.Invariants,
+			Invariants:      invariants,
 			SlotBindings:    svcDecl.Slots,
 			Observations:    svcDecl.Observations,
 			Emitters:        declaredEmitters(svcDecl),
