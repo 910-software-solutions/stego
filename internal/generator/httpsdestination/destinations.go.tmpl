@@ -138,10 +138,11 @@ func declaredName(name string) bool {
 // credential is used with no restart (ST-SUP-RC36-OC06).
 func (d destination) credential() (string, error) { return d.credentialFrom(os.Getenv) }
 
-// credentialFrom reads the credential through getenv. The name of the setting comes from the declared destination
-// name, so the setting is not a fixed variable of the component's environment list.
-func (d destination) credentialFrom(getenv func(string) string) (string, error) {
-	name := getenv(d.setting)
+// credentialFrom reads the credential through lookup, os.Getenv in the service. The name of the setting comes from
+// the declared destination name, so the setting is not a fixed variable of the component's environment list; the
+// release scan counts the component among those whose variable names come from the declaration.
+func (d destination) credentialFrom(lookup func(string) string) (string, error) {
+	name := lookup(d.setting)
 	if name == "" {
 		return "", errCredential
 	}
