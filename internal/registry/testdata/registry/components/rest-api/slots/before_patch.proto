@@ -11,4 +11,7 @@ message BeforePatchRequest {
   map<string, string> patch_fields = 2;
   map<string, string> existing_entity = 3;
   stego.common.Identity caller = 4;
+  // cleared_fields names each optional field that the patch clears with a JSON null (decision ST-SUP-Q243); the
+  // field is also in patch_fields with the value "".
+  map<string, bool> cleared_fields = 5;
 }

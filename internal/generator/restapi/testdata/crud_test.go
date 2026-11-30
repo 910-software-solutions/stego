@@ -178,10 +178,17 @@ definition memo {
 	permission view = owner + viewer
 	permission edit = owner
 }
+
+definition invoice {
+	relation folder: folder
+	relation owner: user
+	permission view = owner + folder->view
+	permission edit = owner + folder->edit
+}
 `
 )
 
-var tables = []string{"orders", "customers", "todos", "folders", "books", "settings", "events", "quotas", "meetings", "labels", "racks", "cards", "marks", "tickets", "memos"}
+var tables = []string{"orders", "customers", "todos", "folders", "books", "settings", "events", "quotas", "meetings", "labels", "racks", "cards", "marks", "tickets", "memos", "invoices"}
 
 // env is the running service: its database with the runtime role, its runtimes and its HTTP server.
 type env struct {
@@ -203,6 +210,11 @@ type env struct {
 	customerGate func(*slots.ValidateRequest) *slots.SlotResult
 	// settingGate is the decision of the gate fill of folder-settings.validate.
 	settingGate func(*slots.ValidateRequest) *slots.SlotResult
+	// todoPatchGate is the decision of the gate fill of todos.before_patch: nil, or a nil result, accepts. todoPatches
+	// holds each request of the gate, and todoAfterPatches each request of todos.after_patch.
+	todoPatchGate    func(*slots.BeforePatchRequest) *slots.SlotResult
+	todoPatches      []*slots.BeforePatchRequest
+	todoAfterPatches []*slots.AfterPatchRequest
 	// orderAfter is the fill of orders.after_create: it records each call, and fails the first call for the sku
 	// after-fails and the first two for the sku after-flaky.
 	afterCalls []string
@@ -541,7 +553,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 
 	orders := api.NewOrdersHandler(rt, slots.NewBeforeCreateChain(true, orderGate{e}), slots.NewAfterCreateGate(orderAfter{e}))
 	customers := api.NewCustomersHandler(rt, slots.NewValidateGate(customerGate{e}))
-	todos := api.NewTodosHandler(rt)
+	todos := api.NewTodosHandler(rt, slots.NewBeforePatchGate(todoPatchGate{e}), slots.NewAfterPatchGate(todoAfterPatch{e}))
 	meetings := api.NewMeetingsHandler(rt)
 	folders, books, allBooks := api.NewFoldersHandler(rt), api.NewFolderBooksHandler(rt), api.NewBooksHandler(rt)
 	redEvents, blueEvents := api.NewRedEventsHandler(rt), api.NewBlueEventsHandler(rt)
@@ -564,6 +576,10 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	mux.HandleFunc("GET /api/v1/memos/{id}", memos.Read)
 	mux.HandleFunc("PUT /api/v1/memos/{id}", memos.Update)
 	mux.HandleFunc("DELETE /api/v1/memos/{id}", memos.Delete)
+	invoices := api.NewInvoicesHandler(rt)
+	mux.HandleFunc("POST /api/v1/invoices", invoices.Create)
+	mux.HandleFunc("GET /api/v1/invoices", invoices.List)
+	mux.HandleFunc("GET /api/v1/invoices/{id}", invoices.Read)
 	// The routes of the parent chain of three levels, as the wiring of the generator gives them (ST-SUP-RC20-OC24).
 	mux.HandleFunc("POST /api/v1/folders/{folder_id}/racks", folderRacks.Create)
 	mux.HandleFunc("GET /api/v1/folders/{folder_id}/racks/{id}", folderRacks.Read)
@@ -663,6 +679,39 @@ func (g orderAfter) Evaluate(_ context.Context, req *slots.AfterCreateRequest) (
 		return nil, errors.New("after slot failed: secret internal text")
 	}
 	return &slots.SlotResult{Ok: true}, nil
+}
+
+// todoPatchGate is the gate fill of todos.before_patch.
+type todoPatchGate struct{ e *env }
+
+func (g todoPatchGate) Evaluate(_ context.Context, req *slots.BeforePatchRequest) (*slots.SlotResult, error) {
+	g.e.mu.Lock()
+	g.e.todoPatches = append(g.e.todoPatches, req)
+	decide := g.e.todoPatchGate
+	g.e.mu.Unlock()
+	if decide != nil {
+		if result := decide(req); result != nil {
+			return result, nil
+		}
+	}
+	return &slots.SlotResult{Ok: true}, nil
+}
+
+// todoAfterPatch is the fill of todos.after_patch: it records each request.
+type todoAfterPatch struct{ e *env }
+
+func (g todoAfterPatch) Evaluate(_ context.Context, req *slots.AfterPatchRequest) (*slots.SlotResult, error) {
+	g.e.mu.Lock()
+	defer g.e.mu.Unlock()
+	g.e.todoAfterPatches = append(g.e.todoAfterPatches, req)
+	return &slots.SlotResult{Ok: true}, nil
+}
+
+// todoSlotCalls gives the requests of todos.before_patch and todos.after_patch so far.
+func (e *env) todoSlotCalls() ([]*slots.BeforePatchRequest, []*slots.AfterPatchRequest) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.todoPatches), slices.Clone(e.todoAfterPatches)
 }
 
 // afterCallsOf counts the calls of orders.after_create for the sku.
@@ -3402,6 +3451,80 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC59-T01 A list searches a ref with searchable true by equality, takes only a UUID, and uses its index", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		one := e.create(a, "folders", "folder", `{"name":"one"}`)
+		two := e.create(a, "folders", "folder", `{"name":"two"}`)
+		first := e.create(a, "invoices", "invoice", `{"folder_id":"`+one+`","payer_id":"`+two+`","number":"n1"}`)
+		second := e.create(a, "invoices", "invoice", `{"folder_id":"`+one+`","number":"n2"}`)
+		third := e.create(a, "invoices", "invoice", `{"folder_id":"`+two+`","number":"n3"}`)
+		list := func(search string) reply {
+			return e.send(a, http.MethodGet, "/api/v1/invoices?search="+url.QueryEscape(search), "", "")
+		}
+		sorted := func(ids ...string) string {
+			slices.Sort(ids)
+			return strings.Join(ids, ",")
+		}
+		for _, c := range []struct {
+			search string
+			want   []string
+		}{
+			{"folder_id = '" + one + "'", []string{first, second}},
+			{"folder_id = '" + strings.ToUpper(one) + "'", []string{first, second}},
+			{"folder_id = '" + two + "' and number = 'n3'", []string{third}},
+			{"folder_id = '" + one + "' and number = 'n3'", nil},
+			{"folder_id = '" + uuid.NewString() + "'", nil},
+		} {
+			r := list(c.search)
+			if got := sorted(memoIDs(t, r)...); r.status != http.StatusOK || got != sorted(c.want...) {
+				t.Errorf("the search %s answered %d with %s, want 200 with %s", c.search, r.status, got, sorted(c.want...))
+			}
+		}
+		// A value that is not a UUID, a ref with no searchable setting, and a number for a ref are 400 before any row.
+		// A 36-character text that is not a UUID is refused as well, not only a text of another length.
+		notUUID := strings.Repeat("z", 8) + "-zzzz-zzzz-zzzz-" + strings.Repeat("z", 12)
+		for _, search := range []string{"folder_id = 'one'", "folder_id = '" + one + "x'", "folder_id = ''", "payer_id = '" + two + "'", "folder_id = 7",
+			"folder_id = '" + notUUID + "'", "folder_id = '" + strings.ReplaceAll(one, "-", "z") + "'"} {
+			if r := list(search); r.status != http.StatusBadRequest {
+				t.Errorf("the search %s answered %d %s, want 400", search, r.status, r.body)
+			}
+		}
+		// A caller of another tenant who searches a folder of this tenant gets an empty page, as for a random UUID.
+		b := e.as("u-1", newTenant())
+		own := e.create(b, "folders", "folder", `{"name":"one"}`)
+		mine := e.create(b, "invoices", "invoice", `{"folder_id":"`+own+`","number":"n1"}`)
+		for search, want := range map[string]string{"folder_id = '" + one + "'": "", "folder_id = '" + own + "'": mine} {
+			r := e.send(b, http.MethodGet, "/api/v1/invoices?search="+url.QueryEscape(search), "", "")
+			if got := sorted(memoIDs(t, r)...); r.status != http.StatusOK || got != want {
+				t.Errorf("the search %s by a caller of another tenant answered %d with %q, want 200 with %q", search, r.status, got, want)
+			}
+		}
+		// The search of folder_id uses its index: many invoices of folder two, and the search of folder one.
+		if _, err := e.admin.ExecContext(e.ctx, `INSERT INTO invoices (tenant_id, id, folder_id, number) SELECT $1, gen_random_uuid(), $2::uuid, 'x-' || g FROM generate_series(1, 20000) g`, a.tenant.ID(), two); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
+		must(t, err)
+		var plan strings.Builder
+		for rows.Next() {
+			var line string
+			must(t, rows.Scan(&line))
+			plan.WriteString(line + "\n")
+		}
+		must(t, rows.Err())
+		rows.Close()
+		if !strings.Contains(plan.String(), "invoices_folder_id_search") {
+			t.Errorf("the plan of a search of folder_id uses no index of folder_id:\n%s", plan.String())
+		}
+		if r := list("folder_id = '" + one + "'"); r.status != http.StatusOK || sorted(memoIDs(t, r)...) != sorted(first, second) {
+			t.Errorf("the search of folder one among 20000 invoices answered %d, want 200 with the two invoices", r.status)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC57-T01 A create stores a long text value of 4000 characters and of 1000 four-byte characters", func(t *testing.T) {
 		e := service(t)
 		a := e.as("u-1", newTenant())
@@ -3820,6 +3943,126 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"kind":"Ticket","title":"second"}`); r.status != http.StatusOK || r.member(t, "title") != "second" {
 			t.Errorf("a patch with kind and a patchable field answered %d %s, want 200 with the new title", r.status, r.body)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC15-T06 A patch clears an optional field with null, keeps an absent one, and refuses null of a required field with 422", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		id := e.create(a, "todos", "todo", `{"title":"first","done":true,"meta":{"a":1},"note":"keep","tally":7}`)
+		path := "/api/v1/todos/" + id
+		// null clears note, done and meta; tally, which the body leaves out, keeps its value (RFC 7396).
+		r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":null,"done":null,"meta":null}`)
+		if r.status != http.StatusOK {
+			t.Fatalf("a patch with null answered %d %s, want 200", r.status, r.body)
+		}
+		var note, done, meta, tally sql.NullString
+		must(t, e.admin.QueryRowContext(e.ctx, `SELECT note, done::text, meta::text, tally::text FROM todos WHERE id = $1::uuid`, id).Scan(&note, &done, &meta, &tally))
+		if note.Valid || done.Valid || meta.Valid || tally.String != "7" {
+			t.Errorf("after the patch with null the row holds note %v, done %v, meta %v, tally %v; want note, done and meta NULL and tally 7", note, done, meta, tally)
+		}
+		object := r.object(t)
+		if v, ok := object["note"]; ok && v != nil {
+			t.Errorf("the answer of the patch gives note %v, want it cleared", v)
+		}
+		// A patch that leaves the member out keeps the value: set note again, then patch only the title.
+		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":"back"}`); r.status != http.StatusOK || r.member(t, "note") != "back" {
+			t.Fatalf("a patch of note answered %d %s, want 200 with note back", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"title":"second"}`); r.status != http.StatusOK || r.member(t, "note") != "back" {
+			t.Errorf("a patch that leaves note out answered %d %s, want 200 with note back", r.status, r.body)
+		}
+		// null of the required title is refused with 422 that names it, also next to a clear, and nothing changes.
+		for _, body := range []string{`{"title":null}`, `{"note":null,"title":null}`, `{"title": null }`} {
+			r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), body)
+			if r.status != http.StatusUnprocessableEntity || !strings.Contains(string(r.body), `"field":"title"`) {
+				t.Errorf("a patch %s answered %d %s, want 422 that names title", body, r.status, r.body)
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'second' AND note = 'back'`, id); n != 1 {
+			t.Errorf("%d todo rows with title second and note back after the refused patches, want 1", n)
+		}
+		// A replay of the same key and body answers as before; null and an absent member are not one body.
+		key := "k-" + uuid.NewString()
+		if r := e.send(a, http.MethodPatch, path, key, `{"note":null}`); r.status != http.StatusOK {
+			t.Fatalf("a patch with null answered %d %s, want 200", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodPatch, path, key, `{}`); r.status != http.StatusUnprocessableEntity {
+			t.Errorf("the key of a patch with null, used again with an empty body, answered %d %s, want 422 of the key used with another request", r.status, r.body)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC15-T09 The before_patch gate sees each field that a null clears, and can refuse the clear", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		id := e.create(a, "todos", "todo", `{"title":"first","note":"keep","tally":7}`)
+		path := "/api/v1/todos/" + id
+		// The gate refuses each clear of note, as a fill that guards a field does.
+		e.mu.Lock()
+		e.todoPatchGate = func(req *slots.BeforePatchRequest) *slots.SlotResult {
+			if req.ClearedFields["note"] {
+				return &slots.SlotResult{Ok: false, StatusCode: http.StatusUnprocessableEntity, ErrorMessage: "note may not be cleared"}
+			}
+			return nil
+		}
+		e.mu.Unlock()
+		defer func() { e.mu.Lock(); e.todoPatchGate = nil; e.mu.Unlock() }()
+		before, _ := e.todoSlotCalls()
+		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":null}`); r.status != http.StatusUnprocessableEntity {
+			t.Errorf("a patch that clears note, which the gate refuses, answered %d %s, want 422", r.status, r.body)
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND note = 'keep'`, id); n != 1 {
+			t.Errorf("%d todo rows with note keep after the refused clear, want 1", n)
+		}
+		calls, _ := e.todoSlotCalls()
+		if len(calls) != len(before)+1 {
+			t.Fatalf("the gate got %d requests for the patch, want 1", len(calls)-len(before))
+		}
+		got := calls[len(calls)-1]
+		if v, ok := got.PatchFields["note"]; !ok || v != "" || !got.ClearedFields["note"] || len(got.ClearedFields) != 1 {
+			t.Errorf("the gate got patch_fields %v and cleared_fields %v, want note with the value \"\" in both", got.PatchFields, got.ClearedFields)
+		}
+		// A patch that sets note and clears tally passes the gate, which sees tally cleared and note with its value.
+		r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":"new","tally":null}`)
+		if r.status != http.StatusOK || r.member(t, "note") != "new" {
+			t.Fatalf("a patch of note and a clear of tally answered %d %s, want 200 with note new", r.status, r.body)
+		}
+		calls, _ = e.todoSlotCalls()
+		got = calls[len(calls)-1]
+		if got.PatchFields["note"] != "new" || got.ClearedFields["note"] || !got.ClearedFields["tally"] || got.PatchFields["tally"] != "" {
+			t.Errorf("the gate got patch_fields %v and cleared_fields %v, want note new and tally cleared", got.PatchFields, got.ClearedFields)
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND note = 'new' AND tally IS NULL`, id); n != 1 {
+			t.Errorf("%d todo rows with note new and no tally, want 1", n)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC15-T10 The after_patch slot gets each field that a null cleared", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		id := e.create(a, "todos", "todo", `{"title":"first","note":"keep","done":true}`)
+		path := "/api/v1/todos/" + id
+		// The title is of this check only: the slot gets the after_patch requests of the other checks of the service
+		// too, in the order in which the outbox worker delivers them.
+		title := "t10-" + uuid.NewString()
+		if r := e.send(a, http.MethodPatch, path, "k-"+uuid.NewString(), `{"note":null,"title":"`+title+`"}`); r.status != http.StatusOK {
+			t.Fatalf("a patch that clears note answered %d %s, want 200", r.status, r.body)
+		}
+		var got *slots.AfterPatchRequest
+		e.eventually("the outbox worker runs the after_patch slot of the patch", func() bool {
+			_, after := e.todoSlotCalls()
+			for _, request := range after {
+				if request.UpdatedFields["title"] == title {
+					got = request
+				}
+			}
+			return got != nil
+		})
+		if v, ok := got.UpdatedFields["note"]; !ok || v != "" || !got.ClearedFields["note"] || len(got.ClearedFields) != 1 {
+			t.Errorf("the after_patch slot got updated_fields %v and cleared_fields %v, want note \"\" and cleared", got.UpdatedFields, got.ClearedFields)
+		}
+		if _, ok := got.UpdatedFields["done"]; ok {
+			t.Errorf("the after_patch slot got done in updated_fields %v, which the patch leaves out", got.UpdatedFields)
 		}
 	})
 

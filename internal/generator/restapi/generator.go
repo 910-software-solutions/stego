@@ -653,6 +653,21 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
+	// NullRequired: a patch is a JSON merge patch, and null cannot clear a required field (decision ST-SUP-Q243).
+	fmt.Fprintf(&buf, "// NullRequired returns the 422 ServiceError of a patch whose member is null for a field that cannot be\n")
+	fmt.Fprintf(&buf, "// cleared: a patch is a JSON merge patch (RFC 7396), and null clears only an optional field. member is the\n")
+	fmt.Fprintf(&buf, "// name of a declared property, and the problem holds no value.\n")
+	fmt.Fprintf(&buf, "func NullRequired(member string) *ServiceError {\n")
+	fmt.Fprintf(&buf, "\treturn &ServiceError{\n")
+	emitErrorTypeField(&buf, errorTypeBase, "validation-error")
+	fmt.Fprintf(&buf, "\t\tTitle:            \"Validation Error\",\n")
+	fmt.Fprintf(&buf, "\t\tStatus:           http.StatusUnprocessableEntity,\n")
+	fmt.Fprintf(&buf, "\t\tDetail:           \"A patch cannot clear a required field\",\n")
+	fmt.Fprintf(&buf, "\t\tCode:             %q,\n", prefix+"-VAL-002")
+	fmt.Fprintf(&buf, "\t\tValidationErrors: []ValidationError{{Field: member, Message: \"the field is required, so null cannot clear it\"}},\n")
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+
 	// Unauthorized
 	fmt.Fprintf(&buf, "// Unauthorized returns a 401 ServiceError.\n")
 	fmt.Fprintf(&buf, "func Unauthorized(detail string) *ServiceError {\n")
@@ -992,6 +1007,16 @@ func generateValidation(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\treturn\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 
+	// A patch is a JSON merge patch (RFC 7396): null clears an optional field, whose member the document marks
+	// nullable, and a null of a field that the patch cannot clear answers 422 before the schema check, which would
+	// answer 400 (decision ST-SUP-Q243).
+	fmt.Fprintf(&buf, "\t\t\tif r.Method == http.MethodPatch {\n")
+	fmt.Fprintf(&buf, "\t\t\t\tif member := nullRequired(bodyBytes, route.Operation.RequestBody.Value); member != \"\" {\n")
+	fmt.Fprintf(&buf, "\t\t\t\t\thandleError(w, r, NullRequired(member))\n")
+	fmt.Fprintf(&buf, "\t\t\t\t\treturn\n")
+	fmt.Fprintf(&buf, "\t\t\t\t}\n")
+	fmt.Fprintf(&buf, "\t\t\t}\n\n")
+
 	// Validate request body.
 	fmt.Fprintf(&buf, "\t\t\tinput := &openapi3filter.RequestValidationInput{\n")
 	fmt.Fprintf(&buf, "\t\t\t\tRequest:    r,\n")
@@ -1126,6 +1151,7 @@ func generateValidation(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\t*result = append(*result, ValidationError{Message: \"the request body is not valid\"})\n")
 	fmt.Fprintf(&buf, "}\n\n")
+	fmt.Fprintf(&buf, "%s", nullRequiredHelper)
 	fmt.Fprintf(&buf, "// unsupportedMember gives the member that a closed schema does not take, which the check names only in the\n")
 	fmt.Fprintf(&buf, "// reason of its failure: property \"<member>\" is unsupported.\n")
 	fmt.Fprintf(&buf, "func unsupportedMember(err *openapi3.SchemaError) (string, bool) {\n")
@@ -1584,7 +1610,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 				for _, f := range entity.Fields {
 					if patchableSet[f.Name] {
-						patchSchema.Properties[f.Name] = fieldToOpenAPISchema(f)
+						property := fieldToOpenAPISchema(f)
+						// A patch is a JSON merge patch (RFC 7396): null clears an optional field, so its member is
+						// nullable; a required field is not, and its null answers 422 (decision ST-SUP-Q243).
+						if f.Optional {
+							property.Nullable = true
+						}
+						patchSchema.Properties[f.Name] = property
 					}
 				}
 				// A patch also takes each field that a collection write cannot change, with its stored value, so a
@@ -2786,7 +2818,11 @@ func emitBeforeDeleteSlot(buf *bytes.Buffer, slotsAlias string, param collection
 
 // emitBeforePatchSlot emits code that calls a before_patch slot operator.
 // The before_patch proto has: entity (string), patch_fields (map<string,string>),
-// existing_entity (map<string,string>), and caller (*Identity). The patch handler
+// existing_entity (map<string,string>), caller (*Identity) and cleared_fields
+// (map<string,bool>). A member that the body gives as null clears its optional
+// field (decision ST-SUP-Q243): patch_fields holds it with the value "" and
+// cleared_fields holds it with true, so a gate sees a clear and can refuse it
+// (ST-SUP-RC20-OC15-T09). The patch handler
 // has both the decoded patch request (pointer fields indicating which fields are
 // being modified) and the stored entity, which the fill locked.
 // IMPORTANT: This must be called BEFORE patch fields are applied to the entity
@@ -2794,16 +2830,18 @@ func emitBeforeDeleteSlot(buf *bytes.Buffer, slotsAlias string, param collection
 func emitBeforePatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionSlotParam, entityVarName string, entity types.Entity, patchFields []types.Field, check slotCheck) {
 	fmt.Fprintf(buf, "\tif h.%s != nil {\n", param.FieldName)
 
-	// Build patch_fields map from non-nil patch pointer fields.
-	// Only fields the client actually sent (non-nil pointers) are included.
+	// Build patch_fields map from the members the client sent: each non-nil
+	// patch pointer field, and each optional field that a null clears.
 	// Patch fields are always pointer-typed in the PatchRequest struct, so we
 	// dereference the pointer before converting to string.
 	fmt.Fprintf(buf, "\t\tpatchFieldsMap := map[string]string{}\n")
+	fmt.Fprintf(buf, "\t\tclearedFieldsMap := map[string]bool{}\n")
 	for _, f := range patchFields {
 		goName := toPascalCase(f.Name)
 		goType := fieldTypeToGo(f.Type)
 		fmt.Fprintf(buf, "\t\tif patch.%s != nil {\n", goName)
 		fmt.Fprintf(buf, "\t\t\tpatchFieldsMap[%q] = %s\n", f.Name, patchFieldToStringExpr(goName, goType))
+		emitClearedSlotField(buf, f, "patchFieldsMap")
 		fmt.Fprintf(buf, "\t\t}\n")
 	}
 
@@ -2852,11 +2890,25 @@ func emitBeforePatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionS
 	fmt.Fprintf(buf, "\t\t\tEntity: %q,\n", entity.Name)
 	fmt.Fprintf(buf, "\t\t\tPatchFields: patchFieldsMap,\n")
 	fmt.Fprintf(buf, "\t\t\tExistingEntity: existingEntityMap,\n")
+	fmt.Fprintf(buf, "\t\t\tClearedFields: clearedFieldsMap,\n")
 	if param.HasCaller {
 		emitCallerField(buf)
 	}
 	fmt.Fprintf(buf, "\t\t}\n")
 	check(buf, param.FieldName)
+}
+
+// emitClearedSlotField continues the if of a non-nil patch pointer of an optional field with the branch of a
+// member that the body gives as null: the field goes in fields with the value "" and in clearedFieldsMap with true,
+// so a before_patch or an after_patch slot sees each field that the patch clears (decision ST-SUP-Q243). A required
+// field cannot be cleared, so it gets no branch.
+func emitClearedSlotField(buf *bytes.Buffer, f types.Field, fields string) {
+	if !f.Optional {
+		return
+	}
+	fmt.Fprintf(buf, "\t\t} else if patch.cleared[%q] {\n", f.Name)
+	fmt.Fprintf(buf, "\t\t\t%s[%q] = \"\"\n", fields, f.Name)
+	fmt.Fprintf(buf, "\t\t\tclearedFieldsMap[%q] = true\n", f.Name)
 }
 
 // emitCallerField emits the Caller field of a slot request struct literal: the
@@ -2956,16 +3008,19 @@ func emitAfterCreateSlot(buf *bytes.Buffer, slotsAlias string, param collectionS
 
 // emitAfterPatchSlot emits code that calls an after_patch slot operator after
 // a successful patch. The proto request has: entity (string),
-// updated_fields (map<string,string>), caller (*Identity). The updated_fields
-// map contains only the fields that were actually modified by the patch (the
-// non-nil pointer fields from the patch request, captured after applying them
-// to the entity so values reflect post-merge state).
+// updated_fields (map<string,string>), caller (*Identity) and cleared_fields
+// (map<string,bool>). The updated_fields map contains only the fields that were
+// actually modified by the patch (the non-nil pointer fields from the patch
+// request, captured after applying them to the entity so values reflect
+// post-merge state), and each optional field that a null cleared, with the value
+// "" and true in cleared_fields (decision ST-SUP-Q243, ST-SUP-RC20-OC15-T10).
 func emitAfterPatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionSlotParam, entityVarName string, entity types.Entity, patchFields []types.Field, fail afterFailure) {
 	fmt.Fprintf(buf, "\tif h.%s != nil {\n", param.FieldName)
 	// Build updated_fields map from non-nil patch pointer fields.
 	// At this point, patch fields have already been applied to the entity
 	// variable, so we read from the entity to get post-merge values.
 	fmt.Fprintf(buf, "\t\tupdatedFieldsMap := map[string]string{}\n")
+	fmt.Fprintf(buf, "\t\tclearedFieldsMap := map[string]bool{}\n")
 	for _, f := range patchFields {
 		goName := toPascalCase(f.Name)
 		goType := fieldTypeToGo(f.Type)
@@ -2986,11 +3041,13 @@ func emitAfterPatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionSl
 		} else {
 			fmt.Fprintf(buf, "\t\t\tupdatedFieldsMap[%q] = %s\n", f.Name, fieldToStringExpr(entityVarName, goName, goType))
 		}
+		emitClearedSlotField(buf, f, "updatedFieldsMap")
 		fmt.Fprintf(buf, "\t\t}\n")
 	}
 	fmt.Fprintf(buf, "\t\tafterReq := &%s.%s{\n", slotsAlias, param.RequestType)
 	fmt.Fprintf(buf, "\t\t\tEntity: %q,\n", entity.Name)
 	fmt.Fprintf(buf, "\t\t\tUpdatedFields: updatedFieldsMap,\n")
+	fmt.Fprintf(buf, "\t\t\tClearedFields: clearedFieldsMap,\n")
 	if param.HasCaller {
 		emitCallerField(buf)
 	}
@@ -3522,3 +3579,42 @@ func revocationStatusOperation() openAPIOperation {
 		},
 	}
 }
+
+// nullRequiredHelper finds, in the body of a patch, the first member in byte order whose value is null and whose
+// property in the request schema is not nullable: a required field, which a JSON merge patch cannot clear (decision
+// ST-SUP-Q243). kind and a kept member (x-kept) are left to the schema check, as they are not fields that the patch
+// changes.
+const nullRequiredHelper = `// nullRequired gives the first member in byte order of a patch body whose value is null and whose property in
+// the request schema is not nullable, or "" when there is none or the body is not a JSON object. A patch is a JSON
+// merge patch (RFC 7396): null clears an optional field, and a required field cannot be cleared (decision
+// ST-SUP-Q243). kind and a kept member (x-kept) are not fields that the patch changes, so the schema check answers
+// them.
+func nullRequired(body []byte, request *openapi3.RequestBody) string {
+	if request == nil {
+		return ""
+	}
+	media := request.Content.Get("application/json")
+	if media == nil || media.Schema == nil || media.Schema.Value == nil {
+		return ""
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return ""
+	}
+	found := ""
+	for member, value := range members {
+		if member == "kind" || strings.TrimSpace(string(value)) != "null" {
+			continue
+		}
+		property := media.Schema.Value.Properties[member]
+		if property == nil || property.Value == nil || property.Value.Nullable || property.Value.Extensions["x-kept"] == true {
+			continue
+		}
+		if found == "" || member < found {
+			found = member
+		}
+	}
+	return found
+}
+
+`

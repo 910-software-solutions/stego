@@ -136,13 +136,18 @@ func (c *runtimeCollection) hrefExpr(v string) string {
 
 // searchKind gives the kind of the values of a field that a list search may name, or empty for a field that a
 // search does not take: a pii or secret field, whose match would tell its value (ST-SUP-RP11-LC20), a string field
-// out of the search (types.Field.Unsearched, ST-SUP-RC20-OC57), a ref, and a field of a jsonb, bytes or timestamp
-// type.
+// out of the search (types.Field.Unsearched, ST-SUP-RC20-OC57), a ref with no searchable: true, and a field of a
+// jsonb, bytes or timestamp type. A ref with searchable: true is searched for equality with a text value, which the
+// list checks is a UUID (searchRefs, decision ST-SUP-Q242 (a)).
 func searchKind(f types.Field) string {
 	if !f.Public() || f.Unsearched() {
 		return ""
 	}
 	switch f.Type {
+	case types.FieldTypeRef:
+		if f.SearchedRef() {
+			return "KindText"
+		}
 	case types.FieldTypeString, types.FieldTypeEnum:
 		return "KindText"
 	case types.FieldTypeInt32:
@@ -619,6 +624,29 @@ func unsearchedSearch(text string, searched, unsearched map[string]query.FieldKi
 		}
 	}
 	return ""
+}
+
+// isNull tells whether a member of a body is the JSON null: a patch is a JSON merge patch, and null clears an
+// optional field (decision ST-SUP-Q243).
+func isNull(value json.RawMessage) bool {
+	return strings.TrimSpace(string(value)) == "null"
+}
+
+// searchRefs checks each condition of where on a ref field of refs: its value must be a UUID, as a ref holds one.
+// It gives false for a value that is not a UUID, which the list answers with 400 before any row is read, and not the
+// error of the database that a cast of the text to uuid would give. The column is a uuid, so an upper-case UUID
+// matches the same rows (decision ST-SUP-Q242 (a)).
+func searchRefs(where []query.Equal, refs map[string]bool) bool {
+	for _, condition := range where {
+		if !refs[condition.Field] {
+			continue
+		}
+		text, ok := condition.Value.(string)
+		if !ok || !command.ValidUUID(text) {
+			return false
+		}
+	}
+	return true
 }
 
 // unsearchedDetail is the detail of the 400 of a list whose parameter names a field that a list neither searches nor
@@ -1667,9 +1695,12 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\treturn %s, nil\n}\n\n", c.lower)
 	}
 	if c.ops[types.OpPatch] {
-		w.f("// %sPatchRequest holds the patchable fields of %s; a nil field is not changed (ST-SUP-RC20-OC15).\ntype %sPatchRequest struct {\n", c.pascal, c.decl.Name, c.pascal)
+		w.f("// %sPatchRequest holds the patchable fields of %s; a nil field is not changed (ST-SUP-RC20-OC15), and a\n// field in cleared, whose member is null, is cleared (decision ST-SUP-Q243).\ntype %sPatchRequest struct {\n", c.pascal, c.decl.Name, c.pascal)
 		for _, f := range c.patchFields() {
 			w.f("\t%s *%s `json:%q`\n", toPascalCase(f.Name), fieldTypeToGo(f.Type), f.Name)
+		}
+		if len(c.clearFields()) > 0 {
+			w.f("\t// cleared names each optional field whose member the body gives as null.\n\tcleared map[string]bool\n")
 		}
 		w.f("}\n\n")
 		w.f("// decode%sPatch gives the patch of a patch body. A kind member that is not %s is refused, and so is each\n// member that is not kind or the API name of a patchable field, in its exact letter case (ST-SUP-RC20-OC15).\n", c.pascal, e.Name)
@@ -1682,9 +1713,46 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\tvar patch %sPatchRequest\n\tif err := json.Unmarshal(bodyBytes, &patch); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body does not decode into the patch of %s\")}\n\t}\n", c.pascal, c.pascal, e.Name)
 		w.clientTimeValue("patch", c.pascal+"PatchRequest{}", c.patchFields(), true)
 		w.canonicalRefs("patch", c.patchFields(), true)
+		w.nullMembers()
 		w.f("\treturn patch, nil\n}\n\n")
 	}
 	w.keptCheck()
+}
+
+// clearFields gives the patchable fields that a patch clears with null: the optional ones (decision ST-SUP-Q243).
+func (c *runtimeCollection) clearFields() []types.Field {
+	var fields []types.Field
+	for _, f := range c.patchFields() {
+		if f.Optional {
+			fields = append(fields, f)
+		}
+	}
+	return fields
+}
+
+// nullMembers writes, in the decode of a patch body, the reading of each member whose value is null: a patch is a
+// JSON merge patch (RFC 7396), so null clears an optional field, and null of a required field is refused with 422
+// and no change (decision ST-SUP-Q243). The schema check of the document refuses that null first, with the same 422.
+func (w *runtimeHandlerWriter) nullMembers() {
+	var required, optional []string
+	for _, f := range w.c.patchFields() {
+		if f.Optional {
+			optional = append(optional, strconv.Quote(f.Name))
+		} else {
+			required = append(required, strconv.Quote(f.Name))
+		}
+	}
+	if len(required) == 0 && len(optional) == 0 {
+		return
+	}
+	w.f("\tnulled := \"\"\n\tfor member, value := range rawMap {\n\t\tif !isNull(value) {\n\t\t\tcontinue\n\t\t}\n\t\tswitch member {\n")
+	if len(optional) > 0 {
+		w.f("\t\tcase %s:\n\t\t\tif patch.cleared == nil {\n\t\t\t\tpatch.cleared = map[string]bool{}\n\t\t\t}\n\t\t\tpatch.cleared[member] = true\n", strings.Join(optional, ", "))
+	}
+	if len(required) > 0 {
+		w.f("\t\tcase %s:\n\t\t\tif nulled == \"\" || member < nulled {\n\t\t\t\tnulled = member\n\t\t\t}\n", strings.Join(required, ", "))
+	}
+	w.f("\t\t}\n\t}\n\tif nulled != \"\" {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: NullRequired(nulled)}\n\t}\n", w.c.pascal)
 }
 
 // patchMembers writes, in the decode of a patch body, the refusal of each member that is not kind or the API name of
@@ -2730,7 +2798,8 @@ func (w *runtimeHandlerWriter) patch() {
 	for _, f := range fields {
 		name := toPascalCase(f.Name)
 		if f.Optional {
-			w.f("\t\tif patch.%s != nil {\n\t\t\t%s.%s = ptrOf(*patch.%s)\n\t\t}\n", name, c.lower, name, name)
+			// null clears an optional field (decision ST-SUP-Q243).
+			w.f("\t\tif patch.%s != nil {\n\t\t\t%s.%s = ptrOf(*patch.%s)\n\t\t} else if patch.cleared[%q] {\n\t\t\t%s.%s = nil\n\t\t}\n", name, c.lower, name, name, f.Name, c.lower, name)
 		} else {
 			w.f("\t\tif patch.%s != nil {\n\t\t\t%s.%s = *patch.%s\n\t\t}\n", name, c.lower, name, name)
 		}
@@ -2868,6 +2937,16 @@ func (w *runtimeHandlerWriter) list() {
 		named = fmt.Sprintf("\t\tif name := unsearchedSearch(parameters.Get(\"search\"), %sSearchFields, %sUnsearchedFields, query.MaxFilter-%d); name != \"\" {\n\t\t\thandleError(w, r, BadRequest(unsearchedDetail(\"search\", name)))\n\t\t\treturn\n\t\t}\n", c.camel, c.camel, own)
 	}
 	w.f("\twhere, err := query.ParseSearch(parameters.Get(\"search\"), %sSearchFields, query.MaxFilter-%d)\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", c.camel, own, named)
+	// A searched ref takes only a UUID (ST-SUP-RC20-OC59, decision ST-SUP-Q242 (a)).
+	var refs []string
+	for _, f := range e.Fields {
+		if f.Type == types.FieldTypeRef && searchKind(f) != "" && !implicit[f.Name] {
+			refs = append(refs, fmt.Sprintf("%q: true", f.Name))
+		}
+	}
+	if len(refs) > 0 {
+		w.f("\tif !searchRefs(where, map[string]bool{%s}) {\n\t\thandleError(w, r, BadRequest(\"the search is not valid\"))\n\t\treturn\n\t}\n", strings.Join(refs, ", "))
+	}
 	// A renamed field is named in the API by its first name and stored in the column of its declared name
 	// (ST-GEN-UC12-R04): the order and the search name it by the API name, and the query runtime reads columns.
 	var renamed []string
