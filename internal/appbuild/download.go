@@ -551,8 +551,6 @@ func publishCache(result, output string) (err error) {
 	return os.Rename(filepath.Join(result, "module-cache.json"), filepath.Join(output, "module-cache.json"))
 }
 
-// removeTree removes a folder that can hold the read-only module sources Go
-// extracts. It makes each folder writable first.
 // removeDownloadTree removes the private tree of a download. It is removeTree; a test of this package reads the tree
 // before its removal.
 var removeDownloadTree = removeTree
@@ -573,6 +571,8 @@ func telemetryOff(ctx context.Context, directory string, env []string, goTool st
 	return nil
 }
 
+// removeTree removes a folder that can hold the read-only module sources Go
+// extracts. It makes each folder writable first.
 func removeTree(root string) error {
 	_ = filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err == nil && entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {

@@ -51,6 +51,16 @@ var ErrDeadline=errors.New("HTTP service request expired")
 // PR 458, L1).
 var ErrUntrusted=errors.New("HTTP service certificate is not trusted")
 var errPeerDiffers=errors.New("HTTP peer certificate differs")
+{{- if .Partner}}
+// ErrNotSent is the error of a request that reached no connection to the partner: a dial, a TLS handshake that did
+// not end or the request permits failed, so no byte of the request was written (ST-SUP-RC36-OC04).
+var ErrNotSent=errors.New("HTTP partner request not sent")
+// ErrRedirect is the error of an answer with a 3xx status, which the client does not follow (ST-SUP-RC36-OC03).
+var ErrRedirect=errors.New("HTTP partner redirect is forbidden")
+// MaxPartnerResponseBytes is the most of a partner's answer body that the client reads; it discards the rest
+// (ST-SUP-RC36-OC05).
+const MaxPartnerResponseBytes = 64 << 10
+{{- end}}
 // Client sends bounded requests to one configured HTTPS origin and path prefix.
 // It does not follow redirects or use proxy settings from the environment.
 type Client struct {
@@ -159,22 +169,40 @@ func(c *Client)exchange(ctx context.Context,method,relative string,headers http.
  headerBytes:=0
  for name,values:=range headers{headerBytes+=len(name);{{if .KeyWritesOnly}}if strings.EqualFold(name,"idempotency-key")&&method!=http.MethodPost&&method!=http.MethodPatch{return fail("invalid_request",errors.New("unsupported HTTP request header"))};{{end}}switch strings.ToLower(name){case "host","connection","transfer-encoding","content-length","trailer","upgrade","proxy-authorization",{{if not .KeyHeader}}"idempotency-key",{{end}}"x-idempotency-key":return fail("invalid_request",errors.New("unsupported HTTP request header"))};for _,value:=range values{headerBytes+=len(value);if headerBytes>32768 || len(value)>16384{return fail("invalid_request",errors.New("HTTP request header exceeds limit"))}}}
  permits:=c.permits;if consume!=nil{permits=c.streamPermits}
- select{case permits<-struct{}{}:defer func(){<-permits}();default:return fail("capacity",errors.New("HTTP client capacity exceeded"))}
+ select{case permits<-struct{}{}:defer func(){<-permits}();default:return fail("capacity",{{if .Partner}}ErrNotSent{{else}}errors.New("HTTP client capacity exceeded"){{end}})}
  timeout:=c.timeout;if timeout==0{timeout=RequestTimeout};if consume!=nil{timeout=StreamTimeout}
  ctx,cancel=context.WithTimeout(ctx,timeout)
  stopClose:=context.AfterFunc(c.lifetime,cancel);defer stopClose()
  address:=strings.TrimRight(c.base.String(),"/")+relative
  // reused records whether the request went on a connection of the pool, on which an alert can come after the request.
  var reused atomic.Bool
+ {{- if .Partner}}
+ // connected records whether the request got a connection: only then can a byte of it reach the partner.
+ var connected atomic.Bool
+ traced:=httptrace.WithClientTrace(ctx,&httptrace.ClientTrace{GotConn:func(info httptrace.GotConnInfo){reused.Store(info.Reused);connected.Store(true)}})
+ {{- else}}
  traced:=httptrace.WithClientTrace(ctx,&httptrace.ClientTrace{GotConn:func(info httptrace.GotConnInfo){reused.Store(info.Reused)}})
+ {{- end}}
  request,err:=http.NewRequestWithContext(traced,method,address,bytes.NewReader(body));if err!=nil{return fail("invalid_request",errors.New("invalid HTTP request"))}
  request.Header=headers.Clone();request.GetBody=nil
  {{if .Tracing}}request.Header=inject(request.Header){{end}}
  client:=*c.http;client.Timeout=timeout
  response,err:=client.Do(request)
- if err!=nil{if untrusted(err,reused.Load()){return fail("transport",ErrUntrusted)};return fail("transport",ErrTransport)}
+ if err!=nil{if untrusted(err,reused.Load()){return fail("transport",ErrUntrusted)};{{if .Partner}}if !connected.Load(){return fail("transport",ErrNotSent)};{{end}}return fail("transport",ErrTransport)}
  {{if .Tracing}}status=response.StatusCode{{end}}
  defer response.Body.Close()
+ {{- if .Partner}}
+ // A partner's answer: a 3xx status is refused, and at most MaxPartnerResponseBytes of the body are read; the rest
+ // is discarded with the connection (ST-SUP-RC36-OC05). A stream keeps the rules below.
+ if consume==nil{
+ if response.StatusCode>=300 && response.StatusCode<400{return fail("redirect",ErrRedirect)}
+ partnerData,err:=io.ReadAll(io.LimitReader(response.Body,MaxPartnerResponseBytes))
+ if err!=nil{if ctx.Err()==nil{return fail("response",ErrTransport)}}
+ if err:=ctx.Err();err!=nil{if errors.Is(err,context.DeadlineExceeded){return fail("deadline",ErrDeadline)};return fail("canceled",errors.New("HTTP service request canceled"))}
+ {{if .Tracing}}kind=""{{end}}
+ return Response{StatusCode:response.StatusCode,Header:response.Header.Clone(),Body:partnerData},nil
+ }
+ {{- end}}
  if response.StatusCode==http.StatusNotModified && method!=http.MethodGet && method!=http.MethodHead{return fail("response",errors.New("unexpected HTTP cache response"))}
  if response.StatusCode>=300 && response.StatusCode<400 && response.StatusCode!=http.StatusNotModified{return fail("redirect",errors.New("HTTP service redirect is forbidden"))}
  if consume!=nil && response.StatusCode==http.StatusOK{
