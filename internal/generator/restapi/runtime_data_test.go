@@ -408,7 +408,7 @@ func newCrudProject(t *testing.T, ctx gen.Context, files map[string][]byte) *cru
 		t.Fatal(err)
 	}
 	p.write("go.sum", sums)
-	p.write("go.mod", []byte("module "+ctx.ModuleName+"\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.216.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
+	p.write("go.mod", []byte("module "+ctx.ModuleName+"\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.217.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	return p
@@ -838,6 +838,8 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC37-T10 A NULL timestamp is absent from the answer, and each timestamp is answered in UTC",
 	"ST-SUP-RC20-OC37-T14 A create or an update that leaves out a field with a default stores the default",
 	"ST-SUP-RC20-OC50-T01 A create or an update that breaks a unique key answers 409 that names the key and no value",
+	"ST-SUP-RC32-OC30-T01 A create that breaks a unique key puts no row value into a log, a metric, a probe or the answer",
+	"ST-SUP-RC20-OC58-T01 A read by an ID that is not a UUID and a list with refused parameters put no request value into a log, a metric, a probe or the answer",
 	"ST-SUP-RC20-OC37-T12 An optional field that is NULL is absent from the answer, and an empty or false value is answered",
 	"ST-SUP-RC20-OC06-T03 A create, its replay, a read, a list, an update and a patch answer an int64 above 2^53 and the int64 bounds exactly",
 	"ST-SUP-RC28-OC01-T06 A secret jsonb field reaches neither the audit rows, the answer nor the stored response",

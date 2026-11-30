@@ -156,6 +156,11 @@ func TestGitCommandsTurnOffMaintenance(t *testing.T) {
 				t.Errorf("the scan names %d faults, not 1, in the plant %q: %v", len(faults), name, faults)
 			}
 		}
+		// A file that does not parse can hold any git command, so the scan names it as a fault (security review sec-56,
+		// L1).
+		if faults := gitMaintenanceFaults(map[string][]byte{"p/bad_test.go": []byte("package p\nfunc (")}); len(faults) != 1 {
+			t.Errorf("the scan names %d faults, not 1, in a file that does not parse: %v", len(faults), faults)
+		}
 		for name, body := range map[string]string{
 			"a helper":             gitMaintenanceDefinition + "\nfunc git(args ...string) { _ = exec.Command(\"git\", slices.Concat(noMaintenance, args)...).Run() }",
 			"a context and a path": gitMaintenanceDefinition + "\nfunc f(args []string) { _ = exec.CommandContext(context.Background(), \"/usr/bin/git\", slices.Concat(noMaintenance, args)...).Run() }",

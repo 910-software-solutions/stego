@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,7 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 		// The same characters encoded, and a '@' in the query, are a valid URL.
 		encoded := *target
 		encoded.User = url.UserPassword(target.User.Username(), privateMarker+"/@")
+		encoded.RawQuery = strings.TrimPrefix(encoded.RawQuery+"&application_name=a@b", "&")
 		if err := privateValueRun(t, encoded.String(), 15*time.Second); err == nil || err.Error() != "database connection failed: SQLSTATE 28P01" {
 			t.Errorf("the open with the encoded password gave %v, want the refusal of the password", err)
 		}
@@ -91,18 +93,19 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 	t.Run("a server that names the database in its refusal", func(t *testing.T) {
 		// A server whose pg_hba.conf names its databases refuses another database with SQLSTATE 28000 and a message
 		// that names the user and the database (security review sec-46b, N2). The stand-in answers so; the real server
-		// refuses a database that it does not have with 3D000 and a message that names it. The database name stands
-		// for a password that the URL moved there.
+		// refuses a database that it does not have with 3D000 and a message that names it, or with 28000 when its
+		// pg_hba.conf names its databases (security review sec-46c, L2). The database name stands for a password that
+		// the URL moved there.
 		hba := privateServer(t, func(conn net.Conn, settings map[string]string) {
 			privateRefusal(conn, "28000", fmt.Sprintf("no pg_hba.conf entry for host \"127.0.0.1\", user %q, database %q, no encryption", settings["user"], settings["database"]))
 		})
-		for address, code := range map[string]string{hba: "28000", target.Host: "3D000"} {
+		for address, codes := range map[string][]string{hba: {"28000"}, target.Host: {"3D000", "28000"}} {
 			named := *target
 			named.Host, named.Path = address, "/"+privateMarker
 			err := privateValueRun(t, named.String(), 15*time.Second)
 			var answer *pgconn.PgError
-			if !errors.As(err, &answer) || answer.Code != code || err.Error() != "database connection failed: SQLSTATE "+code {
-				t.Errorf("the open gave %v, want the refusal with SQLSTATE %s", err, code)
+			if !errors.As(err, &answer) || !slices.Contains(codes, answer.Code) || err.Error() != "database connection failed: SQLSTATE "+answer.Code {
+				t.Errorf("the open gave %v, want the refusal with SQLSTATE %s", err, strings.Join(codes, " or "))
 			}
 		}
 	})
