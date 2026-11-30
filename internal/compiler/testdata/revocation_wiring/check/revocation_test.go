@@ -888,10 +888,18 @@ func TestRevocationWiring(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC29-OC19-T03 A request over the waiter limit is answered at once", func(t *testing.T) {
-		// The waiter limit is 3 and the limit of a tenant 2, and no relay runs.
-		held := s.waits(t, paths, alice, alice)
+		// The waiter limit is 3 and the limit of a tenant 2, and no relay runs. The waits of one caller for one
+		// revocation share one place (decision ST-SUP-Q238 (c)), so each wait of alice names its own revocation.
+		_, created := s.create(t, alice, "k-oc19-3b")
+		second := location(t, created)
+		_, created = s.create(t, alice, "k-oc19-3c")
+		third := location(t, created)
+		held := make(chan reply, 2)
+		for _, path := range []string{paths["t1/"+alice.subject], second} {
+			go func() { held <- s.do(t, &alice, http.MethodGet, path, "", "Prefer", "wait=5") }()
+		}
 		time.Sleep(300 * time.Millisecond)
-		over := s.do(t, &alice, http.MethodGet, paths["t1/"+alice.subject], "", "Prefer", "wait=5")
+		over := s.do(t, &alice, http.MethodGet, third, "", "Prefer", "wait=5")
 		if over.took > time.Second || over.header.Get("Preference-Applied") != "" || over.state(t) != "pending" {
 			t.Fatalf("a third wait of tenant t1 answered %v %s after %s, want pending at once with no Preference-Applied", over.header, over.body, over.took)
 		}
@@ -1114,14 +1122,17 @@ func TestRevocationWiring(t *testing.T) {
 			t.Fatalf("a waited read of a missing document answered %d %v %s after %s; the waited read of the denied document %d %v %s after %s; want the same answer after the cap of 3 s",
 				missing.code, missing.header, missing.body, missing.took, waited.code, waited.header, waited.body, waited.took)
 		}
-		// Two reads of tenant t1 hold its 2 places, so a status wait of t1 answers at once.
+		// Two reads of tenant t1 hold its 2 places, so a status wait of t1 answers at once. The waits of one caller
+		// for one revocation share one place (decision ST-SUP-Q238 (c)), so each read names its own revocation.
 		_, created = s.create(t, alice, "k-oc42-2d")
 		own := location(t, created)
+		_, created = s.create(t, alice, "k-oc42-2e")
+		own2 := location(t, created)
 		mine := basePath + "/documents/" + shown
 		reads := make(chan reply, 2)
-		for range 2 {
+		for _, after := range []string{own, own2} {
 			go func() {
-				reads <- s.do(t, &alice, http.MethodGet, mine, "", authz.RevocationAfterHeader, own, "Prefer", "wait=5")
+				reads <- s.do(t, &alice, http.MethodGet, mine, "", authz.RevocationAfterHeader, after, "Prefer", "wait=5")
 			}()
 		}
 		time.Sleep(300 * time.Millisecond)
@@ -1134,12 +1145,22 @@ func TestRevocationWiring(t *testing.T) {
 				t.Fatalf("a held read answered %d %v after %s, want 200 pending after the cap of 3 s", r.code, r.header, r.took)
 			}
 		}
-		// Two status waits of t1 hold its places, so a read that names the revocation answers at once.
-		statuses := s.waits(t, map[string]string{"t1/" + alice.subject: own}, alice, alice)
+		// Two status waits of t1 hold its places, so a read that names a pending revocation answers at once: 503
+		// revocation_pending with Retry-After: 1, never the read that does not yet show the write (decision
+		// ST-SUP-Q238 (b)).
+		statuses := make(chan reply, 2)
+		for _, path := range []string{own, own2} {
+			go func() { statuses <- s.do(t, &alice, http.MethodGet, path, "", "Prefer", "wait=5") }()
+		}
 		time.Sleep(300 * time.Millisecond)
 		overRead := s.do(t, &alice, http.MethodGet, mine, "", authz.RevocationAfterHeader, own, "Prefer", "wait=5")
-		if overRead.code != http.StatusOK || overRead.took > time.Second || overRead.header.Get(authz.RevocationHeader) != "pending" {
-			t.Fatalf("a read while two status waits hold the places of t1 answered %d %v after %s, want 200 pending at once", overRead.code, overRead.header, overRead.took)
+		var problem struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(overRead.body, &problem)
+		if overRead.code != http.StatusServiceUnavailable || overRead.took > time.Second || overRead.header.Get(authz.RevocationHeader) != "pending" ||
+			overRead.header.Get("Retry-After") != "1" || problem.Code != "revocation_pending" {
+			t.Fatalf("a read while two status waits hold the places of t1 answered %d %v %s after %s, want 503 revocation_pending at once with Retry-After: 1 and Authz-Revocation: pending", overRead.code, overRead.header, overRead.body, overRead.took)
 		}
 		for range 2 {
 			if r := <-statuses; r.took < 2500*time.Millisecond {
@@ -1149,6 +1170,7 @@ func TestRevocationWiring(t *testing.T) {
 		stop = s.startRelay(t)
 		s.complete(t, bob, pending)
 		s.complete(t, alice, own)
+		s.complete(t, alice, own2)
 		stop()
 	})
 
