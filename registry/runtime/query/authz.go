@@ -108,16 +108,22 @@ type ListRequest struct {
 	Limit int
 	After Cursor
 	Order []OrderBy
-	// Where keeps only the rows whose declared fields equal the given values, all of them (ST-SUP-RP11-LC20). Each
-	// field is a column of the entity's Spec and each value goes to the statement as a parameter, never as text.
+	// Where keeps only the rows whose declared fields equal the given values, or start with them for a prefix
+	// condition, all of them (ST-SUP-RP11-LC20, ST-SUP-RP11-LC25). Each field is a column of the entity's Spec and
+	// each value goes to the statement as a parameter, never as text.
 	Where []Equal
 }
 
 // Equal is one condition of the filter of a list: the column Field of the entity's Spec equals Value. Value is a
 // string, a bool, an int, int32 or int64, or a float64; NULL matches no condition.
+//
+// With Prefix true the condition is a prefix condition (ST-SUP-RP11-LC25): Value is a text that is not empty, and
+// the column, in lower case, starts with it in lower case. Each \, % and _ of the text matches only itself. The
+// column is a text column: List refuses a prefix condition on a column whose declared type (Spec.Types) is another.
 type Equal struct {
-	Field string
-	Value any
+	Field  string
+	Value  any
+	Prefix bool
 }
 
 // MaxFilter is the most conditions of the filter of a list.
@@ -139,6 +145,12 @@ func (e *entity) checkFilter(where []Equal) error {
 			return fmt.Errorf("%w: the field %s of %s is out of the search, and a list does not filter on it", ErrBadRequest, w.Field, e.spec.Name)
 		}
 		seen[w.Field] = true
+		if w.Prefix {
+			v, ok := w.Value.(string)
+			if !ok || v == "" || (e.spec.Types[w.Field] != "" && e.spec.Types[w.Field] != ColumnText) {
+				return fmt.Errorf("%w: the prefix condition on the field %s of %s needs a text field and a text that is not empty", ErrBadRequest, w.Field, e.spec.Name)
+			}
+		}
 		switch v := w.Value.(type) {
 		case string:
 			if strings.ContainsRune(v, 0) {
@@ -162,6 +174,11 @@ func filterDigest(where []Equal) string {
 	slices.SortFunc(sorted, func(a, b Equal) int { return strings.Compare(a.Field, b.Field) })
 	h := sha256.New()
 	for _, w := range sorted {
+		// A prefix condition starts with ^, and an equal one with a digit, so the two never give one digest
+		// (ST-SUP-RP11-LC25); the digest of an equal filter is the one of the versions before the prefix.
+		if w.Prefix {
+			h.Write([]byte("^"))
+		}
 		fmt.Fprintf(h, "%d:%s%d:%T%d:%v", len(w.Field), w.Field, len(fmt.Sprintf("%T", w.Value)), w.Value, len(fmt.Sprint(w.Value)), w.Value)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -172,11 +189,19 @@ const padKey = "00000000-0000-0000-0000-000000000000"
 
 // filterSQL gives the predicate of a filter, " AND field = $n" for each condition, with its parameters numbered from
 // first, and the values; with keys that are not nil, also " AND key = ANY($n)", so only the rows of those keys are
-// read (ST-SUP-RP11-LC20).
+// read (ST-SUP-RP11-LC20). A prefix condition is " AND lower(field) LIKE (lower($n::text) || '%') ESCAPE '\'", whose
+// value is the text with each \, % and _ escaped (ST-SUP-RP11-LC25): no SQL is made of the text, and the pattern is
+// a constant of the plan, so an index of lower(field) text_pattern_ops serves it.
 func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []any) {
 	var b strings.Builder
 	args := make([]any, 0, len(where)+1)
 	for i, w := range where {
+		if w.Prefix {
+			fmt.Fprintf(&b, " AND lower(%s) LIKE (lower($%d::text) || '%%') ESCAPE '\\'", w.Field, first+i)
+			text, _ := w.Value.(string)
+			args = append(args, likeEscaper.Replace(text))
+			continue
+		}
 		fmt.Fprintf(&b, " AND %s = $%d", w.Field, first+i)
 		args = append(args, w.Value)
 	}
@@ -186,6 +211,9 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 	}
 	return b.String(), args
 }
+
+// likeEscaper escapes the LIKE wildcards % and _ and the escape character \ of a prefix text (ST-SUP-RP11-LC25).
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // MaxSearchKeys is the most keys that an ordered list of an entity of small expected cardinality takes from the
 // resource search (ST-SUP-RP11-LC20).
