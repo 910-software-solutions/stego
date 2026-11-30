@@ -171,6 +171,12 @@ func TestCommandService(t *testing.T) {
 	t.Run("ST-SUP-RC29-OC05-T01 Create, update and delete each enqueue the declared tuples", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC05-T01") })
 	t.Run("ST-SUP-RC29-OC05-T02 The tuples commit and roll back with the row", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC05-T02") })
 	t.Run("ST-SUP-RC29-OC05-T03 The tuples of a row join the transaction's revocation", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC05-T03") })
+	t.Run("ST-SUP-RC29-OC09-T01 The command handle gives the fill the tenant, the subject and an authz handle", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC09-T01") })
+	t.Run("ST-SUP-RC29-OC09-T02 The fill's Evaluate decides at the row's consistency floor", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC09-T02") })
+	t.Run("ST-SUP-RC29-OC09-T03 The fill's Evaluate uses the service floor when it is fresher", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC09-T03") })
+	t.Run("ST-SUP-RC29-OC10-T01 Relate and Unrelate enqueue in the current transaction and write nothing to the provider", func(t *testing.T) {
+		runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC10-T01")
+	})
 	t.Run("ST-SUP-RC32-OC06-T01 A denied command answers 404 and does not call the fill", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC06-T01") })
 	t.Run("ST-SUP-RC32-OC06-T02 A write under a parent that the principal may not act on is refused", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC06-T02") })
 	t.Run("ST-SUP-RC32-OC07-T01 A committed, a denied and a failed command each leave one command audit row", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC07-T01") })
@@ -179,6 +185,7 @@ func TestCommandService(t *testing.T) {
 	t.Run("ST-SUP-RC32-OC09-T01 A command fill's error text reaches no response, audit row or completion log", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC09-T01") })
 	t.Run("ST-SUP-RC32-OC10-T01 A command that loses a conflict gets 409 conflict, an audit row, and runs again on a retry with the same key", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC10-T01") })
 	t.Run("ST-SUP-RC32-OC11-T01 HTTP and gRPC take one request message", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC11-T01") })
+	t.Run("ST-SUP-RC29-OC08-T02 A fill's tuple reaches the provider only through the relay", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC08-T02") })
 	t.Run("ST-SUP-RC32-OC16-T02 A command fill reads its generated list with a parameter, also after an added column", func(t *testing.T) {
 		runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC16-T02")
 	})
