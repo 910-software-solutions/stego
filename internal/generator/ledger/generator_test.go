@@ -47,7 +47,9 @@ func every(n int64) *int64 { return &n }
 // walletContext is the declaration of the RC31 test records: a transactional service with the ledger entity Wallet
 // (currency EUR, transfer codes topup and purchase, two phase, pending timeout 15m, snapshot every 3, and the
 // accounts customer_wallet (normal credit, minimum balance 0), settlement (normal debit, hot) and fees (normal
-// credit, no minimum)), and the collection wallets over it with create, post and read. A second ledger entity,
+// credit, no minimum)), the resource type wallet with the permissions of ST-DECL-TD04 (create public, post, void and
+// reverse on edit, read and list on view), customer_wallet owned by customer, and the collection wallets over it
+// with create, post and read. A second ledger entity,
 // Loyalty in USD with the transfer code earn, is the second ledger of ST-SUP-RC31-OC01-T01, so the tables shared by
 // two ledgers are seen. The data entity Customer holds a money field, credit, as type money in EUR.
 func walletContext(t *testing.T) gen.Context {
@@ -62,11 +64,11 @@ func walletContext(t *testing.T) gen.Context {
 		ServiceName:     "wallets",
 		ComponentConfig: map[string]any{},
 		Entities: []types.Entity{
-			{Name: "Wallet", Kind: types.EntityKindLedger, Ledger: &types.Ledger{
+			{Name: "Wallet", Kind: types.EntityKindLedger, EntityAuthorization: walletAuthorization(), Ledger: &types.Ledger{
 				Currency: types.Currencies{"EUR"}, TransferCodes: []string{"topup", "purchase"}, TwoPhase: yes(),
 				PendingTimeout: "15m", SnapshotEvery: every(3),
 				Accounts: []types.LedgerAccount{
-					{Name: "customer_wallet", Normal: "credit", MinBalance: &types.Money{Amount: types.MinorUnits{Text: "0", Whole: true}, Currency: "EUR"}},
+					{Name: "customer_wallet", Normal: "credit", Owner: "customer", MinBalance: &types.Money{Amount: types.MinorUnits{Text: "0", Whole: true}, Currency: "EUR"}},
 					{Name: "settlement", Normal: "debit", Hot: true},
 					{Name: "fees", Normal: "credit"},
 				}}},
@@ -85,6 +87,14 @@ func walletContext(t *testing.T) gen.Context {
 			{Name: "customers", Entity: "Customer", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate, types.OpDelete}},
 		},
 	}
+}
+
+// walletAuthorization is the resource type and the permissions of the ledger entity Wallet of ST-DECL-TD04.
+func walletAuthorization() types.EntityAuthorization {
+	return types.EntityAuthorization{ResourceType: "wallet", Permissions: map[types.Operation]string{
+		types.OpCreate: types.PermissionPublic, types.OpPost: "edit", types.OpVoid: "edit", types.OpReverse: "edit",
+		types.OpRead: "view", types.OpList: "view"},
+		PublicReasons: map[types.Operation]string{types.OpCreate: "a new transfer has no resource to decide on before it exists"}}
 }
 
 func generate(t *testing.T, ctx gen.Context) ([]gen.File, *gen.Wiring) {
@@ -155,6 +165,70 @@ func TestGenerator(t *testing.T) {
 						t.Fatalf("%s holds an SQL write %q in %q", f.Path, m, lit)
 					}
 				}
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC31-OC01-T04 Two long account codes with one long common prefix get two constraint names of at most 63 bytes", func(t *testing.T) {
+		ctx := walletContext(t)
+		prefix := "customer_wallet_ledger_account_with_a_rather_long_common_prefix"
+		minimum := &types.Money{Amount: types.MinorUnits{Text: "0", Whole: true}, Currency: "EUR"}
+		ctx.Entities[0].Ledger.Accounts = append(ctx.Entities[0].Ledger.Accounts,
+			types.LedgerAccount{Name: prefix[:61] + "_a", Normal: "credit", MinBalance: minimum},
+			types.LedgerAccount{Name: prefix[:61] + "_b", Normal: "credit", MinBalance: minimum})
+		files, _ := generate(t, ctx)
+		names := regexp.MustCompile(`ADD CONSTRAINT (\S+) CHECK`).FindAllStringSubmatch(emitted(t, files, "ledger.go"), -1)
+		if len(names) != 4 {
+			t.Fatalf("the migration adds %d constraints, want 4: the codes, customer_wallet and the two long codes", len(names))
+		}
+		seen := map[string]bool{}
+		for _, m := range names {
+			name := m[1]
+			if len(name) > 63 {
+				t.Fatalf("the constraint name %s has %d bytes; PostgreSQL cuts a name after 63", name, len(name))
+			}
+			if seen[name] {
+				t.Fatalf("two constraints have the name %s, so the migration fails with 42710", name)
+			}
+			seen[name] = true
+		}
+		// A short name stays the readable one.
+		if !seen["accounts_wallet_customer_wallet_min_balance"] {
+			t.Fatalf("the constraint names %v do not hold accounts_wallet_customer_wallet_min_balance", seen)
+		}
+	})
+
+	t.Run("ST-SUP-RC31-OC09-T04 A path prefix that is not plain path segments is refused at generation", func(t *testing.T) {
+		for _, prefix := range []string{"/{id}", "/api/{version}", "/api v1", "/api/../admin", "/api//v1", "/API", "/api/v1/*", "GET /x"} {
+			ctx := walletContext(t)
+			ctx.Collections[0].PathPrefix = prefix
+			refused(t, ctx, "wallets", prefix)
+		}
+		ctx := walletContext(t)
+		ctx.Collections[0].PathPrefix = "/api/v1/"
+		files, _ := generate(t, ctx)
+		if text := emitted(t, files, "http.go"); !strings.Contains(text, `"POST /api/v1/wallets"`) {
+			t.Fatal("the prefix /api/v1/ does not give the pattern POST /api/v1/wallets")
+		}
+	})
+
+	t.Run("ST-SUP-RC31-OC13-T03 A ledger operation whose permission the entity does not state is refused at generation", func(t *testing.T) {
+		ctx := walletContext(t)
+		delete(ctx.Entities[0].Permissions, types.OpPost)
+		refused(t, ctx, "wallets", "post", "Wallet", "permission")
+		ctx = walletContext(t)
+		ctx.Entities[0].Permissions[types.OpRead] = "view or edit"
+		refused(t, ctx, "Wallet", `"view or edit"`)
+		// Each endpoint names its rule: the permission of its operation, or none for the public create.
+		files, _ := generate(t, walletContext(t))
+		text := emitted(t, files, "http.go")
+		for _, want := range []string{
+			`mux.HandleFunc("POST /wallets", createHandler(db, auth, WalletLedger, rule{public: true}))`,
+			`mux.HandleFunc("POST /wallets/{id}/post", postHandler(db, auth, WalletLedger, rule{resourceType: "wallet", permission: "edit"}))`,
+			`mux.HandleFunc("GET /wallets/{id}", readHandler(db, auth, WalletLedger, rule{resourceType: "wallet", permission: "view"}))`,
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("http.go does not register %s", want)
 			}
 		}
 	})
@@ -467,8 +541,9 @@ var generatedTests = []string{
 	"ST-SUP-RC31-OC02-T02", "ST-SUP-RC31-OC03-T01", "ST-SUP-RC31-OC03-T02", "ST-SUP-RC31-OC03-T03",
 	"ST-SUP-RC31-OC04-T01", "ST-SUP-RC31-OC04-T02", "ST-SUP-RC31-OC04-T03", "ST-SUP-RC31-OC05-T01",
 	"ST-SUP-RC31-OC05-T02", "ST-SUP-RC31-OC06-T01", "ST-SUP-RC31-OC06-T02", "ST-SUP-RC31-OC07-T01",
-	"ST-SUP-RC31-OC07-T02", "ST-SUP-RC31-OC08-T01", "ST-SUP-RC31-OC08-T02", "ST-SUP-RC31-OC08-T03",
-	"ST-SUP-RC31-OC09-T01", "ST-SUP-RC31-OC12-T01", "ST-SUP-RC31-OC12-T02",
+	"ST-SUP-RC31-OC07-T02", "ST-SUP-RC31-OC07-T03", "ST-SUP-RC31-OC07-T04", "ST-SUP-RC31-OC08-T01",
+	"ST-SUP-RC31-OC08-T02", "ST-SUP-RC31-OC08-T03", "ST-SUP-RC31-OC09-T01", "ST-SUP-RC31-OC09-T03",
+	"ST-SUP-RC31-OC12-T01", "ST-SUP-RC31-OC12-T02", "ST-SUP-RC31-OC13-T01", "ST-SUP-RC31-OC13-T02",
 }
 
 // TestGeneratedLedger builds the generated ledger package against the runtime module and runs the tests of the

@@ -10,7 +10,9 @@ package ledger
 
 import (
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,13 +82,17 @@ type ledgerPlan struct {
 }
 
 type accountPlan struct {
-	Code, Normal string
-	Hot, HasMin  bool
-	Min          int64
+	Code, Normal, Owner string
+	Hot, HasMin         bool
+	Min                 int64
 }
 
+// routePlan is one endpoint: its path pattern, its handler, and the resource type and permission that the ledger
+// entity states for its operation; Public is true for an operation that the entity declares public.
 type routePlan struct {
 	Collection, Entity, Operation, Method, Path, Pattern, Handler string
+	ResourceType, Permission                                      string
+	Public                                                        bool
 }
 
 // ValidateContext refuses a context that the ledger wiring cannot serve, with the same checks as Generate.
@@ -109,7 +115,7 @@ func read(ctx gen.Context) (plan, error) {
 			}
 		}
 	}
-	ledgers := map[string]string{}
+	ledgers := map[string]types.Entity{}
 	ids := map[string]string{}
 	for _, e := range ctx.Entities {
 		if e.Kind != types.EntityKindLedger {
@@ -123,7 +129,7 @@ func read(ctx gen.Context) (plan, error) {
 			return plan{}, fmt.Errorf("ledger: the ledger entities %s and %s have the one ledger ID %s", other, e.Name, l.ID)
 		}
 		ids[l.ID] = e.Name
-		ledgers[e.Name] = l.ID
+		ledgers[e.Name] = e
 		p.Ledgers = append(p.Ledgers, l)
 	}
 	if len(p.Ledgers) == 0 {
@@ -197,7 +203,7 @@ func readLedger(e types.Entity) (ledgerPlan, error) {
 			return ledgerPlan{}, fmt.Errorf("ledger: the ledger entity %s states the account code %s twice", e.Name, a.Name)
 		}
 		seen[a.Name] = true
-		account := accountPlan{Code: a.Name, Hot: a.Hot}
+		account := accountPlan{Code: a.Name, Hot: a.Hot, Owner: a.Owner}
 		switch a.Normal {
 		case "debit":
 			account.Normal = "rtledger.Debit"
@@ -251,19 +257,45 @@ var operationRoutes = map[types.Operation]struct{ method, suffix, handler string
 
 var collectionName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 
+// permissionName is the form of a permission and a resource type of the authorization schema.
+var permissionName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+// pathPrefix checks the path prefix of a collection: lower-case path segments of the form of a collection name,
+// the slashes at its ends ignored, such as /api/v1, so it holds no pattern syntax of the mux, such as {id}, a space,
+// a dot segment or an empty segment (sec-71 F4). It gives the prefix without the slashes at its ends.
+func pathPrefix(c types.Collection) (string, error) {
+	prefix := strings.Trim(c.PathPrefix, "/")
+	if prefix == "" {
+		return "", nil
+	}
+	for _, segment := range strings.Split(prefix, "/") {
+		if !collectionName.MatchString(segment) {
+			return "", fmt.Errorf("ledger: the path prefix %q of the collection %s is not lower-case path segments such as /api/v1", c.PathPrefix, c.Name)
+		}
+	}
+	return prefix, nil
+}
+
 // readRoutes gives the endpoints of the declared operations of each collection over a ledger, and refuses update,
-// delete and every other operation on such a collection, naming the collection and the operation.
-func readRoutes(collections []types.Collection, ledgers map[string]string) ([]routePlan, error) {
+// delete and every other operation on such a collection, naming the collection and the operation. Each endpoint
+// decides the permission that the ledger entity states for its operation (ST-SUP-RC31-OC13), so an operation whose
+// permission the entity does not state is refused too.
+func readRoutes(collections []types.Collection, ledgers map[string]types.Entity) ([]routePlan, error) {
 	var routes []routePlan
 	for _, c := range collections {
-		if _, ok := ledgers[c.Entity]; !ok {
+		e, ok := ledgers[c.Entity]
+		if !ok {
 			continue
 		}
 		if !collectionName.MatchString(c.Name) {
 			return nil, fmt.Errorf("ledger: the collection name %q is not a lower-case path segment", c.Name)
 		}
 		base := "/" + c.Name
-		if prefix := strings.Trim(c.PathPrefix, "/"); prefix != "" {
+		prefix, err := pathPrefix(c)
+		if err != nil {
+			return nil, err
+		}
+		if prefix != "" {
 			base = "/" + prefix + base
 		}
 		for _, op := range c.Operations {
@@ -276,8 +308,19 @@ func readRoutes(collections []types.Collection, ledgers map[string]string) ([]ro
 				continue
 			}
 			r := operationRoutes[op]
-			routes = append(routes, routePlan{Collection: c.Name, Entity: c.Entity, Operation: string(op), Method: r.method,
-				Path: base + r.suffix, Pattern: r.method + " " + base + r.suffix, Handler: r.handler})
+			route := routePlan{Collection: c.Name, Entity: c.Entity, Operation: string(op), Method: r.method,
+				Path: base + r.suffix, Pattern: r.method + " " + base + r.suffix, Handler: r.handler}
+			switch permission := e.Permissions[op]; {
+			case permission == types.PermissionPublic:
+				route.Public = true
+			case permission == "":
+				return nil, fmt.Errorf("ledger: the collection %s declares the operation %s, whose permission the ledger entity %s does not state; each ledger endpoint decides the permission of its operation", c.Name, op, c.Entity)
+			case !permissionName.MatchString(permission) || !permissionName.MatchString(e.ResourceType):
+				return nil, fmt.Errorf("ledger: the ledger entity %s states the permission %q for %s on the resource type %q; each is a lower-case name of the schema", c.Entity, permission, op, e.ResourceType)
+			default:
+				route.ResourceType, route.Permission = e.ResourceType, permission
+			}
+			routes = append(routes, route)
 		}
 	}
 	return routes, nil
@@ -305,11 +348,26 @@ func constraints(ledgers []ledgerPlan) string {
 			if !a.HasMin {
 				continue
 			}
-			fmt.Fprintf(&b, "ALTER TABLE %s.accounts ADD CONSTRAINT accounts_%s_%s_min_balance CHECK (\n  ledger_id <> %s OR code <> %s OR (min_balance IS NOT NULL AND min_balance = %d));\n",
-				schema, l.ID, a.Code, literal(l.ID), literal(a.Code), a.Min)
+			fmt.Fprintf(&b, "ALTER TABLE %s.accounts ADD CONSTRAINT %s CHECK (\n  ledger_id <> %s OR code <> %s OR (min_balance IS NOT NULL AND min_balance = %d));\n",
+				schema, minBalanceName(l.ID, a.Code), literal(l.ID), literal(a.Code), a.Min)
 		}
 	}
 	return b.String()
+}
+
+// maxIdentifier is the most bytes of a PostgreSQL identifier; the server cuts a longer one to this length.
+const maxIdentifier = 63
+
+// minBalanceName is the name of the CHECK constraint that pins the minimum of the account code code of the ledger
+// id: accounts_<id>_<code>_min_balance when that has at most 63 bytes; else accounts_min_balance_ with the first 16
+// hex digits of the SHA-256 of the ledger ID and the code, so two long codes with one long common prefix get two names
+// and PostgreSQL cuts neither (sec-71 F3).
+func minBalanceName(id, code string) string {
+	if name := "accounts_" + id + "_" + code + "_min_balance"; len(name) <= maxIdentifier {
+		return name
+	}
+	sum := sha256.Sum256([]byte(id + "\x00" + code))
+	return "accounts_min_balance_" + hex.EncodeToString(sum[:8])
 }
 
 // Generate emits the ledger wiring package: ledger.go, http.go and openapi.json.

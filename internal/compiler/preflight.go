@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
@@ -410,6 +411,25 @@ func unemittedInvariants(invariants []types.DeclaredInvariant) error {
 		names = append(names, fmt.Sprintf("%s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
 	}
 	return fmt.Errorf("no generator emits a declared invariant yet, so the service would not enforce %s; remove the invariants until a component emits them (ST-STD-TXN-R17)",
+		strings.Join(names, ", "))
+}
+
+// unmountedLedgers refuses, for generation, each entity of kind ledger (ST-SUP-RC31-OC14): the ledger component emits
+// its migration, its endpoints and its jobs, but no service wiring calls them yet, so a generation that went on would
+// give a service with a half-wired ledger: no ledger tables, a plain table of the entity with every write granted to
+// the runtime role, and an access contract that names four tables that no migration creates. The error names each
+// ledger entity, and no file is written.
+func unmountedLedgers(svcDecl *types.ServiceDeclaration) error {
+	var names []string
+	for _, e := range svcDecl.AllEntities() {
+		if e.Kind == types.EntityKindLedger {
+			names = append(names, strconv.Quote(e.Name))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the service does not mount the ledger component yet, so it would hold the ledger entity %s half wired: no ledger tables, no ledger endpoints and no ledger jobs; remove the entities of kind ledger until the service wiring of the ledger lands (ST-SUP-RC31-OC14)",
 		strings.Join(names, ", "))
 }
 

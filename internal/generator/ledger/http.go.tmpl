@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,14 +26,55 @@ var OpenAPI []byte
 // maxBody is the largest request body that an endpoint reads.
 const maxBody = 1 << 16
 
+// Authorizer is the service authorizer as the ledger endpoints decide with it (ST-SUP-RC31-OC13). The service gives
+// one over its authorization runtime, which decides for the principal of the request. tx is the transaction of the
+// request, of the tenant t, in which the endpoint then writes or reads. A deny is false with a nil error; an error
+// answers 500. Either way the endpoint writes nothing.
+type Authorizer interface {
+	// Permitted decides permission, the permission that the ledger entity states for the operation, on the resource
+	// type of the entity in the ledger ledger.
+	Permitted(ctx context.Context, tx *sql.Tx, t tenant.Tenant, resourceType, permission, ledger string) (bool, error)
+	// MayDebit decides whether the principal may move money out of the account of the ledger whose ID is account and
+	// whose account code is code; owner is the entity that the declaration states owns an account of that code, or
+	// empty when it states none.
+	MayDebit(ctx context.Context, tx *sql.Tx, t tenant.Tenant, ledger, account, code, owner string) (bool, error)
+}
+
+// ErrNoAuthorizer is the error of Routes without an authorizer: no ledger endpoint is served undecided.
+var ErrNoAuthorizer = errors.New("ledger: the ledger endpoints need the service authorizer")
+
+// errDenied is a deny of the authorizer. It answers 404 with the text of a transfer or an account that is not in the
+// ledger, as the endpoints of rest-api answer a deny, so the answer does not tell that the resource exists.
+var errDenied = errors.New("ledger: denied")
+
+// rule is what an endpoint decides before it reads or writes: the permission that the ledger entity states for its
+// operation on the resource type of the entity, or nothing for an operation the entity declares public.
+type rule struct {
+	public                   bool
+	resourceType, permission string
+}
+
+// owners is the entity that owns an account of each account code that states an owner, by ledger ID.
+var owners = map[string]map[string]string{
+{{- range .Ledgers}}
+	{{.Entity}}Ledger: { {{- range .Accounts}}{{if .Owner}}{{printf "%q" .Code}}: {{printf "%q" .Owner}}, {{end}}{{end -}} },
+{{- end}}
+}
+
 // Routes registers on mux the endpoints of the declared operations of each collection over a ledger, and no other
 // (ST-SUP-RC31-OC09): create posts or pends a transfer, post posts a pending transfer, void voids one, reverse reverses
 // a posted transfer, read reads one transfer and list lists the transfers of the ledger. No endpoint updates or
-// deletes. db is the runtime role's pool; the tenant of each request is the one of its context.
-func Routes(mux *http.ServeMux, db *sql.DB) {
+// deletes. db is the runtime role's pool; the tenant of each request is the one of its context. Each endpoint first
+// decides with auth the permission of its operation and, for a write, each account it moves money out of
+// (ST-SUP-RC31-OC13); without auth Routes registers nothing and returns ErrNoAuthorizer.
+func Routes(mux *http.ServeMux, db *sql.DB, auth Authorizer) error {
+	if auth == nil {
+		return ErrNoAuthorizer
+	}
 {{- range .Routes}}
-	mux.HandleFunc({{printf "%q" .Pattern}}, {{.Handler}}(db, {{.Entity}}Ledger))
+	mux.HandleFunc({{printf "%q" .Pattern}}, {{.Handler}}(db, auth, {{.Entity}}Ledger, rule{ {{- if .Public}}public: true{{else}}resourceType: {{printf "%q" .ResourceType}}, permission: {{printf "%q" .Permission}}{{end -}} }))
 {{- end}}
+	return nil
 }
 
 // EntryBody is one entry of a transfer in a request or an answer: amount is integer minor units of currency.
@@ -101,17 +143,33 @@ func problem(w http.ResponseWriter, status int, reason string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "title": http.StatusText(status), "detail": reason})
 }
 
+// conflicts are the fixed text of the answer 409 of each state error of the runtime ledger. The answer is never the
+// text of the error, because the database raises the error when two requests race, and its text then holds the
+// database message (sec-71 F2).
+var conflicts = []struct {
+	err    error
+	reason string
+}{
+	{rtledger.ErrAlreadyPosted, "already_posted: the pending transfer is posted already"},
+	{rtledger.ErrAlreadyVoided, "already_voided: the pending transfer is voided already"},
+	{rtledger.ErrExpired, "expired: the pending transfer is expired"},
+	{rtledger.ErrAlreadyReversed, "the transfer is reversed already"},
+	{rtledger.ErrNotPosted, "the transfer is not posted"},
+}
+
 // failure maps an error of the runtime ledger to its answer.
 func failure(w http.ResponseWriter, err error) {
+	for _, c := range conflicts {
+		if errors.Is(err, c.err) {
+			problem(w, http.StatusConflict, c.reason)
+			return
+		}
+	}
 	switch {
-	case errors.Is(err, rtledger.ErrNotFound):
+	case errors.Is(err, rtledger.ErrNotFound), errors.Is(err, errDenied):
 		problem(w, http.StatusNotFound, "the transfer or the account is not in the ledger")
 	case errors.Is(err, rtledger.ErrKeyReused):
 		problem(w, http.StatusConflict, "the idempotency key names a transfer of another body")
-	case errors.Is(err, rtledger.ErrAlreadyPosted), errors.Is(err, rtledger.ErrAlreadyVoided),
-		errors.Is(err, rtledger.ErrAlreadyReversed), errors.Is(err, rtledger.ErrNotPosted),
-		errors.Is(err, rtledger.ErrExpired):
-		problem(w, http.StatusConflict, strings.TrimPrefix(err.Error(), "ledger: "))
 	case errors.Is(err, rtledger.ErrInvalid), errors.Is(err, rtledger.ErrBelowMinimum),
 		errors.Is(err, rtledger.ErrExceedsPending):
 		problem(w, http.StatusUnprocessableEntity, "the transfer is not valid: "+reasonOf(err))
@@ -137,15 +195,96 @@ func decode(r *http.Request, into any) error {
 	return dec.Decode(into)
 }
 
-// run runs fn with the port of the ledger id in a transaction of the request's tenant, and answers its transfer.
-func run(w http.ResponseWriter, r *http.Request, db *sql.DB, id string, status int, fn func(context.Context, Port) (rtledger.Transfer, error)) {
+// permitted decides the rule of an endpoint for the request: nothing for a public operation, else the permission
+// on the resource type. A deny is errDenied.
+func permitted(ctx context.Context, auth Authorizer, tx *sql.Tx, t tenant.Tenant, id string, rl rule) error {
+	if rl.public {
+		return nil
+	}
+	ok, err := auth.Permitted(ctx, tx, t, rl.resourceType, rl.permission, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errDenied
+	}
+	return nil
+}
+
+// selectCode reads the account code of an account of the tenant in a ledger. It only reads.
+const selectCode = `SELECT code FROM ` + Schema + `.accounts WHERE tenant_id = $1 AND ledger_id = $2 AND id = $3`
+
+// mayDebit decides each account of accounts, which the request moves money out of, with the owner of its account
+// code. An account that is not in the ledger is a deny too. A deny is errDenied.
+func mayDebit(ctx context.Context, auth Authorizer, tx *sql.Tx, t tenant.Tenant, id string, accounts []string) error {
+	for _, account := range accounts {
+		var code string
+		if err := tx.QueryRowContext(ctx, selectCode, t.ID(), id, account).Scan(&code); errors.Is(err, sql.ErrNoRows) {
+			return errDenied
+		} else if err != nil {
+			return err
+		}
+		ok, err := auth.MayDebit(ctx, tx, t, id, account, code, owners[id][code])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errDenied
+		}
+	}
+	return nil
+}
+
+// sideOf gives the accounts of the entries of side, each once, in the order of the entries.
+func sideOf(entries []rtledger.Entry, side rtledger.Side) []string {
+	var out []string
+	for _, e := range entries {
+		if e.Side == side && !slices.Contains(out, e.Account) {
+			out = append(out, e.Account)
+		}
+	}
+	return out
+}
+
+// debitedBy gives the accounts that a settle of the transfer transferID moves money out of: the debited accounts of
+// the pending transfer for a post or a void, and the credited accounts of the posted transfer for a reverse, whose
+// entries are the opposite ones. A transfer that is not in the ledger is ErrNotFound.
+func debitedBy(transferID string, side rtledger.Side) func(context.Context, *sql.Tx, tenant.Tenant, string) ([]string, error) {
+	return func(ctx context.Context, tx *sql.Tx, t tenant.Tenant, id string) ([]string, error) {
+		ledgers, err := Ledgers()
+		if err != nil {
+			return nil, err
+		}
+		transfer, err := ledgers[id].Get(ctx, tx, t, transferID)
+		if err != nil {
+			return nil, err
+		}
+		return sideOf(transfer.Entries, side), nil
+	}
+}
+
+// run decides the rule of the endpoint and each account that debited gives, then runs fn with the port of the ledger
+// id, all in one transaction of the request's tenant, and answers its transfer. A deny or a refusal rolls the
+// transaction back, so nothing is written.
+func run(w http.ResponseWriter, r *http.Request, db *sql.DB, auth Authorizer, id string, rl rule, status int,
+	debited func(context.Context, *sql.Tx, tenant.Tenant, string) ([]string, error), fn func(context.Context, Port) (rtledger.Transfer, error)) {
 	t, err := tenant.FromContext(r.Context())
 	if err != nil {
 		problem(w, http.StatusUnauthorized, "the request has no tenant")
 		return
 	}
 	var out rtledger.Transfer
-	err = InTenant(r.Context(), db, t, func(p Ports) error {
+	err = inTenant(r.Context(), db, t, func(tx *sql.Tx, p Ports) error {
+		if err := permitted(r.Context(), auth, tx, t, id, rl); err != nil {
+			return err
+		}
+		accounts, err := debited(r.Context(), tx, t, id)
+		if err != nil {
+			return err
+		}
+		if err := mayDebit(r.Context(), auth, tx, t, id, accounts); err != nil {
+			return err
+		}
 		port, err := portOf(p, id)
 		if err != nil {
 			return err
@@ -163,6 +302,24 @@ func run(w http.ResponseWriter, r *http.Request, db *sql.DB, id string, status i
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(transferBody(out))
+}
+
+// inTenant is InTenant with the transaction given to fn too, for the decisions of the authorizer; a slot fill gets
+// InTenant, which gives it no transaction.
+func inTenant(ctx context.Context, db *sql.DB, t tenant.Tenant, fn func(*sql.Tx, Ports) error) error {
+	tx, err := tenant.Begin(ctx, db, t, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	ports, err := BindAll(tx, t)
+	if err == nil {
+		err = fn(tx, ports)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tenant.Commit(ctx, tx, t)
 }
 
 // portOf gives the port of the ledger id among ports.
@@ -189,7 +346,7 @@ func entriesOf(in []EntryBody) ([]rtledger.Entry, error) {
 }
 
 // createHandler posts a transfer, or pends it when the body says pending.
-func createHandler(db *sql.DB, id string) http.HandlerFunc {
+func createHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body CreateBody
 		if err := decode(r, &body); err != nil {
@@ -205,7 +362,10 @@ func createHandler(db *sql.DB, id string) http.HandlerFunc {
 		if body.EffectiveAt != nil {
 			posting.EffectiveAt = *body.EffectiveAt
 		}
-		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+		debited := func(context.Context, *sql.Tx, tenant.Tenant, string) ([]string, error) {
+			return sideOf(entries, rtledger.Debit), nil
+		}
+		run(w, r, db, auth, id, rl, http.StatusCreated, debited, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
 			if body.Pending {
 				return p.Pend(ctx, posting)
 			}
@@ -215,7 +375,7 @@ func createHandler(db *sql.DB, id string) http.HandlerFunc {
 }
 
 // postHandler posts the pending transfer of the path.
-func postHandler(db *sql.DB, id string) http.HandlerFunc {
+func postHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body SettleBody
 		if err := decode(r, &body); err != nil {
@@ -231,49 +391,49 @@ func postHandler(db *sql.DB, id string) http.HandlerFunc {
 			failure(w, errors.Join(rtledger.ErrInvalid, err))
 			return
 		}
-		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+		run(w, r, db, auth, id, rl, http.StatusCreated, debitedBy(r.PathValue("id"), rtledger.Debit), func(ctx context.Context, p Port) (rtledger.Transfer, error) {
 			return p.PostPending(ctx, r.PathValue("id"), body.IdempotencyKey, amount)
 		})
 	}
 }
 
 // voidHandler voids the pending transfer of the path.
-func voidHandler(db *sql.DB, id string) http.HandlerFunc {
+func voidHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body SettleBody
 		if err := decode(r, &body); err != nil || body.Amount != nil {
 			problem(w, http.StatusBadRequest, "the body is not a void")
 			return
 		}
-		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+		run(w, r, db, auth, id, rl, http.StatusCreated, debitedBy(r.PathValue("id"), rtledger.Debit), func(ctx context.Context, p Port) (rtledger.Transfer, error) {
 			return p.Void(ctx, r.PathValue("id"), body.IdempotencyKey)
 		})
 	}
 }
 
 // reverseHandler reverses the posted transfer of the path.
-func reverseHandler(db *sql.DB, id string) http.HandlerFunc {
+func reverseHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body SettleBody
 		if err := decode(r, &body); err != nil || body.Amount != nil {
 			problem(w, http.StatusBadRequest, "the body is not a reversal")
 			return
 		}
-		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+		run(w, r, db, auth, id, rl, http.StatusCreated, debitedBy(r.PathValue("id"), rtledger.Credit), func(ctx context.Context, p Port) (rtledger.Transfer, error) {
 			return p.Reverse(ctx, r.PathValue("id"), body.IdempotencyKey)
 		})
 	}
 }
 
 // readHandler reads the transfer of the path with its entries.
-func readHandler(db *sql.DB, id string) http.HandlerFunc {
+func readHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t, err := tenant.FromContext(r.Context())
 		if err != nil {
 			problem(w, http.StatusUnauthorized, "the request has no tenant")
 			return
 		}
-		out, err := readTransfer(r.Context(), db, t, id, r.PathValue("id"))
+		out, err := readTransfer(r.Context(), db, auth, t, id, rl, r.PathValue("id"))
 		if err != nil {
 			failure(w, err)
 			return
@@ -283,8 +443,8 @@ func readHandler(db *sql.DB, id string) http.HandlerFunc {
 	}
 }
 
-// readTransfer reads one transfer in a read-only transaction of the tenant.
-func readTransfer(ctx context.Context, db *sql.DB, t tenant.Tenant, id, transferID string) (rtledger.Transfer, error) {
+// readTransfer decides the rule of the read and reads one transfer in a read-only transaction of the tenant.
+func readTransfer(ctx context.Context, db *sql.DB, auth Authorizer, t tenant.Tenant, id string, rl rule, transferID string) (rtledger.Transfer, error) {
 	ledgers, err := Ledgers()
 	if err != nil {
 		return rtledger.Transfer{}, err
@@ -294,6 +454,9 @@ func readTransfer(ctx context.Context, db *sql.DB, t tenant.Tenant, id, transfer
 		return rtledger.Transfer{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := permitted(ctx, auth, tx, t, id, rl); err != nil {
+		return rtledger.Transfer{}, err
+	}
 	return ledgers[id].Get(ctx, tx, t, transferID)
 }
 
@@ -309,7 +472,7 @@ const selectPage = `SELECT id::text FROM ` + Schema + `.transfers WHERE tenant_i
 
 // listHandler lists the transfers of the ledger, one page of at most listPage after the cursor of the query
 // parameter after.
-func listHandler(db *sql.DB, id string) http.HandlerFunc {
+func listHandler(db *sql.DB, auth Authorizer, id string, rl rule) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t, err := tenant.FromContext(r.Context())
 		if err != nil {
@@ -327,6 +490,10 @@ func listHandler(db *sql.DB, id string) http.HandlerFunc {
 			return
 		}
 		defer func() { _ = tx.Rollback() }()
+		if err := permitted(r.Context(), auth, tx, t, id, rl); err != nil {
+			failure(w, err)
+			return
+		}
 		rows, err := tx.QueryContext(r.Context(), selectPage, t.ID(), id, strings.ToLower(r.URL.Query().Get("after")), listPage)
 		if err != nil {
 			failure(w, err)

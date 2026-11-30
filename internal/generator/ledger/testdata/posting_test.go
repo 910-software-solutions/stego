@@ -244,6 +244,63 @@ func TestPosting(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC31-OC07-T03 A post that takes an account below its declared minimum is refused and writes nothing", func(t *testing.T) {
+		f := newFixture(t)
+		f.post("k0", 10)
+		transfers, entries := f.count("transfers"), f.count("entries")
+		_, err := f.spend("k1", 11)
+		if !errors.Is(err, rtledger.ErrBelowMinimum) {
+			t.Fatalf("a post of 11 out of customer_wallet with the balance 10 and the minimum 0: %v, want ErrBelowMinimum", err)
+		}
+		if n, m := f.count("transfers"), f.count("entries"); n != transfers || m != entries {
+			t.Fatalf("the refused post wrote: %d transfers and %d entries, want %d and %d", n, m, transfers, entries)
+		}
+		if b := f.balance("cw"); b != 10 {
+			t.Fatalf("the balance of customer_wallet is %d after the refused post, want 10", b)
+		}
+		// Down to the minimum itself is allowed.
+		if _, err := f.spend("k2", 10); err != nil {
+			t.Fatalf("a post of 10 out of customer_wallet with the balance 10 and the minimum 0: %v, want it posted", err)
+		}
+		if b := f.balance("cw"); b != 0 {
+			t.Fatalf("the balance of customer_wallet is %d, want 0", b)
+		}
+	})
+
+	t.Run("ST-SUP-RC31-OC07-T04 Concurrent posts cannot take an account below its declared minimum", func(t *testing.T) {
+		f := newFixture(t)
+		f.post("k0", 100)
+		const posts = 8
+		start := make(chan struct{})
+		errs := make(chan error, posts)
+		for i := range posts {
+			go func() {
+				<-start
+				_, err := f.spend("k-race-"+string(rune('a'+i)), 30)
+				errs <- err
+			}()
+		}
+		close(start)
+		posted := 0
+		for range posts {
+			switch err := <-errs; {
+			case err == nil:
+				posted++
+			case !errors.Is(err, rtledger.ErrBelowMinimum):
+				t.Fatalf("a concurrent post was refused with %v, want ErrBelowMinimum", err)
+			}
+		}
+		if posted != 3 {
+			t.Fatalf("%d of %d concurrent posts of 30 out of the balance 100 posted, want 3", posted, posts)
+		}
+		if b := f.balance("cw"); b != 10 {
+			t.Fatalf("the balance of customer_wallet is %d after the race, want 10", b)
+		}
+		if n := f.count("transfers"); n != 1+posted {
+			t.Fatalf("%d transfers after the race, want %d", n, 1+posted)
+		}
+	})
+
 	t.Run("ST-SUP-RC31-OC07-T02 A post does not lock a hot account or an account without a limit", func(t *testing.T) {
 		f := newFixture(t)
 		release := f.lock("st", "fe")
@@ -257,6 +314,27 @@ func TestPosting(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the post between settlement and fees while both rows are locked: %v, want it to finish without a wait", err)
 		}
+	})
+}
+
+// balance is the balance of the account of the wallet ledger, read through the emitted port.
+func (f *fixture) balance(account string) int64 {
+	f.t.Helper()
+	var out int64
+	if err := f.ports(func(p Ports) error {
+		m, err := p.Wallet.Balance(f.ctx, account)
+		out = m.Amount()
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+// spend posts n from customer_wallet to fees through the emitted port.
+func (f *fixture) spend(key string, n int64) (rtledgerTransfer, error) {
+	return f.wallet(func(w Port) (rtledgerTransfer, error) {
+		return w.Post(f.ctx, rtledger.Posting{Key: key, Code: "purchase", Entries: []rtledger.Entry{dr("cw", eur(n)), cr("fe", eur(n))}})
 	})
 }
 
