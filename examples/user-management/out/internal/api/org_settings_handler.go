@@ -39,7 +39,7 @@ var orgSettingsUpsertKey = command.Must(command.NewList(data.OrgSettingEntity, c
 
 // orgSettingsSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var orgSettingsSearchFields = map[string]query.FieldKind{"key": query.KindText, "generation": query.KindInt64}
+var orgSettingsSearchFields = map[string]query.FieldKind{"key": query.KindString, "generation": query.KindInt64}
 
 // OrgSettingsHandler serves the collection org-settings on the command and the query runtime (ST-SUP-RC20-OC37): each
 // operation calls the Run of its generated command or query, and the handler holds no store.

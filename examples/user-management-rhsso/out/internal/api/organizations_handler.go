@@ -46,11 +46,11 @@ var organizationsListQuery = mustQuery(query.NewListQuery("list", data.EntityOrg
 
 // organizationsSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var organizationsSearchFields = map[string]query.FieldKind{"name": query.KindText}
+var organizationsSearchFields = map[string]query.FieldKind{"name": query.KindString}
 
 // organizationsUnsearchedFields are the public string fields that a list neither searches nor orders, as they have no
 // search index: each sets searchable: false or has a max_length over 500 (ST-SUP-RC20-OC57).
-var organizationsUnsearchedFields = map[string]query.FieldKind{"description": query.KindText}
+var organizationsUnsearchedFields = map[string]query.FieldKind{"description": query.KindString}
 
 // organizationsCreateFields are the body fields that the fingerprint of a create covers (ST-SUP-RC30-OC03).
 var organizationsCreateFields = []string{"name", "description"}

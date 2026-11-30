@@ -70,7 +70,7 @@ var orgUsersPatchCommand = mustCommand(command.NewCommand(command.CommandSpec[st
 
 // orgUsersSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var orgUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText}
+var orgUsersSearchFields = map[string]query.FieldKind{"email": query.KindString, "display_name": query.KindString, "role": query.KindText}
 
 // orgUsersCreateFields are the body fields that the fingerprint of a create covers (ST-SUP-RC30-OC03).
 var orgUsersCreateFields = []string{"email", "display_name", "role", "org_id", "metadata"}

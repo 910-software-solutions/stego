@@ -20,7 +20,7 @@ var allUsersListQuery = mustQuery(query.NewListQuery("list", data.EntityUserView
 
 // allUsersSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var allUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText}
+var allUsersSearchFields = map[string]query.FieldKind{"email": query.KindString, "display_name": query.KindString, "role": query.KindText}
 
 // AllUsersHandler serves the collection all-users on the command and the query runtime (ST-SUP-RC20-OC37): each
 // operation calls the Run of its generated command or query, and the handler holds no store.
