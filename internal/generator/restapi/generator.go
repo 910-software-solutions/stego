@@ -2818,7 +2818,11 @@ func emitBeforeDeleteSlot(buf *bytes.Buffer, slotsAlias string, param collection
 
 // emitBeforePatchSlot emits code that calls a before_patch slot operator.
 // The before_patch proto has: entity (string), patch_fields (map<string,string>),
-// existing_entity (map<string,string>), and caller (*Identity). The patch handler
+// existing_entity (map<string,string>), caller (*Identity) and cleared_fields
+// (map<string,bool>). A member that the body gives as null clears its optional
+// field (decision ST-SUP-Q243): patch_fields holds it with the value "" and
+// cleared_fields holds it with true, so a gate sees a clear and can refuse it
+// (ST-SUP-RC20-OC15-T09). The patch handler
 // has both the decoded patch request (pointer fields indicating which fields are
 // being modified) and the stored entity, which the fill locked.
 // IMPORTANT: This must be called BEFORE patch fields are applied to the entity
@@ -2826,16 +2830,18 @@ func emitBeforeDeleteSlot(buf *bytes.Buffer, slotsAlias string, param collection
 func emitBeforePatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionSlotParam, entityVarName string, entity types.Entity, patchFields []types.Field, check slotCheck) {
 	fmt.Fprintf(buf, "\tif h.%s != nil {\n", param.FieldName)
 
-	// Build patch_fields map from non-nil patch pointer fields.
-	// Only fields the client actually sent (non-nil pointers) are included.
+	// Build patch_fields map from the members the client sent: each non-nil
+	// patch pointer field, and each optional field that a null clears.
 	// Patch fields are always pointer-typed in the PatchRequest struct, so we
 	// dereference the pointer before converting to string.
 	fmt.Fprintf(buf, "\t\tpatchFieldsMap := map[string]string{}\n")
+	fmt.Fprintf(buf, "\t\tclearedFieldsMap := map[string]bool{}\n")
 	for _, f := range patchFields {
 		goName := toPascalCase(f.Name)
 		goType := fieldTypeToGo(f.Type)
 		fmt.Fprintf(buf, "\t\tif patch.%s != nil {\n", goName)
 		fmt.Fprintf(buf, "\t\t\tpatchFieldsMap[%q] = %s\n", f.Name, patchFieldToStringExpr(goName, goType))
+		emitClearedSlotField(buf, f, "patchFieldsMap")
 		fmt.Fprintf(buf, "\t\t}\n")
 	}
 
@@ -2884,11 +2890,25 @@ func emitBeforePatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionS
 	fmt.Fprintf(buf, "\t\t\tEntity: %q,\n", entity.Name)
 	fmt.Fprintf(buf, "\t\t\tPatchFields: patchFieldsMap,\n")
 	fmt.Fprintf(buf, "\t\t\tExistingEntity: existingEntityMap,\n")
+	fmt.Fprintf(buf, "\t\t\tClearedFields: clearedFieldsMap,\n")
 	if param.HasCaller {
 		emitCallerField(buf)
 	}
 	fmt.Fprintf(buf, "\t\t}\n")
 	check(buf, param.FieldName)
+}
+
+// emitClearedSlotField continues the if of a non-nil patch pointer of an optional field with the branch of a
+// member that the body gives as null: the field goes in fields with the value "" and in clearedFieldsMap with true,
+// so a before_patch or an after_patch slot sees each field that the patch clears (decision ST-SUP-Q243). A required
+// field cannot be cleared, so it gets no branch.
+func emitClearedSlotField(buf *bytes.Buffer, f types.Field, fields string) {
+	if !f.Optional {
+		return
+	}
+	fmt.Fprintf(buf, "\t\t} else if patch.cleared[%q] {\n", f.Name)
+	fmt.Fprintf(buf, "\t\t\t%s[%q] = \"\"\n", fields, f.Name)
+	fmt.Fprintf(buf, "\t\t\tclearedFieldsMap[%q] = true\n", f.Name)
 }
 
 // emitCallerField emits the Caller field of a slot request struct literal: the
@@ -2988,16 +3008,19 @@ func emitAfterCreateSlot(buf *bytes.Buffer, slotsAlias string, param collectionS
 
 // emitAfterPatchSlot emits code that calls an after_patch slot operator after
 // a successful patch. The proto request has: entity (string),
-// updated_fields (map<string,string>), caller (*Identity). The updated_fields
-// map contains only the fields that were actually modified by the patch (the
-// non-nil pointer fields from the patch request, captured after applying them
-// to the entity so values reflect post-merge state).
+// updated_fields (map<string,string>), caller (*Identity) and cleared_fields
+// (map<string,bool>). The updated_fields map contains only the fields that were
+// actually modified by the patch (the non-nil pointer fields from the patch
+// request, captured after applying them to the entity so values reflect
+// post-merge state), and each optional field that a null cleared, with the value
+// "" and true in cleared_fields (decision ST-SUP-Q243, ST-SUP-RC20-OC15-T10).
 func emitAfterPatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionSlotParam, entityVarName string, entity types.Entity, patchFields []types.Field, fail afterFailure) {
 	fmt.Fprintf(buf, "\tif h.%s != nil {\n", param.FieldName)
 	// Build updated_fields map from non-nil patch pointer fields.
 	// At this point, patch fields have already been applied to the entity
 	// variable, so we read from the entity to get post-merge values.
 	fmt.Fprintf(buf, "\t\tupdatedFieldsMap := map[string]string{}\n")
+	fmt.Fprintf(buf, "\t\tclearedFieldsMap := map[string]bool{}\n")
 	for _, f := range patchFields {
 		goName := toPascalCase(f.Name)
 		goType := fieldTypeToGo(f.Type)
@@ -3018,11 +3041,13 @@ func emitAfterPatchSlot(buf *bytes.Buffer, slotsAlias string, param collectionSl
 		} else {
 			fmt.Fprintf(buf, "\t\t\tupdatedFieldsMap[%q] = %s\n", f.Name, fieldToStringExpr(entityVarName, goName, goType))
 		}
+		emitClearedSlotField(buf, f, "updatedFieldsMap")
 		fmt.Fprintf(buf, "\t\t}\n")
 	}
 	fmt.Fprintf(buf, "\t\tafterReq := &%s.%s{\n", slotsAlias, param.RequestType)
 	fmt.Fprintf(buf, "\t\t\tEntity: %q,\n", entity.Name)
 	fmt.Fprintf(buf, "\t\t\tUpdatedFields: updatedFieldsMap,\n")
+	fmt.Fprintf(buf, "\t\t\tClearedFields: clearedFieldsMap,\n")
 	if param.HasCaller {
 		emitCallerField(buf)
 	}

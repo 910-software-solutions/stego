@@ -416,8 +416,12 @@ OpenAPI document marks the member of each optional patchable field
 `nullable`. `null` of a required field gets 422 with a validation problem
 that names the member, and changes nothing. The Go client gives a nullable
 member the type `nullable.Nullable[T]` (go-sdk 3.0.0): call `SetNull` to
-clear the field. The `before_patch` slot still gets only the members with a
-value. An update (`PUT <path>/{id}`) replaces the whole row, so it also
+clear the field. The `before_patch` slot gets each member of the body in
+`patch_fields`, and the `after_patch` slot gets each changed field in
+`updated_fields`: a field that `null` clears is there with the value `""`, and
+is also in `cleared_fields` with `true`, so a gate can refuse a clear. The
+merge applies at the top level only: a member of a `jsonb` field replaces the
+whole stored value, and its nested objects are not merged. An update (`PUT <path>/{id}`) replaces the whole row, so it also
 clears an optional field that it leaves out. A field that is the subject of a relationship
 (`subject_source: field`) is set at the create only: an update or a patch
 that changes it, also to empty, gets 400 with the name of the field. Thus
