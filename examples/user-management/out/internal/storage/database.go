@@ -246,11 +246,16 @@ func databaseWithoutHomeFiles(dsn string) string {
 	return dsn + "?" + settings
 }
 
-// databaseURLMovesPassword tells whether the connection URL dsn holds a '@' after its user info, in its hosts or its
-// path. pgx ends the user info at the first '@' before the first '/', so a '@' or a '/' of a password that the URL
-// does not encode moves the rest of the password into the host name, which a DNS query sends to the resolver, or into
-// the database name, which the server names in its refusal (security review sec-46b, N2). It refuses before any
-// lookup; the URL encodes such a character as %40 or %2F.
+// databaseURLMovesPassword tells whether the connection URL dsn holds a '@' after its user info, in any part: its
+// hosts, its path or its query. pgx ends the user info at the first '@' before the first '/', so a '@' or a '/' of a
+// password that the URL does not encode moves the rest of the password into the host name, which a DNS query sends to
+// the resolver, or into the database name, which the server names in its refusal (security review sec-46b, N2). It
+// refuses before any lookup; the URL encodes such a character as %40 or %2F. A URL with no user info (a '/' before
+// the first '@') has a '/' of a password in it when it holds a '@' at all: the '/' ended the hosts, and a '?' after it
+// in the password starts the query (security review sec-46c, L1). A URL with user info and a password with a '@' and
+// then a '?' has the rest of the password in its host name and the '@' after it in its query, which a cut at the
+// first '?' does not find (security review sec-62, L1). So each URL is refused for a '@' after the one that ends its
+// user info, in its query too; a '@' of a query value is %40.
 func databaseURLMovesPassword(dsn string) bool {
 	rest, isURL := strings.CutPrefix(dsn, "postgresql://")
 	if !isURL {
@@ -259,13 +264,11 @@ func databaseURLMovesPassword(dsn string) bool {
 	if !isURL {
 		return false
 	}
-	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
-		rest = rest[i+1:]
+	i := strings.IndexAny(rest, "@/")
+	if i < 0 || rest[i] == '/' {
+		return strings.ContainsRune(rest, '@')
 	}
-	if i := strings.IndexByte(rest, '?'); i >= 0 {
-		rest = rest[:i]
-	}
-	return strings.ContainsRune(rest, '@')
+	return strings.ContainsRune(rest[i+1:], '@')
 }
 
 func databaseLoopbackTestMode() (bool, error) {

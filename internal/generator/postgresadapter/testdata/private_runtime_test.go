@@ -92,8 +92,13 @@ func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 	})
 	t.Run("a password with a slash that the URL does not encode", func(t *testing.T) {
 		unencoded := "postgres://" + target.Host + "/" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable"
-		if _, err := TenantConfig(unencoded); err == nil || strings.Contains(err.Error(), privateMarker) {
-			t.Errorf("TenantConfig gave %v, want a refusal of the URL", err)
+		// A '/' and then a '?' in the password puts the '@' in the query (security review sec-46c, L1); so does a '@'
+		// and then a '?' in the password of a URL with user info (security review sec-62, L1).
+		for i, dsn := range []string{unencoded, "postgres://" + target.Host + "/" + privateMarker + "?sslmode=disable&application_name=" + privateMarker + "@" + target.Host + "/postgres",
+			"postgres://app:Xy@" + privateMarker + "-k9.invalid?Qz@db.example.com/app?application_name=a&sslmode=verify-full"} {
+			if _, err := TenantConfig(dsn); err == nil || strings.Contains(err.Error(), privateMarker) {
+				t.Errorf("TenantConfig gave %v, want a refusal of unencoded URL %d", err, i)
+			}
 		}
 		// The connectors also take a connection string of their own, which pgx reads with the rest of the password,
 		// with the real host, as the database name.

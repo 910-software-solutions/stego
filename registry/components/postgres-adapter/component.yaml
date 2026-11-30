@@ -67,7 +67,14 @@ name: postgres-adapter
 # OpenDatabase opens only the schema owner pool of the browser backend; the pools of a service, which TenantConfig
 # gives to the runtime library's connectors tenant.Open, tenant.OpenOwner and pgconn.Listen, get the same error from
 # runtime v0.216.0 (tenant.ConnectFailure; sec-46b N1).
-version: 6.36.0
+# Version 6.37.0 refuses a connection URL with no user info that holds a '@' in any part, the query too. pgx reads no
+# user info when a '/' comes before the first '@'; with a '/' and then a '?' in a password that the URL does not encode,
+# 6.36.0 cut the URL at that '?' and did not find the '@', so the rest of the password went into the database name and
+# the query (security review sec-46c, L1; ST-SUP-RC01-OC13). It also refuses a connection URL with user info that holds
+# a '@' after the one that ends its user info, the query too: with a '@' and then a '?' in a password that the URL does
+# not encode, 6.36.0 cut the URL at that '?', so the rest of the password went into the host name, which a DNS query
+# sends to the resolver (security review sec-62, L1). A '@' of a query value is %40 in each URL.
+version: 6.37.0
 stage: ga
 output_namespace: internal/storage
 
