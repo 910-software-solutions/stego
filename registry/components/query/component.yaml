@@ -11,7 +11,9 @@ name: query
 # G11). Version 1.9.0 gives the query runtime the columns of the fields out of the search of each entity
 # (Spec.Unsearched), so the runtime refuses a filter and an order on them, also for a hand-written query fill
 # (ST-SUP-RC33-OC15, ST-SUP-RP11-LC24; security review sec-22, I2). It needs runtime v0.215.0.
-version: 1.9.0
+# Version 1.10.0 answers a get or a list query over a waiter limit whose revocation is still pending with 503, the
+# code revocation_pending and Retry-After: 1 (ST-SUP-RC33-OC10; decision ST-SUP-Q238 (b)). It needs runtime v0.218.0.
+version: 1.10.0
 stage: ga
 output_namespace: queries
 

@@ -399,6 +399,14 @@ func unavailableDatabase(err error) bool { return !errors.Is(err, query.ErrUndec
 // answerWaitFailure answers a wait for a revocation that failed: a database that cannot serve the wait now is 503
 // with Retry-After, as command.Serve answers it, and every other failure 500 (security review of PR #440, I1).
 func answerWaitFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, query.ErrRevocationPending) {
+		// Over a waiter limit, the revocation is still pending; the runtime set Retry-After: 1 and Authz-Revocation
+		// (decision ST-SUP-Q238 (b)). The read or the write did not run: a 404 here would look final.
+		problem := errorForStatus(http.StatusServiceUnavailable, "the revocation that Authz-Revocation-After names is still pending; try again after Retry-After")
+		problem.Code = query.ErrorCodeRevocationPending
+		handleError(w, r, problem)
+		return
+	}
 	if query.Transient(err) {
 		w.Header().Set("Retry-After", query.RetryAfter())
 		handleError(w, r, errorForStatus(http.StatusServiceUnavailable, "the service cannot read the state of the revocation now; try again"))

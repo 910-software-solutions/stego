@@ -288,7 +288,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 					passed[event.Test] = true
 				}
 			}
-			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestNullableExchange"} {
+			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestNullableExchange"} {
 				if !passed[name] {
 					t.Fatal("missing generated SDK test result:", name)
 				}
@@ -307,6 +307,8 @@ func TestHTTPSAndStatus(t *testing.T){
   if r.Header.Get("Authorization")!="Bearer private-token"{t.Error("token missing")}
   if r.URL.Path!="/widgets/one"&&r.URL.Path!="/prefix/widgets/one"&&!strings.HasPrefix(r.URL.Path,"/widgets/"){t.Error("unexpected API path")}
   if r.URL.Path=="/widgets/missing"{w.WriteHeader(404);return}
+  if r.URL.Path=="/widgets/pending"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation","pending");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"revocation_pending\"}"));return}
+  if r.URL.Path=="/widgets/unavailable"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","2");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"unavailable\"}"));return}
   if r.URL.Path=="/widgets/malformed"{w.Header().Set("Content-Type","application/json");w.Write([]byte("private-token"));return}
   if r.URL.Path=="/widgets/redirect"{http.Redirect(w,r,"https://invalid.example",302);return}
   if r.URL.Path=="/widgets/large"{w.Header().Set("Content-Type","application/json");w.Write([]byte(strings.Repeat("x",(4<<20)+1)));return}
@@ -346,6 +348,13 @@ func TestHTTPSAndStatus(t *testing.T){
   held:=0;for held<17&&prefix.acquire(context.Background())==nil{held++}
   for i:=0;i<held;i++{prefix.release()}
   if held!=16{t.Fatal("SDK client did not refuse the seventeenth active call",held)}
+ })
+ t.Run("ST-SUP-RC06-OC11-T01 RevocationPending tells the answer 503 revocation_pending and its retry time from another 503",func(t *testing.T){
+  got,err:=client.GetWidgetWithResponse(context.Background(),"pending");if err!=nil||got.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}
+  if after,ok:=RevocationPending(got.StatusCode(),got.HTTPResponse.Header,got.Body);!ok||after!=time.Second||RevocationPendingCode!="revocation_pending"{t.Fatal("the answer revocation_pending was not told",after,ok)}
+  other,err:=client.GetWidgetWithResponse(context.Background(),"unavailable");if err!=nil||other.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}
+  if _,ok:=RevocationPending(other.StatusCode(),other.HTTPResponse.Header,other.Body);ok{t.Fatal("a 503 unavailable was told as revocation_pending")}
+  if _,ok:=RevocationPending(404,got.HTTPResponse.Header,got.Body);ok{t.Fatal("a 404 was told as revocation_pending")}
  })
  t.Run("ST-SUP-RC06-OC07-T01 Close bounds its wait and ends the SDK client",func(t *testing.T){
   if err:=prefix.acquire(context.Background());err!=nil{t.Fatal(err)}
