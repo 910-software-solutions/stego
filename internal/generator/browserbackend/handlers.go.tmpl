@@ -167,8 +167,8 @@ const MaxWaitingReads=4
 const MaxWaitsPerSession=1
 // MaxReadsPerWait is the most requests of one session for one revocation that share its slot of the wait pool at one
 // time: the reads that a browser page opens at once after a write, such as the six connections of a browser to one
-// origin. The service makes one wait of them too (decision ST-SUP-Q238 (c)); a request past it is answered as a
-// request with no slot.
+// origin. The service makes one wait of them too (decision ST-SUP-Q238 (c)); a request past it, or past the limit of
+// the waiting requests of its API (half of its permits), is answered as a request with no slot.
 const MaxReadsPerWait=6
 // revocationLocation is the only form of Authz-Revocation-Location that the proxy returns: the path of a
 // revocation with its identity, which the browser gives back in Authz-Revocation-After.
@@ -241,7 +241,8 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
  // A request that waits takes a slot of its session for its revocation and a slot of the wait pool of its API. The
  // requests of one session for one revocation share one slot, at most MaxReadsPerWait of them, as the service makes
- // one wait of them (decision ST-SUP-Q238 (c)). A request that gets no slot is never sent with wait=0 while its
+ // one wait of them (decision ST-SUP-Q238 (c)), and the requests that wait on one API are at most half of its permits
+ // (security review of PR #63, L5). A request that gets no slot is never sent with wait=0 while its
  // revocation is pending: that read would run before the grants exist and answer a 404 that looks final. The proxy
  // reads the state of the revocation once and, while it is pending or the proxy cannot tell, answers 503 with
  // Retry-After: 1 and the code revocation_pending itself, as the service does over its waiter limits (decision
