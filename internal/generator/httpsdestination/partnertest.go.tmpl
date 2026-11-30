@@ -1,0 +1,258 @@
+// Package partnertest is the fake partner of each partner destination of the service, which the https-destination
+// component emits for the tests of the service and of its fills (ST-SUP-RC36-OC08): an in-process TLS server on the
+// loopback address with a test CA of its own, which records each request with its headers and body, answers each
+// request with the answer that the test sets, can hold or drop a request, and serves the status lookup. A test points
+// a destination at it with Targets, so it reaches no network and no outside system.
+package partnertest
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	partners {{printf "%q" .Import}}
+)
+
+// paths are the request path and the status path of each partner destination.
+var paths = map[string][2]string{
+{{- range .Destinations}}
+	{{printf "%q" .Name}}: { {{- printf "%q" .Path}}, {{printf "%q" .StatusPath -}} },
+{{- end}}
+}
+
+// Request is one request that the fake partner got: of the destination's path, or of its status path when Lookup.
+type Request struct {
+	Method, Path string
+	Header       http.Header
+	Body         []byte
+	Lookup       bool
+	// At is when the partner got the request.
+	At time.Time
+}
+
+// Answer is what the fake partner does with one request.
+type Answer struct {
+	// Status is the status code of the answer; zero is 201 for a request and 404 for a lookup.
+	Status int
+	// Header and Body are the headers and the body of the answer.
+	Header http.Header
+	Body   []byte
+	// Hold makes the partner wait this long, or until the request ends, before it answers.
+	Hold time.Duration
+	// Drop makes the partner read the whole request and close the connection with no answer.
+	Drop bool
+}
+
+// Acted gives the lookup answer that the partner acted on the message of key, and NotActed that it did not
+// (ST-SUP-RC36-OC02).
+func Acted(key string) Answer    { return stateAnswer(key, "acted") }
+func NotActed(key string) Answer { return stateAnswer(key, "not_acted") }
+
+func stateAnswer(key, state string) Answer {
+	body, _ := json.Marshal(map[string]string{"idempotency_key": key, "state": state})
+	return Answer{Status: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+}
+
+// Partner is the fake partner of one destination.
+type Partner struct {
+	destination  string
+	server       *httptest.Server
+	caFile       string
+	mu           sync.Mutex
+	requests     []Request
+	answers      []Answer
+	fallback     Answer
+	lookup       func(key string) Answer
+}
+
+// New starts the fake partner of the destination on 127.0.0.1, with a certificate that a new test CA signs, and
+// writes the CA certificate into dir.
+func New(destination, dir string) (*Partner, error) { return start(destination, dir, false) }
+
+// NewUntrusted starts a fake partner whose certificate another CA signs than the one it writes into dir, so a client
+// that trusts only that file refuses it.
+func NewUntrusted(destination, dir string) (*Partner, error) { return start(destination, dir, true) }
+
+func start(destination, dir string, untrusted bool) (*Partner, error) {
+	if _, ok := paths[destination]; !ok {
+		return nil, fmt.Errorf("partnertest: %s is not a partner destination", destination)
+	}
+	caCert, caKey, err := authority()
+	if err != nil {
+		return nil, err
+	}
+	signer, signerKey := caCert, caKey
+	if untrusted {
+		if signer, signerKey, err = authority(); err != nil {
+			return nil, err
+		}
+	}
+	leaf, err := certificate(signer, signerKey)
+	if err != nil {
+		return nil, err
+	}
+	caFile := filepath.Join(dir, destination+"-ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}), 0o600); err != nil {
+		return nil, err
+	}
+	p := &Partner{destination: destination, caFile: caFile}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(p.serve))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	server.Listener.Close()
+	server.Listener = listener
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{leaf}}
+	server.StartTLS()
+	p.server = server
+	return p, nil
+}
+
+// authority makes a test CA.
+func authority() (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "partnertest CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	return cert, key, err
+}
+
+// certificate makes the server certificate of 127.0.0.1 that the CA signs.
+func certificate(ca *x509.Certificate, caKey *ecdsa.PrivateKey) (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca, &key.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
+
+// Targets points the destination at the fake partner, trusted through its test CA alone.
+func (p *Partner) Targets() partners.Targets {
+	return partners.Targets{p.destination: {Origin: p.server.URL, CAFile: p.caFile}}
+}
+
+// Addr is the address that the fake partner listens on.
+func (p *Partner) Addr() net.Addr { return p.server.Listener.Addr() }
+
+// Answer queues answers: each request of the destination's path takes the next one; when none is left, it takes the
+// fallback answer, 201 unless Fallback sets another.
+func (p *Partner) Answer(answers ...Answer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.answers = append(p.answers, answers...)
+}
+
+// Fallback sets the answer of a request when no queued answer is left.
+func (p *Partner) Fallback(a Answer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.fallback = a
+}
+
+// Lookup sets the answer of each status lookup from its Idempotency-Key; with none, a lookup answers 404.
+func (p *Partner) Lookup(answer func(key string) Answer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lookup = answer
+}
+
+// Requests gives the requests that the fake partner got, in order.
+func (p *Partner) Requests() []Request {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]Request(nil), p.requests...)
+}
+
+// Close stops the fake partner.
+func (p *Partner) Close() { p.server.Close() }
+
+func (p *Partner) serve(w http.ResponseWriter, r *http.Request) {
+	at := time.Now()
+	body, _ := io.ReadAll(r.Body)
+	route := paths[p.destination]
+	request := Request{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: body, Lookup: route[1] != "" && r.URL.Path == route[1], At: at}
+	p.mu.Lock()
+	p.requests = append(p.requests, request)
+	var answer Answer
+	switch {
+	case request.Lookup && p.lookup != nil:
+		answer = p.lookup(r.Header.Get("Idempotency-Key"))
+	case request.Lookup:
+		answer = Answer{Status: http.StatusNotFound}
+	case len(p.answers) > 0:
+		answer, p.answers = p.answers[0], p.answers[1:]
+	default:
+		answer = p.fallback
+	}
+	p.mu.Unlock()
+	if answer.Hold > 0 {
+		select {
+		case <-time.After(answer.Hold):
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if answer.Drop {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+		return
+	}
+	for name, values := range answer.Header {
+		w.Header()[name] = values
+	}
+	status := answer.Status
+	if status == 0 {
+		status = http.StatusCreated
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(answer.Body)
+}
+
+// ErrNoRequest is the error of Wait when no request came in time.
+var ErrNoRequest = errors.New("partnertest: no request came in time")
+
+// Wait waits until the fake partner got at least n requests, or the timeout passed.
+func (p *Partner) Wait(n int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for len(p.Requests()) < n {
+		if time.Now().After(deadline) {
+			return ErrNoRequest
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
+}

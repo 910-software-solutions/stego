@@ -1,0 +1,268 @@
+// Package {{.Package}} holds the partner destinations of the service, which the https-destination component emits
+// (ST-SUP-RC36). Each destination is an outbox destination: the outbox worker sends each message of it once per
+// attempt through Register's handler, and asks its status lookup after an unknown outcome when it declares one. A
+// handler decides only from the status code, reads at most MaxPartnerResponseBytes of an answer and keeps none of it,
+// and reads its credential file again on each request.
+package {{.Package}}
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"mime"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+)
+
+// destination is one declared partner destination (ST-SUP-RC36-OC01).
+type destination struct {
+	name, origin, path, method, statusPath, setting string
+	mustLand, idempotent                            bool
+	settle, timeout                                 time.Duration
+}
+
+// declared are the destinations of the setting destinations, in declaration order.
+var declared = []destination{
+{{- range .Destinations}}
+	{name: {{printf "%q" .Name}}, origin: {{printf "%q" .Origin}}, path: {{printf "%q" .Path}}, method: {{printf "%q" .Method}},
+		statusPath: {{printf "%q" .StatusPath}}, setting: {{printf "%q" .Setting}}, mustLand: {{.MustLand}}, idempotent: {{.Idempotent}},
+		settle: {{.SettleNanos}}, timeout: {{.TimeoutNanos}}},
+{{- end}}
+}
+
+// Names are the names of the partner destinations, in declaration order.
+var Names = []string{ {{- range $i, $d := .Destinations}}{{if $i}}, {{end}}{{printf "%q" $d.Name}}{{end -}} }
+
+// Rules gives the declared rules of each partner destination, must land and idempotent, as the destination declares
+// them (ST-SUP-RC36-OC01), which the resolver of the api mode applies to a parked message (ST-SUP-RP14-LC10).
+func Rules() []outbox.Rules {
+	rules := make([]outbox.Rules, 0, len(declared))
+	for _, d := range declared {
+		rules = append(rules, outbox.Rules{Name: d.name, MustLand: d.mustLand, Idempotent: d.idempotent})
+	}
+	return rules
+}
+
+// Target points a destination at another origin, trusted through the CA file, such as the fake partner of the
+// package partnertest in a test (ST-SUP-RC36-OC08).
+type Target struct {
+	Origin, CAFile string
+}
+
+// Targets maps a destination name to its target. A destination that it does not name sends to its declared origin,
+// trusted through the system CAs.
+type Targets map[string]Target
+
+// The bounds of what a handler reads (ST-SUP-RC36-OC02, ST-SUP-RC36-OC06).
+const (
+	maxCredentialBytes = 8 << 10
+	maxLookupBytes     = 4 << 10
+)
+
+var (
+	// keyPattern is an outgoing key that Derive gives: 64 lower-case hexadecimal characters (ST-SUP-RP07-LC06).
+	keyPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// tokenPattern is a bearer token of RFC 6750, so no credential can add a header line.
+	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+)
+
+// The errors of an attempt. Each text is fixed: none holds the payload, the credential or a part of the partner's
+// answer (ST-SUP-RC36-OC05).
+var (
+	errKey        = errors.New("partner: the message has no outgoing key of 64 lower-case hexadecimal characters")
+	errPayload    = errors.New("partner: the payload is not one JSON value")
+	errCredential = errors.New("partner: the credential file is missing, not private or holds no bearer token")
+	errNotSent    = errors.New("partner: the request reached no connection")
+	errUntrusted  = errors.New("partner: the partner's certificate is not trusted")
+	errRedirect   = errors.New("partner: the partner answered a redirect")
+	errRefused    = errors.New("partner: the partner refused the request")
+	errUnknown    = errors.New("partner: the request may have reached the partner")
+	errLookup     = errors.New("partner: the status lookup failed")
+)
+
+// Register reads the credential file of each partner destination once, so the worker does not start while one is
+// missing or not private, and registers on worker the handler of each destination with the must_land and idempotent
+// that it declares, and its status lookup with the settle time when it declares a status path (ST-SUP-RC36-OC01,
+// ST-SUP-RC36-OC02, ST-SUP-RC36-OC06).
+func Register(worker *outbox.Worker, targets Targets) error {
+	for name := range targets {
+		if !declaredName(name) {
+			return fmt.Errorf("partner: %s is not a partner destination", name)
+		}
+	}
+	for _, d := range declared {
+		if _, err := d.credential(); err != nil {
+			return fmt.Errorf("partner: the destination %s does not start: the setting %s names no private credential file of at most 8 KiB with a bearer token", d.name, d.setting)
+		}
+		options := Options{BaseURL: d.origin, Timeout: d.timeout}
+		if t, ok := targets[d.name]; ok {
+			options.BaseURL, options.CAFile = t.Origin, t.CAFile
+		}
+		client, err := New(options)
+		if err != nil {
+			return fmt.Errorf("partner: the destination %s: %w", d.name, err)
+		}
+		h := &handler{destination: d, client: client}
+		registration := outbox.Destination{Name: d.name, Handler: h.deliver, MustLand: d.mustLand, Idempotent: d.idempotent, ActiveTenants: true}
+		if d.statusPath != "" {
+			registration.Lookup, registration.SettleTime = h.lookup, d.settle
+		}
+		if err := worker.Register(registration); err != nil {
+			client.Close()
+			return err
+		}
+	}
+	return nil
+}
+
+func declaredName(name string) bool {
+	for _, d := range declared {
+		if d.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// credential reads the destination's bearer token from the file that its setting names: a regular file of at most
+// 8 KiB with no execute, group-write or other access (ST-SUP-RC10-OC06), read again on each call, so a rotated
+// credential is used with no restart (ST-SUP-RC36-OC06).
+func (d destination) credential() (string, error) { return d.credentialFrom(os.Getenv) }
+
+// credentialFrom reads the credential through getenv. The name of the setting comes from the declared destination
+// name, so the setting is not a fixed variable of the component's environment list.
+func (d destination) credentialFrom(getenv func(string) string) (string, error) {
+	name := getenv(d.setting)
+	if name == "" {
+		return "", errCredential
+	}
+	data, err := readFile(name, maxCredentialBytes, true)
+	if err != nil {
+		return "", errCredential
+	}
+	token := strings.TrimSpace(string(data))
+	if !tokenPattern.MatchString(token) {
+		return "", errCredential
+	}
+	return token, nil
+}
+
+// handler sends the messages of one destination.
+type handler struct {
+	destination
+	client *Client
+}
+
+// deliver sends one message: one request with the method of the destination, the body the payload as canonical JSON
+// (ST-SUP-RC36-OC10), the header Idempotency-Key the message's outgoing key (ST-SUP-RC36-OC09) and the credential
+// as a bearer token. It sends once and never waits: the outbox decides from the mark of the error what comes next
+// (ST-SUP-RC36-OC07).
+func (h *handler) deliver(ctx context.Context, _ *sql.Tx, m outbox.Delivery) error {
+	if !keyPattern.MatchString(m.OutgoingKey) {
+		return outbox.PermanentRefusal(errKey)
+	}
+	body, err := idempotency.Canonical(m.Payload)
+	if err != nil || len(body) == 0 {
+		return outbox.PermanentRefusal(errPayload)
+	}
+	token, err := h.credential()
+	if err != nil {
+		// A request whose credential file is missing or not private is not sent (ST-SUP-RC36-OC06).
+		return outbox.TransientRefusal(errCredential)
+	}
+	header := http.Header{"Content-Type": {"application/json"}, "Idempotency-Key": {m.OutgoingKey}, "Authorization": {"Bearer " + token}}
+	response, err := h.client.Do(ctx, h.method, h.path, header, body)
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrNotSent):
+		// No connection, so no byte of the request reached the partner (ST-SUP-RC36-OC04).
+		return outbox.NotSent(errNotSent)
+	case errors.Is(err, ErrUntrusted):
+		// The TLS handshake refused the partner, so it got no request (ST-SUP-RC36-OC03).
+		return outbox.TransientRefusal(errUntrusted)
+	case errors.Is(err, ErrRedirect):
+		return outbox.PermanentRefusal(errRedirect)
+	default:
+		// A timeout or a lost connection after the request had a connection: the outcome is unknown
+		// (ST-SUP-RC36-OC04).
+		return errUnknown
+	}
+	return h.answer(response.StatusCode)
+}
+
+// answer gives the end of an attempt from the status code alone (ST-SUP-RC36-OC07).
+func (h *handler) answer(status int) error {
+	switch {
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusConflict && h.idempotent:
+		return outbox.TransientRefusal(errRefused)
+	case status == http.StatusRequestTimeout, status == http.StatusTooEarly, status == http.StatusTooManyRequests,
+		status == http.StatusBadGateway, status == http.StatusServiceUnavailable, status == http.StatusGatewayTimeout:
+		return outbox.TransientRefusal(errRefused)
+	case status >= 300 && status < 500:
+		return outbox.PermanentRefusal(errRefused)
+	default:
+		return errUnknown
+	}
+}
+
+// lookup asks the partner whether it acted on a message: GET of the status path with no body and the message's
+// outgoing key (ST-SUP-RC36-OC02).
+func (h *handler) lookup(ctx context.Context, request outbox.LookupRequest) (outbox.LookupStatus, error) {
+	if !keyPattern.MatchString(request.OutgoingKey) {
+		return outbox.StatusUnknown, errKey
+	}
+	token, err := h.credential()
+	if err != nil {
+		return outbox.StatusUnknown, errCredential
+	}
+	header := http.Header{"Idempotency-Key": {request.OutgoingKey}, "Authorization": {"Bearer " + token}}
+	response, err := h.client.Do(ctx, http.MethodGet, h.statusPath, header, nil)
+	if err != nil {
+		return outbox.StatusUnknown, errLookup
+	}
+	return status(response, request.OutgoingKey), nil
+}
+
+// status reads a lookup answer: acted only for a 200 answer of type application/json, at most 4 KiB, that is the
+// object {"idempotency_key": key, "state": "acted"}, not acted only for the same object with the state not_acted,
+// and unknown for every other answer (ST-SUP-RC36-OC02).
+func status(response Response, key string) outbox.LookupStatus {
+	if response.StatusCode != http.StatusOK || len(response.Body) > maxLookupBytes {
+		return outbox.StatusUnknown
+	}
+	if media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type")); err != nil || media != "application/json" {
+		return outbox.StatusUnknown
+	}
+	// Canonical refuses an object that repeats a member, so the answer is one object with exactly the two members.
+	canonical, err := idempotency.Canonical(response.Body)
+	if err != nil {
+		return outbox.StatusUnknown
+	}
+	var members map[string]json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(canonical))
+	if err := decoder.Decode(&members); err != nil || len(members) != 2 {
+		return outbox.StatusUnknown
+	}
+	var got, state string
+	if json.Unmarshal(members["idempotency_key"], &got) != nil || json.Unmarshal(members["state"], &state) != nil || got != key {
+		return outbox.StatusUnknown
+	}
+	switch state {
+	case "acted":
+		return outbox.StatusActed
+	case "not_acted":
+		return outbox.StatusNotActed
+	}
+	return outbox.StatusUnknown
+}
