@@ -1636,13 +1636,10 @@ row: 404, or `NotFound` over gRPC, with no statement.
 
 A rule across rows that the store keeps is a declared invariant under
 `invariants` of the service. From postgres-adapter 6.41.0 (archetypes 3.305.0,
-1.305.0) two kinds are emitted, each named by the invariant:
-
-```yaml
-invariants:
-  - { name: one_active_per_room, kind: unique, on: Booking, by: [room_id], where: status = 'active' }
-  - { name: within_budget, kind: sum_limit, on: Allocation.amount, parent: Budget.limit }
-```
+1.305.0) two kinds are emitted, each named by the invariant, such as
+`{ name: one_active_per_room, kind: unique, on: Booking, by: [room_id], where: status = 'active' }`
+and `{ name: within_budget, kind: sum_limit, on: Allocation.amount, parent: Budget.limit }`
+as items of `invariants`:
 
 - `unique` is a unique index of the tenant and the `by` fields, partial on
   `where` when it has one. A `where` compares a text or enum field with a
