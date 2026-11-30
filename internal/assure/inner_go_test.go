@@ -31,7 +31,8 @@ import (
 // function in the package), a call of a function of the package, filepath.Join, os.Getenv, exec.LookPath or an index
 // of a variadic parameter is read for the program. os.Getenv("STEGO_TEST_PINNED_GO") is go; os.Args[0] is not; any
 // other program that the scan cannot read is in scope. A shell with -c and a script with the word go is in scope too.
-// An exec.Cmd literal is a fault.
+// An exec.Cmd made by hand (a literal, new(exec.Cmd), a var of the type, an alias or an embedded field: each use of
+// exec.Cmd other than as the type of a pointer) is a fault.
 //
 // The environment of a command in scope is each assignment of Env on the variable that holds it, after the call and
 // before the variable is set again. There must be one, and each must be, as its outermost expression, a call of
@@ -243,9 +244,17 @@ func (g *goScan) text(node ast.Node) string {
 	return b.String()
 }
 
+// where gives the file and the line of the node. A //line directive does not change them: the scan names each place by
+// the file that holds it (sec-67, L-1).
 func (g *goScan) where(node ast.Node) string {
-	position := g.fset.Position(node.Pos())
+	position := g.fset.PositionFor(node.Pos(), false)
 	return fmt.Sprintf("%s:%d", position.Filename, position.Line)
+}
+
+// fileName gives the name of the file as the scan got it. A //line directive before the package clause does not change
+// it, so a file cannot take the name of another file of the package or of a production file (sec-67, L-1).
+func (g *goScan) fileName(file *ast.File) string {
+	return g.fset.PositionFor(file.Pos(), false).Filename
 }
 
 // execName gives the import name of os/exec in the file, or "" when it does not import it.
@@ -262,14 +271,18 @@ func execName(file *ast.File) string {
 }
 
 // processPackages are the import paths of the packages that can start a process other than through exec.Command, with
-// the functions of each that do it (sec-54 I1).
-var processPackages = map[string][]string{"os/exec": nil, "os": {"StartProcess"}, "syscall": {"Exec", "ForkExec", "StartProcess"},
-	"golang.org/x/sys/unix": {"Exec"}}
+// the functions of each that do it (sec-54 I1): also the raw system calls, which can call execve (sec-67, L-2), and
+// golang.org/x/sys/execabs, whose Command and Cmd are those of os/exec under another name (sec-67, L-3).
+var processPackages = map[string][]string{"os/exec": nil, "os": {"StartProcess"},
+	"syscall":                  {"Exec", "ForkExec", "StartProcess", "Syscall", "Syscall6", "Syscall9", "RawSyscall", "RawSyscall6"},
+	"golang.org/x/sys/unix":    {"Exec", "Syscall", "Syscall6", "RawSyscall", "RawSyscall6", "SyscallNoError", "RawSyscallNoError"},
+	"golang.org/x/sys/execabs": {"Command", "CommandContext", "Cmd"}}
 
 // processStarts gives a fault for each form of the file that can start a process and that the scan does not read
-// (sec-54 I1): a dot import of os/exec, os, syscall or golang.org/x/sys/unix (a Command of a dot import is not
-// seen), a use of os.StartProcess, syscall.Exec, syscall.ForkExec, syscall.StartProcess or unix.Exec, by any import
-// name, and a //go:linkname directive (a body-less function can be an alias of exec.Command). Each fails closed.
+// (sec-54 I1): a dot import of a package of processPackages (a Command of a dot import is not seen), a use of a
+// function of processPackages, such as os.StartProcess, syscall.Exec, syscall.RawSyscall or execabs.Command, by any
+// import name, a //go:linkname directive (a body-less function can be an alias of exec.Command) and an import of "C"
+// (cgo: C code can start a process, sec-67 info). Each fails closed.
 func processStarts(name string, data []byte) []string {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, data, parser.ParseComments|parser.SkipObjectResolution)
@@ -280,6 +293,9 @@ func processStarts(name string, data []byte) []string {
 	names := map[string]string{}
 	for _, spec := range file.Imports {
 		imported, _ := strconv.Unquote(spec.Path.Value)
+		if imported == "C" {
+			faults = append(faults, fmt.Sprintf("%s:%d imports \"C\" (cgo), whose C code can start a process that the scan does not read", name, fset.PositionFor(spec.Pos(), false).Line))
+		}
 		if _, ok := processPackages[imported]; !ok {
 			continue
 		}
@@ -288,14 +304,14 @@ func processStarts(name string, data []byte) []string {
 			short = spec.Name.Name
 		}
 		if short == "." {
-			faults = append(faults, fmt.Sprintf("%s:%d imports %s with a dot, so the scan cannot read its functions", name, fset.Position(spec.Pos()).Line, imported))
+			faults = append(faults, fmt.Sprintf("%s:%d imports %s with a dot, so the scan cannot read its functions", name, fset.PositionFor(spec.Pos(), false).Line, imported))
 		}
 		names[short] = imported
 	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		if selector, ok := node.(*ast.SelectorExpr); ok {
 			if x, ok := selector.X.(*ast.Ident); ok && slices.Contains(processPackages[names[x.Name]], selector.Sel.Name) {
-				faults = append(faults, fmt.Sprintf("%s:%d uses %s.%s, which starts a process that the scan does not read", name, fset.Position(selector.Pos()).Line, names[x.Name], selector.Sel.Name))
+				faults = append(faults, fmt.Sprintf("%s:%d uses %s.%s, which starts a process that the scan does not read", name, fset.PositionFor(selector.Pos(), false).Line, names[x.Name], selector.Sel.Name))
 			}
 		}
 		return true
@@ -303,15 +319,16 @@ func processStarts(name string, data []byte) []string {
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
 			if strings.HasPrefix(comment.Text, "//go:linkname") {
-				faults = append(faults, fmt.Sprintf("%s:%d holds a //go:linkname directive, which can give a function a body of another package that the scan does not read", name, fset.Position(comment.Pos()).Line))
+				faults = append(faults, fmt.Sprintf("%s:%d holds a //go:linkname directive, which can give a function a body of another package that the scan does not read", name, fset.PositionFor(comment.Pos(), false).Line))
 			}
 		}
 	}
 	return faults
 }
 
-// innerGoReads tells if the scan reads the package of files: a file of it imports os/exec, syscall or
-// golang.org/x/sys/unix, holds the word StartProcess (of os) or //go:linkname, or does not parse (sec-54 I1).
+// innerGoReads tells if the scan reads the package of files: a file of it imports os/exec, syscall,
+// golang.org/x/sys/unix, golang.org/x/sys/execabs or "C", holds the word StartProcess (of os) or //go:linkname, or does
+// not parse (sec-54 I1; sec-67, L-3 and info).
 func innerGoReads(files map[string][]byte) bool {
 	for name, data := range files {
 		if bytes.Contains(data, []byte("StartProcess")) || bytes.Contains(data, []byte("//go:linkname")) {
@@ -322,7 +339,7 @@ func innerGoReads(files map[string][]byte) bool {
 			return true
 		}
 		for _, spec := range file.Imports {
-			if path, _ := strconv.Unquote(spec.Path.Value); path != "os" && processPackages[path] != nil || path == "os/exec" {
+			if path, _ := strconv.Unquote(spec.Path.Value); path != "os" && processPackages[path] != nil || path == "os/exec" || path == "C" {
 				return true
 			}
 		}
@@ -1717,7 +1734,7 @@ func (g *goScan) commandFault(call *ast.CallExpr, sc *goScope, args []ast.Expr) 
 	// A command of a function that innerGoExempt names runs a program that the scan cannot read and that is not go. Only
 	// the top-level function of that name is exempt: not a method and not a function literal, also of the same name
 	// (security review of PR #13, L1).
-	if kind == programUnknown && sc.file != nil && !sc.method && !sc.literal && sc.parent == nil && innerGoExempt[g.fset.Position(sc.file.Pos()).Filename+" "+sc.name] != "" {
+	if kind == programUnknown && sc.file != nil && !sc.method && !sc.literal && sc.parent == nil && innerGoExempt[g.fileName(sc.file)+" "+sc.name] != "" {
 		return
 	}
 	g.commands++
@@ -2038,7 +2055,7 @@ func commandEnv(left ast.Expr) string {
 }
 
 // innerGoFaults gives each inner go command of the Go files of one package that does not take its environment from
-// localtest, each exec.Cmd literal, each use of exec.Command or exec.CommandContext that is not a direct call (a
+// localtest, each exec.Cmd made by hand, each use of exec.Command or exec.CommandContext that is not a direct call (a
 // function value, which the scan cannot follow), and, when the package runs a go command, the lack of a TestMain that
 // calls localtest.MainModules. files are the .go files of the package, outside testdata, by name.
 func innerGoFaults(files map[string][]byte) []string {
@@ -2070,9 +2087,9 @@ func innerGoFaults(files map[string][]byte) []string {
 			}
 		}
 		if execs > 1 {
-			g.faults = append(g.faults, g.fset.Position(file.Pos()).Filename+" imports os/exec more than once, so the scan cannot read each name of it")
+			g.faults = append(g.faults, g.fileName(file)+" imports os/exec more than once, so the scan cannot read each name of it")
 		}
-		g.faults = append(g.faults, processStarts(g.fset.Position(file.Pos()).Filename, files[g.fset.Position(file.Pos()).Filename])...)
+		g.faults = append(g.faults, processStarts(g.fileName(file), files[g.fileName(file)])...)
 		// Each type of a function body and each type parameter: a type of the package is a TypeSpec of file.Decls.
 		packageSpecs := map[*ast.TypeSpec]bool{}
 		for _, decl := range file.Decls {
@@ -2110,7 +2127,8 @@ func innerGoFaults(files map[string][]byte) []string {
 				if d.Recv == nil {
 					g.declared[d.Name.Name] = true
 					// Two files of one package that declare one function name, each for other build constraints:
-					// the scan cannot tell which one runs, so it reads neither (sec-54 I1, U7).
+					// the scan cannot tell which one runs, so it reads neither (sec-54 I1, U7). A constant or a
+					// package variable of the name counts the same (sec-67, L-4).
 					key := file.Name.Name + "." + d.Name.Name
 					if funcFiles[key] {
 						twice[d.Name.Name] = true
@@ -2129,6 +2147,11 @@ func innerGoFaults(files map[string][]byte) []string {
 					case *ast.ValueSpec:
 						for _, id := range spec.Names {
 							g.declared[id.Name] = true
+							key := file.Name.Name + "." + id.Name
+							if funcFiles[key] && id.Name != "_" {
+								twice[id.Name] = true
+							}
+							funcFiles[key] = true
 						}
 					}
 				}
@@ -2178,7 +2201,7 @@ func innerGoFaults(files map[string][]byte) []string {
 						// value of a package variable, outside a function body, is refused: no scope holds it, so the scan
 						// cannot read its Env (sec-44b, L3).
 						exec := execName(file)
-						if innerGoTestOnly(g.fset.Position(file.Pos()).Filename) {
+						if innerGoTestOnly(g.fileName(file)) {
 							exec = ""
 						}
 						for i, v := range value.Values {
@@ -2201,7 +2224,9 @@ func innerGoFaults(files map[string][]byte) []string {
 							})
 						}
 						for i, id := range value.Names {
-							if i < len(value.Values) {
+							// A value declared twice, each for other build constraints, is not known: the scan
+							// reads it as an unknown program or environment (sec-67, L-4).
+							if i < len(value.Values) && !twice[id.Name] {
 								g.consts[id.Name] = value.Values[i]
 								if d.Tok == token.CONST {
 									g.constants[id.Name] = value.Values[i]
@@ -2239,7 +2264,7 @@ func innerGoFaults(files map[string][]byte) []string {
 	}
 	for _, sc := range slices.Clone(g.scopes) {
 		exec := execName(sc.file)
-		if exec == "" || innerGoTestOnly(g.fset.Position(sc.file.Pos()).Filename) {
+		if exec == "" || innerGoTestOnly(g.fileName(sc.file)) {
 			continue
 		}
 		for _, call := range sc.calls {
@@ -2275,23 +2300,28 @@ func innerGoFaults(files map[string][]byte) []string {
 	mainModules := false
 	for _, file := range parsed {
 		exec := execName(file)
-		if innerGoTestOnly(g.fset.Position(file.Pos()).Filename) {
+		if innerGoTestOnly(g.fileName(file)) {
 			exec = ""
 		}
-		called := map[ast.Expr]bool{}
+		called, pointed := map[ast.Expr]bool{}, map[ast.Expr]bool{}
 		ast.Inspect(file, func(node ast.Node) bool {
-			if call, ok := node.(*ast.CallExpr); ok {
-				called[call.Fun] = true
+			switch n := node.(type) {
+			case *ast.CallExpr:
+				called[n.Fun] = true
+			case *ast.StarExpr:
+				pointed[n.X] = true
 			}
 			return true
 		})
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch n := node.(type) {
-			case *ast.CompositeLit:
-				if pkg, name := qualified(n.Type); exec != "" && pkg == exec && name == "Cmd" {
+			case *ast.SelectorExpr:
+				// exec.Cmd other than as the type of a pointer, such as exec.Cmd{...}, new(exec.Cmd), var c exec.Cmd
+				// or a type of the package that embeds it, makes a command by hand, which the scan cannot read
+				// (sec-67, L-5). *exec.Cmd only names a command that exec.Command made.
+				if pkg, name := qualified(n); exec != "" && pkg == exec && name == "Cmd" && !pointed[n] {
 					g.faults = append(g.faults, g.where(n)+" builds an exec.Cmd by hand, which the scan cannot read")
 				}
-			case *ast.SelectorExpr:
 				if pkg, name := qualified(n); exec != "" && pkg == exec && (name == "Command" || name == "CommandContext") && !called[n] {
 					g.faults = append(g.faults, fmt.Sprintf("%s uses %s.%s as a value, which the scan cannot follow", g.where(n), exec, name))
 				}
@@ -2322,6 +2352,32 @@ func innerGoFaults(files map[string][]byte) []string {
 // refused GOFLAGS=-modcacherw (F1), each as a test file of a package with one inner go command; the check must name
 // exactly one fault in each. innerGoClean is a package that it must pass.
 var innerGoPlants = map[string]string{
+	// sec-67 L-5: an exec.Cmd made by new, by a var declaration, through an alias type or as an embedded field.
+	"sec-67 L-5 V8 new(exec.Cmd) with Path and Args runs go": `
+func TestX(t *testing.T) {
+	c := new(exec.Cmd)
+	c.Path, c.Args = "/usr/local/go/bin/go", []string{"go", "build"}
+	_ = c.Run()
+}`,
+	"sec-67 L-5 V8b var c exec.Cmd with Path and Args runs go": `
+func TestX(t *testing.T) {
+	var c exec.Cmd
+	c.Path, c.Args = "/usr/local/go/bin/go", []string{"go", "build"}
+	_ = c.Run()
+}`,
+	"sec-67 L-5 V8c an alias type of exec.Cmd in a literal": `
+type cmdT = exec.Cmd
+func TestX(t *testing.T) {
+	c := &cmdT{Path: "/usr/local/go/bin/go", Args: []string{"go", "build"}}
+	_ = c.Run()
+}`,
+	"sec-67 L-5 V8d a struct that embeds exec.Cmd": `
+type runner struct{ exec.Cmd }
+func TestX(t *testing.T) {
+	var r runner
+	r.Path, r.Args = "/usr/local/go/bin/go", []string{"go", "build"}
+	_ = r.Run()
+}`,
 	// sec-54b L5-1: a use of the command in a function literal written before the command, and a return, a panic or
 	// a continue that skips the Env set while a deferred call or a later turn of the loop runs the command.
 	"sec-54b Q1 a deferred Run written before the command and a return before the Env set": `
@@ -3809,8 +3865,56 @@ func TestX(t *testing.T) {
 }`,
 }
 
-// innerGoTwoFilePlants are packages of two files (sec-54 I1, U7): a name that starts with "control" must give no fault.
+// innerGoTwoFilePlants are packages of more than one file, or of one file that is not a test file of the generator plant
+// package (sec-54 I1, U7; sec-67): a name that starts with "control" must give no fault, each other one exactly one.
 var innerGoTwoFilePlants = map[string]map[string][]byte{
+	// sec-67 L-1: a //line directive before the package clause gives the file the name of another file. The scan names
+	// each file by the name that it got, so the directive hides no process start, no test file and no exemption.
+	"sec-67 L-1 V12 //line gives the file of os.StartProcess the name of another file of the package": {
+		"internal/generator/plant/plant_test.go": []byte(innerGoTwoFileHead + "\nfunc TestY(t *testing.T) {}\n"),
+		"internal/generator/plant/z_test.go":     []byte("//line plant_test.go:1\npackage plant\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestZ(t *testing.T) {\n\tp, _ := os.StartProcess(\"/usr/local/go/bin/go\", []string{\"go\", \"build\"}, &os.ProcAttr{Env: os.Environ()})\n\t_, _ = p.Wait()\n}\n"),
+	},
+	"sec-67 L-1 V12b //line gives the file of a //go:linkname alias of exec.Command the name of another file": {
+		"internal/generator/plant/plant_test.go": []byte(innerGoTwoFileHead + "\nfunc TestY(t *testing.T) {}\n"),
+		"internal/generator/plant/z_test.go":     []byte("//line plant_test.go:1\npackage plant\n\nimport (\n\t\"os/exec\"\n\t\"testing\"\n\t_ \"unsafe\"\n)\n\n//go:linkname command os/exec.Command\nfunc command(name string, arg ...string) *exec.Cmd\n\nfunc TestZ(t *testing.T) { _ = command(\"go\", \"build\").Run() }\n"),
+	},
+	"sec-67 L-1 V12c //line gives a test file of cmd/stego the name of its production file": {
+		"cmd/stego/main.go":   []byte("package main\n\nfunc main() {}\n"),
+		"cmd/stego/x_test.go": []byte("//line main.go:1\npackage main\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n\n\t\"github.com/910-software-solutions/stego/internal/localtest\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }\n\nfunc TestX(t *testing.T) { _ = exec.Command(\"go\", \"build\").Run() }\n"),
+	},
+	"sec-67 L-1 V12h //line gives a file the name of the exempt file, its startBrowser runs a program with os.Environ()": {
+		"internal/compiler/architecture_view_browser_test.go": []byte("package compiler\n"),
+		"internal/compiler/x_test.go":                         []byte("//line architecture_view_browser_test.go:1\npackage compiler\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n\n\t\"github.com/910-software-solutions/stego/internal/localtest\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }\n\nfunc startBrowser(t *testing.T) {\n\tcmd := exec.Command(os.Getenv(\"X_TOOL\"), \"build\")\n\tcmd.Env = os.Environ()\n\t_ = cmd.Run()\n}\n"),
+	},
+	// sec-67 L-4: a constant or a package variable declared in two files for other build constraints is not known.
+	"sec-67 L-4 V13 two files with build constraints declare the constant prog, the last one is not go": {
+		"internal/generator/plant/a_test.go": []byte("//go:build linux\n\npackage plant\n\nconst prog = \"go\"\n"),
+		"internal/generator/plant/b_test.go": []byte("//go:build !linux\n\npackage plant\n\nconst prog = \"true\"\n"),
+		"internal/generator/plant/x_test.go": []byte(innerGoTwoFileHead + "\nfunc TestX(t *testing.T) { _ = exec.Command(prog, \"version\").Run() }\n"),
+	},
+	"sec-67 L-4 V13b two files with build constraints declare the variable prog, the last one is not go": {
+		"internal/generator/plant/a_test.go": []byte("//go:build linux\n\npackage plant\n\nvar prog = \"go\"\n"),
+		"internal/generator/plant/b_test.go": []byte("//go:build !linux\n\npackage plant\n\nvar prog = \"true\"\n"),
+		"internal/generator/plant/x_test.go": []byte(innerGoTwoFileHead + "\nfunc TestX(t *testing.T) { _ = exec.Command(prog, \"version\").Run() }\n"),
+	},
+	"sec-67 L-4 V13e two files with build constraints declare the constant extra, the last one is not a go setting": {
+		"internal/generator/plant/a_test.go": []byte("//go:build linux\n\npackage plant\n\nconst extra = \"GOFLAGS=-modcacherw\"\n"),
+		"internal/generator/plant/b_test.go": []byte("//go:build !linux\n\npackage plant\n\nconst extra = \"STEGO_X=1\"\n"),
+		"internal/generator/plant/x_test.go": []byte(innerGoTwoFileHead + "\nfunc TestX(t *testing.T) {\n\tcmd := exec.Command(\"go\", \"build\")\n\tcmd.Env = localtest.GoEnv(extra)\n\t_ = cmd.Run()\n}\n"),
+	},
+	"control one constant name in the package and in its external test package": {
+		"internal/generator/plant/a_test.go": []byte("package plant_test\n\nconst prog = \"go\"\n"),
+		"internal/generator/plant/x_test.go": []byte(innerGoTwoFileHead + "\nconst prog = \"true\"\n\nfunc TestX(t *testing.T) { _ = exec.Command(prog, \"version\").Run() }\n"),
+	},
+	// sec-67 info: cgo in a production file of the package, which a test calls, and a file that does not parse.
+	"sec-67 info V3 import \"C\": the C code runs go build": {
+		"internal/generator/plant/run.go":        []byte("package plant\n\n// #include <stdlib.h>\n// static int build(void) { return system(\"go build ./...\"); }\nimport \"C\"\n\nfunc build() int { return int(C.build()) }\n"),
+		"internal/generator/plant/plant_test.go": []byte("package plant\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) { _ = build() }\n"),
+	},
+	"sec-67 info a file of the package does not parse": {
+		"internal/generator/plant/plant_test.go": []byte(innerGoTwoFileHead + "\nfunc TestX(t *testing.T) {}\n"),
+		"internal/generator/plant/z_test.go":     []byte("package plant\n\nfunc TestZ(t *testing.T) {\n"),
+	},
 	"sec-54 I1 U7 two files with build constraints declare the program function, the last one is not go": {
 		"internal/generator/plant/a_test.go": []byte("//go:build linux\n\npackage plant\n\nfunc program() string { return \"go\" }\n"),
 		"internal/generator/plant/b_test.go": []byte("//go:build !linux\n\npackage plant\n\nfunc program() string { return \"true\" }\n"),
@@ -3822,6 +3926,10 @@ var innerGoTwoFilePlants = map[string]map[string][]byte{
 		"internal/generator/plant/x_test.go": []byte(innerGoTwoFileTest),
 	},
 }
+
+// innerGoTwoFileHead is the start of a test file of innerGoTwoFilePlants that imports os/exec and calls
+// localtest.MainModules.
+const innerGoTwoFileHead = "package plant\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n\n\t\"github.com/910-software-solutions/stego/internal/localtest\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }\n"
 
 // innerGoTwoFileTest is the test file of innerGoTwoFilePlants: a command whose program the function program gives.
 const innerGoTwoFileTest = `package plant
@@ -3850,12 +3958,84 @@ var innerGoReadPlants = map[string]bool{
 	"package plant\n\nimport \"golang.org/x/sys/unix\"\n\nfunc run() { _ = unix.Exec(\"go\", nil, nil) }\n":        true,
 	"package plant\n\nimport _ \"unsafe\"\n\n//go:linkname run os/exec.Command\nfunc run(string, ...string) any\n": true,
 	"package plant\n\nimport \"os\"\n\nfunc run() string { return os.Getenv(\"GO\") }\n":                           false,
+	// sec-67: execabs (L-3), cgo (info) and a file that does not parse (OWN1).
+	"package plant\n\nimport \"golang.org/x/sys/execabs\"\n\nfunc run() { _ = execabs.Command(\"go\").Run() }\n": true,
+	"package plant\n\n// int f(void) { return 0; }\nimport \"C\"\n\nfunc run() { _ = C.f() }\n":                  true,
+	"package plant\n\nimport (\n\t\"strings\"\n":                                                                 true,
 }
 
 // innerGoImportPlants are plants of sec-54 that need imports of their own, as a whole file of the package plant:
 // an import of another package under the name slices, sort or localtest, or of slices under the name sort, is not read
 // as that package (M1, N10, N10b; I1, N9). The check must name exactly one fault in each.
 var innerGoImportPlants = map[string]string{
+	// sec-67 L-2: a raw system call can call execve, which runs go in the test process with the environment of the test.
+	"sec-67 L-2 V1 syscall.RawSyscall(SYS_EXECVE) runs go": `package plant
+
+import (
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+func TestX(t *testing.T) {
+	p, _ := syscall.BytePtrFromString("/usr/local/go/bin/go")
+	argv := []*byte{p, nil}
+	_, _, _ = syscall.RawSyscall(syscall.SYS_EXECVE, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&argv[0])), 0)
+}
+`,
+	"sec-67 L-2 V1b syscall.Syscall6(SYS_EXECVEAT)": `package plant
+
+import (
+	"syscall"
+	"testing"
+)
+
+func TestX(t *testing.T) {
+	_, _, _ = syscall.Syscall6(syscall.SYS_EXECVEAT, 0, 0, 0, 0, 0, 0)
+}
+`,
+	"sec-67 L-2 V2 unix.Syscall(SYS_EXECVE)": `package plant
+
+import (
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+func TestX(t *testing.T) {
+	_, _, _ = unix.Syscall(unix.SYS_EXECVE, 0, 0, 0)
+}
+`,
+	// sec-67 L-3: golang.org/x/sys/execabs.Command is os/exec.Command under another name.
+	"sec-67 L-3 V14 execabs.Command runs go": `package plant
+
+import (
+	"testing"
+
+	"golang.org/x/sys/execabs"
+)
+
+func TestX(t *testing.T) { _ = execabs.Command("go", "build").Run() }
+`,
+	"sec-67 L-3 V14b execabs imported with a dot, Command runs go": `package plant
+
+import (
+	. "golang.org/x/sys/execabs"
+	"testing"
+)
+
+func TestX(t *testing.T) { _ = Command("go", "build").Run() }
+`,
+	"sec-67 L-3 V14c execabs under another name, a Cmd made by hand runs go": `package plant
+
+import (
+	"testing"
+
+	x "golang.org/x/sys/execabs"
+)
+
+func TestX(t *testing.T) { _ = (&x.Cmd{Path: "/usr/local/go/bin/go", Args: []string{"go", "build"}}).Run() }
+`,
 	// sec-54 I1 (limits closed by fu run 21): each form that starts a process that the scan does not read is a fault.
 	"sec-54 I1 U1 os/exec imported with a dot, Command runs go": `package plant
 
