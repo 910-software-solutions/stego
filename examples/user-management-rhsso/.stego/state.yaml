@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: c31025c86b38d66aa221ceb98af80f70931825319c39b8a96c302d220522d3d1
+    registry_content_sha256: a1137d179e1c8a53fcc7956bddb42df17118ab4838f0ab33fbaeb1fc0f35c643
     components:
         audit-log:
             version: 1.2.0
@@ -65,8 +65,8 @@ last_applied:
             version: 2.1.0
             sha: b29b2848da2274c2486d5cf6f9440b36e6d6b030a7b6936c786c6d92e2cbd779
         postgres-adapter:
-            version: 6.37.0
-            sha: f027d138d48163138ed51a60bf6d53bbcc483111f7c4192e2d51dd5bd7769792
+            version: 6.38.0
+            sha: f68d550a11bcbf830748e007e516180cd350a5fc7e1391c0f9e6d829b366c444
         query:
             version: 1.9.0
             sha: 5974cd449253f4435fb8baa3285dc071c4c7c73db6801ef6b3ae1c3ff0155eed
@@ -145,7 +145,7 @@ last_applied:
         internal/authz/schema.zed: dd0aeb78dcda920a7adf1c59f491c6104f10082df9c35ca6885f89d5ea0c5d5c
         internal/outbox/outbox.go: 44c456e439649d2507ee29860bff906e4a9c1f6db2faa91a60b64a6923623eaa
         internal/stegoruntime/runtime.go: 5e833eff53477ace3af26f21a5db35c4066ed8c2d404774ad2450f9ebbf25a3c
-        internal/storage/database.go: d5356fb40ae5e51c5f91a6ea173c4ec1c013e5c5ca748032d402cff38d1302ab
+        internal/storage/database.go: 059f46ad7509a09e32b9f7bf0549d1f0fc913cec61378429946895f372559d0b
         internal/storage/migrate.go: 950ca7085109bae0ccb53568b03bc30572d2fc29ddec5677bc098f0c743ce6eb
         internal/storage/migrations/001_initial.sql: ab78775163028811859a9a67ca89769c43529c4a72451340e6551134668393f9
         internal/storage/migrations/step_0001_organization-description-relax_expand.sql: 7927ef57399a576dbfb97723ca030cc397b386b7abd4e28bfd9bb8ccf640890a
@@ -196,8 +196,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: 6766fa45ea28e7480b43e0f35b71222fd09daea7d6c617728e7c9ac975864ca5
-        architecture/index.html: f656181e937fb8a705ce7d4526b9d11d6a9c15accf7a344c9b47172b975cca4d
+        architecture/architecture.json: a9eca2738d1ebf5ebd9090e2eb2188af5ff836939921b7f37de5000d110b4686
+        architecture/index.html: ef0b2dc80f906c777fa599c1df4129aa1c3059dec03cfb4ad56c8bf63ffaaf99
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: 5b4c08fa7e27b8ccbfbb762e65ad27c7090cfd84ae97801034913ad3fe7a7147
         deploy/base/migration-job.yaml: 5d5631ab7ed9b3ca68c4ed94f483ac8f2cb23b6e44cb50ed01e78b240f16748d
@@ -220,7 +220,7 @@ last_applied:
         deploy/platform-requirements.yaml: 539d70cd343c515a84275c4f8b04b3b3361bd921f581314885568531083d79a1
     archetype:
         name: rest-crud
-        version: 3.298.0
+        version: 3.300.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
             version: v0.217.0

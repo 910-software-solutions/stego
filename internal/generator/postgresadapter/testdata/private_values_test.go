@@ -72,6 +72,10 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 			// A '@' and then a '?' in the password of a URL with user info: pgx reads the rest of the password as the
 			// host name, and the '@' after it is in the query (security review sec-62, L1).
 			"postgres://app:Xy@" + privateMarker + "-k9.invalid?Qz@db.example.com/app?application_name=a&sslmode=verify-full",
+			// A URL with no '/' and a '?' or a '#' before its first '@': pgx reads the password of the query or the
+			// fragment as user info and the rest of it as the host name (check of PR #62).
+			"postgres://" + target.Host + "?password=" + privateMarker + "@" + privateMarker + "-k9.invalid?sslmode=verify-full",
+			"postgres://" + target.Host + "#" + privateMarker + "@" + privateMarker + "-k9.invalid?sslmode=verify-full",
 		} {
 			err := privateValueRun(t, unencoded, 15*time.Second)
 			if err == nil || err.Error() != unencodedURL {
@@ -84,6 +88,12 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 		encoded.RawQuery = strings.TrimPrefix(encoded.RawQuery+"&application_name=a%40b", "&")
 		if err := privateValueRun(t, encoded.String(), 15*time.Second); err == nil || err.Error() != "database connection failed: SQLSTATE 28P01" {
 			t.Errorf("the open with the encoded password gave %v, want the refusal of the password", err)
+		}
+		// A '?' and a '#' in the password of a URL with user info and a path stay in the password, as pgx reads them
+		// (ST-SUP-RC01-OC01-T02): the server refuses the password, and the URL check does not.
+		raw := "postgres://" + target.User.Username() + ":" + privateMarker + "?a#b@" + target.Host + target.Path + "?" + target.RawQuery
+		if err := privateValueRun(t, raw, 15*time.Second); err == nil || err.Error() != "database connection failed: SQLSTATE 28P01" {
+			t.Errorf("the open with a '?' and a '#' in the password gave %v, want the refusal of the password", err)
 		}
 	})
 	t.Run("a connection string that does not parse", func(t *testing.T) {

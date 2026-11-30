@@ -74,7 +74,11 @@ name: postgres-adapter
 # a '@' after the one that ends its user info, the query too: with a '@' and then a '?' in a password that the URL does
 # not encode, 6.36.0 cut the URL at that '?', so the rest of the password went into the host name, which a DNS query
 # sends to the resolver (security review sec-62, L1). A '@' of a query value is %40 in each URL.
-version: 6.37.0
+# Version 6.38.0 also refuses a connection URL with no '/' and a '?' or a '#' before its first '@'. pgx ends the user
+# info at that '@', so in postgres://h?password=se@cret.example it read a password of the query as user info and the
+# rest of it as the host name, which a DNS query sends to the resolver (check of PR #62; ST-SUP-RC01-OC13). A URL with
+# a '/' after its first '@' keeps a '?' or a '#' of its password in the password, as before (ST-SUP-RC01-OC01-T02).
+version: 6.38.0
 stage: ga
 output_namespace: internal/storage
 

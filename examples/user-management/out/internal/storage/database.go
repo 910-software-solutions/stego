@@ -255,7 +255,12 @@ func databaseWithoutHomeFiles(dsn string) string {
 // in the password starts the query (security review sec-46c, L1). A URL with user info and a password with a '@' and
 // then a '?' has the rest of the password in its host name and the '@' after it in its query, which a cut at the
 // first '?' does not find (security review sec-62, L1). So each URL is refused for a '@' after the one that ends its
-// user info, in its query too; a '@' of a query value is %40.
+// user info, in its query too; a '@' of a query value is %40. pgx ends the user info at the first '@' before the first
+// '/', also when a '?' or a '#' comes before that '@'. So in a URL with no '/' and a '?' or a '#' before its first
+// '@', such as postgres://h?password=se@cret.example, pgx reads a password of the query as user info and the rest of
+// that password as the host name, which a DNS query sends to the resolver. Such a URL is refused. A URL with a '/'
+// after its first '@' keeps a '?' or a '#' of its password in the password, as pgx reads it (ST-SUP-RC01-OC01-T02;
+// check of PR #62).
 func databaseURLMovesPassword(dsn string) bool {
 	rest, isURL := strings.CutPrefix(dsn, "postgresql://")
 	if !isURL {
@@ -267,6 +272,9 @@ func databaseURLMovesPassword(dsn string) bool {
 	i := strings.IndexAny(rest, "@/")
 	if i < 0 || rest[i] == '/' {
 		return strings.ContainsRune(rest, '@')
+	}
+	if !strings.ContainsRune(rest, '/') && strings.ContainsAny(rest[:i], "?#") {
+		return true
 	}
 	return strings.ContainsRune(rest[i+1:], '@')
 }

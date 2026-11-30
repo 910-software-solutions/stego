@@ -95,7 +95,10 @@ func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 		// A '/' and then a '?' in the password puts the '@' in the query (security review sec-46c, L1); so does a '@'
 		// and then a '?' in the password of a URL with user info (security review sec-62, L1).
 		for i, dsn := range []string{unencoded, "postgres://" + target.Host + "/" + privateMarker + "?sslmode=disable&application_name=" + privateMarker + "@" + target.Host + "/postgres",
-			"postgres://app:Xy@" + privateMarker + "-k9.invalid?Qz@db.example.com/app?application_name=a&sslmode=verify-full"} {
+			"postgres://app:Xy@" + privateMarker + "-k9.invalid?Qz@db.example.com/app?application_name=a&sslmode=verify-full",
+			// No '/' and a '?' or a '#' before the first '@': the rest of the password is the host name (check of PR #62).
+			"postgres://" + target.Host + "?password=" + privateMarker + "@" + privateMarker + "-k9.invalid?sslmode=verify-full",
+			"postgres://" + target.Host + "#" + privateMarker + "@" + privateMarker + "-k9.invalid?sslmode=verify-full"} {
 			if _, err := TenantConfig(dsn); err == nil || strings.Contains(err.Error(), privateMarker) {
 				t.Errorf("TenantConfig gave %v, want a refusal of unencoded URL %d", err, i)
 			}
