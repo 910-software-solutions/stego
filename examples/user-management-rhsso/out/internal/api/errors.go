@@ -88,6 +88,20 @@ func Validation(errors []ValidationError) *ServiceError {
 	}
 }
 
+// NullRequired returns the 422 ServiceError of a patch whose member is null for a field that cannot be
+// cleared: a patch is a JSON merge patch (RFC 7396), and null clears only an optional field. member is the
+// name of a declared property, and the problem holds no value.
+func NullRequired(member string) *ServiceError {
+	return &ServiceError{
+		Type:             "https://api.example.com/errors/validation-error",
+		Title:            "Validation Error",
+		Status:           http.StatusUnprocessableEntity,
+		Detail:           "A patch cannot clear a required field",
+		Code:             "USERMANAGEMENT-VAL-002",
+		ValidationErrors: []ValidationError{{Field: member, Message: "the field is required, so null cannot clear it"}},
+	}
+}
+
 // Unauthorized returns a 401 ServiceError.
 func Unauthorized(detail string) *ServiceError {
 	return &ServiceError{

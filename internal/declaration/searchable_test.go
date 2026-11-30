@@ -38,12 +38,15 @@ func TestValidateSearchable(t *testing.T) {
 			// 2^62 characters: a product with the 4 bytes of a character overflows to 0 (security review of PR #22, I1).
 			{"searchable true on a max_length of 2^62", "true", "notes", "max_length 4611686018427387904",
 				[]string{title, "- {name: notes, type: string, optional: true, max_length: 4611686018427387904, searchable: true}"}},
-			{"searchable on an int32", "false", "rank", "string field",
+			{"searchable on an int32", "false", "rank", "string field or a ref field",
 				[]string{title, "- {name: rank, type: int32, searchable: false}"}},
 			{"searchable on an enum", "true", "state", "string field",
 				[]string{title, "- {name: state, type: enum, values: [open, closed], searchable: true}"}},
 			{"searchable true on a pii field", "true", "email", "pii",
 				[]string{title, "- {name: email, type: string, max_length: 255, sensitivity: pii, searchable: true}"}},
+			// A ref takes searchable (decision ST-SUP-Q242 (a)), but not on a pii ref.
+			{"searchable true on a pii ref", "true", "owner_id", "pii",
+				[]string{title, "- {name: owner_id, type: ref, to: Todo, optional: true, sensitivity: pii, searchable: true}"}},
 		}
 		for _, c := range refused {
 			faults := searchableFaults(t, c.fields...)
@@ -61,6 +64,9 @@ func TestValidateSearchable(t *testing.T) {
 			{"- {name: title, type: string, searchable: true}"},
 			{title, "- {name: notes, type: string, optional: true, max_length: 4000}"},
 			{title, "- {name: secret_notes, type: string, optional: true, max_length: 4000, sensitivity: secret, searchable: false}"},
+			// A ref takes searchable: true and false (decision ST-SUP-Q242 (a)).
+			{title, "- {name: parent_id, type: ref, to: Todo, optional: true, searchable: true}"},
+			{title, "- {name: parent_id, type: ref, to: Todo, optional: true, searchable: false}"},
 		} {
 			if faults := searchableFaults(t, fields...); len(faults) != 0 {
 				t.Errorf("%v: got %+v, want no searchable fault", fields, faults)

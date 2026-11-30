@@ -195,11 +195,14 @@ func decodeOrgUsers(bodyBytes []byte) (User, error) {
 	return user, nil
 }
 
-// OrgUsersPatchRequest holds the patchable fields of org-users; a nil field is not changed (ST-SUP-RC20-OC15).
+// OrgUsersPatchRequest holds the patchable fields of org-users; a nil field is not changed (ST-SUP-RC20-OC15), and a
+// field in cleared, whose member is null, is cleared (decision ST-SUP-Q243).
 type OrgUsersPatchRequest struct {
 	DisplayName *string          `json:"display_name"`
 	Role        *string          `json:"role"`
 	Metadata    *json.RawMessage `json:"metadata"`
+	// cleared names each optional field whose member the body gives as null.
+	cleared map[string]bool
 }
 
 // decodeOrgUsersPatch gives the patch of a patch body. A kind member that is not User is refused, and so is each
@@ -234,6 +237,26 @@ func decodeOrgUsersPatch(bodyBytes []byte) (OrgUsersPatchRequest, error) {
 	var patch OrgUsersPatchRequest
 	if err := json.Unmarshal(bodyBytes, &patch); err != nil {
 		return OrgUsersPatchRequest{}, &invalidRequest{problem: BadRequest("the body does not decode into the patch of User")}
+	}
+	nulled := ""
+	for member, value := range rawMap {
+		if !isNull(value) {
+			continue
+		}
+		switch member {
+		case "metadata":
+			if patch.cleared == nil {
+				patch.cleared = map[string]bool{}
+			}
+			patch.cleared[member] = true
+		case "display_name", "role":
+			if nulled == "" || member < nulled {
+				nulled = member
+			}
+		}
+	}
+	if nulled != "" {
+		return OrgUsersPatchRequest{}, &invalidRequest{problem: NullRequired(nulled)}
 	}
 	return patch, nil
 }
@@ -924,6 +947,8 @@ func (h *OrgUsersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 		}
 		if patch.Metadata != nil {
 			user.Metadata = ptrOf(*patch.Metadata)
+		} else if patch.cleared["metadata"] {
+			user.Metadata = nil
 		}
 		user.OrgID = stored.OrgID
 		var parents []command.Ref

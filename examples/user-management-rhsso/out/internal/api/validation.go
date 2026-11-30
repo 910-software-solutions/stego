@@ -99,6 +99,13 @@ func NewValidationMiddleware() func(http.Handler) http.Handler {
 				return
 			}
 
+			if r.Method == http.MethodPatch {
+				if member := nullRequired(bodyBytes, route.Operation.RequestBody.Value); member != "" {
+					handleError(w, r, NullRequired(member))
+					return
+				}
+			}
+
 			input := &openapi3filter.RequestValidationInput{
 				Request:    r,
 				PathParams: pathParams,
@@ -227,6 +234,39 @@ func addSchemaErrors(result *[]ValidationError, more *int, err error) {
 		return
 	}
 	*result = append(*result, ValidationError{Message: "the request body is not valid"})
+}
+
+// nullRequired gives the first member in byte order of a patch body whose value is null and whose property in
+// the request schema is not nullable, or "" when there is none or the body is not a JSON object. A patch is a JSON
+// merge patch (RFC 7396): null clears an optional field, and a required field cannot be cleared (decision
+// ST-SUP-Q243). kind and a kept member (x-kept) are not fields that the patch changes, so the schema check answers
+// them.
+func nullRequired(body []byte, request *openapi3.RequestBody) string {
+	if request == nil {
+		return ""
+	}
+	media := request.Content.Get("application/json")
+	if media == nil || media.Schema == nil || media.Schema.Value == nil {
+		return ""
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return ""
+	}
+	found := ""
+	for member, value := range members {
+		if member == "kind" || strings.TrimSpace(string(value)) != "null" {
+			continue
+		}
+		property := media.Schema.Value.Properties[member]
+		if property == nil || property.Value == nil || property.Value.Nullable || property.Value.Extensions["x-kept"] == true {
+			continue
+		}
+		if found == "" || member < found {
+			found = member
+		}
+	}
+	return found
 }
 
 // unsupportedMember gives the member that a closed schema does not take, which the check names only in the

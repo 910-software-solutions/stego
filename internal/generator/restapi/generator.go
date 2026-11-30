@@ -653,6 +653,21 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
+	// NullRequired: a patch is a JSON merge patch, and null cannot clear a required field (decision ST-SUP-Q243).
+	fmt.Fprintf(&buf, "// NullRequired returns the 422 ServiceError of a patch whose member is null for a field that cannot be\n")
+	fmt.Fprintf(&buf, "// cleared: a patch is a JSON merge patch (RFC 7396), and null clears only an optional field. member is the\n")
+	fmt.Fprintf(&buf, "// name of a declared property, and the problem holds no value.\n")
+	fmt.Fprintf(&buf, "func NullRequired(member string) *ServiceError {\n")
+	fmt.Fprintf(&buf, "\treturn &ServiceError{\n")
+	emitErrorTypeField(&buf, errorTypeBase, "validation-error")
+	fmt.Fprintf(&buf, "\t\tTitle:            \"Validation Error\",\n")
+	fmt.Fprintf(&buf, "\t\tStatus:           http.StatusUnprocessableEntity,\n")
+	fmt.Fprintf(&buf, "\t\tDetail:           \"A patch cannot clear a required field\",\n")
+	fmt.Fprintf(&buf, "\t\tCode:             %q,\n", prefix+"-VAL-002")
+	fmt.Fprintf(&buf, "\t\tValidationErrors: []ValidationError{{Field: member, Message: \"the field is required, so null cannot clear it\"}},\n")
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+
 	// Unauthorized
 	fmt.Fprintf(&buf, "// Unauthorized returns a 401 ServiceError.\n")
 	fmt.Fprintf(&buf, "func Unauthorized(detail string) *ServiceError {\n")
@@ -992,6 +1007,16 @@ func generateValidation(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t\t\t\treturn\n")
 	fmt.Fprintf(&buf, "\t\t\t}\n\n")
 
+	// A patch is a JSON merge patch (RFC 7396): null clears an optional field, whose member the document marks
+	// nullable, and a null of a field that the patch cannot clear answers 422 before the schema check, which would
+	// answer 400 (decision ST-SUP-Q243).
+	fmt.Fprintf(&buf, "\t\t\tif r.Method == http.MethodPatch {\n")
+	fmt.Fprintf(&buf, "\t\t\t\tif member := nullRequired(bodyBytes, route.Operation.RequestBody.Value); member != \"\" {\n")
+	fmt.Fprintf(&buf, "\t\t\t\t\thandleError(w, r, NullRequired(member))\n")
+	fmt.Fprintf(&buf, "\t\t\t\t\treturn\n")
+	fmt.Fprintf(&buf, "\t\t\t\t}\n")
+	fmt.Fprintf(&buf, "\t\t\t}\n\n")
+
 	// Validate request body.
 	fmt.Fprintf(&buf, "\t\t\tinput := &openapi3filter.RequestValidationInput{\n")
 	fmt.Fprintf(&buf, "\t\t\t\tRequest:    r,\n")
@@ -1126,6 +1151,7 @@ func generateValidation(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\t*result = append(*result, ValidationError{Message: \"the request body is not valid\"})\n")
 	fmt.Fprintf(&buf, "}\n\n")
+	fmt.Fprintf(&buf, "%s", nullRequiredHelper)
 	fmt.Fprintf(&buf, "// unsupportedMember gives the member that a closed schema does not take, which the check names only in the\n")
 	fmt.Fprintf(&buf, "// reason of its failure: property \"<member>\" is unsupported.\n")
 	fmt.Fprintf(&buf, "func unsupportedMember(err *openapi3.SchemaError) (string, bool) {\n")
@@ -1584,7 +1610,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				}
 				for _, f := range entity.Fields {
 					if patchableSet[f.Name] {
-						patchSchema.Properties[f.Name] = fieldToOpenAPISchema(f)
+						property := fieldToOpenAPISchema(f)
+						// A patch is a JSON merge patch (RFC 7396): null clears an optional field, so its member is
+						// nullable; a required field is not, and its null answers 422 (decision ST-SUP-Q243).
+						if f.Optional {
+							property.Nullable = true
+						}
+						patchSchema.Properties[f.Name] = property
 					}
 				}
 				// A patch also takes each field that a collection write cannot change, with its stored value, so a
@@ -3522,3 +3554,42 @@ func revocationStatusOperation() openAPIOperation {
 		},
 	}
 }
+
+// nullRequiredHelper finds, in the body of a patch, the first member in byte order whose value is null and whose
+// property in the request schema is not nullable: a required field, which a JSON merge patch cannot clear (decision
+// ST-SUP-Q243). kind and a kept member (x-kept) are left to the schema check, as they are not fields that the patch
+// changes.
+const nullRequiredHelper = `// nullRequired gives the first member in byte order of a patch body whose value is null and whose property in
+// the request schema is not nullable, or "" when there is none or the body is not a JSON object. A patch is a JSON
+// merge patch (RFC 7396): null clears an optional field, and a required field cannot be cleared (decision
+// ST-SUP-Q243). kind and a kept member (x-kept) are not fields that the patch changes, so the schema check answers
+// them.
+func nullRequired(body []byte, request *openapi3.RequestBody) string {
+	if request == nil {
+		return ""
+	}
+	media := request.Content.Get("application/json")
+	if media == nil || media.Schema == nil || media.Schema.Value == nil {
+		return ""
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, &members) != nil {
+		return ""
+	}
+	found := ""
+	for member, value := range members {
+		if member == "kind" || strings.TrimSpace(string(value)) != "null" {
+			continue
+		}
+		property := media.Schema.Value.Properties[member]
+		if property == nil || property.Value == nil || property.Value.Nullable || property.Value.Extensions["x-kept"] == true {
+			continue
+		}
+		if found == "" || member < found {
+			found = member
+		}
+	}
+	return found
+}
+
+`
