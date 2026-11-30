@@ -1940,7 +1940,7 @@ func TestPendingPastCap(t *testing.T) {
 }
 
 func TestSharedWait(t *testing.T) {
-	t.Run("ST-SUP-RP06-LC26-T03 The waits of one principal for one revocation share one place and one poll, and a wait for another revocation over the limit is marked", func(t *testing.T) {
+	t.Run("ST-SUP-RP06-LC26-T03 The waits of one principal for one revocation share one place and one poll, at most 16 of them, never with another principal or tenant, and a wait over a limit is marked", func(t *testing.T) {
 		env := newPG(t)
 		rt, err := New(Config{Provider: &recorder{}, DB: env.runtime, Schema: env.schema, Outbox: env.queue,
 			Poll: 50 * time.Millisecond, WaitCap: 5 * time.Second, PrincipalWaiters: 1})
@@ -2004,8 +2004,8 @@ func TestSharedWait(t *testing.T) {
 				t.Fatalf("a shared wait answered %+v, %s, %v; want pending after its wait of 1 s, not over the limit", a.status, a.allowed, a.err)
 			}
 		}
-		// One poll of 1 s reads at 0, 0.05, 0.15, 0.35 and 0.75 s; six polls would read about 30 times. The one read
-		// of the wait over the limit counts too.
+		// One poll of 1 s reads at 0, 0.05, 0.15, 0.35 and 0.75 s; six polls would read about 30 times. waitReads
+		// counts the reads of the polls only: the one read of the wait over the limit is not one.
 		if reads := rt.waitReads.Load(); reads > 8 {
 			t.Fatalf("six shared waits of 1 s read the status %d times, want one poll (at most 8 reads)", reads)
 		}
@@ -2014,6 +2014,88 @@ func TestSharedWait(t *testing.T) {
 		rt.waitingMu.Unlock()
 		if places != 0 || shared != 0 {
 			t.Fatalf("after the waits the runtime holds %d places and %d shared waits, want none", places, shared)
+		}
+		// After the last wait leaves, its poll stops: it makes no read in the next poll times, where it would read
+		// again at 1.55 s (security review of PR #63, L3).
+		reads := rt.waitReads.Load()
+		time.Sleep(1200 * time.Millisecond)
+		if more := rt.waitReads.Load() - reads; more != 0 {
+			t.Fatalf("the poll read the status %d times after the last wait left, want none", more)
+		}
+		// waitCallers waits until the shared wait of key has n calls.
+		waitCallers := func(key string, n int) {
+			t.Helper()
+			deadline := time.Now().Add(time.Second)
+			for {
+				rt.waitingMu.Lock()
+				callers := 0
+				if s := rt.shared[key]; s != nil {
+					callers = s.callers
+				}
+				rt.waitingMu.Unlock()
+				if callers == n {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the shared wait has %d calls after 1 s, want %d", callers, n)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		// At most SharedWaitCallers calls share one wait: the call past them is over the limit and reads once
+		// (security review of PR #63, L1).
+		capped := make(chan answer, SharedWaitCallers)
+		for range SharedWaitCallers {
+			go func() {
+				status, allowed, err := rt.WaitFor(context.Background(), t1, alice, first, time.Second)
+				capped <- answer{status, allowed, err}
+			}()
+		}
+		waitCallers(key, SharedWaitCallers)
+		status, allowed, err = rt.WaitFor(context.Background(), t1, alice, first, time.Second)
+		if err != nil || status.State != RevocationPending || !status.OverLimit || allowed != 0 {
+			t.Fatalf("the call past %d calls of one shared wait answered %+v, %s, %v; want pending, OverLimit and no wait", SharedWaitCallers, status, allowed, err)
+		}
+		for range SharedWaitCallers {
+			if a := <-capped; a.err != nil || a.status.OverLimit || a.allowed != time.Second {
+				t.Fatalf("a call of a full shared wait answered %+v, %s, %v; want pending after its wait of 1 s", a.status, a.allowed, a.err)
+			}
+		}
+		// Two principals and two tenants never share a wait (security review of PR #63, L2): alice and bob of t1
+		// on the revocation of alice make two waits and bob gets own false, and alice of t2 on the identity of t1
+		// finds no revocation at once.
+		bob, t2 := mustPerson(t, "bob"), mustTenant(t, "t2")
+		type inTenant struct {
+			status RevocationStatus
+			own    bool
+			err    error
+		}
+		mine, theirs := make(chan inTenant, 1), make(chan inTenant, 1)
+		go func() {
+			status, own, _, err := rt.WaitInTenant(context.Background(), t1, alice, first, time.Second)
+			mine <- inTenant{status, own, err}
+		}()
+		waitCallers(sharedKey(t1, alice, first, true), 1)
+		go func() {
+			status, own, _, err := rt.WaitInTenant(context.Background(), t1, bob, first, time.Second)
+			theirs <- inTenant{status, own, err}
+		}()
+		waitCallers(sharedKey(t1, bob, first, true), 1)
+		rt.waitingMu.Lock()
+		shared = len(rt.shared)
+		rt.waitingMu.Unlock()
+		if shared != 2 {
+			t.Fatalf("alice and bob wait for one revocation in %d shared waits, want 2", shared)
+		}
+		start := time.Now()
+		if _, _, err := rt.WaitFor(context.Background(), t2, alice, first, time.Second); !errors.Is(err, ErrRevocationNotFound) || time.Since(start) > 500*time.Millisecond {
+			t.Fatalf("alice of t2 on a revocation of t1 answered %v after %s, want ErrRevocationNotFound at once", err, time.Since(start))
+		}
+		if m := <-mine; m.err != nil || !m.own || m.status.State != RevocationPending {
+			t.Fatalf("the wait of alice answered %+v, own %v, %v; want her pending revocation", m.status, m.own, m.err)
+		}
+		if o := <-theirs; o.err != nil || o.own {
+			t.Fatalf("the wait of bob answered own %v, %v; want a revocation that is not his", o.own, o.err)
 		}
 		// With no wait asked, a call is never marked over the limit.
 		if status, _, err := rt.WaitFor(context.Background(), t1, alice, second, 0); err != nil || status.OverLimit {

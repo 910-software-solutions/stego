@@ -3458,11 +3458,13 @@ func revocationHeaders(method string, op openAPIOperation) openAPIOperation {
 }
 
 // The waiter limits of the runtime (ST-SUP-RP06-LC24, ST-SUP-RP06-LC26) that the answer of a call over a limit
-// names: the defaults of authz.DefaultWaiters, authz.DefaultTenantWaiters and authz.DefaultPrincipalWaiters.
+// names: the defaults of authz.DefaultWaiters, authz.DefaultTenantWaiters and authz.DefaultPrincipalWaiters, and
+// authz.SharedWaitCallers. A test reads them in the source of the runtime.
 const (
 	defaultWaiters          = 100
 	defaultTenantWaiters    = 10
 	defaultPrincipalWaiters = 4
+	sharedWaitCallers       = 16
 )
 
 // revocationPendingDescription is the description of the answer 503 revocation_pending of a request that names a
@@ -3471,7 +3473,8 @@ var revocationPendingDescription = "Service unavailable. With the problem code r
 	revocationAfterHeader + " names was still pending, and the request did not wait for it because the service " +
 	"already waits for as many revocations as its waiter limits let it (by default " + fmt.Sprint(defaultWaiters) +
 	" waits in all, " + fmt.Sprint(defaultTenantWaiters) + " of one tenant and " + fmt.Sprint(defaultPrincipalWaiters) +
-	" of one caller; the requests of one caller for one revocation share one wait). The request did not run, so the " +
+	" of one caller; the requests of one caller for one revocation share one wait, at most " +
+	fmt.Sprint(sharedWaitCallers) + " of them). The request did not run, so the " +
 	"answer is not final: send it again after Retry-After (1 second). " + revocationHeader + " is pending, or unknown " +
 	"for a revocation that the caller did not make. Without this code, the database or the authorization provider " +
 	"could not serve the request now; send it again after Retry-After."

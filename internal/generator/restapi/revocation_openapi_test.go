@@ -3,6 +3,10 @@ package restapi
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,7 +173,7 @@ func TestRevocationPendingDocument(t *testing.T) {
 				t.Errorf("the %s %s has no 503 response", op.method, op.path)
 				continue
 			}
-			for _, text := range []string{"revocation_pending", "Retry-After (1 second)", "100 waits in all, 10 of one tenant and 4 of one caller", "share one wait", "not final"} {
+			for _, text := range []string{"revocation_pending", "Retry-After (1 second)", "100 waits in all, 10 of one tenant and 4 of one caller", "share one wait, at most 16 of them", "not final"} {
 				if !strings.Contains(response.Description, text) {
 					t.Errorf("the 503 of the %s %s says %q, want %q", op.method, op.path, response.Description, text)
 				}
@@ -178,9 +182,18 @@ func TestRevocationPendingDocument(t *testing.T) {
 				t.Errorf("the 503 of the %s %s has the headers %v, want Retry-After and Authz-Revocation pending or unknown", op.method, op.path, response.Headers)
 			}
 		}
-		// The limits that the document names are the defaults of the runtime (registry/runtime/authz).
-		if defaultWaiters != 100 || defaultTenantWaiters != 10 || defaultPrincipalWaiters != 4 {
-			t.Errorf("the document names the limits %d, %d and %d, want the runtime defaults 100, 10 and 4", defaultWaiters, defaultTenantWaiters, defaultPrincipalWaiters)
+		// The limits that the document names are the defaults of the runtime, as its source declares them
+		// (registry/runtime/authz/handle.go; security review of PR #63, I4).
+		source, err := os.ReadFile(filepath.Join("..", "..", "..", "registry", "runtime", "authz", "handle.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]int{"DefaultWaiters": defaultWaiters, "DefaultTenantWaiters": defaultTenantWaiters,
+			"DefaultPrincipalWaiters": defaultPrincipalWaiters, "SharedWaitCallers": sharedWaitCallers} {
+			match := regexp.MustCompile(`(?m)^const ` + name + ` = (\d+)$`).FindSubmatch(source)
+			if match == nil || string(match[1]) != strconv.Itoa(want) {
+				t.Errorf("the document names %s %d, and the runtime declares %q", name, want, match)
+			}
 		}
 	})
 }

@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -158,8 +159,39 @@ func TestRevocationLimitAnswers(t *testing.T) {
 		if answer.Code != http.StatusServiceUnavailable || answer.Header().Get(authz.RevocationHeader) != "unknown" || answer.Header().Get("Retry-After") != "1" {
 			t.Fatalf("an amend of u-8 over the limit answered %d %v, want 503 with Authz-Revocation: unknown", answer.Code, answer.Header())
 		}
-		// Over gRPC: Unavailable with the code.
+		// A read of u-8 over the limit gets 503 with Authz-Revocation: unknown too (security review of PR #63, L4).
+		if code, header := r.readOrder(queries, get, entity, "u-8@t1", "lim2", pending); code != http.StatusServiceUnavailable ||
+			header.Get(authz.RevocationHeader) != "unknown" || header.Get("Retry-After") != "1" {
+			t.Fatalf("a read of u-8 over the limit answered %d %v, want 503 with Retry-After: 1 and Authz-Revocation: unknown", code, header)
+		}
+		// A gRPC query over the limit answers Unavailable with the code, and its read does not run (security review of
+		// PR #63, L4).
+		read := false
+		serve, err := query.ServeRPC(queries, query.RPC[*structpb.Struct, *structpb.Struct, struct{}, string, struct{}]{
+			Query: get,
+			Bind: func(ctx context.Context) (query.Bound[struct{}], error) {
+				b := r.bound("u-7@t1")
+				call := probe.NewRecorder(nil).Bind(context.Background(), b.Tenant.ID(), b.Principal.Subject().String(), "get_order")
+				return query.Bound[struct{}]{Tenant: b.Tenant, Principal: b.Principal, Call: call,
+					Probe: func(*probe.Probe) struct{} { return struct{}{} }, RequestID: NewID()}, nil
+			},
+			Decode: func(*structpb.Struct, query.Cursor) (struct{}, error) { return struct{}{}, nil },
+			Fill: func(context.Context, struct{}, *query.Handle[struct{}]) (string, error) {
+				read = true
+				return "", nil
+			},
+			Encode:      func(string, string) ([]byte, error) { return []byte(`{}`), nil },
+			NewResponse: func() *structpb.Struct { return &structpb.Struct{} },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		ctx, _ := r.rpcCall(r.identity["u-7@t1"], authz.RevocationAfterMetadata, pending)
+		if _, err := serve(ctx, &structpb.Struct{}); status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "revocation_pending" || read {
+			t.Fatalf("a gRPC query over the limit gave %v (read ran: %v), want Unavailable revocation_pending and no read", err, read)
+		}
+		// Over gRPC: Unavailable with the code.
+		ctx, _ = r.rpcCall(r.identity["u-7@t1"], authz.RevocationAfterMetadata, pending)
 		if _, err := rpc(ctx, mustStruct(t, map[string]any{"order_id": "lim2"})); status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "revocation_pending" {
 			t.Fatalf("a gRPC amend over the limit gave %v, want Unavailable revocation_pending", err)
 		}

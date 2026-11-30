@@ -336,6 +336,11 @@ type fixture struct {
 	// Authz-Revocation-Location that the API answers.
 	hold, held         chan struct{}
 	revocationLocation string
+	// revocationState, when set, is the state of each revocation that the status route of the test API answers to
+	// the session, with 200; when it is empty, the route answers 404, as for a revocation that another user made.
+	// While it is pending, a request with Authz-Revocation-After and wait=0 answers 404, as the read that the API
+	// runs before the grants of the write exist does (decision ST-SUP-Q238).
+	revocationState string
 }
 
 func setup(t *testing.T) *fixture {
@@ -348,8 +353,21 @@ func setup(t *testing.T) *fixture {
 		f.requests = append(f.requests, r.Header.Clone())
 		f.paths = append(f.paths, r.URL.RequestURI())
 		status := f.status
-		hold, held, revocationLocation := f.hold, f.held, f.revocationLocation
+		hold, held, revocationLocation, revocationState := f.hold, f.held, f.revocationLocation, f.revocationState
 		f.mu.Unlock()
+		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
+			if revocationState == "" {
+				http.Error(w, "not found", 404)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"`+id+`","state":"`+revocationState+`"}`)
+			return
+		}
+		if revocationState == "pending" && r.Header.Get("Authz-Revocation-After") != "" && r.Header.Get("Prefer") == "wait=0" {
+			http.Error(w, "not found", 404)
+			return
+		}
 		if hold != nil && r.Header.Get("Authz-Revocation-After") != "" && r.Header.Get("Prefer") != "wait=0" {
 			held <- struct{}{}
 			<-hold

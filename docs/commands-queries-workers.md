@@ -1794,12 +1794,16 @@ limits of the runtime (`authz.Config`):
 | Waits of one tenant | `TenantWaiters` | 10 |
 | Waits of one caller (principal) of a tenant | `PrincipalWaiters` | 4 |
 | Longest wait | `WaitCap` | 10 seconds |
+| Requests of one caller that share one wait | none (`authz.SharedWaitCallers`) | 16 |
 
 From runtime v0.218.0, the requests of one caller for one revocation share
 one wait. They use one place of each limit and one poll of the database.
 Thus a page that sends six reads of a new object, each with the location of
 its create, makes one wait, and each read shows the object when the
-revocation is complete.
+revocation is complete. Thus the limit of 4 of one caller counts the
+different revocations that the caller waits for at one time, not its
+requests. At most 16 requests share one wait: a request past them finds no
+place, as a request over a limit does.
 
 A request that finds no place does not wait. It reads the state of the
 revocation once. When the revocation is still pending, the request does not
@@ -1834,12 +1838,16 @@ Runtime v0.218.0 holds each change of runtime v0.217.0 too.
   does not run. `query.AwaitWrite`, `query.AwaitWriteRPC`,
   `command.AwaitRevocation`, `command.AwaitRevocationOn` and
   `command.AwaitRevocationRPC` give `ErrRevocationPending`
-  (`authz.ErrRevocationPending`), and set `Retry-After: 1` and
+  (`authz.ErrRevocationPending`). `query.AwaitWrite` and
+  `command.AwaitRevocationOn` also set `Retry-After: 1` and
   `Authz-Revocation` on the HTTP answer. `command.Serve` and the generated
   handlers answer 503 with the code `revocation_pending`, and gRPC
   `Unavailable` (decision ST-SUP-Q238 (b), ST-SUP-RP06-LC26). Before, a
   read answered 404 with `Authz-Revocation: pending`, and a write was decided
   as with no header.
+- At most `authz.SharedWaitCallers` (16) calls share one wait. A call past
+  them is over the limit, as a call that finds no place (security review of
+  PR #63, L1).
 
 ### Release notes for runtime v0.217.0
 

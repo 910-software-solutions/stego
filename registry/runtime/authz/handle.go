@@ -991,6 +991,11 @@ const DefaultTenantWaiters = 10
 // the other principals of its tenant (review of PR #428, L2).
 const DefaultPrincipalWaiters = 4
 
+// SharedWaitCallers is the most calls of one principal of a tenant for one revocation that share its one wait at
+// one time; a call past it is over the limit, as a call that finds no place of a waiter limit (decision ST-SUP-Q238
+// (c); security review of PR #63, L1).
+const SharedWaitCallers = 16
+
 // MaxPoll is the longest time between two reads of WaitFor: the time starts at the poll time and doubles after each
 // read up to MaxPoll, so a long wait reads about once a second (ST-SUP-RP06-LC24).
 const MaxPoll = time.Second
@@ -1048,7 +1053,8 @@ func (h *Handle) Current(ctx context.Context) (Revocation, bool, error) {
 // most the waiter limit of a principal of the calls of one principal of a tenant wait at one time: a call over a limit
 // answers the first read at once, with OverLimit set in the status. The calls of one principal for one revocation
 // share one wait, which holds one place of each limit and makes one poll, so many reads of one new object make one
-// wait (decision ST-SUP-Q238 (c)). allowed is the wait that the call allowed,
+// wait, and at most SharedWaitCallers calls share it: a call past them is over the limit too (decision ST-SUP-Q238
+// (c)). allowed is the wait that the call allowed,
 // which is the cap when the cap cut wait; it is zero when wait is not positive or the call is over a limit. It
 // answers ErrRevocationNotFound to any other tenant and principal, as Status does, and also when the wait ends
 // before a read found the revocation of t and p: it answers pending only after a read found it.
@@ -1164,12 +1170,17 @@ func sharedKey(t tenant.Tenant, p Principal, id uuid.UUID, anyPrincipal bool) st
 
 // joinWait joins the wait of principal p of tenant t for the revocation id that waits now, or else takes the places
 // of a new one. first tells that the call made the wait and starts its poll; ok is false when the call is over a
-// waiter limit and holds no place.
+// waiter limit and holds no place, or the wait has SharedWaitCallers calls.
 func (r *Runtime) joinWait(ctx context.Context, t tenant.Tenant, p Principal, id uuid.UUID, anyPrincipal bool) (s *sharedWait, first, ok bool) {
 	key := sharedKey(t, p, id, anyPrincipal)
 	r.waitingMu.Lock()
 	defer r.waitingMu.Unlock()
 	if s = r.shared[key]; s != nil {
+		if s.callers >= SharedWaitCallers {
+			// The calls that join one wait hold no place of a limit, so this cap bounds them, and the call past
+			// it is over the limit (security review of PR #63, L1).
+			return nil, false, false
+		}
 		s.callers++
 		return s, false, true
 	}
