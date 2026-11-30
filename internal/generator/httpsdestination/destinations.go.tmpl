@@ -208,8 +208,15 @@ func (h *handler) answer(status int) error {
 	case status == http.StatusConflict && h.idempotent:
 		return outbox.TransientRefusal(errRefused)
 	case status == http.StatusRequestTimeout, status == http.StatusTooEarly, status == http.StatusTooManyRequests,
-		status == http.StatusBadGateway, status == http.StatusServiceUnavailable, status == http.StatusGatewayTimeout:
+		status == http.StatusServiceUnavailable:
 		return outbox.TransientRefusal(errRefused)
+	case (status == http.StatusBadGateway || status == http.StatusGatewayTimeout) && h.idempotent:
+		// A gateway answer does not say whether the partner acted; the key makes a second request safe.
+		return outbox.TransientRefusal(errRefused)
+	case status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
+		// The partner can have acted behind its gateway, so a destination that is not idempotent gets a status
+		// lookup or parks, never a second request (ST-SUP-RC36-OC07).
+		return errUnknown
 	case status >= 300 && status < 500:
 		return outbox.PermanentRefusal(errRefused)
 	default:

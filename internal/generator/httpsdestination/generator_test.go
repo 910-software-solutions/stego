@@ -188,6 +188,16 @@ func TestPartnerDestinations(t *testing.T) {
 		for _, origin := range []string{"http://partner.test", "https://partner.test/v1", "https://user@partner.test", "https://partner.test?x=1", "https://partner.test#f"} {
 			refused(t, func(d map[string]any) { d["origin"] = origin }, origin)
 		}
+		// An IP address in any form that a parser or a resolver reads is refused: a partner is a named host.
+		for _, origin := range []string{"https://169.254.169.254", "https://127.0.0.1:9443", "https://[::1]", "https://[fe80::1%25eth0]:8443",
+			"https://[::ffff:127.0.0.1]", "https://2130706433", "https://0177.0.0.1", "https://0x7f.1", "https://0x7f000001", "https://10.1.", "https://127.1"} {
+			refused(t, func(d map[string]any) { d["origin"] = origin }, origin)
+		}
+		for _, origin := range []string{"https://api2.partner.test", "https://1api.partner.test:8443", "https://partner.test."} {
+			if _, _, err := new(httpsdestination.Generator).Generate(declaration(partnerNamespace, config(func(d map[string]any) { d["origin"] = origin }))); err != nil {
+				t.Fatalf("the named origin %s was refused: %v", origin, err)
+			}
+		}
 		s.run(t, "ST-SUP-RC36-OC03-T01")
 	})
 	t.Run("ST-SUP-RC36-OC04-T01 A slow partner ends the attempt at the timeout as an unknown outcome", func(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -466,6 +467,40 @@ func TestPartnerDestinations(t *testing.T) {
 		if r := e.row(id); r.cause != "refused" || len(p.Requests()) != 1 || p.Requests()[0].Path != "/v1/orders" {
 			t.Fatalf("the redirected message is %+v after %d requests, want parked as refused after one request", r, len(p.Requests()))
 		}
+		// A proxy that HTTPS_PROXY or HTTP_PROXY names gets no connection: the client goes only to the origin. The
+		// origin is a name that does not resolve, so a client that follows the environment would connect to the
+		// proxy and one that does not ends the attempt as not sent.
+		proxy, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer proxy.Close()
+		var proxied atomic.Int32
+		go func() {
+			for {
+				c, err := proxy.Accept()
+				if err != nil {
+					return
+				}
+				proxied.Add(1)
+				c.Close()
+			}
+		}()
+		for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+			t.Setenv(name, "http://"+proxy.Addr().String())
+		}
+		t.Setenv("NO_PROXY", "")
+		t.Setenv("no_proxy", "")
+		elsewhere := partners.Targets{orders: {Origin: "https://partner.invalid:8443", CAFile: p.Targets()[orders].CAFile}}
+		id, _ = e.stage(orders, `{"id":"o-3"}`)
+		e.run(elsewhere, time.Hour, 10*time.Second, func() bool { return e.row(id).code != "" })
+		time.Sleep(200 * time.Millisecond)
+		if n := proxied.Load(); n != 0 {
+			t.Fatalf("the proxy of the environment got %d connections, want none", n)
+		}
+		if r := e.row(id); r.state != "pending" || r.code != "delivery-not-sent" {
+			t.Fatalf("the message to an origin that does not resolve is %+v, want pending as not sent", r)
+		}
 	})
 
 	t.Run("ST-SUP-RC36-OC04-T01 A slow partner ends the attempt at the timeout as an unknown outcome", func(t *testing.T) {
@@ -609,7 +644,16 @@ func TestPartnerDestinations(t *testing.T) {
 			{orders, []int{422}, "parked", "refused", 1},
 			{orders, []int{301}, "parked", "refused", 1},
 			{orders, []int{500, 201}, "done", "", 2},
+			{orders, []int{408}, "pending", "", 1},
+			{orders, []int{425}, "pending", "", 1},
+			{orders, []int{502}, "pending", "", 1},
+			{orders, []int{504}, "pending", "", 1},
 			{plain, []int{409}, "parked", "refused", 1},
+			// A gateway answer at a destination that is not idempotent is an unknown outcome: the status lookup
+			// (which answers 404 here) decides, and the message parks after two lookups, never sent again.
+			{plain, []int{502}, "parked", "lookups_exhausted", 1},
+			{plain, []int{504}, "parked", "lookups_exhausted", 1},
+			{plain, []int{503}, "pending", "", 1},
 		}
 		for _, c := range cases {
 			p := e.partner(c.destination, false)
@@ -622,7 +666,13 @@ func TestPartnerDestinations(t *testing.T) {
 			}
 			before := len(e.logs.all())
 			id, key := e.stage(c.destination, `{"id":"o-1"}`)
-			e.run(p.Targets(), time.Hour, 10*time.Second, func() bool {
+			// An unknown outcome waits the retry wait before each lookup, so the cases that end after two lookups
+			// wait 50ms, where a resend would show at once.
+			retry, limit := time.Hour, 10*time.Second
+			if c.cause == "lookups_exhausted" {
+				retry, limit = 50*time.Millisecond, 30*time.Second
+			}
+			e.run(p.Targets(), retry, limit, func() bool {
 				r := e.row(id)
 				return r.state == c.state && len(sends(p)) == c.sends && (c.state != "pending" || r.code != "")
 			})

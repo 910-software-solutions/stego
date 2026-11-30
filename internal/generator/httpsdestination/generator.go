@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"fmt"
 	"go/format"
+	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
@@ -192,6 +193,24 @@ func readDestinations(config map[string]any) ([]destination, error) {
 	return out, nil
 }
 
+// numericLabel is a host label that a URL parser or a resolver can read as a number: decimal, octal or hexadecimal.
+var numericLabel = regexp.MustCompile(`^(0x[0-9a-f]*|[0-9]+)$`)
+
+// ipLiteral tells whether host is an IP address in any form: IPv6 (with or without a zone), dotted IPv4, or a host
+// whose last label is a number, such as 2130706433, 0177.0.0.1 or 0x7f.1, which the WHATWG URL standard and the C
+// resolver read as an IPv4 address.
+func ipLiteral(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if strings.Contains(h, ":") || strings.Contains(h, "%") {
+		return true
+	}
+	if _, err := netip.ParseAddr(h); err == nil {
+		return true
+	}
+	labels := strings.Split(h, ".")
+	return numericLabel.MatchString(labels[len(labels)-1])
+}
+
 // readDestination checks one destination.
 func readDestination(name string, raw map[string]any) (destination, error) {
 	for _, key := range sortedKeys(raw) {
@@ -208,6 +227,9 @@ func readDestination(name string, raw map[string]any) (destination, error) {
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawPath != "" ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(origin, "#") || u.Opaque != "" {
 		return destination{}, fmt.Errorf("the origin %q is not an https URL with a host and no path, query, user information or fragment (ST-SUP-RC36-OC03)", origin)
+	}
+	if ipLiteral(u.Hostname()) {
+		return destination{}, fmt.Errorf("the origin %q names an IP address, not a host name: a partner is a named host with a certificate for that name (ST-SUP-RC36-OC03)", origin)
 	}
 	d.Origin = "https://" + u.Host
 	if d.Path, _ = raw["path"].(string); !pathPattern.MatchString(d.Path) || hasDotSegment(d.Path) {
