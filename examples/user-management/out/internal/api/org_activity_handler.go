@@ -32,7 +32,7 @@ var orgActivityListQuery = mustQuery(query.NewListQuery("list", data.EntityActiv
 
 // orgActivitySearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var orgActivitySearchFields = map[string]query.FieldKind{"source_id": query.KindString, "action": query.KindString}
+var orgActivitySearchFields = map[string]query.FieldKind{"source_id": query.KindText, "action": query.KindText}
 
 // orgActivityCreateFields are the body fields that the fingerprint of a create covers (ST-SUP-RC30-OC03).
 var orgActivityCreateFields = []string{"source_type", "source_id", "action", "detail"}
