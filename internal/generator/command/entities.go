@@ -191,6 +191,9 @@ type Relations struct {
 	// children is true when a command or a worker of the service declares creates_with_children: each reference
 	// then gives the runtime its declared field and whether it is required (ST-SUP-RP10-LC59).
 	children bool
+	// invariants are the declared invariants of the service, which the Constraints and the Unique of each entity
+	// name (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	invariants []types.DeclaredInvariant
 }
 
 // Of gives the names of the relations that the schema declares on the resource type.
@@ -213,7 +216,7 @@ const (
 func SchemaRelations(ctx gen.Context) (Relations, error) {
 	setting := ctx.Authorization
 	if setting == nil || setting.SchemaPath == "" {
-		return Relations{}, nil
+		return Relations{invariants: ctx.Invariants}, nil
 	}
 	source, ok := ctx.Inputs[setting.SchemaPath]
 	if !ok {
@@ -223,7 +226,7 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	if err != nil {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
-	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx)}
+	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants}
 	for _, e := range ctx.Entities {
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
@@ -263,7 +266,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children}
+		witnessFields: relations.children, invariants: relations.invariants}
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
