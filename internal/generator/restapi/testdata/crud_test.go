@@ -209,6 +209,37 @@ type env struct {
 	// metrics reads the metrics of the after slots, and logs holds the log lines of the service.
 	metrics *sdkmetric.ManualReader
 	logs    *lockedBuffer
+	// probes records the domain probes of the runtimes, the telemetry that a call emits besides its log.
+	probes *probe.Recorder
+}
+
+// noPrivateValue fails the test when the marker is in the log of the service, a metric, a probe of the runtimes, a
+// header of the answer or a member of its body. The instance member of a problem holds the request path
+// (ST-SUP-RC20-OC02), which the caller sent: when path is true, the marker is in the path, and only that member may
+// hold it (ST-SUP-Q232).
+func (e *env) noPrivateValue(t *testing.T, marker string, r reply, path bool) {
+	t.Helper()
+	if strings.Contains(e.logs.String(), marker) {
+		t.Errorf("the log of the service holds %s", marker)
+	}
+	var data metricdata.ResourceMetrics
+	must(t, e.metrics.Collect(e.ctx, &data))
+	if strings.Contains(fmt.Sprintf("%+v", data), marker) {
+		t.Errorf("a metric of the service holds %s", marker)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", e.probes.All()), marker) {
+		t.Errorf("a probe of the service holds %s", marker)
+	}
+	if strings.Contains(fmt.Sprintf("%v", r.header), marker) {
+		t.Errorf("a header of the answer holds %s: %v", marker, r.header)
+	}
+	body := r.object(t)
+	if path {
+		delete(body, "instance")
+	}
+	if text, err := json.Marshal(body); err != nil || strings.Contains(string(text), marker) {
+		t.Errorf("the answer %s holds %s (%v)", r.body, marker, err)
+	}
 }
 
 // lockedBuffer is the log of the service, which the slog handler and the checks share.
@@ -465,6 +496,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 
 	settings := audit.Settings{Level: audit.LevelChange}
 	probes := probe.NewRecorder(nil)
+	e.probes = probes
 	// A throwaway key ring of the secret fields of Customer, in memory only (ST-SUP-RP16-LC02).
 	ringKey := make([]byte, 32)
 	_, _ = rand.Read(ringKey)
@@ -2054,6 +2086,42 @@ func TestCrud(t *testing.T) {
 		list := e.send(a, http.MethodGet, "/api/v1/todos", "", "")
 		if list.status != http.StatusOK || strings.Contains(string(list.body), "0001-01-01") || strings.Contains(string(list.body), `"due_at"`) {
 			t.Errorf("the list answered %d %s, want 200 with no due_at member", list.status, list.body)
+		}
+	})
+
+	t.Run("ST-SUP-RC32-OC30-T01 A create that breaks a unique key puts no row value into a log, a metric, a probe or the answer", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const marker = "row-MARK-91c"
+		body := `{"title":"first","starts_at":"2026-12-01T10:00:00Z","code":"` + marker + `"}`
+		first := e.send(a, http.MethodPost, "/api/v1/meetings", "k-"+uuid.NewString(), body)
+		if first.status != http.StatusCreated {
+			t.Fatalf("the first create answered %d %s, want 201", first.status, first.body)
+		}
+		e.own(a, "meeting", first.member(t, "id"))
+		// PostgreSQL puts the key value in the DETAIL of the unique violation of the second create.
+		second := e.send(a, http.MethodPost, "/api/v1/meetings", "k-"+uuid.NewString(), body)
+		if second.status != http.StatusConflict {
+			t.Fatalf("a second create with the same code answered %d %s, want 409", second.status, second.body)
+		}
+		e.noPrivateValue(t, marker, second, false)
+	})
+
+	t.Run("ST-SUP-RC20-OC58-T01 A read by an ID that is not a UUID and a list with refused parameters put no request value into a log, a metric, a probe or the answer", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const marker = "param-MARK-2d0"
+		read := e.send(a, http.MethodGet, "/api/v1/memos/"+marker, "", "")
+		if read.status != http.StatusNotFound {
+			t.Fatalf("a read by the ID %s answered %d %s, want 404", marker, read.status, read.body)
+		}
+		e.noPrivateValue(t, marker, read, true)
+		for _, parameters := range []string{"search=" + marker, "orderBy=" + marker, "fields=" + marker, "cursor=" + marker, "pageSize=" + marker, "colour=" + marker} {
+			list := e.send(a, http.MethodGet, "/api/v1/memos?"+parameters, "", "")
+			if list.status != http.StatusBadRequest {
+				t.Fatalf("a list with %s answered %d %s, want 400", parameters, list.status, list.body)
+			}
+			e.noPrivateValue(t, marker, list, false)
 		}
 	})
 

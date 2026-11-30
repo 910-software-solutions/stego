@@ -401,7 +401,7 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 			if n <= FreeConflicts {
 				c.attempts = -1
 			} else if w.exhausted(d, reg) {
-				w.park(ctx, d, reg, change{conflict: true, failureCode: "attempts-exhausted"})
+				w.park(ctx, d, reg, change{conflict: true, failureCode: result.failureCode, cause: CauseAttemptsExhausted})
 				return
 			}
 			w.finish(ctx, d, reg, Pending, c)
@@ -409,7 +409,9 @@ func (w *Worker) dispatch(ctx context.Context, d Delivery, reg Destination) {
 		}
 		w.deliveryFailures.Add(1)
 		if w.exhausted(d, reg) {
-			w.park(ctx, d, reg, change{failureCode: "attempts-exhausted"})
+			// The dead letter keeps the last code of the handler; the cause class says that the attempts ran out
+			// (ST-SUP-RP01-LC16, ST-SUP-Q233).
+			w.park(ctx, d, reg, change{failureCode: result.failureCode, cause: CauseAttemptsExhausted})
 			return
 		}
 		w.finish(ctx, d, reg, Pending, change{delay: w.retryDelay(d.Attempts), failureCode: result.failureCode})
@@ -436,7 +438,12 @@ func (w *Worker) afterUnknown(ctx context.Context, d Delivery, reg Destination) 
 			return
 		}
 		if w.exhausted(d, reg) {
-			w.park(ctx, d, reg, change{failureCode: "attempts-exhausted"})
+			// The message keeps the code of its last attempt, whose outcome is unknown (ST-SUP-RP01-LC16).
+			code := d.FailureCode
+			if code == "" {
+				code = "outcome-unknown"
+			}
+			w.park(ctx, d, reg, change{failureCode: code, cause: CauseAttemptsExhausted})
 			return
 		}
 		sent := w.now()
@@ -725,11 +732,17 @@ func ParkCauses() []string {
 
 // parkCause gives the fixed cause class of the park c: the class that the step set, else the class of the failure
 // code of the worker, else refused, for a permanent refusal of the handler with a code of its own, such as poison.
+// A release before the park cause parked a message that no handler read with NotUnderstoodCode or with a code of the
+// authorization relay, authz.NewerPayloadCode, authz.UnknownRelationCode or authz.UnknownTypeCode (ST-SUP-RP01-LC40),
+// which this package cannot import; the row of such a park has no cause, so its dead letter gets not_understood
+// from its code (ST-SUP-RP01-LC16-T07; security review sec-52, L3).
 func parkCause(c change) string {
 	if c.cause != "" {
 		return c.cause
 	}
 	switch c.failureCode {
+	case NotUnderstoodCode, "authz-payload-newer", "authz-relation-unknown", "authz-type-unknown":
+		return CauseNotUnderstood
 	case "attempts-exhausted":
 		return CauseAttemptsExhausted
 	case "lookups-exhausted":

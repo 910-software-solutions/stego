@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -137,32 +138,28 @@ func TestEmitted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		job.Interval = 10 * time.Millisecond
-		runs := make(chan error, 16)
-		job.Purged = func(_ int64, err error) {
-			select {
-			case runs <- err:
-			default:
-			}
-		}
+		// The job of the runtime runs its first purge at start; the test waits for that run and does not wait for
+		// PurgeInterval.
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- job.Run(ctx) }()
-		for i := 0; i < 2; i++ {
-			select {
-			case err := <-runs:
-				if err != nil {
-					t.Fatalf("purge run %d: %v", i, err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("purge run %d did not happen", i)
+		deadline := time.Now().Add(10 * time.Second)
+		for job.Runs() < 1 {
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatal("the first purge run did not happen")
 			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n := job.Failures(); n != 0 {
+			cancel()
+			t.Fatalf("the purge job failed %d times", n)
 		}
 		cancel()
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Fatalf("Run after cancel: %v", err)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Run after cancel: %v, want context.Canceled", err)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("Run did not stop after cancel")
@@ -184,6 +181,87 @@ func TestEmitted(t *testing.T) {
 			t.Fatalf("key rows after the purge: %v, want only live", keys)
 		}
 	})
+
+	t.Run("ST-SUP-RC30-OC05-T01 A 5xx, 429 or 503 response keeps no key row, and the row rolls back with the write", func(t *testing.T) {
+		db, _ := database(t)
+		ctx := context.Background()
+		if _, err := db.ExecContext(ctx, `CREATE TABLE todos (id text PRIMARY KEY, title text NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		const path = "/api/todo/v1/todos"
+		sum := fingerprint(t, FingerprintTodosCreate, "POST", path, `{"title":"a","done":false}`)
+		// Three statuses, so that a rule that keeps only the row of a 500 out is caught.
+		for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+			key := "oc05-" + strconv.Itoa(status)
+			runs := 0
+			insertThen := func(answer int) func(ctx context.Context, tx *sql.Tx) (stegoidempotency.Response, error) {
+				return func(ctx context.Context, tx *sql.Tx) (stegoidempotency.Response, error) {
+					runs++
+					if _, err := tx.ExecContext(ctx, `INSERT INTO todos (id, title) VALUES ($1, 'a')`, key); err != nil {
+						return stegoidempotency.Response{}, err
+					}
+					return stegoidempotency.Response{Status: answer, Body: []byte(`{}`)}, nil
+				}
+			}
+			res := wrapCreate(t, db, key, sum, insertThen(status))
+			if res.Commit || res.Replayed || res.Response.Status != status {
+				t.Fatalf("%d: Wrap gave commit %v, replayed %v, status %d; want the response and no commit", status, res.Commit, res.Replayed, res.Response.Status)
+			}
+			if n := count(t, db, `SELECT count(*) FROM idempotency_keys WHERE key = $1`, key); n != 0 {
+				t.Fatalf("%d: %d key rows stayed, want 0", status, n)
+			}
+			if n := count(t, db, `SELECT count(*) FROM todos WHERE id = $1`, key); n != 0 {
+				t.Fatalf("%d: %d Todo rows stayed, want 0: the row did not roll back with the write", status, n)
+			}
+			// A retry with the same key runs the handler again; it is not answered from a stored response.
+			res = wrapCreate(t, db, key, sum, insertThen(http.StatusCreated))
+			if runs != 2 || res.Replayed || !res.Commit || res.Response.Status != http.StatusCreated {
+				t.Fatalf("%d: the retry ran the handler %d times in all (replayed %v, commit %v, status %d); want a second run that answers 201", status, runs, res.Replayed, res.Commit, res.Response.Status)
+			}
+			if n := count(t, db, `SELECT count(*) FROM idempotency_keys WHERE key = $1 AND response_code = 201`, key); n != 1 {
+				t.Fatalf("%d: the retry stored %d key rows with 201, want 1", status, n)
+			}
+		}
+	})
+}
+
+// wrapCreate runs handler for one create of todos with key in a write transaction under the runtime's wrapper, with
+// the emitted Retention, and ends the transaction as the wrapper's result says, as command.Run does: it commits only
+// when Commit is true.
+func wrapCreate(t *testing.T, db *sql.DB, key, sum string, handler func(context.Context, *sql.Tx) (stegoidempotency.Response, error)) stegoidempotency.Result {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := stegoidempotency.Wrap(ctx, stegoidempotency.SQLTx(tx), stegoidempotency.Request{Tenant: "A", Principal: "p1",
+		Key: key, Fingerprint: sum, Retention: Retention}, func(ctx context.Context) (stegoidempotency.Response, error) {
+		return handler(ctx, tx)
+	})
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Wrap for %s: %v", key, err)
+	}
+	if !res.Commit {
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func count(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // database opens a new database with SchemaSQL applied in its schema public on the local server, where the

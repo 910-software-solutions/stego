@@ -34,9 +34,24 @@ func NotFound(entityKind, id string) *ServiceError {
 		Type:   "https://api.example.com/errors/not-found",
 		Title:  "Not Found",
 		Status: http.StatusNotFound,
-		Detail: entityKind + " with id '" + id + "' not found",
+		Detail: notFoundDetail(entityKind, id),
 		Code:   "USERMANAGEMENT-NTF-001",
 	}
+}
+
+// notFoundDetail gives the detail of a 404: it names the id only when id is a UUID, so a value that is not an ID
+// does not go back in the answer.
+func notFoundDetail(entityKind, id string) string {
+	if len(id) != 36 {
+		return entityKind + " not found: the id is not a UUID"
+	}
+	for i, c := range id {
+		dash := i == 8 || i == 13 || i == 18 || i == 23
+		if dash != (c == '-') || !dash && !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+			return entityKind + " not found: the id is not a UUID"
+		}
+	}
+	return entityKind + " with id '" + id + "' not found"
 }
 
 // BadRequest returns a 400 ServiceError.
