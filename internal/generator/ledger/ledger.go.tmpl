@@ -1,0 +1,245 @@
+// Package {{.Package}} is the ledger wiring of the service on the runtime ledger,
+// github.com/910-software-solutions/stego/registry/runtime/ledger (ST-SUP-RC31). It holds only what changes with
+// the declaration: the settings and the account codes of each declared ledger, the CHECK constraints of the
+// declared transfer codes and account limits, the ledger port, the jobs of controller mode and the endpoints of
+// the declared operations. The tables, the owner functions, the guard triggers, the posting, the row locks and the
+// jobs are the runtime ledger's (ST-STD-RUNTIME-R05), so this package holds no posting SQL.
+package {{.Package}}
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	rtledger "github.com/910-software-solutions/stego/registry/runtime/ledger"
+	"github.com/910-software-solutions/stego/registry/runtime/modes"
+	"github.com/910-software-solutions/stego/registry/runtime/money"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+)
+
+// Schema is the schema of the four ledger tables that every declared ledger shares.
+const Schema = "public"
+
+// The ledger IDs of the declared ledgers: the ledger_id of each row of the ledger.
+const (
+{{- range .Ledgers}}
+	// {{.Entity}}Ledger is the ledger_id of the ledger entity {{.Entity}}.
+	{{.Entity}}Ledger = {{printf "%q" .ID}}
+{{- end}}
+)
+
+// Declared are the settings of each declared ledger, in the order of the declaration. The runtime ledger writes them
+// into its owner functions, so the database and the service read the same declaration.
+var Declared = []rtledger.Settings{
+{{- range .Ledgers}}
+	{
+		ID:             {{.Entity}}Ledger,
+		Currency:       {{printf "%q" .Currency}},
+		Schema:         Schema,
+		PendingTimeout: {{.TimeoutNanos}} * time.Nanosecond,
+		SnapshotEvery:  {{.SnapshotEvery}},
+		Accounts: []rtledger.Account{
+{{- range .Accounts}}
+			{Code: {{printf "%q" .Code}}, Normal: {{.Normal}}{{if .Hot}}, Hot: true{{end}}{{if .HasMin}}, MinBalance: minimum({{.Min}}){{end}}},
+{{- end}}
+		},
+	},
+{{- end}}
+}
+
+// TransferCodes are the declared transfer codes of each ledger, by ledger ID.
+var TransferCodes = map[string][]string{
+{{- range .Ledgers}}
+	{{.Entity}}Ledger: { {{- range $i, $c := .Codes}}{{if $i}}, {{end}}{{printf "%q" $c}}{{end -}} },
+{{- end}}
+}
+
+func minimum(n int64) *int64 { return &n }
+
+// Constraints are the statements that the migration adds to the DDL text of the runtime ledger: a CHECK constraint
+// on transfers that holds each ledger to its declared transfer codes, and on accounts one CHECK constraint for each
+// account code with a declared minimum balance, which pins that minimum (ST-SUP-RC31-OC01). They need no function,
+// so they are the declaration's part of the schema (ST-STD-RUNTIME-R05).
+const Constraints = `{{.Constraints}}`
+
+// Migration returns the statements that create the ledger of the service, granted to runtimeRole: the runtime
+// ledger's DDL text for the declared ledgers, with the four shared tables, the owner functions, the guard triggers and
+// SELECT only for the runtime role (ST-SUP-RC31-OC08), and then Constraints. The owner role runs them in the migration
+// job, so it owns the tables.
+func Migration(runtimeRole string) (string, error) {
+	ddl, err := rtledger.DDL(rtledger.Config{Schema: Schema, RuntimeRole: runtimeRole, Ledgers: Declared})
+	if err != nil {
+		return "", err
+	}
+	return ddl + "\n" + Constraints, nil
+}
+
+// Ledgers returns the runtime ledger of each declared ledger, by ledger ID.
+func Ledgers() (map[string]*rtledger.Ledger, error) {
+	out := make(map[string]*rtledger.Ledger, len(Declared))
+	for _, s := range Declared {
+		l, err := rtledger.New(s)
+		if err != nil {
+			return nil, err
+		}
+		out[s.ID] = l
+	}
+	return out, nil
+}
+
+// Port is the ledger port: the seven operations of one ledger (ST-SUP-RC31-OC11). Each call runs in the transaction
+// that the port is bound to, through the owner functions of the runtime ledger (ST-SUP-RP08-LC03). It is the only
+// way a slot fill posts: a fill gets a Port, and never a store, an SQL handle or a transaction.
+type Port interface {
+	// Post posts a transfer of at least two entries that balance.
+	Post(ctx context.Context, p rtledger.Posting) (rtledger.Transfer, error)
+	// Pend writes a pending transfer, which a later PostPending posts or Void voids.
+	Pend(ctx context.Context, p rtledger.Posting) (rtledger.Transfer, error)
+	// PostPending posts the pending transfer pendingID, with amount or a part of it, as a new row that names it.
+	PostPending(ctx context.Context, pendingID, key string, amount money.Money) (rtledger.Transfer, error)
+	// Void voids the pending transfer pendingID, as a new row that names it.
+	Void(ctx context.Context, pendingID, key string) (rtledger.Transfer, error)
+	// Reverse writes the reversal of the posted transfer transferID, a new transfer with the opposite entries.
+	Reverse(ctx context.Context, transferID, key string) (rtledger.Transfer, error)
+	// Balance is the balance of the account, derived from its entries after the latest snapshot.
+	Balance(ctx context.Context, account string) (money.Money, error)
+	// BalanceAt is the balance of the account at the effective time at.
+	BalanceAt(ctx context.Context, account string, at time.Time) (money.Money, error)
+}
+
+// Ports are the ledger ports that a slot fill gets, one for each declared ledger.
+type Ports struct {
+{{- range .Ledgers}}
+	// {{.Entity}} is the port of the ledger {{.Entity}}.
+	{{.Entity}} Port
+{{- end}}
+}
+
+// ErrUndeclared is the error of Bind for a ledger ID that the declaration does not declare.
+var ErrUndeclared = errors.New("ledger: the ledger is not declared")
+
+// Bind returns the port of the ledger id over tx, a READ COMMITTED transaction of the tenant t that tenant.Begin
+// opened. The caller commits tx with tenant.Commit; the port never commits.
+func Bind(id string, tx rtledger.Tx, t tenant.Tenant) (Port, error) {
+	ledgers, err := Ledgers()
+	if err != nil {
+		return nil, err
+	}
+	l, ok := ledgers[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUndeclared, id)
+	}
+	if tx == nil || t.IsZero() {
+		return nil, errors.New("ledger: a port needs a transaction and its tenant")
+	}
+	return &bound{l: l, tx: tx, t: t}, nil
+}
+
+// BindAll returns the port of each declared ledger over tx, the transaction of the tenant t.
+func BindAll(tx rtledger.Tx, t tenant.Tenant) (Ports, error) {
+	var p Ports
+	var err error
+{{- range .Ledgers}}
+	if p.{{.Entity}}, err = Bind({{.Entity}}Ledger, tx, t); err != nil {
+		return Ports{}, err
+	}
+{{- end}}
+	return p, nil
+}
+
+// bound is a Port over one transaction of one tenant.
+type bound struct {
+	l  *rtledger.Ledger
+	tx rtledger.Tx
+	t  tenant.Tenant
+}
+
+func (b *bound) Post(ctx context.Context, p rtledger.Posting) (rtledger.Transfer, error) {
+	return b.l.Post(ctx, b.tx, b.t, p)
+}
+
+func (b *bound) Pend(ctx context.Context, p rtledger.Posting) (rtledger.Transfer, error) {
+	return b.l.Pend(ctx, b.tx, b.t, p)
+}
+
+func (b *bound) PostPending(ctx context.Context, pendingID, key string, amount money.Money) (rtledger.Transfer, error) {
+	return b.l.PostPending(ctx, b.tx, b.t, pendingID, key, amount)
+}
+
+func (b *bound) Void(ctx context.Context, pendingID, key string) (rtledger.Transfer, error) {
+	return b.l.Void(ctx, b.tx, b.t, pendingID, key)
+}
+
+func (b *bound) Reverse(ctx context.Context, transferID, key string) (rtledger.Transfer, error) {
+	return b.l.Reverse(ctx, b.tx, b.t, transferID, key)
+}
+
+func (b *bound) Balance(ctx context.Context, account string) (money.Money, error) {
+	return b.l.Balance(ctx, b.tx, b.t, account)
+}
+
+func (b *bound) BalanceAt(ctx context.Context, account string, at time.Time) (money.Money, error) {
+	return b.l.BalanceAt(ctx, b.tx, b.t, account, at)
+}
+
+// InTenant runs fn with the ports of the tenant t in one READ COMMITTED transaction on db, the runtime role's pool,
+// and commits it when fn returns no error.
+func InTenant(ctx context.Context, db *sql.DB, t tenant.Tenant, fn func(Ports) error) error {
+	tx, err := tenant.Begin(ctx, db, t, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	ports, err := BindAll(tx, t)
+	if err == nil {
+		err = fn(ports)
+	}
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tenant.Commit(ctx, tx, t)
+}
+
+// Jobs returns the snapshot, ledger_check and expiry sweep jobs of the declared ledgers (ST-SUP-RP08-LC08). They work
+// only while the controller lease is held. db is the runtime role's pool; a zero period is the runtime's default.
+func Jobs(lease rtledger.LeaseOf, tenants rtledger.TenantsOf, db *sql.DB, period time.Duration) (*rtledger.Jobs, error) {
+	ledgers, err := Ledgers()
+	if err != nil {
+		return nil, err
+	}
+	list := make([]*rtledger.Ledger, 0, len(Declared))
+	for _, s := range Declared {
+		list = append(list, ledgers[s.ID])
+	}
+	return rtledger.NewJobs(rtledger.JobsConfig{Ledgers: list, Lease: lease, Tenants: tenants, DB: db, Period: period})
+}
+
+// Register registers the jobs for the controller mode only, after controller, the other components of that mode
+// (ST-SUP-RC31-OC12). The api and the worker modes start none of them. after is the controller's clock; nil is
+// time.After.
+func Register(r *modes.Registry, controller []modes.Component, jobs *rtledger.Jobs, after func(time.Duration) <-chan time.Time) error {
+	if jobs == nil {
+		return errors.New("ledger: no jobs to register")
+	}
+	return r.Register(modes.Controller, append(append([]modes.Component(nil), controller...), jobs.Components(after)...)...)
+}
+
+// health makes a failed ledger_check a health signal of the controller mode: while the last check failed, the
+// readiness of the controller answers not ready with the reason, which names ledger_check (ST-SUP-RC31-OC12).
+type health struct{ jobs *rtledger.Jobs }
+
+func (h health) Stalled() bool { ok, _ := h.jobs.Health(); return !ok }
+
+func (h health) Change() string {
+	if ok, reason := h.jobs.Health(); !ok {
+		return reason
+	}
+	return rtledger.CheckJob
+}
+
+// WatchHealth adds the health of jobs to the readiness of the service.
+func WatchHealth(r *modes.Readiness, jobs *rtledger.Jobs) {
+	r.Watch(health{jobs: jobs})
+}

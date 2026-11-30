@@ -1,0 +1,362 @@
+package {{.Package}}
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	rtledger "github.com/910-software-solutions/stego/registry/runtime/ledger"
+	"github.com/910-software-solutions/stego/registry/runtime/money"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+)
+
+// OpenAPI is the OpenAPI document of the ledger endpoints (ST-SUP-RC31-OC10): every amount is an integer of minor
+// units and every currency a string, and no money schema has a number type.
+//
+//go:embed openapi.json
+var OpenAPI []byte
+
+// maxBody is the largest request body that an endpoint reads.
+const maxBody = 1 << 16
+
+// Routes registers on mux the endpoints of the declared operations of each collection over a ledger, and no other
+// (ST-SUP-RC31-OC09): create posts or pends a transfer, post posts a pending transfer, void voids one, reverse reverses
+// a posted transfer, read reads one transfer and list lists the transfers of the ledger. No endpoint updates or
+// deletes. db is the runtime role's pool; the tenant of each request is the one of its context.
+func Routes(mux *http.ServeMux, db *sql.DB) {
+{{- range .Routes}}
+	mux.HandleFunc({{printf "%q" .Pattern}}, {{.Handler}}(db, {{.Entity}}Ledger))
+{{- end}}
+}
+
+// EntryBody is one entry of a transfer in a request or an answer: amount is integer minor units of currency.
+type EntryBody struct {
+	Account  string `json:"account"`
+	Side     string `json:"side"`
+	Amount   int64  `json:"amount"`
+	Currency string `json:"currency"`
+}
+
+// CreateBody is the body of a create: a transfer, or a pending transfer when pending is true.
+type CreateBody struct {
+	IdempotencyKey string      `json:"idempotency_key"`
+	Code           string      `json:"code"`
+	Pending        bool        `json:"pending,omitempty"`
+	EffectiveAt    *time.Time  `json:"effective_at,omitempty"`
+	Entries        []EntryBody `json:"entries"`
+}
+
+// SettleBody is the body of a post of a pending transfer, of a void and of a reverse. A post gives the amount to
+// post, at most the pending amount, in the currency of the ledger; a void and a reverse give no amount.
+type SettleBody struct {
+	IdempotencyKey string `json:"idempotency_key"`
+	Amount         *int64 `json:"amount,omitempty"`
+	Currency       string `json:"currency,omitempty"`
+}
+
+// TransferBody is a transfer in an answer.
+type TransferBody struct {
+	ID          string      `json:"id"`
+	Kind        string      `json:"kind"`
+	Code        string      `json:"code"`
+	Amount      int64       `json:"amount"`
+	Currency    string      `json:"currency"`
+	Status      string      `json:"status"`
+	PendingID   string      `json:"pending_id,omitempty"`
+	Reverses    string      `json:"reverses,omitempty"`
+	ReversedBy  string      `json:"reversed_by,omitempty"`
+	ExpiresAt   *time.Time  `json:"expires_at,omitempty"`
+	EffectiveAt time.Time   `json:"effective_at"`
+	PostedAt    time.Time   `json:"posted_at"`
+	Entries     []EntryBody `json:"entries"`
+	Replayed    bool        `json:"replayed,omitempty"`
+}
+
+func transferBody(t rtledger.Transfer) TransferBody {
+	out := TransferBody{ID: t.ID, Kind: string(t.Kind), Code: t.Code, Amount: t.Amount.Amount(),
+		Currency: t.Amount.Currency().Code(), Status: string(t.Status), PendingID: t.PendingID, Reverses: t.Reverses,
+		ReversedBy: t.ReversedBy, EffectiveAt: t.EffectiveAt, PostedAt: t.PostedAt, Replayed: t.Replayed,
+		Entries: []EntryBody{}}
+	if !t.ExpiresAt.IsZero() {
+		at := t.ExpiresAt
+		out.ExpiresAt = &at
+	}
+	for _, e := range t.Entries {
+		out.Entries = append(out.Entries, EntryBody{Account: e.Account, Side: string(e.Side), Amount: e.Amount.Amount(),
+			Currency: e.Amount.Currency().Code()})
+	}
+	return out
+}
+
+// problem writes an answer of status with a short reason, which never holds a database message.
+func problem(w http.ResponseWriter, status int, reason string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "title": http.StatusText(status), "detail": reason})
+}
+
+// failure maps an error of the runtime ledger to its answer.
+func failure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, rtledger.ErrNotFound):
+		problem(w, http.StatusNotFound, "the transfer or the account is not in the ledger")
+	case errors.Is(err, rtledger.ErrKeyReused):
+		problem(w, http.StatusConflict, "the idempotency key names a transfer of another body")
+	case errors.Is(err, rtledger.ErrAlreadyPosted), errors.Is(err, rtledger.ErrAlreadyVoided),
+		errors.Is(err, rtledger.ErrAlreadyReversed), errors.Is(err, rtledger.ErrNotPosted),
+		errors.Is(err, rtledger.ErrExpired):
+		problem(w, http.StatusConflict, strings.TrimPrefix(err.Error(), "ledger: "))
+	case errors.Is(err, rtledger.ErrInvalid), errors.Is(err, rtledger.ErrBelowMinimum),
+		errors.Is(err, rtledger.ErrExceedsPending):
+		problem(w, http.StatusUnprocessableEntity, "the transfer is not valid: "+reasonOf(err))
+	case errors.Is(err, tenant.ErrZero):
+		problem(w, http.StatusUnauthorized, "the request has no tenant")
+	default:
+		problem(w, http.StatusInternalServerError, "the ledger could not answer")
+	}
+}
+
+// reasonOf is the reason of a refusal of the runtime ledger without the text of a database error.
+func reasonOf(err error) string {
+	text := err.Error()
+	if i := strings.Index(text, ": ERROR"); i >= 0 {
+		text = text[:i]
+	}
+	return strings.TrimPrefix(text, "ledger: ")
+}
+
+func decode(r *http.Request, into any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxBody))
+	dec.DisallowUnknownFields()
+	return dec.Decode(into)
+}
+
+// run runs fn with the port of the ledger id in a transaction of the request's tenant, and answers its transfer.
+func run(w http.ResponseWriter, r *http.Request, db *sql.DB, id string, status int, fn func(context.Context, Port) (rtledger.Transfer, error)) {
+	t, err := tenant.FromContext(r.Context())
+	if err != nil {
+		problem(w, http.StatusUnauthorized, "the request has no tenant")
+		return
+	}
+	var out rtledger.Transfer
+	err = InTenant(r.Context(), db, t, func(p Ports) error {
+		port, err := portOf(p, id)
+		if err != nil {
+			return err
+		}
+		out, err = fn(r.Context(), port)
+		return err
+	})
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	if out.Replayed {
+		status = http.StatusOK
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(transferBody(out))
+}
+
+// portOf gives the port of the ledger id among ports.
+func portOf(p Ports, id string) (Port, error) {
+	switch id {
+{{- range .Ledgers}}
+	case {{.Entity}}Ledger:
+		return p.{{.Entity}}, nil
+{{- end}}
+	}
+	return nil, ErrUndeclared
+}
+
+func entriesOf(in []EntryBody) ([]rtledger.Entry, error) {
+	out := make([]rtledger.Entry, 0, len(in))
+	for _, e := range in {
+		m, err := money.New(e.Amount, e.Currency)
+		if err != nil {
+			return nil, errors.Join(rtledger.ErrInvalid, err)
+		}
+		out = append(out, rtledger.Entry{Account: e.Account, Side: rtledger.Side(e.Side), Amount: m})
+	}
+	return out, nil
+}
+
+// createHandler posts a transfer, or pends it when the body says pending.
+func createHandler(db *sql.DB, id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body CreateBody
+		if err := decode(r, &body); err != nil {
+			problem(w, http.StatusBadRequest, "the body is not a transfer")
+			return
+		}
+		entries, err := entriesOf(body.Entries)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		posting := rtledger.Posting{Key: body.IdempotencyKey, Code: body.Code, Entries: entries}
+		if body.EffectiveAt != nil {
+			posting.EffectiveAt = *body.EffectiveAt
+		}
+		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+			if body.Pending {
+				return p.Pend(ctx, posting)
+			}
+			return p.Post(ctx, posting)
+		})
+	}
+}
+
+// postHandler posts the pending transfer of the path.
+func postHandler(db *sql.DB, id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body SettleBody
+		if err := decode(r, &body); err != nil {
+			problem(w, http.StatusBadRequest, "the body is not a post")
+			return
+		}
+		if body.Amount == nil {
+			problem(w, http.StatusBadRequest, "a post names the amount to post")
+			return
+		}
+		amount, err := money.New(*body.Amount, body.Currency)
+		if err != nil {
+			failure(w, errors.Join(rtledger.ErrInvalid, err))
+			return
+		}
+		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+			return p.PostPending(ctx, r.PathValue("id"), body.IdempotencyKey, amount)
+		})
+	}
+}
+
+// voidHandler voids the pending transfer of the path.
+func voidHandler(db *sql.DB, id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body SettleBody
+		if err := decode(r, &body); err != nil || body.Amount != nil {
+			problem(w, http.StatusBadRequest, "the body is not a void")
+			return
+		}
+		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+			return p.Void(ctx, r.PathValue("id"), body.IdempotencyKey)
+		})
+	}
+}
+
+// reverseHandler reverses the posted transfer of the path.
+func reverseHandler(db *sql.DB, id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body SettleBody
+		if err := decode(r, &body); err != nil || body.Amount != nil {
+			problem(w, http.StatusBadRequest, "the body is not a reversal")
+			return
+		}
+		run(w, r, db, id, http.StatusCreated, func(ctx context.Context, p Port) (rtledger.Transfer, error) {
+			return p.Reverse(ctx, r.PathValue("id"), body.IdempotencyKey)
+		})
+	}
+}
+
+// readHandler reads the transfer of the path with its entries.
+func readHandler(db *sql.DB, id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t, err := tenant.FromContext(r.Context())
+		if err != nil {
+			problem(w, http.StatusUnauthorized, "the request has no tenant")
+			return
+		}
+		out, err := readTransfer(r.Context(), db, t, id, r.PathValue("id"))
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(transferBody(out))
+	}
+}
+
+// readTransfer reads one transfer in a read-only transaction of the tenant.
+func readTransfer(ctx context.Context, db *sql.DB, t tenant.Tenant, id, transferID string) (rtledger.Transfer, error) {
+	ledgers, err := Ledgers()
+	if err != nil {
+		return rtledger.Transfer{}, err
+	}
+	tx, err := tenant.Begin(ctx, db, t, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return rtledger.Transfer{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return ledgers[id].Get(ctx, tx, t, transferID)
+}
+
+// listPage is the most transfers that one list answer holds.
+const listPage = 100
+
+// selectPage reads the IDs of one page of the tenant's transfers of a ledger, the oldest first, after the transfer
+// of the cursor after when it is not empty. It only reads; the runtime ledger reads each transfer (Get).
+const selectPage = `SELECT id::text FROM ` + Schema + `.transfers WHERE tenant_id = $1 AND ledger_id = $2
+ AND ($3 = '' OR (posted_at, id) > (SELECT posted_at, id FROM ` + Schema + `.transfers
+   WHERE tenant_id = $1 AND ledger_id = $2 AND id::text = $3))
+ ORDER BY posted_at, id LIMIT $4`
+
+// listHandler lists the transfers of the ledger, one page of at most listPage after the cursor of the query
+// parameter after.
+func listHandler(db *sql.DB, id string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t, err := tenant.FromContext(r.Context())
+		if err != nil {
+			problem(w, http.StatusUnauthorized, "the request has no tenant")
+			return
+		}
+		ledgers, err := Ledgers()
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		tx, err := tenant.Begin(r.Context(), db, t, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		rows, err := tx.QueryContext(r.Context(), selectPage, t.ID(), id, strings.ToLower(r.URL.Query().Get("after")), listPage)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		var ids []string
+		for rows.Next() {
+			var transferID string
+			if err := rows.Scan(&transferID); err != nil {
+				rows.Close()
+				failure(w, err)
+				return
+			}
+			ids = append(ids, transferID)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			failure(w, err)
+			return
+		}
+		items := []TransferBody{}
+		for _, transferID := range ids {
+			out, err := ledgers[id].Get(r.Context(), tx, t, transferID)
+			if err != nil {
+				failure(w, err)
+				return
+			}
+			items = append(items, transferBody(out))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+	}
+}
