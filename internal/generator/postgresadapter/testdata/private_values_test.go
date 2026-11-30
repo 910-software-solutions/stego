@@ -66,16 +66,22 @@ func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
 			"postgres://" + target.Host + "/" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable",
 			"postgres://postgres:x@" + privateMarker + "@" + target.Host + "/postgres?sslmode=disable",
 			"postgres://postgres:x@" + privateMarker + "/y@" + target.Host + "/postgres?sslmode=disable",
+			// A '/' and then a '?' in the password: with no user info, the '?' starts the query, which holds the '@'
+			// (security review sec-46c, L1).
+			"postgres://" + target.Host + "/" + privateMarker + "?sslmode=disable&application_name=" + privateMarker + "@" + target.Host + "/postgres",
+			// A '@' and then a '?' in the password of a URL with user info: pgx reads the rest of the password as the
+			// host name, and the '@' after it is in the query (security review sec-62, L1).
+			"postgres://app:Xy@" + privateMarker + "-k9.invalid?Qz@db.example.com/app?application_name=a&sslmode=verify-full",
 		} {
 			err := privateValueRun(t, unencoded, 15*time.Second)
 			if err == nil || err.Error() != unencodedURL {
 				t.Errorf("the open gave %v, want the fixed error %s", err, unencodedURL)
 			}
 		}
-		// The same characters encoded, and a '@' in the query, are a valid URL.
+		// The same characters encoded, and an encoded '@' (%40) in the query, are a valid URL.
 		encoded := *target
 		encoded.User = url.UserPassword(target.User.Username(), privateMarker+"/@")
-		encoded.RawQuery = strings.TrimPrefix(encoded.RawQuery+"&application_name=a@b", "&")
+		encoded.RawQuery = strings.TrimPrefix(encoded.RawQuery+"&application_name=a%40b", "&")
 		if err := privateValueRun(t, encoded.String(), 15*time.Second); err == nil || err.Error() != "database connection failed: SQLSTATE 28P01" {
 			t.Errorf("the open with the encoded password gave %v, want the refusal of the password", err)
 		}
