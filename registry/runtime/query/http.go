@@ -29,6 +29,15 @@ const CursorParameter = "cursor"
 // helper answers it with 400.
 var ErrBadRequest = errors.New("query: the request is not valid")
 
+// ErrRevocationPending is the error of AwaitWrite and AwaitWriteRPC for a call over a waiter limit whose revocation
+// was still pending at its one read: the read did not run, and the handler answers 503 with the code
+// ErrorCodeRevocationPending, not the 404 or the list that does not yet show the write (decision ST-SUP-Q238 (b)). It
+// is authz.ErrRevocationPending, the same value as command.ErrRevocationPending.
+var ErrRevocationPending = authz.ErrRevocationPending
+
+// ErrorCodeRevocationPending is the fixed code of the answer of ErrRevocationPending.
+const ErrorCodeRevocationPending = authz.RevocationPendingCode
+
 // HTTP is what the generated code gives Serve for one query: only what varies with the declaration (ST-SUP-RP11-LC17,
 // ST-STD-RUNTIME-R05).
 type HTTP[Req, Res, P any] struct {
@@ -209,7 +218,12 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, status int) {
 // writeCodedProblem writes the problem response of status with the fixed code, when there is one. Its type is the
 // type of the code under the declared problem base (ST-SUP-RC33-OC12); a nil runtime has no base.
 func (rt *Runtime) writeCodedProblem(w http.ResponseWriter, status int, code string) {
-	if status == http.StatusServiceUnavailable {
+	switch {
+	case status == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
+		// The revocation that the read waits for was still pending: the client reads again after a second
+		// (decision ST-SUP-Q238 (b)).
+		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case status == http.StatusServiceUnavailable:
 		// A 503 is a read that the provider could not decide now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", RetryAfter())
 	}
@@ -371,8 +385,11 @@ const RevocationUnknown = "unknown"
 // Authz-Revocation to the state it read last, and to unknown for a revocation that is not one of tenant t and
 // principal p, also after it waited for it. Once that state is complete, the read that follows runs at least as fresh as
 // the revocation's token, because the revocation floor that each check and list reads was raised before the
-// revocation became complete (ST-SUP-RP06-LC13, ST-SUP-RP06-LC15). A request with no such header waits for
-// nothing. A value that is not an identity is ErrBadRequest.
+// revocation became complete (ST-SUP-RP06-LC13, ST-SUP-RP06-LC15). A request over a waiter limit whose revocation
+// is still pending at its one read is ErrRevocationPending, with Retry-After: 1 and Authz-Revocation set on w: the
+// read does not run, and the handler answers 503 with the code ErrorCodeRevocationPending, not a 404 or a list that
+// does not yet show the write (decision ST-SUP-Q238 (b)). A request with no such header waits for nothing. A value
+// that is not an identity is ErrBadRequest.
 func (rt *Runtime) AwaitWrite(w http.ResponseWriter, r *http.Request, t tenant.Tenant, p authz.Principal) error {
 	text := r.Header.Get(authz.RevocationAfterHeader)
 	if text == "" {
@@ -403,6 +420,16 @@ func (rt *Runtime) AwaitWrite(w http.ResponseWriter, r *http.Request, t tenant.T
 		return nil
 	case err != nil:
 		return err
+	case status.OverLimit && status.State == authz.RevocationPending:
+		// Over a waiter limit with the revocation still pending: the read would not yet show the write, so it does
+		// not run, and the handler answers 503 (decision ST-SUP-Q238 (b)).
+		state := RevocationUnknown
+		if own {
+			state = string(status.State)
+		}
+		w.Header().Set(authz.RevocationHeader, state)
+		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+		return ErrRevocationPending
 	case !own:
 		w.Header().Set(authz.RevocationHeader, RevocationUnknown)
 		return nil
