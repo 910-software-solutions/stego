@@ -185,6 +185,7 @@ func TestCommandService(t *testing.T) {
 	t.Run("ST-SUP-RC32-OC09-T01 A command fill's error text reaches no response, audit row or completion log", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC09-T01") })
 	t.Run("ST-SUP-RC32-OC10-T01 A command that loses a conflict gets 409 conflict, an audit row, and runs again on a retry with the same key", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC10-T01") })
 	t.Run("ST-SUP-RC32-OC11-T01 HTTP and gRPC take one request message", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC11-T01") })
+	t.Run("ST-SUP-RC29-OC08-T02 A fill's tuple reaches the provider only through the relay", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC29-OC08-T02") })
 	t.Run("ST-SUP-RC32-OC16-T02 A command fill reads its generated list with a parameter, also after an added column", func(t *testing.T) {
 		runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC16-T02")
 	})

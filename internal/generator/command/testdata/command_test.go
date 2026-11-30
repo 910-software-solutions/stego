@@ -102,6 +102,8 @@ type env struct {
 	rtConfig command.Config
 	fills    handlers.Fills
 	mux      *http.ServeMux
+	// workerDSN and relayDSN reach the database as the outbox worker and the relay role.
+	workerDSN, relayDSN string
 	// codes are the error codes that the completion log of each call holds, by the Idempotency-Key of the call.
 	codes sync.Map
 }
@@ -196,6 +198,9 @@ func (e *env) database(dsn string) {
 	}
 	u.User = url.UserPassword(roles[0], password)
 	runtimeDSN := u.String()
+	worker, relay := *u, *u
+	worker.User, relay.User = url.UserPassword(roles[1], password), url.UserPassword(roles[2], password)
+	e.workerDSN, e.relayDSN = worker.String(), relay.String()
 	pool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
@@ -655,6 +660,42 @@ func (e *env) fillEvaluate(t *testing.T, c caller, key, order string) ([]authz.E
 		t.Fatalf("the command answered %d %s, want 201 (the fill's Evaluate: %v)", got.status, got.body, evaluated)
 	}
 	return calls, allowed
+}
+
+// relay runs the authorization relay on an outbox worker of the worker role until the test ends, as the worker
+// mode of the service runs it. Its floor marker is a relationship of order, as the schema of the check declares no
+// stego_floor; it writes only the relation holder.
+func (e *env) relay(t *testing.T) {
+	t.Helper()
+	relayDB, err := sql.Open("pgx", e.relayDSN)
+	must(t, err)
+	t.Cleanup(func() { _ = relayDB.Close() })
+	workerDB, err := sql.Open("pgx", e.workerDSN)
+	must(t, err)
+	t.Cleanup(func() { _ = workerDB.Close() })
+	provider, err := authz.NewSpiceDB(e.spice)
+	must(t, err)
+	relay, err := authz.NewRelay(authz.RelayConfig{Name: "authz-relay", Relationships: provider, DB: relayDB, Schema: "authz",
+		Marker: authz.Tuple{Resource: authz.Resource{Type: "order", ID: "relay-floor"}, Relation: "viewer",
+			Subject: authz.Subject{Type: "user", ID: "relay-floor"}},
+		Relations: []authz.Relation{{ResourceType: "order", Name: "holder"}},
+		Owners:    map[string]authz.Owner{"order": {Schema: "public", Table: "orders", Key: "id"}}})
+	must(t, err)
+	queue, err := outbox.New(workerDB, outbox.Options{})
+	must(t, err)
+	config := outbox.DefaultWorkerConfig()
+	config.PollInterval = 10 * time.Millisecond
+	config.RetryMin = 10 * time.Millisecond
+	config.RetryMax = 50 * time.Millisecond
+	config.AttemptTimeout = 2 * time.Second
+	config.LeaseDuration = 15 * time.Second
+	worker, err := outbox.NewWorker(queue, config)
+	must(t, err)
+	must(t, worker.Register(relay.Destination()))
+	ctx, cancel := context.WithCancel(e.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = worker.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
 }
 
 // behave sets what the fill does for one test, and the default again when it ends.
@@ -1315,6 +1356,45 @@ func TestCommand(t *testing.T) {
 		want := "orders.v1.ReserveAndChargeRequest " + order + " 2"
 		if len(seen) != 2 || seen[0] != want || seen[1] != want {
 			t.Errorf("the fill got %q, want the message %q twice", seen, want)
+		}
+	})
+
+	// The relay runs in this check alone, and last: it delivers every authz entry that the earlier checks left.
+	t.Run("ST-SUP-RC29-OC08-T02 A fill's tuple reaches the provider only through the relay", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-7", "tA", time.Now().Add(time.Hour))
+		order := e.order(a)
+		const subject = "u-oc08-viewer"
+		var related error = errors.New("the fill did not run")
+		e.behave(t, func(ctx context.Context, _ *commands.ReserveAndChargeRequest, h *commands.ReserveAndChargeHandle) (*commands.ReserveAndChargeResponse, error) {
+			orders, err := commands.OrderRepository(h)
+			if err != nil {
+				return nil, err
+			}
+			loaded, err := orders.Get(ctx, order)
+			if err != nil {
+				return nil, err
+			}
+			related = commands.ReserveAndChargeRelateHolder(ctx, h, loaded, "user", subject)
+			return &commands.ReserveAndChargeResponse{}, related
+		})
+		if got := e.post(a.token, "rc29-oc08-t02", order, body); got.status != http.StatusCreated {
+			t.Fatalf("the command answered %d %s, want 201 (Relate: %v)", got.status, got.body, related)
+		}
+		if before := e.holders(t, a, order); len(before) != 0 {
+			t.Fatalf("SpiceDB holds %v before the relay runs, want no holder tuple", before)
+		}
+		// The relay raises the floor; the later checks seed owners in SpiceDB past the relay and expect a zero floor.
+		t.Cleanup(func() { _, _ = e.admin.ExecContext(e.ctx, `UPDATE authz.authz_floor SET token = ''`) })
+		e.relay(t)
+		var after []string
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if after = e.holders(t, a, order); len(after) != 0 {
+				break
+			}
+		}
+		if len(after) != 1 || after[0] != subject {
+			t.Errorf("SpiceDB holds %v after the relay ran, want the holder %s", after, subject)
 		}
 	})
 }
