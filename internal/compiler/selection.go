@@ -24,12 +24,15 @@ const (
 	ledgerComponent      = "ledger"
 	// kafkaConsumerComponent is the component of a declared subscription (ST-SUP-RC38).
 	kafkaConsumerComponent = "kafka-consumer"
+	// partnerComponent is the component of the declared partner destinations (ST-SUP-RC36).
+	partnerComponent = "https-destination"
 )
 
 // selectComponents gives the infrastructure components that the declared settings of svc imply, in a fixed order:
 // a stated tenancy that is not single selects tenancy, a stated audit that is on selects audit-log, a stated
 // authorization selects spicedb-authz, a stated idempotency selects idempotency, a declared worker selects worker, a
-// declared subscription selects kafka-consumer, and an entity of kind ledger selects ledger (ST-GEN-INV37). A setting that the declaration omits selects nothing, so a declaration that relies
+// declared subscription selects kafka-consumer, an entity of kind ledger selects ledger, and the settings of
+// https-destination, a map at overrides.https-destination, select https-destination (ST-GEN-INV37). A setting that the declaration omits selects nothing, so a declaration that relies
 // on the defaults keeps the components of its archetype and mixins.
 func selectComponents(svc *types.ServiceDeclaration) []selection {
 	var selected []selection
@@ -59,6 +62,11 @@ func selectComponents(svc *types.ServiceDeclaration) []selection {
 			selected = append(selected, selection{Component: ledgerComponent, Setting: "entities." + entity.Name + ".kind"})
 			break
 		}
+	}
+	if _, ok := svc.Overrides[partnerComponent].(map[string]any); ok {
+		// The partner destinations of the declaration select the component that sends their effects through the
+		// outbox (ST-SUP-RC36, decision on ST-SUP-Q41).
+		selected = append(selected, selection{Component: partnerComponent, Setting: "overrides." + partnerComponent})
 	}
 	return selected
 }
