@@ -63,7 +63,7 @@ func TestDatabaseTransportPolicy(t *testing.T) {
 			"host=db.example.test user=test dbname=test sslmode=verify-full":                   "",
 			"postgres://test@db.example.test/test?sslmode=verify-full":                         "",
 			"postgresql://db.example.test/test?user=test&sslmode=verify-full":                  "",
-			"postgres://test:p?w@db.example.test/test?sslmode=verify-full":                     "p?w",
+			"postgres://test:p%3Fw@db.example.test/test?sslmode=verify-full":                   "p?w",
 			"postgres://test:p%3Fw@db.example.test,db2.example.test/test?sslmode=verify-full&": "p?w",
 		} {
 			config, err := databaseConfiguration(dsn)

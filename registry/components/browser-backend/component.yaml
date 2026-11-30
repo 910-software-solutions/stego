@@ -14,6 +14,9 @@ name: browser-backend
 # MaxReadsPerWait, 6), and a request that gets no slot while its revocation is pending is answered 503 with
 # Retry-After: 1, Authz-Revocation and the problem code revocation_pending by the proxy, never sent with wait=0, whose
 # read would answer a 404 that looks final (decision ST-SUP-Q238; security review of PR #63, M1; ST-SUP-RC02-OC07).
+# Version 4.21.0: the start of a local application that refuses STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS or
+# STEGO_BROWSER_API_CA_FILE, and a start whose client of an API cannot load its CA certificates, give the fault
+# browser.settings, the variable and a fixed remedy too (infra review of PR #25; ST-SUP-RC02-OC36, ST-SUP-RC02-OC58).
 # Version 4.22.0: the requests that wait on one API, also those that share a slot, are at most half of its permits
 # (at least one); a request past that limit is answered as a request with no slot, and the state read takes an answer
 # only for the revocation that the request names (security review of PR #63, L5 and I6; ST-SUP-RC02-OC07).
