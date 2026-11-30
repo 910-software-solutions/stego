@@ -72,9 +72,24 @@ func RenderLocalApplication(namespace, tracing string, port int, links LinkPolic
 	return render(namespace, tracing, port, links, false, false)
 }
 
+// RenderPartner renders the client of the partner destinations of the https-destination component
+// (ST-SUP-RC36-OC03): the same verified TLS 1.3 client, one origin, no redirect and no proxy from the environment,
+// which sends the Idempotency-Key header on each method, since the status lookup is a GET with the key
+// (ST-SUP-RC36-OC09). It adds what the outbox needs to classify an attempt: ErrNotSent for a request that got no
+// connection (ST-SUP-RC36-OC04), ErrRedirect for each 3xx answer (ST-SUP-RC36-OC07), and a body read of at most
+// MaxPartnerResponseBytes with no error for a longer one (ST-SUP-RC36-OC05).
+func RenderPartner(namespace string) (gen.File, error) {
+	return renderClient(namespace, "", 0, FollowLinks, true, false, true)
+}
+
 // keyHeader lets the client send the Idempotency-Key header, and keyWritesOnly lets it send the header only on a POST
 // and a PATCH.
 func render(namespace, tracing string, port int, links LinkPolicy, keyHeader, keyWritesOnly bool) (gen.File, error) {
+	return renderClient(namespace, tracing, port, links, keyHeader, keyWritesOnly, false)
+}
+
+// renderClient renders the client; partner adds the answer rules of a partner destination (RenderPartner).
+func renderClient(namespace, tracing string, port int, links LinkPolicy, keyHeader, keyWritesOnly, partner bool) (gen.File, error) {
 	if err := gen.ValidatePath(namespace); err != nil {
 		return gen.File{}, err
 	}
@@ -93,9 +108,9 @@ func render(namespace, tracing string, port int, links LinkPolicy, keyHeader, ke
 	}
 	var output bytes.Buffer
 	data := struct {
-		Package, Tracing, LocalAddress        string
-		RefuseLinks, KeyHeader, KeyWritesOnly bool
-	}{path.Base(namespace), tracing, fmt.Sprintf("127.0.0.1:%d", port), bool(links), keyHeader, keyWritesOnly}
+		Package, Tracing, LocalAddress                 string
+		RefuseLinks, KeyHeader, KeyWritesOnly, Partner bool
+	}{path.Base(namespace), tracing, fmt.Sprintf("127.0.0.1:%d", port), bool(links), keyHeader, keyWritesOnly, partner}
 	if err = t.Execute(&output, data); err != nil {
 		return gen.File{}, err
 	}

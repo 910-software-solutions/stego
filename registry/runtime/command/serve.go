@@ -754,7 +754,12 @@ func (rt *Runtime) writeProblem(w http.ResponseWriter, httpStatus int, problemTy
 
 // writeFieldProblem is writeProblem with the declared field that an ErrInvalid names, when field is not empty.
 func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, problemType, code, field string) {
-	if httpStatus == http.StatusServiceUnavailable {
+	switch {
+	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeRevocationPending:
+		// The revocation that the command waits for was still pending: the client sends it again after a second
+		// (decision ST-SUP-Q238 (b)).
+		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case httpStatus == http.StatusServiceUnavailable:
 		// A 503 is a decision that the provider could not make now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", authz.RetryAfter())
 	}

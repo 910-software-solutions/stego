@@ -7,6 +7,7 @@ import (
 	"path"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/httpsdestination"
 )
 
 // The outbox on the runtime (ST-SUP-RC18-OC30). The generated commands and queries carry all data access
@@ -77,6 +78,9 @@ type runtimePlan struct {
 	Destinations []destination
 	Audit        bool
 	Kafka        bool
+	// Partners is the import path of the partner destinations of the https-destination component, or empty
+	// (ST-SUP-RC36-OC01).
+	Partners string
 }
 
 // readRuntime gives the plan of the outbox on the runtime: one destination for each peer component that owns one.
@@ -90,12 +94,26 @@ func readRuntime(ctx gen.Context) runtimePlan {
 		p.Kafka = true
 		p.Destinations = append(p.Destinations, destination{Name: kafkaDestination, Rules: "kafkaoutbox.Rules()"})
 	}
+	if namespace := ctx.PeerNamespaces[httpsdestination.Component]; namespace != "" {
+		p.Partners = path.Join(ctx.ModuleName, ctx.OutDirName, namespace)
+	}
 	return p
 }
 
 // generateRuntime gives the files and the wiring of the outbox on the runtime.
 func generateRuntime(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
-	source, err := format.Source(renderRuntime(readRuntime(ctx)))
+	p := readRuntime(ctx)
+	if p.Partners != "" {
+		// The names of the partner destinations, each registered on the worker with the rules that it declares.
+		names, err := httpsdestination.Destinations(ctx.PeerConfigs[httpsdestination.Component])
+		if err != nil {
+			return nil, nil, fmt.Errorf("outbox: %w", err)
+		}
+		for _, name := range names {
+			p.Destinations = append(p.Destinations, destination{Name: name})
+		}
+	}
+	source, err := format.Source(renderRuntime(p))
 	if err != nil {
 		return nil, nil, fmt.Errorf("outbox: formatting the outbox wiring: %w", err)
 	}
@@ -127,6 +145,9 @@ func renderRuntime(p runtimePlan) []byte {
 	if p.Kafka {
 		fmt.Fprintf(&b, "\t%q\n", runtimeKafkaOutbox)
 	}
+	if p.Partners != "" {
+		fmt.Fprintf(&b, "\n\tpartners %q\n", p.Partners)
+	}
 	b.WriteString(")\n\n")
 
 	b.WriteString("// Destinations are the names of the destinations of the service, each registered on the worker by NewWorker.\n")
@@ -142,14 +163,27 @@ func renderRuntime(p runtimePlan) []byte {
 	// The declared rules of the same destinations, which the resolver of the api mode applies to a parked message
 	// (ST-SUP-RP14-LC10, security review of PR #421, L3).
 	b.WriteString("// Rules gives the declared rules of each destination of Destinations, must land and idempotent, which the resolver of\n// the api mode applies to a parked message (ST-SUP-RP14-LC10).\n")
-	b.WriteString("func Rules() []outbox.Rules {\n\treturn []outbox.Rules{")
-	for i, d := range p.Destinations {
-		if i > 0 {
+	b.WriteString("func Rules() []outbox.Rules {\n\treturn ")
+	if p.Partners != "" {
+		b.WriteString("append(")
+	}
+	b.WriteString("[]outbox.Rules{")
+	written := 0
+	for _, d := range p.Destinations {
+		if d.Rules == "" {
+			continue // a partner destination: its rules come from partners.Rules
+		}
+		if written > 0 {
 			b.WriteString(", ")
 		}
 		b.WriteString(d.Rules)
+		written++
 	}
-	b.WriteString("}\n}\n\n")
+	b.WriteString("}")
+	if p.Partners != "" {
+		b.WriteString(", partners.Rules()...)")
+	}
+	b.WriteString("\n}\n\n")
 
 	b.WriteString("// PayloadLimits gives the payload limit of each destination of the service that sets one of its own; a\n// destination it does not name takes outbox.MaxPayloadBytes (ST-SUP-RC18-OC02).\n")
 	b.WriteString("func PayloadLimits() map[string]int {\n\tlimits := map[string]int{}\n")
@@ -195,6 +229,9 @@ func AuditQueue(queue *outbox.Queue) (*auditoutbox.Queue, error) {
 	if p.Audit {
 		b.WriteString("\t// AuditSink is the system that the audit-sink port binds (ST-SUP-RC28-OC07).\n\tAuditSink audit.Sink\n")
 	}
+	if p.Partners != "" {
+		b.WriteString("\t// Partners points a partner destination at another origin, such as a fake partner of a test; the service\n\t// gives none, so each partner destination sends to its declared origin (ST-SUP-RC36-OC08).\n\tPartners partners.Targets\n")
+	}
 	b.WriteString("}\n\n")
 
 	if p.Kafka {
@@ -229,7 +266,7 @@ func AuditQueue(queue *outbox.Queue) (*auditoutbox.Queue, error) {
 		return nil, err
 	}
 `)
-	} else {
+	} else if p.Partners == "" {
 		b.WriteString("\t_ = ports\n")
 	}
 	if p.Kafka {
@@ -243,6 +280,15 @@ func AuditQueue(queue *outbox.Queue) (*auditoutbox.Queue, error) {
 	}
 	if err := worker.Register(kafka.Registration()); err != nil {
 		kafka.Close()
+		return nil, err
+	}
+`)
+	}
+	if p.Partners != "" {
+		b.WriteString(`	// The partner destinations of the https-destination component, each with the rules that it declares and its
+	// status lookup; the worker does not start while a credential file is missing or not private (ST-SUP-RC36-OC01,
+	// ST-SUP-RC36-OC06).
+	if err := partners.Register(worker, ports.Partners); err != nil {
 		return nil, err
 	}
 `)

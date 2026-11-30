@@ -160,6 +160,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			},
 		}
 		op.Parameters = append(op.Parameters, revocationParameters()...)
+		addRevocationPending(op.Responses)
 		refusals(op.Responses, c.Refusals)
 		op = withKeptHeader(op)
 		if err := add(ctx.BasePath+routePath, "post", op); err != nil {
@@ -199,6 +200,7 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			op.Responses["200"] = openAPIResponse{Description: "The answer of the query", Content: jsonContent(openAPISchema{})}
 		}
 		op.Parameters = append(op.Parameters, revocationParameters()...)
+		addRevocationPending(op.Responses)
 		refusals(op.Responses, q.Refusals)
 		if err := add(ctx.BasePath+routePath, "get", op); err != nil {
 			return nil, err

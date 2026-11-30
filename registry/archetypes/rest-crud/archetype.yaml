@@ -7,8 +7,8 @@ version: 3.300.0
 # of that folder at the version. A new runtime version moves it in a new archetype version.
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
-  version: v0.217.0
-  sum: h1:hTPIvpKJ34xXPqB2s6L8cTrXJlS7uPtU8iplGbfL2B8=
+  version: v0.218.0
+  sum: h1:fihUWFytHme+jqJI1cw6o+ryz3BQxwuK68l5llo5Urw=
 
 components:
   - rest-api

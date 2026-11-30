@@ -10,10 +10,14 @@ name: browser-backend
 # Version 4.19.0: a start that refuses a setting of the browser backend, such as STEGO_BROWSER_API_URLS with no
 # origin for a declared API, gives the failure record the fault browser.settings, the variable and a fixed remedy
 # (walkthrough 29, BB-FAIL; ST-SUP-RC02-OC57).
-# Version 4.20.0: the start of a local application that refuses STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS or
+# Version 4.20.0: the requests of one session for one revocation share one slot of the wait pool (at most
+# MaxReadsPerWait, 6), and a request that gets no slot while its revocation is pending is answered 503 with
+# Retry-After: 1, Authz-Revocation and the problem code revocation_pending by the proxy, never sent with wait=0, whose
+# read would answer a 404 that looks final (decision ST-SUP-Q238; security review of PR #63, M1; ST-SUP-RC02-OC07).
+# Version 4.21.0: the start of a local application that refuses STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS or
 # STEGO_BROWSER_API_CA_FILE, and a start whose client of an API cannot load its CA certificates, give the fault
 # browser.settings, the variable and a fixed remedy too (infra review of PR #25; ST-SUP-RC02-OC36, ST-SUP-RC02-OC58).
-version: 4.20.0
+version: 4.21.0
 stage: ga
 output_namespace: browser
 config:

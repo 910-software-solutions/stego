@@ -165,6 +165,10 @@ func awaitError(ctx context.Context, err error) error {
 		return status.Error(codes.InvalidArgument, "bad_request")
 	case ctx.Err() != nil:
 		return status.FromContextError(ctx.Err()).Err()
+	case errors.Is(err, ErrRevocationPending):
+		// Over a waiter limit with the revocation still pending: the client calls again (decision ST-SUP-Q238 (b)).
+		otel.SetErrorCode(ctx, ErrorCodeRevocationPending)
+		return status.Error(codes.Unavailable, ErrorCodeRevocationPending)
 	case tenant.Unavailable(err):
 		// The database could not serve a read of the wait now: the client may try again (security review of PR
 		// #434, I4).
@@ -348,5 +352,9 @@ func (rt *Runtime) AwaitWriteRPC(ctx context.Context, t tenant.Tenant, p authz.P
 		state = string(status.State)
 	}
 	_ = grpc.SetHeader(ctx, metadata.Pairs(authz.RevocationMetadata, state))
+	if err == nil && status.OverLimit && status.State == authz.RevocationPending {
+		// Over a waiter limit with the revocation still pending: the read does not run (decision ST-SUP-Q238 (b)).
+		return ErrRevocationPending
+	}
 	return nil
 }

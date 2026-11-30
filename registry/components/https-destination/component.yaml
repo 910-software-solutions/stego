@@ -1,0 +1,47 @@
+# https-destination sends the effects of a service to a partner's HTTPS API through the outbox (ST-SUP-RC36, decision
+# on ST-SUP-Q41): each destination of the setting destinations is an outbox destination with its handler and, when
+# it declares a status path, its status lookup; the outbox component registers them on its worker. A declaration
+# selects the component with its settings, overrides.https-destination (ST-GEN-INV37). The credential of a
+# destination is a name: the worker reads its bearer token from the file that the environment setting
+# STEGO_DESTINATION_<NAME>_CREDENTIAL_FILE names, again for each request, and does not start while that file is
+# missing or not private (ST-SUP-RC36-OC06).
+kind: component
+name: https-destination
+version: 0.1.0
+stage: alpha
+sunset: 2027-04-30
+output_namespace: internal/partners
+
+config:
+  destinations:
+    type: list
+    items:
+      name: {type: string}
+      origin: {type: string}
+      path: {type: string}
+      method: {type: string, enum: [POST, PUT, PATCH], optional: true}
+      must_land: {type: bool}
+      idempotent: {type: bool}
+      accepts_idempotency_key: {type: bool, optional: true}
+      status_path: {type: string, optional: true}
+      settle: {type: string, optional: true}
+      timeout: {type: string, optional: true}
+      credential: {type: string}
+
+requires:
+  - durable-outbox
+
+provides: []
+
+slots: []
+
+# The architecture role (ST-SUP-EN09 field Architecture role, ST-SUP-UC01-R05).
+architecture:
+  layer: outside call
+  flow: "Sends each effect of a partner destination to the partner's HTTPS API."
+  ports:
+    durable-outbox: outbound
+
+# The credential file of each destination has a name that comes from the destination name, so it is not a fixed
+# variable of this list: STEGO_DESTINATION_<NAME>_CREDENTIAL_FILE, read by the worker mode.
+environment: []
