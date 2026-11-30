@@ -9,7 +9,7 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `rename`, `retype`, `require`, `drop`, `unique`,
-`relax`, `within`, `seal` and `relate`. The
+`relax`, `within`, `seal`, `relate` and `index`. The
 schema history puts the steps of the changes in order. A step moves one change
 to `expand` or to `contract`.
 
@@ -318,6 +318,45 @@ base unique with no step, `stego compat` names the unique step to declare.
 A `unique` change whose `field` names a declared invariant of kind `unique`
 is a different change, which generation does not build yet. A field and an
 invariant of the entity cannot have the same name.
+
+## Index steps
+
+A list searches a public string field in its search by a case-insensitive
+prefix, `search=name ^= 'acme'`, only when the field has a prefix index: the
+index of the tenant column and `lower(name) text_pattern_ops`, such as
+`vendors_name_prefix` (ST-SUP-RC01-OC55, decision ST-SUP-Q244). Without it, a
+prefix search would read every row of the tenant, so the list answers 400 for
+`^=` on that field and takes only `=` (security review sec-73, M1). An index
+step builds the prefix index of one field. It has an expand step only:
+
+```yaml
+schema_changes:
+  - {id: vendor-name-index, kind: index, entity: Vendor, field: name}
+schema_history:
+  - {change: vendor-name-index, phase: expand}
+```
+
+The field is a public string field in the search of an entity that a
+collection lists: not `pii` or `secret`, and not out of the search
+(`searchable: false`, or a `max_length` over 500 with no `searchable`). One
+index step names a field. Its step comes after the step that adds the field
+or its entity, if any.
+
+The step builds the index `CONCURRENTLY` in its index migration, which blocks
+no read and no write, and checks its definition before its ledger row. The
+definition follows the column: a field with `max_length` is a
+`character varying` column, which PostgreSQL casts to `text` for `lower`, as
+in `lower((name)::text)`. The schema manifest names the index by its
+definition, so the schema check of each start checks it too. The schema check
+of the release before takes the new index, so its pods can restart after the
+index migration.
+
+Every prefix index comes from an index step: of an entity of `001_initial`, of
+an entity or a field that an earlier add step added, and of one that an add
+step of the same release adds, with its index step after the add. So no
+migration that a release applied changes its body. A new entity of an add step
+gets no prefix index from its add step: declare its index step in the same
+release when its list needs the prefix search.
 
 ## Drop steps
 

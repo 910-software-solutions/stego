@@ -1203,7 +1203,7 @@ func generateValidation(ns string) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat string, keys *idempotencyHeader, prefixed func(entity, field string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1443,7 +1443,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Name:        "search",
 					In:          "query",
 					Required:    false,
-					Description: searchDescription(entityMap[eb.Entity], eb.Implicit),
+					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed),
 					Schema:      openAPISchema{Type: "string"},
 				})
 				// When scope is set without a parent, the scope value is passed
@@ -3621,12 +3621,12 @@ func nullRequired(body []byte, request *openapi3.RequestBody) string {
 
 // searchDescription is the description of the search parameter of a list of the entity: conditions field = value
 // joined by and, and field ^= 'text', which matches the start of a string field in any case, on each public string
-// field in the search that is not implicit (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
-func searchDescription(e types.Entity, implicit map[string]string) string {
+// field in the search that is not implicit and has a prefix index (prefixed, ST-SUP-RC20-OC60, decision ST-SUP-Q244).
+func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool) string {
 	description := "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false"
 	var prefix []string
 	for _, f := range e.Fields {
-		if _, ok := implicit[f.Name]; !ok && searchKind(f) == "KindString" {
+		if _, ok := implicit[f.Name]; !ok && searchKind(f, prefixed != nil && prefixed(e.Name, f.Name)) == "KindString" {
 			prefix = append(prefix, f.Name)
 		}
 	}

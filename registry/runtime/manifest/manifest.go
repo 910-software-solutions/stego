@@ -1897,7 +1897,8 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 		// operator class, which only a superuser can make. A unique index checks its key over the rows of every
 		// tenant, past row-level security, so a write that fails on it with 23505 tells the writer that a row it
 		// cannot read holds the value: each unique index is one of the manifest too (review of PR #270). On the table
-		// of a declared entity, the unique index of a later add step is accepted in its exact form (acceptUnique).
+		// of a declared entity, the unique index of a later add step is accepted in its exact form (acceptUnique), and
+		// the prefix index of a later index step in its exact form (acceptPrefix).
 		namedIndexes := map[string]bool{}
 		for _, want := range t.Indexes {
 			namedIndexes[want.Name] = true
@@ -1913,6 +1914,17 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 			switch {
 			case namedIndexes[n]:
 			case i.expressions || i.predicate != "":
+				// On the table of a declared entity, the prefix index of a later index step is accepted in its exact
+				// form (acceptPrefix, security review sec-73), so the release before starts after the step.
+				if t.Entity && plainTable && !i.unique && !i.primary && i.valid && i.ready && i.predicate == "" {
+					accepted, err := acceptPrefix(ctx, tx, t, n, i.definition, primary, stepCols)
+					if err != nil {
+						return nil, err
+					}
+					if accepted {
+						continue
+					}
+				}
 				extra = append(extra, n)
 			case i.unique:
 				// An index that a build left invalid or not ready is no step form (security review of PR #484, L1).

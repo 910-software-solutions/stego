@@ -24,7 +24,7 @@ func TestListPrefix(t *testing.T) {
 		for i, name := range []string{"Smitty", "SMI-2", "50%_two", `a\b-t2`, "x' or 1=1 --"} {
 			e.insert(t, "INSERT INTO app.reservations (tenant_id, id, sku) VALUES ('t2', $1, $2)", fmt.Sprintf("w-%02d", i), name)
 		}
-		vendors := reservationEntity(t)
+		vendors := typedReservations(t)
 		q := mustQuery(t, "vendors", vendors)
 		tn, p := mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")
 		// list pages through the list of t1 with the search, limit rows a page, on a transaction of the pool db, and
@@ -101,7 +101,8 @@ func TestListPrefix(t *testing.T) {
 			t.Errorf("the pages of one row in sku order gave %q, %v", got, err)
 		}
 
-		// The statement compares lower(column) LIKE with a bound and escaped value, and no text of the search.
+		// The statement compares lower(column) LIKE with a bound and escaped value, and no text of the search. Each
+		// function, operator and type is named with its schema, and the escape character is an E'' literal (sec-73 I1).
 		rec := &statements{}
 		tx, err := tenant.Begin(context.Background(), e.traced(t, rec), tn, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -125,7 +126,7 @@ func TestListPrefix(t *testing.T) {
 				read = &s
 			}
 		}
-		if read == nil || !strings.Contains(read.sql, "lower(sku) LIKE (lower($2::text) || '%') ESCAPE '\\'") ||
+		if read == nil || !strings.Contains(read.sql, "pg_catalog.lower(sku) OPERATOR(pg_catalog.~~) pg_catalog.like_escape(pg_catalog.lower($2::pg_catalog.text) OPERATOR(pg_catalog.||) '%', E'\\\\')") ||
 			!strings.Contains(read.sql, TenantColumn+" = $1") || strings.Contains(read.sql, "'x") ||
 			len(read.args) < 2 || read.args[1] != `50\%\_'x` {
 			t.Errorf("the prefix statement is %+v, want lower(sku) LIKE with the escaped text bound as $2", read)
@@ -165,6 +166,33 @@ func TestListPrefix(t *testing.T) {
 				t.Errorf("%s: the list gave %v, want ErrBadRequest", name, err)
 			}
 		}
+		// A text column of an entity that declares no types is refused too: the runtime takes a prefix condition only on
+		// a column that Spec.Types declares text (security review sec-73, L1).
+		untyped := reservationEntity(t)
+		qu := mustQuery(t, "untyped", untyped)
+		for _, typed := range []bool{false, true} {
+			entity, query := untyped, qu
+			if typed {
+				entity, query = vendors, q
+			}
+			tx, err := tenant.Begin(context.Background(), e.db, tn, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := bind(context.Background(), rt, tx, tn, p, query, noProbe{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo, err := Repo(h, entity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = repo.List(context.Background(), ListRequest{Where: []Equal{{Field: "sku", Value: "smi", Prefix: true}}})
+			_ = tx.Rollback()
+			if typed != (err == nil) || (!typed && !errors.Is(err, ErrBadRequest)) {
+				t.Errorf("a prefix condition on sku of an entity with declared types %v gave %v", typed, err)
+			}
+		}
 
 		// The cursor of a prefix search is refused for the equal search of the same text, and the other way round.
 		cursorOf := func(where []Equal) (Cursor, error) {
@@ -200,6 +228,26 @@ func TestListPrefix(t *testing.T) {
 			t.Error("the digest of a prefix filter is the digest of the equal filter of its text")
 		}
 	})
+}
+
+// typedReservations is reservationEntity with the declared type of each column, text, as the query generator gives
+// every entity (security review sec-73, L1).
+func typedReservations(t *testing.T) *Entity[Reservation] {
+	t.Helper()
+	e, err := NewEntity(Spec{Name: "reservation", Schema: "app", Table: "reservations", Key: "id", Columns: []string{"id", "sku"},
+		Types: map[string]ColumnType{"id": ColumnText, "sku": ColumnText}},
+		func(r Row) (Reservation, error) {
+			id, err := r.Text("id")
+			if err != nil {
+				return Reservation{}, err
+			}
+			sku, err := r.Text("sku")
+			return Reservation{ID: id, SKU: sku}, err
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
 }
 
 // cursorOfAfter lists one page of vendors in t1 after the cursor with the filter where.

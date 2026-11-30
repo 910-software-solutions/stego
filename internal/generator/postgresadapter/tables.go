@@ -321,9 +321,10 @@ type tableModel struct {
 	search []string
 	unique [][]string
 	// prefix are the columns of the prefix indexes, each lower(column) text_pattern_ops after lead: the string
-	// fields in the search of a listed entity that an add step adds (ST-SUP-RC01-OC55, decision ST-SUP-Q244). An
-	// entity of 001_initial has none, so the migration 001_initial and its ledger digest stay those of the first
-	// release; a prefix search of its fields reads the rows of its tenant (ST-SUP-Q245).
+	// fields in the search of a listed entity that a schema change of kind index names (gen.Context.PrefixIndexed,
+	// ST-SUP-RC01-OC55, decision ST-SUP-Q244). Only the step of such a change builds one, so no migration that a
+	// release applied, 001_initial or the step of an add, changes its body (decision on the security review sec-73,
+	// M1).
 	prefix []string
 	// secret are the columns that hold the sealed bytes or the hash of a secret field, which the manifest marks
 	// Secret, so the schema check of the release before takes no unique index of a later step on them
@@ -397,13 +398,6 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The entities that an add step adds get a prefix index of each string field in the search (ST-SUP-RC01-OC55).
-	added := map[string]bool{}
-	for _, change := range ctx.SchemaChanges {
-		if change.Kind == "add" && change.Field == "" {
-			added[change.Entity] = true
-		}
-	}
 	var models []tableModel
 	for _, entity := range ordered {
 		table := tableModel{name: tableName(entity.Name), entity: entity.Name, owned: owned[entity.Name]}
@@ -456,9 +450,7 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 			}
 		}
 		table.search = searchColumns(entity, ctx.Collections)
-		if added[entity.Name] {
-			table.prefix = prefixColumns(entity, ctx.Collections)
-		}
+		table.prefix = prefixColumns(ctx, entity)
 		table.unique = uniqueKeys(entity, upsertKeys[entity.Name])
 		for _, columns := range within.to[entity.Name] {
 			if !slices.ContainsFunc(table.unique, func(u []string) bool { return slices.Equal(u, columns) }) {
@@ -733,13 +725,21 @@ func prefixIndexSQL(table tableModel, column string) string {
 		sqlIdentifier(table.name), strings.Join(append(quoted(table.lead), "pg_catalog.lower("+sqlIdentifier(column)+") text_pattern_ops"), ", "))
 }
 
-// prefixIndexDefinition gives the definition of the prefix index of a column as pg_get_indexdef writes it.
+// prefixIndexDefinition gives the definition of the prefix index of a column as pg_get_indexdef writes it, which
+// follows the type of the column: lower takes text, so PostgreSQL casts a character varying column, the column of a
+// string field with max_length, and writes lower((column)::text); a text column is lower(column) (security review
+// sec-73, H1). The migration of the index step checks the index against it (indexBuilt), and the schema check of a
+// start against the manifest, so a definition of another text fails both.
 func prefixIndexDefinition(table tableModel, column string) string {
 	keys := []string{}
 	if len(table.lead) > 0 {
 		keys = append(keys, deparsedList(table.lead))
 	}
-	keys = append(keys, "lower("+deparsedName(column)+") text_pattern_ops")
+	argument := deparsedName(column)
+	if c, ok := findColumn(table, column); ok && strings.HasPrefix(c.typ, "character varying") {
+		argument = "(" + argument + ")::text"
+	}
+	keys = append(keys, "lower("+argument+") text_pattern_ops")
 	return "CREATE INDEX " + deparsedName(prefixName(table.name, column)) + " ON public." + deparsedName(table.name) +
 		" USING btree (" + strings.Join(keys, ", ") + ")"
 }
@@ -835,10 +835,11 @@ func searchColumns(entity types.Entity, collections []types.Collection) []string
 	return columns
 }
 
-// prefixColumns gives the columns of the string fields that the search of a list of the entity takes, in the
-// entity's order, each of which a list searches by a case-insensitive prefix too (ST-SUP-RC01-OC55, decision
-// ST-SUP-Q244); none when no collection lists the entity.
-func prefixColumns(entity types.Entity, collections []types.Collection) []string {
+// prefixColumns gives the columns of the string fields that the search of a list of the entity takes and that a
+// schema change of kind index names (gen.Context.PrefixIndexed), in the entity's order, each of which a list searches
+// by a case-insensitive prefix too (ST-SUP-RC01-OC55, decision ST-SUP-Q244); none when no collection lists the entity.
+func prefixColumns(ctx gen.Context, entity types.Entity) []string {
+	collections := ctx.Collections
 	listed := slices.ContainsFunc(collections, func(c types.Collection) bool {
 		return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
 	})
@@ -847,7 +848,7 @@ func prefixColumns(entity types.Entity, collections []types.Collection) []string
 	}
 	var columns []string
 	for _, f := range entity.Fields {
-		if f.Type == types.FieldTypeString && Searchable(f) {
+		if f.Type == types.FieldTypeString && Searchable(f) && ctx.PrefixIndexed(entity.Name, f.Name) {
 			columns = append(columns, f.ColumnName())
 		}
 	}

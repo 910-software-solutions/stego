@@ -119,7 +119,8 @@ type ListRequest struct {
 //
 // With Prefix true the condition is a prefix condition (ST-SUP-RP11-LC25): Value is a text that is not empty, and
 // the column, in lower case, starts with it in lower case. Each \, % and _ of the text matches only itself. The
-// column is a text column: List refuses a prefix condition on a column whose declared type (Spec.Types) is another.
+// column is a text column: List refuses a prefix condition on a column that Spec.Types does not declare ColumnText,
+// also when the entity declares no types (security review sec-73, L1).
 type Equal struct {
 	Field  string
 	Value  any
@@ -147,7 +148,7 @@ func (e *entity) checkFilter(where []Equal) error {
 		seen[w.Field] = true
 		if w.Prefix {
 			v, ok := w.Value.(string)
-			if !ok || v == "" || (e.spec.Types[w.Field] != "" && e.spec.Types[w.Field] != ColumnText) {
+			if !ok || v == "" || e.spec.Types[w.Field] != ColumnText {
 				return fmt.Errorf("%w: the prefix condition on the field %s of %s needs a text field and a text that is not empty", ErrBadRequest, w.Field, e.spec.Name)
 			}
 		}
@@ -189,15 +190,15 @@ const padKey = "00000000-0000-0000-0000-000000000000"
 
 // filterSQL gives the predicate of a filter, " AND field = $n" for each condition, with its parameters numbered from
 // first, and the values; with keys that are not nil, also " AND key = ANY($n)", so only the rows of those keys are
-// read (ST-SUP-RP11-LC20). A prefix condition is " AND lower(field) LIKE (lower($n::text) || '%') ESCAPE '\'", whose
-// value is the text with each \, % and _ escaped (ST-SUP-RP11-LC25): no SQL is made of the text, and the pattern is
-// a constant of the plan, so an index of lower(field) text_pattern_ops serves it.
+// read (ST-SUP-RP11-LC20). A prefix condition is prefixCondition, whose value is the text with each \, % and _
+// escaped (ST-SUP-RP11-LC25): no SQL is made of the text, and the pattern is a constant of the plan, so an index of
+// lower(field) text_pattern_ops serves it.
 func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []any) {
 	var b strings.Builder
 	args := make([]any, 0, len(where)+1)
 	for i, w := range where {
 		if w.Prefix {
-			fmt.Fprintf(&b, " AND lower(%s) LIKE (lower($%d::text) || '%%') ESCAPE '\\'", w.Field, first+i)
+			fmt.Fprintf(&b, prefixCondition, w.Field, first+i)
 			text, _ := w.Value.(string)
 			args = append(args, likeEscaper.Replace(text))
 			continue
@@ -211,6 +212,14 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 	}
 	return b.String(), args
 }
+
+// prefixCondition is the predicate of a prefix condition on a column, %s, with its parameter number, %d: the
+// lower-case column LIKE the lower-case text and %, with the escape character \. Each function, operator and type is
+// named with its schema pg_catalog, so no object of another schema on the search path takes its place, and the
+// escape character is the E” literal, whatever standard_conforming_strings says (security review sec-73, I1).
+// LIKE ... ESCAPE is the operator ~~ on like_escape of the pattern, so the planner reads the same prefix and the
+// index of pg_catalog.lower(column) text_pattern_ops serves it.
+const prefixCondition = " AND pg_catalog.lower(%s) OPERATOR(pg_catalog.~~) pg_catalog.like_escape(pg_catalog.lower($%d::pg_catalog.text) OPERATOR(pg_catalog.||) '%%', E'\\\\')"
 
 // likeEscaper escapes the LIKE wildcards % and _ and the escape character \ of a prefix text (ST-SUP-RP11-LC25).
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -703,9 +712,11 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 			}
 			rows, err = c.tx.QueryContext(ctx, "FETCH FORWARD "+strconv.Itoa(size)+" FROM "+cursor)
 		case len(order) > 0:
-			at, err := decodePosition(values, len(order), started)
-			if err != nil {
-				return ListResult[T]{}, err
+			// The position has an error of its own, so the error of the statement below is the err of the loop: an
+			// err of this case would hide a failed statement, and the page would read rows that are nil (fu-98 run 26).
+			at, posErr := decodePosition(values, len(order), started)
+			if posErr != nil {
+				return ListResult[T]{}, posErr
 			}
 			statement, args := e.orderedStatement(order, started, at, key, size, where, keys)
 			rows, err = c.tx.QueryContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...)

@@ -8,13 +8,16 @@ import (
 )
 
 func TestColumnTypes(t *testing.T) {
-	t.Run("ST-SUP-RC33-OC14-T01 The entity of a query with a pii field declares the type of each column, and an entity without one declares none", func(t *testing.T) {
+	t.Run("ST-SUP-RC33-OC14-T01 The entity of a query declares the type of each column, with a pii field and without one", func(t *testing.T) {
 		source := strings.Join(strings.Fields(string(generated(t, shopContext(t))["queries/queries.go"])), " ")
 		want := `Types: map[string]query.ColumnType{"id": query.ColumnText, "order_id": query.ColumnText, ` +
 			`"card_last4": query.ColumnText, "amount": query.ColumnInt, "created_time": query.ColumnTime, ` +
 			`"updated_time": query.ColumnTime},`
-		if n := strings.Count(source, "Types: map[string]query.ColumnType{"); n != 1 || !strings.Contains(source, want) {
-			t.Fatalf("queries.go has %d Types declarations, want one for Charge only: %s", n, want)
+		// An entity with no pii field declares them too: the runtime takes a prefix condition only on a column of the
+		// type text (security review sec-73, L1).
+		order := `Types: map[string]query.ColumnType{"id": query.ColumnText, "status": query.ColumnText, "total": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},`
+		if n := strings.Count(source, "Types: map[string]query.ColumnType{"); n != strings.Count(source, "query.NewEntity(query.Spec{") || !strings.Contains(source, want) || !strings.Contains(source, order) {
+			t.Fatalf("queries.go has %d Types declarations, want one for each entity, %s for Charge and %s for Order:\n%s", n, want, order, source)
 		}
 		for read, want := range map[string]string{
 			capability.ReadText: "ColumnText", capability.ReadInt: "ColumnInt", capability.ReadInt32: "ColumnInt",

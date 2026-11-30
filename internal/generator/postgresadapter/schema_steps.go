@@ -277,9 +277,9 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		fieldUnique := change.UniqueOfField(ctx.Entities)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || fieldUnique) && step.Phase == "expand")
+		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop and a seal", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop and a seal", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {

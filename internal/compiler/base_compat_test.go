@@ -1047,6 +1047,42 @@ func TestBaseUniqueOfField(t *testing.T) {
 			t.Errorf("a relax: refused as a unique step: %+v", faults)
 		}
 	})
+
+	t.Run("ST-GEN-INV33-T A new index step on a base whose runtime library refuses its prefix index is refused, naming the version to deploy first", func(t *testing.T) {
+		t.Parallel()
+		td01 := string(userManagementBase(t))
+		base := parseHead(t, td01)
+		head := parseHead(t, relaxUser(t, td01, displayName, displayName, "{id: user-display-name-index, kind: index, entity: User, field: display_name}"))
+		applied := func(runtime string) *AppliedState {
+			state := &AppliedState{Components: map[string]ComponentState{"postgres-adapter": {Version: "6.39.0"}}, Archetype: &ArchetypeState{Version: "3.302.0"}}
+			if runtime != "" {
+				state.Archetype.Runtime = &registry.RuntimePin{Version: runtime}
+			}
+			return state
+		}
+		for _, runtime := range []string{"", "v0.219.0", UniqueRuntimeVersion} {
+			faults := indexRuntimeFaults(applied(runtime), base, head)
+			if len(faults) != 1 || faults[0].Rule != StepLedgerRule || !strings.Contains(faults[0].Message, IndexRuntimeVersion) || !strings.Contains(faults[0].Message, "user-display-name-index") {
+				t.Errorf("runtime %q: the faults are %+v, want one of %s that names %s and the change", runtime, faults, StepLedgerRule, IndexRuntimeVersion)
+			}
+		}
+		for _, runtime := range []string{IndexRuntimeVersion, "v0.221.0"} {
+			if faults := indexRuntimeFaults(applied(runtime), base, head); len(faults) != 0 {
+				t.Errorf("runtime %s: refused: %+v", runtime, faults)
+			}
+		}
+		if faults := indexRuntimeFaults(&AppliedState{Components: map[string]ComponentState{}}, base, head); len(faults) != 0 {
+			t.Errorf("a base with no postgres-adapter: refused: %+v", faults)
+		}
+		// An index step of the base is no new step, and a unique step is no index step.
+		if faults := indexRuntimeFaults(applied("v0.219.0"), head, head); len(faults) != 0 {
+			t.Errorf("an index step that the base has: refused: %+v", faults)
+		}
+		unique := parseHead(t, relaxUser(t, td01, displayName, "{ name: display_name, type: string, min_length: 1, max_length: 100, unique: true }", "{id: user-display-name-unique, kind: unique, entity: User, field: display_name}"))
+		if faults := indexRuntimeFaults(applied("v0.219.0"), base, unique); len(faults) != 0 {
+			t.Errorf("a unique step: refused as an index step: %+v", faults)
+		}
+	})
 }
 
 func TestBaseRelateFaults(t *testing.T) {

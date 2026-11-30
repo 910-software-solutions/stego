@@ -3586,6 +3586,14 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 				t.Errorf("the search %s answered %d %s, want 400", search, r.status, r.body)
 			}
 		}
+		// A string field in the search with no prefix index, the name of a folder, takes equality and not a prefix: a
+		// prefix search of it would read the rows of the tenant (security review sec-73, M1).
+		if r := e.send(a, http.MethodGet, "/api/v1/folders?search="+url.QueryEscape("name ^= 'f'"), "", ""); r.status != http.StatusBadRequest {
+			t.Errorf("a prefix search of the name of a folder, which has no prefix index, answered %d %s, want 400", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodGet, "/api/v1/folders?search="+url.QueryEscape("name = 'f'"), "", ""); r.status != http.StatusOK || len(memoIDs(t, r)) != 1 {
+			t.Errorf("an equal search of the name of a folder answered %d %s, want 200 with the folder", r.status, r.body)
+		}
 		// The statement of a prefix search uses the prefix index of number among 20000 invoices.
 		if _, err := e.admin.ExecContext(e.ctx, `INSERT INTO invoices (tenant_id, id, folder_id, number) SELECT $1, gen_random_uuid(), $2::uuid, 'x-' || g FROM generate_series(1, 20000) g`, a.tenant.ID(), folder); err != nil {
 			t.Fatal(err)
@@ -3593,7 +3601,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND lower(number) LIKE (lower($2::text) || '%') ESCAPE '\' ORDER BY id LIMIT 101`, a.tenant.ID(), "al")
+		// The predicate is the one of the query runtime, each name with its schema (security review sec-73, I1).
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND pg_catalog.lower(number) OPERATOR(pg_catalog.~~) pg_catalog.like_escape(pg_catalog.lower($2::pg_catalog.text) OPERATOR(pg_catalog.||) '%', E'\\') ORDER BY id LIMIT 101`, a.tenant.ID(), "al")
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {

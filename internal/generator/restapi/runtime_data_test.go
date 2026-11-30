@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,9 +217,11 @@ func crudContext() gen.Context {
 		Tenancy:        &gen.Tenancy{Key: "tenant_id"},
 		Idempotency:    &types.Idempotency{RequiredOn: []types.Operation{types.OpCreate, types.OpPatch}, Retention: "24h", Fingerprint: "body"},
 		PeerNamespaces: map[string]string{"idempotency": "idempotency", "postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"},
-		// An add step adds Invoice, so its table has the prefix index of number (ST-SUP-RC01-OC55, ST-SUP-RC20-OC60).
-		SchemaChanges: []types.SchemaChange{{ID: "add-invoice", Kind: "add", Entity: "Invoice"}},
-		SchemaHistory: []types.SchemaStep{{Change: "add-invoice", Phase: "expand"}},
+		// An add step adds Invoice, and an index step gives number its prefix index, so a list searches number by a
+		// prefix; no other string field has one, so a list searches it for equality only (ST-SUP-RC01-OC55,
+		// ST-SUP-RC20-OC60; decision on the security review sec-73, M1).
+		SchemaChanges: []types.SchemaChange{{ID: "add-invoice", Kind: "add", Entity: "Invoice"}, {ID: "invoice-number-index", Kind: "index", Entity: "Invoice", Field: "number"}},
+		SchemaHistory: []types.SchemaStep{{Change: "add-invoice", Phase: "expand"}, {Change: "invoice-number-index", Phase: "expand"}},
 	})
 }
 
@@ -315,8 +318,10 @@ func crudTables(t testing.TB, ctx gen.Context) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The migration 001_initial, then the migration of each step in the order of the history: the add step of
-	// Invoice makes its table with the prefix index of number (ST-SUP-RC01-OC55, ST-SUP-RC20-OC60).
+	// The migration 001_initial, then each migration of the steps in the order of their names, which is the order of
+	// the ledger: the add step of Invoice makes its table, and the index migration of its index step the prefix index
+	// of number, with no CONCURRENTLY, as a new database builds it in one transaction (ST-SUP-RC01-OC55,
+	// ST-SUP-RC20-OC60).
 	var initial []byte
 	steps := map[string][]byte{}
 	for _, f := range files {
@@ -332,12 +337,12 @@ func crudTables(t testing.TB, ctx gen.Context) []byte {
 	}
 	out := slices.Clone(initial)
 	for i, step := range ctx.SchemaHistory {
-		name := postgresadapter.StepMigrationFile("storage", postgresadapter.StepMigrationName(i+1, step.Change, step.Phase))
-		body, ok := steps[name]
-		if !ok {
+		if name := postgresadapter.StepMigrationFile("storage", postgresadapter.StepMigrationName(i+1, step.Change, step.Phase)); steps[name] == nil {
 			t.Fatalf("the PostgreSQL adapter gave no migration %s", name)
 		}
-		out = append(append(out, '\n'), body...)
+	}
+	for _, name := range slices.Sorted(maps.Keys(steps)) {
+		out = append(append(out, '\n'), strings.Replace(string(steps[name]), " CONCURRENTLY", "", 1)...)
 	}
 	return out
 }

@@ -191,13 +191,11 @@ func renderSpec(w *writer, e *entity, load string) {
 	v := e.value
 	columns := make([]string, 0, len(v.Fields))
 	var sensitive, typed []string
-	pii := false
 	for _, f := range v.Fields {
 		columns = append(columns, strconv.Quote(f.Column))
 		typed = append(typed, strconv.Quote(f.Column)+": query."+columnType(f))
 		switch f.Sensitivity {
 		case "pii":
-			pii = true
 			sensitive = append(sensitive, strconv.Quote(f.Column)+": audit.PII")
 		case "secret":
 			sensitive = append(sensitive, strconv.Quote(f.Column)+": audit.Secret")
@@ -237,11 +235,11 @@ func renderSpec(w *writer, e *entity, load string) {
 	if len(unsearched) > 0 {
 		w.p("Unsearched: []string{%s},", strings.Join(unsearched, ", "))
 	}
-	if pii {
-		// The read audit of an entity with a pii field converts each column by its declared type, so a jsonb column
-		// is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11).
-		w.p("Types: map[string]query.ColumnType{%s},", strings.Join(typed, ", "))
-	}
+	// Each entity declares the type of each column. The read audit of an entity with a pii field converts each column
+	// by it, so a jsonb column is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11),
+	// and the runtime takes a prefix condition of a filter only on a column of the type text (ST-SUP-RP11-LC25;
+	// security review sec-73, L1), so every entity has them from query 1.11.0.
+	w.p("Types: map[string]query.ColumnType{%s},", strings.Join(typed, ", "))
 	w.p("}, %s))\n", load)
 }
 
