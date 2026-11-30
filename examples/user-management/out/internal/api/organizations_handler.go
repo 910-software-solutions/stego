@@ -50,7 +50,7 @@ var organizationsSearchFields = map[string]query.FieldKind{"name": query.KindTex
 
 // organizationsUnsearchedFields are the public string fields that a list neither searches nor orders, as they have no
 // search index: each sets searchable: false or has a max_length over 500 (ST-SUP-RC20-OC57).
-var organizationsUnsearchedFields = map[string]query.FieldKind{"description": query.KindString}
+var organizationsUnsearchedFields = map[string]query.FieldKind{"description": query.KindText}
 
 // organizationsCreateFields are the body fields that the fingerprint of a create covers (ST-SUP-RC30-OC03).
 var organizationsCreateFields = []string{"name", "description"}
