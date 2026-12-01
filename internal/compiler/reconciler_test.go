@@ -1535,6 +1535,7 @@ name: jwt-auth
 version: 1.0.0
 stage: ga
 output_namespace: internal/auth
+alternative_to: [rh-sso-auth]
 requires: []
 provides:
   - auth-provider
@@ -1560,6 +1561,7 @@ name: rh-sso-auth
 version: 1.0.0
 stage: ga
 output_namespace: internal/auth
+alternative_to: [jwt-auth]
 requires: []
 provides:
   - auth-provider

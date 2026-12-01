@@ -1,3 +1,5 @@
+# Version 2.6.0 states the components it is an alternative to (grpc-processes), which share its output namespace
+# grpcapi: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 # Version 2.5.0 writes the line rpc.process.failed in the one form of the lines of the runtime, with the timestamp and
 # the service name, and the start line of the gRPC server as service.listening (walkthrough 25, L-1).
 # Version 2.4.0 states the gRPC TLS files as read by the api mode alone, so that the worker Deployment and the
@@ -6,9 +8,11 @@
 # not hold as active with PERMISSION_DENIED and the code tenant.not_provisioned (ST-SUP-RC27-OC11).
 kind: component
 name: grpc-application
-version: 2.5.0
+version: 2.6.0
 stage: ga
 output_namespace: grpcapi
+# The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).
+alternative_to: [grpc-processes]
 config:
   # Every declaration gives its proto files: the archetype's example content holds one (ST-DECL-INV90).
   proto_files:

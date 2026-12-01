@@ -1,8 +1,12 @@
+# Version 2.3.0 states the components it is an alternative to (jwt-auth, oidc-auth), which share its output namespace
+# internal/auth: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 kind: component
 name: rh-sso-auth
-version: 2.2.0
+version: 2.3.0
 stage: ga
 output_namespace: internal/auth
+# The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).
+alternative_to: [jwt-auth, oidc-auth]
 
 config:
   issuer:

@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: 8a59d195a3d69bbfbc8b1de875fd7c668b3c636e3865f24c49b3a5236018136e
+    registry_content_sha256: 3d912064ec4b8b4134e173f504ccc990b62b295574061d6cdd6df27ca93af174
     components:
         audit-log:
             version: 1.2.0
@@ -74,8 +74,8 @@ last_applied:
             version: 4.50.0
             sha: aad6eb449bad3784ac87c94b09d2d3ed3be251ebe6ae04313673447e5909ead0
         rh-sso-auth:
-            version: 2.2.0
-            sha: b30e541e47e930936ebfbac00e4b49afc51445c0ee29d067e9622f5959749a3e
+            version: 2.3.0
+            sha: b2042bb22b2f5c3b85b3044ffd559e6cb0edafea0083232979223d14dcbdbf49
         spicedb-authz:
             version: 1.7.0
             sha: b38c3962beb099db66590a0085d2dafcd40c27dc3d7b3ee686ea5f4976452fde
@@ -197,8 +197,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: e27125620e420b18f7f472ee283254f0526a06d930d84e977c4329119800bee2
-        architecture/index.html: 58060f1e3998c7ef8491ec647c04de8b2cc63063ed8fe2205bc4aa018160bc93
+        architecture/architecture.json: 237e7dca7933f4017df38163c19f29448805841d68e77d93cbe509cfe14eb31f
+        architecture/index.html: 8c1e8fb0bc5a8489b56226662f852d5cba0eb2ca188cd83ab931385348b9f123
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: 5b4c08fa7e27b8ccbfbb762e65ad27c7090cfd84ae97801034913ad3fe7a7147
         deploy/base/migration-job.yaml: 3051439ba6dafc9b47f779f2f6fa39f29e4e8d572a68d855c59310057ae9bec3

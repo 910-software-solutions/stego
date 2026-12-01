@@ -1,8 +1,12 @@
+# Version 0.3.0 states the components it is an alternative to (jwt-auth, rh-sso-auth), which share its output namespace
+# internal/auth: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 kind: component
 name: oidc-auth
-version: 0.2.0
+version: 0.3.0
 stage: ga
 output_namespace: internal/auth
+# The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).
+alternative_to: [jwt-auth, rh-sso-auth]
 
 # Sign-in with any OpenID Connect provider on the runtime data path (ST-SUP-RC37). The verifier of the runtime
 # library finds the key set of the issuer through its discovery document and verifies each token; the component

@@ -231,7 +231,7 @@ func TestRegistryAdd(t *testing.T) {
 		f := newAuthoringFixture(t)
 		for _, namespace := range []string{"internal/store", "Internal/Store", "internal/store/cache"} {
 			f.putNewA(t, "new-b", namespace, nil, newATemplate)
-			f.refusedUnchanged(t, true, nil, func() composeRun { return f.addComponent(t, "new-b") }, "new-b", "store-a", "namespace "+namespace, "claims internal/store")
+			f.refusedUnchanged(t, true, nil, func() composeRun { return f.addComponent(t, "new-b") }, "new-b", "store-a", "namespace "+namespace, "namespace internal/store", "alternative_to")
 		}
 	})
 	t.Run("ST-SUP-UC01-R02-T02 A namespace that only starts with the same letters as a claimed one is accepted", func(t *testing.T) {
