@@ -3,6 +3,14 @@ name: Timestamp conversion checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/timestamp-conversion.yml'
+      - 'internal/generator/grpcapplication/**'
+      - 'registry/components/grpc-application/**'
+      - 'registry/components/grpc-processes/**'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/timestamp-conversion.yml'
       - 'internal/generator/grpcapplication/**'
@@ -18,6 +26,7 @@ concurrency:
 
 jobs:
   conversion:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

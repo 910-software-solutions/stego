@@ -3,6 +3,19 @@ name: Go OpenAPI checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/openapi-go.yml'
+      - 'internal/openapicontract/**'
+      - 'internal/responsemapping/**'
+      - 'internal/generator/gosdk/**'
+      - 'internal/generator/httpapplication/**'
+      - 'internal/compiler/http_responses_test.go'
+      - 'registry/components/http-application/**'
+      - 'go.mod'
+      - 'go.sum'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/openapi-go.yml'
       - 'internal/openapicontract/**'
@@ -23,6 +36,7 @@ concurrency:
 
 jobs:
   contract:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
