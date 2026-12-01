@@ -70,6 +70,12 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		id, err := v.Verify(r.Context(), raw)
+		if err == errDeclaredKeyID {
+			// The one refusal that the 401 names: a token of the key whose kid is not the declared key ID
+			// (ST-SUP-RP13-LC19).
+			v.denyWith(w, r, challengeKeyID, detailKeyID)
+			return
+		}
 		if err != nil {
 			v.deny(w, r, challengeToken)
 			return
@@ -83,6 +89,10 @@ const (
 	challengeNone    = `Bearer`
 	challengeRequest = `Bearer error="invalid_request"`
 	challengeToken   = `Bearer error="invalid_token"`
+	// challengeKeyID and detailKeyID name the cause of a refused key ID, a fixed text that holds no key ID
+	// (ST-SUP-RP13-LC19, LC12).
+	challengeKeyID = `Bearer error="invalid_token", error_description="the key ID of the token is not the declared key ID"`
+	detailKeyID    = "The key ID (kid) of the token is not the key ID that the service declares."
 )
 
 // token gives the token of one credential value: "Bearer <token>", or a bare token when the header is opted in. For
@@ -162,8 +172,13 @@ type problem struct {
 // deny writes the 401 answer with the challenge and the problem document of the settings. The document holds the
 // request path and the time, and no token, claim or key data.
 func (v *Verifier) deny(w http.ResponseWriter, r *http.Request, challenge string) {
+	v.denyWith(w, r, challenge, "The request is not authenticated.")
+}
+
+// denyWith writes the 401 answer of deny with a fixed detail.
+func (v *Verifier) denyWith(w http.ResponseWriter, r *http.Request, challenge, detail string) {
 	body := problem{Type: "about:blank", Title: "Unauthorized", Status: http.StatusUnauthorized,
-		Detail: "The request is not authenticated.", Code: "AUT-001", Instance: r.URL.Path,
+		Detail: detail, Code: "AUT-001", Instance: r.URL.Path,
 		Timestamp: time.Now().UTC().Format(time.RFC3339)}
 	if v != nil && v.code != "" {
 		body.Type, body.Code = v.problem, v.code

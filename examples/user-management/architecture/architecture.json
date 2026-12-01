@@ -7,7 +7,7 @@
     "id": "system:user-management",
     "name": "user-management",
     "archetype": "rest-crud",
-    "archetype_version": "3.307.0",
+    "archetype_version": "3.308.0",
     "language": "go",
     "base_path": "/api/user-mgmt/v1",
     "source": {
@@ -130,7 +130,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "needs"
         }
       }
@@ -158,7 +158,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "needs"
         }
       }
@@ -186,7 +186,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "config.issuer"
         }
       }
@@ -258,7 +258,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "needs"
         }
       }
@@ -290,7 +290,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "needs"
         }
       }
@@ -322,7 +322,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "config.issuer"
         }
       }
@@ -473,7 +473,7 @@
     {
       "id": "component:jwt-auth",
       "name": "jwt-auth",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks the token of the request and puts the caller's identity on it.",
@@ -491,7 +491,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "architecture"
         }
       }
@@ -1109,7 +1109,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.307.0",
+          "version": "3.308.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1123,7 +1123,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.307.0",
+          "version": "3.308.0",
           "field": "bindings.durable-outbox"
         }
       }
@@ -1137,7 +1137,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.307.0",
+          "version": "3.308.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1151,7 +1151,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.307.0",
+          "version": "3.308.0",
           "field": "bindings.auth-provider"
         }
       }
@@ -1165,7 +1165,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.307.0",
+          "version": "3.308.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1179,7 +1179,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.307.0",
+          "version": "3.308.0",
           "field": "bindings.auth-provider"
         }
       }
@@ -1904,7 +1904,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2011,7 +2011,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2048,7 +2048,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2178,7 +2178,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2228,7 +2228,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2335,7 +2335,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2372,7 +2372,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2479,7 +2479,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2516,7 +2516,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2657,7 +2657,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2715,7 +2715,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2878,7 +2878,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -2936,7 +2936,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3088,7 +3088,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3133,7 +3133,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3240,7 +3240,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3277,7 +3277,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3429,7 +3429,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3487,7 +3487,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3594,7 +3594,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3639,7 +3639,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3791,7 +3791,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3849,7 +3849,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -3990,7 +3990,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4048,7 +4048,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4200,7 +4200,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4253,7 +4253,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4360,7 +4360,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4397,7 +4397,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4504,7 +4504,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4549,7 +4549,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4679,7 +4679,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4729,7 +4729,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4836,7 +4836,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -4943,7 +4943,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "needs"
         }
       }
@@ -4976,7 +4976,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "needs"
         }
       }
@@ -6762,7 +6762,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6780,7 +6780,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6798,7 +6798,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6816,7 +6816,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6834,7 +6834,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6852,7 +6852,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6870,7 +6870,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6888,7 +6888,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -6906,7 +6906,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "environment"
         }
       }
@@ -8106,7 +8106,7 @@
         "registry": {
           "part": "component",
           "name": "jwt-auth",
-          "version": "2.7.0",
+          "version": "2.8.0",
           "field": "architecture"
         }
       }
@@ -9022,7 +9022,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "architecture"
             }
           }
@@ -13542,7 +13542,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13557,7 +13557,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13572,7 +13572,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13587,7 +13587,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13602,7 +13602,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13617,7 +13617,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13632,7 +13632,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13647,7 +13647,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13662,7 +13662,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13677,7 +13677,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13692,7 +13692,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13707,7 +13707,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13722,7 +13722,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13737,7 +13737,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13752,7 +13752,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13767,7 +13767,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13782,7 +13782,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13797,7 +13797,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13812,7 +13812,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13827,7 +13827,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13842,7 +13842,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13857,7 +13857,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13872,7 +13872,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13887,7 +13887,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13902,7 +13902,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13917,7 +13917,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }
@@ -13932,7 +13932,7 @@
             "registry": {
               "part": "component",
               "name": "jwt-auth",
-              "version": "2.7.0",
+              "version": "2.8.0",
               "field": "environment"
             }
           }

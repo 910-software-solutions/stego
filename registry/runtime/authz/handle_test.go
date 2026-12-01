@@ -1826,14 +1826,19 @@ func TestWaitPoll(t *testing.T) {
 			t.Fatal(err)
 		}
 		t1, alice := mustTenant(t, "t1"), mustPerson(t, "alice")
+		// errStore is the error of a read that failed, such as a store that cannot serve (sec-85 R1).
+		errStore := errors.New("the store of the revocations is unavailable")
 		for name, c := range map[string]struct {
 			read, final bool
 			state       RevocationState
-			want        error
+			err, want   error
 		}{
 			"a read found it pending":  {read: true, state: RevocationPending},
 			"a read found it complete": {read: true, final: true, state: RevocationComplete},
 			"no read came":             {want: ErrRevocationNotFound},
+			// A read that failed is final and answers its error, whether or not a read found it pending before.
+			"a read failed":                      {final: true, err: errStore, want: errStore},
+			"a read failed after a pending read": {read: true, final: true, state: RevocationPending, err: errStore, want: errStore},
 		} {
 			id := uuid.New()
 			// The shared wait of alice for id waits now, and its poll has not read yet: the call below joins it and
@@ -1846,14 +1851,14 @@ func TestWaitPoll(t *testing.T) {
 				// The read of the poll and the end of the wait come at one time. The step holds back the close of
 				// changed, which is the case where select takes the end (a random choice when both are ready).
 				rt.waitingMu.Lock()
-				s.read, s.final, s.status = c.read, c.final, RevocationStatus{ID: id, State: c.state}
+				s.read, s.final, s.status, s.err = c.read, c.final, RevocationStatus{ID: id, State: c.state}, c.err
 				rt.waitingMu.Unlock()
 			}}
 			status, allowed, err := rt.WaitFor(context.Background(), t1, alice, id, time.Second)
 			rt.leaveWait(s)
 			if c.want != nil {
-				if !errors.Is(err, c.want) {
-					t.Fatalf("%s: the wait answered %v, %v, want %v", name, status, err, c.want)
+				if !errors.Is(err, c.want) || status != (RevocationStatus{}) {
+					t.Fatalf("%s: the wait answered %v, %v, want %v and no status", name, status, err, c.want)
 				}
 				continue
 			}

@@ -329,14 +329,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	for _, class := range classes {
 		svc.probes.SchemaMismatch(ctx, class)
 	}
-	source := authn.KeySource{URL: s.KeysURL, File: s.KeysFile, CAFile: s.CAFile}
-	switch {
-	case s.Discovery:
-		source = authn.KeySource{Issuer: s.Issuer, CAFile: s.CAFile}
-	case s.KeyFile != "":
-		source = authn.KeySource{PEMFile: s.KeyFile}
-	}
-	if svc.keys, err = authn.NewKeySet(ctx, source); err != nil {
+	if svc.keys, err = authn.NewKeySet(ctx, keySource(s)); err != nil {
 		return nil, err
 	}
 	svc.issuer = s.Issuer
@@ -1155,4 +1148,17 @@ func ringNeeded(p Parts, ring *sealed.Ring) error {
 		return settingError(KeyRingFileSetting, "is not read: the service has a secret or a pii field and no key ring")
 	}
 	return nil
+}
+
+// keySource gives the key source of the settings: the discovery document of the issuer, the declared public key
+// file with its declared key ID, or the key document of the environment. A declared key ID goes with each, so the
+// key set refuses it with any source but a key file (ST-SUP-RP13-LC19).
+func keySource(s Settings) authn.KeySource {
+	switch {
+	case s.Discovery:
+		return authn.KeySource{Issuer: s.Issuer, CAFile: s.CAFile, KeyID: s.KeyID}
+	case s.KeyFile != "":
+		return authn.KeySource{PEMFile: s.KeyFile, KeyID: s.KeyID}
+	}
+	return authn.KeySource{URL: s.KeysURL, File: s.KeysFile, CAFile: s.CAFile, KeyID: s.KeyID}
 }
