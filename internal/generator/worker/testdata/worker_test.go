@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -1050,6 +1051,76 @@ func writesOrders(text string) bool {
 	return (strings.HasPrefix(lower, "update") || strings.HasPrefix(lower, "insert") || strings.HasPrefix(lower, "delete")) && strings.Contains(lower, "orders")
 }
 
+// tracedPool is a traced pool of a check, with the place from which the check reads it.
+type tracedPool struct {
+	name  string
+	trace *txTracer
+	from  int
+}
+
+// tenantSwitch matches a statement that sets or resets the tenant setting, the role or the session of a connection:
+// in a transaction of a tenant only its first statement may set the tenant (security review sec-84, J1).
+var tenantSwitch = regexp.MustCompile(`(?is)set_config\s*\(\s*'app\.tenant'|^\s*(set|reset)\b|\bset\s+role\b|session\s+authorization|^\s*discard\b`)
+
+// checkTenantTx fails the check unless tx starts with set_config of a tenant of ids and no later statement sets the
+// tenant, the role or the session again; it gives the tenant.
+func checkTenantTx(t *testing.T, pool string, i int, tx *tracedTx, ids []string) string {
+	t.Helper()
+	id, ok := tx.tenantOf()
+	if !ok || !slices.Contains(ids, id) {
+		t.Fatalf("transaction %d of the %s pool does not start with set_config of a tenant of the list: %+v", i, pool, tx.statements)
+	}
+	for _, s := range tx.statements[1:] {
+		if tenantSwitch.MatchString(s.sql) {
+			t.Fatalf("transaction %d of the %s pool, of the tenant %s, changes the tenant, the role or the session: %s %v", i, pool, id, s.sql, s.args)
+		}
+	}
+	return id
+}
+
+// fenceStatement is the statement of lease.Held.Fence, which locks the lease row in the transaction of a run.
+const fenceStatement = "SELECT token, holder FROM public.leases WHERE name=$1 FOR SHARE"
+
+// fences tells whether a statement of tx is the lease fence.
+func (tx *tracedTx) fences() bool {
+	for _, s := range tx.statements {
+		if s.sql == fenceStatement {
+			return true
+		}
+	}
+	return false
+}
+
+// checkOutside fails the check on a statement sent outside an explicit transaction, which PostgreSQL runs in a
+// transaction of its own with no tenant, unless it is one of the fixed set a tick needs there: the check of the
+// tenant setting of a connection, the reads of the tenant list, the statements of the worker lease and the drop of
+// the prepared statements of a connection (security review sec-84, J2).
+func checkOutside(t *testing.T, pool string, outside []traced) {
+	t.Helper()
+	for _, s := range outside {
+		if !allowedOutside(s.sql) {
+			t.Fatalf("the %s pool sent a statement outside a transaction of a tenant: %s %v", pool, s.sql, s.args)
+		}
+	}
+}
+
+// allowedOutside tells whether the text of a statement sent outside a transaction is one of the fixed set of
+// checkOutside.
+func allowedOutside(text string) bool {
+	lower := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	switch {
+	case lower == "select pg_catalog.current_setting('app.tenant', true)":
+		return true
+	case strings.HasPrefix(lower, "deallocate"):
+		return true
+	case strings.HasPrefix(lower, "select") && strings.Contains(lower, "stego_tenants") && !strings.Contains(lower, "orders"):
+		return true
+	case strings.Contains(lower, "public.leases") && !strings.Contains(lower, "orders"):
+		return true
+	}
+	return false
+}
+
 func TestWorker(t *testing.T) {
 	telemetry, spans := startTelemetry(t)
 	// The command runtime registers the entities once in a process, so the checks share one env, whose pools carry the
@@ -1058,51 +1129,47 @@ func TestWorker(t *testing.T) {
 	e := newTracedEnv(t, telemetry, trace, auditTrace)
 
 	t.Run("ST-SUP-RC27-OC05-T03 A worker opens no transaction without a tenant, and none for an empty tenant list", func(t *testing.T) {
-		te := e
-		c := newClock()
-		in := start(t, te, c, "")
-		// The tenant list is empty: a tick reaches no tenant and opens no transaction.
-		mark, auditMark := trace.mark(), auditTrace.mark()
+		pools := func() []tracedPool {
+			return []tracedPool{{"runtime", trace, trace.mark()}, {"audit", auditTrace, auditTrace.mark()}}
+		}
+		in := start(t, e, newClock(), "")
+		// The tenant list is empty: a tick reaches no tenant, opens no transaction, and sends no statement outside a
+		// transaction but the reads of the tenant list and the checks of a connection.
+		marks := pools()
 		in.tick()
 		in.armed()
 		none(t)
-		for _, pool := range []struct {
-			name  string
-			trace *txTracer
-			from  int
-		}{{"runtime", trace, mark}, {"audit", auditTrace, auditMark}} {
-			if txs, _ := pool.trace.transactions(pool.from); len(txs) != 0 {
+		for _, pool := range marks {
+			txs, outside := pool.trace.transactions(pool.from)
+			if len(txs) != 0 {
 				t.Fatalf("a tick over an empty tenant list opened %d transactions on the %s pool, want none: %+v", len(txs), pool.name, txs[0].statements)
 			}
+			checkOutside(t, pool.name, outside)
 		}
-		// Three tenants, one of whose runs fails: every transaction of either pool starts with a nonempty tenant.
-		prefix, ids := te.tenants(t, 3)
+		// Three tenants, one of whose runs fails: every transaction of either pool starts with a nonempty tenant of
+		// the list and keeps it, and nothing else runs outside a transaction.
+		prefix, ids := e.tenants(t, 3)
 		setBody(prefix, func(ctx context.Context, id string, h *workers.SyncPartnerOrdersHandle) error {
 			if id == ids[1] {
 				return errors.New("the run of the second tenant fails")
 			}
 			return write(ctx, h, "tick")
 		})
-		mark, auditMark = trace.mark(), auditTrace.mark()
+		marks = pools()
 		in.tick()
 		for range ids {
 			next(t)
 		}
 		in.armed()
 		none(t)
-		eventually(t, "the runs of the first and third tenants commit", func() bool { return te.status(ids[0]) == "tick" && te.status(ids[2]) == "tick" })
+		eventually(t, "the runs of the first and third tenants commit", func() bool { return e.status(ids[0]) == "tick" && e.status(ids[2]) == "tick" })
 		total := 0
-		for _, pool := range []struct {
-			name  string
-			trace *txTracer
-			from  int
-		}{{"runtime", trace, mark}, {"audit", auditTrace, auditMark}} {
-			txs, _ := pool.trace.transactions(pool.from)
+		for _, pool := range marks {
+			txs, outside := pool.trace.transactions(pool.from)
 			for i, tx := range txs {
-				if id, ok := tx.tenantOf(); !ok || !slices.Contains(ids, id) {
-					t.Fatalf("transaction %d of the %s pool does not start with set_config of a tenant of the list: %+v", i, pool.name, tx.statements)
-				}
+				checkTenantTx(t, pool.name, i, tx, ids)
 			}
+			checkOutside(t, pool.name, outside)
 			total += len(txs)
 		}
 		if total < len(ids) {
@@ -1110,12 +1177,43 @@ func TestWorker(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC27-OC05-T01 A worker runs once per tenant in its own transaction, which starts with the tenant set", func(t *testing.T) {
-		te := e
-		prefix, ids := te.tenants(t, 3)
+		prefix, ids := e.tenants(t, 3)
+		status := "tick"
 		setBody(prefix, func(ctx context.Context, _ string, h *workers.SyncPartnerOrdersHandle) error {
-			return write(ctx, h, "tick")
+			return write(ctx, h, status)
 		})
-		in := start(t, te, newClock(), "")
+		// check reads the transactions of the runtime pool from mark: one per tenant, each starting with its tenant
+		// and keeping it, writing the order of its tenant and committing, with the lease fence inside it when
+		// fenced; and nothing outside a transaction but the reads of the tenant list, the lease statements and the
+		// checks of a connection.
+		check := func(mark int, fenced bool) {
+			t.Helper()
+			for _, id := range ids {
+				if e.status(id) != status {
+					t.Fatalf("the order of %s has the status %q, want %q: one committed write for each tenant", id, e.status(id), status)
+				}
+			}
+			txs, outside := trace.transactions(mark)
+			if len(txs) != len(ids) {
+				t.Fatalf("one tick over %d tenants opened %d transactions on the runtime pool, want one per tenant", len(ids), len(txs))
+			}
+			seen := map[string]bool{}
+			for i, tx := range txs {
+				id := checkTenantTx(t, "runtime", i, tx, ids)
+				if seen[id] {
+					t.Fatalf("two transactions of one tick set the tenant %s", id)
+				}
+				seen[id] = true
+				if tx.ended != "commit" || !tx.writes() {
+					t.Fatalf("the transaction of %s ended %q, writes orders: %v; want the write of its tenant's order, committed", id, tx.ended, tx.writes())
+				}
+				if got := tx.fences(); got != fenced {
+					t.Fatalf("the transaction of %s holds the lease fence: %v, want %v", id, got, fenced)
+				}
+			}
+			checkOutside(t, "runtime", outside)
+		}
+		in := start(t, e, newClock(), "")
 		mark := trace.mark()
 		in.tick()
 		called := map[string]int{}
@@ -1125,30 +1223,32 @@ func TestWorker(t *testing.T) {
 		in.armed()
 		none(t)
 		for _, id := range ids {
-			if called[id] != 1 || te.status(id) != "tick" {
-				t.Fatalf("the tick called the fill %v, and the order of %s has the status %q: want one call and one committed write for each tenant", called, id, te.status(id))
+			if called[id] != 1 {
+				t.Fatalf("the tick called the fill %v, want one call for each tenant", called)
 			}
 		}
-		txs, outside := trace.transactions(mark)
-		if len(txs) != len(ids) {
-			t.Fatalf("one tick over %d tenants opened %d transactions on the runtime pool, want one per tenant", len(ids), len(txs))
+		check(mark, false)
+		// The production path: the worker is single, so the worker mode runs it under its lease (service.TickerEnv
+		// gives a lease client), and each run locks the lease row FOR SHARE inside the transaction of its tenant.
+		status = "leased"
+		tick, leases := newClock(), newLeaseClock()
+		mark = trace.mark()
+		leased := startLeased(t, e, tick, leases, "oc05")
+		due := tick.nextDue()
+		first(clockWait{tick, due})
+		tick.advance(due.Sub(tick.Now()))
+		called = map[string]int{}
+		for range ids {
+			called[next(t).tenant]++
 		}
-		seen := map[string]bool{}
-		for i, tx := range txs {
-			id, ok := tx.tenantOf()
-			if !ok || !slices.Contains(ids, id) || seen[id] {
-				t.Fatalf("transaction %d does not start with set_config of a tenant of its own (%v): %+v", i, seen, tx.statements)
-			}
-			seen[id] = true
-			if tx.ended != "commit" || !tx.writes() {
-				t.Fatalf("the transaction of %s ended %q, writes orders: %v; want the write of its tenant's order, committed", id, tx.ended, tx.writes())
+		leased.armed()
+		none(t)
+		for _, id := range ids {
+			if called[id] != 1 {
+				t.Fatalf("the leased tick called the fill %v, want one call for each tenant", called)
 			}
 		}
-		for _, s := range outside {
-			if writesOrders(s.sql) {
-				t.Fatalf("the tick wrote orders outside a transaction of a tenant: %s", s.sql)
-			}
-		}
+		check(mark, true)
 	})
 
 	t.Run("ST-SUP-RC35-OC04-T01 An interval worker runs once for each tenant a tick and skips an overlapping tick", func(t *testing.T) {
