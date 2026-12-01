@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,7 +79,7 @@ func lifecycleRegistry(t *testing.T) (dir, url, big string) {
 	dir = t.TempDir()
 	run := func(args ...string) string {
 		t.Helper()
-		command := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", dir}, args)...)
 		command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
 		output, err := command.CombinedOutput()
@@ -188,13 +189,24 @@ func TestStandingFetchGetsOnlyTheLifecycleFolder(t *testing.T) {
 				t.Errorf("no git call %q in:\n%s", want, strings.Join(log, "\n"))
 			}
 		}
-		if err := exec.Command("git", "-C", repository, "cat-file", "-e", large).Run(); err == nil {
-			t.Errorf("the fetch got the blob %s outside the lifecycle folder", large)
+		// rev-list with --missing=print names each object that the repository lacks and fetches none of them.
+		objects, err := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", repository, "rev-list", "--objects",
+			"--missing=print", "FETCH_HEAD"})...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		missing := map[string]bool{}
+		for _, line := range strings.Split(string(objects), "\n") {
+			if strings.HasPrefix(line, "?") {
+				missing[strings.TrimPrefix(line, "?")] = true
+			}
+		}
+		if !missing[large] {
+			t.Errorf("the fetch got the blob %s outside the lifecycle folder:\n%s", large, objects)
 		}
 		for _, name := range []string{"README.md", "STEGO-2026-0001.json"} {
-			check := exec.Command("git", "-C", repository, "cat-file", "-e", "FETCH_HEAD:lifecycle/"+name)
-			check.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
-			if err := check.Run(); err != nil {
+			blob, err := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", repository, "rev-parse", "FETCH_HEAD:lifecycle/" + name})...).Output()
+			if err != nil || missing[strings.TrimSpace(string(blob))] {
 				t.Errorf("the fetch did not get lifecycle/%s: %v", name, err)
 			}
 		}
@@ -251,14 +263,14 @@ func TestStandingFetchDoesNotRetryARefusal(t *testing.T) {
 		t.Run("faults and refusals", func(t *testing.T) {
 			for text, want := range map[string]bool{
 				"fatal: early EOF": true,
-				"error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly": true,
-				"fatal: unable to access 'https://x/': The requested URL returned error: 502": true,
-				"fatal: unable to access 'https://x/': Could not resolve host: x": true,
-				"fatal: unable to access 'https://x/': The requested URL returned error: 403": false,
-				"remote: Repository not found.\nfatal: repository 'https://x/' not found": false,
+				"error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly":                  true,
+				"fatal: unable to access 'https://x/': The requested URL returned error: 502":        true,
+				"fatal: unable to access 'https://x/': Could not resolve host: x":                    true,
+				"fatal: unable to access 'https://x/': The requested URL returned error: 403":        false,
+				"remote: Repository not found.\nfatal: repository 'https://x/' not found":            false,
 				"fatal: could not read Username for 'https://github.com': terminal prompts disabled": false,
-				"fatal: couldn't find remote ref HEAD": false,
-				"fatal: not a tree object": false,
+				"fatal: couldn't find remote ref HEAD":                                               false,
+				"fatal: not a tree object":                                                           false,
 			} {
 				if got := transportFault(text); got != want {
 					t.Errorf("transportFault(%q) = %v, want %v", text, got, want)
