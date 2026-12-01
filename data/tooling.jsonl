@@ -4,6 +4,7 @@
 {"id":"ST-ASR-TOOL04","title":"spec.yml","domain_id":"ST-ASR","file":".github/workflows/spec.yml"}
 {"id":"ST-ASR-TOOL05","title":"user-docs.txt","domain_id":"ST-ASR","file":"internal/assure/testdata/user-docs.txt"}
 {"id":"ST-ASR-TOOL06","title":"vulnerability-scan.yml","domain_id":"ST-ASR","file":".github/workflows/vulnerability-scan.yml"}
+{"id":"ST-ASR-TOOL07","title":"check-workflow-triggers.py","domain_id":"ST-ASR","file":"scripts/check-workflow-triggers.py"}
 {"id":"ST-BLD-TOOL01","title":"application-images.py","domain_id":"ST-BLD","file":"scripts/application-images.py"}
 {"id":"ST-BLD-TOOL02","title":"capture-image-ca.py","domain_id":"ST-BLD","file":"scripts/capture-image-ca.py"}
 {"id":"ST-BLD-TOOL03","title":"check-application-build.py","domain_id":"ST-BLD","file":"scripts/check-application-build.py"}

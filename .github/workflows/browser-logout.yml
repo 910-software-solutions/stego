@@ -2,10 +2,12 @@ name: Browser logout checks
 
 on:
   push:
+    branches: [main]
     paths:
       - 'internal/generator/browserbackend/**'
       - '.github/workflows/browser-logout.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'internal/generator/browserbackend/**'
       - '.github/workflows/browser-logout.yml'
@@ -20,6 +22,7 @@ concurrency:
 
 jobs:
   browser:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 6
     services:

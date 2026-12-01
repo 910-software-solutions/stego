@@ -3,6 +3,15 @@ name: Deployment account selection
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deployment-accounts.yml'
+      - 'internal/generator/kubernetesservice/render.go.tmpl'
+      - 'internal/generator/kubernetesservice/scope_test.go'
+      - 'internal/generator/kubernetesservice/testdata/render_*_test.go'
+      - 'registry/components/kubernetes-service/component.yaml'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/deployment-accounts.yml'
       - 'internal/generator/kubernetesservice/render.go.tmpl'
@@ -19,6 +28,7 @@ concurrency:
 
 jobs:
   renderer:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

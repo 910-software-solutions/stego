@@ -32,8 +32,9 @@ const module = "example.com/tenancy-check"
 // secondary index, and Order with a reference to Widget; the shared entity Catalog and the system entity Mark.
 func declaration() []types.Entity {
 	return []types.Entity{
-		{Name: "Widget", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString, Unique: true}}},
-		{Name: "Order", Fields: []types.Field{{Name: "number", Type: types.FieldTypeString, Unique: true}, {Name: "widget_id", Type: types.FieldTypeRef, To: "Widget"}}},
+		{Name: "Widget", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString, Unique: true}, {Name: "capacity", Type: types.FieldTypeInt64}}},
+		{Name: "Order", Fields: []types.Field{{Name: "number", Type: types.FieldTypeString, Unique: true}, {Name: "widget_id", Type: types.FieldTypeRef, To: "Widget"}, {Name: "quantity", Type: types.FieldTypeInt64}}},
+		{Name: "Tag", Fields: []types.Field{{Name: "label", Type: types.FieldTypeString}}},
 		{Name: "Catalog", Tenant: "shared", Fields: []types.Field{{Name: "code", Type: types.FieldTypeString}}},
 		{Name: "Mark", Tenant: "system", Fields: []types.Field{{Name: "note", Type: types.FieldTypeString}}},
 	}
@@ -43,6 +44,18 @@ func contexts() (gen.Context, gen.Context) {
 	peers := map[string]string{"postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"}
 	tenancy := &gen.Tenancy{Key: "tenant_id"}
 	storage := gen.Context{OutputNamespace: "storage", ModuleName: module, ServiceName: "tenancy-check", Entities: declaration(), PeerNamespaces: peers, Tenancy: tenancy, ComponentConfig: map[string]any{"schema_generation": "tenancy-check-v1"}}
+	// The owned tables carry the objects of postgres-adapter 6.40.0 and 6.41.0, so the isolation suite is proved on
+	// them too: tags has the lower-case copy column and the prefix index of an index step (ST-SUP-RC01-OC55), widgets
+	// the parent trigger of a sum_limit, and orders the partial unique index of a unique invariant and the constraint
+	// trigger of the sum_limit (ST-STD-TXN-R17). An invariant over an entity that a schema change changes is not
+	// emitted yet, so the index step is on an entity of its own.
+	storage.Collections = []types.Collection{{Name: "tags", Entity: "Tag", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}}}
+	storage.SchemaChanges = []types.SchemaChange{{ID: "tag-label-index", Kind: "index", Entity: "Tag", Field: "label"}}
+	storage.SchemaHistory = []types.SchemaStep{{Change: "tag-label-index", Phase: "expand"}}
+	storage.Invariants = []types.DeclaredInvariant{
+		{Name: "one_order_per_widget", Kind: "unique", On: "Order", By: []string{"widget_id"}, Where: "quantity <> 0"},
+		{Name: "within_capacity", Kind: "sum_limit", On: "Order.quantity", Parent: "Widget.capacity"},
+	}
 	own := storage
 	own.OutputNamespace = "tenancy"
 	return storage, own
@@ -263,12 +276,13 @@ func TestMigrations(t *testing.T) {
 			passed[event.Test] = true
 		}
 	}
-	for _, id := range []string{"ST-SUP-RC27-OC03-T01", "ST-SUP-RC27-OC03-T02", "ST-SUP-RC27-OC04-T01", "ST-SUP-RC27-OC04-T03", "ST-SUP-RC27-OC04-T05", "ST-SUP-RC01-OC40-T01", "ST-SUP-RC01-OC40-T02", "ST-SUP-RC27-OC07-T01", "ST-SUP-RC27-OC07-T02", "ST-SUP-RC27-OC04-T06", "ST-SUP-RC27-OC04-T07", "ST-SUP-RC27-OC04-T08", "ST-SUP-RC27-OC04-T10", "ST-SUP-RC27-OC04-T11", "ST-SUP-RC27-OC04-T12", "ST-SUP-RC27-OC04-T14"} {
+	for _, id := range []string{"ST-SUP-RC27-OC03-T01", "ST-SUP-RC27-OC03-T02", "ST-SUP-RC27-OC04-T01", "ST-SUP-RC27-OC04-T03", "ST-SUP-RC27-OC04-T05", "ST-SUP-RC01-OC40-T01", "ST-SUP-RC01-OC40-T02", "ST-SUP-RC27-OC07-T01", "ST-SUP-RC27-OC07-T02", "ST-SUP-RC27-OC04-T06", "ST-SUP-RC27-OC04-T07", "ST-SUP-RC27-OC04-T08", "ST-SUP-RC27-OC04-T10", "ST-SUP-RC27-OC04-T11", "ST-SUP-RC27-OC04-T12", "ST-SUP-RC27-OC04-T14", "ST-SUP-RC27-OC08-T01", "ST-SUP-RC27-OC08-T02", "ST-SUP-RC27-OC08-T03", "ST-SUP-RC27-OC08-T04", "ST-SUP-RC27-OC08-T05", "ST-SUP-RC27-OC08-T06"} {
 		t.Run(id+" passes in the generated service", func(t *testing.T) {
 			if own := ownSubtest(ran, func(name string) bool {
 				return strings.HasPrefix(name, "TestTenancy/"+id+"_") || strings.HasPrefix(name, "TestTwoServices/"+id+"_") || strings.HasPrefix(name, "TestOpenSessions/"+id+"_") ||
 					strings.HasPrefix(name, "TestRelayRoles/"+id+"_") || strings.HasPrefix(name, "TestForeignRoles/"+id+"_") ||
 					strings.HasPrefix(name, "TestRoleAutocommit/"+id+"_") ||
+					strings.HasPrefix(name, "TestIsolation/"+id+"_") ||
 					// T11 runs inside T10, on the roles that T10 leaves.
 					(strings.HasPrefix(name, "TestForeignRoles/") && strings.Contains(name, "/"+id+"_"))
 			}); own != "" && passed[own] {

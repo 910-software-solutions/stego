@@ -24,7 +24,7 @@ import (
 // owned are the tables of the owned entities Widget and Order, and others the tables of the shared entity
 // Catalog and the system entity Mark.
 var (
-	owned  = []string{"widgets", "orders"}
+	owned  = []string{"widgets", "orders", "tags"}
 	others = []string{"catalogs", "marks"}
 )
 
@@ -1019,6 +1019,366 @@ func TestRoleAutocommit(t *testing.T) {
 		if err := conn.QueryRow(ctx, "SELECT pg_catalog.count(*) FROM pg_catalog.pg_roles WHERE rolname = ANY($1)",
 			[]string{tenancy.RuntimeRole, tenancy.OwnerRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole}).Scan(&roles); err != nil || roles != 6 {
 			t.Fatalf("the role migration made %d of the 6 roles: %v", roles, err)
+		}
+	})
+}
+
+// runtimeLogin gives the runtime role a login with a password of this run and returns a connection to the database
+// of admin that logs in as it, as the service does.
+func runtimeLogin(t *testing.T, admin *sql.DB) *sql.DB {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(os.Getenv("STEGO_TEST_POSTGRES_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.QueryRow("SELECT pg_catalog.current_database()").Scan(&cfg.Database); err != nil {
+		t.Fatal(err)
+	}
+	password := uuid.NewString()
+	if _, err := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " WITH LOGIN PASSWORD '" + password + "'"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.User, cfg.Password = tenancy.RuntimeRole, password
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// seed writes one Widget, one Order and one Tag for each of the tenants as the administrator, who bypasses row-level
+// security; the foreign keys are off for the session, so no tenant list is needed.
+func seed(t *testing.T, admin *sql.DB, tenants ...string) {
+	t.Helper()
+	conn, err := admin.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, "SET session_replication_role = replica"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "RESET session_replication_role")
+	for _, tenant := range tenants {
+		widget := uuid.NewString()
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."widgets" (tenant_id, id, name, capacity) VALUES ($1, $2, $3, 10)`, tenant, widget, "w-"+tenant); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."orders" (tenant_id, id, number, widget_id, quantity) VALUES ($1, $2, $3, $4, 1)`, tenant, uuid.NewString(), "o-"+tenant, widget); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."tags" (tenant_id, id, label) VALUES ($1, $2, $3)`, tenant, uuid.NewString(), "Tag-"+tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestIsolation runs the isolation suite that the tenancy component emits (ST-SUP-RC27-OC08) on a database with the
+// rows of three tenants, as the runtime role, and again after a test change breaks one owned table.
+func TestIsolation(t *testing.T) {
+	admin := migrated(t)
+	seed(t, admin, "tenant-a", "tenant-b", "tenant-c")
+	runtime := runtimeLogin(t, admin)
+	ctx := context.Background()
+
+	t.Run("ST-SUP-RC27-OC08-T01 The emitted isolation suite runs as the runtime role", func(t *testing.T) {
+		report, err := tenancy.Isolation(ctx, runtime)
+		if err != nil {
+			t.Fatalf("the suite fails on the migrated schema: %v", err)
+		}
+		if report.SessionUser != tenancy.RuntimeRole || report.CurrentUser != tenancy.RuntimeRole || report.Superuser || report.BypassRLS {
+			t.Errorf("the suite ran as session %s, current %s, superuser %v, bypassrls %v; want the runtime role %s, no superuser", report.SessionUser, report.CurrentUser, report.Superuser, report.BypassRLS, tenancy.RuntimeRole)
+		}
+		if strings.Join(report.Tables, ",") != strings.Join(owned, ",") {
+			t.Errorf("the suite checked the tables %v, want every owned table %v", report.Tables, owned)
+		}
+		// The pass holds on owned tables that carry a lower-case copy column with its prefix index, a partial unique
+		// index of an invariant and the triggers of a sum_limit (postgres-adapter 6.40.0 and 6.41.0).
+		for what, query := range map[string]string{
+			"the lower-case copy tags.label_lower": `SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.tags'::regclass AND attname = 'label_lower' AND attgenerated = 's'`,
+			"the prefix index of tags":            `SELECT pg_catalog.count(*) FROM pg_catalog.pg_indexes WHERE schemaname = 'public' AND tablename = 'tags' AND indexdef LIKE '%label_lower%'`,
+			"the partial unique index of orders":     `SELECT pg_catalog.count(*) FROM pg_catalog.pg_index WHERE indrelid = 'public.orders'::regclass AND indisunique AND indpred IS NOT NULL`,
+			"the sum_limit trigger of orders":        `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.orders'::regclass AND tgname LIKE '%within_capacity%'`,
+			"the sum_limit trigger of widgets":       `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.widgets'::regclass AND tgname LIKE '%within_capacity%'`,
+		} {
+			var n int
+			if err := admin.QueryRow(query).Scan(&n); err != nil || n == 0 {
+				t.Errorf("the migrated schema has no %s (%d, %v)", what, n, err)
+			}
+		}
+		// As the administrator, a superuser that bypasses row-level security, the suite refuses before it reads a table.
+		report, err = tenancy.Isolation(ctx, admin)
+		if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 {
+			t.Errorf("the suite run as the superuser %s is not refused before a table: %v, tables %v", report.SessionUser, err, report.Tables)
+		}
+		// A runtime role that was given SUPERUSER or BYPASSRLS is refused too: row-level security does not hold for it.
+		for _, attribute := range []string{"SUPERUSER", "BYPASSRLS"} {
+			if _, err := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " " + attribute); err != nil {
+				t.Fatal(err)
+			}
+			report, err = tenancy.Isolation(ctx, runtime)
+			if _, undo := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " NO" + attribute); undo != nil {
+				t.Fatal(undo)
+			}
+			if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 {
+				t.Errorf("the suite run as the runtime role with %s is not refused before a table: %v, tables %v", attribute, err, report.Tables)
+			}
+		}
+		// A runtime role with no such attribute of its own that is a member of a role with BYPASSRLS (through a role
+		// with no attribute), of a role with SUPERUSER, or of the owner role can SET ROLE to it: refused too, and the
+		// report names the role it reaches (security review of PR #77, M1).
+		suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		middle, bypass, super := "isolation_middle_"+suffix, "isolation_bypass_"+suffix, "isolation_super_"+suffix
+		for _, statement := range []string{
+			"CREATE ROLE " + middle + " NOLOGIN",
+			"CREATE ROLE " + bypass + " NOLOGIN BYPASSRLS",
+			"CREATE ROLE " + super + " NOLOGIN SUPERUSER",
+			"GRANT " + bypass + " TO " + middle,
+		} {
+			if _, err := admin.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() {
+			for _, role := range []string{middle, bypass, super} {
+				if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		for _, member := range []struct{ granted, reached string }{{middle, bypass}, {super, super}, {tenancy.OwnerRole, tenancy.OwnerRole}} {
+			granted, runtimeRole := pgx.Identifier{member.granted}.Sanitize(), pgx.Identifier{tenancy.RuntimeRole}.Sanitize()
+			if _, err := admin.Exec("GRANT " + granted + " TO " + runtimeRole); err != nil {
+				t.Fatal(err)
+			}
+			report, err = tenancy.Isolation(ctx, runtime)
+			if _, undo := admin.Exec("REVOKE " + granted + " FROM " + runtimeRole); undo != nil {
+				t.Fatal(undo)
+			}
+			if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 || strings.Join(report.Reached, ",") != member.reached {
+				t.Errorf("the suite run as the runtime role that is a member of %s is not refused before a table, naming %s: %v, reached %v, tables %v", member.granted, member.reached, err, report.Reached, report.Tables)
+			}
+		}
+		if report, err := tenancy.Isolation(ctx, runtime); err != nil || len(report.Reached) != 0 {
+			t.Errorf("the suite fails once the memberships are revoked: %v, reached %v", err, report.Reached)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC08-T02 The isolation suite fails when one owned table leaks a cross-tenant read", func(t *testing.T) {
+		if _, err := tenancy.Isolation(ctx, runtime); err != nil {
+			t.Fatalf("the suite fails on the correct schema: %v", err)
+		}
+		if _, err := admin.Exec(`ALTER TABLE public."orders" DISABLE ROW LEVEL SECURITY`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := admin.Exec(`ALTER TABLE public."orders" ENABLE ROW LEVEL SECURITY`); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		_, err := tenancy.Isolation(ctx, runtime)
+		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table orders: a cross-tenant read returned 3 rows") {
+			t.Fatalf("the suite does not name the read leak of orders: %v", err)
+		}
+		if strings.Contains(err.Error(), "table widgets") {
+			t.Errorf("the suite names widgets, which keeps its rows apart: %v", err)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC08-T03 The isolation suite fails when one owned table admits a cross-tenant insert", func(t *testing.T) {
+		withCheck := func(check string) {
+			t.Helper()
+			for _, statement := range []string{
+				`DROP POLICY stego_tenant ON public."widgets"`,
+				`CREATE POLICY stego_tenant ON public."widgets" USING (tenant_id = pg_catalog.current_setting('app.tenant', true)) WITH CHECK (` + check + `)`,
+			} {
+				if _, err := admin.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		withCheck("true")
+		defer withCheck("tenant_id = pg_catalog.current_setting('app.tenant', true)")
+		_, err := tenancy.Isolation(ctx, runtime)
+		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert") {
+			t.Fatalf("the suite does not name the insert of widgets: %v", err)
+		}
+		if strings.Contains(err.Error(), "table orders") || strings.Contains(err.Error(), "read") {
+			t.Errorf("the suite names another fault than the insert and the policy of widgets: %v", err)
+		}
+		// The suite rolls back each case and sets the tenant only for the transaction of the case (security review of
+		// PR #77, I1): with defaults for the other NOT NULL columns of widgets the admitted insert succeeds, and still
+		// no row stays, and the one connection of the pool holds no tenant setting of the suite afterwards.
+		for _, statement := range []string{
+			`ALTER TABLE public."widgets" ALTER COLUMN id SET DEFAULT pg_catalog.gen_random_uuid()`,
+			`ALTER TABLE public."widgets" ALTER COLUMN name SET DEFAULT 'stego-isolation-proof'`,
+			`ALTER TABLE public."widgets" ALTER COLUMN capacity SET DEFAULT 1`,
+		} {
+			if _, err := admin.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer func() {
+			if _, err := admin.Exec(`ALTER TABLE public."widgets" ALTER COLUMN id DROP DEFAULT, ALTER COLUMN name DROP DEFAULT, ALTER COLUMN capacity DROP DEFAULT`); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		count := func() (rows int64) {
+			t.Helper()
+			if err := admin.QueryRow(`SELECT pg_catalog.count(*) FROM public."widgets"`).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			return rows
+		}
+		before := count()
+		runtime.SetMaxOpenConns(1)
+		defer runtime.SetMaxOpenConns(0)
+		_, err = tenancy.Isolation(ctx, runtime)
+		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert succeeded") {
+			t.Fatalf("the suite does not name the insert of widgets that succeeded: %v", err)
+		}
+		if after := count(); after != before {
+			t.Errorf("the suite left %d rows in widgets, want the %d before it: it did not roll back its insert", after, before)
+		}
+		var setting sql.NullString
+		if err := runtime.QueryRow("SELECT pg_catalog.current_setting('app.tenant', true)").Scan(&setting); err != nil {
+			t.Fatal(err)
+		}
+		if setting.String != "" {
+			t.Errorf("the connection of the suite holds the tenant setting %q after it: the setting was not local to the transaction", setting.String)
+		}
+	})
+
+	// policy replaces the policies of table with the statements, and puts the generated policy back at the end of the
+	// subtest.
+	policy := func(t *testing.T, table string, statements ...string) {
+		t.Helper()
+		t.Cleanup(func() {
+			if _, err := admin.Exec(`DO $$ DECLARE p name; BEGIN FOR p IN SELECT polname FROM pg_catalog.pg_policy WHERE polrelid = 'public.` + table + `'::regclass LOOP EXECUTE pg_catalog.format('DROP POLICY %I ON public.` + table + `', p); END LOOP; END $$`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := admin.Exec(`CREATE POLICY stego_tenant ON public."` + table + `" USING (tenant_id = pg_catalog.current_setting('app.tenant', true)) WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true))`); err != nil {
+				t.Fatal(err)
+			}
+		})
+		for _, statement := range append([]string{`DROP POLICY stego_tenant ON public."` + table + `"`}, statements...) {
+			if _, err := admin.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Run("ST-SUP-RC27-OC08-T04 The isolation suite fails when one owned table opens its rows to a connection with no tenant", func(t *testing.T) {
+		policy(t, "orders", `CREATE POLICY stego_tenant ON public."orders" USING (tenant_id = pg_catalog.current_setting('app.tenant', true) OR COALESCE(pg_catalog.current_setting('app.tenant', true), '') = '') WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true))`)
+		_, err := tenancy.Isolation(ctx, runtime)
+		if !errors.Is(err, tenancy.ErrIsolation) {
+			t.Fatalf("the suite passes a policy that opens every row with no tenant: %v", err)
+		}
+		for _, want := range []string{"table orders: a read with no tenant setting returned 3 rows", "table orders: a read with an empty tenant setting returned 3 rows"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the suite does not say %q: %v", want, err)
+			}
+		}
+		for _, other := range []string{"table widgets", "cross-tenant read", "insert"} {
+			if strings.Contains(err.Error(), other) {
+				t.Errorf("the suite names another fault (%s): %v", other, err)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC08-T05 The isolation suite fails on the policies and the row-level security of a table without a leak it can read", func(t *testing.T) {
+		cases := []struct {
+			name, want string
+			change     func(t *testing.T)
+		}{
+			{"policies for each command, open for UPDATE and DELETE", "table widgets: its policies are not the generated policy alone (4 policies, 0 generated)", func(t *testing.T) {
+				tenant := "tenant_id = pg_catalog.current_setting('app.tenant', true)"
+				policy(t, "widgets",
+					`CREATE POLICY isolation_select ON public."widgets" FOR SELECT USING (`+tenant+`)`,
+					`CREATE POLICY isolation_insert ON public."widgets" FOR INSERT WITH CHECK (`+tenant+`)`,
+					`CREATE POLICY isolation_update ON public."widgets" FOR UPDATE USING (`+tenant+`) WITH CHECK (true)`,
+					`CREATE POLICY isolation_delete ON public."widgets" FOR DELETE USING (true)`)
+			}},
+			{"row-level security not forced", "table widgets: row-level security is not forced", func(t *testing.T) {
+				t.Cleanup(func() {
+					if _, err := admin.Exec(`ALTER TABLE public."widgets" FORCE ROW LEVEL SECURITY`); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if _, err := admin.Exec(`ALTER TABLE public."widgets" NO FORCE ROW LEVEL SECURITY`); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"a policy open for every read, on an empty table", "table orders: its policies are not the generated policy alone (1 policies, 0 generated)", func(t *testing.T) {
+				emptied(t, admin, "orders")
+				policy(t, "orders", `CREATE POLICY stego_tenant ON public."orders" USING (true) WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true))`)
+			}},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				c.change(t)
+				_, err := tenancy.Isolation(ctx, runtime)
+				if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), c.want) {
+					t.Fatalf("the suite does not say %q: %v", c.want, err)
+				}
+				// Only the catalog check sees it: no read or insert case of the table fails.
+				if strings.Contains(err.Error(), "read") || strings.Contains(err.Error(), "insert") || strings.Count(err.Error(), "table ") != 1 {
+					t.Errorf("the suite names another fault than %q: %v", c.want, err)
+				}
+			})
+		}
+		if _, err := tenancy.Isolation(ctx, runtime); err != nil {
+			t.Errorf("the suite fails once the tables are back: %v", err)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC08-T06 The isolation suite stops with the error of its context when the context ends", func(t *testing.T) {
+		// The administrator locks orders, so the first read of orders waits until the context of the suite ends.
+		lock, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		if _, err := lock.Exec(`LOCK TABLE public."orders" IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		short, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		report, err := tenancy.Isolation(short, runtime)
+		if err != context.DeadlineExceeded {
+			t.Errorf("the suite returns %v when its context ends, want context.DeadlineExceeded alone", err)
+		}
+		if strings.Join(report.Tables, ",") != "widgets,orders" {
+			t.Errorf("the suite stopped after the tables %v, want widgets,orders", report.Tables)
+		}
+		if err := lock.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tenancy.Isolation(ctx, runtime); err != nil {
+			t.Errorf("the suite fails after a run that its context stopped: %v", err)
+		}
+	})
+}
+
+// emptied moves the rows of table into a table of its own for the subtest, and puts them back at its end.
+func emptied(t *testing.T, admin *sql.DB, table string) {
+	t.Helper()
+	saved := "isolation_saved_" + table
+	for _, statement := range []string{
+		`CREATE TABLE public."` + saved + `" AS SELECT * FROM public."` + table + `"`,
+		`DELETE FROM public."` + table + `"`,
+	} {
+		if _, err := admin.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, statement := range []string{
+			`INSERT INTO public."` + table + `" SELECT * FROM public."` + saved + `"`,
+			`DROP TABLE public."` + saved + `"`,
+		} {
+			if _, err := admin.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }

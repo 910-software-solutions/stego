@@ -245,7 +245,41 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", prefixName(table.name, column),
 				append(append([]string{}, table.lead...), lowerName(column)))
 		}
+		// The partial unique index of each unique invariant (ST-SUP-RC01-OC17).
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantUnique {
+				fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Predicate: %q},\n", invariant.name, append(append([]string{}, table.lead...), invariant.columns...), invariant.predicate)
+			}
+		}
 		b.WriteString("},\n")
+		// The constraint trigger of each sum_limit and its function (ST-SUP-RC01-OC19), which the schema check holds
+		// to its exact source and settings: on the table of the child on INSERT and UPDATE, and on the table of the
+		// parent on UPDATE, after the triggers of the table's own invariants (security review of PR #75, M1).
+		var limits, parents []invariantModel
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantSumLimit {
+				limits = append(limits, invariant)
+			}
+		}
+		for _, child := range models {
+			for _, invariant := range child.invariants {
+				if invariant.kind == invariantSumLimit && invariant.parentTable == table.name {
+					parents = append(parents, invariant)
+				}
+			}
+		}
+		if len(limits)+len(parents) > 0 {
+			b.WriteString("Triggers: []manifest.Trigger{\n")
+			for _, invariant := range limits {
+				fmt.Fprintf(&b, "{Name: %q, Timing: \"AFTER\", Row: true, Events: []string{\"INSERT\", \"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
+					invariant.name, "public."+invariant.name, invariant.function, syncConfig)
+			}
+			for _, invariant := range parents {
+				fmt.Fprintf(&b, "{Name: %q, Timing: \"AFTER\", Row: true, Events: []string{\"UPDATE\"},\nFunction: manifest.Function{Name: %q, Language: \"plpgsql\", Source: %q, Config: []string{%q}}},\n",
+					invariant.name, "public."+invariant.name, invariant.function, syncConfig)
+			}
+			b.WriteString("},\n")
+		}
 		if triggers := optional[table.name]; len(triggers) > 0 {
 			b.WriteString("OptionalTriggers: []manifest.Trigger{\n")
 			for _, trigger := range triggers {

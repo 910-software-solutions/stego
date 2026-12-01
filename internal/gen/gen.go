@@ -180,6 +180,11 @@ type Context struct {
 	SchemaChanges []types.SchemaChange
 	SchemaHistory []types.SchemaStep
 
+	// Invariants are the declared invariants of the service (ST-DECL-EN17), which the postgres adapter emits as
+	// constraints of the store (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19) and the command generator names in its
+	// refusals.
+	Invariants []types.DeclaredInvariant
+
 	// SlotBindings from the service declaration, in declaration order.
 	// The ordering is significant: generators and the assembler must iterate
 	// bindings in the same order to agree on constructor parameter positions.

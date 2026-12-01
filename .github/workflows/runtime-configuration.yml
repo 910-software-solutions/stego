@@ -3,6 +3,15 @@ name: Runtime configuration checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/runtime-configuration.yml'
+      - 'internal/generator/runtimeconfig/**'
+      - 'registry/components/runtime-configuration/**'
+      - 'cmd/stego/runtime_configuration_test.go'
+      - 'cmd/stego/main.go'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/runtime-configuration.yml'
       - 'internal/generator/runtimeconfig/**'
@@ -19,6 +28,7 @@ concurrency:
 
 jobs:
   configuration:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

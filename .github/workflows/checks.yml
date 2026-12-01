@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 env:
   # CI uses the runner's loopback address for its database fixture.
@@ -26,6 +27,7 @@ concurrency:
 
 jobs:
   examples:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: examples (${{ matrix.project }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -131,6 +133,7 @@ jobs:
           go build -mod=readonly -o "$RUNNER_TEMP/example-service" ./out
 
   compiler:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The proof run (proof-run.yml) runs the whole Go suite of every module. It records the outcome of each test
@@ -178,6 +181,7 @@ jobs:
           done
 
   postgres-provisioning:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -259,6 +263,7 @@ jobs:
           STEGO_TEST_POSTGRES_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
 
   keycloak-provider:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
