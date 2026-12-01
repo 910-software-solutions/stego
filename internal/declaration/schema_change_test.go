@@ -38,6 +38,22 @@ var (
 	rename  = "{id: todo-title-rename, kind: rename, entity: Todo, field: summary, from: title}"
 )
 
+// changeOf gives the ID of the schema change written as change, in quotes, as a fault names it (ST-DECL-INV62).
+func changeOf(change string) string {
+	id, _, _ := strings.Cut(strings.TrimPrefix(change, "{id: "), ",")
+	return `"` + id + `"`
+}
+
+// valueOf gives the fill value of the schema change written as change, which a fault of its value names, or nothing
+// when it has none (ST-DECL-INV62).
+func valueOf(change string) []string {
+	_, rest, found := strings.Cut(change, "fill_value: ")
+	if !found {
+		return nil
+	}
+	return []string{strings.TrimSuffix(strings.SplitN(rest, ",", 2)[0], "}")}
+}
+
 func schemaFaults(t *testing.T, service string, rules ...string) []ValidationError {
 	t.Helper()
 	return compositionFaults(t, service, Facts{}, rules...)
@@ -195,7 +211,12 @@ func TestSchemaChangeValues(t *testing.T) {
 		{"a drop whose Definition gives an int64 the default x", required, "{id: legacy-drop, kind: drop, entity: Todo, field: legacy, definition: \"int64, default x, first\"}", "does not suit the type int64"},
 	} {
 		t.Run("ST-DECL-INV62-T "+c.name+" is refused", func(t *testing.T) {
-			wantFault(t, schemaFaults(t, with(c.owner, c.change), "schema-change-value"), c.names)
+			parts := []string{changeOf(c.change), c.names}
+			// A fault of the field itself, not of its value, names the change and the field.
+			if !strings.Contains(c.name, "of a field with a default") {
+				parts = append(parts, valueOf(c.change)...)
+			}
+			wantFault(t, schemaFaults(t, with(c.owner, c.change), "schema-change-value"), parts...)
 		})
 	}
 }
@@ -307,7 +328,7 @@ func TestSchemaRelax(t *testing.T) {
 		{"an item twice", "{name: title, type: string, max_length: 500}", "max_length 255, max_length 200", "twice"},
 	} {
 		t.Run("ST-DECL-INV62-T The relax of "+c.name+" is refused", func(t *testing.T) {
-			wantFault(t, schemaFaults(t, with(c.field, c.definition), "schema-change-value"), c.names)
+			wantFault(t, schemaFaults(t, with(c.field, c.definition), "schema-change-value"), `"todo-title-relax"`, c.names)
 		})
 	}
 }
@@ -548,7 +569,7 @@ func TestSchemaChangeDrop(t *testing.T) {
 		{"a double with the fill value Inf", "{id: legacy-drop, kind: drop, entity: Todo, field: legacy, fill_value: .inf, definition: \"double, first\"}", "fill value +Inf does not suit"},
 	} {
 		t.Run("ST-DECL-INV62-T A drop of "+c.name+" is refused", func(t *testing.T) {
-			wantFault(t, schemaFaults(t, with(c.change), "schema-change-value"), c.names)
+			wantFault(t, schemaFaults(t, with(c.change), "schema-change-value"), changeOf(c.change), c.names)
 		})
 	}
 }
