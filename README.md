@@ -1167,7 +1167,10 @@ hand; see [Specification checks](#specification-checks).
 | `stego registry add` | `stego registry add <component folder>` |
 | `stego registry compose` | `stego registry compose` |
 | `stego registry consumers` | `stego registry consumers <component> <checkout>...` |
+| `stego registry define-port` | `stego registry define-port <port folder>` |
+| `stego registry evidence` | `stego registry evidence <component> --kind <security-review\|benchmark\|design-review\|reference-comparison\|conformance> --file <evidence file>` |
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |
+| `stego registry graduate` | `stego registry graduate <component>` |
 | `stego registry inspect` | `stego registry inspect <component> \| --archetype <name> [--json]` |
 | `stego registry release` | `stego registry release <component> --version <version>` |
 | `stego registry search` | `stego registry search [--provides <port>] [--requires <port>] [--slot <slot>]` |

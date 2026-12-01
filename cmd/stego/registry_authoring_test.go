@@ -25,7 +25,7 @@ import (
 // its setting enabled.
 const storeTemplate = "package {{service}}\n\n// Store keeps the rows of {{entity}}; enabled: {{setting \"enabled\"}}.\nconst Module = \"{{module}}\"\n"
 
-// authoringFixture is the common registry of ST-SUP-TD01 in a Git checkout, with store-a added by stego registry add
+// authoringFixture is the common registry of ST-SUP-TD01 in a Git checkout, with the conformance suites of its ports, store-a added by stego registry add
 // at 1.0.0 and committed, and the file of the generator marker.
 type authoringFixture struct {
 	root, commit, marker, cache string
@@ -35,6 +35,9 @@ func newAuthoringFixture(t *testing.T) *authoringFixture {
 	t.Helper()
 	files := commonRegistryFiles()
 	files["components/store-a/templates/store.go.tmpl"] = storeTemplate
+	for _, port := range []string{"store-port", "auth-port"} {
+		files["conformance/"+port+"/suite.yaml"] = "kind: suite\nport: " + port + "\n"
+	}
 	folder := t.TempDir()
 	f := &authoringFixture{marker: filepath.Join(folder, "generator-marker"), cache: filepath.Join(folder, "cache")}
 	f.root, _ = registryRepository(t, "common-registry", files)

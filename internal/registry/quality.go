@@ -46,8 +46,12 @@ func ParseEvidenceKind(value string) (EvidenceKind, error) {
 // comparison is made at the digest of the component's contract set.
 type QualityEvidence struct {
 	Component         string            `yaml:"component"`
+	Version           string            `yaml:"version,omitempty"`
 	ComponentDigest   string            `yaml:"component_digest"`
 	Kind              EvidenceKind      `yaml:"kind"`
+	Port              string            `yaml:"port,omitempty"`
+	Suite             string            `yaml:"suite,omitempty"`
+	Figures           []Figure          `yaml:"figures,omitempty"`
 	Reviewer          string            `yaml:"reviewer"`
 	Result            string            `yaml:"result"`
 	Reference         string            `yaml:"reference"`

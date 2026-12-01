@@ -24,6 +24,7 @@ type Registry struct {
 	archetypes map[string]*Archetype
 	components map[string]*Component
 	mixins     map[string]*Mixin
+	ports      map[string]*PortDefinition
 	sources    []SourceParts
 }
 
@@ -210,6 +211,9 @@ func LoadSources(sources ...Source) (*Registry, error) {
 			return nil, fmt.Errorf("mixin %s is an alias and adds or requires nothing of its own, in %s", name, file)
 		}
 		r.mixins[name] = item
+	}
+	if err := LoadPorts(r); err != nil {
+		return nil, err
 	}
 	if err := r.checkSourceClaims(sources, partOwner); err != nil {
 		return nil, err

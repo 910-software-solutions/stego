@@ -1098,6 +1098,12 @@ func runRegistry(args []string) error {
 		return runRegistryAdd(args[1:], os.Stdout, os.Stderr)
 	case "release":
 		return runRegistryRelease(args[1:], os.Stdout, os.Stderr)
+	case "define-port":
+		return runRegistryDefinePort(args[1:], os.Stdout, os.Stderr)
+	case "evidence":
+		return runRegistryEvidence(args[1:], os.Stdout, os.Stderr, time.Now())
+	case "graduate":
+		return runRegistryGraduate(args[1:], os.Stdout, os.Stderr)
 	case "--help", "-h":
 		printRegistryUsage()
 		return nil
@@ -1118,6 +1124,9 @@ func printRegistryUsage() {
 	fmt.Fprintln(os.Stderr, "  sunsets    List the recorded services that use a component past its sunset")
 	fmt.Fprintln(os.Stderr, "  add        Check a new component folder of a registry checkout and record its first version")
 	fmt.Fprintln(os.Stderr, "  release    Check a component of a registry checkout and record its new version")
+	fmt.Fprintln(os.Stderr, "  define-port  Check a port folder and define the port in a registry checkout")
+	fmt.Fprintln(os.Stderr, "  evidence   Record quality evidence of a component at its current digest")
+	fmt.Fprintln(os.Stderr, "  graduate   Move a component one stage up, to ga only with the quality bar")
 }
 
 // runRegistrySearch implements `stego registry search`.
@@ -1229,6 +1238,10 @@ func runRegistryInspect(args []string) error {
 
 	fmt.Printf("Name:      %s\n", comp.Name)
 	fmt.Printf("Version:   %s\n", comp.Version)
+	fmt.Printf("Stage:     %s\n", comp.Stage)
+	if comp.Sunset != "" {
+		fmt.Printf("Sunset:    %s\n", comp.Sunset)
+	}
 	fmt.Printf("Namespace: %s\n", comp.OutputNamespace)
 
 	if len(comp.Provides) > 0 {

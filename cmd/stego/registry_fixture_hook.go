@@ -22,7 +22,7 @@ import (
 // holds no part of this file.
 
 // fixtureComponents are the names of the fixture components whose generator the test build holds.
-var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a"}
+var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a", "beta-x"}
 
 func init() {
 	testGenerators = func(generators map[string]gen.Generator) {
