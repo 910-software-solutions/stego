@@ -8,6 +8,22 @@ on:
         type: boolean
         default: false
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/isolated-allocation.yml'
+      - 'internal/generator/kubernetesservice/allocation*'
+      - 'registry/components/kubernetes-service/component.yaml'
+      - 'scripts/check-allocation-pods.py'
+      - 'scripts/test_allocation_pods.py'
+      - 'scripts/check-isolated-allocation.py'
+      - 'scripts/test_isolated_allocation.py'
+      - 'scripts/check-network-metadata.py'
+      - 'scripts/test_network_metadata.py'
+      - 'scripts/check-allocation-account-identity.py'
+      - 'scripts/test_allocation_setup.py'
+      - 'internal/generator/kubernetesservice/testdata/allocation_isolated_test.go'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/isolated-allocation.yml'
       - 'internal/generator/kubernetesservice/allocation*'
@@ -31,6 +47,7 @@ concurrency:
 
 jobs:
   policy:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:

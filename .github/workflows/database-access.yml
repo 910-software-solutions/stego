@@ -3,6 +3,7 @@ name: Database access contract
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - '.github/workflows/database-access.yml'
       - 'internal/compiler/**'
@@ -11,6 +12,7 @@ on:
       - 'internal/generator/outbox/**'
       - 'internal/generator/browserbackend/**'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/database-access.yml'
       - 'internal/compiler/**'
@@ -28,6 +30,7 @@ concurrency:
 
 jobs:
   database-access:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

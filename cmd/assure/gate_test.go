@@ -646,8 +646,8 @@ func TestGateChange(t *testing.T) {
 		if len(gate.Needs) != 1 || gate.Needs[0] != "attest" {
 			t.Fatalf("the gate job needs %v, want the attest job", gate.Needs)
 		}
-		if gate.If != "${{ !cancelled() && github.event_name == 'pull_request' }}" {
-			t.Fatalf("the gate job runs when %q, want on every pull request, also when the suites or the attest job fail, and not when the run is cancelled", gate.If)
+		if gate.If != "${{ (!cancelled() && github.event_name == 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}" {
+			t.Fatalf("the gate job runs when %q, want on every pull request that is not a draft, also when the suites or the attest job fail, and not when the run is cancelled", gate.If)
 		}
 		if len(gate.Permissions) != 1 || gate.Permissions["contents"] != "read" {
 			t.Fatalf("the gate job's permissions are %v, want only contents: read", gate.Permissions)
@@ -782,7 +782,7 @@ var goCommand = regexp.MustCompile(`(^|[^\w./-])go\s+(build|run|test|install|gen
 // A change to the gate job changes this value with it, in review.
 const expectedGateJob = `name: gate
 needs: attest
-if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+if: ${{ (!cancelled() && github.event_name == 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
 runs-on: ubuntu-latest
 timeout-minutes: 15
 permissions:
@@ -883,11 +883,13 @@ steps:
 `
 
 // expectedWorkflowOn is when the proof run workflow runs: never on pull_request_target, which would give a
-// change's run the base's secrets and write access.
+// change's run the base's secrets and write access. A pull request runs it when opened, pushed, reopened or marked
+// ready for review, and every job skips a draft's run: CI runs once the review passed.
 const expectedWorkflowOn = `workflow_dispatch:
 push:
   branches: [main]
 pull_request:
+  types: [opened, synchronize, reopened, ready_for_review]
 `
 
 // yamlValue decodes YAML text into plain values, for a comparison key by key.
@@ -1966,7 +1968,7 @@ func signingJob(name, needs, condition, artifact, folder, checkName, check, sign
 
 // attestJob is all the attest job may hold: it signs the proof run.
 func attestJob() allowedJob {
-	return signingJob("attest", "suites", "${{ !cancelled() && needs.suites.outputs.recorded == 'true' }}", "proof-run", "proof-run", "Check that the predicate is about the commit",
+	return signingJob("attest", "suites", "${{ (!cancelled() && needs.suites.outputs.recorded == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}", "proof-run", "proof-run", "Check that the predicate is about the commit",
 		`test "$(jq -r .commit "$RUNNER_TEMP/proof-run/proof-run.json")" = "$COMMIT"`,
 		"Sign and keep the proof run", assure.ProofRunPredicateType, assure.ProofRunFile)
 }

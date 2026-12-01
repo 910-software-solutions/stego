@@ -3,6 +3,24 @@ name: Consumer image targets
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - .github/workflows/consumer-images.yml
+      - .github/workflows/application-target.yml
+      - .github/workflows/application-images.yml
+      - scripts/application-build-matrix.py
+      - scripts/test_application_matrix.py
+      - scripts/check-application-build.py
+      - scripts/check-application-image.py
+      - scripts/check-application-registry.py
+      - scripts/registry-fixture.go
+      - internal/appbuild/**
+      - cmd/stego/build.go
+      - cmd/stego/image.go
+      - go.mod
+      - go.sum
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/consumer-images.yml
       - .github/workflows/application-target.yml
@@ -28,6 +46,7 @@ concurrency:
 
 jobs:
   images:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     permissions:
       contents: read
       id-token: write
