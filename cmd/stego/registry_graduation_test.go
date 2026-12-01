@@ -1014,7 +1014,7 @@ func (f *authoringFixture) vendoredRun(t *testing.T, pin string, prepare func(ve
 	t.Helper()
 	project := registryProject(t, "", "", registrySource{url: "https://unreachable.invalid/common.git", ref: pin, vendor: "vendor/common"})
 	vendored := filepath.Join(project, "vendor", "common")
-	if output, err := exec.Command("git", slices.Concat([]string{"clone", "-q"}, cloneArgs, []string{"file://" + f.root, vendored})...).CombinedOutput(); err != nil {
+	if output, err := exec.Command("git", slices.Concat(noMaintenance, []string{"clone", "-q"}, cloneArgs, []string{"file://" + f.root, vendored})...).CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v\n%s", err, output)
 	}
 	git(t, vendored, "checkout", "-q", "--detach", pin)
