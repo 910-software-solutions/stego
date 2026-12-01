@@ -1,0 +1,28 @@
+# ledger is the double-entry ledger of an entity of kind ledger (ST-SUP-RC31, ST-DECL-UC08). An entity of kind
+# ledger selects it (ST-GEN-INV37). It emits the settings of each declared ledger, the CHECK constraints of the
+# declared transfer codes and account limits that the migration adds to the runtime ledger's DDL text, the ledger
+# port, the jobs of controller mode and the endpoints of the declared operations with their OpenAPI document. The
+# tables, the owner functions, the posting and the jobs are the runtime ledger's (ST-SUP-RP08).
+kind: component
+name: ledger
+version: 0.1.0
+stage: alpha
+sunset: 2027-04-30
+output_namespace: internal/ledger
+
+config: {}
+
+requires: []
+
+provides: []
+
+slots: []
+
+# The architecture role (ST-SUP-EN09 field Architecture role, ST-SUP-UC01-R05): the layer, the part in a request
+# flow, and the side of each port. The architecture model places the component from it alone.
+architecture:
+  layer: repository
+  flow: "Posts each transfer through the owner functions of the runtime ledger."
+  ports: {}
+
+environment: []

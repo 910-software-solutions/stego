@@ -1,13 +1,13 @@
 package postgresadapter
 
 import (
-	"slices"
 	"fmt"
 	"go/format"
 	"math"
 	"math/big"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -215,6 +215,10 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			}
 			fmt.Fprintf(&b, "{Name: %q, Type: %q, NotNull: %t%s},\n", column.name, column.typ, column.notNull, droppable)
 		}
+		// The lower-case copy of each column with a prefix index, a stored generated column (ST-SUP-RC01-OC55).
+		for _, column := range table.prefix {
+			fmt.Fprintf(&b, "{Name: %q, Type: \"text\", NotNull: false, Generated: %q},\n", lowerName(column), lowerExpression(table, column))
+		}
 		b.WriteString("},\nConstraints: []manifest.Constraint{\n")
 		fmt.Fprintf(&b, "{Name: %q, Kind: manifest.KindPrimaryKey, Definition: %q},\n", primaryName(table.name),
 			"PRIMARY KEY ("+deparsedList(append(append([]string{}, table.lead...), keyColumn))+")")
@@ -236,6 +240,10 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 		}
 		for _, column := range table.search {
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", searchName(table.name, column), append(append([]string{}, table.lead...), column))
+		}
+		for _, column := range table.prefix {
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", prefixName(table.name, column),
+				append(append([]string{}, table.lead...), lowerName(column)))
 		}
 		b.WriteString("},\n")
 		if triggers := optional[table.name]; len(triggers) > 0 {

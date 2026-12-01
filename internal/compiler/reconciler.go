@@ -474,6 +474,10 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 		if err := unemittedInvariants(source.Service.Invariants); err != nil {
 			return nil, err
 		}
+		// Checking accepts an entity of kind ledger; generation refuses it until the service mounts the ledger.
+		if err := unmountedLedgers(source.Service); err != nil {
+			return nil, err
+		}
 	}
 	serviceData, svcDecl, reg := source.ServiceData, source.Service, source.Registry
 	existingState, inputSnapshots, moduleData, err := captureProjectInputs(input.ProjectDir, serviceData)

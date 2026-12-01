@@ -138,8 +138,12 @@ func (c *runtimeCollection) hrefExpr(v string) string {
 // search does not take: a pii or secret field, whose match would tell its value (ST-SUP-RP11-LC20), a string field
 // out of the search (types.Field.Unsearched, ST-SUP-RC20-OC57), a ref with no searchable: true, and a field of a
 // jsonb, bytes or timestamp type. A ref with searchable: true is searched for equality with a text value, which the
-// list checks is a UUID (searchRefs, decision ST-SUP-Q242 (a)).
-func searchKind(f types.Field) string {
+// list checks is a UUID (searchRefs, decision ST-SUP-Q242 (a)). A string field is KindString, which a search compares
+// for equality and with field ^= 'text' by a case-insensitive prefix when prefixed, as its prefix index serves that
+// search (gen.Context.PrefixIndexed); with no prefix index it is KindText, for equality only, so a prefix search never
+// reads the rows of the tenant with no index (decision on the security review sec-73, M1). An enum and a ref are
+// KindText, for equality only (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
+func searchKind(f types.Field, prefixed bool) string {
 	if !f.Public() || f.Unsearched() {
 		return ""
 	}
@@ -148,7 +152,14 @@ func searchKind(f types.Field) string {
 		if f.SearchedRef() {
 			return "KindText"
 		}
-	case types.FieldTypeString, types.FieldTypeEnum:
+	case types.FieldTypeString:
+		// A public string field in the search with a prefix index takes a case-insensitive prefix condition too, which
+		// the index of its lower-case copy serves (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
+		if prefixed {
+			return "KindString"
+		}
+		return "KindText"
+	case types.FieldTypeEnum:
 		return "KindText"
 	case types.FieldTypeInt32:
 		return "KindInt32"
@@ -504,7 +515,7 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 			set[kv[0]] = true
 		}
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered)
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed)
 	if err != nil {
 		return nil, fmt.Errorf("rest-api: %w", err)
 	}
@@ -1538,7 +1549,7 @@ func (w *runtimeHandlerWriter) declarations() {
 		}
 		for _, f := range e.Fields {
 			// An implicit field has one value in the collection, which the list filters on already.
-			if kind := searchKind(f); kind != "" && !implicit[f.Name] {
+			if kind := searchKind(f, w.ctx.PrefixIndexed(e.Name, f.Name)); kind != "" && !implicit[f.Name] {
 				w.f("%q: query.%s, ", f.Name, kind)
 			}
 		}
@@ -1548,7 +1559,7 @@ func (w *runtimeHandlerWriter) declarations() {
 		if out := unsearchedFields(e, implicit); len(out) > 0 {
 			w.f("// %sUnsearchedFields are the public string fields that a list neither searches nor orders, as they have no\n// search index: each sets searchable: false or has a max_length over 500 (ST-SUP-RC20-OC57).\nvar %sUnsearchedFields = map[string]query.FieldKind{", c.camel, c.camel)
 			for _, name := range out {
-				w.f("%q: query.KindText, ", name)
+				w.f("%q: query.KindString, ", name)
 			}
 			w.f("}\n\n")
 		}
@@ -2940,7 +2951,7 @@ func (w *runtimeHandlerWriter) list() {
 	// A searched ref takes only a UUID (ST-SUP-RC20-OC59, decision ST-SUP-Q242 (a)).
 	var refs []string
 	for _, f := range e.Fields {
-		if f.Type == types.FieldTypeRef && searchKind(f) != "" && !implicit[f.Name] {
+		if f.Type == types.FieldTypeRef && searchKind(f, false) != "" && !implicit[f.Name] {
 			refs = append(refs, fmt.Sprintf("%q: true", f.Name))
 		}
 	}

@@ -528,7 +528,7 @@ func sealContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 			contractStatement{sql: fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", table, sqlIdentifier(notNull))})
 	}
 	out.statements = append(out.statements, contractStatement{sql: fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", table, sqlIdentifier(complete)), guard: true,
-		also: []string{fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s", table, sqlIdentifier(clear)),
+		also: []string{dropColumnSQL(table, old, clear),
 			fmt.Sprintf("DELETE FROM stego_schema.seals WHERE change_id = %s", sqlString(change.ID))}})
 	return out, nil
 }

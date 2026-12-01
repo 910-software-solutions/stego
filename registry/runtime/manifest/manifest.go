@@ -158,6 +158,12 @@ type Column struct {
 	// Secret marks a column that holds the sealed bytes or the hash of a secret field. Check takes no unique index of
 	// a later step on it (acceptUnique; ST-SUP-RP15-LC01, security review of PR #484, L2).
 	Secret bool
+	// Generated is the expression of a stored generated column as pg_get_expr gives it with the search path
+	// pg_catalog, pg_temp, such as lower(name) or lower((name)::text): the lower-case copy of a string field with a
+	// prefix index (LowerColumn, ST-SUP-RC01-OC55; decision on the security review sec-73, M2). Check needs the
+	// column to be a stored generated column of exactly that expression with the C collation; a column with no
+	// Generated must not be a generated column.
+	Generated string
 }
 
 // builtinType is a column type of pg_catalog whose input and comparison functions are built in and have no side
@@ -397,6 +403,9 @@ func (m Manifest) Validate() error {
 			}
 			if c.Type == "" {
 				return fmt.Errorf("manifest: table %s: the column %s has no type", id, c.Name)
+			}
+			if c.Generated != "" && (c.Default != "" || c.Identity != "") {
+				return fmt.Errorf("manifest: table %s: the generated column %s has a default or an identity", id, c.Name)
 			}
 		}
 		for _, c := range slices.Concat(t.Constraints, t.OptionalConstraints) {
@@ -1248,12 +1257,14 @@ func checkConfined(ctx context.Context, tx *sql.Tx, role, owner string, named ma
 // checkTable refuses an unlisted column of any table whose type is no built-in base type of pg_catalog, such as a
 // domain with a CHECK that calls a function (decision of the orchestrator under the owner's delegation, 2026-11-13).
 // A listed column keeps the default of the manifest.
-func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column, entity bool, relaxed map[string]string) ([]string, error) {
+func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column, entity bool, relaxed map[string]string, copies map[string]bool) ([]string, error) {
 	want := map[string]string{}
 	listed := map[string]bool{}
+	generated := map[string]string{}
 	for _, c := range columns {
 		want[c.Name] = c.Default
 		listed[c.Name] = true
+		generated[c.Name] = c.Generated
 	}
 	type stored struct{ name, expr, typ, generated string }
 	var defaults []stored
@@ -1281,8 +1292,16 @@ func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column
 		got[d.name] = true
 		expected := want[d.name]
 		switch {
+		case d.generated == "s" && generated[d.name] != "" && d.expr == generated[d.name]:
+			// The stored generated column of the manifest, with its exact expression (ST-SUP-RC01-OC55).
+		case d.generated == "s" && generated[d.name] != "":
+			faults = append(faults, "column "+d.name+" has another generation expression than the manifest states")
+		case d.generated != "" && copies[d.name]:
+			// The lower-case copy of a later index step in its exact form (acceptCopies).
 		case d.generated != "":
 			faults = append(faults, "column "+d.name+" is a generated column, which the manifest does not state")
+		case generated[d.name] != "":
+			faults = append(faults, "column "+d.name+" is not the generated column that the manifest states")
 		case expected == "" && listed[d.name] && relaxed[d.name] != "":
 			// The default that the relax step of a later release gave the column, in the exact form of its marker
 			// (ST-SUP-RP15-LC04), compared as a stated default.
@@ -1320,6 +1339,9 @@ func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column
 	for _, c := range columns {
 		if c.Default != "" && !got[c.Name] {
 			faults = append(faults, "column "+c.Name+" has no default, and the manifest states one")
+		}
+		if c.Generated != "" && !got[c.Name] {
+			faults = append(faults, "column "+c.Name+" is not the generated column that the manifest states")
 		}
 	}
 	return faults, nil
@@ -1646,6 +1668,9 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 			fault("column %s is nullable, and the manifest needs NOT NULL", want.Name)
 		case !got.plainCollation:
 			fault("column %s has the collation %s, and the manifest needs the default or the C collation", want.Name, got.collation)
+		case want.Generated != "" && got.collation != "pg_catalog.C":
+			// The prefix search compares the copy in the C collation, which its index orders by (ST-SUP-RP11-LC25).
+			fault("column %s has the collation %s, and the manifest needs the C collation of a lower-case copy", want.Name, got.collation)
 		}
 	}
 	// A column that the manifest does not list is of a built-in base type of pg_catalog: a domain, an enum, a range or
@@ -1668,7 +1693,19 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 			fault("column %s is not in the manifest and has the type %s, which is no built-in base type of pg_catalog", n, columns[n].typ)
 		}
 	}
-	found, err := checkDefaults(ctx, tx, oid, t.Columns, t.Entity, relaxed.defaults())
+	// On the table of a declared entity, the lower-case copy of a later index step is accepted in its exact form
+	// (acceptCopies; decision on the security review sec-73, M2), so the release before starts after the step.
+	var copies map[string]bool
+	if t.Entity && plainTable {
+		facts := map[string]copyFacts{}
+		for n, c := range columns {
+			facts[n] = copyFacts{typ: c.typ, collation: c.collation, notNull: c.notNull}
+		}
+		if copies, err = acceptCopies(ctx, tx, t, oid, facts); err != nil {
+			return nil, err
+		}
+	}
+	found, err := checkDefaults(ctx, tx, oid, t.Columns, t.Entity, relaxed.defaults(), copies)
 	if err != nil {
 		return nil, err
 	}

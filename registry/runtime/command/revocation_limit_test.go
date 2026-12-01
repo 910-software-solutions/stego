@@ -219,6 +219,16 @@ func TestRevocationLimitAnswers(t *testing.T) {
 			answer.Header().Get(authz.RevocationHeader) != "pending" || took > time.Second {
 			t.Fatalf("a status read over the limit answered %d %v %v after %v, want 200 pending at once with Retry-After: 1", answer.Code, body, answer.Header(), took)
 		}
+		// While the limit is full, another user of t1 (over the limit too) and a user of t2 read the two revocations of
+		// u-7: each is not found, with no Retry-After, as for any other id (security review sec-70, L1).
+		for _, who := range []string{"u-8@t1", "u-7@t2"} {
+			for _, path := range []string{held, pending} {
+				answer, body, took := r.status(who, path, "wait=5")
+				if answer.Code != http.StatusNotFound || answer.Header().Get("Retry-After") != "" || answer.Header().Get(authz.RevocationHeader) != "" || took > time.Second {
+					t.Fatalf("%s read the status of a revocation of u-7 over the limit: %d %v %v after %v, want 404 at once with no Retry-After", who, answer.Code, body, answer.Header(), took)
+				}
+			}
+		}
 		if got := <-hold; got.code != http.StatusOK || got.state != "pending" {
 			t.Fatalf("the held status read answered %+v, want 200 pending after the cap", got)
 		}

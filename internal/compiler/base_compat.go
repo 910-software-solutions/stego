@@ -157,6 +157,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, syncRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, relaxRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, uniqueRuntimeFaults(state.LastApplied, declaration, head)...)
+	check.Faults = append(check.Faults, indexRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
@@ -1728,6 +1729,42 @@ func uniqueRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclara
 		}
 		return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
 			"the base runs %s, whose schema check refuses the unique index that the unique %s builds on columns that it has, so its pods cannot restart after the step's index migration; deploy a release with the runtime library %s or later, with no new schema step, first", pinned, step.Change, UniqueRuntimeVersion)}}
+	}
+	return nil
+}
+
+// IndexRuntimeVersion is the first runtime library version whose schema check accepts the prefix index of an index
+// step on a table that its manifest lists, in its exact form (ST-SUP-RP15-LC01, ST-SUP-RC01-OC55; security review
+// sec-73).
+const IndexRuntimeVersion = "v0.220.0"
+
+// indexRuntimeFaults refuses a head with a new index step when the record at the base pins a runtime library before
+// IndexRuntimeVersion, or none: the schema check of that release refuses the prefix index of the step, an index with
+// an expression that its manifest does not name, so its pods cannot restart after the step's index migration. The
+// fault names the runtime version to deploy first (ST-GEN-INV36). A base with no postgres-adapter has no schema check
+// of its tables.
+func indexRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclaration) []BaseFault {
+	if _, pinned := applied.Components["postgres-adapter"]; !pinned {
+		return nil
+	}
+	version := ""
+	if applied.Archetype != nil && applied.Archetype.Runtime != nil {
+		version = applied.Archetype.Runtime.Version
+	}
+	if semver.IsValid(version) && semver.Compare(version, IndexRuntimeVersion) >= 0 {
+		return nil
+	}
+	for _, step := range head.SchemaHistory[min(len(base.SchemaHistory), len(head.SchemaHistory)):] {
+		at := slices.IndexFunc(head.SchemaChanges, func(c types.SchemaChange) bool { return c.ID == step.Change })
+		if at < 0 || head.SchemaChanges[at].Kind != "index" {
+			continue
+		}
+		pinned := version
+		if pinned == "" {
+			pinned = "no runtime library"
+		}
+		return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
+			"the base runs %s, whose schema check refuses the prefix index that the index %s builds, so its pods cannot restart after the step's index migration; deploy a release with the runtime library %s or later, with no new schema step, first", pinned, step.Change, IndexRuntimeVersion)}}
 	}
 	return nil
 }
