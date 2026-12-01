@@ -20,7 +20,7 @@ import (
 // path, once with the key file that the declaration states (public_key_file) and once with no key setting, whose
 // operator gives the key URL of a local key server (STEGO_AUTHN_KEYS_URL). Both are built with the pinned Go, and
 // the check of testdata/jwt_keys/check runs both binaries in turn against the local PostgreSQL server of
-// localtest, a local SpiceDB container and the key server of authntest at the address of the declared issuer, so a
+// localtest, a local SpiceDB container and a key server of the check at the address of the declared issuer, so a
 // discovery request of either service would reach it.
 
 // jwtKeysCheck is the check of the two generated services, which the test runs and reads back.

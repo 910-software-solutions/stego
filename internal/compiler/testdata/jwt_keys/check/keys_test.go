@@ -1,7 +1,7 @@
 // Package keyscheck runs the two generated services of TestJWTKeySources, which sign in with jwt-auth on the runtime
 // data path, as an operator runs them: the migration job and then the service binary in the api mode, against a
 // local PostgreSQL server (STEGO_TEST_POSTGRES_DSN) and a local SpiceDB container (STEGO_TEST_SPICEDB). One service
-// states a key file in its declaration; the other gets the key URL of the local key server of authntest
+// states a key file in its declaration; the other gets the key URL of the local key server of the check
 // (ST-STD-LOCAL). The declared issuer of both is on the address where the check listens, so a discovery request of
 // either service would reach the check (ST-SUP-RC11-OC32).
 package keyscheck
@@ -19,11 +19,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -261,6 +263,47 @@ func (s *service) status(bearer string) int {
 	return response.StatusCode
 }
 
+// keysPath is the path of the key URL on the key server of the check.
+const keysPath = "/realms/r1/keys"
+
+// keyServer is the key server of the check: an HTTPS server on the address of the declared issuer with a test
+// certificate, which serves one key document at keysPath and records the path of every request.
+type keyServer struct {
+	url, caFile string
+	mu          sync.Mutex
+	paths       []string
+}
+
+func (k *keyServer) requested() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]string(nil), k.paths...)
+}
+
+func serveKeys(t *testing.T, address string, document []byte) *keyServer {
+	listener, err := net.Listen("tcp", address)
+	must(t, err)
+	k := &keyServer{}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		k.mu.Lock()
+		k.paths = append(k.paths, r.URL.Path)
+		k.mu.Unlock()
+		if r.Method != http.MethodGet || r.URL.Path != keysPath {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(document)
+	}))
+	_ = server.Listener.Close()
+	server.Listener = listener
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	k.url = server.URL + keysPath
+	k.caFile = writeFile(t, "keys-ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+	return k
+}
+
 func TestKeys(t *testing.T) {
 	fileBinary, urlBinary, address := os.Getenv("STEGO_KEYS_FILE_BINARY"), os.Getenv("STEGO_KEYS_URL_BINARY"), os.Getenv("STEGO_KEYS_ADDRESS")
 	if os.Getenv("STEGO_TEST_POSTGRES_DSN") == "" || os.Getenv("STEGO_TEST_SPICEDB") == "" || fileBinary == "" || urlBinary == "" || address == "" ||
@@ -287,22 +330,25 @@ func TestKeys(t *testing.T) {
 			}
 		})
 		t.Run("key URL", func(t *testing.T) {
-			// The key server of authntest listens at the address of the declared issuer: it serves the key document
-			// at its key URL and counts a discovery request of any issuer path apart.
-			keys := authntest.NewServerAt(t, address)
-			keys.Publish(&authntest.Key{ID: keyID, Private: key})
-			s := start(t, urlBinary, "STEGO_AUTHN_KEYS_URL="+keys.URL(), "STEGO_AUTHN_CA_FILE="+keys.CAFile(t))
+			// The key server of the check listens at the address of the declared issuer over TLS and records the path
+			// of every request: it serves the key document at its key URL only, so a request for a discovery or any
+			// other metadata document of the issuer host is seen (security review sec-86 N4).
+			keys := serveKeys(t, address, authntest.Document(authntest.RSAJWK(keyID, &key.PublicKey)))
+			s := start(t, urlBinary, "STEGO_AUTHN_KEYS_URL="+keys.url, "STEGO_AUTHN_CA_FILE="+keys.caFile)
 			if got := s.status(token(t, issuer, keyID, key)); got != http.StatusNotFound {
 				t.Errorf("the key URL service gave %d to a token signed with the published key, want 404 (accepted)", got)
 			}
 			if got := s.status(token(t, issuer, keyID, other.Private)); got != http.StatusUnauthorized {
 				t.Errorf("the key URL service gave %d to a token signed with another key, want 401", got)
 			}
-			if keys.Requests() == 0 {
+			paths := keys.requested()
+			if len(paths) == 0 {
 				t.Error("the key URL service did not fetch its key URL")
 			}
-			if n := keys.Discoveries(); n != 0 {
-				t.Errorf("the key URL service requested %d discovery documents, want none", n)
+			for _, path := range paths {
+				if path != keysPath {
+					t.Errorf("the key URL service requested %s from the issuer host, want only its key URL %s (requests: %v)", path, keysPath, paths)
+				}
 			}
 		})
 	})
