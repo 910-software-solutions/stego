@@ -512,6 +512,8 @@
 {"source_id":"ST-GL19","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GL20","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GL21","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-GL22","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-GL23","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-INT01-AD","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-INT02-AD","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-INT03-AD","target_id":"ST-PAT-GO-CODE-SL01"}

@@ -28,8 +28,6 @@
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/lifecycle.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/module.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/resources.go"}
-{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/runtime_wiring.go"}
-{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/runtime_wiring.go.tmpl"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/document-card/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/share-document/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/unshare-document/fill.go"}
@@ -58,6 +56,7 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
 {"record_id":"ST-SUP-CMD01-H","file":"cmd/stego/registry_fixture_hook.go"}
 {"record_id":"ST-SUP-CMD05-H","file":"internal/registry/ladder_testhook.go"}
 {"record_id":"ST-SUP-RC01-G20","file":"internal/generator/postgresadapter/invariants.go"}
