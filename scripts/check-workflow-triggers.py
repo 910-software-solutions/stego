@@ -6,8 +6,9 @@ Usage: check-workflow-triggers.py [--workflows <folder>]
 Review comes first, then CI once: a draft pull request runs no job, and CI runs when the pull request is marked
 ready for review. For every workflow file in the folder (.github/workflows by default) the check asks:
 
-- the file is one YAML document with no anchors, aliases, merge keys or duplicate keys, and its top level is a map
-  with an on: and a jobs: map;
+- the file is one YAML document with no anchors, aliases, merge keys, duplicate keys or explicit tags other than
+  the core tags (str, int, bool, null, float, seq, map), and its top level is a map with an on: and a jobs: map; a
+  file that the parser cannot read (also one nested too deep) is a problem of that file, and the check goes on;
 - each trigger is one of push, pull_request, workflow_dispatch, schedule and workflow_call: another event (such as
   pull_request_target, pull_request_review, issue_comment, create, merge_group or workflow_run) can run CI on a
   draft or on another branch, so it is a problem;
@@ -17,9 +18,9 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   whole call): the job's if: is the guard github.event_name != 'pull_request' || github.event.pull_request.draft ==
   false, or a conjunction with no || outside parentheses and with the guard in parentheses as one of its terms, or a
   conjunction with the term github.event_name == 'push' or github.event_name != 'pull_request'; or the job needs a
-  skipped job and its if: has no success(), always(), cancelled() or failure() that would run it after a skipped
-  need. An if: is an expression, or one ${{ }} around the whole value; string literals do not count as parentheses
-  or operators;
+  skipped job and its if: has no success(), always(), cancelled() or failure() (in any case) that would run it after
+  a skipped need. An if: is an expression, or one ${{ }} that is the whole value, with no white space around it;
+  string literals do not count as parentheses, operators or }};
 - a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
   branch starts nothing; branches-ignore is a problem;
 - a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
@@ -41,7 +42,8 @@ TRIGGERS = ("push", "pull_request", "workflow_dispatch", "schedule", "workflow_c
 TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
 NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
-STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(")
+STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(", re.IGNORECASE)
+CORE_TAGS = {"tag:yaml.org,2002:" + name for name in ("str", "int", "bool", "null", "float", "seq", "map")}
 NULL = "tag:yaml.org,2002:null"
 
 
@@ -68,23 +70,27 @@ def plain(node, where):
 
 
 def load(text):
-    """The workflow as plain data. Raises Unreadable for more than one document, an anchor or alias, a merge key, a
-    duplicate key or text that is not YAML."""
+    """The workflow as plain data. Raises Unreadable for more than one document, an anchor or alias, an explicit tag
+    that is not a core tag, a merge key, a duplicate key, nesting too deep for the parser, or text that is not YAML."""
     try:
         documents = 0
         for event in yaml.parse(text, Loader=yaml.SafeLoader):
             if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
                 raise Unreadable("anchors and aliases are not allowed")
+            if getattr(event, "tag", None) not in (None, "!") and event.tag not in CORE_TAGS:
+                raise Unreadable(f"tag {event.tag} is not allowed")
             if isinstance(event, yaml.DocumentStartEvent):
                 documents += 1
         if documents != 1:
             raise Unreadable(f"{documents} YAML documents, want 1")
         node = yaml.compose(text, Loader=yaml.SafeLoader)
+        if not isinstance(node, yaml.MappingNode):
+            raise Unreadable("the top level is not a map")
+        return plain(node, "top level")
     except yaml.YAMLError as error:
         raise Unreadable(f"not YAML: {str(error).splitlines()[0]}")
-    if not isinstance(node, yaml.MappingNode):
-        raise Unreadable("the top level is not a map")
-    return plain(node, "top level")
+    except RecursionError:
+        raise Unreadable("unreadable: nested too deep")
 
 
 def mask(expression):
@@ -142,13 +148,16 @@ def terms(expression, operator):
 
 def expression(condition):
     """The expression of an if: value: the value, or the text inside one ${{ }} that holds the whole value. None
-    when ${{ or }} is in another place, since GitHub then reads the value as a string, which is always true."""
-    text = condition.strip()
-    if "${{" not in text and "}}" not in text:
-        return text
-    if text.startswith("${{") and text.endswith("}}") and text.count("${{") == 1 and text.count("}}") == 1:
-        return text[3:-2].strip()
-    return None
+    when ${{ or }} is in another place, since GitHub then reads the value as a string, which is always true: text or
+    white space before ${{, or after the first }} outside a string literal (also a newline of an if: | block)."""
+    if "${{" not in condition and "}}" not in condition:
+        return condition.strip()
+    masked = mask(condition)
+    if masked is None or not masked.startswith("${{") or masked.count("${{") != 1:
+        return None
+    if masked.find("}}", 3) != len(condition) - 2:
+        return None
+    return condition[3:-2].strip()
 
 
 def conjunction(condition):

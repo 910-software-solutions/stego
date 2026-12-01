@@ -2,10 +2,13 @@
 """Check that check-workflow-triggers.py refuses each workflow form that can run CI on a draft or on another branch
 than main (security reviews sec-81 and sec-83), and that the workflows of the repository pass."""
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location("triggers", Path(__file__).with_name("check-workflow-triggers.py"))
@@ -135,6 +138,33 @@ jobs:
         text = GOOD.replace("    branches: [main]\n", "    branches: [main]\n    <<: {tags: ['v*']}\n")
         self.assertEqual(problems(text), ["w.yml: top level.on.push: merge key << is not allowed"])
 
+    def test_deep_nesting_is_a_problem_of_its_file(self):
+        # K10
+        deep = GOOD + "env:\n  X: " + "[" * 1000 + "]" * 1000 + "\n"
+        self.assertEqual(problems(deep), ["w.yml: unreadable: nested too deep"])
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "a.yml").write_text(deep)
+            (Path(folder) / "b.yml").write_text(GOOD.replace(TYPES, "types: [opened]"))
+            output = io.StringIO()
+            with mock.patch("sys.argv", ["check", "--workflows", folder]), contextlib.redirect_stdout(output):
+                self.assertEqual(triggers.main(), 1)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "a.yml: unreadable: nested too deep",
+            "b.yml: pull_request needs types: [opened, synchronize, reopened, ready_for_review]",
+            "2 workflows, 2 problems"])
+
+    def test_explicit_tag_is_a_problem(self):
+        # K11
+        for tag in ["!!python/object/apply:os.system ['true']", "!!binary aGk=", "!!timestamp 2026-12-01", "!local x"]:
+            with self.subTest(tag):
+                text = GOOD + f"env:\n  X: {tag}\n"
+                self.assertEqual(len(problems(text)), 1)
+                self.assertRegex(problems(text)[0], r"^w\.yml: tag \S+ is not allowed$")
+
+    def test_core_tags_pass(self):
+        text = GOOD + "env:\n  A: !!str 1\n  B: !!int 2\n  C: !!bool true\n  D: !!null ''\n  E: !!float 1.5\n  F: !!seq [a]\n  G: !!map {a: b}\n"
+        self.assertEqual(problems(text), [])
+
     def test_text_that_is_not_yaml_is_a_problem(self):
         self.assertEqual(problems("on: [push\n")[0][:15], "w.yml: not YAML")
 
@@ -220,6 +250,25 @@ class Guard(unittest.TestCase):
         self.assertEqual(problems(with_if("${{ true }} && github.event_name == 'push' && ${{ true }}")), [UNGUARDED])
         self.assertEqual(problems(with_if("${{ true }} && (" + GUARD + ")")), [UNGUARDED])
 
+    def test_white_space_around_the_expression_is_a_problem(self):
+        # K8
+        for value in ["|\n      ${{ github.event_name == 'push' }}",
+                      "\" ${{ github.event_name == 'push' }}\"",
+                      "\"${{ github.event_name == 'push' }} \"",
+                      "${{ github.event_name == 'push' && (true) }}}",
+                      "|\n      ${{ " + GUARD + " }}"]:
+            with self.subTest(value):
+                self.assertEqual(problems(with_if(value)), [UNGUARDED])
+
+    def test_second_expression_start_is_a_problem(self):
+        self.assertEqual(problems(with_if("${{ (" + GUARD + ") && ${{ true }}")), [UNGUARDED])
+
+    def test_braces_in_a_string_literal_do_not_end_the_expression(self):
+        self.assertEqual(problems(with_if("${{ contains(github.ref, '}}') && (" + GUARD + ") }}")), [])
+
+    def test_block_expression_without_braces_passes(self):
+        self.assertEqual(problems(with_if("|\n      (" + GUARD + ")\n      && true")), [])
+
     def test_push_only_conjunction_passes(self):
         self.assertEqual(problems(with_if("${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}")), [])
 
@@ -236,6 +285,13 @@ class Guard(unittest.TestCase):
         # K5
         self.assertEqual(self.job_after_guarded("success() || true"),
                          [f"w.yml: job after runs on a draft pull request: its if: needs {GUARD}"])
+
+    def test_status_function_in_another_case_is_a_problem(self):
+        # K9
+        for condition in ["Always()", "${{ SUCCESS() || true }}", "${{ !Cancelled() }}"]:
+            with self.subTest(condition):
+                self.assertEqual(self.job_after_guarded(condition),
+                                 [f"w.yml: job after runs on a draft pull request: its if: needs {GUARD}"])
 
     def test_always_after_a_skipped_need_is_a_problem(self):
         self.assertEqual(self.job_after_guarded("${{ always() }}"),
