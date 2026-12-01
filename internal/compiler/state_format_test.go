@@ -35,7 +35,9 @@ func TestStateFormatLegacyReadAndSave(t *testing.T) {
 	for _, prefix := range []string{"", "format_version: 0\n", "format_version: 1\n", "format_version: 2\n", "format_version: 3\n", "format_version: 4\n", "format_version: 5\n", "format_version: 6\n"} {
 		t.Run(fmt.Sprintf("prefix-%q", prefix), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "state.yaml")
-			original := []byte(prefix + "last_applied:\n  service_hash: original\n  files: {main.go: original}\n")
+			// The hash of a file in a record is a SHA-256 digest in every format version.
+			digest := HashBytes([]byte("main"))
+			original := []byte(prefix + "last_applied:\n  service_hash: original\n  files: {main.go: " + digest + "}\n")
 			if err := os.WriteFile(path, original, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +60,7 @@ func TestStateFormatLegacyReadAndSave(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if current.FormatVersion != StateFormatVersion || current.LastApplied.ServiceHash != "original" || current.LastApplied.Files["main.go"] != "original" {
+			if current.FormatVersion != StateFormatVersion || current.LastApplied.ServiceHash != "original" || current.LastApplied.Files["main.go"] != digest {
 				t.Fatal("save did not preserve legacy records")
 			}
 		})

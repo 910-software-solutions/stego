@@ -23,7 +23,7 @@ func TestApplyRejectsUnsafePathsBeforeWriting(t *testing.T) {
 				}
 				plan := &Plan{
 					GeneratedFiles: []gen.File{{Path: "main.go", Content: []byte("new output")}},
-					NewState:       &State{LastApplied: &AppliedState{Files: map[string]string{"main.go": "hash"}}},
+					NewState:       &State{LastApplied: &AppliedState{Files: map[string]string{"main.go": HashBytes([]byte("new output"))}}},
 				}
 				switch kind {
 				case "generated":
@@ -31,7 +31,7 @@ func TestApplyRejectsUnsafePathsBeforeWriting(t *testing.T) {
 				case "delete":
 					plan.Files = []PlannedFile{{Path: "../fills/policy.go", Action: ActionDelete}}
 				case "state":
-					plan.NewState.LastApplied.Files["../fills/policy.go"] = "hash"
+					plan.NewState.LastApplied.Files["../fills/policy.go"] = HashBytes([]byte("replacement"))
 				}
 				if err := Apply(plan, project, filepath.Join(project, "out")); err == nil {
 					t.Fatal("unsafe path was accepted")

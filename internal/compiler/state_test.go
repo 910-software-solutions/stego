@@ -28,8 +28,8 @@ func TestSaveAndLoadState(t *testing.T) {
 				"rest-api": {Version: "2.1.0", SHA: "f4e5d6"},
 			},
 			Files: map[string]string{
-				"main.go":                 "hash1",
-				"internal/api/handler.go": "hash2",
+				"main.go":                 HashBytes([]byte("1")),
+				"internal/api/handler.go": HashBytes([]byte("2")),
 			},
 		},
 	}
@@ -98,7 +98,7 @@ func TestSaveAndLoadState_WithEntityFieldState(t *testing.T) {
 					{Name: "score", Type: "int32", Hash: "hash2"},
 				},
 			},
-			Files: map[string]string{"main.go": "hash3"},
+			Files: map[string]string{"main.go": HashBytes([]byte("3"))},
 		},
 	}
 

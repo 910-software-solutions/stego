@@ -302,13 +302,35 @@ func validateStatePaths(state *State) error {
 		if isProjectGeneratedFile(path) {
 			return fmt.Errorf("the record names %s as generated output, which is a file of the project folder", path)
 		}
+		if !isFileDigest(state.LastApplied.Files[path]) {
+			return fmt.Errorf("the record holds a hash of a generated file that is not a lowercase SHA-256 digest")
+		}
 	}
 	for _, path := range sortedKeys(state.LastApplied.ProjectFiles) {
 		if !isProjectGeneratedFile(path) {
 			return fmt.Errorf("the record names %s as a generated file of the project folder, which it is not", path)
 		}
+		if !isFileDigest(state.LastApplied.ProjectFiles[path]) {
+			return fmt.Errorf("the record holds a hash of a project file that is not a lowercase SHA-256 digest")
+		}
 	}
 	return nil
+}
+
+// isFileDigest tells whether the hash of a file in the record is a lowercase SHA-256 digest, as HashBytes gives it.
+// A record cut short, or edited by hand, can hold a hash that is not one; the record is then broken, so drift names
+// it instead of reporting the file as modified and the other files as current (ST-GEN-UC09-R04). The fault names no
+// file, since no file of a broken record is reported.
+func isFileDigest(hash string) bool {
+	if len(hash) != sha256.Size*2 {
+		return false
+	}
+	for _, c := range hash {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // HashBytes returns the hex-encoded SHA-256 hash of data.
