@@ -639,7 +639,7 @@ func settle(s *KeySet) {
 }
 
 func TestKeysPEM(t *testing.T) {
-	t.Run("ST-SUP-RP13-LC19-T01 A PEM key file verifies tokens with no key ID", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC19-T01 A PEM key file verifies tokens whatever their key ID", func(t *testing.T) {
 		key := authntest.NewKey(t, "k1")
 		folder := t.TempDir()
 		good := filepath.Join(folder, "key-s3cr3t.pem")
@@ -657,8 +657,15 @@ func TestKeysPEM(t *testing.T) {
 		claims := authntest.Claims(testIssuer, testAudience, "user-1", time.Now())
 		noKID := map[string]any{"alg": "RS256", "typ": "JWT"}
 		expectAccepted(t, v, authntest.Mint(t, noKID, claims, key))
-		id, err := v.Verify(context.Background(), authntest.Mint(t, authntest.Header("k1"), claims, key))
-		expectRefused(t, id, err, errKeyID)
+		// With no declared key ID, the one key verifies a token whatever its kid, as Keycloak and most issuers
+		// always send one (security review sec-86 N5).
+		for _, kid := range []string{"k1", "rotated-2026"} {
+			expectAccepted(t, v, authntest.Mint(t, authntest.Header(kid), claims, key))
+		}
+		// The signature is still checked against the one key.
+		other := authntest.NewKey(t, "k1")
+		id, err := v.Verify(context.Background(), authntest.Mint(t, authntest.Header("k1"), claims, other))
+		expectRefused(t, id, err, errSignature)
 		// A key document needs a kid: a token with none is refused there.
 		doc, err := ParseKeys(authntest.Document(key.JWK()))
 		if err != nil {
@@ -685,6 +692,66 @@ func TestKeysPEM(t *testing.T) {
 			if strings.Contains(err.Error(), folder) || strings.Contains(err.Error(), "s3cr3t") {
 				t.Errorf("the error of %s holds the file path: %q", name, err)
 			}
+		}
+	})
+	t.Run("ST-SUP-RP13-LC19-T02 A declared key ID of a PEM key file must be the kid of the token", func(t *testing.T) {
+		key := authntest.NewKey(t, "k1")
+		other := authntest.NewKey(t, "kid-s3cr3t")
+		folder := t.TempDir()
+		good := filepath.Join(folder, "key.pem")
+		if err := os.WriteFile(good, key.PublicPEM(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		set, err := NewKeySet(context.Background(), KeySource{PEMFile: good, KeyID: "kid-s3cr3t"})
+		if err != nil {
+			t.Fatalf("NewKeySet: %v", err)
+		}
+		v, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: set})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := authntest.Claims(testIssuer, testAudience, "user-1", time.Now())
+		expectAccepted(t, v, authntest.Mint(t, authntest.Header("kid-s3cr3t"), claims, key))
+		noKID := map[string]any{"alg": "RS256", "typ": "JWT"}
+		none := authntest.Header("kid-s3cr3t")
+		none["alg"] = "none"
+		wrongIssuer := authntest.Claims("https://other.authn.test/realms/r1", testAudience, "user-1", time.Now())
+		wrongAudience := authntest.Claims(testIssuer, "other-audience", "user-1", time.Now())
+		for _, c := range []struct {
+			name, token string
+			want        error
+		}{
+			{"another kid", authntest.Mint(t, authntest.Header("kid-s3cr3t-2"), claims, key), errDeclaredKeyID},
+			{"a kid in another case", authntest.Mint(t, authntest.Header("KID-S3CR3T"), claims, key), errDeclaredKeyID},
+			{"no kid", authntest.Mint(t, noKID, claims, key), errDeclaredKeyID},
+			// The cause is named only for a token that the one key signed: a token of another key gets the refusal
+			// of its signature, whatever its kid, so no caller can find the declared key ID by trial.
+			{"another kid and another key", authntest.Mint(t, authntest.Header("guess"), claims, other), errSignature},
+			{"the kid and another key", authntest.Mint(t, authntest.Header("kid-s3cr3t"), claims, other), errSignature},
+			// alg none and the issuer and audience checks are unchanged by the key ID.
+			{"alg none", rs256Under(t, none, claims, key), errAlgorithm},
+			{"another issuer", authntest.Mint(t, authntest.Header("kid-s3cr3t"), wrongIssuer, key), errIssuer},
+			{"another audience", authntest.Mint(t, authntest.Header("kid-s3cr3t"), wrongAudience, key), errAudience},
+		} {
+			id, err := v.Verify(context.Background(), c.token)
+			expectRefused(t, id, err, c.want)
+			if err != nil && strings.Contains(err.Error(), "s3cr3t") {
+				t.Errorf("%s: the error holds the key ID: %q", c.name, err)
+			}
+		}
+		// The key ID is only for a PEM file, and is bounded text.
+		for name, source := range map[string]KeySource{
+			"a key document file":               {File: good, KeyID: "k1"},
+			"a key ID of 256 bytes":             {PEMFile: good, KeyID: strings.Repeat("k", 256)},
+			"a key ID with a control character": {PEMFile: good, KeyID: "k\n1"},
+			"a key ID that ends with a space":   {PEMFile: good, KeyID: "k1 "},
+		} {
+			if set, err := NewKeySet(context.Background(), source); set != nil || !errors.Is(err, ErrSettings) {
+				t.Errorf("%s gave %v, %v, want refused settings", name, set, err)
+			}
+		}
+		if _, err := NewKeySet(context.Background(), KeySource{PEMFile: good, KeyID: strings.Repeat("k", 255)}); err != nil {
+			t.Errorf("a key ID of 255 bytes was refused: %v", err)
 		}
 	})
 }

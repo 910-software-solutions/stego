@@ -169,8 +169,12 @@ type KeySource struct {
 	// File is the path of a regular file that holds the key document.
 	File string
 	// PEMFile is the path of a PEM file that holds one RSA public key, read once at start. With it, Verify accepts
-	// only a token with no kid (ST-SUP-RP13-LC19).
+	// a token whatever its kid, unless KeyID is set (ST-SUP-RP13-LC19).
 	PEMFile string
+	// KeyID is the key ID of the one key of PEMFile, and is only for a PEMFile. Empty: the kid of a token is not
+	// compared. Set: Verify accepts only a token whose kid is KeyID, byte for byte, and refuses a token with another
+	// kid or with no kid with a refusal that names the key ID (ST-SUP-RP13-LC19, security review sec-86 N5).
+	KeyID string
 	// Tracer records one span for each key load. Nil: no telemetry.
 	Tracer trace.Tracer
 }
@@ -191,7 +195,9 @@ type KeySet struct {
 	ready  bool
 	keys   map[string]publicKey
 	single *publicKey
-	load   func(context.Context) ([]byte, time.Duration, error)
+	// keyID is the key ID that a token must name to use single; empty compares no kid (ST-SUP-RP13-LC19).
+	keyID string
+	load  func(context.Context) ([]byte, time.Duration, error)
 	// fresh is the refresh age of the last loaded key document (ST-SUP-RP13-LC23).
 	fresh     time.Duration
 	source    string
@@ -244,6 +250,12 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 	if source.CAFile != "" && source.URL == "" && source.Issuer == "" {
 		return nil, setting("a CA file is only for a URL or an issuer")
 	}
+	if source.KeyID != "" && source.PEMFile == "" {
+		return nil, setting("a key ID is only for a PEM file")
+	}
+	if len(source.KeyID) > maxKeyIDBytes || !clean(source.KeyID) {
+		return nil, setting("the key ID is longer than 255 bytes, holds a control character or starts or ends with a space")
+	}
 	if source.PEMFile != "" {
 		data, err := readFile(source.PEMFile)
 		if err != nil {
@@ -253,7 +265,7 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 		if err != nil {
 			return nil, err
 		}
-		return &KeySet{ready: true, single: &publicKey{alg: AlgorithmRS256, rsa: key}, now: options.now}, nil
+		return &KeySet{ready: true, single: &publicKey{alg: AlgorithmRS256, rsa: key}, keyID: source.KeyID, now: options.now}, nil
 	}
 	s := &KeySet{ready: true, now: options.now, tracer: source.Tracer}
 	if s.tracer == nil {
@@ -369,7 +381,8 @@ func (s *KeySet) Stop() {
 }
 
 // lookup gives the key of the exact key ID, with no fallback to another key (ST-SUP-RP13-LC07). A key set of a PEM
-// file gives its one key, only to a token that names no key ID (ST-SUP-RP13-LC19); a key document needs a key ID.
+// file gives its one key to a token whatever its key ID, or, with a declared key ID, only to a token that names
+// that key ID (ST-SUP-RP13-LC19); a key document needs a key ID.
 // A known key ID of a cache younger than half its refresh age needs no load. From half the refresh age, a known key
 // ID is answered at once and starts one load unless one runs or the last attempt is less than Cooldown ago. From the
 // refresh age, a known key ID waits for the one load that runs or starts, and is decided on its key document, so a
@@ -390,10 +403,11 @@ func (s *KeySet) lookup(ctx context.Context, kid string, hasKid bool) (publicKey
 		return publicKey{}, errStopped
 	}
 	if s.single != nil {
-		key := *s.single
+		key, keyID := *s.single, s.keyID
 		s.mu.Unlock()
-		if hasKid {
-			return publicKey{}, errKeyID
+		if keyID != "" && (!hasKid || kid != keyID) {
+			// The key comes with the refusal: Verify checks the signature first (ST-SUP-RP13-LC19).
+			return key, errDeclaredKeyID
 		}
 		return key, nil
 	}

@@ -107,6 +107,9 @@ type runtimeWiringData struct {
 	// follow-up).
 	Telemetry                                    bool
 	Issuer, Audience, Header, KeyFile, RoleClaim string
+	// KeyID is the key ID that jwt-auth states for the key of its public_key_file (key_id), or empty
+	// (ST-SUP-RP13-LC19).
+	KeyID string
 	// Discovery, CAFile, SubjectClaim and Algorithms are the settings of an auth provider that the verifier serves
 	// through the discovery document of its issuer, such as oidc-auth (ST-SUP-RC37).
 	Discovery            bool
@@ -543,8 +546,8 @@ func authProviders(names []string, components map[string]*registry.Component) []
 }
 
 // declaredAuthentication gives the verifier of the runtime data path the settings that the declaration states for
-// its auth provider, which win over the settings of the deployment: issuer, audience, header, public_key_file and
-// roles_claim of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
+// its auth provider, which win over the settings of the deployment: issuer, audience, header, public_key_file,
+// key_id and roles_claim of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
 // gen.RuntimeAuthProvider, whose key set the verifier finds through the discovery document of the issuer
 // (ST-SUP-RC37, ST-SUP-RC21-OC15). On the runtime data path the verifier of the runtime library authenticates each
 // request and binds the identity that the command and query runtimes read (ST-SUP-RP13), so the compiler does not
@@ -582,12 +585,17 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			return s, nil
 		}
 		for key, target := range map[string]*string{"issuer": &data.Issuer, "audience": &data.Audience, "header": &data.Header,
-			"public_key_file": &data.KeyFile, "roles_claim": &data.RoleClaim} {
+			"public_key_file": &data.KeyFile, "roles_claim": &data.RoleClaim, "key_id": &data.KeyID} {
 			value, err := text(key)
 			if err != nil {
 				return err
 			}
 			*target = value
+		}
+		// The key ID names the one key of the public key file; a key document names its keys itself
+		// (ST-SUP-RP13-LC19).
+		if data.KeyID != "" && data.KeyFile == "" {
+			return fmt.Errorf("the setting key_id of %s is only for a public_key_file: state the public key file, or drop key_id", name)
 		}
 	}
 	return nil

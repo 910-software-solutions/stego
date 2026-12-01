@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/localtest"
+	"github.com/910-software-solutions/stego/internal/registry"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // The proof that jwt-auth serves a provider with a fixed key and no discovery document (ST-SUP-RC11-OC32): the stego
@@ -132,6 +134,45 @@ func TestJWTKeySources(t *testing.T) {
 	t.Run(jwtKeysCheck, func(t *testing.T) {
 		if !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtKeysCheck, " ", "_")+" ") {
 			t.Fatalf("the check ST-SUP-RC11-OC32-T01 of the generated services did not run and pass (go test: %v):\n%s", runErr, output)
+		}
+	})
+}
+
+func TestJWTKeyIDWiring(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC19-T04 The runtime wiring passes the declared key_id of jwt-auth, and refuses it with no public key file", func(t *testing.T) {
+		declare := func(settings map[string]any) (runtimeWiringData, error) {
+			component := &registry.Component{Name: jwtAuthComponent, Provides: []registry.Port{{Name: "auth-provider"}}}
+			in := runtimeWiringInput{Names: []string{jwtAuthComponent}, Components: map[string]*registry.Component{jwtAuthComponent: component},
+				Service: &types.ServiceDeclaration{Overrides: map[string]any{jwtAuthComponent: settings}}}
+			var data runtimeWiringData
+			err := declaredAuthentication(in, &data)
+			return data, err
+		}
+		data, err := declare(map[string]any{"public_key_file": "/etc/keys/public.pem", "key_id": "declared-k7"})
+		if err != nil || data.KeyFile != "/etc/keys/public.pem" || data.KeyID != "declared-k7" {
+			t.Fatalf("the declared key file and key ID give %q, %q, %v", data.KeyFile, data.KeyID, err)
+		}
+		source, err := renderRuntimeWiring(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), `KeyFile: declaredKeyFile, KeyID: "declared-k7",`) {
+			t.Errorf("the runtime wiring does not pass the declared key ID to service.Auth:\n%s", source)
+		}
+		plain, err := renderRuntimeWiring(runtimeWiringData{KeyFile: "/etc/keys/public.pem"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(plain), "KeyID") {
+			t.Error("the runtime wiring of a service with no key_id states a key ID")
+		}
+		for name, settings := range map[string]map[string]any{
+			"a key_id with no public key file": {"key_id": "declared-k7"},
+			"a key_id that is not text":        {"public_key_file": "/etc/keys/public.pem", "key_id": 7},
+		} {
+			if _, err := declare(settings); err == nil {
+				t.Errorf("%s was accepted", name)
+			}
 		}
 	})
 }

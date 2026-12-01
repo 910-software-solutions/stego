@@ -106,17 +106,20 @@ const (
 	errIDToken    = refusal("id token")
 	errHeader     = refusal("header member")
 	errKeyID      = refusal("key ID")
-	errUnknownKey = refusal("unknown key")
-	errSignature  = refusal("signature")
-	errIssuer     = refusal("issuer")
-	errAudience   = refusal("audience")
-	errSubject    = refusal("subject")
-	errIssuedAt   = refusal("issue time")
-	errExpiry     = refusal("expiry")
-	errNotBefore  = refusal("not before")
-	errRoles      = refusal("role claim")
-	errTenant     = refusal("tenant claim")
-	errContext    = refusal("context")
+	// errDeclaredKeyID refuses a token whose kid is not the declared key ID of a PEM key file (ST-SUP-RP13-LC19);
+	// the middleware names it in its 401.
+	errDeclaredKeyID = refusal("declared key ID")
+	errUnknownKey    = refusal("unknown key")
+	errSignature     = refusal("signature")
+	errIssuer        = refusal("issuer")
+	errAudience      = refusal("audience")
+	errSubject       = refusal("subject")
+	errIssuedAt      = refusal("issue time")
+	errExpiry        = refusal("expiry")
+	errNotBefore     = refusal("not before")
+	errRoles         = refusal("role claim")
+	errTenant        = refusal("tenant claim")
+	errContext       = refusal("context")
 )
 
 // Settings are the trust settings of one verifier, which generated code passes from the declaration
@@ -325,7 +328,11 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 		return Identity{}, err
 	}
 	key, err := v.keys.lookup(ctx, kid, hasKid)
-	if err != nil {
+	// A kid that is not the declared key ID of a PEM key file is refused after each other check, so only a token
+	// that the one key signed and that passes every other check learns that cause, and no other caller can find the
+	// declared key ID by trial (ST-SUP-RP13-LC19).
+	undeclared := err == errDeclaredKeyID
+	if err != nil && !undeclared {
 		return Identity{}, err
 	}
 	// The algorithm of the token is the one algorithm of its key (ST-SUP-RP13-LC03).
@@ -359,6 +366,9 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	p, err := readProfile(claims, v.attributes)
 	if err != nil {
 		return Identity{}, err
+	}
+	if undeclared {
+		return Identity{}, errDeclaredKeyID
 	}
 	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
