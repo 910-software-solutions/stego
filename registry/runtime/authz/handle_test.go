@@ -1816,6 +1816,76 @@ func TestWaitPoll(t *testing.T) {
 			t.Fatalf("a wait of 3 s read the status %d times, want 5 to 9", reads)
 		}
 	})
+	t.Run("ST-SUP-RP06-LC24-T07 A wait whose end comes at one time with a read answers that read, and not found only when no read came before the end", func(t *testing.T) {
+		queue, err := outbox.New(fakeDB(t), outbox.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, err := New(Config{Provider: &recorder{}, DB: fakeDB(t), Schema: "public", Outbox: queue})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t1, alice := mustTenant(t, "t1"), mustPerson(t, "alice")
+		for name, c := range map[string]struct {
+			read, final bool
+			state       RevocationState
+			want        error
+		}{
+			"a read found it pending":  {read: true, state: RevocationPending},
+			"a read found it complete": {read: true, final: true, state: RevocationComplete},
+			"no read came":             {want: ErrRevocationNotFound},
+		} {
+			id := uuid.New()
+			// The shared wait of alice for id waits now, and its poll has not read yet: the call below joins it and
+			// starts no poll, so only the step of the clock changes it.
+			s, first, ok := rt.joinWait(context.Background(), t1, alice, id, false)
+			if !first || !ok {
+				t.Fatalf("%s: no new shared wait (%v, %v)", name, first, ok)
+			}
+			rt.waitClock = endClock{step: func() {
+				// The read of the poll and the end of the wait come at one time. The step holds back the close of
+				// changed, which is the case where select takes the end (a random choice when both are ready).
+				rt.waitingMu.Lock()
+				s.read, s.final, s.status = c.read, c.final, RevocationStatus{ID: id, State: c.state}
+				rt.waitingMu.Unlock()
+			}}
+			status, allowed, err := rt.WaitFor(context.Background(), t1, alice, id, time.Second)
+			rt.leaveWait(s)
+			if c.want != nil {
+				if !errors.Is(err, c.want) {
+					t.Fatalf("%s: the wait answered %v, %v, want %v", name, status, err, c.want)
+				}
+				continue
+			}
+			if err != nil || status.State != c.state || status.ID != id || allowed != time.Second {
+				t.Fatalf("%s: the wait answered %v, %s, %v, want %s, the state of the read at its end", name, status, allowed, err, c.state)
+			}
+		}
+	})
+}
+
+// endClock is a wait clock whose bound has ended when the wait gets it. The first time that the wait looks at the end,
+// which is after it took the result of its shared wait and in its select, step runs.
+type endClock struct{ step func() }
+
+func (c endClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	cancel()
+	return &endedContext{Context: ctx, step: c.step}, cancel
+}
+
+func (endClock) After(time.Duration) <-chan time.Time { return nil }
+
+// endedContext is a context that has ended, and runs step the first time that Done is called.
+type endedContext struct {
+	context.Context
+	once sync.Once
+	step func()
+}
+
+func (c *endedContext) Done() <-chan struct{} {
+	c.once.Do(c.step)
+	return c.Context.Done()
 }
 
 func TestPrincipalWaiters(t *testing.T) {
