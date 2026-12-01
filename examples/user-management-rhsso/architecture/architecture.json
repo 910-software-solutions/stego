@@ -130,7 +130,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "needs"
         }
       }
@@ -158,7 +158,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "needs"
         }
       }
@@ -253,7 +253,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "needs"
         }
       }
@@ -285,7 +285,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "needs"
         }
       }
@@ -710,7 +710,7 @@
     {
       "id": "component:rh-sso-auth",
       "name": "rh-sso-auth",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks the Red Hat SSO token of the request and puts the caller's identity on it.",
@@ -728,7 +728,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "architecture"
         }
       }
@@ -1709,7 +1709,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -1816,7 +1816,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -1853,7 +1853,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -1960,7 +1960,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -1997,7 +1997,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2138,7 +2138,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2196,7 +2196,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2348,7 +2348,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2406,7 +2406,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2558,7 +2558,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2603,7 +2603,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2710,7 +2710,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2747,7 +2747,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2899,7 +2899,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -2957,7 +2957,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3064,7 +3064,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3109,7 +3109,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3261,7 +3261,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3319,7 +3319,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3460,7 +3460,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3518,7 +3518,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3659,7 +3659,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3704,7 +3704,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3811,7 +3811,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3848,7 +3848,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -3955,7 +3955,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -4070,7 +4070,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "needs"
         }
       }
@@ -4103,7 +4103,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "needs"
         }
       }
@@ -4276,7 +4276,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -5164,7 +5164,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -5182,7 +5182,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -5201,7 +5201,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -5964,7 +5964,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -5982,7 +5982,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6001,7 +6001,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6019,7 +6019,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6037,7 +6037,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6056,7 +6056,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6075,7 +6075,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6093,7 +6093,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -6111,7 +6111,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "environment"
         }
       }
@@ -7238,7 +7238,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.2.0",
+          "version": "2.3.0",
           "field": "architecture"
         }
       }
@@ -8060,7 +8060,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "architecture"
             }
           }
@@ -8355,7 +8355,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -8370,7 +8370,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -8385,7 +8385,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -8400,7 +8400,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10665,7 +10665,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10680,7 +10680,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10695,7 +10695,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10710,7 +10710,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10725,7 +10725,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10740,7 +10740,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10755,7 +10755,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10770,7 +10770,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10785,7 +10785,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -10800,7 +10800,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12750,7 +12750,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12765,7 +12765,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12780,7 +12780,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12795,7 +12795,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12810,7 +12810,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12825,7 +12825,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12840,7 +12840,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12855,7 +12855,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12870,7 +12870,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12885,7 +12885,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12900,7 +12900,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12915,7 +12915,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12930,7 +12930,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12945,7 +12945,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12960,7 +12960,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12975,7 +12975,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -12990,7 +12990,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13005,7 +13005,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13020,7 +13020,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13035,7 +13035,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13050,7 +13050,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13065,7 +13065,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13080,7 +13080,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13095,7 +13095,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13110,7 +13110,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13125,7 +13125,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13140,7 +13140,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13155,7 +13155,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13170,7 +13170,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13185,7 +13185,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }
@@ -13200,7 +13200,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.2.0",
+              "version": "2.3.0",
               "field": "environment"
             }
           }

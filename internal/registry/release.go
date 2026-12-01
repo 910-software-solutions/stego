@@ -299,8 +299,8 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 	} else {
 		warnings = append(warnings, fmt.Sprintf("warning: %s: the generator of the component %s does not declare the settings, ports and slots it reads, so this check did not compare its reads with the component's declaration", ReadsNotChecked, name))
 	}
-	// One output namespace is claimed by one component of the registry (ST-SUP-UC01-R02).
-	faults = append(faults, NamespaceClaims(name, reg.components)...)
+	// One output namespace is claimed by one component of the registry, unless two components state each other as
+	// alternatives: the load of the checkout refuses any other overlap (checkNamespaceClaims, ST-SUP-UC01-R02).
 	if len(faults) > 0 {
 		return faults, nil, warnings
 	}

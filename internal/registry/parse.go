@@ -83,6 +83,11 @@ func ParseComponentFromBytes(data []byte, path string) (*Component, error) {
 	if err := checkNamespace(&component); err != nil {
 		return nil, &parser.ParseError{Path: path, Err: err}
 	}
+	// The registry refuses a component that names itself, a name twice or an empty name as an alternative
+	// (ST-SUP-UC01-R02, ST-SUP-Q247 (a)).
+	if err := checkAlternativeNames(&component); err != nil {
+		return nil, &parser.ParseError{Path: path, Err: err}
+	}
 	// The registry refuses a component that does not state its place, naming it and the statement
 	// (ST-SUP-UC01-R05).
 	if fault := statesPlace(&component); fault != nil {

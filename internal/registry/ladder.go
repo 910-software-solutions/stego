@@ -225,7 +225,7 @@ func WriteStage(reg *Registry, root, name string, stage types.Stage, verify func
 	if err != nil {
 		return err
 	}
-	text, err := stagedDeclaration(checked, stage)
+	text, err := stagedDeclaration(checked, stage, "")
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
@@ -266,8 +266,10 @@ func WriteStage(reg *Registry, root, name string, stage types.Stage, verify func
 }
 
 // stagedDeclaration gives the declaration text with its top-level stage set to stage and, at ga, its top-level
-// sunset removed: the lines of each are found in the parsed YAML, and the rest of the text is kept byte for byte.
-func stagedDeclaration(text []byte, stage types.Stage) ([]byte, error) {
+// sunset removed; a sunset that is not empty replaces the top-level sunset, on the line after the stage (a promoted
+// component, ST-SUP-UC06-R02). The lines of each are found in the parsed YAML, and the rest of the text is kept byte
+// for byte.
+func stagedDeclaration(text []byte, stage types.Stage, sunset string) ([]byte, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(text, &document); err != nil {
 		return nil, err
@@ -287,7 +289,7 @@ func stagedDeclaration(text []byte, stage types.Stage) ([]byte, error) {
 			}
 			stageLine = key.Line - 1
 		case "sunset":
-			if stage == types.StageGA {
+			if stage == types.StageGA || sunset != "" {
 				last := value.Line
 				if value.Kind != yaml.ScalarNode || value.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
 					return nil, fmt.Errorf("the declaration states its sunset date over more than one line")
@@ -308,7 +310,10 @@ func stagedDeclaration(text []byte, stage types.Stage) ([]byte, error) {
 			continue
 		case i == stageLine:
 			out.WriteString("stage: " + string(stage))
-			if strings.HasSuffix(line, "\n") {
+			if sunset != "" {
+				out.WriteString("\nsunset: " + sunset)
+			}
+			if strings.HasSuffix(line, "\n") || sunset != "" {
 				out.WriteString("\n")
 			}
 		default:

@@ -522,6 +522,8 @@
 {"source_id":"ST-SUP-Q246","target_id":"ST-SUP-RC01-OC19"}
 {"source_id":"ST-SUP-Q246","target_id":"ST-SUP-RC01-OC20"}
 {"source_id":"ST-SUP-Q247","target_id":"ST-SUP-UC01-R02"}
+{"source_id":"ST-SUP-Q248","target_id":"ST-SUP-CLI01"}
+{"source_id":"ST-SUP-Q248","target_id":"ST-SUP-UC06-R02"}
 {"source_id":"ST-SUP-Q249","target_id":"ST-DLV-UC07-R07"}
 {"source_id":"ST-SUP-Q249","target_id":"ST-SUP-RC15-OC40"}
 {"source_id":"ST-SUP-Q249","target_id":"ST-SUP-RC15-OC41"}
