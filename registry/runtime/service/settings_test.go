@@ -92,9 +92,13 @@ func TestSettings(t *testing.T) {
 		})
 		t.Run("the declared verifier settings win", func(t *testing.T) {
 			set(t, with(map[string]string{IssuerSetting: "", KeysURLSetting: ""}))
-			s, err := ReadSettings(Auth{Issuer: "https://declared.example", KeyFile: "/etc/keys/issuer.pem"})
-			if err != nil || s.Issuer != "https://declared.example" || s.KeyFile != "/etc/keys/issuer.pem" {
+			s, err := ReadSettings(Auth{Issuer: "https://declared.example", KeyFile: "/etc/keys/issuer.pem", KeyID: "declared-k7"})
+			// The declared key ID of the key file goes to the key set (ST-SUP-RP13-LC19).
+			if err != nil || s.Issuer != "https://declared.example" || s.KeyFile != "/etc/keys/issuer.pem" || s.KeyID != "declared-k7" {
 				t.Fatalf("the declared settings gave %+v, %v", s, err)
+			}
+			if source := keySource(s); source.PEMFile != "/etc/keys/issuer.pem" || source.KeyID != "declared-k7" {
+				t.Fatalf("the key source of the declared key file is %+v", source)
 			}
 			set(t, with(nil))
 			if _, err := ReadSettings(Auth{Issuer: "https://declared.example"}); err == nil || !strings.Contains(err.Error(), IssuerSetting) {

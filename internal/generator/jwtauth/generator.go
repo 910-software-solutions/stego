@@ -10,6 +10,8 @@ import (
 	"path"
 	"strings"
 	"text/template"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 )
@@ -56,6 +58,13 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 			return fmt.Errorf("roles_claim must be a dotted claim path or an empty string")
 		}
 	}
+	// key_id names the one kid that a token of the key file must name (ST-SUP-RP13-LC19).
+	if value, present := ctx.ComponentConfig["key_id"]; present {
+		keyID, ok := value.(string)
+		if !ok || !validKeyID(keyID) {
+			return fmt.Errorf("key_id must be text of at most 255 bytes with no control character and no space at its ends")
+		}
+	}
 	header := setting(ctx, "header", "Authorization")
 	if textproto.CanonicalMIMEHeaderKey(header) == "" || strings.ContainsAny(header, " \t\r\n:") {
 		return fmt.Errorf("invalid authentication header %q", header)
@@ -88,10 +97,10 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if ctx.ErrorTypeBase != "" {
 		errorType = ctx.ErrorTypeBase + "unauthorized"
 	}
-	data := struct{ Package, Header, Issuer, Audience, KeyFile, ErrorType, ErrorCode, RolesClaim, Tracing string }{
+	data := struct{ Package, Header, Issuer, Audience, KeyFile, KeyID, ErrorType, ErrorCode, RolesClaim, Tracing string }{
 		Package: path.Base(ns), Header: header,
 		Issuer: setting(ctx, "issuer", ""), Audience: setting(ctx, "audience", ""),
-		KeyFile: setting(ctx, "public_key_file", ""), ErrorType: errorType,
+		KeyFile: setting(ctx, "public_key_file", ""), KeyID: setting(ctx, "key_id", ""), ErrorType: errorType,
 		ErrorCode:  strings.ToUpper(strings.ReplaceAll(ctx.ServiceName, "-", "")) + "-AUT-001",
 		RolesClaim: rolesClaim,
 	}
@@ -179,6 +188,21 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		wiring.MiddlewareWrapExpr = ""
 	}
 	return files, wiring, nil
+}
+
+// validKeyID reports whether a declared key ID is at most 255 bytes of valid UTF-8 with no space at its ends and no
+// control character, format character (such as U+200B or U+FEFF), line or paragraph separator or U+FFFD: the rule of
+// clean in registry/runtime/authn, so generation refuses what the key set of the runtime refuses (ST-SUP-RP13-LC19).
+func validKeyID(value string) bool {
+	if len(value) > 255 || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == utf8.RuneError {
+			return false
+		}
+	}
+	return true
 }
 
 func validRolesClaim(value string) bool {

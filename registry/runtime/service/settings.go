@@ -66,6 +66,9 @@ const (
 // such as jwt-auth or oidc-auth; an empty one is not stated. A stated setting wins: the environment may only match it.
 type Auth struct {
 	Issuer, Audience, Header, KeyFile, RoleClaim string
+	// KeyID is the key ID that the declaration states for the key of KeyFile (key_id of jwt-auth): a token must name
+	// it as its kid. Empty: the kid of a token is not compared (ST-SUP-RP13-LC19).
+	KeyID string
 	// Discovery states that the key set comes from the discovery document of the issuer (ST-SUP-RP13-LC21), as
 	// oidc-auth states it; the environment then names no key document.
 	Discovery bool
@@ -103,6 +106,8 @@ type Settings struct {
 	// KeysURL and KeysFile name the key document of the issuer, and KeyFile the public key file that the
 	// declaration states: one of the three, or none when Discovery holds.
 	KeysURL, KeysFile, KeyFile string
+	// KeyID is the declared key ID of the key of KeyFile, or empty (ST-SUP-RP13-LC19).
+	KeyID string
 	// Discovery states that the key set comes from the discovery document of the issuer, and CAFile is the CA file
 	// that adds to the system roots for it and for a key URL.
 	Discovery bool
@@ -244,6 +249,8 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	s.Header, s.RoleClaim = stated.Header, stated.RoleClaim
 	s.Algorithms, s.SubjectClaim = slices.Clone(stated.Algorithms), stated.SubjectClaim
 	s.AcceptIDToken = stated.AcceptIDToken
+	// A key ID with no public key file goes on too, and the key set refuses the start with it.
+	s.KeyID = stated.KeyID
 	s.KeysURL, s.KeysFile = os.Getenv(KeysURLSetting), os.Getenv(KeysFileSetting)
 	if s.CAFile = os.Getenv(CAFileSetting); stated.CAFile != "" {
 		if s.CAFile != "" && s.CAFile != stated.CAFile {
