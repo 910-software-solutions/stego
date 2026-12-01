@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	tracecollector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -296,9 +297,10 @@ type env struct {
 	workerDB *sql.DB
 }
 
-// newEnv makes a database of its own and starts the command runtime of the workers on it, with the telemetry
-// runtime given.
-func newEnv(t *testing.T, telemetry *otel.Runtime) *env {
+// newTracedEnv makes a database of its own and starts the command runtime of the workers on it, with the telemetry
+// runtime given, the driver tracer runtimeTrace on each connection of the pool of the command runtime and auditTrace
+// on each connection of its audit pool, when they are not nil (ST-SUP-RC27-OC05).
+func newTracedEnv(t *testing.T, telemetry *otel.Runtime, runtimeTrace, auditTrace *txTracer) *env {
 	t.Helper()
 	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -366,10 +368,21 @@ func newEnv(t *testing.T, telemetry *otel.Runtime) *env {
 	must(t, err)
 	u.User = url.UserPassword(roles[0], password)
 	runtimeDSN := u.String()
-	e.pool, err = tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
-	must(t, err)
-	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
-	must(t, err)
+	open := func(tracer *txTracer) *sql.DB {
+		if tracer == nil {
+			db, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
+			must(t, err)
+			return db
+		}
+		conn, err := pgx.ParseConfig(runtimeDSN)
+		must(t, err)
+		conn.Tracer = tracer
+		db, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, Conn: conn})
+		must(t, err)
+		return db
+	}
+	e.pool = open(runtimeTrace)
+	auditDB := open(auditTrace)
 	maintainAudit(t, e.ctx, e.pool)
 	queue, err := outbox.New(e.pool, outbox.Options{})
 	must(t, err)
@@ -934,9 +947,210 @@ func value(v *commonpb.AnyValue) string {
 	return v.String()
 }
 
+// txTracer is a driver tracer of the pgx connections of one pool: it records each statement that a connection sends,
+// with its arguments, in order, so a check can split the statements into the transactions of the pool, as the
+// database sees them (ST-SUP-RC27-OC05).
+type txTracer struct {
+	mu         sync.Mutex
+	statements []traced
+}
+
+// traced is one statement of a connection.
+type traced struct {
+	conn *pgx.Conn
+	sql  string
+	args []any
+}
+
+// tracedTx is one transaction of a connection: its statements from the one after begin, and whether it ended, by a
+// commit or a rollback.
+type tracedTx struct {
+	statements []traced
+	ended      string
+}
+
+func (r *txTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// database/sql gives pgx the result formats of a query as its first argument; it is no argument of the statement.
+	var args []any
+	for _, a := range data.Args {
+		switch a.(type) {
+		case pgx.QueryResultFormatsByOID, pgx.QueryResultFormats, pgx.QueryExecMode:
+		default:
+			args = append(args, a)
+		}
+	}
+	r.statements = append(r.statements, traced{conn: conn, sql: strings.TrimSpace(data.SQL), args: args})
+	return ctx
+}
+
+func (r *txTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// mark gives the place of the next statement.
+func (r *txTracer) mark() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.statements)
+}
+
+// transactions gives the transactions that began at the mark from or later, each connection's in the order of its
+// statements, and the statements sent outside a transaction.
+func (r *txTracer) transactions(from int) (txs []*tracedTx, outside []traced) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	open := map[*pgx.Conn]*tracedTx{}
+	for _, s := range r.statements[from:] {
+		word := strings.ToLower(strings.Fields(s.sql + " x")[0])
+		tx := open[s.conn]
+		switch {
+		case word == "begin" || word == "start":
+			tx = &tracedTx{}
+			open[s.conn] = tx
+			txs = append(txs, tx)
+		case tx != nil && (word == "commit" || word == "rollback" || word == "end" || word == "abort"):
+			tx.ended = word
+			delete(open, s.conn)
+		case tx != nil:
+			tx.statements = append(tx.statements, s)
+		default:
+			outside = append(outside, s)
+		}
+	}
+	return txs, outside
+}
+
+// tenantOf gives the tenant that the first statement of tx sets with SELECT pg_catalog.set_config('app.tenant', $1,
+// true), and false when its first statement sets none.
+func (tx *tracedTx) tenantOf() (string, bool) {
+	if len(tx.statements) == 0 {
+		return "", false
+	}
+	s := tx.statements[0]
+	if s.sql != "SELECT pg_catalog.set_config('app.tenant', $1, true)" || len(s.args) != 1 {
+		return "", false
+	}
+	id, ok := s.args[0].(string)
+	return id, ok && id != ""
+}
+
+// writes tells whether a statement of tx writes the table orders.
+func (tx *tracedTx) writes() bool {
+	for _, s := range tx.statements {
+		if writesOrders(s.sql) {
+			return true
+		}
+	}
+	return false
+}
+
+// writesOrders tells whether the statement text writes the table orders.
+func writesOrders(text string) bool {
+	lower := strings.ToLower(text)
+	return (strings.HasPrefix(lower, "update") || strings.HasPrefix(lower, "insert") || strings.HasPrefix(lower, "delete")) && strings.Contains(lower, "orders")
+}
+
 func TestWorker(t *testing.T) {
 	telemetry, spans := startTelemetry(t)
-	e := newEnv(t, telemetry)
+	// The command runtime registers the entities once in a process, so the checks share one env, whose pools carry the
+	// driver tracers of the checks of ST-SUP-RC27-OC05; those run first, while the tenant list is still empty.
+	trace, auditTrace := &txTracer{}, &txTracer{}
+	e := newTracedEnv(t, telemetry, trace, auditTrace)
+
+	t.Run("ST-SUP-RC27-OC05-T03 A worker opens no transaction without a tenant, and none for an empty tenant list", func(t *testing.T) {
+		te := e
+		c := newClock()
+		in := start(t, te, c, "")
+		// The tenant list is empty: a tick reaches no tenant and opens no transaction.
+		mark, auditMark := trace.mark(), auditTrace.mark()
+		in.tick()
+		in.armed()
+		none(t)
+		for _, pool := range []struct {
+			name  string
+			trace *txTracer
+			from  int
+		}{{"runtime", trace, mark}, {"audit", auditTrace, auditMark}} {
+			if txs, _ := pool.trace.transactions(pool.from); len(txs) != 0 {
+				t.Fatalf("a tick over an empty tenant list opened %d transactions on the %s pool, want none: %+v", len(txs), pool.name, txs[0].statements)
+			}
+		}
+		// Three tenants, one of whose runs fails: every transaction of either pool starts with a nonempty tenant.
+		prefix, ids := te.tenants(t, 3)
+		setBody(prefix, func(ctx context.Context, id string, h *workers.SyncPartnerOrdersHandle) error {
+			if id == ids[1] {
+				return errors.New("the run of the second tenant fails")
+			}
+			return write(ctx, h, "tick")
+		})
+		mark, auditMark = trace.mark(), auditTrace.mark()
+		in.tick()
+		for range ids {
+			next(t)
+		}
+		in.armed()
+		none(t)
+		eventually(t, "the runs of the first and third tenants commit", func() bool { return te.status(ids[0]) == "tick" && te.status(ids[2]) == "tick" })
+		total := 0
+		for _, pool := range []struct {
+			name  string
+			trace *txTracer
+			from  int
+		}{{"runtime", trace, mark}, {"audit", auditTrace, auditMark}} {
+			txs, _ := pool.trace.transactions(pool.from)
+			for i, tx := range txs {
+				if id, ok := tx.tenantOf(); !ok || !slices.Contains(ids, id) {
+					t.Fatalf("transaction %d of the %s pool does not start with set_config of a tenant of the list: %+v", i, pool.name, tx.statements)
+				}
+			}
+			total += len(txs)
+		}
+		if total < len(ids) {
+			t.Fatalf("a tick over %d tenants opened %d transactions, want at least one per tenant", len(ids), total)
+		}
+	})
+	t.Run("ST-SUP-RC27-OC05-T01 A worker runs once per tenant in its own transaction, which starts with the tenant set", func(t *testing.T) {
+		te := e
+		prefix, ids := te.tenants(t, 3)
+		setBody(prefix, func(ctx context.Context, _ string, h *workers.SyncPartnerOrdersHandle) error {
+			return write(ctx, h, "tick")
+		})
+		in := start(t, te, newClock(), "")
+		mark := trace.mark()
+		in.tick()
+		called := map[string]int{}
+		for range ids {
+			called[next(t).tenant]++
+		}
+		in.armed()
+		none(t)
+		for _, id := range ids {
+			if called[id] != 1 || te.status(id) != "tick" {
+				t.Fatalf("the tick called the fill %v, and the order of %s has the status %q: want one call and one committed write for each tenant", called, id, te.status(id))
+			}
+		}
+		txs, outside := trace.transactions(mark)
+		if len(txs) != len(ids) {
+			t.Fatalf("one tick over %d tenants opened %d transactions on the runtime pool, want one per tenant", len(ids), len(txs))
+		}
+		seen := map[string]bool{}
+		for i, tx := range txs {
+			id, ok := tx.tenantOf()
+			if !ok || !slices.Contains(ids, id) || seen[id] {
+				t.Fatalf("transaction %d does not start with set_config of a tenant of its own (%v): %+v", i, seen, tx.statements)
+			}
+			seen[id] = true
+			if tx.ended != "commit" || !tx.writes() {
+				t.Fatalf("the transaction of %s ended %q, writes orders: %v; want the write of its tenant's order, committed", id, tx.ended, tx.writes())
+			}
+		}
+		for _, s := range outside {
+			if writesOrders(s.sql) {
+				t.Fatalf("the tick wrote orders outside a transaction of a tenant: %s", s.sql)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC35-OC04-T01 An interval worker runs once for each tenant a tick and skips an overlapping tick", func(t *testing.T) {
 		prefix, ids := e.tenants(t, 2)
 		c := newClock()
