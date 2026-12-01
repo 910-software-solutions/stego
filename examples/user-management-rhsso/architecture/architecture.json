@@ -7,7 +7,7 @@
     "id": "system:user-management",
     "name": "user-management",
     "archetype": "rest-crud",
-    "archetype_version": "3.305.0",
+    "archetype_version": "3.306.0",
     "language": "go",
     "base_path": "/api/user-mgmt/v1",
     "source": {
@@ -772,7 +772,7 @@
     {
       "id": "component:tenancy",
       "name": "tenancy",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks that the caller's tenant is active and scopes the request to it.",
@@ -790,7 +790,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "1.5.0",
+          "version": "1.6.0",
           "field": "architecture"
         }
       }
@@ -1067,7 +1067,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "1.5.0",
+          "version": "1.6.0",
           "field": "provides"
         }
       }
@@ -1099,7 +1099,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.305.0",
+          "version": "3.306.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1113,7 +1113,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.305.0",
+          "version": "3.306.0",
           "field": "bindings.durable-outbox"
         }
       }
@@ -1127,7 +1127,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.305.0",
+          "version": "3.306.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1150,7 +1150,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.305.0",
+          "version": "3.306.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1725,7 +1725,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -1869,7 +1869,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -2013,7 +2013,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -2212,7 +2212,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -2422,7 +2422,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -2619,7 +2619,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -2763,7 +2763,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -2973,7 +2973,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -3125,7 +3125,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -3335,7 +3335,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -3534,7 +3534,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -3720,7 +3720,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -3864,7 +3864,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0",
+              "version": "1.6.0",
               "field": "architecture"
             }
           }
@@ -15345,7 +15345,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0"
+              "version": "1.6.0"
             }
           }
         },
@@ -15379,7 +15379,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0"
+              "version": "1.6.0"
             }
           }
         },
@@ -15413,7 +15413,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "1.5.0"
+              "version": "1.6.0"
             }
           }
         },

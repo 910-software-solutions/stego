@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: 789a51ce485f0c2c8d6c3fe721e744cda0d16cf289612e101d6225994e4124b6
+    registry_content_sha256: 8a59d195a3d69bbfbc8b1de875fd7c668b3c636e3865f24c49b3a5236018136e
     components:
         audit-log:
             version: 1.2.0
@@ -80,8 +80,8 @@ last_applied:
             version: 1.7.0
             sha: b38c3962beb099db66590a0085d2dafcd40c27dc3d7b3ee686ea5f4976452fde
         tenancy:
-            version: 1.5.0
-            sha: 53eac987a54979eb264846fd7dc3b7d6776da18bdbf81a6cfd88745ce53ce31e
+            version: 1.6.0
+            sha: 4a5b04693c311155a0f962ec38374746aa740e2ccf3fc068cedf9fc248cfed2a
     entities:
         OrgSetting:
             - name: org_id
@@ -153,6 +153,7 @@ last_applied:
         internal/storage/schema_generation.go: 41ddaac0aa9e7956054d333861774f67e48a86c6a239b194ff52b9985c8cebc7
         internal/storage/schema_manifest.go: 84b535621b9b874cc5e856d5f3db7b1a6aa510de4cf7f3a3728eda8ab5991944
         internal/storage/tables.go: 327a9ad18567353433f3d21c6ce77cc4cd10332c8fb40aa35b5dd0441a061f4e
+        internal/tenancy/isolation.go: 079587b3de5683c8b41c06b39b11425ae967946aa20a3e08d1b87e60fb531e5d
         internal/tenancy/migrations/roles.sql: 97d9f345a8bd6feff7c0e64d64d6bac390ebb4b10a3c051e5cf9da7cf4f1c955
         internal/tenancy/migrations/row_security.sql: caccad6f4187109df25ad4a8ee109608014161ef8c2dd5ef91ba2e503bd78c84
         internal/tenancy/row_security.go: 3352d8663205aca8ac0fd38ceea6fd67a5e21cfa1e149536434b65eb8e41107c
@@ -196,8 +197,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: 59ef3c709020de33ed931ffe389d12488241635e9869eafbe1dbcab1c4a0f172
-        architecture/index.html: e81dda7a476fee3354e10a7c782c0918837ec87f5873d11081f32b528eea3272
+        architecture/architecture.json: e27125620e420b18f7f472ee283254f0526a06d930d84e977c4329119800bee2
+        architecture/index.html: 58060f1e3998c7ef8491ec647c04de8b2cc63063ed8fe2205bc4aa018160bc93
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: 5b4c08fa7e27b8ccbfbb762e65ad27c7090cfd84ae97801034913ad3fe7a7147
         deploy/base/migration-job.yaml: 3051439ba6dafc9b47f779f2f6fa39f29e4e8d572a68d855c59310057ae9bec3
@@ -220,7 +221,7 @@ last_applied:
         deploy/platform-requirements.yaml: 539d70cd343c515a84275c4f8b04b3b3361bd921f581314885568531083d79a1
     archetype:
         name: rest-crud
-        version: 3.305.0
+        version: 3.306.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
             version: v0.220.0
