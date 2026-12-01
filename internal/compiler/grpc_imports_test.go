@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,9 +22,13 @@ var grpcLibraries = []string{"google.golang.org/grpc", "google.golang.org/protob
 
 // factoryHooks are the hooks of the registration factory of grpc-application 1.x (runtime.go.tmpl before the store
 // path was removed), through which hand-written code prepared the registrar, set a cleanup callback and kept resource
-// state. The transport runtime still defines them; no emitted code may call them.
+// state. Since grpc-application 2.7.0 the transport runtime of the runtime data path defines none of them, and no
+// emitted code may call them; grpc-processes keeps them for its hand-written application.
 var factoryHooks = []string{"PrepareRegistrar", "OnClose", "SetCleanupObservations", "ResourceVersion", "SetResourceVersion",
 	"RetainedResourceRead", "SetResourceState"}
+
+// factoryTypes are the registrar types behind the hooks, which the emitted runtime of grpc-application has no more.
+var factoryTypes = []string{"preparedRegistrar", "resourceRegistrar"}
 
 // importAllowed tells whether the emitted runtime may import path: the standard library (no dot in the first
 // element), the generated output of the service, the runtime library or the gRPC and protobuf libraries.
@@ -46,7 +51,7 @@ func TestGRPCRuntimeImports(t *testing.T) {
 	t.Parallel()
 	p := newGRPCProject(t, stegoBinary(t))
 	p.stego("apply")
-	t.Run("ST-SUP-RC07-OC18-T01 The emitted gRPC runtime imports no author package and runs no hand-written registrar", func(t *testing.T) {
+	t.Run("ST-SUP-RC07-OC18-T01 The emitted gRPC runtime imports no author package and has no hand-written registrar", func(t *testing.T) {
 		folder := filepath.Join(p.dir, "out", "grpcapi")
 		var files []string
 		err := filepath.WalkDir(folder, func(name string, d fs.DirEntry, err error) error {
@@ -81,6 +86,21 @@ func TestGRPCRuntimeImports(t *testing.T) {
 					more, _ := filepath.Glob(filepath.Join(p.dir, filepath.FromSlash(inner), "*.go"))
 					for _, m := range more {
 						parse(m)
+					}
+				}
+			}
+			// No emitted file defines a hook of the 1.x factory or a registrar type behind one (grpc-application 2.7.0).
+			for _, decl := range file.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Recv == nil && slices.Contains(factoryHooks, d.Name.Name) {
+						t.Errorf("%s defines %s at %s, a hook of the registration factory", rel, d.Name.Name, fset.Position(d.Pos()))
+					}
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if ts, ok := spec.(*ast.TypeSpec); ok && slices.Contains(factoryTypes, ts.Name.Name) {
+							t.Errorf("%s defines the type %s at %s, a registrar of the registration factory", rel, ts.Name.Name, fset.Position(ts.Pos()))
+						}
 					}
 				}
 			}

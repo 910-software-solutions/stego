@@ -55,10 +55,13 @@ func (*ProcessGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, err
 	if err != nil {
 		return nil, nil, err
 	}
+	// Hooks keeps the registration hooks of the transport runtime, which the hand-written application of a process
+	// may call when it registers its services.
 	data := struct {
 		Tracing string
 		Methods []string
-	}{path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]), methods}
+		Hooks   bool
+	}{path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]), methods, true}
 	runtimeFiles, err := renderFiles(ctx, data, []templateSource{{"transport/runtime.go", runtimeSource}, {"transport/conversion.go", conversionSource}, {"client/client.go", clientSource}, {"client/stream_headers.go", streamHeadersSource}})
 	if err != nil {
 		return nil, nil, err

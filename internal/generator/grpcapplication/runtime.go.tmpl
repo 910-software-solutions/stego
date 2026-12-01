@@ -1,16 +1,24 @@
+{{/* .Hooks keeps the registration hooks of the 1.x factory (PrepareRegistrar, OnClose, the resource-version and
+cleanup metadata helpers) for grpc-processes, whose hand-written application registers its services. The runtime
+data path of grpc-application registers only generated servers and calls none of them, so its transport has none
+(ST-SUP-RC07-OC18). */ -}}
 package transport
 
 import (
  "context"
  "crypto/tls"
+{{- if .Hooks}}
  "encoding/json"
+{{- end}}
  "errors"
  "fmt"
  "io"
  "log/slog"
  "net"
  "os"
+{{- if .Hooks}}
  "strconv"
+{{- end}}
  "strings"
  "sync"
  "time"
@@ -28,7 +36,7 @@ const RequestTimeout = 10*time.Second
 const MaxRequestBytes = 64<<10
 const MaxResponseBytes = 8<<20
 
-// ResourceVersion reads a canonical, positive revision precondition. Applications
+{{if .Hooks}}// ResourceVersion reads a canonical, positive revision precondition. Applications
 // must enforce it in the transaction that checks access and changes the row.
 func ResourceVersion(ctx context.Context)(int64,bool,error){
  if ctx==nil{return 0,false,status.Error(codes.InvalidArgument,"RPC context is required")}
@@ -80,6 +88,7 @@ func cleanupOwnerName(owner string)bool{
  return true
 }
 
+{{end}}
 type Authenticate func(context.Context,string)(context.Context,error)
 // IdentityInfo reads only claims that Authenticate has verified.
 type Options struct {
@@ -95,7 +104,9 @@ type Runtime struct {
  started,closed bool
  closeOnce sync.Once
  cancelStreams context.CancelFunc
+{{- if .Hooks}}
  resources *resourceRegistrar
+{{- end}}
 }
 
 // Addr returns the bound listener address, including an allocated port.
@@ -179,16 +190,22 @@ func New(authenticate Authenticate,register func(grpc.ServiceRegistrar)error,opt
    return status.FromContextError(context.Cause(verified)).Err()
   }),
  )
+{{- if .Hooks}}
  resources:=&resourceRegistrar{ServiceRegistrar:server}
  complete:=false
  defer func(){if !complete{cancelStreams();server.Stop();resources.close()}}()
  if err:=register(resources);err!=nil{return nil,err}
  resources.seal()
+{{- else}}
+ complete:=false
+ defer func(){if !complete{cancelStreams();server.Stop()}}()
+ if err:=register(server);err!=nil{return nil,err}
+{{- end}}
  address:=os.Getenv("STEGO_GRPC_ADDR");if address==""{address="127.0.0.1:9090"}
  listener,err:=net.Listen("tcp",address);if err!=nil{return nil,fmt.Errorf("gRPC listener: %w",err)}
  tracker.Listener=listener
  complete=true
- return &Runtime{server:server,listener:tracker,cancelStreams:cancelStreams,resources:resources},nil
+ return &Runtime{server:server,listener:tracker,cancelStreams:cancelStreams{{if .Hooks}},resources:resources{{end}}},nil
 }
 
 func durationSetting(name string,fallback,maximum time.Duration)(time.Duration,error){
@@ -246,7 +263,7 @@ func(r *Runtime)Run(ctx context.Context)error{
   <-done;return nil
  }
 }
-func(r *Runtime)Close(){r.closeOnce.Do(func(){r.mu.Lock();r.closed=true;r.mu.Unlock();r.cancelStreams();r.server.Stop();_ = r.listener.Close();r.resources.close()})}
+func(r *Runtime)Close(){r.closeOnce.Do(func(){r.mu.Lock();r.closed=true;r.mu.Unlock();r.cancelStreams();r.server.Stop();_ = r.listener.Close(){{if .Hooks}};r.resources.close(){{end}}})}
 
 // A stream I/O deadline closes its connection. This also releases queued HTTP/2
 // data when the peer stops reading. Other calls on that connection must retry.
@@ -287,7 +304,7 @@ func(t *trackingListener)HandleConn(context.Context,stats.ConnStats){}
 func(t *trackingListener)TagRPC(ctx context.Context,_ *stats.RPCTagInfo)context.Context{return ctx}
 func(t *trackingListener)HandleRPC(context.Context,stats.RPCStats){}
 
-// PrepareRegistrar runs preparation once per RPC after the runtime's verification
+{{if .Hooks}}// PrepareRegistrar runs preparation once per RPC after the runtime's verification
 // and admission checks. It copies descriptors and leaves shared input unchanged.
 // The callback must honor its bounded context and return safe application errors.
 func PrepareRegistrar(registrar grpc.ServiceRegistrar,prepare func(context.Context)error)(grpc.ServiceRegistrar,error){
@@ -349,3 +366,4 @@ func(r *resourceRegistrar)close(){
  r.mu.Lock();callbacks:=r.callbacks;r.callbacks=nil;r.sealed=true;r.mu.Unlock()
  for n:=len(callbacks)-1;n>=0;n-- {func(){defer func(){if recover()!=nil{slog.Error("gRPC resource cleanup failed")}}();callbacks[n]()}()}
 }
+{{end}}
