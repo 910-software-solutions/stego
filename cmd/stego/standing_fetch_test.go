@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"os"
@@ -16,8 +17,9 @@ import (
 )
 
 // These tests read the lifecycle records at the head of a local registry repository through a fake git: a shell
-// script first on PATH that writes each call to a log, can hang the fetch of the head, and runs the real git for
-// the rest. The registry is reached through file://, so the tests need no network.
+// script first on PATH that writes each call to a log, can hang the fetch of the head (hang, hang-once) or every
+// fetch but the third (hang-net), can answer the fetch of the lifecycle files with success and no files
+// (blobs-noop), and runs the real git for the rest. The registry is reached through file://, so the tests need no network.
 
 const fakeGitScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_GIT_LOG"
@@ -31,6 +33,17 @@ case " $* " in
 			exec sleep 30
 		fi ;;
 	esac ;;
+*" fetch "*" --stdin "*)
+	case "$FAKE_GIT_MODE" in
+	blobs-noop) cat > /dev/null; exit 0 ;;
+	esac ;;
+esac
+case " $* " in
+*" fetch "*)
+	if [ "$FAKE_GIT_MODE" = hang-net ]; then
+		echo x >> "$FAKE_GIT_LOG.fetches"
+		[ $(wc -l < "$FAKE_GIT_LOG.fetches") -eq 3 ] || exec sleep 30
+	fi ;;
 esac
 exec "$REAL_GIT" "$@"
 `
@@ -170,16 +183,17 @@ func TestStandingFetchGetsOnlyTheLifecycleFolder(t *testing.T) {
 		calls := fakeGit(t, "")
 		dir, url, large := lifecycleRegistry(t)
 		repository := filepath.Join(t.TempDir(), "head.git")
-		if err := fetchHeadFolder(time.Minute, repository, url, lifecycle.Folder); err != nil {
+		read := gitRead{ctx: context.Background(), timeout: time.Minute, repository: repository}
+		if err := fetchHeadFolder(read, url, lifecycle.Folder); err != nil {
 			t.Fatal(err)
 		}
 		log := calls()
 		for _, want := range []string{
-			"-C " + repository + " config remote.origin.url " + url,
-			"-C " + repository + " config remote.origin.promisor true",
-			"-C " + repository + " config remote.origin.partialclonefilter blob:none",
-			"-C " + repository + " fetch -q --depth 1 --no-tags --filter=blob:none -- origin HEAD",
-			"-C " + repository + " -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin origin",
+			"--git-dir=" + repository + " config remote.origin.url " + url,
+			"--git-dir=" + repository + " config remote.origin.promisor true",
+			"--git-dir=" + repository + " config remote.origin.partialclonefilter blob:none",
+			"--git-dir=" + repository + " fetch -q --depth 1 --no-tags --filter=blob:none -- origin HEAD",
+			"--git-dir=" + repository + " -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --filter=blob:none --stdin origin",
 		} {
 			found := false
 			for _, call := range log {
@@ -277,5 +291,199 @@ func TestStandingFetchDoesNotRetryARefusal(t *testing.T) {
 				}
 			}
 		})
+	})
+}
+
+// gitAt runs git with maintenance off in the directory, with the environment of the test, and fails the test on an
+// error.
+func gitAt(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	command := exec.Command("git", slices.Concat(noMaintenance, []string{"-c", "user.name=t", "-c", "user.email=t@example.com",
+		"-c", "commit.gpgsign=false", "-C", dir}, args)...)
+	command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+// callerState is the configuration and the fetch files of a repository of the caller, to tell whether the standing
+// read changed them.
+func callerState(t *testing.T, gitDirs ...string) map[string]string {
+	t.Helper()
+	state := map[string]string{}
+	for _, dir := range gitDirs {
+		for _, name := range []string{"config", "config.worktree", "FETCH_HEAD", "shallow", "packed-refs", "objects/info/alternates"} {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err == nil {
+				state[filepath.Join(dir, name)] = string(data)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+		packs, _ := filepath.Glob(filepath.Join(dir, "objects", "pack", "*"))
+		state[filepath.Join(dir, "objects/pack")] = strings.Join(packs, "\n")
+	}
+	return state
+}
+
+func TestStandingFetchLeavesTheCallersRepository(t *testing.T) {
+	t.Run("ST-DIS-UC05-R04-T08 The standing read runs git on its own repository whatever repository and settings of git the environment names, and leaves the caller's repository as it was", func(t *testing.T) {
+		// The caller's repository, its origin and a linked worktree, as a developer has them.
+		caller := t.TempDir()
+		gitAt(t, caller, "init", "-q", "-b", "main")
+		gitAt(t, caller, "remote", "add", "origin", "https://example.invalid/mine.git")
+		writeFile(t, caller, "a.txt", "a\n", 0o644)
+		gitAt(t, caller, "add", "-A")
+		gitAt(t, caller, "commit", "-q", "-m", "a")
+		worktree := filepath.Join(t.TempDir(), "w")
+		gitAt(t, caller, "worktree", "add", "-q", "-b", "w", worktree)
+		common := filepath.Join(caller, ".git")
+		linked := filepath.Join(common, "worktrees", "w")
+		_, url, _ := lifecycleRegistry(t)
+		// git refuses file:// with protocol.file.allow=never; when stego passes the settings of the environment on
+		// to its git calls, the fetch fails.
+		blockFile := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "never"}
+		for name, environment := range map[string]map[string]string{
+			// git exports GIT_DIR to hooks and to rebase --exec in a linked worktree.
+			"a hook in a linked worktree": {"GIT_DIR": linked},
+			"a repository and its parts": {"GIT_DIR": common, "GIT_WORK_TREE": caller, "GIT_INDEX_FILE": filepath.Join(common, "index"),
+				"GIT_OBJECT_DIRECTORY": filepath.Join(common, "objects"), "GIT_COMMON_DIR": common},
+			"settings in GIT_CONFIG_COUNT":      blockFile,
+			"settings in GIT_CONFIG_PARAMETERS": {"GIT_CONFIG_PARAMETERS": "'protocol.file.allow'='never'"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				calls := fakeGit(t, "")
+				before := callerState(t, common, linked)
+				for variable, value := range environment {
+					t.Setenv(variable, value)
+				}
+				records, err := gitHeadLifecycles(url, "")
+				for variable := range environment {
+					os.Unsetenv(variable)
+				}
+				log := calls()
+				if err != nil || len(records) != 1 {
+					t.Fatalf("got %d records and %v, want the one advisory of the head", len(records), err)
+				}
+				if after := callerState(t, common, linked); !reflect.DeepEqual(after, before) {
+					t.Errorf("the read changed the caller's repository:\nbefore %q\nafter  %q", before, after)
+				}
+				if origin := gitAt(t, worktree, "config", "--get-all", "remote.origin.url"); origin != "https://example.invalid/mine.git" {
+					t.Errorf("the caller's origin is %q", origin)
+				}
+				for _, call := range log {
+					if !strings.HasPrefix(call, "--git-dir=") {
+						t.Errorf("a git call does not name its repository with --git-dir: %q", call)
+					}
+				}
+			})
+		}
+		// Each variable that git itself drops for another repository is dropped.
+		listed := strings.Fields(gitAt(t, caller, "rev-parse", "--local-env-vars"))
+		for _, variable := range listed {
+			if !slices.Contains(gitRepositoryVariables, variable) {
+				t.Errorf("git rev-parse --local-env-vars lists %s, which the standing read keeps", variable)
+			}
+		}
+	})
+}
+
+func TestStandingFetchArchivesOffline(t *testing.T) {
+	t.Run("ST-DIS-UC05-R04-T09 When the fetch of the lifecycle files gets none of them, the read fails and fetches nothing more", func(t *testing.T) {
+		calls := fakeGit(t, "blobs-noop")
+		_, url, _ := lifecycleRegistry(t)
+		trace := filepath.Join(t.TempDir(), "trace2")
+		t.Setenv("GIT_TRACE2_EVENT", trace)
+		records, err := gitHeadLifecycles(url, "")
+		if err == nil || records != nil {
+			t.Fatalf("got %d records and %v, want a failure: the blobs of the folder are missing", len(records), err)
+		}
+		if !strings.Contains(err.Error(), "reading the lifecycle files at the head of the registry "+url) {
+			t.Errorf("the error does not name the read of the lifecycle files: %v", err)
+		}
+		// Each git process writes its start to the trace; the registry answers each fetch with one upload-pack.
+		data, _ := os.ReadFile(trace)
+		sessions := 0
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, `"event":"start"`) && strings.Contains(line, "upload-pack") {
+				sessions++
+			}
+		}
+		if sessions != 1 {
+			t.Errorf("the registry answered %d fetches, want 1 (the head): a missing blob was fetched lazily\n%s", sessions, data)
+		}
+		fetches := 0
+		for _, call := range calls() {
+			if strings.Contains(" "+call+" ", " fetch ") {
+				fetches++
+			}
+		}
+		if fetches != 2 {
+			t.Errorf("stego ran %d fetches, want 2 (the head and the files)", fetches)
+		}
+	})
+}
+
+func TestStandingFetchHasOneTimeLimit(t *testing.T) {
+	t.Run("ST-DIS-UC05-R04-T10 The whole standing read stops after four deadlines of a git call and names the limit and its variable", func(t *testing.T) {
+		// The head is fetched at the third try, so the read has used two deadlines and more before the fetch of
+		// the files hangs; with each try of each call in full the read would take six deadlines.
+		calls := fakeGit(t, "hang-net")
+		t.Setenv(gitTimeoutVariable, "2s")
+		_, url, _ := lifecycleRegistry(t)
+		start := time.Now()
+		records, err := gitHeadLifecycles(url, "")
+		elapsed := time.Since(start)
+		if err == nil || records != nil {
+			t.Fatalf("got %d records and %v, want a failure", len(records), err)
+		}
+		for _, want := range []string{"fetching the lifecycle files at the head of the registry " + url,
+			"the standing read of the registry was stopped after 8s, 4 times the deadline of each git call (set STEGO_GIT_TIMEOUT to change it)"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the error does not name %q: %v", want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "tries)") {
+			t.Errorf("the read went on to the last try of the call: %v", err)
+		}
+		fetches := 0
+		for _, call := range calls() {
+			if strings.Contains(" "+call+" ", " fetch ") {
+				fetches++
+			}
+		}
+		if fetches >= 2*gitTries {
+			t.Errorf("stego ran %d fetches, all the tries of both calls", fetches)
+		}
+		if elapsed < 8*time.Second || elapsed > 20*time.Second {
+			t.Errorf("the read took %s, want the limit of 8s", elapsed)
+		}
+	})
+}
+
+func TestStandingFetchHidesThePassword(t *testing.T) {
+	t.Run("ST-DIS-UC05-R04-T11 The errors of the standing read do not show the password or token in the registry address", func(t *testing.T) {
+		fakeGit(t, "")
+		_, err := gitHeadLifecycles("https://user:s3cr3tT0ken@127.0.0.1:1/r.git", "")
+		if err == nil || strings.Contains(err.Error(), "s3cr3tT0ken") || !strings.Contains(err.Error(), "https://user:xxxxx@127.0.0.1:1/r.git") {
+			t.Fatalf("got %v, want an error with the address and no password", err)
+		}
+		for address, want := range map[string]string{
+			"https://user:s3cr3t@github.com/o/r.git":         "https://user:xxxxx@github.com/o/r.git",
+			"https://ghp_token@github.com/o/r.git":           "https://xxxxx@github.com/o/r.git",
+			"HTTP://x-access-token:t@github.com/o/r.git?a=b": "HTTP://x-access-token:xxxxx@github.com/o/r.git?a=b",
+			"ssh://git@github.com/o/r.git":                   "ssh://git@github.com/o/r.git",
+			"ssh://git:pw@github.com:22/o/r.git":             "ssh://git:xxxxx@github.com:22/o/r.git",
+			"git@github.com:o/r.git":                         "git@github.com:o/r.git",
+			"user:pw@host.example:o/r.git":                   "user:xxxxx@host.example:o/r.git",
+			"https://github.com/o/r@v1.git":                  "https://github.com/o/r@v1.git",
+			"file:///srv/registry":                           "file:///srv/registry",
+		} {
+			if got := redactedURL(address); got != want {
+				t.Errorf("redactedURL(%q) = %q, want %q", address, got, want)
+			}
+		}
 	})
 }

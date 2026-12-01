@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -181,6 +182,9 @@ const (
 	defaultGitTimeout  = 2 * time.Minute
 	// gitTries is the most tries of one git call that a transport fault or a kill stops.
 	gitTries = 3
+	// gitReadDeadlines is the time limit of the whole standing read, in deadlines of one git call: one network call
+	// may use all its tries and the rest of the read gets one deadline more (security review sec-79, F3).
+	gitReadDeadlines = gitTries + 1
 )
 
 // gitRetryPause is the pause before the second try of a git call; the pause before each later try grows by it.
@@ -231,21 +235,75 @@ func transportFault(stderr string) bool {
 	return false
 }
 
-// gitCall runs one git command in the repository, each try with a deadline of its own. It tries again, at most
+// gitRepositoryVariables are the variables of the environment that point git at a repository, its objects, its
+// index or its configuration: each one that `git rev-parse --local-env-vars` lists, and GIT_NAMESPACE and
+// GIT_INTERNAL_SUPER_PREFIX. git sets GIT_DIR for hooks and for `git rebase --exec`, so stego run from a hook in a
+// worktree would otherwise configure and fetch into the caller's repository (security review sec-79, F1).
+var gitRepositoryVariables = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+	"GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE", "GIT_INDEX_FILE",
+	"GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_COMMON_DIR",
+	"GIT_NAMESPACE", "GIT_INTERNAL_SUPER_PREFIX",
+}
+
+// gitEnvironment is the environment of each git call of the standing read: the environment of stego without the
+// variables that point git at another repository or configuration (gitRepositoryVariables, and the settings
+// GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), with prompts and the system configuration turned off.
+func gitEnvironment(offline bool) []string {
+	var environment []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(gitRepositoryVariables, name) || strings.HasPrefix(name, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	environment = append(environment, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
+	if offline {
+		environment = append(environment, "GIT_NO_LAZY_FETCH=1")
+	}
+	return environment
+}
+
+// gitRead is one standing read of the registry: the temporary repository it fetches into, the deadline of each git
+// call, and the context that ends the whole read after gitReadDeadlines deadlines.
+type gitRead struct {
+	ctx        context.Context
+	timeout    time.Duration
+	repository string
+}
+
+// overall is the error of a read that its time limit stopped.
+func (read gitRead) overall() error {
+	return fmt.Errorf("the standing read of the registry was stopped after %s, %d times the deadline of each git call (set %s to change it)",
+		time.Duration(gitReadDeadlines)*read.timeout, gitReadDeadlines, gitTimeoutVariable)
+}
+
+// call runs one git command in the repository, each try with a deadline of its own. It tries again, at most
 // gitTries times in all, when git was stopped at the deadline, died of a signal or names a fault of the transport;
-// a refusal, such as an unknown address or a missing path, stops at the first try. With offline set, git may not
-// fetch a missing object from the promisor remote.
-func gitCall(timeout time.Duration, repository string, stdin []byte, offline bool, args ...string) ([]byte, error) {
+// a refusal, such as an unknown address or a missing path, stops at the first try, and so does the end of the time
+// limit of the read. With offline set, git may not fetch a missing object from the promisor remote.
+func (read gitRead) call(stdin []byte, offline bool, args ...string) ([]byte, error) {
 	var last error
 	for try := 1; try <= gitTries; try++ {
 		if try > 1 {
-			time.Sleep(time.Duration(try-1) * gitRetryPause)
+			pause := time.NewTimer(time.Duration(try-1) * gitRetryPause)
+			select {
+			case <-read.ctx.Done():
+				pause.Stop()
+				return nil, fmt.Errorf("%w: %w", read.overall(), last)
+			case <-pause.C:
+			}
 		}
-		output, again, err := gitTry(timeout, repository, stdin, offline, args)
+		output, again, err := read.try(stdin, offline, args)
 		if err == nil {
 			return output, nil
 		}
 		last = err
+		if read.ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: %w", read.overall(), err)
+		}
 		if !again {
 			return nil, err
 		}
@@ -253,15 +311,14 @@ func gitCall(timeout time.Duration, repository string, stdin []byte, offline boo
 	return nil, fmt.Errorf("%w (%d tries)", last, gitTries)
 }
 
-// gitTry runs git once and tells whether a failure may pass on a later try.
-func gitTry(timeout time.Duration, repository string, stdin []byte, offline bool, args []string) ([]byte, bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// try runs git once on the repository, named by --git-dir and with the environment of gitEnvironment, and tells
+// whether a failure may pass on a later try.
+func (read gitRead) try(stdin []byte, offline bool, args []string) ([]byte, bool, error) {
+	ctx, cancel := context.WithTimeout(read.ctx, read.timeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, "git", append([]string{"-C", repository}, args...)...)
-	command.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
-	if offline {
-		command.Env = append(command.Env, "GIT_NO_LAZY_FETCH=1")
-	}
+	command := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + read.repository}, args...)...)
+	command.Dir = filepath.Dir(read.repository)
+	command.Env = gitEnvironment(offline)
 	// A helper that git starts can keep the output open after git is stopped; the wait for it ends here.
 	command.WaitDelay = 10 * time.Second
 	if stdin != nil {
@@ -274,34 +331,63 @@ func gitTry(timeout time.Duration, repository string, stdin []byte, offline bool
 		return output, false, nil
 	}
 	text := strings.TrimSpace(stderr.String())
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if read.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, true, fmt.Errorf("git %s was stopped after %s, the deadline of each git call (set %s to change it): %v: %s",
-			args[0], timeout, gitTimeoutVariable, err, text)
+			args[0], read.timeout, gitTimeoutVariable, err, text)
 	}
 	var exit *exec.ExitError
 	killed := errors.As(err, &exit) && !exit.Exited()
 	return nil, killed || transportFault(text), fmt.Errorf("git %s: %v: %s", args[0], err, text)
 }
 
+// redactedURL is the registry address with the password of its user, or the token that an HTTP address gives as
+// its user, replaced by xxxxx, for the texts of stego's errors (security review sec-79, F4). It reads URLs
+// (scheme://user:password@host/path) and the scp-like form (user:password@host:path).
+func redactedURL(address string) string {
+	scheme, rest, found := strings.Cut(address, "://")
+	if !found {
+		scheme, rest = "", address
+	}
+	authority := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority = rest[:end]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return address
+	}
+	user, _, password := strings.Cut(authority[:at], ":")
+	switch scheme = strings.ToLower(scheme); {
+	case password:
+		user += ":xxxxx"
+	case scheme == "http" || scheme == "https" || strings.HasSuffix(scheme, "+http") || strings.HasSuffix(scheme, "+https"):
+		user = "xxxxx"
+	}
+	if found {
+		return address[:len(address)-len(rest)] + user + rest[at:]
+	}
+	return user + rest[at:]
+}
+
 // fetchHeadFolder fetches into the repository the head commit of the registry and only the files of the folder
 // at it: a shallow partial fetch from the promisor remote origin gets the commit and its trees, and one more fetch
-// gets the blobs of the folder. Each network call gets the retries of gitCall.
-func fetchHeadFolder(timeout time.Duration, repository, url, folder string) error {
-	if _, err := gitCall(timeout, filepath.Dir(repository), nil, true, "init", "-q", "--bare", repository); err != nil {
+// gets the blobs of the folder. Each network call gets the retries of gitRead.call.
+func fetchHeadFolder(read gitRead, url, folder string) error {
+	if _, err := read.call(nil, true, "init", "-q", "--bare"); err != nil {
 		return err
 	}
 	for _, setting := range [][2]string{{"remote.origin.url", url}, {"remote.origin.promisor", "true"},
 		{"remote.origin.partialclonefilter", "blob:none"}} {
-		if _, err := gitCall(timeout, repository, nil, true, "config", setting[0], setting[1]); err != nil {
+		if _, err := read.call(nil, true, "config", setting[0], setting[1]); err != nil {
 			return err
 		}
 	}
 	// "--" ends the options; an address that starts with "-" is refused before git runs.
-	if _, err := gitCall(timeout, repository, nil, false, "fetch", "-q", "--depth", "1", "--no-tags",
+	if _, err := read.call(nil, false, "fetch", "-q", "--depth", "1", "--no-tags",
 		"--filter=blob:none", "--", "origin", "HEAD"); err != nil {
-		return fmt.Errorf("fetching the head of the registry %s: %w", url, err)
+		return fmt.Errorf("fetching the head of the registry %s: %w", redactedURL(url), err)
 	}
-	listing, err := gitCall(timeout, repository, nil, true, "ls-tree", "-r", "FETCH_HEAD", "--", folder+"/")
+	listing, err := read.call(nil, true, "ls-tree", "-r", "FETCH_HEAD", "--", folder+"/")
 	if err != nil {
 		return err
 	}
@@ -312,14 +398,14 @@ func fetchHeadFolder(timeout time.Duration, repository, url, folder string) erro
 		}
 	}
 	if len(bytes.TrimSpace(listing)) == 0 {
-		return fmt.Errorf("%w at the head of the registry %s", lifecycle.ErrNoFolder, url)
+		return fmt.Errorf("%w at the head of the registry %s", lifecycle.ErrNoFolder, redactedURL(url))
 	}
 	if blobs.Len() == 0 {
 		return nil
 	}
-	if _, err := gitCall(timeout, repository, blobs.Bytes(), false, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q",
+	if _, err := read.call(blobs.Bytes(), false, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q",
 		"--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"); err != nil {
-		return fmt.Errorf("fetching the lifecycle files at the head of the registry %s: %w", url, err)
+		return fmt.Errorf("fetching the lifecycle files at the head of the registry %s: %w", redactedURL(url), err)
 	}
 	return nil
 }
@@ -328,7 +414,7 @@ func fetchHeadFolder(timeout time.Duration, repository, url, folder string) erro
 // a temporary repository and reads the lifecycle records from them.
 func gitHeadLifecycles(url, subfolder string) ([]lifecycle.Lifecycle, error) {
 	if strings.HasPrefix(url, "-") {
-		return nil, fmt.Errorf("the registry address %q starts with \"-\", which git would read as an option", url)
+		return nil, fmt.Errorf("the registry address %q starts with \"-\", which git would read as an option", redactedURL(url))
 	}
 	timeout, err := gitTimeout()
 	if err != nil {
@@ -339,20 +425,23 @@ func gitHeadLifecycles(url, subfolder string) ([]lifecycle.Lifecycle, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(temporary)
-	repository := filepath.Join(temporary, "head.git")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(gitReadDeadlines)*timeout)
+	defer cancel()
+	read := gitRead{ctx: ctx, timeout: timeout, repository: filepath.Join(temporary, "head.git")}
 	folder := lifecycle.Folder
 	if subfolder != "" {
 		folder = path.Join(subfolder, lifecycle.Folder)
 	}
-	if err := fetchHeadFolder(timeout, repository, url, folder); err != nil {
+	if err := fetchHeadFolder(read, url, folder); err != nil {
 		return nil, err
 	}
 	extract := filepath.Join(temporary, "head")
 	store := lifecycle.NewStore(extract)
-	// The archive of the folder's own tree reads only the blobs of the folder, which are local now.
-	archive, err := gitCall(timeout, repository, nil, true, "archive", "--format=tar", "--prefix="+folder+"/", "FETCH_HEAD:"+folder)
+	// The archive of the folder's own tree reads only the blobs of the folder, which are local now; offline, a blob
+	// that the fetch did not get fails the read and is not fetched again.
+	archive, err := read.call(nil, true, "archive", "--format=tar", "--prefix="+folder+"/", "FETCH_HEAD:"+folder)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading the lifecycle files at the head of the registry %s: %w", redactedURL(url), err)
 	}
 	if err := os.MkdirAll(store.Dir(), 0o700); err != nil {
 		return nil, err
