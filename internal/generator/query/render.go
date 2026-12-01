@@ -191,13 +191,11 @@ func renderSpec(w *writer, e *entity, load string) {
 	v := e.value
 	columns := make([]string, 0, len(v.Fields))
 	var sensitive, typed []string
-	pii := false
 	for _, f := range v.Fields {
 		columns = append(columns, strconv.Quote(f.Column))
 		typed = append(typed, strconv.Quote(f.Column)+": query."+columnType(f))
 		switch f.Sensitivity {
 		case "pii":
-			pii = true
 			sensitive = append(sensitive, strconv.Quote(f.Column)+": audit.PII")
 		case "secret":
 			sensitive = append(sensitive, strconv.Quote(f.Column)+": audit.Secret")
@@ -237,11 +235,22 @@ func renderSpec(w *writer, e *entity, load string) {
 	if len(unsearched) > 0 {
 		w.p("Unsearched: []string{%s},", strings.Join(unsearched, ", "))
 	}
-	if pii {
-		// The read audit of an entity with a pii field converts each column by its declared type, so a jsonb column
-		// is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11).
-		w.p("Types: map[string]query.ColumnType{%s},", strings.Join(typed, ", "))
+	// A public string field in the search with a prefix index keeps a lower-case copy, which a prefix condition of
+	// a list reads (ST-SUP-RC01-OC55, ST-SUP-RP11-LC25); the runtime takes a prefix condition on no other column.
+	var prefixed []string
+	for _, f := range v.Entity.Fields {
+		if e.prefixed != nil && f.Type == types.FieldTypeString && f.Public() && !f.Unsearched() && e.prefixed(v.Entity.Name, f.Name) {
+			prefixed = append(prefixed, strconv.Quote(f.ColumnName()))
+		}
 	}
+	if len(prefixed) > 0 {
+		w.p("Prefixed: []string{%s},", strings.Join(prefixed, ", "))
+	}
+	// Each entity declares the type of each column. The read audit of an entity with a pii field converts each column
+	// by it, so a jsonb column is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11),
+	// and the runtime takes a prefix condition of a filter only on a column of the type text (ST-SUP-RP11-LC25;
+	// security review sec-73, L1), so every entity has them from query 1.11.0.
+	w.p("Types: map[string]query.ColumnType{%s},", strings.Join(typed, ", "))
 	w.p("}, %s))\n", load)
 }
 
@@ -772,8 +781,9 @@ func pointerFields(v *capability.Value) {
 //
 // filtered gives, by entity name, the fields that the caller's lists filter on by themselves (the scope and the
 // implicit fields of a collection): a field out of the search among them stays out of the unsearched set of the
-// entity's Spec (ST-SUP-RP11-LC24).
-func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool) ([]byte, error) {
+// entity's Spec (ST-SUP-RP11-LC24). prefixed tells whether a field has a prefix index (gen.Context.PrefixIndexed),
+// whose column the Spec names in Prefixed (ST-SUP-RC01-OC55); nil names none.
+func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool) ([]byte, error) {
 	declared := map[string]types.Entity{}
 	for _, e := range entities {
 		declared[e.Name] = e
@@ -787,6 +797,7 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 		}
 		e.value.GoType = e.value.Entity.Name + "View"
 		e.filtered = filtered[name]
+		e.prefixed = prefixed
 		e.variable = capability.LowerFirst(e.value.GoType) + "Entity"
 		pointerFields(&e.value)
 	}

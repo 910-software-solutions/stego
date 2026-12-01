@@ -341,6 +341,9 @@ type fixture struct {
 	// While it is pending, a request with Authz-Revocation-After and wait=0 answers 404, as the read that the API
 	// runs before the grants of the write exist does (decision ST-SUP-Q238).
 	revocationState string
+	// revocationID, when set, is the id that the status route answers in place of the id of its path, as an answer
+	// for another revocation (security review of PR #63, I6).
+	revocationID string
 	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
 	// line, and not with a timeout of the package.
 	done chan struct{}
@@ -356,12 +359,15 @@ func setup(t *testing.T) *fixture {
 		f.requests = append(f.requests, r.Header.Clone())
 		f.paths = append(f.paths, r.URL.RequestURI())
 		status := f.status
-		hold, held, revocationLocation, revocationState := f.hold, f.held, f.revocationLocation, f.revocationState
+		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
 		f.mu.Unlock()
 		if id, ok := strings.CutPrefix(r.URL.Path, "/authz/revocations/"); ok {
 			if revocationState == "" {
 				http.Error(w, "not found", 404)
 				return
+			}
+			if revocationID != "" {
+				id = revocationID
 			}
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"id":"`+id+`","state":"`+revocationState+`"}`)
