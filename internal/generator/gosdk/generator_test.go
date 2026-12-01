@@ -50,6 +50,22 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Widget'}
         '404': {description: Missing}
+  /keyed:
+    post:
+      operationId: createKeyed
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Widget'}
+      responses:
+        '201':
+          description: Widget
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Widget'}
   /uuid/{id}:
     get:
       operationId: getWithBodyUUID
@@ -288,7 +304,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 					passed[event.Test] = true
 				}
 			}
-			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestNullableExchange"} {
+			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"} {
 				if !passed[name] {
 					t.Fatal("missing generated SDK test result:", name)
 				}
@@ -300,11 +316,19 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 }
 
 const runtimeTest = `package sdk
-import("context";"crypto/tls";"encoding/pem";"errors";"math";"net/http";"net/http/httptest";"os";"path/filepath";"strconv";"strings";"testing";"time")
+import("context";"crypto/tls";"encoding/pem";"errors";"math";"net/http";"net/http/httptest";"os";"path/filepath";"strconv";"strings";"sync";"testing";"time")
 func TestHTTPSAndStatus(t *testing.T){
  t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT","")
+ // keyed holds the Idempotency-Key values of each request to /keyed, in order (ST-SUP-RC06-OC10-T01).
+ var keyedMu sync.Mutex;var keyed [][]string
  server:=httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
   if r.Header.Get("Authorization")!="Bearer private-token"{t.Error("token missing")}
+  if r.URL.Path=="/keyed"{
+   keyedMu.Lock();keyed=append(keyed,r.Header.Values("Idempotency-Key"));keyedMu.Unlock()
+   if r.Method!=http.MethodPost{t.Error("the keyed call is not a POST")}
+   if r.Header.Get("Idempotency-Key")=="key-unavailable"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"unavailable\"}"));return}
+   w.Header().Set("Content-Type","application/json");w.WriteHeader(201);w.Write([]byte("{\"id\":\"one\",\"name\":\"Widget\"}"));return
+  }
   if r.URL.Path!="/widgets/one"&&r.URL.Path!="/prefix/widgets/one"&&!strings.HasPrefix(r.URL.Path,"/widgets/"){t.Error("unexpected API path")}
   if r.URL.Path=="/widgets/missing"{w.WriteHeader(404);return}
   if r.URL.Path=="/widgets/pending"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation","pending");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"revocation_pending\"}"));return}
@@ -348,6 +372,17 @@ func TestHTTPSAndStatus(t *testing.T){
   held:=0;for held<17&&prefix.acquire(context.Background())==nil{held++}
   for i:=0;i<held;i++{prefix.release()}
   if held!=16{t.Fatal("SDK client did not refuse the seventeenth active call",held)}
+ })
+ t.Run("ST-SUP-RC06-OC10-T01 The client sends the idempotency key that its caller gives",func(t *testing.T){
+  taken:=func()[][]string{keyedMu.Lock();defer keyedMu.Unlock();out:=keyed;keyed=nil;return out}
+  taken()
+  got,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-K1"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
+  if err!=nil||got.StatusCode()!=201{t.Fatal("the keyed create failed",err)}
+  if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-K1"{t.Fatalf("the client sent the keys %q, want one request with exactly the caller's key key-K1",sent)}
+  // A 503 is the caller's to retry with its key: the client sends the request once.
+  again,err:=client.CreateKeyedWithResponse(context.Background(),&CreateKeyedParams{IdempotencyKey:"key-unavailable"},CreateKeyedJSONRequestBody{Id:"one",Name:"Widget"})
+  if err!=nil||again.StatusCode()!=503{t.Fatal("the client lost the 503",err)}
+  if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-unavailable"{t.Fatalf("the client sent %q for an answer 503, want one request with the caller's key and no retry of its own",sent)}
  })
  t.Run("ST-SUP-RC06-OC11-T01 RevocationPending tells the answer 503 revocation_pending and its retry time from another 503",func(t *testing.T){
   got,err:=client.GetWidgetWithResponse(context.Background(),"pending");if err!=nil||got.StatusCode()!=503{t.Fatal("SDK lost the 503",err)}
