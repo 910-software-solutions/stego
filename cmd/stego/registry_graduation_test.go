@@ -946,10 +946,64 @@ func TestRegistryQualityBarHistory(t *testing.T) {
 		git(t, f.root, "merge", "-q", "--no-ff", "-m", "merge", "side")
 		f.pinnedRuns(t, true)[0].accepted(t)
 	})
-	t.Run("ST-SUP-UC05-R04-T19 A component named ga-before-the-bar is refused, since its evidence file would be the list", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T19 A component named ga-before-the-bar, in any case, is refused, since its evidence file would be the list", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.putFiles(t, map[string]string{"components/ga-before-the-bar/component.yaml": strings.Replace(strings.Replace(betaXComponent(), "name: beta-x", "name: ga-before-the-bar", 1), "internal/betax", "internal/gabar", 1)})
 		f.pinnedRefused(t, true, "the component name ga-before-the-bar is reserved", "evidence/ga-before-the-bar.yaml")
+		// In another case: on a case-insensitive file system its evidence file would be the list too.
+		f.putFiles(t, map[string]string{"components/ga-before-the-bar": ""})
+		f.putFiles(t, map[string]string{"components/GA-Before-The-Bar/component.yaml": strings.Replace(strings.Replace(betaXComponent(), "name: beta-x", "name: GA-Before-The-Bar", 1), "internal/betax", "internal/gabar", 1)})
+		f.pinnedRefused(t, true, "the component name GA-Before-The-Bar is reserved", "evidence/ga-before-the-bar.yaml")
+	})
+	t.Run("ST-SUP-UC05-R04-T20 Evidence removed in one commit and created again with the list in the next is refused", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		held := commitRegistry(t, f.root, nil)
+		kept := f.filesOf(t, "evidence")
+		commitRegistry(t, f.root, map[string]string{"evidence": ""})
+		f.putFiles(t, kept)
+		f.listGABeforeTheBar(t)
+		f.pinnedRefused(t, true, "the commit "+held+" holds evidence/beta-x.yaml without evidence/ga-before-the-bar.yaml")
+	})
+	t.Run("ST-SUP-UC05-R04-T21 A folder named ga-before-the-bar.yaml does not count as the list", func(t *testing.T) {
+		// The evidence folder without the list, then a folder of the list's name, then the list.
+		f := newGraduationFixture(t, "beta-x-port")
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		commitRegistry(t, f.root, nil)
+		commitRegistry(t, f.root, map[string]string{"evidence/ga-before-the-bar.yaml/x.txt": "x\n"})
+		f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": ""})
+		f.listGABeforeTheBar(t)
+		f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml", "the list of the ga components before the bar is created in the commit that first creates the evidence folder, or never")
+		// The list created with the evidence folder, replaced by a folder of its name, and created again: the parent
+		// that holds the folder holds evidence without the list.
+		g := newGraduationFixture(t, "beta-x-port")
+		g.listGABeforeTheBar(t)
+		g.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		commitRegistry(t, g.root, nil)
+		g.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": ""})
+		commitRegistry(t, g.root, map[string]string{"evidence/ga-before-the-bar.yaml/x.txt": "x\n"})
+		g.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": ""})
+		g.listGABeforeTheBar(t)
+		g.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
+	})
+	t.Run("ST-SUP-UC05-R04-T22 A symbolic link named ga-before-the-bar.yaml does not count as the list", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.listGABeforeTheBar(t)
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		commitRegistry(t, f.root, nil)
+		list := filepath.Join(f.root, "evidence", "ga-before-the-bar.yaml")
+		if err := os.Remove(list); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("beta-x.yaml", list); err != nil {
+			t.Fatal(err)
+		}
+		commitRegistry(t, f.root, nil)
+		if err := os.Remove(list); err != nil {
+			t.Fatal(err)
+		}
+		f.listGABeforeTheBar(t)
+		f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
 	})
 }
 

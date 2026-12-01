@@ -498,6 +498,9 @@ type historyFile struct {
 	// parent of that commit that does not hold the list already held a file under the evidence folder (sec-80b B2,
 	// sec-80c C1).
 	evidenceBefore bool
+	// withoutList is set for a file under the evidence folder, other than the list, at a commit that does not hold
+	// the list as a regular file (sec-80d D1).
+	withoutList bool
 }
 
 // sourceHistory reads, from the history of the commit a source is pinned at, each version of each file under the
@@ -505,9 +508,11 @@ type historyFile struct {
 // version that arrived by a rename or a copy is read as added (sec-80b B3). Every parent of a merge is followed
 // (--full-history) and a merge is compared with each of its parents (-m), so neither a merge that keeps one side
 // (git merge -s ours) nor a file that a merge adds by itself hides a version (sec-80c C1). For the list of the ga
-// components before the bar at a commit that added it, it reads whether a parent of that commit that does not hold
-// the list held a file under the evidence folder: a branch that created the folder with the list stays accepted
-// when it is merged into a line that had no evidence.
+// components before the bar at a commit that added it, or turned a link into it (status T), it reads whether a
+// parent of that commit that does not hold the list as a regular file held a file under the evidence folder: a
+// branch that created the folder with the list stays accepted when it is merged into a line that had no evidence.
+// For every other file under the evidence folder it reads whether its commit holds the list as a regular file (a
+// folder or a symbolic link of that name does not count, sec-80d D2).
 func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 	gitCommand := func(args ...string) ([]byte, error) {
 		command := exec.Command("git", append([]string{"-c", "log.showSignature=false"}, args...)...)
@@ -520,13 +525,28 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 		}
 		return output, nil
 	}
-	log, err := gitCommand(append([]string{"log", "--relative", "--no-renames", "--full-history", "-m", "--format=commit %H", "--name-status", "--diff-filter=AM", source.Commit, "--"}, folders...)...)
+	log, err := gitCommand(append([]string{"log", "--relative", "--no-renames", "--full-history", "-m", "--format=commit %H", "--name-status", "--diff-filter=AMT", source.Commit, "--"}, folders...)...)
 	if err != nil {
 		return nil, err
 	}
 	var history []historyFile
 	before := map[string]bool{}
 	list := path.Join(EvidenceFolder, GABeforeTheBarFile)
+	lists := map[string]bool{}
+	// holdsList tells whether a commit holds the list as a regular file: not a folder of that name and not a
+	// symbolic link (sec-80d D2).
+	holdsList := func(commit string) (bool, error) {
+		if held, read := lists[commit]; read {
+			return held, nil
+		}
+		entry, err := gitCommand("ls-tree", commit, "--", list)
+		if err != nil {
+			return false, err
+		}
+		mode, _, _ := strings.Cut(string(entry), " ")
+		lists[commit] = mode == "100644" || mode == "100755"
+		return lists[commit], nil
+	}
 	commit := ""
 	for _, line := range strings.Split(string(log), "\n") {
 		if after, found := strings.CutPrefix(line, "commit "); found {
@@ -542,7 +562,7 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 			return nil, err
 		}
 		entry := historyFile{commit: commit, file: file, data: data}
-		if status == "A" && file == list {
+		if (status == "A" || status == "T") && file == list {
 			if _, read := before[commit]; !read {
 				parents, err := gitCommand("rev-list", "--parents", "-n", "1", commit)
 				if err != nil {
@@ -550,11 +570,11 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 				}
 				before[commit] = false
 				for _, parent := range strings.Fields(string(parents))[1:] {
-					listed, err := gitCommand("ls-tree", "--name-only", parent, "--", list)
+					listed, err := holdsList(parent)
 					if err != nil {
 						return nil, err
 					}
-					if len(bytes.TrimSpace(listed)) > 0 {
+					if listed {
 						continue
 					}
 					held, err := gitCommand("ls-tree", "-r", "--name-only", parent, "--", EvidenceFolder)
@@ -566,6 +586,13 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 			}
 			entry.evidenceBefore = before[commit]
 		}
+		if path.Dir(file) == EvidenceFolder && file != list {
+			listed, err := holdsList(commit)
+			if err != nil {
+				return nil, err
+			}
+			entry.withoutList = !listed
+		}
 		history = append(history, entry)
 	}
 	return history, nil
@@ -575,7 +602,9 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 // each piece an earlier commit recorded for a component is still its piece at the same place, the list of the ga
 // components that were ga before the bar holds no name that an earlier list did not, and each port definition an
 // earlier commit held is the same, byte for byte. The list is created in the commit that first creates the evidence
-// folder, or never, and once committed it is not removed: it ends as components: [] (sec-80b B1, B2). Evidence and
+// folder, or never, and once committed it is not removed: it ends as components: [] (sec-80b B1, B2). When the pin
+// holds the list, every commit of the history that adds or changes a file under the evidence folder holds the list
+// as a regular file too (sec-80d D1), so removing the folder and creating it again with the list is refused. Evidence and
 // the list are compared with the files of the source itself, the index-th source of r.
 func keepsEvidenceHistory(r *Registry, index int, source Source, history []historyFile) error {
 	files := r.captured[index].files
@@ -603,6 +632,9 @@ func keepsEvidenceHistory(r *Registry, index int, source Source, history []histo
 				}
 			}
 		case path.Dir(earlier.file) == EvidenceFolder:
+			if _, listed := files[path.Join(EvidenceFolder, GABeforeTheBarFile)]; listed && earlier.withoutList {
+				return fmt.Errorf("registry source %s: the commit %s holds %s without %s/%s; the list of the ga components before the bar is created in the commit that first creates the evidence folder, or never", source.Name, earlier.commit, earlier.file, EvidenceFolder, GABeforeTheBarFile)
+			}
 			name := strings.TrimSuffix(path.Base(earlier.file), ".yaml")
 			before, err := parser.ParseKind(earlier.data, earlier.file, "evidence", func(record *EvidenceRecord) string { return record.Kind })
 			if err != nil || before.Component != name {
