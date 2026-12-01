@@ -1022,3 +1022,133 @@ func TestRoleAutocommit(t *testing.T) {
 		}
 	})
 }
+
+// runtimeLogin gives the runtime role a login with a password of this run and returns a connection to the database
+// of admin that logs in as it, as the service does.
+func runtimeLogin(t *testing.T, admin *sql.DB) *sql.DB {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(os.Getenv("STEGO_TEST_POSTGRES_DSN"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.QueryRow("SELECT pg_catalog.current_database()").Scan(&cfg.Database); err != nil {
+		t.Fatal(err)
+	}
+	password := uuid.NewString()
+	if _, err := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " WITH LOGIN PASSWORD '" + password + "'"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.User, cfg.Password = tenancy.RuntimeRole, password
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// seed writes one Widget and one Order for each of the tenants as the administrator, who bypasses row-level
+// security; the foreign keys are off for the session, so no tenant list is needed.
+func seed(t *testing.T, admin *sql.DB, tenants ...string) {
+	t.Helper()
+	conn, err := admin.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, "SET session_replication_role = replica"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(ctx, "RESET session_replication_role")
+	for _, tenant := range tenants {
+		widget := uuid.NewString()
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."widgets" (tenant_id, id, name) VALUES ($1, $2, $3)`, tenant, widget, "w-"+tenant); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."orders" (tenant_id, id, number, widget_id) VALUES ($1, $2, $3, $4)`, tenant, uuid.NewString(), "o-"+tenant, widget); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestIsolation runs the isolation suite that the tenancy component emits (ST-SUP-RC27-OC08) on a database with the
+// rows of three tenants, as the runtime role, and again after a test change breaks one owned table.
+func TestIsolation(t *testing.T) {
+	admin := migrated(t)
+	seed(t, admin, "tenant-a", "tenant-b", "tenant-c")
+	runtime := runtimeLogin(t, admin)
+	ctx := context.Background()
+
+	t.Run("ST-SUP-RC27-OC08-T01 The emitted isolation suite runs as the runtime role", func(t *testing.T) {
+		report, err := tenancy.Isolation(ctx, runtime)
+		if err != nil {
+			t.Fatalf("the suite fails on the migrated schema: %v", err)
+		}
+		if report.SessionUser != tenancy.RuntimeRole || report.CurrentUser != tenancy.RuntimeRole || report.Superuser || report.BypassRLS {
+			t.Errorf("the suite ran as session %s, current %s, superuser %v, bypassrls %v; want the runtime role %s, no superuser", report.SessionUser, report.CurrentUser, report.Superuser, report.BypassRLS, tenancy.RuntimeRole)
+		}
+		if strings.Join(report.Tables, ",") != strings.Join(owned, ",") {
+			t.Errorf("the suite checked the tables %v, want every owned table %v", report.Tables, owned)
+		}
+		// As the administrator, a superuser that bypasses row-level security, the suite refuses before it reads a table.
+		report, err = tenancy.Isolation(ctx, admin)
+		if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 {
+			t.Errorf("the suite run as the superuser %s is not refused before a table: %v, tables %v", report.SessionUser, err, report.Tables)
+		}
+		// A runtime role that was given SUPERUSER or BYPASSRLS is refused too: row-level security does not hold for it.
+		for _, attribute := range []string{"SUPERUSER", "BYPASSRLS"} {
+			if _, err := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " " + attribute); err != nil {
+				t.Fatal(err)
+			}
+			report, err = tenancy.Isolation(ctx, runtime)
+			if _, undo := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " NO" + attribute); undo != nil {
+				t.Fatal(undo)
+			}
+			if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 {
+				t.Errorf("the suite run as the runtime role with %s is not refused before a table: %v, tables %v", attribute, err, report.Tables)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC08-T02 The isolation suite fails when one owned table leaks a cross-tenant read", func(t *testing.T) {
+		if _, err := tenancy.Isolation(ctx, runtime); err != nil {
+			t.Fatalf("the suite fails on the correct schema: %v", err)
+		}
+		if _, err := admin.Exec(`ALTER TABLE public."orders" DISABLE ROW LEVEL SECURITY`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := admin.Exec(`ALTER TABLE public."orders" ENABLE ROW LEVEL SECURITY`); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		_, err := tenancy.Isolation(ctx, runtime)
+		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table orders: a cross-tenant read returned 3 rows") {
+			t.Fatalf("the suite does not name the read leak of orders: %v", err)
+		}
+		if strings.Contains(err.Error(), "table widgets") {
+			t.Errorf("the suite names widgets, which keeps its rows apart: %v", err)
+		}
+	})
+
+	t.Run("ST-SUP-RC27-OC08-T03 The isolation suite fails when one owned table admits a cross-tenant insert", func(t *testing.T) {
+		policy := func(check string) {
+			t.Helper()
+			for _, statement := range []string{
+				`DROP POLICY stego_tenant ON public."widgets"`,
+				`CREATE POLICY stego_tenant ON public."widgets" USING (tenant_id = pg_catalog.current_setting('app.tenant', true)) WITH CHECK (` + check + `)`,
+			} {
+				if _, err := admin.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		policy("true")
+		defer policy("tenant_id = pg_catalog.current_setting('app.tenant', true)")
+		_, err := tenancy.Isolation(ctx, runtime)
+		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert") {
+			t.Fatalf("the suite does not name the insert of widgets: %v", err)
+		}
+		if strings.Contains(err.Error(), "table orders") || strings.Contains(err.Error(), "cross-tenant read") {
+			t.Errorf("the suite names another fault than the insert of widgets: %v", err)
+		}
+	})
+}

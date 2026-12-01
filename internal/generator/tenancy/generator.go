@@ -84,7 +84,8 @@ func checkPrefix(prefix string) error {
 }
 
 // Generate emits the row-level security migration as Go text that the PostgreSQL adapter registers in its ledger
-// and as a SQL file, and the role migration as a SQL file for the database administrator.
+// and as a SQL file, the role migration as a SQL file for the database administrator, and the isolation suite that
+// runs as the runtime role (isolation.go, ST-SUP-RC27-OC08).
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, nil, err
@@ -145,8 +146,13 @@ const Roles = %q
 	if err != nil {
 		return nil, nil, fmt.Errorf("formatting the tenancy package: %w", err)
 	}
+	isolation, err := isolationSource(ctx, ctx.Tenancy.Key)
+	if err != nil {
+		return nil, nil, err
+	}
 	files := []gen.File{
 		{Path: path.Join(ns, "row_security.go"), Content: formatted},
+		{Path: path.Join(ns, "isolation.go"), Content: isolation},
 		{Path: path.Join(ns, "migrations/row_security.sql"), Content: []byte(security)},
 		{Path: path.Join(ns, "migrations/roles.sql"), Content: []byte(roleText)},
 	}

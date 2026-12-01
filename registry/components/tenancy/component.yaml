@@ -1,3 +1,5 @@
+# Version 1.6.0 emits the isolation suite Isolation (isolation.go), which runs as the runtime role and asserts for each
+# owned table that a cross-tenant read sees no row and a cross-tenant insert is refused (ST-SUP-RC27-OC08).
 # Version 1.5.0 relates the tenant resource to the service-level resource of the tenant at Provision, when the schema
 # declares the relation service on the type tenant, and deletes it at Retire (ST-SUP-RC27-OC18).
 # Version 1.4.0 answers an unknown route 404 before the tenant check, deletes the tuples of a retired tenant, serves
@@ -6,7 +8,7 @@
 # and audited, and the tenant check of every other request (ST-SUP-RC27-OC09 to ST-SUP-RC27-OC12).
 kind: component
 name: tenancy
-version: 1.5.0
+version: 1.6.0
 stage: ga
 output_namespace: internal/tenancy
 
