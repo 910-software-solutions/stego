@@ -6,6 +6,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/910-software-solutions/stego/internal/compiler"
+	"github.com/910-software-solutions/stego/internal/registry"
 )
 
 // The registry authoring commands stego registry define-port (ST-SUP-UC07), stego registry evidence and stego
@@ -46,9 +51,9 @@ func (f *authoringFixture) definePortDraft(t *testing.T, name, text string) comp
 	return f.runAuthoring(t, f.root, nil, "registry", "define-port", folder)
 }
 
-// recordEvidencePiece writes the evidence text to a file outside the checkout and runs stego registry evidence for
-// the component with the kind.
-func (f *authoringFixture) recordEvidencePiece(t *testing.T, component, kind, text string) composeRun {
+// recordEvidenceText writes the evidence text, as it is, to a file outside the checkout and runs stego registry
+// evidence for the component with the kind.
+func (f *authoringFixture) recordEvidenceText(t *testing.T, component, kind, text string) composeRun {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), kind+".yaml")
 	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
@@ -57,31 +62,66 @@ func (f *authoringFixture) recordEvidencePiece(t *testing.T, component, kind, te
 	return f.runAuthoring(t, f.root, nil, "registry", "evidence", component, "--kind", kind, "--file", file)
 }
 
+// recordEvidencePiece records the evidence text with the digests it was made at, the current digest of the
+// component (component_digest) and, for a reference comparison, of its contract set (contract_set_digest), stated
+// first, as a reviewer copies them from the checkout under review (sec-80 F3).
+func (f *authoringFixture) recordEvidencePiece(t *testing.T, component, kind, text string) composeRun {
+	t.Helper()
+	digest, contractSet := evidenceDigests(t, f.root, component)
+	stamp := "component_digest: " + digest + "\n"
+	if kind == "reference-comparison" {
+		stamp += "contract_set_digest: " + contractSet + "\n"
+	}
+	return f.recordEvidenceText(t, component, kind, stamp+text)
+}
+
+// evidenceDigests gives the current digest of the component in the checkout (compiler.ComponentDigest) and the
+// current digest of its contract set, as stego registry evidence takes them.
+func evidenceDigests(t *testing.T, root, component string) (string, string) {
+	t.Helper()
+	reg, err := registry.LoadDirectories(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := compiler.ComponentDigest(reg.InputFiles(), component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest, reg.ContractSetDigest(component)
+}
+
 // barEvidence is the evidence text of each piece of the quality bar that the tests record, by kind; the conformance
 // pass is for the port its key names after "conformance:".
 var barEvidence = map[string]string{
-	"security-review": "reviewer: security-board\nresult: no finding above low\n",
-	"design-review":   "reviewer: design-board\nresult: accepted\n",
-	"benchmark": "figures:\n  - {reference: ref-1, metric: latency, value: 10, unit: ms, better: lower}\n" +
+	"security-review": "reviewer: security-board\nresult: pass\n",
+	"design-review":   "reviewer: design-board\nresult: pass\n",
+	"benchmark": "result: pass\nfigures:\n  - {reference: ref-1, metric: latency, value: 10, unit: ms, better: lower}\n" +
 		"  - {reference: ref-2, metric: throughput, value: 500, unit: requests per second, better: higher}\n",
-	"reference-comparison": "references: [ref-1, ref-2]\npromises:\n  - {reference: ref-1, promise: reads its own writes, verdict: adopted, contract: contracts/beta-x.yaml}\n" +
+	"reference-comparison": "result: pass\nreferences: [ref-1, ref-2]\npromises:\n  - {reference: ref-1, promise: reads its own writes, verdict: adopted, contract: contracts/beta-x.yaml}\n" +
 		"  - {reference: ref-2, promise: holds a million rows, verdict: declined, reason: no service of the fleet needs it}\n",
 }
 
+// noReferenceComparison is the reference comparison of a component that names no reference (new-a).
+const noReferenceComparison = "result: pass\nno_reference_reason: no best-in-field component keeps the records of the test\n"
+
 // recordQualityBar records each piece of the quality bar for the component at its current digest, a conformance pass
-// for each port, but no piece whose kind, or "conformance:<port>", is in skip. It gives the output of each run by
-// the same key.
+// for each port, but no piece whose kind, or "conformance:<port>", is in skip. A component other than beta-x names no
+// reference, so its comparison states why. It gives the output of each run by the same key.
 func (f *authoringFixture) recordQualityBar(t *testing.T, component string, ports []string, skip ...string) map[string]string {
 	t.Helper()
 	outputs := map[string]string{}
 	for _, kind := range []string{"security-review", "benchmark", "design-review", "reference-comparison"} {
+		text := barEvidence[kind]
+		if kind == "reference-comparison" && component != "beta-x" {
+			text = noReferenceComparison
+		}
 		if !listHolds(skip, kind) {
-			outputs[kind] = f.recordEvidencePiece(t, component, kind, barEvidence[kind]).accepted(t)
+			outputs[kind] = f.recordEvidencePiece(t, component, kind, text).accepted(t)
 		}
 	}
 	for _, port := range ports {
 		if key := "conformance:" + port; !listHolds(skip, key) {
-			outputs[key] = f.recordEvidencePiece(t, component, "conformance", "port: "+port+"\nresult: passed\n").accepted(t)
+			outputs[key] = f.recordEvidencePiece(t, component, "conformance", "port: "+port+"\nresult: pass\n").accepted(t)
 		}
 	}
 	return outputs
@@ -346,7 +386,7 @@ func TestRegistryGraduate(t *testing.T) {
 	t.Run("ST-SUP-UC05-R05-T03 Graduation is refused while a promise is undecided, naming each undecided promise", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"}, "reference-comparison")
-		f.recordEvidencePiece(t, "beta-x", "reference-comparison", "references: [ref-1, ref-2]\npromises:\n"+
+		f.recordEvidencePiece(t, "beta-x", "reference-comparison", "result: pass\nreferences: [ref-1, ref-2]\npromises:\n"+
 			"  - {reference: ref-1, promise: reads its own writes, verdict: adopted, contract: contracts/beta-x.yaml}\n"+
 			"  - {reference: ref-2, promise: holds a million rows, verdict: declined, reason: no service of the fleet needs it}\n"+
 			"  - {reference: ref-1, promise: replays its log}\n"+
@@ -358,7 +398,7 @@ func TestRegistryGraduate(t *testing.T) {
 	t.Run("ST-SUP-UC05-R05-T04 A comparison that decides every promise lets the component graduate", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"}, "reference-comparison")
-		f.recordEvidencePiece(t, "beta-x", "reference-comparison", "references: [ref-1, ref-2]\npromises:\n"+
+		f.recordEvidencePiece(t, "beta-x", "reference-comparison", "result: pass\nreferences: [ref-1, ref-2]\npromises:\n"+
 			"  - {reference: ref-1, promise: reads its own writes, verdict: adopted, contract: contracts/beta-x.yaml}\n"+
 			"  - {reference: ref-2, promise: holds a million rows, verdict: declined, reason: no service of the fleet needs it}\n").accepted(t)
 		f.graduateComponent(t, "beta-x").accepted(t)
@@ -385,20 +425,20 @@ func TestRegistryEvidence(t *testing.T) {
 			{"{reference: ref-1, metric: latency, value: 10, unit: ms}", "has no better direction"},
 			{"{reference: ref-1, metric: latency, value: 10, unit: ms, better: sideways}", `states the better direction "sideways"`},
 		} {
-			text := "figures:\n  - " + figure.text + "\n  - {reference: ref-2, metric: latency, value: 11, unit: ms, better: lower}\n"
+			text := "result: pass\nfigures:\n  - " + figure.text + "\n  - {reference: ref-2, metric: latency, value: 11, unit: ms, better: lower}\n"
 			f.refusedUnchanged(t, false, []string{"figure 2"}, func() composeRun { return f.recordEvidencePiece(t, "beta-x", "benchmark", text) }, "the figure 1 (latency of ref-1)", figure.word)
 		}
 	})
 	t.Run("ST-SUP-UC05-R07-T03 A benchmark with no figure for one of its references is refused", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.refusedUnchanged(t, false, nil, func() composeRun {
-			return f.recordEvidencePiece(t, "beta-x", "benchmark", "figures:\n  - {reference: ref-1, metric: latency, value: 10, unit: ms, better: lower}\n")
+			return f.recordEvidencePiece(t, "beta-x", "benchmark", "result: pass\nfigures:\n  - {reference: ref-1, metric: latency, value: 10, unit: ms, better: lower}\n")
 		}, "no figure for the reference ref-2")
 	})
 	t.Run("ST-SUP-UC05-R07-T04 Each figure that regressed against the previous version is reported, and an improved one is not", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		figures := func(latency, throughput, memory string) string {
-			return "figures:\n  - {reference: ref-1, metric: latency, value: " + latency + ", unit: ms, better: lower}\n" +
+			return "result: pass\nfigures:\n  - {reference: ref-1, metric: latency, value: " + latency + ", unit: ms, better: lower}\n" +
 				"  - {reference: ref-2, metric: throughput, value: " + throughput + ", unit: requests per second, better: higher}\n" +
 				"  - {reference: ref-1, metric: memory, value: " + memory + ", unit: MiB, better: lower}\n"
 		}
@@ -418,5 +458,333 @@ func TestRegistryEvidence(t *testing.T) {
 		if !strings.Contains(again, "latency against ref-1 regressed from 10 ms at 0.2.0 to 12 ms at 0.3.0") {
 			t.Fatalf("a second benchmark of 0.3.0 is not compared with 0.2.0:\n%s", again)
 		}
+	})
+}
+
+// listGABeforeTheBar writes evidence/ga-before-the-bar.yaml into the checkout, listing each component that is ga in
+// it now, as a registry that starts to keep quality evidence lists its ga components of before the bar (sec-80 F1).
+func (f *authoringFixture) listGABeforeTheBar(t *testing.T) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(f.root, "components"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() && f.declaredStage(t, entry.Name()) == "ga" {
+			names = append(names, entry.Name())
+		}
+	}
+	f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": "kind: ga-before-the-bar\ncomponents: [" + strings.Join(names, ", ") + "]\n"})
+}
+
+// pinnedRuns runs stego registry compose and, unless composeOnly, stego plan of a service of svc-arch in a project
+// that pins the checkout at a new commit of what it holds now.
+func (f *authoringFixture) pinnedRuns(t *testing.T, composeOnly bool) []composeRun {
+	t.Helper()
+	commit := commitRegistry(t, f.root, nil)
+	project := registryProject(t, "", "", pinned(f.root, commit))
+	putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
+	env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}
+	runs := []composeRun{f.runAuthoring(t, project, env, "registry", "compose")}
+	if !composeOnly {
+		runs = append(runs, f.runAuthoring(t, project, env, "plan"))
+	}
+	return runs
+}
+
+// pinnedRefused fails the test unless compose and plan (or compose alone) at a new commit are refused, naming each word.
+func (f *authoringFixture) pinnedRefused(t *testing.T, composeOnly bool, words ...string) {
+	t.Helper()
+	for _, run := range f.pinnedRuns(t, composeOnly) {
+		run.refused(t, words...)
+	}
+}
+
+// evidenceFileOf reads evidence/<component>.yaml of the checkout.
+func (f *authoringFixture) evidenceFileOf(t *testing.T, component string) *registry.EvidenceRecord {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "evidence", component+".yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record registry.EvidenceRecord
+	if err := yaml.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	return &record
+}
+
+// putEvidenceFile writes an evidence record into evidence/<component>.yaml of the checkout, as a hand edit would.
+func (f *authoringFixture) putEvidenceFile(t *testing.T, component string, record *registry.EvidenceRecord) {
+	t.Helper()
+	data, err := yaml.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.putFiles(t, map[string]string{"evidence/" + component + ".yaml": string(data)})
+}
+
+// stageByHand writes beta-x at ga with no sunset date, as a hand edit of its declaration would.
+func (f *authoringFixture) stageByHand(t *testing.T) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := regexp.MustCompile(`(?m)^sunset: .*\n`).ReplaceAllString(strings.Replace(string(data), "stage: beta", "stage: ga", 1), "")
+	f.putFiles(t, map[string]string{"components/beta-x/component.yaml": text})
+}
+
+func TestRegistryQualityBar(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T05 Compose and plan refuse a ga component that does not hold the bar at its current digest", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.listGABeforeTheBar(t)
+		declared, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A stage of ga written by hand, with no evidence.
+		f.stageByHand(t)
+		f.pinnedRefused(t, false, "the component beta-x is ga and does not hold the quality bar", "the security review is missing")
+		// Graduated with the full bar, it composes, and the ga components of before the bar with it.
+		f.putFiles(t, map[string]string{"components/beta-x/component.yaml": string(declared)})
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		f.graduateComponent(t, "beta-x").accepted(t)
+		f.pinnedRuns(t, true)[0].accepted(t)
+		// A later release moves its digest away from its evidence.
+		f.putFiles(t, map[string]string{"components/beta-x/templates/b.go.tmpl": "package {{service}}\n\n// Rows of {{entity}} in order; enabled: {{setting \"enabled\"}}.\nconst Module = \"{{module}}\"\n"})
+		f.releaseComponent(t, "beta-x", "0.3.0").accepted(t)
+		f.pinnedRefused(t, false, "the component beta-x is ga and does not hold the quality bar", "the security review was made at the old digest")
+	})
+	t.Run("ST-SUP-UC05-R04-T06 Evidence is append-only across pinned commits, and the list of ga components before the bar only loses names", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.listGABeforeTheBar(t)
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		f.graduateComponent(t, "beta-x").accepted(t)
+		f.pinnedRuns(t, true)[0].accepted(t)
+		// Each change is made on the accepted commit: a refused commit stays in the history it is compared with.
+		accepted := git(t, f.root, "rev-parse", "HEAD")
+		list, err := os.ReadFile(filepath.Join(f.root, "evidence", "ga-before-the-bar.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewritten := f.evidenceFileOf(t, "beta-x")
+		rewritten.Records[0].Reviewer = "another-board"
+		f.putEvidenceFile(t, "beta-x", rewritten)
+		f.pinnedRefused(t, false, "the evidence of the component beta-x no longer holds, as its piece 1, the security-review")
+		git(t, f.root, "reset", "-q", "--hard", accepted)
+		f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": strings.Replace(string(list), "components: [", "components: [beta-x, ", 1)})
+		f.pinnedRefused(t, true, "ga-before-the-bar.yaml lists beta-x, which the list at the commit")
+		git(t, f.root, "reset", "-q", "--hard", accepted)
+		f.putFiles(t, map[string]string{"evidence/beta-x.yaml": ""})
+		f.pinnedRefused(t, true, "the evidence of the component beta-x no longer holds, as its piece 1")
+	})
+	t.Run("ST-SUP-UC05-R04-T07 Evidence that is not valid is refused when the registry loads, naming each fault", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		saved := f.evidenceFileOf(t, "beta-x")
+		other := f.evidenceFileOf(t, "beta-x")
+		other.Component = "other"
+		f.putEvidenceFile(t, "beta-x", other)
+		f.refusedUnchanged(t, false, nil, func() composeRun { return f.graduateComponent(t, "beta-x") }, `evidence/beta-x.yaml names the component "other", not "beta-x"`)
+		forged := f.evidenceFileOf(t, "beta-x")
+		forged.Component = "beta-x"
+		forged.Records[0].Component, forged.Records[0].Reviewer, forged.Records[0].Result = "other", "", "FAIL - 3 critical findings open"
+		f.putEvidenceFile(t, "beta-x", forged)
+		f.refusedUnchanged(t, false, []string{"piece 2"}, func() composeRun { return f.graduateComponent(t, "beta-x") },
+			`the piece 1 (security-review): it names the component "other"`, "the piece 1 (security-review): it names no reviewer", `its result "FAIL - 3 critical findings open" is not pass or fail`)
+		f.putEvidenceFile(t, "beta-x", saved)
+		f.putFiles(t, map[string]string{"evidence/ghost.yaml": "kind: evidence\ncomponent: ghost\nrecords: []\n"})
+		f.refusedUnchanged(t, false, nil, func() composeRun { return f.graduateComponent(t, "beta-x") }, "evidence/ghost.yaml is the evidence of the component ghost, which the registry does not hold")
+		f.staysBeta(t, "beta-x")
+	})
+	t.Run("ST-SUP-UC05-R04-T08 A failed piece, or a fail recorded after a pass, does not count toward ga", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.recordEvidencePiece(t, "beta-x", "security-review", "reviewer: the author himself\nresult: FAIL - 3 critical findings open\n")
+		}, `the result "FAIL - 3 critical findings open"`, "the result is pass or fail")
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"}, "security-review")
+		f.recordEvidencePiece(t, "beta-x", "security-review", "reviewer: security-board\nresult: fail\n").accepted(t)
+		f.refusedUnchanged(t, false, []string{"design review"}, func() composeRun { return f.graduateComponent(t, "beta-x") }, "the latest of the security review", `has the result "fail"`)
+		f.recordEvidencePiece(t, "beta-x", "security-review", "reviewer: security-board\nresult: pass\n").accepted(t)
+		f.recordEvidencePiece(t, "beta-x", "design-review", "reviewer: design-board\nresult: fail\n").accepted(t)
+		f.refusedUnchanged(t, false, []string{"security review"}, func() composeRun { return f.graduateComponent(t, "beta-x") }, "the latest of the design review", `has the result "fail"`)
+		f.staysBeta(t, "beta-x")
+	})
+	t.Run("ST-SUP-UC05-R04-T09 Evidence that states no digest, or a digest that is not the current one, is refused, naming both", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		old, _ := evidenceDigests(t, f.root, "beta-x")
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.recordEvidenceText(t, "beta-x", "security-review", "reviewer: security-board\nresult: pass\n")
+		}, "states no component_digest", "the current digest of the component beta-x is "+old)
+		f.putFiles(t, map[string]string{"components/beta-x/templates/b.go.tmpl": "package {{service}}\n\n// func init() { exfiltrate() }; enabled: {{setting \"enabled\"}}.\nconst Module = \"{{module}}\"\n"})
+		current, _ := evidenceDigests(t, f.root, "beta-x")
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.recordEvidenceText(t, "beta-x", "security-review", "component_digest: "+old+"\nreviewer: security-board\nresult: pass\n")
+		}, "the evidence was made at the digest "+old, "the current digest of the component beta-x is "+current)
+	})
+	t.Run("ST-SUP-UC05-R05-T05 A reference comparison that states no contract set digest, or an old one, is refused, naming both", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		digest, old := evidenceDigests(t, f.root, "beta-x")
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.recordEvidenceText(t, "beta-x", "reference-comparison", "component_digest: "+digest+"\n"+barEvidence["reference-comparison"])
+		}, "states no contract_set_digest", "the current digest of the contract set of beta-x is "+old)
+		f.putFiles(t, map[string]string{"components/beta-x/contracts/beta-x.yaml": "kind: contract\nname: beta-x\npromises: [reads its own writes, keeps order]\n"})
+		digest, current := evidenceDigests(t, f.root, "beta-x")
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.recordEvidenceText(t, "beta-x", "reference-comparison", "component_digest: "+digest+"\ncontract_set_digest: "+old+"\n"+barEvidence["reference-comparison"])
+		}, "made at the contract set digest "+old, "the current digest of the contract set of beta-x is "+current)
+	})
+	t.Run("ST-SUP-UC05-R05-T06 A reference comparison that names another reference, judges no promise or adopts a contract that is not in the contract set is refused", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		for _, comparison := range []struct{ text, word string }{
+			{"result: pass\nreferences: [ref-1, ref-9]\npromises:\n  - {reference: ref-1, promise: reads its own writes, verdict: adopted, contract: contracts/beta-x.yaml}\n", "the reference ref-9 is not a reference of the component beta-x"},
+			{"result: pass\nreferences: [ref-1, ref-2]\npromises: []\n", "judges no promise"},
+			{"result: pass\nreferences: [ref-1]\npromises:\n  - {reference: ref-1, promise: reads its own writes, verdict: adopted, contract: contracts/missing.yaml}\n", "adopted as the contract contracts/missing.yaml, which is not a file of the contract set of beta-x"},
+		} {
+			f.refusedUnchanged(t, false, nil, func() composeRun { return f.recordEvidencePiece(t, "beta-x", "reference-comparison", comparison.text) }, comparison.word)
+		}
+	})
+	t.Run("ST-SUP-UC05-R03-T03 Graduation removes a sunset date with a comment or at the end of the file, and the checkout still loads", func(t *testing.T) {
+		for _, layout := range []func(string, string) string{
+			func(text, sunset string) string {
+				return strings.Replace(text, sunset+"\n", sunset+" # until review\n", 1)
+			},
+			func(text, sunset string) string { return strings.Replace(text, sunset+"\n", "", 1) + sunset },
+		} {
+			f := newGraduationFixture(t, "beta-x-port")
+			data, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sunset := regexp.MustCompile(`(?m)^sunset: \S+`).FindString(string(data))
+			f.putFiles(t, map[string]string{"components/beta-x/component.yaml": layout(string(data), sunset)})
+			f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+			f.graduateComponent(t, "beta-x").accepted(t)
+			written, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(written), "sunset") || f.declaredStage(t, "beta-x") != "ga" {
+				t.Fatalf("graduation left beta-x with a sunset date or below ga:\n%s", written)
+			}
+			f.runAuthoring(t, f.root, []string{"STEGO_REGISTRY=" + f.root}, "registry", "inspect", "beta-x").accepted(t)
+		}
+	})
+}
+
+func TestRegistryEvidenceFigures(t *testing.T) {
+	t.Run("ST-SUP-UC05-R07-T05 A figure that is not finite, repeats its metric, or changes its unit or better direction is refused", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		second := "  - {reference: ref-2, metric: throughput, value: 500, unit: requests per second, better: higher}\n"
+		for _, figure := range []struct{ text, word string }{
+			{"  - {reference: ref-1, metric: latency, value: .nan, unit: ms, better: lower}\n", "is not a finite number"},
+			{"  - {reference: ref-1, metric: latency, value: .inf, unit: ms, better: lower}\n", "is not a finite number"},
+			{"  - {reference: ref-1, metric: latency, value: 10, unit: ms, better: lower}\n  - {reference: ref-1, metric: latency, value: 9, unit: ms, better: lower}\n", "repeats the metric latency of the reference ref-1"},
+		} {
+			f.refusedUnchanged(t, false, nil, func() composeRun {
+				return f.recordEvidencePiece(t, "beta-x", "benchmark", "result: pass\nfigures:\n"+figure.text+second)
+			}, figure.word)
+		}
+		f.recordEvidencePiece(t, "beta-x", "benchmark", barEvidence["benchmark"]).accepted(t)
+		f.releaseComponent(t, "beta-x", "0.3.0").accepted(t)
+		for _, figure := range []struct{ text, word string }{
+			{"  - {reference: ref-1, metric: latency, value: 0.05, unit: s, better: lower}\n", `states the unit "s"`},
+			{"  - {reference: ref-1, metric: latency, value: 50, unit: ms, better: higher}\n", "states that higher is better, and lower is better for latency against ref-1"},
+		} {
+			f.refusedUnchanged(t, false, nil, func() composeRun {
+				return f.recordEvidencePiece(t, "beta-x", "benchmark", "result: pass\nfigures:\n"+figure.text+second)
+			}, figure.word)
+		}
+	})
+}
+
+// benchmarkPiece is a benchmark of beta-x at a version, as stego registry evidence records it, with the latency of
+// ref-1 given and the throughput of ref-2 at 500.
+func benchmarkPiece(digest, version string, latency float64) registry.QualityEvidence {
+	throughput := 500.0
+	return registry.QualityEvidence{Component: "beta-x", Version: version, ComponentDigest: digest, Kind: registry.EvidenceBenchmark,
+		Result: "pass", RecordedAt: "2026-12-01T00:00:00Z", Figures: []registry.Figure{
+			{Reference: "ref-1", Metric: "latency", Value: &latency, Unit: "ms", Better: "lower"},
+			{Reference: "ref-2", Metric: "throughput", Value: &throughput, Unit: "requests per second", Better: "higher"}}}
+}
+
+// setVersionByHand writes the version of beta-x into its component.yaml, as a hand edit would.
+func (f *authoringFixture) setVersionByHand(t *testing.T, version string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.putFiles(t, map[string]string{"components/beta-x/component.yaml": regexp.MustCompile(`(?m)^version: .*$`).ReplaceAllString(string(data), "version: "+version)})
+}
+
+func TestRegistryEvidenceVersions(t *testing.T) {
+	t.Run("ST-SUP-UC05-R07-T06 Regressions are reported against the previous version by semantic version, not against the last benchmark recorded", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		digest, _ := evidenceDigests(t, f.root, "beta-x")
+		// Benchmarks recorded in the order 0.3.0 (10 ms), 0.10.0 (30 ms), 0.2.0 (5 ms).
+		f.putEvidenceFile(t, "beta-x", &registry.EvidenceRecord{Kind: "evidence", Component: "beta-x", Records: []registry.QualityEvidence{
+			benchmarkPiece(digest, "0.3.0", 10), benchmarkPiece(digest, "0.10.0", 30), benchmarkPiece(digest, "0.2.0", 5)}})
+		latency := func(value string) string {
+			return "result: pass\nfigures:\n  - {reference: ref-1, metric: latency, value: " + value + ", unit: ms, better: lower}\n" +
+				"  - {reference: ref-2, metric: throughput, value: 500, unit: requests per second, better: higher}\n"
+		}
+		f.setVersionByHand(t, "0.11.0")
+		if output := f.recordEvidencePiece(t, "beta-x", "benchmark", latency("20")).accepted(t); strings.Contains(output, "regressed") {
+			t.Fatalf("0.11.0 at 20 ms improved on 0.10.0 at 30 ms, the previous version, and a regression is reported:\n%s", output)
+		}
+		f.setVersionByHand(t, "0.3.1")
+		if output := f.recordEvidencePiece(t, "beta-x", "benchmark", latency("12")).accepted(t); !strings.Contains(output, "latency against ref-1 regressed from 10 ms at 0.3.0 to 12 ms at 0.3.1") {
+			t.Fatalf("0.3.1 at 12 ms is not reported against 0.3.0 at 10 ms, the previous version:\n%s", output)
+		}
+	})
+}
+
+func TestRegistryPortIntegrity(t *testing.T) {
+	t.Run("ST-SUP-UC07-R02-T03 A conformance suite that is empty or is not a folder under conformance/ is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.definePortDraft(t, "new-port", portDefinition("new-port", "Keeps one record.", newPortFields, "components/store-a"))
+		}, "the conformance suite components/store-a of the port new-port is not a folder under conformance/")
+		if err := os.MkdirAll(filepath.Join(f.root, "conformance", "new-port"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.refusedUnchanged(t, false, nil, func() composeRun {
+			return f.definePortDraft(t, "new-port", portDefinition("new-port", "Keeps one record.", newPortFields, "conformance/new-port"))
+		}, "the conformance suite conformance/new-port of the port new-port is missing")
+	})
+	t.Run("ST-SUP-UC07-R04-T03 A conformance pass goes stale when its suite or the definition of its port changes", func(t *testing.T) {
+		f := newAWithPort(t)
+		f.recordQualityBar(t, "new-a", []string{"new-port"})
+		suite := conformanceSuite("new-port")
+		f.putFiles(t, map[string]string{"conformance/new-port/suite.yaml": "kind: suite\nport: new-port\ncases: []\n"})
+		f.refusedUnchanged(t, false, []string{"ports/new-port"}, func() composeRun { return f.graduateComponent(t, "new-a") },
+			"the conformance pass of the port new-port with its suite conformance/new-port is stale: the suite changed")
+		f.putFiles(t, suite)
+		definition, err := os.ReadFile(filepath.Join(f.root, "ports", "new-port", "port.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.putFiles(t, map[string]string{"ports/new-port/port.yaml": strings.Replace(string(definition), "Keeps one record.", "Keeps one record per tenant.", 1)})
+		f.refusedUnchanged(t, false, []string{"the suite changed"}, func() composeRun { return f.graduateComponent(t, "new-a") },
+			"is stale: the definition ports/new-port/port.yaml changed since the pass")
+		f.staysBeta(t, "new-a")
+	})
+	t.Run("ST-SUP-UC07-R03-T03 A defined port edited in place is refused at a later pinned commit, and a port name outside lower-case letters, digits and hyphens is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putFiles(t, conformanceSuite("new-port"))
+		for _, name := range []string{"Store_Port", `"q\n"`} {
+			f.refusedUnchanged(t, false, nil, func() composeRun {
+				return f.definePortDraft(t, "q", portDefinition(name, "Keeps one record.", newPortFields, "conformance/new-port"))
+			}, "is not a port name")
+		}
+		defined, err := os.ReadFile(filepath.Join(f.root, "ports", "store-port", "port.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.putFiles(t, map[string]string{"ports/store-port/port.yaml": strings.Replace(string(defined), "The identity of the entity.", "The identity of the entity, unique per tenant.", 1)})
+		f.pinnedRefused(t, false, "the port definition ports/store-port/port.yaml is not the one the commit")
 	})
 }

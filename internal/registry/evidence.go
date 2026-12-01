@@ -1,23 +1,30 @@
 package registry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"math"
 	"os"
+	"os/exec"
 	"path"
-	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 
 	"github.com/910-software-solutions/stego/internal/parser"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // EvidenceFolder holds the quality evidence of the components of a registry, one file <component>.yaml each, outside
@@ -60,7 +67,8 @@ func evidenceFile(name string) string {
 	return path.Join(EvidenceFolder, name+".yaml")
 }
 
-// EvidenceOf gives the quality evidence recorded for a component, or nil when the registry holds none.
+// EvidenceOf gives the quality evidence recorded for a component, or nil when the registry holds none. It refuses a
+// file that names another component or holds a piece that is not valid evidence (pieceFaults, sec-80 F1).
 func (r *Registry) EvidenceOf(name string) (*EvidenceRecord, error) {
 	file := evidenceFile(name)
 	data, err := r.ReadFile(file)
@@ -77,7 +85,114 @@ func (r *Registry) EvidenceOf(name string) (*EvidenceRecord, error) {
 	if record.Component != name {
 		return nil, fmt.Errorf("%s names the component %q, not %q", file, record.Component, name)
 	}
+	var faults []string
+	for i, piece := range record.Records {
+		for _, fault := range pieceFaults(name, piece) {
+			faults = append(faults, fmt.Sprintf("the piece %d (%s): %s", i+1, piece.Kind, fault))
+		}
+	}
+	if len(faults) > 0 {
+		return nil, fmt.Errorf("%s holds evidence that is not valid:\n  - %s", file, strings.Join(faults, "\n  - "))
+	}
 	return record, nil
+}
+
+// digestForm is the form of a digest that a piece of evidence states: 64 lower-case hexadecimal digits.
+var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// pieceFaults gives each fault of one piece of the evidence file of the component name, as the registry loads it
+// (sec-80 F1): a piece names the component of its file, one of the five kinds, its version, the digest it was made
+// at, the result pass or fail and when it was recorded; a review names its reviewer; a conformance pass names its
+// port, its suite and their digests; a benchmark holds valid figures; a reference comparison names the digest of
+// its contract set and its references or the reason none exists.
+func pieceFaults(name string, piece QualityEvidence) []string {
+	var faults []string
+	if piece.Component != name {
+		faults = append(faults, fmt.Sprintf("it names the component %q, not %q", piece.Component, name))
+	}
+	if _, err := ParseEvidenceKind(string(piece.Kind)); err != nil {
+		faults = append(faults, err.Error())
+	}
+	if strings.TrimSpace(piece.Version) == "" {
+		faults = append(faults, "it names no version")
+	}
+	if !digestForm.MatchString(piece.ComponentDigest) {
+		faults = append(faults, fmt.Sprintf("its component_digest %q is not a digest", piece.ComponentDigest))
+	}
+	if piece.Result != ResultPass && piece.Result != ResultFail {
+		faults = append(faults, fmt.Sprintf("its result %q is not %s or %s", piece.Result, ResultPass, ResultFail))
+	}
+	if strings.TrimSpace(piece.RecordedAt) == "" {
+		faults = append(faults, "it states no recorded_at")
+	}
+	switch piece.Kind {
+	case EvidenceSecurityReview, EvidenceDesignReview:
+		if strings.TrimSpace(piece.Reviewer) == "" {
+			faults = append(faults, "it names no reviewer")
+		}
+	case EvidenceConformance:
+		if piece.Port == "" || piece.Suite == "" || !digestForm.MatchString(piece.SuiteDigest) || !digestForm.MatchString(piece.PortDigest) {
+			faults = append(faults, "a conformance pass names its port, its suite, the suite_digest and the port_digest")
+		}
+	case EvidenceBenchmark:
+		faults = append(faults, figureFaults(piece.Figures)...)
+	case EvidenceReferenceComparison:
+		if !digestForm.MatchString(piece.ContractSetDigest) {
+			faults = append(faults, fmt.Sprintf("its contract_set_digest %q is not a digest", piece.ContractSetDigest))
+		}
+		if len(piece.References) == 0 && strings.TrimSpace(piece.NoReferenceReason) == "" {
+			faults = append(faults, "it names no reference and no reason why none exists")
+		}
+	}
+	return faults
+}
+
+// GABeforeTheBarFile lists, in the evidence folder of a registry, each ga component that was ga before the registry
+// kept quality evidence. Such a component is not held to the quality bar while it has no evidence file; the list
+// may only lose names across the pinned commits of the registry (sec-80 F1).
+const GABeforeTheBarFile = "ga-before-the-bar.yaml"
+
+// GABeforeTheBar is the list of GABeforeTheBarFile.
+type GABeforeTheBar struct {
+	Kind       string   `yaml:"kind"`
+	Components []string `yaml:"components"`
+}
+
+// parseGABeforeTheBar decodes the list of the ga components that were ga before the bar.
+func parseGABeforeTheBar(data []byte, file string) (*GABeforeTheBar, error) {
+	return parser.ParseKind(data, file, "ga-before-the-bar", func(list *GABeforeTheBar) string { return list.Kind })
+}
+
+// loadEvidence checks the evidence folder of the loaded registry (sec-80 F1): each file is the evidence of a
+// component of the registry, every piece of which is valid (EvidenceOf), or the list of the ga components that were
+// ga before the bar, each of which the registry holds at ga.
+func loadEvidence(r *Registry) error {
+	for _, file := range r.filesUnder(EvidenceFolder) {
+		base := path.Base(file)
+		if path.Dir(file) != EvidenceFolder || path.Ext(base) != ".yaml" {
+			return fmt.Errorf("%s is not a file of the evidence folder: it holds <component>.yaml and %s only", file, GABeforeTheBarFile)
+		}
+		if base == GABeforeTheBarFile {
+			list, err := parseGABeforeTheBar(r.source.files[file].data, file)
+			if err != nil {
+				return err
+			}
+			for _, name := range list.Components {
+				if component := r.components[name]; component == nil || component.Stage != types.StageGA {
+					return fmt.Errorf("%s lists %s, which is not a ga component of the registry", file, name)
+				}
+			}
+			continue
+		}
+		name := strings.TrimSuffix(base, ".yaml")
+		if r.components[name] == nil {
+			return fmt.Errorf("%s is the evidence of the component %s, which the registry does not hold", file, name)
+		}
+		if _, err := r.EvidenceOf(name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // contractSetDomain separates the digest of a contract set from every other digest STEGO writes.
@@ -122,12 +237,16 @@ const figureNeeds = "a figure needs a reference, a metric, a value, a unit and a
 
 // RecordEvidence is the check of stego registry evidence (ST-SUP-CMD11, ST-SUP-UC05): the evidence file data of the
 // kind for the component name of the loaded registry checkout, made at digest, the component's current digest
-// (ST-GEN-DS01), or at the current digest of its contract set for a reference comparison. It refuses evidence
-// whose file states another digest, a review with no reviewer or result, a conformance pass of a port the component
-// does not provide or that has no definition, and a benchmark that is not figures, a figure that lacks a field or
-// states a better direction other than lower or higher, or a reference of the component with no figure (R07). It
-// gives the evidence record with the new piece last, which the caller writes, and for a benchmark each figure that
-// regressed against the last benchmark recorded at another version.
+// (ST-GEN-DS01), or at the current digest of its contract set for a reference comparison. The file states the
+// digest it was made at (component_digest), and a reference comparison also the digest of the contract set
+// (contract_set_digest), and each must be the current one (sec-80 F3); it states the result pass or fail (sec-80
+// F2). It refuses evidence whose file states no digest or another digest, a review with no reviewer, a conformance
+// pass of a port the component does not provide, that has no definition or whose suite is missing, a reference
+// comparison that comparisonFaults refuses, and a benchmark that is not figures, a figure that lacks a field, is not
+// finite, states a better direction other than lower or higher, repeats a reference and metric, or changes the unit
+// or the better direction an earlier figure of its reference and metric stated, or a reference of the component
+// with no figure (R07, sec-80 F4). It gives the evidence record with the new piece last, which the caller writes,
+// and for a benchmark each figure that regressed against the benchmark of the previous version.
 func RecordEvidence(reg *Registry, name string, kind EvidenceKind, data []byte, file, digest, recordedAt string) (*EvidenceRecord, []string, error) {
 	component := reg.Component(name)
 	if component == nil {
@@ -141,16 +260,29 @@ func RecordEvidence(reg *Registry, name string, kind EvidenceKind, data []byte, 
 		}
 		return nil, nil, refuse(err.Error())
 	}
+	record, err := reg.EvidenceOf(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if record == nil {
+		record = &EvidenceRecord{Kind: "evidence", Component: name}
+	}
 	piece := QualityEvidence{Component: name, Version: component.Version, ComponentDigest: digest, Kind: kind,
 		Reviewer: input.Reviewer, Result: input.Result, Reference: input.Reference, RecordedAt: recordedAt}
 	var faults []string
-	if input.ComponentDigest != "" && input.ComponentDigest != digest {
+	switch {
+	case input.ComponentDigest == "":
+		faults = append(faults, fmt.Sprintf("the evidence states no component_digest, the digest of the component it was made at; the current digest of the component %s is %s", name, digest))
+	case input.ComponentDigest != digest:
 		faults = append(faults, fmt.Sprintf("the evidence was made at the digest %s, and the current digest of the component %s is %s", input.ComponentDigest, name, digest))
+	}
+	if input.Result != ResultPass && input.Result != ResultFail {
+		faults = append(faults, fmt.Sprintf("the evidence states the result %q; the result is %s or %s", input.Result, ResultPass, ResultFail))
 	}
 	switch kind {
 	case EvidenceSecurityReview, EvidenceDesignReview:
-		if strings.TrimSpace(input.Reviewer) == "" || strings.TrimSpace(input.Result) == "" {
-			faults = append(faults, fmt.Sprintf("a %s names its reviewer and its result", strings.ReplaceAll(string(kind), "-", " ")))
+		if strings.TrimSpace(input.Reviewer) == "" {
+			faults = append(faults, fmt.Sprintf("a %s names its reviewer", strings.ReplaceAll(string(kind), "-", " ")))
 		}
 	case EvidenceConformance:
 		port := reg.Port(input.Port)
@@ -162,27 +294,27 @@ func RecordEvidence(reg *Registry, name string, kind EvidenceKind, data []byte, 
 		case port == nil:
 			faults = append(faults, fmt.Sprintf("the port %s has no definition in the registry, so it has no conformance suite", input.Port))
 		default:
-			piece.Port, piece.Suite = port.Name, port.Conformance
+			if missing := reg.SuiteMissing(port); missing != "" {
+				faults = append(faults, missing)
+			}
+			piece.Port, piece.Suite, piece.SuiteDigest, piece.PortDigest = port.Name, port.Conformance, reg.SuiteDigest(port), reg.PortDigest(port.Name)
 		}
 	case EvidenceReferenceComparison:
 		current := reg.ContractSetDigest(name)
-		if input.ContractSetDigest != "" && input.ContractSetDigest != current {
+		switch {
+		case input.ContractSetDigest == "":
+			faults = append(faults, fmt.Sprintf("the reference comparison states no contract_set_digest, the digest of the contract set it was made at; the current digest of the contract set of %s is %s", name, current))
+		case input.ContractSetDigest != current:
 			faults = append(faults, fmt.Sprintf("the reference comparison was made at the contract set digest %s, and the current digest of the contract set of %s is %s", input.ContractSetDigest, name, current))
 		}
+		faults = append(faults, comparisonFaults(reg, component, input.References, input.NoReferenceReason, input.Promises)...)
 		piece.ContractSetDigest, piece.References, piece.NoReferenceReason, piece.Promises = current, input.References, input.NoReferenceReason, input.Promises
 	case EvidenceBenchmark:
-		faults = append(faults, benchmarkFaults(component, input.Figures)...)
+		faults = append(faults, benchmarkFaults(component, input.Figures, record.Records)...)
 		piece.Figures = input.Figures
 	}
 	if len(faults) > 0 {
 		return nil, nil, refuse(faults...)
-	}
-	record, err := reg.EvidenceOf(name)
-	if err != nil {
-		return nil, nil, err
-	}
-	if record == nil {
-		record = &EvidenceRecord{Kind: "evidence", Component: name}
 	}
 	var regressed []string
 	if kind == EvidenceBenchmark {
@@ -192,14 +324,14 @@ func RecordEvidence(reg *Registry, name string, kind EvidenceKind, data []byte, 
 	return record, regressed, nil
 }
 
-// benchmarkFaults gives a fault for a benchmark with no figure, for each figure that lacks a field or states another
-// better direction, and for each reference of the component with no figure.
-func benchmarkFaults(component *Component, figures []Figure) []string {
+// figureFaults gives a fault for a benchmark with no figure, for each figure that lacks a field, whose value is not
+// finite or that states another better direction, and for each reference and metric given twice.
+func figureFaults(figures []Figure) []string {
 	if len(figures) == 0 {
 		return []string{"the benchmark holds no figure; " + figureNeeds}
 	}
 	var faults []string
-	covered := map[string]bool{}
+	seen := map[[2]string]bool{}
 	for i, figure := range figures {
 		label := fmt.Sprintf("the figure %d (%s of %s)", i+1, figure.Metric, figure.Reference)
 		for _, field := range []struct {
@@ -216,8 +348,39 @@ func benchmarkFaults(component *Component, figures []Figure) []string {
 				faults = append(faults, fmt.Sprintf("%s has no %s; %s", label, field.name, figureNeeds))
 			}
 		}
+		if figure.Value != nil && (math.IsNaN(*figure.Value) || math.IsInf(*figure.Value, 0)) {
+			faults = append(faults, fmt.Sprintf("%s has the value %v, which is not a finite number", label, *figure.Value))
+		}
 		if figure.Better != "" && figure.Better != "lower" && figure.Better != "higher" {
 			faults = append(faults, fmt.Sprintf("%s states the better direction %q; it is lower or higher", label, figure.Better))
+		}
+		key := [2]string{figure.Reference, figure.Metric}
+		if seen[key] {
+			faults = append(faults, fmt.Sprintf("%s repeats the metric %s of the reference %s; a benchmark gives one figure for each", label, figure.Metric, figure.Reference))
+		}
+		seen[key] = true
+	}
+	return faults
+}
+
+// benchmarkFaults gives the faults of figureFaults, a fault for each figure whose unit or better direction is not
+// the one the first figure of its reference and metric among the records stated, since a figure's unit and
+// direction are fixed by its name (sec-80 F4), and a fault for each reference of the component with no figure.
+func benchmarkFaults(component *Component, figures []Figure, records []QualityEvidence) []string {
+	faults := figureFaults(figures)
+	if len(figures) == 0 {
+		return faults
+	}
+	covered := map[string]bool{}
+	for i, figure := range figures {
+		label := fmt.Sprintf("the figure %d (%s of %s)", i+1, figure.Metric, figure.Reference)
+		if first := firstFigure(records, figure.Reference, figure.Metric); first != nil {
+			if first.figure.Unit != figure.Unit {
+				faults = append(faults, fmt.Sprintf("%s states the unit %q, and the figure of %s against %s is in %q since %s; a figure keeps its unit", label, figure.Unit, figure.Metric, figure.Reference, first.figure.Unit, first.version))
+			}
+			if first.figure.Better != figure.Better {
+				faults = append(faults, fmt.Sprintf("%s states that %s is better, and %s is better for %s against %s since %s; a figure keeps its better direction", label, figure.Better, first.figure.Better, figure.Metric, figure.Reference, first.version))
+			}
 		}
 		covered[figure.Reference] = true
 	}
@@ -229,16 +392,47 @@ func benchmarkFaults(component *Component, figures []Figure) []string {
 	return faults
 }
 
-// regressions gives each figure of the benchmark piece that is worse than the figure of the same reference and
-// metric in the last benchmark recorded at another version, by the figure's better direction.
-func regressions(records []QualityEvidence, piece QualityEvidence) []string {
-	var previous *QualityEvidence
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Kind == EvidenceBenchmark && records[i].Version != piece.Version {
-			previous = &records[i]
-			break
+// recordedFigure is a figure of an earlier benchmark, with the version it was recorded at.
+type recordedFigure struct {
+	figure  Figure
+	version string
+}
+
+// firstFigure gives the first figure of the reference and metric among the benchmarks of records, or nil.
+func firstFigure(records []QualityEvidence, reference, metric string) *recordedFigure {
+	for _, record := range records {
+		if record.Kind != EvidenceBenchmark {
+			continue
+		}
+		for _, figure := range record.Figures {
+			if figure.Reference == reference && figure.Metric == metric {
+				return &recordedFigure{figure: figure, version: record.Version}
+			}
 		}
 	}
+	return nil
+}
+
+// previousBenchmark gives the last benchmark recorded at the previous version: the highest version below the
+// version of the piece, by semantic version, at which a benchmark was recorded (sec-80 F4), or nil.
+func previousBenchmark(records []QualityEvidence, version string) *QualityEvidence {
+	var previous *QualityEvidence
+	for i := range records {
+		record := &records[i]
+		if record.Kind != EvidenceBenchmark || semver.Compare("v"+record.Version, "v"+version) >= 0 {
+			continue
+		}
+		if previous == nil || semver.Compare("v"+record.Version, "v"+previous.Version) >= 0 {
+			previous = record
+		}
+	}
+	return previous
+}
+
+// regressions gives each figure of the benchmark piece that is worse than the figure of the same reference and
+// metric in the benchmark of the previous version (previousBenchmark), by the better direction that figure states.
+func regressions(records []QualityEvidence, piece QualityEvidence) []string {
+	previous := previousBenchmark(records, piece.Version)
 	if previous == nil {
 		return nil
 	}
@@ -249,31 +443,136 @@ func regressions(records []QualityEvidence, piece QualityEvidence) []string {
 			if old.Reference != figure.Reference || old.Metric != figure.Metric || old.Value == nil || figure.Value == nil {
 				continue
 			}
-			worse := (figure.Better == "lower" && *figure.Value > *old.Value) || (figure.Better == "higher" && *figure.Value < *old.Value)
+			worse := (old.Better == "lower" && *figure.Value > *old.Value) || (old.Better == "higher" && *figure.Value < *old.Value)
 			if worse {
 				regressed = append(regressed, fmt.Sprintf("%s against %s regressed from %s %s at %s to %s %s at %s (%s is better)",
-					figure.Metric, figure.Reference, number(*old.Value), old.Unit, previous.Version, number(*figure.Value), figure.Unit, piece.Version, figure.Better))
+					figure.Metric, figure.Reference, number(*old.Value), old.Unit, previous.Version, number(*figure.Value), figure.Unit, piece.Version, old.Better))
 			}
 		}
 	}
 	return regressed
 }
 
-// WriteEvidence writes the evidence record of a component into the registry checkout root.
+// WriteEvidence writes the evidence record of a component into the evidence folder of the registry checkout root,
+// through os.Root, refusing a symbolic link on the way, and keeping the mode of the file it replaces.
 func WriteEvidence(root string, record *EvidenceRecord) error {
 	data, err := yaml.Marshal(record)
 	if err != nil {
 		return err
 	}
-	folder := filepath.Join(root, EvidenceFolder)
-	if err := os.MkdirAll(folder, 0o755); err != nil {
-		return err
-	}
-	header := []byte("# The quality evidence of the component " + record.Component + ", which stego registry evidence writes: each piece\n# at the digest it was made at.\n")
-	tree, err := os.OpenRoot(folder)
+	tree, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
 	defer tree.Close()
-	return replaceFile(tree, record.Component+".yaml", append(header, data...))
+	if err := tree.Mkdir(EvidenceFolder, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if info, err := tree.Lstat(EvidenceFolder); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s is not a folder (a symbolic link is refused); the evidence is not written", EvidenceFolder)
+	}
+	folder, err := tree.OpenRoot(EvidenceFolder)
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	header := []byte("# The quality evidence of the component " + record.Component + ", which stego registry evidence writes: each piece\n# at the digest it was made at.\n")
+	return replaceFile(folder, record.Component+".yaml", append(header, data...))
+}
+
+// historyFile is one version of a file of a registry source at an earlier commit of its pinned history.
+type historyFile struct {
+	commit, file string
+	data         []byte
+}
+
+// sourceHistory reads, from the history of the commit a source is pinned at, each version of each file under the
+// folders at each commit that added or changed it, newest first.
+func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
+	gitCommand := func(args ...string) ([]byte, error) {
+		command := exec.Command("git", append([]string{"-c", "log.showSignature=false"}, args...)...)
+		command.Dir = source.Dir
+		var stderr bytes.Buffer
+		command.Stderr = &stderr
+		output, err := command.Output()
+		if err != nil {
+			return nil, fmt.Errorf("registry source %s: reading the history of its evidence and ports: git %s: %v: %s", source.Name, args[0], err, strings.TrimSpace(stderr.String()))
+		}
+		return output, nil
+	}
+	log, err := gitCommand(append([]string{"log", "--relative", "--format=commit %H", "--name-only", "--diff-filter=AM", source.Commit, "--"}, folders...)...)
+	if err != nil {
+		return nil, err
+	}
+	var history []historyFile
+	commit := ""
+	for _, line := range strings.Split(string(log), "\n") {
+		if after, found := strings.CutPrefix(line, "commit "); found {
+			commit = after
+			continue
+		}
+		if line == "" || commit == "" || path.Ext(line) != ".yaml" {
+			continue
+		}
+		data, err := gitCommand("show", commit+":./"+line)
+		if err != nil {
+			return nil, err
+		}
+		history = append(history, historyFile{commit: commit, file: line, data: data})
+	}
+	return history, nil
+}
+
+// keepsEvidenceHistory refuses a pinned source whose evidence or port definitions were rewritten (sec-80 F1, F6):
+// each piece an earlier commit recorded for a component is still its piece at the same place, the list of the ga
+// components that were ga before the bar holds no name that an earlier list did not, and each port definition an
+// earlier commit held is the same, byte for byte.
+func keepsEvidenceHistory(r *Registry, source Source, history []historyFile) error {
+	for _, earlier := range history {
+		switch {
+		case path.Dir(earlier.file) == EvidenceFolder && path.Base(earlier.file) == GABeforeTheBarFile:
+			list, err := parseGABeforeTheBar(earlier.data, earlier.file)
+			if err != nil {
+				continue
+			}
+			current := &GABeforeTheBar{}
+			if data, ok := r.source.files[earlier.file]; ok {
+				if current, err = parseGABeforeTheBar(data.data, earlier.file); err != nil {
+					return err
+				}
+			}
+			for _, name := range current.Components {
+				if !slices.Contains(list.Components, name) {
+					return fmt.Errorf("registry source %s: %s lists %s, which the list at the commit %s does not; the list of the ga components before the bar only loses names", source.Name, earlier.file, name, earlier.commit)
+				}
+			}
+		case path.Dir(earlier.file) == EvidenceFolder:
+			name := strings.TrimSuffix(path.Base(earlier.file), ".yaml")
+			before, err := parser.ParseKind(earlier.data, earlier.file, "evidence", func(record *EvidenceRecord) string { return record.Kind })
+			if err != nil || before.Component != name {
+				continue
+			}
+			var now []QualityEvidence
+			if r.components[name] != nil {
+				record, err := r.EvidenceOf(name)
+				if err != nil {
+					return err
+				}
+				if record != nil {
+					now = record.Records
+				}
+			}
+			for i, piece := range before.Records {
+				if i >= len(now) || !reflect.DeepEqual(now[i], piece) {
+					return fmt.Errorf("registry source %s: the evidence of the component %s no longer holds, as its piece %d, the %s recorded at %s that the commit %s recorded; evidence is append-only, so record a new piece instead", source.Name, name, i+1, piece.Kind, piece.RecordedAt, earlier.commit)
+				}
+			}
+		case path.Base(earlier.file) == PortFile && path.Dir(path.Dir(earlier.file)) == "ports":
+			current, ok := r.source.files[earlier.file]
+			if !ok || !bytes.Equal(current.data, earlier.data) {
+				return fmt.Errorf("registry source %s: the port definition %s is not the one the commit %s defined; a defined port does not change, so a changed meaning is a new port name", source.Name, earlier.file, earlier.commit)
+			}
+		}
+	}
+	return nil
 }

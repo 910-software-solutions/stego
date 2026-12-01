@@ -13,8 +13,9 @@ import (
 // runRegistryGraduate implements `stego registry graduate <component>` (ST-SUP-CLI11) in the registry checkout that
 // is the working folder. It loads the checkout, takes the component's current digest with compiler.ComponentDigest
 // (ST-GEN-DS01), calls registry.Graduate (ST-SUP-CMD05-H), and on acceptance sets the new stage in component.yaml
-// with registry.WriteStage, which removes the sunset date at ga, and prints the new stage. A refusal names each
-// missing piece of the quality bar and leaves the checkout unchanged.
+// with registry.WriteStage, which removes the sunset date at ga, loads the checkout again and checks that the
+// component's digest did not move, and prints the new stage only then (sec-80 F7). A refusal names each missing piece
+// of the quality bar and leaves the checkout unchanged.
 func runRegistryGraduate(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("registry graduate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -44,8 +45,15 @@ func runRegistryGraduate(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := registry.WriteStage(root, name, stage); err != nil {
+	unmoved := func(written *registry.Registry) error {
+		after, err := compiler.ComponentDigest(written.InputFiles(), name)
+		if err == nil && after != digest {
+			err = fmt.Errorf("the digest of %s moved from %s to %s", name, digest, after)
+		}
 		return err
+	}
+	if err := registry.WriteStage(reg, root, name, stage, unmoved); err != nil {
+		return fmt.Errorf("stego registry graduate refuses the component %s: %w", name, err)
 	}
 	fmt.Fprintf(stdout, "Graduated the component %s to %s\n", name, stage)
 	return nil

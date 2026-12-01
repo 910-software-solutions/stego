@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/910-software-solutions/stego/internal/compiler"
 	"github.com/910-software-solutions/stego/internal/registry"
 )
 
@@ -37,6 +38,12 @@ func runRegistryCompose(args []string, stdout, stderr io.Writer) error {
 	}
 	// A component whose emitted code moved under its released version is refused (ST-SUP-UC01-R03).
 	if err := registry.CheckReleases(active, defaultGenerators()); err != nil {
+		return err
+	}
+	// A ga component that does not hold the quality bar at its current digest is refused (ST-SUP-UC05-R04).
+	if err := registry.CheckQualityBars(active, func(name string) (string, error) {
+		return compiler.ComponentDigest(active.InputFiles(), name)
+	}); err != nil {
 		return err
 	}
 	sources := active.Sources()
