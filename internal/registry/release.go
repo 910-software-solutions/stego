@@ -448,7 +448,9 @@ type recordedRelease struct {
 }
 
 // recordHistory reads, from the history of the commit a source is pinned at, each release of each component's
-// release record at each commit that added or changed it, by the component's name. A record that does not parse at
+// release record at each commit that added or changed it, by the component's name. Every parent of a merge is
+// followed and a merge is compared with each parent (--full-history -m), so a merge that keeps one side (git merge -s
+// ours) does not hide a release an earlier commit recorded (sec-80c C2). A record that does not parse at
 // an earlier commit is passed over: it was never a record that compose took. The read turns rename detection off, so a
 // record that arrived by git mv counts as added at that commit and is compared too.
 func recordHistory(source Source) (map[string][]recordedRelease, error) {
@@ -463,7 +465,7 @@ func recordHistory(source Source) (map[string][]recordedRelease, error) {
 		}
 		return output, nil
 	}
-	log, err := gitCommand("log", "--relative", "--format=commit %H", "--name-only", "--no-renames", "--diff-filter=AM", source.Commit, "--", "components")
+	log, err := gitCommand("log", "--relative", "--format=commit %H", "--name-only", "--no-renames", "--full-history", "-m", "--diff-filter=AM", source.Commit, "--", "components")
 	if err != nil {
 		return nil, err
 	}

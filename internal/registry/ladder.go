@@ -152,7 +152,9 @@ func CheckQualityBars(reg *Registry, digest func(name string) (string, error)) e
 	keeps := map[int]bool{}
 	evidenced := map[string]bool{}
 	for _, file := range reg.filesUnder(EvidenceFolder) {
-		evidenced[strings.TrimSuffix(path.Base(file), ".yaml")] = true
+		if path.Base(file) != GABeforeTheBarFile {
+			evidenced[strings.TrimSuffix(path.Base(file), ".yaml")] = true
+		}
 	}
 	for index, source := range reg.loaded {
 		if index >= len(reg.captured) {
@@ -172,7 +174,9 @@ func CheckQualityBars(reg *Registry, digest func(name string) (string, error)) e
 		for _, earlier := range history {
 			if path.Dir(earlier.file) == EvidenceFolder {
 				keeps[index] = true
-				evidenced[strings.TrimSuffix(path.Base(earlier.file), ".yaml")] = true
+				if path.Base(earlier.file) != GABeforeTheBarFile {
+					evidenced[strings.TrimSuffix(path.Base(earlier.file), ".yaml")] = true
+				}
 			}
 		}
 	}

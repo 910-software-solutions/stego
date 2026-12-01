@@ -433,6 +433,21 @@ func TestRegistryRelease(t *testing.T) {
 		project := registryProject(t, "", "", pinned(f.root, rewritten))
 		f.runAuthoring(t, project, nil, "registry", "compose").refused(t, "release record of the component store-a rewrote the digests of the version 1.0.0", "internal/store/store.go", moved)
 	})
+	t.Run("ST-SUP-UC01-R03-T10 A release that a merge with -s ours keeps out of the tree is compared too: a rewrite of its digests on the kept side is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putFiles(t, changedStore)
+		f.releaseComponent(t, "store-a", "1.1.0").accepted(t)
+		released := commitRegistry(t, f.root, nil)
+		// A branch from before the release releases other code at 1.1.0 and merges the release with -s ours, so the
+		// merge keeps the branch's record and the release commit sits only on the other parent.
+		git(t, f.root, "checkout", "-q", "-b", "side", f.commit)
+		f.putFiles(t, map[string]string{"components/store-a/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order of their key.\n"})
+		f.releaseComponent(t, "store-a", "1.1.0").accepted(t)
+		commitRegistry(t, f.root, nil)
+		git(t, f.root, "merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", released)
+		project := registryProject(t, "", "", pinned(f.root, git(t, f.root, "rev-parse", "HEAD")))
+		f.runAuthoring(t, project, nil, "registry", "compose").refused(t, "release record of the component store-a rewrote the digests of the version 1.1.0", "internal/store/store.go", released)
+	})
 }
 
 func TestRegistryComposeClaims(t *testing.T) {

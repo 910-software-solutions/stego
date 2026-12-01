@@ -495,14 +495,19 @@ type historyFile struct {
 	commit, file string
 	data         []byte
 	// evidenceBefore is set for the list of the ga components before the bar at a commit that added it, when a
-	// parent of that commit already held a file under the evidence folder (sec-80b B2).
+	// parent of that commit that does not hold the list already held a file under the evidence folder (sec-80b B2,
+	// sec-80c C1).
 	evidenceBefore bool
 }
 
 // sourceHistory reads, from the history of the commit a source is pinned at, each version of each file under the
 // folders at each commit that added or changed it, newest first. Rename detection is off (--no-renames), so a
-// version that arrived by a rename or a copy is read as added (sec-80b B3). For the list of the ga components before
-// the bar at a commit that added it, it reads whether a parent of that commit held a file under the evidence folder.
+// version that arrived by a rename or a copy is read as added (sec-80b B3). Every parent of a merge is followed
+// (--full-history) and a merge is compared with each of its parents (-m), so neither a merge that keeps one side
+// (git merge -s ours) nor a file that a merge adds by itself hides a version (sec-80c C1). For the list of the ga
+// components before the bar at a commit that added it, it reads whether a parent of that commit that does not hold
+// the list held a file under the evidence folder: a branch that created the folder with the list stays accepted
+// when it is merged into a line that had no evidence.
 func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 	gitCommand := func(args ...string) ([]byte, error) {
 		command := exec.Command("git", append([]string{"-c", "log.showSignature=false"}, args...)...)
@@ -515,11 +520,13 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 		}
 		return output, nil
 	}
-	log, err := gitCommand(append([]string{"log", "--relative", "--no-renames", "--format=commit %H", "--name-status", "--diff-filter=AM", source.Commit, "--"}, folders...)...)
+	log, err := gitCommand(append([]string{"log", "--relative", "--no-renames", "--full-history", "-m", "--format=commit %H", "--name-status", "--diff-filter=AM", source.Commit, "--"}, folders...)...)
 	if err != nil {
 		return nil, err
 	}
 	var history []historyFile
+	before := map[string]bool{}
+	list := path.Join(EvidenceFolder, GABeforeTheBarFile)
 	commit := ""
 	for _, line := range strings.Split(string(log), "\n") {
 		if after, found := strings.CutPrefix(line, "commit "); found {
@@ -535,18 +542,29 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 			return nil, err
 		}
 		entry := historyFile{commit: commit, file: file, data: data}
-		if status == "A" && file == path.Join(EvidenceFolder, GABeforeTheBarFile) {
-			parents, err := gitCommand("rev-list", "--parents", "-n", "1", commit)
-			if err != nil {
-				return nil, err
-			}
-			for _, parent := range strings.Fields(string(parents))[1:] {
-				held, err := gitCommand("ls-tree", "-r", "--name-only", parent, "--", EvidenceFolder)
+		if status == "A" && file == list {
+			if _, read := before[commit]; !read {
+				parents, err := gitCommand("rev-list", "--parents", "-n", "1", commit)
 				if err != nil {
 					return nil, err
 				}
-				entry.evidenceBefore = entry.evidenceBefore || len(bytes.TrimSpace(held)) > 0
+				before[commit] = false
+				for _, parent := range strings.Fields(string(parents))[1:] {
+					listed, err := gitCommand("ls-tree", "--name-only", parent, "--", list)
+					if err != nil {
+						return nil, err
+					}
+					if len(bytes.TrimSpace(listed)) > 0 {
+						continue
+					}
+					held, err := gitCommand("ls-tree", "-r", "--name-only", parent, "--", EvidenceFolder)
+					if err != nil {
+						return nil, err
+					}
+					before[commit] = before[commit] || len(bytes.TrimSpace(held)) > 0
+				}
 			}
+			entry.evidenceBefore = before[commit]
 		}
 		history = append(history, entry)
 	}
