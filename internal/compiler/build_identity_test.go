@@ -101,6 +101,55 @@ func TestCompilerBuildState(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-VO42-C02-T When the VCS or the revision is unknown, the VCS, the revision and the source state are all unknown", func(t *testing.T) {
+		const revision = "0123456789abcdef0123456789abcdef01234567"
+		set := func(vcs, revision, source string) {
+			state.LastApplied.CompilerBuild.VCS = vcs
+			state.LastApplied.CompilerBuild.Revision = revision
+			state.LastApplied.CompilerBuild.SourceState = source
+		}
+		for _, c := range [][3]string{{"unknown", "unknown", "unknown"}, {"git", revision, "clean"}} {
+			set(c[0], c[1], c[2])
+			if err := SaveState(statePath, state); err != nil {
+				t.Fatalf("the build identity VCS %q, revision %q, source state %q was refused: %v", c[0], c[1], c[2], err)
+			}
+		}
+		before, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range [][3]string{{"unknown", revision, "unknown"}, {"git", "unknown", "unknown"}, {"unknown", "unknown", "clean"}} {
+			set(c[0], c[1], c[2])
+			if err := SaveState(statePath, state); err == nil {
+				t.Errorf("the build identity VCS %q, revision %q, source state %q was saved", c[0], c[1], c[2])
+			}
+			if after, err := os.ReadFile(statePath); err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the refused build identity VCS %q, revision %q changed the record: %v", c[0], c[1], err)
+			}
+		}
+	})
+}
+
+func TestContentDigest(t *testing.T) {
+	t.Run("ST-VO41-C01-T A content digest is exactly 64 lower-case hexadecimal digits", func(t *testing.T) {
+		const empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+		for _, digest := range []string{empty, strings.Repeat("0", 64)} {
+			if !validDigest(digest) {
+				t.Errorf("the digest %s is refused", digest)
+			}
+		}
+		for name, digest := range map[string]string{
+			"63 digits":      empty[:63],
+			"65 digits":      empty + "0",
+			"upper case":     strings.ToUpper(empty),
+			"prefix sha256:": "sha256:" + empty,
+			"one digit g":    "g" + empty[1:],
+		} {
+			if validDigest(digest) {
+				t.Errorf("the digest with %s is accepted: %s", name, digest)
+			}
+		}
+	})
 }
 
 func TestRecordIsUpgradedAndDecodedStrictly(t *testing.T) {

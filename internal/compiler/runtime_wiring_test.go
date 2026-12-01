@@ -632,9 +632,13 @@ func TestRuntimeDataPath(t *testing.T) {
 
 // startWiringSpiceDB starts a local SpiceDB container of localtest (ST-STD-LOCAL-R04), with an in-memory datastore, and gives its
 // endpoint and preshared key. localtest runs it without privilege, with limits, a time limit and a reaper, and removes
-// it when the test ends (security review of PR #7, N2).
+// it when the test ends (security review of PR #7, N2). STEGO_TEST_SPICEDB names a running server in its place, as in
+// the service tests of the command generator.
 func startWiringSpiceDB(t *testing.T) (string, string) {
 	t.Helper()
+	if endpoint := os.Getenv("STEGO_TEST_SPICEDB"); endpoint != "" {
+		return endpoint, os.Getenv("STEGO_TEST_SPICEDB_KEY")
+	}
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	key := "wiring-" + hex.EncodeToString(suffix)
