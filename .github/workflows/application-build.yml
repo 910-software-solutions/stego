@@ -3,6 +3,28 @@ name: Application build records
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - .github/workflows/application-build.yml
+      - internal/appbuild/**
+      - cmd/stego/build.go
+      - cmd/stego/main.go
+      - scripts/check-application-build.py
+      - scripts/check-application-image.py
+      - scripts/check-application-registry.py
+      - scripts/registry-fixture.go
+      - scripts/verify-application-records.py
+      - scripts/test_application_records.py
+      - scripts/application-images.py
+      - scripts/test_application_delivery.py
+      - scripts/check-application-provenance.py
+      - scripts/verify-compiler-artifact.py
+      - cmd/stego/image.go
+      - cmd/stego/image_sign.go
+      - go.mod
+      - go.sum
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/application-build.yml
       - internal/appbuild/**
@@ -32,6 +54,7 @@ concurrency:
 
 jobs:
   application:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     outputs:
       record-artifact: ${{ steps.record-artifact.outputs.artifact-id }}
       build-sha256: ${{ steps.record-digests.outputs.build-sha256 }}
@@ -206,6 +229,7 @@ jobs:
             ${{ runner.temp }}/image-evidence/export-*/export.json
 
   hypershell-api:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     outputs:
       record-artifact: ${{ steps.record-artifact.outputs.artifact-id }}
       build-sha256: ${{ steps.record-digests.outputs.build-sha256 }}

@@ -3,6 +3,13 @@ name: Outbox claim failure checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - internal/generator/outbox/**
+      - registry/components/outbox/**
+      - .github/workflows/outbox-claims.yml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - internal/generator/outbox/**
       - registry/components/outbox/**
@@ -17,6 +24,7 @@ concurrency:
 
 jobs:
   claims:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
