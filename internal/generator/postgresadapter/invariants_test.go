@@ -146,6 +146,8 @@ func TestInvariantEmission(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC20-T02 A declared invariant that the store cannot hold is refused, naming the invariant", func(t *testing.T) {
 		shared := invariantEntities()
 		shared[2].Tenant = "shared"
+		bothShared := invariantEntities()
+		bothShared[2].Tenant, bothShared[3].Tenant = "shared", "shared"
 		self := invariantEntities()
 		self[3].Fields = append(self[3].Fields, types.Field{Name: "cap", Type: types.FieldTypeInt64}, types.Field{Name: "parent_id", Type: types.FieldTypeRef, To: "Allocation"})
 		for _, c := range []struct {
@@ -157,6 +159,8 @@ func TestInvariantEmission(t *testing.T) {
 			// Security review of PR #75, M2.
 			{"a shared parent", shared, types.DeclaredInvariant{Name: "within_budget", Kind: "sum_limit", On: "Allocation.amount", Parent: "Budget.limit"},
 				"the parent Budget is shared and Allocation is owned by the tenant"},
+			{"a shared parent of a shared child", bothShared, types.DeclaredInvariant{Name: "within_budget", Kind: "sum_limit", On: "Allocation.amount", Parent: "Budget.limit"},
+				"the parent Budget is shared and Allocation is shared"},
 			{"the entity itself as the parent", self, types.DeclaredInvariant{Name: "within_cap", Kind: "sum_limit", On: "Allocation.amount", Parent: "parent_id.cap"},
 				"the parent parent_id is the entity Allocation itself"},
 			// Security review of PR #75, I2.
