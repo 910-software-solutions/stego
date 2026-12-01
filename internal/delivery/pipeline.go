@@ -236,8 +236,11 @@ func LoadPipeline(provider string, data []byte) (Pipeline, error) {
 			return Pipeline{}, fmt.Errorf("the release job does not publish")
 		}
 		for _, job := range []githubJob{check, release} {
-			if !IsPinned(job.Uses) || !IsPinned(job.With.StegoChecks) || job.Uses != release.Uses || job.With.StegoChecks != release.With.StegoChecks || !signerText.MatchString(job.With.TrustedSigner) {
-				return Pipeline{}, fmt.Errorf("each job does not call the one pinned pipeline with the pinned STEGO checks and a trusted signer")
+			if !IsPinned(job.Uses) || !IsPinned(job.With.StegoChecks) || job.Uses != release.Uses || job.With.StegoChecks != release.With.StegoChecks || !signerText.MatchString(job.With.TrustedSigner) ||
+				job.With.TrustedSigner != release.With.TrustedSigner {
+				// Both jobs pass the one trusted signer of the registry, so the check job cannot verify against another
+				// (security review sec-87 W2, ST-DLV-INV04).
+				return Pipeline{}, fmt.Errorf("each job does not call the one pinned pipeline with the pinned STEGO checks and the one trusted signer")
 			}
 		}
 		return Pipeline{Provider: provider, Pins: PipelinePins{Pipeline: release.Uses, Checks: release.With.StegoChecks, Signer: release.With.TrustedSigner}, File: data}, nil
