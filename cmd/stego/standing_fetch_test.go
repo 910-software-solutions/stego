@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -274,6 +278,21 @@ func TestStandingFetchDoesNotRetryARefusal(t *testing.T) {
 				t.Fatalf("git ran: %q", log)
 			}
 		})
+		t.Run("longer than 24h", func(t *testing.T) {
+			// 700000h is a duration, but four of it overflow the limit of the whole read (delta review sec-79b, D2).
+			calls := fakeGit(t, "")
+			for _, value := range []string{"24h0m1s", "700000h"} {
+				t.Setenv(gitTimeoutVariable, value)
+				_, err := gitHeadLifecycles("file:///registry", "")
+				if !errors.Is(err, errGitTimeoutTooLong) || !strings.Contains(err.Error(), "STEGO_GIT_TIMEOUT is \""+value+"\"") ||
+					!strings.Contains(err.Error(), "at most 24h0m0s") {
+					t.Fatalf("got %v, want a refusal of STEGO_GIT_TIMEOUT=%s as longer than 24h", err, value)
+				}
+			}
+			if log := calls(); len(log) != 1 || log[0] != "" {
+				t.Fatalf("git ran: %q", log)
+			}
+		})
 		t.Run("faults and refusals", func(t *testing.T) {
 			for text, want := range map[string]bool{
 				"fatal: early EOF": true,
@@ -469,6 +488,50 @@ func TestStandingFetchHidesThePassword(t *testing.T) {
 		_, err := gitHeadLifecycles("https://user:s3cr3tT0ken@127.0.0.1:1/r.git", "")
 		if err == nil || strings.Contains(err.Error(), "s3cr3tT0ken") || !strings.Contains(err.Error(), "https://user:xxxxx@127.0.0.1:1/r.git") {
 			t.Fatalf("got %v, want an error with the address and no password", err)
+		}
+		t.Run("a registry that answers 401", func(t *testing.T) {
+			// git sends the credentials of an address whose user is a token only after a 401, then asks for the
+			// password; with prompts off it fails with "could not read Password for 'https://<token>@host'"
+			// (delta review sec-79b, D1). The fake git of the test runs the real git.
+			t.Setenv(gitTimeoutVariable, "20s")
+			var requests atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer server.Close()
+			authority := strings.TrimPrefix(server.URL, "https://")
+			certificate := filepath.Join(t.TempDir(), "server.pem")
+			if err := os.WriteFile(certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			global := filepath.Join(t.TempDir(), "gitconfig")
+			if err := os.WriteFile(global, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// No credential helper and no askpass program may answer in place of the prompt.
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			t.Setenv("GIT_SSL_CAINFO", certificate)
+			t.Setenv("GIT_ASKPASS", "")
+			t.Setenv("SSH_ASKPASS", "")
+			token := "ghp_" + rand.Text()
+			for address, want := range map[string]string{
+				"https://" + token + "@" + authority + "/auth/r.git":      "could not read Password for 'https://xxxxx@" + authority + "'",
+				"https://user:" + token + "@" + authority + "/auth/r.git": "https://user:xxxxx@" + authority + "/auth/r.git",
+				"https://" + token + "%2Fx@" + authority + "/auth/r.git":  "https://xxxxx@" + authority + "/auth/r.git",
+			} {
+				_, err := gitHeadLifecycles(address, "")
+				if err == nil || strings.Contains(err.Error(), token) || !strings.Contains(err.Error(), want) {
+					t.Errorf("read of %s: got %v, want an error that names %q and not the token", redactedURL(address), err, want)
+				}
+			}
+			if requests.Load() == 0 {
+				t.Fatal("git sent no request to the registry")
+			}
+		})
+		if got := redactedText("for 'https://a%2Fb@h' and a/b", addressSecrets("https://a%2Fb@h/r.git")); got != "for 'https://xxxxx@h' and xxxxx" {
+			t.Errorf("redactedText = %q, want the token as given and decoded hidden", got)
 		}
 		for address, want := range map[string]string{
 			"https://user:s3cr3t@github.com/o/r.git":         "https://user:xxxxx@github.com/o/r.git",

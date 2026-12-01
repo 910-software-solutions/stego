@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -185,7 +186,13 @@ const (
 	// gitReadDeadlines is the time limit of the whole standing read, in deadlines of one git call: one network call
 	// may use all its tries and the rest of the read gets one deadline more (security review sec-79, F3).
 	gitReadDeadlines = gitTries + 1
+	// maxGitTimeout is the longest deadline of one git call that STEGO_GIT_TIMEOUT may set; with it the limit of the
+	// whole read, gitReadDeadlines deadlines, cannot overflow a time.Duration (delta review sec-79b, D2).
+	maxGitTimeout = 24 * time.Hour
 )
+
+// errGitTimeoutTooLong is the refusal of a STEGO_GIT_TIMEOUT longer than maxGitTimeout.
+var errGitTimeoutTooLong = fmt.Errorf("the deadline of a git call may be at most %s", maxGitTimeout)
 
 // gitRetryPause is the pause before the second try of a git call; the pause before each later try grows by it.
 var gitRetryPause = 2 * time.Second
@@ -199,6 +206,9 @@ func gitTimeout() (time.Duration, error) {
 	timeout, err := time.ParseDuration(text)
 	if err != nil || timeout <= 0 {
 		return 0, fmt.Errorf("%s is %q, which is not a positive duration such as 5m", gitTimeoutVariable, text)
+	}
+	if timeout > maxGitTimeout {
+		return 0, fmt.Errorf("%s is %q: %w", gitTimeoutVariable, text, errGitTimeoutTooLong)
 	}
 	return timeout, nil
 }
@@ -267,11 +277,13 @@ func gitEnvironment(offline bool) []string {
 }
 
 // gitRead is one standing read of the registry: the temporary repository it fetches into, the deadline of each git
-// call, and the context that ends the whole read after gitReadDeadlines deadlines.
+// call, the context that ends the whole read after gitReadDeadlines deadlines, and the secrets of the registry
+// address, which the texts of git that its errors hold show as xxxxx.
 type gitRead struct {
 	ctx        context.Context
 	timeout    time.Duration
 	repository string
+	secrets    []string
 }
 
 // overall is the error of a read that its time limit stopped.
@@ -330,7 +342,9 @@ func (read gitRead) try(stdin []byte, offline bool, args []string) ([]byte, bool
 	if err == nil {
 		return output, false, nil
 	}
-	text := strings.TrimSpace(stderr.String())
+	// git's own text can name the address with its secret, such as "could not read Password for
+	// 'https://<token>@host'" after a 401 (delta review sec-79b, D1).
+	text := redactedText(strings.TrimSpace(stderr.String()), read.secrets)
 	if read.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, true, fmt.Errorf("git %s was stopped after %s, the deadline of each git call (set %s to change it): %v: %s",
 			args[0], read.timeout, gitTimeoutVariable, err, text)
@@ -340,10 +354,17 @@ func (read gitRead) try(stdin []byte, offline bool, args []string) ([]byte, bool
 	return nil, killed || transportFault(text), fmt.Errorf("git %s: %v: %s", args[0], err, text)
 }
 
-// redactedURL is the registry address with the password of its user, or the token that an HTTP address gives as
-// its user, replaced by xxxxx, for the texts of stego's errors (security review sec-79, F4). It reads URLs
-// (scheme://user:password@host/path) and the scp-like form (user:password@host:path).
-func redactedURL(address string) string {
+// addressCredentials are the parts of a registry address around its user: the address is prefix, user, then
+// ":" and password when hasPassword, then tail. tokenUser tells that the user of an HTTP(S) address is secret, as
+// a token given as the user is.
+type addressCredentials struct {
+	prefix, user, password, tail string
+	hasPassword, tokenUser       bool
+}
+
+// credentialsOf reads the user and password of a URL (scheme://user:password@host/path) or of the scp-like form
+// (user:password@host:path); ok is false for an address with no user.
+func credentialsOf(address string) (credentials addressCredentials, ok bool) {
 	scheme, rest, found := strings.Cut(address, "://")
 	if !found {
 		scheme, rest = "", address
@@ -354,19 +375,70 @@ func redactedURL(address string) string {
 	}
 	at := strings.LastIndex(authority, "@")
 	if at < 0 {
+		return credentials, false
+	}
+	credentials.prefix = address[:len(address)-len(rest)]
+	credentials.tail = rest[at:]
+	credentials.user, credentials.password, credentials.hasPassword = strings.Cut(authority[:at], ":")
+	scheme = strings.ToLower(scheme)
+	credentials.tokenUser = !credentials.hasPassword && (scheme == "http" || scheme == "https" ||
+		strings.HasSuffix(scheme, "+http") || strings.HasSuffix(scheme, "+https"))
+	return credentials, true
+}
+
+// redactedURL is the registry address with the password of its user, or the token that an HTTP address gives as
+// its user, replaced by xxxxx, for the texts of stego's errors (security review sec-79, F4).
+func redactedURL(address string) string {
+	credentials, ok := credentialsOf(address)
+	switch {
+	case !ok:
 		return address
+	case credentials.hasPassword:
+		return credentials.prefix + credentials.user + ":xxxxx" + credentials.tail
+	case credentials.tokenUser:
+		return credentials.prefix + "xxxxx" + credentials.tail
 	}
-	user, _, password := strings.Cut(authority[:at], ":")
-	switch scheme = strings.ToLower(scheme); {
-	case password:
-		user += ":xxxxx"
-	case scheme == "http" || scheme == "https" || strings.HasSuffix(scheme, "+http") || strings.HasSuffix(scheme, "+https"):
-		user = "xxxxx"
+	return address
+}
+
+// addressSecrets are the parts of the registry address that redactedURL hides, each as given and percent-decoded,
+// longest first: the password, or the token that an HTTP address gives as its user.
+func addressSecrets(address string) []string {
+	credentials, ok := credentialsOf(address)
+	var secret string
+	switch {
+	case !ok:
+		return nil
+	case credentials.hasPassword:
+		secret = credentials.password
+	case credentials.tokenUser:
+		secret = credentials.user
 	}
-	if found {
-		return address[:len(address)-len(rest)] + user + rest[at:]
+	var secrets []string
+	for _, form := range []string{secret, percentDecoded(secret)} {
+		if form != "" && !slices.Contains(secrets, form) {
+			secrets = append(secrets, form)
+		}
 	}
-	return user + rest[at:]
+	sort.Slice(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	return secrets
+}
+
+// percentDecoded is the text with each %XX decoded, or the text as given when it holds a broken escape.
+func percentDecoded(text string) string {
+	decoded, err := neturl.PathUnescape(text)
+	if err != nil {
+		return text
+	}
+	return decoded
+}
+
+// redactedText is a text of git with each secret of the registry address replaced by xxxxx.
+func redactedText(text string, secrets []string) string {
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "xxxxx")
+	}
+	return text
 }
 
 // fetchHeadFolder fetches into the repository the head commit of the registry and only the files of the folder
@@ -427,7 +499,7 @@ func gitHeadLifecycles(url, subfolder string) ([]lifecycle.Lifecycle, error) {
 	defer os.RemoveAll(temporary)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(gitReadDeadlines)*timeout)
 	defer cancel()
-	read := gitRead{ctx: ctx, timeout: timeout, repository: filepath.Join(temporary, "head.git")}
+	read := gitRead{ctx: ctx, timeout: timeout, repository: filepath.Join(temporary, "head.git"), secrets: addressSecrets(url)}
 	folder := lifecycle.Folder
 	if subfolder != "" {
 		folder = path.Join(subfolder, lifecycle.Folder)
