@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/service"
@@ -403,8 +404,19 @@ func (rt *Runtime) Middleware(router *http.ServeMux, next http.Handler) http.Han
 	return rt.svc.RoutedMiddleware(router, next)
 }
 
-// ShutdownBound bounds the shutdown of the workers after the process is told to stop.
-const ShutdownBound = 30 * time.Second
+// DrainBound is the drain bound of the worker mode, which the start configuration gives: the claimed messages and
+// the running worker runs finish within it at shutdown (ST-SUP-RP09-LC06). LeaseRelease bounds the release of the
+// controller lease at shutdown: it is the renew interval of the lease settings, which bounds the release. The
+// Kubernetes base gives the Deployment of the worker and controller modes a grace period longer than both
+// (ST-SUP-RC15-OC41).
+const (
+	DrainBound   = 20 * time.Second
+	LeaseRelease = 10 * time.Second
+)
+
+// ShutdownBound bounds the shutdown of the workers after the process is told to stop: the drain bound and the lease
+// release.
+const ShutdownBound = DrainBound + LeaseRelease
 
 // Run starts the workers of the selected modes through the service runtime (ST-SUP-RP14-LC04): in the worker mode
 // the outbox worker on the worker role, the relay on the relay role and the relay's watch; in the controller mode the
@@ -428,7 +440,8 @@ func (rt *Runtime) Run(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	workers, err := rt.svc.Start(ctx, service.StartConfig{Selection: background, Workers: workerSettings})
+	workers, err := rt.svc.Start(ctx, service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
+		LeaseSettings: lease.Settings{Renew: LeaseRelease}})
 	if err != nil {
 		return err
 	}
