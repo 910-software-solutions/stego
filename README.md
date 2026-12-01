@@ -1204,6 +1204,26 @@ commit of that source recorded. Know these limits:
   print a warning with the words `reads not checked`: its reads are not compared
   with the component's declaration.
 
+### What the quality bar holds
+
+`stego registry graduate` moves a component to ga only with the quality bar at its
+current digest: a passed security review, benchmark and design review, a conformance
+pass for each port it provides, and a reference comparison that decides every promise,
+each recorded with `stego registry evidence` in `evidence/<component>.yaml`.
+`stego registry compose` and `stego plan` hold every ga component of a registry source
+that keeps evidence to the same bar:
+
+- A source keeps evidence when it holds an `evidence/` folder or, pinned at a Git
+  commit, when any earlier commit of its history held a file under `evidence/`
+  (every parent of a merge is read). Removing the folder does not leave the bar.
+- Evidence is append-only across the commits of a pinned source, and counts only
+  from the source that supplies the component.
+- A registry cannot excuse a component from the bar. The only excuse is the list
+  compiled into stego (`registry.GABeforeTheBar`), which names a component and its
+  exact digest; any change of the component holds it to the bar. The list is empty.
+- A plain registry folder or `STEGO_REGISTRY` has no history, so only the files it
+  holds now are checked.
+
 ## Concepts
 
 Six nouns: **Archetype**, **Component**, **Mixin**, **Service Declaration**, **Collection**, **Fill**.

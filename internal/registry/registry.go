@@ -181,9 +181,6 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		r.archetypes[name] = item
 	}
 	for _, name := range r.childDirectories("components") {
-		if strings.EqualFold(name+".yaml", GABeforeTheBarFile) {
-			return nil, fmt.Errorf("the component name %s is reserved: its evidence file would be %s/%s, the list of the ga components before the bar", name, EvidenceFolder, GABeforeTheBarFile)
-		}
 		file := path.Join("components", name, "component.yaml")
 		data, err := r.ReadFile(file)
 		if err != nil {

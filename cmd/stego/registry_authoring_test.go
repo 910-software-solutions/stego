@@ -29,6 +29,9 @@ const storeTemplate = "package {{service}}\n\n// Store keeps the rows of {{entit
 // at 1.0.0 and committed, and the file of the generator marker.
 type authoringFixture struct {
 	root, commit, marker, cache string
+	// gaBeforeTheBar is the list of the ga components of before the bar, name=digest separated by commas, that each
+	// run adds to the compiled-in list of its test build of stego (STEGO_TEST_GA_BEFORE_THE_BAR).
+	gaBeforeTheBar string
 }
 
 func newAuthoringFixture(t *testing.T) *authoringFixture {
@@ -58,7 +61,7 @@ func (f *authoringFixture) runAuthoring(t *testing.T, folder string, env []strin
 	command := exec.CommandContext(ctx, stegoHookBinary(t), args...)
 	command.Dir = folder
 	command.Env = stegoEnv(append([]string{"XDG_CACHE_HOME=" + f.cache, "STEGO_REGISTRY=",
-		"STEGO_TEST_GENERATOR_MARKER=" + f.marker, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, env...)...)
+		"STEGO_TEST_GENERATOR_MARKER=" + f.marker, "STEGO_TEST_GA_BEFORE_THE_BAR=" + f.gaBeforeTheBar, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, env...)...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
@@ -447,6 +450,21 @@ func TestRegistryRelease(t *testing.T) {
 		git(t, f.root, "merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", released)
 		project := registryProject(t, "", "", pinned(f.root, git(t, f.root, "rev-parse", "HEAD")))
 		f.runAuthoring(t, project, nil, "registry", "compose").refused(t, "release record of the component store-a rewrote the digests of the version 1.1.0", "internal/store/store.go", released)
+	})
+	t.Run("ST-SUP-UC01-R03-T11 The release record of a component whose name git quotes is compared too: a later rewrite of its digests is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		const name = "st\u00f6re-a"
+		declaration := strings.NewReplacer("name: store-a", "name: "+name, "output_namespace: internal/store", "output_namespace: internal/stoere",
+			"provides: [store-port]", "provides: []", "  ports:\n    store-port: inbound\n", "  ports: {}\n").Replace(commonRegistryFiles()["components/store-a/component.yaml"])
+		f.putFiles(t, map[string]string{"components/" + name + "/component.yaml": declaration, "components/" + name + "/templates/store.go.tmpl": storeTemplate})
+		f.addComponent(t, name).accepted(t)
+		added := commitRegistry(t, f.root, nil)
+		// The template moves and add writes the record again at 1.0.0 with the new digests, as a hand edit would.
+		f.putFiles(t, map[string]string{"components/" + name + "/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order.\n", "components/" + name + "/releases.yaml": ""})
+		f.addComponent(t, name).accepted(t)
+		rewritten := commitRegistry(t, f.root, nil)
+		project := registryProject(t, "", "", pinned(f.root, rewritten))
+		f.runAuthoring(t, project, nil, "registry", "compose").refused(t, "release record of the component "+name+" rewrote the digests of the version 1.0.0", added)
 	})
 }
 

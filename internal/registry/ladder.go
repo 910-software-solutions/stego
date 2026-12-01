@@ -135,26 +135,32 @@ func (e *QualityBarError) Error() string {
 	return "ga components that do not hold the quality bar at their current digest:\n  - " + strings.Join(e.Faults, "\n  - ")
 }
 
+// GABeforeTheBar lists each ga component that was ga before its registry kept quality evidence, by its name and
+// its exact component digest (compiler.ComponentDigest): CheckQualityBars does not hold such a component to the bar
+// while it has no evidence and its current digest is the listed digest, so any change of the component holds it to
+// the bar (fix80e, sec-80e E5). The list is compiled into stego and changes only through a reviewed change of this
+// file; a registry holds no list of its own. It is empty: no registry that keeps evidence holds such a component yet
+// (recording the evidence of the shipped registry is a follow-up). A test build of stego may add entries
+// (cmd/stego/registry_fixture_hook.go).
+var GABeforeTheBar = map[string]string{}
+
 // CheckQualityBars is the check of stego registry compose and stego plan (ST-SUP-UC05-R04, sec-80 F1): in each
-// source of the loaded registry that keeps quality evidence (a folder evidence/), each ga component holds the
-// quality bar at its current digest, which digest gives (compiler.ComponentDigest), as graduation to ga needs it,
-// unless the source lists it in evidence/ga-before-the-bar.yaml and it has no evidence file. So a stage of ga written
-// by hand, and a ga component whose digest moved since its evidence, are refused until the evidence is recorded at
-// the current digest. In a source pinned at a commit, it also refuses evidence and port definitions that an
-// earlier commit held and that were since rewritten or removed, and a list of the ga components before the bar that
-// gained a name, was removed or was created after the evidence folder (keepsEvidenceHistory). A pinned source keeps
-// evidence once any earlier commit held a file under evidence/, so removing the folder does not leave the bar
-// (sec-80b B1). Evidence counts only from the component's own source (EvidenceOf), and a ga component that has
-// evidence in any source, now or at an earlier pinned commit, is held to the bar and is not excused by a list, so a
-// ga component moved to a source without evidence is refused (sec-80b B4). A source that keeps no evidence, such as
-// the shipped registry until its evidence is recorded, is not held to the bar.
+// source of the loaded registry that keeps quality evidence, every ga component holds the quality bar at its current
+// digest, which digest gives (compiler.ComponentDigest), as graduation to ga needs it, unless GABeforeTheBar lists it
+// at that digest and it has no evidence. So a stage of ga written by hand, and a ga component whose digest moved
+// since its evidence, are refused until the evidence is recorded at the current digest. A source keeps evidence when
+// it holds a folder evidence/ or, pinned at a commit, when any earlier commit held a file under evidence/, so
+// removing the folder does not leave the bar (sec-80b B1). In a pinned source it also refuses evidence and port
+// definitions that an earlier commit held and that were since rewritten or removed (keepsEvidenceHistory). Evidence
+// counts only from the component's own source (EvidenceOf), and a ga component that has evidence in any source, now
+// or at an earlier pinned commit, is held to the bar, so a ga component moved to a source without evidence is refused
+// (sec-80b B4). A source that keeps no evidence, such as the shipped registry until its evidence is recorded, is not
+// held to the bar.
 func CheckQualityBars(reg *Registry, digest func(name string) (string, error)) error {
 	keeps := map[int]bool{}
 	evidenced := map[string]bool{}
 	for _, file := range reg.filesUnder(EvidenceFolder) {
-		if path.Base(file) != GABeforeTheBarFile {
-			evidenced[strings.TrimSuffix(path.Base(file), ".yaml")] = true
-		}
+		evidenced[strings.TrimSuffix(path.Base(file), ".yaml")] = true
 	}
 	for index, source := range reg.loaded {
 		if index >= len(reg.captured) {
@@ -174,13 +180,10 @@ func CheckQualityBars(reg *Registry, digest func(name string) (string, error)) e
 		for _, earlier := range history {
 			if path.Dir(earlier.file) == EvidenceFolder {
 				keeps[index] = true
-				if path.Base(earlier.file) != GABeforeTheBarFile {
-					evidenced[strings.TrimSuffix(path.Base(earlier.file), ".yaml")] = true
-				}
+				evidenced[strings.TrimSuffix(path.Base(earlier.file), ".yaml")] = true
 			}
 		}
 	}
-	before := map[int][]string{}
 	var faults []string
 	for _, name := range slices.Sorted(maps.Keys(reg.components)) {
 		component := reg.components[name]
@@ -188,22 +191,12 @@ func CheckQualityBars(reg *Registry, digest func(name string) (string, error)) e
 		if component.Stage != types.StageGA || !known || index >= len(reg.captured) || !(keeps[index] || evidenced[name]) {
 			continue
 		}
-		if _, read := before[index]; !read {
-			before[index] = []string{}
-			if data, ok := reg.captured[index].files[path.Join(EvidenceFolder, GABeforeTheBarFile)]; ok {
-				list, err := parseGABeforeTheBar(data.data, path.Join(EvidenceFolder, GABeforeTheBarFile))
-				if err != nil {
-					return err
-				}
-				before[index] = list.Components
-			}
-		}
-		if !evidenced[name] && slices.Contains(before[index], name) {
-			continue
-		}
 		current, err := digest(name)
 		if err != nil {
 			return err
+		}
+		if excused, listed := GABeforeTheBar[name]; listed && excused == current && !evidenced[name] {
+			continue
 		}
 		missing, err := qualityFaults(reg, component, current)
 		if err != nil {

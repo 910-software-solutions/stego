@@ -461,21 +461,23 @@ func TestRegistryEvidence(t *testing.T) {
 	})
 }
 
-// listGABeforeTheBar writes evidence/ga-before-the-bar.yaml into the checkout, listing each component that is ga in
-// it now, as a registry that starts to keep quality evidence lists its ga components of before the bar (sec-80 F1).
-func (f *authoringFixture) listGABeforeTheBar(t *testing.T) {
+// excuseGABeforeTheBar adds each component that is ga in the checkout now, at its current digest, to the list of
+// the ga components of before the bar that the test build of stego compiles in, as a reviewed change of
+// registry.GABeforeTheBar would for a registry that starts to keep quality evidence (fix80e).
+func (f *authoringFixture) excuseGABeforeTheBar(t *testing.T) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(f.root, "components"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
+	var excused []string
 	for _, entry := range entries {
 		if entry.IsDir() && f.declaredStage(t, entry.Name()) == "ga" {
-			names = append(names, entry.Name())
+			digest, _ := evidenceDigests(t, f.root, entry.Name())
+			excused = append(excused, entry.Name()+"="+digest)
 		}
 	}
-	f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": "kind: ga-before-the-bar\ncomponents: [" + strings.Join(names, ", ") + "]\n"})
+	f.gaBeforeTheBar = strings.Join(excused, ",")
 }
 
 // pinnedRuns runs stego registry compose and, unless composeOnly, stego plan of a service of svc-arch in a project
@@ -545,12 +547,13 @@ func (f *authoringFixture) stageByHand(t *testing.T) {
 func TestRegistryQualityBar(t *testing.T) {
 	t.Run("ST-SUP-UC05-R04-T05 Compose and plan refuse a ga component that does not hold the bar at its current digest", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		f.listGABeforeTheBar(t)
+		f.excuseGABeforeTheBar(t)
 		declared, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A stage of ga written by hand, with no evidence.
+		// The source keeps evidence (a benchmark of beta-x), and beta-x is set to ga by hand with no review.
+		f.recordEvidencePiece(t, "beta-x", "benchmark", barEvidence["benchmark"]).accepted(t)
 		f.stageByHand(t)
 		f.pinnedRefused(t, false, "the component beta-x is ga and does not hold the quality bar", "the security review is missing")
 		// Graduated with the full bar, it composes, and the ga components of before the bar with it.
@@ -563,25 +566,18 @@ func TestRegistryQualityBar(t *testing.T) {
 		f.releaseComponent(t, "beta-x", "0.3.0").accepted(t)
 		f.pinnedRefused(t, false, "the component beta-x is ga and does not hold the quality bar", "the security review was made at the old digest")
 	})
-	t.Run("ST-SUP-UC05-R04-T06 Evidence is append-only across pinned commits, and the list of ga components before the bar only loses names", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T06 Evidence is append-only across pinned commits", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		f.listGABeforeTheBar(t)
+		f.excuseGABeforeTheBar(t)
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
 		f.graduateComponent(t, "beta-x").accepted(t)
 		f.pinnedRuns(t, true)[0].accepted(t)
 		// Each change is made on the accepted commit: a refused commit stays in the history it is compared with.
 		accepted := git(t, f.root, "rev-parse", "HEAD")
-		list, err := os.ReadFile(filepath.Join(f.root, "evidence", "ga-before-the-bar.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
 		rewritten := f.evidenceFileOf(t, "beta-x")
 		rewritten.Records[0].Reviewer = "another-board"
 		f.putEvidenceFile(t, "beta-x", rewritten)
 		f.pinnedRefused(t, false, "the evidence of the component beta-x no longer holds, as its piece 1, the security-review")
-		git(t, f.root, "reset", "-q", "--hard", accepted)
-		f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": strings.Replace(string(list), "components: [", "components: [beta-x, ", 1)})
-		f.pinnedRefused(t, true, "ga-before-the-bar.yaml lists beta-x, which the list at the commit")
 		git(t, f.root, "reset", "-q", "--hard", accepted)
 		f.putFiles(t, map[string]string{"evidence/beta-x.yaml": ""})
 		f.pinnedRefused(t, true, "the evidence of the component beta-x no longer holds, as its piece 1")
@@ -818,40 +814,29 @@ func (f *authoringFixture) filesOf(t *testing.T, folder string) map[string]strin
 }
 
 func TestRegistryQualityBarHistory(t *testing.T) {
-	t.Run("ST-SUP-UC05-R04-T10 A pinned source that once held evidence stays held to the bar when evidence/ is removed, its list of ga components before the bar is not removed, and a listed component that had evidence is not excused", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T10 A pinned source that once held evidence stays held to the bar when evidence/ is removed", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		base := commitRegistry(t, f.root, nil)
+		f.excuseGABeforeTheBar(t)
 		// The evidence folder held only the file of a retired component, with no piece; it is removed, and beta-x set
 		// to ga by hand.
 		commitRegistry(t, f.root, map[string]string{"evidence/retired.yaml": "kind: evidence\ncomponent: retired\nrecords: []\n"})
 		f.putFiles(t, map[string]string{"evidence": ""})
 		f.stageByHand(t)
 		f.pinnedRefused(t, false, "the component beta-x is ga and does not hold the quality bar", "the security review is missing")
-		git(t, f.root, "reset", "-q", "--hard", base)
-		// The list of the ga components before the bar alone is accepted; then the folder is removed with it.
-		f.listGABeforeTheBar(t)
-		f.pinnedRuns(t, true)[0].accepted(t)
-		f.putFiles(t, map[string]string{"evidence": ""})
-		f.stageByHand(t)
-		f.pinnedRefused(t, false, "evidence/ga-before-the-bar.yaml, which the commit", "is removed", "ends as components: []")
-		git(t, f.root, "reset", "-q", "--hard", base)
-		// A ga component of the list whose evidence file, with no piece, is removed is not excused by the list again.
-		f.listGABeforeTheBar(t)
-		commitRegistry(t, f.root, map[string]string{"evidence/store-a.yaml": "kind: evidence\ncomponent: store-a\nrecords: []\n"})
-		f.putFiles(t, map[string]string{"evidence/store-a.yaml": ""})
-		f.pinnedRefused(t, true, "the component store-a is ga and does not hold the quality bar")
 	})
-	t.Run("ST-SUP-UC05-R04-T11 A list of ga components before the bar that is created after the evidence folder is refused", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T11 A registry file evidence/ga-before-the-bar.yaml excuses nothing: it is refused as the evidence of no component", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		// The evidence folder is created with the evidence of beta-x, while beta-x is beta; the list comes later.
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		commitRegistry(t, f.root, nil)
-		f.listGABeforeTheBar(t)
-		f.pinnedRefused(t, false, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
+		f.stageByHand(t)
+		// A list of the ga components and beta-x, a list that does not parse and a placeholder.
+		for _, list := range []string{"kind: ga-before-the-bar\ncomponents: [store-a, auth-a, api-a, beta-x]\n", "kind: ga-before-the-bar\ncomponents: {\n", "placeholder\n"} {
+			f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": list})
+			f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is the evidence of the component ga-before-the-bar, which the registry does not hold")
+		}
 	})
 	t.Run("ST-SUP-UC05-R04-T12 A piece of evidence that arrived by a rename is part of the history that evidence keeps", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		f.listGABeforeTheBar(t)
+		f.excuseGABeforeTheBar(t)
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
 		f.graduateComponent(t, "beta-x").accepted(t)
 		f.pinnedRuns(t, true)[0].accepted(t)
@@ -871,7 +856,7 @@ func TestRegistryQualityBarHistory(t *testing.T) {
 	})
 	t.Run("ST-SUP-UC05-R04-T13 A ga component moved to a source without its evidence is held to the bar", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		f.listGABeforeTheBar(t)
+		f.excuseGABeforeTheBar(t)
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
 		f.graduateComponent(t, "beta-x").accepted(t)
 		f.pinnedRuns(t, true)[0].accepted(t)
@@ -896,7 +881,7 @@ func TestRegistryQualityBarHistory(t *testing.T) {
 	})
 	t.Run("ST-SUP-UC05-R04-T15 A piece of evidence that a merge with -s ours keeps out of the tree is part of the history that evidence keeps", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		f.listGABeforeTheBar(t)
+		f.excuseGABeforeTheBar(t)
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
 		f.graduateComponent(t, "beta-x").accepted(t)
 		f.pinnedRuns(t, true)[0].accepted(t)
@@ -908,102 +893,71 @@ func TestRegistryQualityBarHistory(t *testing.T) {
 		git(t, f.root, "merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", failed)
 		f.pinnedRefused(t, true, "the evidence of the component beta-x no longer holds, as its piece 6, the security-review")
 	})
-	t.Run("ST-SUP-UC05-R04-T16 A list of ga components before the bar made on a branch from before the evidence folder and merged after it is refused", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T16 Evidence that an octopus merge with -s ours keeps out of the tree still holds the source to the bar", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
 		base := commitRegistry(t, f.root, nil)
 		trunk := git(t, f.root, "rev-parse", "--abbrev-ref", "HEAD")
-		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		commitRegistry(t, f.root, nil)
-		git(t, f.root, "checkout", "-q", "-b", "side", base)
-		f.listGABeforeTheBar(t)
+		git(t, f.root, "checkout", "-q", "-b", "s1", base)
+		commitRegistry(t, f.root, map[string]string{"evidence/retired.yaml": "kind: evidence\ncomponent: retired\nrecords: []\n"})
+		git(t, f.root, "checkout", "-q", "-b", "s2", base)
 		commitRegistry(t, f.root, nil)
 		git(t, f.root, "checkout", "-q", trunk)
-		git(t, f.root, "merge", "-q", "--no-ff", "-m", "merge", "side")
-		f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
+		f.stageByHand(t)
+		commitRegistry(t, f.root, nil)
+		git(t, f.root, "merge", "-q", "--no-ff", "-s", "ours", "-m", "octopus", "s1", "s2")
+		f.pinnedRefused(t, true, "the component beta-x is ga and does not hold the quality bar", "the security review is missing")
 	})
-	t.Run("ST-SUP-UC05-R04-T17 A list of ga components before the bar that a merge commit adds after the evidence folder is refused", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T17 A file under evidence/ that only a merge commit adds keeps the source held after it is removed", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
 		trunk := git(t, f.root, "rev-parse", "--abbrev-ref", "HEAD")
-		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		evidence := commitRegistry(t, f.root, nil)
-		git(t, f.root, "checkout", "-q", "-b", "side", evidence)
+		base := commitRegistry(t, f.root, nil)
+		git(t, f.root, "checkout", "-q", "-b", "side", base)
 		commitRegistry(t, f.root, nil)
 		git(t, f.root, "checkout", "-q", trunk)
 		git(t, f.root, "merge", "-q", "--no-ff", "--no-commit", "side")
-		f.listGABeforeTheBar(t)
-		f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
+		commitRegistry(t, f.root, map[string]string{"evidence/retired.yaml": "kind: evidence\ncomponent: retired\nrecords: []\n"})
+		f.putFiles(t, map[string]string{"evidence": ""})
+		f.stageByHand(t)
+		f.pinnedRefused(t, true, "the component beta-x is ga and does not hold the quality bar", "the security review is missing")
 	})
-	t.Run("ST-SUP-UC05-R04-T18 A branch that creates the evidence folder with the list, merged into a line with no evidence, is accepted", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T18 Evidence recorded on a branch and merged into a line with no evidence is accepted when every ga component holds the bar or is excused", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
 		base := commitRegistry(t, f.root, nil)
 		trunk := git(t, f.root, "rev-parse", "--abbrev-ref", "HEAD")
 		commitRegistry(t, f.root, nil)
 		git(t, f.root, "checkout", "-q", "-b", "side", base)
-		f.listGABeforeTheBar(t)
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		f.graduateComponent(t, "beta-x").accepted(t)
 		commitRegistry(t, f.root, nil)
 		git(t, f.root, "checkout", "-q", trunk)
 		git(t, f.root, "merge", "-q", "--no-ff", "-m", "merge", "side")
 		f.pinnedRuns(t, true)[0].accepted(t)
 	})
-	t.Run("ST-SUP-UC05-R04-T19 A component named ga-before-the-bar, in any case, is refused, since its evidence file would be the list", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T19 A ga component is excused from the bar only while its digest is the one compiled into stego", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
-		f.putFiles(t, map[string]string{"components/ga-before-the-bar/component.yaml": strings.Replace(strings.Replace(betaXComponent(), "name: beta-x", "name: ga-before-the-bar", 1), "internal/betax", "internal/gabar", 1)})
-		f.pinnedRefused(t, true, "the component name ga-before-the-bar is reserved", "evidence/ga-before-the-bar.yaml")
-		// In another case: on a case-insensitive file system its evidence file would be the list too.
-		f.putFiles(t, map[string]string{"components/ga-before-the-bar": ""})
-		f.putFiles(t, map[string]string{"components/GA-Before-The-Bar/component.yaml": strings.Replace(strings.Replace(betaXComponent(), "name: beta-x", "name: GA-Before-The-Bar", 1), "internal/betax", "internal/gabar", 1)})
-		f.pinnedRefused(t, true, "the component name GA-Before-The-Bar is reserved", "evidence/ga-before-the-bar.yaml")
+		f.excuseGABeforeTheBar(t)
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		f.pinnedRuns(t, true)[0].accepted(t)
+		// The template of store-a changes, so its digest is no longer the excused one.
+		f.putFiles(t, map[string]string{"components/store-a/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order of their key.\n"})
+		f.releaseComponent(t, "store-a", "1.1.0").accepted(t)
+		f.pinnedRefused(t, false, "the component store-a is ga and does not hold the quality bar", "the security review is missing")
 	})
-	t.Run("ST-SUP-UC05-R04-T20 Evidence removed in one commit and created again with the list in the next is refused", func(t *testing.T) {
+	t.Run("ST-SUP-UC05-R04-T20 Evidence whose path git quotes is part of the history: removing it does not leave the bar", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
+		commitRegistry(t, f.root, map[string]string{"evidence/r\u00e9tired.yaml": "kind: evidence\ncomponent: r\u00e9tired\nrecords: []\n"})
+		f.putFiles(t, map[string]string{"evidence": ""})
+		f.stageByHand(t)
+		f.pinnedRefused(t, false, "the component beta-x is ga and does not hold the quality bar", "the security review is missing")
+	})
+	t.Run("ST-SUP-UC05-R04-T21 Every ga component of a source that keeps evidence is held to the bar unless stego excuses it", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		held := commitRegistry(t, f.root, nil)
-		kept := f.filesOf(t, "evidence")
-		commitRegistry(t, f.root, map[string]string{"evidence": ""})
-		f.putFiles(t, kept)
-		f.listGABeforeTheBar(t)
-		f.pinnedRefused(t, true, "the commit "+held+" holds evidence/beta-x.yaml without evidence/ga-before-the-bar.yaml")
-	})
-	t.Run("ST-SUP-UC05-R04-T21 A folder named ga-before-the-bar.yaml does not count as the list", func(t *testing.T) {
-		// The evidence folder without the list, then a folder of the list's name, then the list.
-		f := newGraduationFixture(t, "beta-x-port")
-		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		commitRegistry(t, f.root, nil)
-		commitRegistry(t, f.root, map[string]string{"evidence/ga-before-the-bar.yaml/x.txt": "x\n"})
-		f.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": ""})
-		f.listGABeforeTheBar(t)
-		f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml", "the list of the ga components before the bar is created in the commit that first creates the evidence folder, or never")
-		// The list created with the evidence folder, replaced by a folder of its name, and created again: the parent
-		// that holds the folder holds evidence without the list.
-		g := newGraduationFixture(t, "beta-x-port")
-		g.listGABeforeTheBar(t)
-		g.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		commitRegistry(t, g.root, nil)
-		g.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": ""})
-		commitRegistry(t, g.root, map[string]string{"evidence/ga-before-the-bar.yaml/x.txt": "x\n"})
-		g.putFiles(t, map[string]string{"evidence/ga-before-the-bar.yaml": ""})
-		g.listGABeforeTheBar(t)
-		g.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
-	})
-	t.Run("ST-SUP-UC05-R04-T22 A symbolic link named ga-before-the-bar.yaml does not count as the list", func(t *testing.T) {
-		f := newGraduationFixture(t, "beta-x-port")
-		f.listGABeforeTheBar(t)
-		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
-		commitRegistry(t, f.root, nil)
-		list := filepath.Join(f.root, "evidence", "ga-before-the-bar.yaml")
-		if err := os.Remove(list); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink("beta-x.yaml", list); err != nil {
-			t.Fatal(err)
-		}
-		commitRegistry(t, f.root, nil)
-		if err := os.Remove(list); err != nil {
-			t.Fatal(err)
-		}
-		f.listGABeforeTheBar(t)
-		f.pinnedRefused(t, true, "evidence/ga-before-the-bar.yaml is created at the commit", "after the evidence folder was")
+		f.pinnedRefused(t, false, "the component store-a is ga and does not hold the quality bar", "the security review is missing")
 	})
 }
 
