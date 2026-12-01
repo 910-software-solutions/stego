@@ -1107,10 +1107,7 @@ func (r *Runtime) waitFor(ctx context.Context, t tenant.Tenant, p Principal, id 
 		go r.pollShared(s)
 	}
 	for {
-		r.waitingMu.Lock()
-		read, final, changed := s.read, s.final, s.changed
-		status, own, err = s.status, s.own, s.err
-		r.waitingMu.Unlock()
+		read, final, changed := r.sharedResult(s, &status, &own, &err)
 		if final {
 			if err != nil {
 				return RevocationStatus{}, false, allowed, err
@@ -1121,6 +1118,15 @@ func (r *Runtime) waitFor(ctx context.Context, t tenant.Tenant, p Principal, id 
 		case <-changed:
 			continue
 		case <-waitCtx.Done():
+		}
+		// The end of the wait and a read can come at one time, and select then takes either. The answer is that of
+		// the last read before the end, so the result of s is read again here, and not taken from before the select
+		// (flaky ST-SUP-RP06-LC26-T02; ST-SUP-RP06-LC24-T07).
+		if read, final, _ = r.sharedResult(s, &status, &own, &err); final {
+			if err != nil {
+				return RevocationStatus{}, false, allowed, err
+			}
+			return status, own, allowed, nil
 		}
 		if !read {
 			// The wait ended before a read found the revocation of t and p: the call cannot tell it from one that
@@ -1135,6 +1141,15 @@ func (r *Runtime) waitFor(ctx context.Context, t tenant.Tenant, p Principal, id 
 		}
 		return status, own, allowed, ctx.Err()
 	}
+}
+
+// sharedResult gives the result of the last read of the shared wait s: the status, own and err of that read, read
+// and final as sharedWait states them, and the channel that the next read closes.
+func (r *Runtime) sharedResult(s *sharedWait, status *RevocationStatus, own *bool, err *error) (read, final bool, changed chan struct{}) {
+	r.waitingMu.Lock()
+	defer r.waitingMu.Unlock()
+	*status, *own, *err = s.status, s.own, s.err
+	return s.read, s.final, s.changed
 }
 
 // sharedWait is the one wait of the calls of one principal of a tenant for one revocation (decision ST-SUP-Q238
