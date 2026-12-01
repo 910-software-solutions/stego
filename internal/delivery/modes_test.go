@@ -49,6 +49,9 @@ func modeResources(t *testing.T, modes ...string) (map[string]map[string]any, []
 	return deployments, services
 }
 
+// backgroundOnlyModes are the declared modes of a base with no api mode.
+var backgroundOnlyModes = [][]string{{"worker"}, {"controller"}, {"worker", "controller"}}
+
 // deploymentNames gives the sorted names of the Deployments.
 func deploymentNames(deployments map[string]map[string]any) []string {
 	var names []string
@@ -175,6 +178,20 @@ func TestKubernetesServiceModes(t *testing.T) {
 		if _, held := worker["ports"]; held {
 			t.Errorf("the worker Deployment has the container ports %v", worker["ports"])
 		}
+		// The one Deployment of a base of the background modes alone has the same probes and no port either.
+		for _, modes := range backgroundOnlyModes {
+			deployments, _ := modeResources(t, modes...)
+			c, _ := container(t, deployments["orders"])
+			if path, port := probeOf(t, c, "readinessProbe"); path != WorkerReadiness || port != 8080 {
+				t.Errorf("the modes %v: the readiness probe is %s on %v, want %s on 8080", modes, path, port, WorkerReadiness)
+			}
+			if path, port := probeOf(t, c, "livenessProbe"); path != "/livez" || port != 8080 {
+				t.Errorf("the modes %v: the liveness probe is %s on %v, want /livez on 8080", modes, path, port)
+			}
+			if _, held := c["ports"]; held {
+				t.Errorf("the modes %v: the Deployment has the container ports %v", modes, c["ports"])
+			}
+		}
 	})
 
 	t.Run("ST-SUP-RC15-OC42-T01 The base holds a Service that selects the api Pods", func(t *testing.T) {
@@ -202,8 +219,10 @@ func TestKubernetesServiceModes(t *testing.T) {
 			t.Errorf("the selector %v of the api Deployment takes the worker Pods", apiSelector)
 		}
 		// A service with the background modes alone gets no Service at all, whatever ingress it states.
-		if _, services := modeResources(t, "worker", "controller"); len(services) != 0 {
-			t.Errorf("the base of the modes worker and controller holds %d Services", len(services))
+		for _, modes := range backgroundOnlyModes {
+			if _, services := modeResources(t, modes...); len(services) != 0 {
+				t.Errorf("the base of the modes %v holds %d Services", modes, len(services))
+			}
 		}
 	})
 }

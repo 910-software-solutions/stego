@@ -469,6 +469,11 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 	if backgroundOnly {
 		side = workerSide
 	}
+	// A Deployment of the worker and controller modes alone declares no container port, as the worker Deployment of a
+	// split base: those modes serve no ingress, and the probes need no declared port (security review sec-87 W4).
+	if backgroundOnly {
+		ports = nil
+	}
 	pod, switched := workload(side, service, readiness, ports)
 	if err := add(DeploymentFile, map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": metadata,
 		"spec": map[string]any{"selector": map[string]any{"matchLabels": labels},

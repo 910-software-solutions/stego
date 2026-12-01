@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -40,6 +42,72 @@ func pipelineOf(t *testing.T, provider string, pins map[string]PipelinePins) (st
 	return path, data
 }
 
+// The pins that ST-DLV-INV03 and ST-DLV-SP02 accept, written here apart from the patterns of pipeline.go so that a
+// weaker pattern in the code is caught (security review sec-87 W1): a location at a full 40-character lower-case
+// commit, or a reference at a sha256 digest of 64 lower-case hex digits.
+var (
+	wantCommit = regexp.MustCompile(`^[^@\s]+@[0-9a-f]{40}$`)
+	wantDigest = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
+)
+
+// wantPinned tells whether a pin of the provider is pinned as the invariant says: the hosted pipeline at a commit,
+// the hosted STEGO checks at a commit or a digest, and both Konflux bundles at a digest.
+func wantPinned(provider, which, value string) bool {
+	switch {
+	case provider == Konflux:
+		return wantDigest.MatchString(value)
+	case which == "pipeline":
+		return wantCommit.MatchString(value)
+	}
+	return wantCommit.MatchString(value) || wantDigest.MatchString(value)
+}
+
+// loosePins are references that are not pinned: a branch, a tag, a short or a 39-character commit, a mutable image
+// tag, a digest of 63 hex digits and an upper-case digest.
+func loosePins(reference string) map[string]string {
+	name := strings.SplitN(reference, "@", 2)[0]
+	return map[string]string{
+		"branch":            name + "@main",
+		"tag":               name + "@v1",
+		"7-char commit":     name + "@" + strings.Repeat("a", 7),
+		"39-char commit":    name + "@" + strings.Repeat("a", 39),
+		"mutable tag":       name + ":latest",
+		"63-hex digest":     name + "@sha256:" + strings.Repeat("a", 63),
+		"upper-case digest": name + "@sha256:" + strings.Repeat("A", 64),
+	}
+}
+
+// signersOf gives every trusted-signer value of a CI file: the with of each hosted job, or the params of the run.
+func signersOf(t *testing.T, provider string, data []byte) []string {
+	t.Helper()
+	var file map[string]any
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	var signers []string
+	if provider != Konflux {
+		walkValues(file, "", func(at, key string, value any) {
+			if key == "trusted-signer" {
+				signers = append(signers, fmt.Sprint(value))
+			}
+		})
+		return signers
+	}
+	// Every parameter list of the run, the bundle resolver's included.
+	walkValues(file, "", func(at, key string, value any) {
+		params, ok := value.([]any)
+		if key != "params" || !ok {
+			return
+		}
+		for _, p := range params {
+			if p, ok := p.(map[string]any); ok && p["name"] == "trusted-signer" {
+				signers = append(signers, fmt.Sprint(p["value"]))
+			}
+		}
+	})
+	return signers
+}
+
 // pinValues gives the three values of a set of pins.
 func pinValues(pins PipelinePins) []string { return []string{pins.Pipeline, pins.Checks, pins.Signer} }
 
@@ -69,11 +137,11 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 				}
 			}
 			uses, _ := job["uses"].(string)
-			if !commitPin.MatchString(uses) {
+			if !wantPinned(GitHubActions, "pipeline", uses) {
 				t.Errorf("the job %s calls %q, not a location at a 40-character commit", name, uses)
 			}
 			with, _ := job["with"].(map[string]any)
-			if checks, _ := with["stego-checks"].(string); !IsPinned(checks) {
+			if checks, _ := with["stego-checks"].(string); !wantPinned(GitHubActions, "checks", checks) {
 				t.Errorf("the job %s passes the STEGO checks %q, not pinned", name, checks)
 			}
 		}
@@ -108,7 +176,7 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 				checks, _ = p["value"].(string)
 			}
 		}
-		if !digestPin.MatchString(bundle) || !digestPin.MatchString(checks) {
+		if !wantPinned(Konflux, "pipeline", bundle) || !wantPinned(Konflux, "checks", checks) {
 			t.Errorf("the PipelineRun references the bundle %q and the checks %q, not each by a sha256 digest", bundle, checks)
 		}
 
@@ -133,12 +201,28 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 				}
 			}
 		}
-		// A reference that is not pinned is refused.
+		// A reference that is not pinned is refused, for the pipeline and the checks of each provider; a Konflux
+		// bundle at a commit is refused too, since Konflux takes a digest only.
 		for _, provider := range []string{GitHubActions, Konflux} {
-			loose := firstPins[provider]
-			loose.Pipeline = strings.SplitN(loose.Pipeline, "@", 2)[0] + "@main"
-			if _, err := WritePipeline("orders", provider, loose); err == nil {
-				t.Errorf("%s: WritePipeline accepts the pipeline %s", provider, loose.Pipeline)
+			for _, which := range []string{"pipeline", "checks"} {
+				cases := loosePins(firstPins[provider].Pipeline)
+				if provider == Konflux {
+					cases["commit on Konflux"] = strings.SplitN(firstPins[provider].Pipeline, "@", 2)[0] + "@" + strings.Repeat("a", 40)
+				}
+				for kind, reference := range cases {
+					if wantPinned(provider, which, reference) {
+						t.Fatalf("the test case %s %q is pinned", kind, reference)
+					}
+					loose := firstPins[provider]
+					if which == "pipeline" {
+						loose.Pipeline = reference
+					} else {
+						loose.Checks = reference
+					}
+					if _, err := WritePipeline("orders", provider, loose); err == nil {
+						t.Errorf("%s: WritePipeline accepts the %s %q (%s)", provider, which, reference, kind)
+					}
+				}
 			}
 		}
 	})
@@ -153,6 +237,20 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 				}
 				if pipeline.Pins != set[provider] {
 					t.Errorf("%s: the CI file holds the pins %+v, want %+v of the ci-pipeline component", provider, pipeline.Pins, set[provider])
+				}
+				if !wantPinned(provider, "pipeline", pipeline.Pins.Pipeline) || !wantPinned(provider, "checks", pipeline.Pins.Checks) {
+					t.Errorf("%s: the pins %+v are not pinned as ST-DLV-SP02 says", provider, pipeline.Pins)
+				}
+				// Every trusted signer of the file, each job's and the run's, is the signer of the component, exactly.
+				signers := signersOf(t, provider, data)
+				want := map[string]int{GitHubActions: 2, Konflux: 1}[provider]
+				if len(signers) != want {
+					t.Errorf("%s: the CI file holds %d trusted signers %v, want %d", provider, len(signers), signers, want)
+				}
+				for _, signer := range signers {
+					if signer != set[provider].Signer {
+						t.Errorf("%s: a trusted signer is %q, want %q of the ci-pipeline component", provider, signer, set[provider].Signer)
+					}
 				}
 				// Every value of the file that looks like a pin or a signer is one of this run's pins.
 				text := string(data)
@@ -169,6 +267,16 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 						if strings.Contains(text, value) {
 							t.Errorf("%s: the CI file of one registry holds %q of the other", provider, value)
 						}
+					}
+				}
+				// LoadPipeline refuses a hosted file whose check job passes another signer than the release job.
+				if provider == GitHubActions {
+					changed := strings.Replace(text, "trusted-signer: "+set[provider].Signer, "trusted-signer: cosign.pub", 1)
+					if changed == text {
+						t.Fatalf("the hosted CI file does not hold the line trusted-signer: %s", set[provider].Signer)
+					}
+					if _, err := LoadPipeline(provider, []byte(changed)); err == nil {
+						t.Error("LoadPipeline accepts a hosted CI file whose jobs pass two trusted signers")
 					}
 				}
 				walkValues(map[string]any{"file": func() any { var v any; _ = yaml.Unmarshal(data, &v); return v }()}, "", func(at, key string, value any) {
