@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check that check-workflow-triggers.py fails closed on workflows it cannot read and on loose push and guard forms."""
+"""Check that check-workflow-triggers.py refuses each workflow form that can run CI on a draft or on another branch
+than main (security reviews sec-81 and sec-83), and that the workflows of the repository pass."""
 
 import importlib.util
 from pathlib import Path
@@ -12,12 +13,15 @@ triggers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(triggers)
 
 GUARD = triggers.GUARD
+TYPES = "types: [opened, synchronize, reopened, ready_for_review]"
+UNGUARDED = f"w.yml: job test runs on a draft pull request: its if: needs {GUARD}"
 GOOD = f"""name: good
 on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    {TYPES}
+  workflow_dispatch:
 jobs:
   test:
     if: {GUARD}
@@ -34,32 +38,129 @@ def problems(text):
         return triggers.check(path)
 
 
-class Layout(unittest.TestCase):
-    """sec-81 L1: an on: or jobs: block that is not a map at two spaces is a problem, not a pass with no checks."""
+def with_if(condition):
+    return GOOD.replace(f"    if: {GUARD}\n", f"    if: {condition}\n")
 
+
+class Repository(unittest.TestCase):
     def test_good_workflow_passes(self):
         self.assertEqual(problems(GOOD), [])
-
-    def test_four_space_on_block_is_a_problem(self):
-        text = "on:\n    push:\n    pull_request:\njobs:\n    test:\n        runs-on: ubuntu-24.04\n"
-        self.assertEqual(problems(text), ["w.yml: on: block keys are not at two spaces"])
-
-    def test_list_on_block_is_a_problem(self):
-        text = "on:\n  - push\n  - pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
-        self.assertEqual(problems(text), ["w.yml: on: block line is not a key at two spaces: - push"])
-
-    def test_empty_on_block_is_a_problem(self):
-        self.assertEqual(problems("on:\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"), ["w.yml: on: block has no keys"])
-
-    def test_four_space_jobs_block_is_a_problem(self):
-        text = GOOD.replace("jobs:\n  test:\n", "jobs:\n    test:\n")
-        self.assertEqual(problems(text), ["w.yml: jobs: block keys are not at two spaces"])
 
     def test_own_workflows_pass(self):
         folder = Path(__file__).resolve().parent.parent / ".github" / "workflows"
         files = sorted(list(folder.glob("*.yml")) + list(folder.glob("*.yaml")))
         self.assertTrue(files)
         self.assertEqual([problem for path in files for problem in triggers.check(path)], [])
+
+
+class Layout(unittest.TestCase):
+    """sec-81 L1: the check reads the parsed YAML, so another layout is checked, not passed with no checks."""
+
+    def test_four_space_layout_is_checked(self):
+        text = "on:\n    push:\n    pull_request:\njobs:\n    test:\n        runs-on: ubuntu-24.04\n"
+        self.assertEqual(problems(text), [
+            "w.yml: pull_request needs types: [opened, synchronize, reopened, ready_for_review]",
+            "w.yml: push needs branches: [main] (or tags only)",
+            UNGUARDED])
+
+    def test_list_on_block_is_checked(self):
+        text = "on:\n  - push\n  - pull_request\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
+        self.assertEqual(problems(text), [
+            "w.yml: pull_request needs types: [opened, synchronize, reopened, ready_for_review]",
+            "w.yml: push needs branches: [main] (or tags only)",
+            UNGUARDED])
+
+    def test_empty_on_block_is_a_problem(self):
+        self.assertEqual(problems("on:\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"), ["w.yml: no on: block"])
+
+    def test_flow_and_quoted_on_pass(self):
+        text = GOOD.replace("on:\n  push:\n    branches: [main]\n  pull_request:\n    " + TYPES + "\n  workflow_dispatch:\n",
+                            "\"on\": {push: {branches: [main]}, pull_request: {" + TYPES + "}}\n")
+        self.assertIn('"on": {push', text)
+        self.assertEqual(problems(text), [])
+
+
+class Document(unittest.TestCase):
+    """sec-83 K2, K6, K7: the file is one plain YAML document, read as GitHub reads it."""
+
+    def test_quoted_branches_beside_tags_is_a_problem(self):
+        # K2
+        text = GOOD.replace("    branches: [main]\n", "    tags: ['v*']\n    \"branches\": ['**']\n")
+        self.assertEqual(problems(text), ["w.yml: push needs branches: [main] (or tags only)"])
+
+    def test_quoted_branches_ignore_beside_tags_is_a_problem(self):
+        # K2
+        text = GOOD.replace("    branches: [main]\n", "    tags: ['v*']\n    'branches-ignore': [lane]\n")
+        self.assertEqual(problems(text), ["w.yml: push branches-ignore is not allowed"])
+
+    def test_decoy_blocks_in_a_quoted_scalar_are_not_read(self):
+        # K6, top level
+        text = f"""name: "decoy
+on:
+  pull_request:
+    {TYPES}
+jobs:
+  test:
+    if: {GUARD}
+"
+"on":
+  pull_request:
+"jobs":
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hi
+"""
+        self.assertEqual(problems(text), [
+            "w.yml: pull_request needs types: [opened, synchronize, reopened, ready_for_review]", UNGUARDED])
+
+    def test_decoy_if_in_a_quoted_scalar_is_not_read(self):
+        # K6, job level
+        text = GOOD.replace(f"    if: {GUARD}\n", f"    env:\n      X: \"a\n    if: {GUARD}\n      \"\n")
+        self.assertEqual(problems(text), [UNGUARDED])
+
+    def test_second_document_is_a_problem(self):
+        # K7
+        self.assertEqual(problems(GOOD + "---\nname: other\n"), ["w.yml: 2 YAML documents, want 1"])
+
+    def test_anchor_and_alias_are_a_problem(self):
+        text = GOOD.replace("    branches: [main]\n", "    branches: &b [main]\n    tags: *b\n")
+        self.assertEqual(problems(text), ["w.yml: anchors and aliases are not allowed"])
+
+    def test_duplicate_key_is_a_problem(self):
+        text = GOOD.replace("name: good\n", "name: good\n\"on\":\n  workflow_dispatch:\n")
+        self.assertEqual(problems(text), ["w.yml: top level: duplicate key on"])
+
+    def test_merge_key_is_a_problem(self):
+        text = GOOD.replace("    branches: [main]\n", "    branches: [main]\n    <<: {tags: ['v*']}\n")
+        self.assertEqual(problems(text), ["w.yml: top level.on.push: merge key << is not allowed"])
+
+    def test_text_that_is_not_yaml_is_a_problem(self):
+        self.assertEqual(problems("on: [push\n")[0][:15], "w.yml: not YAML")
+
+
+class Triggers(unittest.TestCase):
+    """sec-83 K1: only push, pull_request, workflow_dispatch, schedule and workflow_call are allowed."""
+
+    def test_other_events_are_problems(self):
+        for event in ["pull_request_target", "pull_request_review", "pull_request_review_comment", "issue_comment",
+                      "create", "workflow_run", "merge_group", "check_suite", "check_run", "status", "deployment"]:
+            with self.subTest(event):
+                text = f"name: x\non:\n  {event}:\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
+                self.assertEqual(problems(text), [
+                    f"w.yml: trigger {event} is not allowed (allowed: push, pull_request, workflow_dispatch, schedule, workflow_call)"])
+
+    def test_pull_request_review_reproduction_is_a_problem(self):
+        text = "name: x\non:\n  pull_request_review:\n    types: [submitted]\njobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n"
+        self.assertEqual(len(problems(text)), 1)
+
+    def test_allowed_events_pass(self):
+        text = "on:\n  workflow_dispatch:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_call:\njobs:\n  test:\n    runs-on: ubuntu-24.04\n"
+        self.assertEqual(problems(text), [])
+
+    def test_pull_request_types_must_match(self):
+        text = GOOD.replace(TYPES, "types: [opened, synchronize, reopened]")
+        self.assertEqual(problems(text), ["w.yml: pull_request needs types: [opened, synchronize, reopened, ready_for_review]"])
 
 
 class PushBranches(unittest.TestCase):
@@ -82,19 +183,68 @@ class PushBranches(unittest.TestCase):
     def test_tags_only_passes(self):
         self.assertEqual(self.push("    tags: ['v*']\n"), [])
 
+    def test_push_without_branches_is_a_problem(self):
+        self.assertEqual(self.push("    paths: ['**']\n"), ["w.yml: push needs branches: [main] (or tags only)"])
+
+    def test_push_to_main_without_pull_request_is_a_problem(self):
+        text = GOOD.replace("  pull_request:\n    " + TYPES + "\n", "")
+        self.assertEqual(problems(text), [
+            "w.yml: push to main without a pull_request trigger: its checks do not run on a ready pull request"])
+
 
 class Guard(unittest.TestCase):
-    """sec-81 L3: the own condition before the draft guard must be one term in parentheses."""
+    """sec-81 L3 and sec-83 K3, K4, K5: a job of a pull request workflow must skip a draft."""
 
-    def test_guard_joined_to_one_term_is_guarded(self):
-        self.assertTrue(triggers.guarded("${{ (github.ref == 'refs/heads/main' || inputs.all) && (" + GUARD + ") }}"))
+    def test_guard_joined_to_one_term_passes(self):
+        self.assertEqual(problems(with_if("${{ (github.ref == 'refs/heads/main' || inputs.all) && (" + GUARD + ") }}")), [])
 
-    def test_or_outside_the_first_term_is_not_guarded(self):
-        self.assertFalse(triggers.guarded("${{ (true) || (true) && (" + GUARD + ") }}"))
+    def test_wrapped_guard_passes(self):
+        self.assertEqual(problems(with_if("${{ " + GUARD + " }}")), [])
 
-    def test_job_with_or_outside_the_first_term_is_a_problem(self):
-        text = GOOD.replace(f"if: {GUARD}", "if: ${{ (true) || (true) && (" + GUARD + ") }}")
-        self.assertEqual(problems(text), [f"w.yml: job test runs on a draft pull request: its if: needs {GUARD}"])
+    def test_or_outside_the_first_term_is_a_problem(self):
+        # L3
+        self.assertEqual(problems(with_if("${{ (true) || (true) && (" + GUARD + ") }}")), [UNGUARDED])
+
+    def test_parentheses_in_string_literals_do_not_count(self):
+        # K3
+        self.assertEqual(problems(with_if("${{ ('(' == '(') || (')' == ')') && (" + GUARD + ") }}")), [UNGUARDED])
+
+    def test_escaped_quote_in_a_literal_does_not_end_it(self):
+        self.assertEqual(problems(with_if("${{ ('it''s (' == 'x') && (" + GUARD + ") }}")), [])
+
+    def test_unterminated_literal_is_a_problem(self):
+        self.assertEqual(problems(with_if("${{ ('x == 'y') && (" + GUARD + ") }}")), [UNGUARDED])
+
+    def test_text_outside_the_expression_is_a_problem(self):
+        # K4
+        self.assertEqual(problems(with_if("${{ true }} && github.event_name == 'push' && ${{ true }}")), [UNGUARDED])
+        self.assertEqual(problems(with_if("${{ true }} && (" + GUARD + ")")), [UNGUARDED])
+
+    def test_push_only_conjunction_passes(self):
+        self.assertEqual(problems(with_if("${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}")), [])
+
+    def test_push_term_beside_an_or_is_a_problem(self):
+        self.assertEqual(problems(with_if("github.event_name == 'push' && true || true")), [UNGUARDED])
+
+    def job_after_guarded(self, condition):
+        return problems(GOOD + f"  after:\n    needs: test\n    if: {condition}\n    runs-on: ubuntu-24.04\n")
+
+    def test_need_of_a_skipped_job_passes(self):
+        self.assertEqual(problems(GOOD + "  after:\n    needs: [test]\n    runs-on: ubuntu-24.04\n"), [])
+
+    def test_success_or_true_after_a_skipped_need_is_a_problem(self):
+        # K5
+        self.assertEqual(self.job_after_guarded("success() || true"),
+                         [f"w.yml: job after runs on a draft pull request: its if: needs {GUARD}"])
+
+    def test_always_after_a_skipped_need_is_a_problem(self):
+        self.assertEqual(self.job_after_guarded("${{ always() }}"),
+                         [f"w.yml: job after runs on a draft pull request: its if: needs {GUARD}"])
+
+    def test_unguarded_reusable_call_is_a_problem(self):
+        text = GOOD.replace(f"    if: {GUARD}\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n",
+                            "    uses: ./.github/workflows/other.yml\n")
+        self.assertEqual(problems(text), [UNGUARDED])
 
 
 if __name__ == "__main__":
