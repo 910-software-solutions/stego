@@ -1390,19 +1390,24 @@ func reconcilerInputAt(projectDir string) (compiler.ReconcilerInput, error) {
 	}
 
 	outDir := filepath.Join(projectDir, "out")
+	commits := make([]string, len(result.Sources))
+	for i, source := range result.Sources {
+		commits[i] = source.Commit
+	}
 
 	return compiler.ReconcilerInput{
-		ProjectDir:   projectDir,
-		RegistryDir:  result.Dir,
-		RegistryDirs: result.Dirs,
-		Generators:   defaultGenerators(),
-		GoVersion:    goVersion,
-		ModuleName:   moduleName,
-		RegistrySHA:  result.Ref,
-		OutDir:       outDir,
-		ReadFill:     fill.DecodeCollection,
-		ReadFillSlot: fill.DecodeImplements,
-		QualifyFills: fill.QualificationFaults,
+		ProjectDir:      projectDir,
+		RegistryDir:     result.Dir,
+		RegistryDirs:    result.Dirs,
+		RegistryCommits: commits,
+		Generators:      defaultGenerators(),
+		GoVersion:       goVersion,
+		ModuleName:      moduleName,
+		RegistrySHA:     result.Ref,
+		OutDir:          outDir,
+		ReadFill:        fill.DecodeCollection,
+		ReadFillSlot:    fill.DecodeImplements,
+		QualifyFills:    fill.QualificationFaults,
 
 		WriteRequirements: writeRequirements,
 		WriteDeployment:   writeDeployment,

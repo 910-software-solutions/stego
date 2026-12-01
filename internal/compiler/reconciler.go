@@ -143,6 +143,9 @@ type ReconcilerInput struct {
 	RegistryDir string
 	// RegistryDirs selects all composed sources. If empty, RegistryDir is used.
 	RegistryDirs []string
+	// RegistryCommits gives, for each source of RegistryDirs in order, the commit a source in version control is
+	// pinned at, or "" for a plain folder (registry.Source.Commit).
+	RegistryCommits []string
 
 	// Generators maps component name to its Generator implementation.
 	Generators map[string]gen.Generator

@@ -24,12 +24,24 @@ import (
 // fixtureComponents are the names of the fixture components whose generator the test build holds.
 var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a", "beta-x"}
 
+// opaqueComponent is the fixture component whose generator does not declare what it reads, as no product generator
+// does yet: add and release warn that its reads were not checked (sec-78 F3).
+const opaqueComponent = "opaque-a"
+
 func init() {
 	testGenerators = func(generators map[string]gen.Generator) {
 		for _, name := range fixtureComponents {
 			generators[name] = &templateGenerator{name: name}
 		}
+		generators[opaqueComponent] = &opaqueGenerator{inner: templateGenerator{name: opaqueComponent}}
 	}
+}
+
+// opaqueGenerator renders as templateGenerator does and has no Reads method (no gen.ReadsDeclarer).
+type opaqueGenerator struct{ inner templateGenerator }
+
+func (g *opaqueGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
+	return g.inner.Generate(ctx)
 }
 
 // templateGenerator renders each file templates/<path>.tmpl of its component's template data to <namespace>/<path>

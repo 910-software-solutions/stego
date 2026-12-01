@@ -270,5 +270,10 @@ func WriteEvidence(root string, record *EvidenceRecord) error {
 		return err
 	}
 	header := []byte("# The quality evidence of the component " + record.Component + ", which stego registry evidence writes: each piece\n# at the digest it was made at.\n")
-	return replaceFile(filepath.Join(folder, record.Component+".yaml"), append(header, data...))
+	tree, err := os.OpenRoot(folder)
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
+	return replaceFile(tree, record.Component+".yaml", append(header, data...))
 }

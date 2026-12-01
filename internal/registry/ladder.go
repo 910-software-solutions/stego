@@ -113,5 +113,10 @@ func WriteStage(root, name string, stage types.Stage) error {
 	if stage == types.StageGA {
 		text = componentSunsetLine.ReplaceAll(text, nil)
 	}
-	return replaceFile(declaration, text)
+	tree, err := os.OpenRoot(filepath.Dir(declaration))
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
+	return replaceFile(tree, filepath.Base(declaration), text)
 }
