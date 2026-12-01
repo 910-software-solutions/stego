@@ -188,7 +188,6 @@ ST-STD-CODE-R04	internal/slot/operators_test.go	internal/slot/operators_test.go	
 ST-STD-CODE-R04	internal/slot/proto_test.go	internal/slot/proto_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/types/conditions_test.go	internal/types/conditions_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/types/types_test.go	internal/types/types_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/types/versioned_test.go	internal/types/versioned_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	scripts/test_allocation_account_identity.py	scripts/test_allocation_account_identity.py	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	scripts/test_allocation_control_identity.py	scripts/test_allocation_control_identity.py	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	scripts/test_allocation_peer_bindings.py	scripts/test_allocation_peer_bindings.py	the test file names no test record's ID in a test or subtest name
