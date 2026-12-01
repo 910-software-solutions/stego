@@ -14,12 +14,13 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   plain conjunction with github.event_name == 'push' or github.event_name != 'pull_request', or it needs a skipped
   job and its if: has no always(), cancelled() or failure() that would run it after a skipped need;
 - a push trigger names its branches (only main) or its tags, so a push to a lane, feature or scratch branch starts
-  nothing;
+  nothing: when it names branches, they are [main] also when it names tags, and it has no branches-ignore;
 - a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
   before the merge.
 
 The check reads the files as text in the layout the workflows use (two spaces per level), needs no YAML library,
-and runs no code of the workflows. It prints one line per problem and exits 1 when there is any, 0 when there is
+and runs no code of the workflows. It fails closed: an on: or jobs: block in another layout (a list, or keys at an
+indentation that is not two spaces) is a problem, so a file that the check cannot read does not pass. It prints one line per problem and exits 1 when there is any, 0 when there is
 none, and 2 when it was called wrongly.
 """
 
@@ -62,6 +63,34 @@ def keys(lines, start, end, indent):
     return found
 
 
+def layout(lines, start, end, name):
+    """The problem when the block lines[start:end] is not a map with its keys at two spaces, else None."""
+    body = [line for line in lines[start:end] if line.strip() and not line.lstrip().startswith("#")]
+    if not body:
+        return f"{name}: block has no keys"
+    top = re.compile(r"^  [A-Za-z0-9_-]+:(\s|$)")
+    if len(body[0]) - len(body[0].lstrip()) != 2:
+        return f"{name}: block keys are not at two spaces"
+    for line in body:
+        indent = len(line) - len(line.lstrip())
+        if indent < 2 or (indent == 2 and not top.match(line)):
+            return f"{name}: block line is not a key at two spaces: {line.strip()}"
+    return None
+
+
+def balanced(expression):
+    """Whether the parentheses of expression close in order, so it is one term when it is put in parentheses."""
+    depth = 0
+    for character in expression:
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def section(lines, name):
     for i, line in enumerate(lines):
         if line.rstrip() == name + ":":
@@ -74,7 +103,7 @@ def guarded(condition):
     if condition == GUARD:
         return True
     match = re.fullmatch(r"\$\{\{\s*\((.*)\)\s*&&\s*\((.*)\)\s*\}\}", condition)
-    return bool(match) and match.group(2) == GUARD
+    return bool(match) and balanced(match.group(1)) and match.group(2) == GUARD
 
 
 def unwrap(condition):
@@ -129,6 +158,9 @@ def check(path):
     on = section(lines, "on")
     if on is None:
         return [f"{path.name}: no on: block"]
+    shape = layout(lines, on[0], on[1], "on")
+    if shape is not None:
+        return [f"{path.name}: {shape}"]
     triggers = keys(lines, on[0], on[1], 2)
     pull = triggers.get("pull_request")
     push = triggers.get("push")
@@ -141,14 +173,19 @@ def check(path):
             problems.append(f"{path.name}: pull_request needs types: {TYPES}")
     if push is not None:
         fields = keys(push[1], 0, len(push[1]), 4)
-        if "tags" not in fields and fields.get("branches", ("",))[0] != "[main]":
-            problems.append(f"{path.name}: push needs branches: [main] (or tags)")
+        if "branches-ignore" in fields:
+            problems.append(f"{path.name}: push branches-ignore is not allowed")
+        if ("branches" in fields or "tags" not in fields) and fields.get("branches", ("",))[0] != "[main]":
+            problems.append(f"{path.name}: push needs branches: [main] (or tags only)")
         if "branches" in fields and pull is None:
             problems.append(f"{path.name}: push to main without a pull_request trigger: its checks do not run on a ready pull request")
     if pull is not None:
         jobs = section(lines, "jobs")
         if jobs is None:
             return problems + [f"{path.name}: no jobs: block"]
+        shape = layout(lines, jobs[0], jobs[1], "jobs")
+        if shape is not None:
+            return problems + [f"{path.name}: {shape}"]
         bodies = {job: body for job, (_, body) in keys(lines, jobs[0], jobs[1], 2).items()}
         safe = draft_safe(bodies)
         for job in bodies:
