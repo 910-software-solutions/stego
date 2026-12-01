@@ -11,12 +11,6 @@ const (
 	konfluxFolder     = ".tekton/"
 )
 
-// The CI providers of ST-VO51.
-const (
-	GitHubActions = "github-actions"
-	Konflux       = "konflux"
-)
-
 // PipelinePins are the pinned references and the trusted signer of one provider, as the registry's ci-pipeline
 // component states them (ST-DLV-INV04).
 type PipelinePins struct {
@@ -49,10 +43,6 @@ var (
 	// signerText is one line of a keyless identity or a key reference, with no space, no control character and
 	// no '$', '{' or '}', so that it holds no expression of the CI provider (ST-DLV-Q16 (A)).
 	signerText = regexp.MustCompile(`^[\x21-\x23\x25-\x7a\x7c\x7e]{1,512}$`)
-	// commitPin is a reference pinned by a full 40-character commit (ST-DLV-SP02).
-	commitPin = regexp.MustCompile(`@[0-9a-f]{40}$`)
-	// digestPin is a reference pinned by a sha256 OCI digest (ST-DLV-SP02).
-	digestPin = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 )
 
 // PipelineFile gives the path of the CI file of the provider for the service.
@@ -67,11 +57,6 @@ func PipelineFile(provider, service string) string {
 // the project folder, which the prefetch puts where the Containerfile reads them (PrefetchedModules).
 const konfluxPrefetch = `{"type": "gomod", "path": "."}`
 
-// IsPinned tells if a pipeline reference names a full 40-character commit or a sha256 digest (ST-DLV-SP02).
-func IsPinned(reference string) bool {
-	return commitPin.MatchString(reference) || digestPin.MatchString(reference)
-}
-
 // WritePipeline writes the CI file of the service for the provider that its delivery stanza names, with the pins
 // of the registry (ST-DLV-CMD02): on the hosted CI provider one job that calls the platform's shared pipeline at
 // its commit and passes the STEGO checks and the trusted signer; on Konflux one PipelineRun that references the
@@ -81,7 +66,7 @@ func WritePipeline(service, provider string, pins PipelinePins) (Pipeline, error
 	if !serviceLabel.MatchString(service) {
 		return Pipeline{}, fmt.Errorf("the service name %q is not a DNS label", service)
 	}
-	if !IsPinned(pins.Pipeline) || !IsPinned(pins.Checks) {
+	if !pinned(pins.Pipeline) || !pinned(pins.Checks) {
 		return Pipeline{}, fmt.Errorf("the ci-pipeline pins of %s are not each pinned by a full commit or a sha256 digest", provider)
 	}
 	if !signerText.MatchString(pins.Signer) {
@@ -236,7 +221,7 @@ func LoadPipeline(provider string, data []byte) (Pipeline, error) {
 			return Pipeline{}, fmt.Errorf("the release job does not publish")
 		}
 		for _, job := range []githubJob{check, release} {
-			if !IsPinned(job.Uses) || !IsPinned(job.With.StegoChecks) || job.Uses != release.Uses || job.With.StegoChecks != release.With.StegoChecks || !signerText.MatchString(job.With.TrustedSigner) ||
+			if !pinned(job.Uses) || !pinned(job.With.StegoChecks) || job.Uses != release.Uses || job.With.StegoChecks != release.With.StegoChecks || !signerText.MatchString(job.With.TrustedSigner) ||
 				job.With.TrustedSigner != release.With.TrustedSigner {
 				// Both jobs pass the one trusted signer of the registry, so the check job cannot verify against another
 				// (security review sec-87 W2, ST-DLV-INV04).
@@ -256,7 +241,7 @@ func LoadPipeline(provider string, data []byte) (Pipeline, error) {
 			return Pipeline{}, fmt.Errorf("the PipelineRun does not give each parameter once and resolve the docker-build pipeline of the bundle")
 		}
 		bundle, checks := paramValue(run.Spec.PipelineRef.Params, "bundle"), paramValue(run.Spec.Params, "stego-checks")
-		if run.APIVersion != "tekton.dev/v1" || run.Kind != "PipelineRun" || run.Spec.PipelineRef.Resolver != "bundles" || !digestPin.MatchString(bundle) || !digestPin.MatchString(checks) ||
+		if run.APIVersion != "tekton.dev/v1" || run.Kind != "PipelineRun" || run.Spec.PipelineRef.Resolver != "bundles" || !pinnedByDigest(bundle) || !pinnedByDigest(checks) ||
 			!signerText.MatchString(paramValue(run.Spec.Params, "trusted-signer")) ||
 			run.Metadata.Annotations["pipelinesascode.tekton.dev/on-event"] != "[push]" || run.Metadata.Annotations["pipelinesascode.tekton.dev/on-target-branch"] == "" {
 			return Pipeline{}, fmt.Errorf("the PipelineRun does not only reference a bundle by digest with the STEGO checks by digest")

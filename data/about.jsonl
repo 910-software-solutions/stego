@@ -69,6 +69,10 @@
 {"source_id":"ST-DECL-Q52","target_id":"ST-DECL-Q51"}
 {"source_id":"ST-DECL-Q52","target_id":"ST-GEN-INV42"}
 {"source_id":"ST-DECL-Q52","target_id":"ST-GEN-INV43"}
+{"source_id":"ST-DECL-Q53","target_id":"ST-DECL-INV14-T"}
+{"source_id":"ST-DECL-Q53","target_id":"ST-DECL-INV16-T"}
+{"source_id":"ST-DECL-Q53","target_id":"ST-DECL-TD01"}
+{"source_id":"ST-DECL-Q53","target_id":"ST-SUP-INV03"}
 {"source_id":"ST-DLV-Q04","target_id":"ST-DLV-DS01"}
 {"source_id":"ST-DLV-Q04","target_id":"ST-DLV-INV01"}
 {"source_id":"ST-DLV-Q04","target_id":"ST-DLV-TD01"}
