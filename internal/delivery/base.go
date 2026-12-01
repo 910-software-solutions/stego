@@ -149,14 +149,25 @@ type WorkerShutdown struct {
 // worker and controller modes leaves the process to close its pools and exit before Kubernetes kills it.
 const GraceMargin = 5 * time.Second
 
+// MaxGracePeriod is the longest grace period that the base gives a Deployment: a longer one would hold each node
+// drain and rollout that long (security review sec-90, V2).
+const MaxGracePeriod = time.Hour
+
 // gracePeriod gives the terminationGracePeriodSeconds of a Deployment of the worker and controller modes: longer than
 // the drain bound plus the lease release, by GraceMargin, in whole seconds rounded up. It refuses a shutdown with no
-// drain bound or no lease release: the base cannot know the grace period then.
+// drain bound or no lease release, since the base cannot know the grace period then, and a grace period above
+// MaxGracePeriod. Each bound is compared with MaxGracePeriod before the sum, so the sum cannot overflow.
 func (s WorkerShutdown) gracePeriod() (int64, error) {
 	if s.DrainBound <= 0 || s.LeaseRelease <= 0 {
 		return 0, fmt.Errorf("the Deployment of the worker and controller modes needs the drain bound and the lease release of the start configuration for its grace period (ST-SUP-RC15-OC41); got %s and %s", s.DrainBound, s.LeaseRelease)
 	}
+	if s.DrainBound > MaxGracePeriod || s.LeaseRelease > MaxGracePeriod {
+		return 0, fmt.Errorf("the drain bound %s and the lease release %s give the Deployment of the worker and controller modes a grace period above %s (ST-SUP-RC15-OC41)", s.DrainBound, s.LeaseRelease, MaxGracePeriod)
+	}
 	total := s.DrainBound + s.LeaseRelease + GraceMargin
+	if total > MaxGracePeriod {
+		return 0, fmt.Errorf("the drain bound %s and the lease release %s give the Deployment of the worker and controller modes a grace period above %s (ST-SUP-RC15-OC41)", s.DrainBound, s.LeaseRelease, MaxGracePeriod)
+	}
 	return int64((total + time.Second - 1) / time.Second), nil
 }
 
@@ -576,8 +587,15 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 	// controller modes take none, also when those are the only declared modes. A NetworkPolicy cannot block the
 	// node of a pod, so the kubelet still reaches the probes. A binary with no modes keeps no policy.
 	if len(modes) > 0 {
-		policy := func(name string, podLabels map[string]any, ingressPorts []any) map[string]any {
-			spec := map[string]any{"podSelector": map[string]any{"matchLabels": podLabels}, "policyTypes": []any{"Ingress"}}
+		// The policy of the pods of <service> also needs the pods to carry no component label: the worker pods of a
+		// service <x> carry the name <x>-worker, so a service named <x>-worker in the same namespace would otherwise
+		// select them (security review sec-90, V1).
+		policy := func(name string, podLabels map[string]any, ingressPorts []any, expressions []any) map[string]any {
+			selector := map[string]any{"matchLabels": podLabels}
+			if len(expressions) > 0 {
+				selector["matchExpressions"] = expressions
+			}
+			spec := map[string]any{"podSelector": selector, "policyTypes": []any{"Ingress"}}
 			if len(ingressPorts) > 0 {
 				spec["ingress"] = []any{map[string]any{"ports": ingressPorts}}
 			}
@@ -590,11 +608,11 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 				apiPorts = append(apiPorts, map[string]any{"port": requirement.Port, "protocol": "TCP"})
 			}
 		}
-		if err := add(NetworkPolicyFile, policy(service, labels, apiPorts)); err != nil {
+		if err := add(NetworkPolicyFile, policy(service, labels, apiPorts, []any{map[string]any{"key": componentLabel, "operator": "DoesNotExist"}})); err != nil {
 			return Base{}, BaseWritten{}, err
 		}
 		if worker != "" {
-			if err := add(WorkerNetworkPolicyFile, policy(worker, workerLabels, nil)); err != nil {
+			if err := add(WorkerNetworkPolicyFile, policy(worker, workerLabels, nil, nil)); err != nil {
 				return Base{}, BaseWritten{}, err
 			}
 		}

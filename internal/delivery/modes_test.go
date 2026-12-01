@@ -80,7 +80,15 @@ func graceOf(t *testing.T, deployment map[string]any) (int, bool) {
 // of its Deployments by name.
 func networkPolicies(t *testing.T, modes ...string) ([]map[string]any, map[string]map[string]any) {
 	t.Helper()
-	base, _, err := WriteBase("orders", testRelease, workerRequirements(t), healthCheckProbes, modes, testShutdown)
+	return servicePolicies(t, "orders", modes...)
+}
+
+// servicePolicies is networkPolicies for the service of the name, whose platform requirements are those of orders
+// renamed.
+func servicePolicies(t *testing.T, service string, modes ...string) ([]map[string]any, map[string]map[string]any) {
+	t.Helper()
+	requirements := []byte(strings.Replace(string(workerRequirements(t)), "service: orders\n", "service: "+service+"\n", 1))
+	base, _, err := WriteBase(service, testRelease, requirements, healthCheckProbes, modes, testShutdown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +114,46 @@ func networkPolicies(t *testing.T, modes ...string) ([]map[string]any, map[strin
 		}
 	}
 	return policies, pods
+}
+
+// podSelects tells whether the podSelector of a NetworkPolicy takes a pod of the labels: every pair of matchLabels is a
+// label of the pod and every requirement of matchExpressions holds. An empty selector takes every pod.
+func podSelects(t *testing.T, selector map[string]any, labels map[string]any) bool {
+	t.Helper()
+	matchLabels, _ := selector["matchLabels"].(map[string]any)
+	for key, value := range matchLabels {
+		if labels[key] != value {
+			return false
+		}
+	}
+	expressions, _ := selector["matchExpressions"].([]any)
+	for _, e := range expressions {
+		expression := e.(map[string]any)
+		key, _ := expression["key"].(string)
+		value, held := labels[key]
+		values, _ := expression["values"].([]any)
+		switch expression["operator"] {
+		case "Exists":
+			if !held {
+				return false
+			}
+		case "DoesNotExist":
+			if held {
+				return false
+			}
+		case "In":
+			if !held || !slices.Contains(values, value) {
+				return false
+			}
+		case "NotIn":
+			if held && slices.Contains(values, value) {
+				return false
+			}
+		default:
+			t.Fatalf("the selector has the operator %v", expression["operator"])
+		}
+	}
+	return true
 }
 
 // backgroundOnlyModes are the declared modes of a base with no api mode.
@@ -291,6 +339,20 @@ func TestKubernetesServiceModes(t *testing.T) {
 				t.Errorf("the modes %v: the Deployment sets a grace period", modes)
 			}
 		}
+		// The grace period is at most MaxGracePeriod: 3590 s + 5 s + the margin is one hour and taken; one second more,
+		// a day, or bounds whose sum overflows are refused (sec-90 V2).
+		longest, _ := modeResourcesWith(t, WorkerShutdown{DrainBound: 3590 * time.Second, LeaseRelease: 5 * time.Second}, "api", "worker")
+		if grace, set := graceOf(t, longest["orders-worker"]); !set || grace != 3600 {
+			t.Errorf("the bounds 3590 s and 5 s give the grace period %d s (set %v), want 3600 s", grace, set)
+		}
+		for _, shutdown := range []WorkerShutdown{{DrainBound: 3591 * time.Second, LeaseRelease: 5 * time.Second},
+			{DrainBound: 24 * time.Hour, LeaseRelease: 10 * time.Second}, {DrainBound: 1 << 62, LeaseRelease: 1 << 62},
+			{DrainBound: 20 * time.Second, LeaseRelease: 1<<63 - 1}} {
+			_, _, err := WriteBase("orders", testRelease, workerRequirements(t), healthCheckProbes, []string{"api", "worker"}, shutdown)
+			if err == nil || !strings.Contains(err.Error(), "grace period above 1h0m0s") {
+				t.Errorf("the bounds %+v: WriteBase gives %v, want the refusal of a grace period above one hour", shutdown, err)
+			}
+		}
 		// A base with a Deployment of the background modes refuses a shutdown with no drain bound or no lease release.
 		for _, shutdown := range []WorkerShutdown{{}, {DrainBound: 20 * time.Second}, {LeaseRelease: 10 * time.Second}} {
 			for _, modes := range [][]string{{"api", "worker"}, {"controller"}} {
@@ -338,20 +400,26 @@ func TestKubernetesServiceModes(t *testing.T) {
 			var ports []any
 			for _, policy := range policies {
 				spec := policy["spec"].(map[string]any)
-				selector, _ := spec["podSelector"].(map[string]any)["matchLabels"].(map[string]any)
-				if !selects(selector, labels) {
+				selector, _ := spec["podSelector"].(map[string]any)
+				if !podSelects(t, selector, labels) {
 					continue
 				}
 				types, _ := spec["policyTypes"].([]any)
 				restricted = restricted || slices.Contains(types, any("Ingress"))
 				rules, _ := spec["ingress"].([]any)
 				for _, rule := range rules {
+					// Each rule admits TCP on one listed port from anywhere, and nothing else: no from clause, no
+					// other protocol, no range (sec-90 N2).
 					rulePorts, _ := rule.(map[string]any)["ports"].([]any)
 					if len(rulePorts) == 0 {
 						ports = append(ports, "every port")
 					}
 					for _, port := range rulePorts {
-						ports = append(ports, port.(map[string]any)["port"])
+						p := port.(map[string]any)
+						if len(rule.(map[string]any)) != 1 || len(p) != 2 || p["protocol"] != "TCP" {
+							t.Errorf("the policy %v has the rule %v, want exactly ports [{port, protocol: TCP}]", policy["metadata"], rule)
+						}
+						ports = append(ports, p["port"])
 					}
 				}
 			}
@@ -379,6 +447,35 @@ func TestKubernetesServiceModes(t *testing.T) {
 		if policies, _ := networkPolicies(t); len(policies) != 0 {
 			t.Errorf("the base with no modes holds %d NetworkPolicies", len(policies))
 		}
+		// A service orders-worker beside a split service orders in one namespace: each policy selects the pods of its
+		// own base alone, though the worker pods of orders carry the name orders-worker (sec-90 V1).
+		type pod struct{ base, name string }
+		all := map[pod]map[string]any{}
+		var shared []map[string]any
+		for _, b := range []struct {
+			service string
+			modes   []string
+		}{{"orders", []string{"api", "worker", "controller"}}, {"orders-worker", []string{"api"}}} {
+			policies, pods := servicePolicies(t, b.service, b.modes...)
+			for name, labels := range pods {
+				all[pod{b.service, name}] = labels
+			}
+			for _, policy := range policies {
+				policy["base"] = b.service
+				shared = append(shared, policy)
+			}
+		}
+		for p, labels := range all {
+			for _, policy := range shared {
+				if podSelects(t, policy["spec"].(map[string]any)["podSelector"].(map[string]any), labels) && policy["base"] != p.base {
+					t.Errorf("the policy %v of the base %v selects the pod of %s of the base %s", policy["metadata"], policy["base"], p.name, p.base)
+				}
+			}
+		}
+		if restricted, ports := ingressOf(shared, all[pod{"orders", "orders-worker"}]); !restricted || len(ports) != 0 {
+			t.Errorf("beside orders-worker, the worker pods of orders: restricted %v, ingress on %v, want restricted with no ingress", restricted, ports)
+		}
+
 		// LoadBase takes a NetworkPolicy only in the two policy files of the base.
 		base, _, err := WriteBase("orders", testRelease, workerRequirements(t), healthCheckProbes, []string{"api", "worker"}, testShutdown)
 		if err != nil {

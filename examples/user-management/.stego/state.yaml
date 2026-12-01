@@ -217,7 +217,7 @@ last_applied:
         deploy/base/deployment.yaml: 4c02284480b1642e8b09aa9eee8b7206d3d80f9583bc470dc3da98ae908b3d05
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: 3e0eacce2cd0a3f1857143a5c9e917423e678e0375ac41521275281b22d01d2d
-        deploy/base/network-policy.yaml: eb67e8aedac72a80412e8caeec417118ec0f420f317f603e2a34a2ec35860850
+        deploy/base/network-policy.yaml: 5355b73cdd6091b8b8f4b0300ada1490d8a2dcaf661b4aa72a94c5ab566c0232
         deploy/base/service-account.yaml: 0d2b6d1b569463cae25b85eb2d9cc3dda50f28f9da57d1fd5ced3a729494686b
         deploy/base/service.yaml: dd7e3ab0ae398676abd0458c7a5d66c2d290bedab3a6235223256f7136d7f411
         deploy/base/worker-deployment.yaml: fc0170b78f91b9dab2d8d687e21b65a974e8e3cd50477bf612ed6a28c2b11e1c

@@ -14,6 +14,9 @@ spec:
         - port: 8080
           protocol: TCP
   podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
     matchLabels:
       app.kubernetes.io/name: user-management
   policyTypes:
