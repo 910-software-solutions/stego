@@ -25,6 +25,12 @@ type State struct {
 
 	// LastApplied records the state of the last successful apply.
 	LastApplied *AppliedState `yaml:"last_applied,omitempty"`
+
+	// RecordSHA256 is the digest of the record (ST-GEN-UC09-R04): the SHA-256 of every byte of the file before its
+	// last line, which is "record_sha256: <digest>". Format version 7 adds it; SaveState writes it and decodeState
+	// refuses a record of format version 7 or later whose last line is not that line, or whose digest does not
+	// match, so a record cut at any line end, or edited by hand, is broken.
+	RecordSHA256 string `yaml:"record_sha256,omitempty"`
 }
 
 // StateFormatVersion identifies the state format written by this compiler.
@@ -36,9 +42,20 @@ type State struct {
 // again: the runtime data path is the only data path (ST-SUP-RC20-OC39).
 // Version 6 adds project_files: the digest of each generated file that apply
 // places in the project folder out of the generated output, the platform
-// requirements (ST-DLV-REPO01). This compiler reads versions 0 to 6, and the
-// next apply writes version 6.
-const StateFormatVersion = 6
+// requirements (ST-DLV-REPO01). Version 7 adds record_sha256, the digest of the
+// record in its last line (ST-GEN-UC09-R04). This compiler reads versions 0 to
+// 7, and the next apply writes version 7.
+const StateFormatVersion = 7
+
+// formatWithRecordDigest is the first format version whose record ends with its own digest.
+const formatWithRecordDigest = 7
+
+// formatWithArchetype is the first format version that records the archetype; every record of it or later is
+// written by a compiler that also records the input manifest, the files and the component digests.
+const formatWithArchetype = 3
+
+// recordDigestKey starts the last line of a record of format version 7 or later.
+const recordDigestKey = "record_sha256: "
 
 // formatWithDataPath is the one format version whose last_applied held the
 // data path. The compiler drops that key when it reads such a record, and its
@@ -212,8 +229,8 @@ func LoadState(path string) (*State, error) {
 	return decodeState(data, path)
 }
 
-func decodeState(data []byte, path string) (*State, error) {
-	data, err := withoutDataPath(data, path)
+func decodeState(raw []byte, path string) (*State, error) {
+	data, err := withoutDataPath(raw, path)
 	if err != nil {
 		return nil, fmt.Errorf("invalid state; restore or migrate the state file: %w", err)
 	}
@@ -224,7 +241,76 @@ func decodeState(data []byte, path string) (*State, error) {
 	if err := validateStatePaths(&s); err != nil {
 		return nil, fmt.Errorf("invalid state in %s: %w", path, err)
 	}
+	if err := validateRecordParts(&s); err != nil {
+		return nil, fmt.Errorf("invalid state in %s: %w", path, err)
+	}
+	if err := checkRecordDigest(raw, &s); err != nil {
+		return nil, fmt.Errorf("invalid state in %s: %w", path, err)
+	}
+	// The digest belongs to the file, not to what it records: a record read and the same record planned again are
+	// equal, and SaveState writes the digest anew.
+	s.RecordSHA256 = ""
 	return &s, nil
+}
+
+// validateRecordParts checks the parts that every compiler since format version 3 writes into a record, so a record
+// that lost one, cut short or edited by hand, is broken (ST-GEN-UC09-R04): the input manifest, a service hash and
+// the hash of each entity field that are SHA-256 digests, at least one generated file, the archetype, and from
+// format version 2 a component digest for each component. A record of an older format version is read as before.
+func validateRecordParts(state *State) error {
+	applied := state.LastApplied
+	if applied == nil {
+		return nil
+	}
+	if state.FormatVersion >= 2 {
+		for _, name := range sortedKeys(applied.Components) {
+			if !isFileDigest(applied.Components[name].SHA) {
+				return fmt.Errorf("the record holds a component digest that is not a lowercase SHA-256 digest")
+			}
+		}
+	}
+	if state.FormatVersion < formatWithArchetype {
+		return nil
+	}
+	switch {
+	case applied.Inputs == nil:
+		return fmt.Errorf("the record of format version %d holds no input manifest", state.FormatVersion)
+	case !isFileDigest(applied.ServiceHash):
+		return fmt.Errorf("the record holds a service hash that is not a lowercase SHA-256 digest")
+	case len(applied.Files) == 0:
+		return fmt.Errorf("the record of format version %d lists no generated file", state.FormatVersion)
+	case applied.Archetype == nil || applied.Archetype.Name == "" || applied.Archetype.Version == "":
+		return fmt.Errorf("the record of format version %d names no archetype", state.FormatVersion)
+	}
+	for _, entity := range sortedKeys(applied.Entities) {
+		for _, field := range applied.Entities[entity] {
+			if !isFileDigest(field.Hash) {
+				return fmt.Errorf("the record holds a hash of an entity field that is not a lowercase SHA-256 digest")
+			}
+		}
+	}
+	return nil
+}
+
+// checkRecordDigest checks the digest of a record of format version 7 or later: its last line must be
+// "record_sha256: <digest>", the digest of every byte before that line. A record of an older format version holds
+// no digest.
+func checkRecordDigest(raw []byte, state *State) error {
+	if state.FormatVersion < formatWithRecordDigest {
+		if state.RecordSHA256 != "" {
+			return fmt.Errorf("the record of format version %d holds record_sha256, which format version %d adds", state.FormatVersion, formatWithRecordDigest)
+		}
+		return nil
+	}
+	text := string(raw)
+	start := strings.LastIndex(text, "\n"+recordDigestKey)
+	if start < 0 || text[start+1:] != recordDigestKey+state.RecordSHA256+"\n" || !isFileDigest(state.RecordSHA256) {
+		return fmt.Errorf("the record does not end with its digest line %s<digest>", recordDigestKey)
+	}
+	if HashBytes(raw[:start+1]) != state.RecordSHA256 {
+		return fmt.Errorf("the digest of the record does not match its content")
+	}
+	return nil
 }
 
 // SaveState writes a State to the given path, creating parent directories
@@ -237,7 +323,29 @@ func SaveState(path string, state *State) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("creating state directory: %w", err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	// The record goes to a new file beside it, synced, and then takes its place, so a crash leaves the old record
+	// or the new one, never a part of either.
+	temp, err := os.CreateTemp(filepath.Dir(path), ".state-*.yaml")
+	if err != nil {
+		return fmt.Errorf("writing state file: %w", err)
+	}
+	defer os.Remove(temp.Name())
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		return fmt.Errorf("writing state file: %w", err)
+	}
+	if err := temp.Chmod(0o644); err != nil {
+		temp.Close()
+		return fmt.Errorf("writing state file: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return fmt.Errorf("writing state file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("writing state file: %w", err)
+	}
+	if err := os.Rename(temp.Name(), path); err != nil {
 		return fmt.Errorf("writing state file: %w", err)
 	}
 	return nil
@@ -250,10 +358,13 @@ func encodeState(state *State) ([]byte, error) {
 	}
 	current := *state
 	current.FormatVersion = StateFormatVersion
+	current.RecordSHA256 = ""
 	data, err := yaml.Marshal(&current)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling state: %w", err)
 	}
+	// The last line is the digest of every byte before it (ST-GEN-UC09-R04).
+	data = append(data, []byte(recordDigestKey+HashBytes(data)+"\n")...)
 	if len(data) > parser.MaxDocumentBytes {
 		return nil, fmt.Errorf("state exceeds the %d-byte document limit", parser.MaxDocumentBytes)
 	}

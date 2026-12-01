@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"gopkg.in/yaml.v3"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,7 +27,16 @@ func userManagementBase(t *testing.T) []byte {
 }
 
 func recordFor(declaration []byte) []byte {
-	return []byte("format_version: 5\nlast_applied:\n  service_hash: " + HashBytes(declaration) + "\n")
+	var state State
+	if err := yaml.Unmarshal([]byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(declaration)+"\n"), &state); err != nil {
+		panic(err)
+	}
+	completeApplied(state.LastApplied)
+	data, err := yaml.Marshal(&state)
+	if err != nil {
+		panic(err)
+	}
+	return data
 }
 
 func parseHead(t *testing.T, data string) *types.ServiceDeclaration {
@@ -546,7 +556,7 @@ func TestBaseCompat(t *testing.T) {
 		}
 		// A record that names components and no postgres-adapter has no 001_initial to compare, and its indexes are
 		// compared as the collections describe them.
-		noAdapter := []byte("format_version: 5\nlast_applied:\n  service_hash: " + HashBytes(base) + "\n  components:\n    jwt-auth: {version: 1.0.0}\n")
+		noAdapter := completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(base)+"\n  components:\n    jwt-auth: {version: 1.0.0}\n"))
 		if check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: noAdapter}, parseHead(t, head)); err != nil || check.HasFaults() {
 			t.Errorf("a base with no postgres-adapter: %+v, %v", check.Faults, err)
 		}
@@ -565,7 +575,7 @@ func TestBaseCompat(t *testing.T) {
 			t.Fatal("the base still has its tenancy")
 		}
 		base := []byte(single)
-		adapterOnly := []byte("format_version: 5\nlast_applied:\n  service_hash: " + HashBytes(base) + "\n  components:\n    postgres-adapter: {version: 6.2.0}\n")
+		adapterOnly := completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(base)+"\n  components:\n    postgres-adapter: {version: 6.2.0}\n"))
 		for name, record := range map[string][]byte{"a record that names postgres-adapter and no tenancy": adapterOnly, "a record that names no component": recordFor(base)} {
 			check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: record}, parseHead(t, td01))
 			if err != nil {
@@ -753,7 +763,7 @@ func TestBaseRelax(t *testing.T) {
 		}
 		// The check refuses the head when the record at the base pins such a runtime.
 		data := []byte(td01)
-		record := []byte("format_version: 5\nlast_applied:\n  service_hash: " + HashBytes(data) + "\n  components:\n    postgres-adapter:\n      version: 6.4.0\n  archetype:\n    name: rest-crud\n    version: 3.0.0\n    runtime:\n      version: v0.107.0\n")
+		record := completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(data)+"\n  components:\n    postgres-adapter:\n      version: 6.4.0\n  archetype:\n    name: rest-crud\n    version: 3.0.0\n    runtime:\n      version: v0.107.0\n"))
 		check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: data, Record: record}, head)
 		if err != nil {
 			t.Fatal(err)

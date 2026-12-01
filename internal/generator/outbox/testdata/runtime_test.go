@@ -12,10 +12,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1246,6 +1248,25 @@ func TestWorkerMode(t *testing.T) {
 				t.Fatalf("the test runs with the broker setting %s; the worker mode needs none", strings.SplitN(name, "=", 2)[0])
 			}
 		}
+		// A sentinel listener on the address that a Kafka client dials when it is given no broker, 127.0.0.1:9092,
+		// counts each connection it accepts: a dial that the socket tables would miss, one that ends at once, shows
+		// here (security review sec-88, Y2).
+		sentinel, err := net.Listen("tcp", "127.0.0.1:9092")
+		if err != nil {
+			t.Fatalf("the test needs the Kafka default address 127.0.0.1:9092 free for its sentinel listener: %v", err)
+		}
+		var dialed atomic.Int64
+		go func() {
+			for {
+				conn, err := sentinel.Accept()
+				if err != nil {
+					return
+				}
+				dialed.Add(1)
+				conn.Close()
+			}
+		}()
+		defer sentinel.Close()
 		id := e.enqueueTo("consumer", "t1", "order:1")
 		workerQueue, err := NewQueue(e.worker, nil)
 		if err != nil {
@@ -1264,12 +1285,10 @@ func TestWorkerMode(t *testing.T) {
 		}
 		var mu sync.Mutex
 		var got []uuid.UUID
-		var pids []int
 		if err := worker.Register(outbox.Destination{Name: "consumer", Idempotent: true, Handler: func(_ context.Context, _ *sql.Tx, d outbox.Delivery) error {
 			mu.Lock()
 			defer mu.Unlock()
 			got = append(got, d.ID)
-			pids = append(pids, os.Getpid())
 			return nil
 		}}); err != nil {
 			t.Fatal(err)
@@ -1300,8 +1319,12 @@ func TestWorkerMode(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if len(got) != 1 || got[0] != id || pids[0] != os.Getpid() {
-			t.Fatalf("the handler got %v in the processes %v, want the message %s once in process %d", got, pids, id, os.Getpid())
+		// The handler is a function of this process, so a call of it is a dispatch in the process.
+		if len(got) != 1 || got[0] != id {
+			t.Fatalf("the handler got %v, want the message %s once", got, id)
+		}
+		if n := dialed.Load(); n != 0 {
+			t.Fatalf("the worker dialed the Kafka default address 127.0.0.1:9092 %d times, want none", n)
 		}
 		if e.messages(fmt.Sprintf("id = '%s' AND state = 'done'", id)) != "1" {
 			t.Fatal("the delivered message is not acknowledged")

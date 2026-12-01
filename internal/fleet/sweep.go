@@ -27,8 +27,9 @@ const OutputFolder = "out"
 // RecordFormats are the record formats the sweep reads: format version 2 names each component's digest, and format
 // version 3 adds the archetype with its runtime library pin, format version 4 adds the data path, which the sweep
 // does not read, format version 5 removes it again (ST-SUP-RC20-OC39), and format version 6 adds the generated files
-// of the project folder, which the sweep does not read (ST-DLV-REPO01).
-var RecordFormats = []int{2, 3, 4, 5, 6}
+// of the project folder, which the sweep does not read (ST-DLV-REPO01), and format version 7 adds the digest of the
+// record in its last line, which the sweep does not check (ST-GEN-UC09-R04).
+var RecordFormats = []int{2, 3, 4, 5, 6, 7}
 
 // maxRecordBytes bounds one record.
 const maxRecordBytes = 8 << 20
@@ -127,7 +128,7 @@ func readCheckout(checkout string) (Service, *Unknown) {
 		return unknown(0, "its record is not valid YAML: %v", err)
 	}
 	if !slices.Contains(RecordFormats, head.FormatVersion) {
-		return unknown(head.FormatVersion, "its record has format version %d, and the sweep reads only format versions 2 to 6, which name each component digest", head.FormatVersion)
+		return unknown(head.FormatVersion, "its record has format version %d, and the sweep reads only format versions 2 to 7, which name each component digest", head.FormatVersion)
 	}
 	var r record
 	decoder := yaml.NewDecoder(bytes.NewReader(data))

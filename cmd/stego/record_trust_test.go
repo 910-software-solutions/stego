@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,23 @@ import (
 // These tests start from ST-GEN-TD03 and drive stego drift through the
 // binary, as a platform engineer checks a service's record.
 
+// sealRecord gives a record that a test edited by hand its digest line again, as SaveState writes it: the last line
+// "record_sha256: <digest>" over every byte before it (state format version 7, ST-GEN-UC09-R04). A test that is not
+// about the digest seals its edit, so the record is refused only for the fault the test is about.
+func sealRecord(record string) string {
+	record = unsealRecord(record)
+	sum := sha256.Sum256([]byte(record))
+	return record + "record_sha256: " + hex.EncodeToString(sum[:]) + "\n"
+}
+
+// unsealRecord gives the record without its digest line, as a record of a format version before 7 is written.
+func unsealRecord(record string) string {
+	if i := strings.LastIndex(record, "\nrecord_sha256: "); i >= 0 {
+		return record[:i+1]
+	}
+	return record
+}
+
 // breakRecord sets the registry reference of the record to R2, and leaves the
 // registry reference of its input manifest at R1.
 func (s *smallService) breakRecord(t *testing.T) {
@@ -20,7 +39,7 @@ func (s *smallService) breakRecord(t *testing.T) {
 	if strings.Count(record, line) != 1 || !strings.Contains(record, "registry_ref: "+s.r1+"\n") {
 		t.Fatalf("the record does not name R1 once as its registry reference and once in its input manifest:\n%s", record)
 	}
-	s.write(t, ".stego/state.yaml", strings.Replace(record, line, "registry_sha: "+s.r2+"\n", 1))
+	s.write(t, ".stego/state.yaml", sealRecord(strings.Replace(record, line, "registry_sha: "+s.r2+"\n", 1)))
 }
 
 // generatedFiles gives the paths, under out, of the files the record lists.
