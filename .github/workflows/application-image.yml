@@ -3,6 +3,17 @@ name: Application image checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - .github/workflows/application-image.yml
+      - scripts/capture-image-ca.py
+      - scripts/test_capture_image_ca.py
+      - internal/appbuild/image*.go
+      - cmd/stego/image.go
+      - go.mod
+      - go.sum
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/application-image.yml
       - scripts/capture-image-ca.py
@@ -21,6 +32,7 @@ concurrency:
 
 jobs:
   image:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -66,6 +78,7 @@ jobs:
           path: ${{ runner.temp }}/image-evidence/
 
   trust-store:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

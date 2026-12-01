@@ -2,12 +2,14 @@ name: Browser style checks
 
 on:
   push:
+    branches: [main]
     paths:
       - 'internal/generator/browserdom/**'
       - 'scripts/check-browser-styles.py'
       - 'scripts/check-monaco-adapter.py'
       - '.github/workflows/browser-styles.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'internal/generator/browserdom/**'
       - 'scripts/check-browser-styles.py'
@@ -24,6 +26,7 @@ concurrency:
 
 jobs:
   browser:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

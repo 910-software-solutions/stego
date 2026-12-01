@@ -3,6 +3,15 @@ name: Workload construction checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/workload-construction.yml'
+      - 'internal/generator/kubernetesworkload/**'
+      - 'internal/generator/kubernetesclient/**'
+      - 'internal/generator/httpapplication/client.go.tmpl'
+      - 'registry/components/kubernetes-workload/**'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/workload-construction.yml'
       - 'internal/generator/kubernetesworkload/**'
@@ -19,6 +28,7 @@ concurrency:
 
 jobs:
   construction:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

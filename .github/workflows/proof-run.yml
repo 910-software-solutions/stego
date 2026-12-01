@@ -26,6 +26,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -62,6 +63,7 @@ jobs:
   # output, as an artifact of this run. The parts run code of the change, as the suites job did: their outcomes
   # stay change grade.
   tests:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: tests (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -263,7 +265,7 @@ jobs:
     needs: tests
     # !cancelled(): when a part fails, the suites job still runs and fails for its missing output, so the required
     # check shows the failure and is not skipped.
-    if: ${{ !cancelled() }}
+    if: ${{ (!cancelled()) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -496,7 +498,7 @@ jobs:
     needs: suites
     # The proof run is signed when the suites job recorded and kept it, also when the suites job then fails on a
     # failed test: the predicate records the failure, and the gate names the failed records.
-    if: ${{ !cancelled() && needs.suites.outputs.recorded == 'true' }}
+    if: ${{ (!cancelled() && needs.suites.outputs.recorded == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -532,7 +534,7 @@ jobs:
     needs: attest
     # !cancelled(): when the suites or the attest job fail, the gate still runs and refuses the change for want of a
     # verified proof run, because GitHub counts a skipped required check as passed. A cancelled run does not gate.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ (!cancelled() && github.event_name == 'pull_request') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
