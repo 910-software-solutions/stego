@@ -1167,8 +1167,12 @@ hand; see [Specification checks](#specification-checks).
 | `stego registry add` | `stego registry add <component folder>` |
 | `stego registry compose` | `stego registry compose` |
 | `stego registry consumers` | `stego registry consumers <component> <checkout>...` |
+| `stego registry define-port` | `stego registry define-port <port folder>` |
+| `stego registry evidence` | `stego registry evidence <component> --kind <security-review\|benchmark\|design-review\|reference-comparison\|conformance> --file <evidence file>` |
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |
+| `stego registry graduate` | `stego registry graduate <component>` |
 | `stego registry inspect` | `stego registry inspect <component> \| --archetype <name> [--json]` |
+| `stego registry promote` | `stego registry promote <component> --to <common registry checkout> [--sunset <YYYY-MM-DD>]` |
 | `stego registry release` | `stego registry release <component> --version <version>` |
 | `stego registry search` | `stego registry search [--provides <port>] [--requires <port>] [--slot <slot>]` |
 | `stego registry sunsets` | `stego registry sunsets <checkout>...` |
@@ -1200,6 +1204,29 @@ commit of that source recorded. Know these limits:
 - When the generator of a component does not declare what it reads, add and release
   print a warning with the words `reads not checked`: its reads are not compared
   with the component's declaration.
+
+### What the quality bar holds
+
+`stego registry graduate` moves a component to ga only with the quality bar at its
+current digest: a passed security review, benchmark and design review, a conformance
+pass for each port it provides, and a reference comparison that decides every promise,
+each recorded with `stego registry evidence` in `evidence/<component>.yaml`.
+`stego registry compose` and `stego plan` hold every ga component of a registry source
+that keeps evidence to the same bar:
+
+- A source keeps evidence when it holds an `evidence/` folder or, pinned at a Git
+  commit, when any earlier commit of its history held a file under `evidence/`
+  (every parent of a merge is read). Removing the folder does not leave the bar.
+- Evidence is append-only across the commits of a pinned source, and counts only
+  from the source that supplies the component.
+- A registry cannot excuse a component from the bar. The only excuse is the list
+  compiled into stego (`gaBeforeTheBar` in `internal/registry/ladder.go`), which names
+  a component and its exact digest; any change of the component holds it to the bar.
+  The list is empty.
+- A pinned source must hold its full history: a vendored copy that is a shallow clone
+  is refused (vendor with a full clone), and replace refs and grafts are ignored.
+- A plain registry folder or `STEGO_REGISTRY` has no history, so only the files it
+  holds now are checked.
 
 ## Concepts
 

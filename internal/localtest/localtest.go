@@ -350,6 +350,25 @@ func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
 	return u.String(), name, nil
 }
 
+// RunningSpiceDB gives the endpoint and the preshared key of a running SpiceDB server that STEGO_TEST_SPICEDB and
+// STEGO_TEST_SPICEDB_KEY name in place of the container of SpiceDB, and false when STEGO_TEST_SPICEDB is empty. The
+// checks send the key to it with no TLS, so it fails the test for an endpoint that is not a loopback IP address, the
+// rule of the service runtime for STEGO_SPICEDB_INSECURE_LOOPBACK (security review sec-86 N1). The server serves one
+// test at a time: the checks write their schemas to it, and a check that reads the schema refuses a server that held
+// one before its migration job.
+func RunningSpiceDB(t testing.TB) (string, string, bool) {
+	t.Helper()
+	endpoint := os.Getenv("STEGO_TEST_SPICEDB")
+	if endpoint == "" {
+		return "", "", false
+	}
+	host, _, err := net.SplitHostPort(endpoint)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		t.Fatalf("localtest: STEGO_TEST_SPICEDB is %q, not host:port with a loopback IP address; the tests send its preshared key with no TLS", endpoint)
+	}
+	return endpoint, os.Getenv("STEGO_TEST_SPICEDB_KEY"), true
+}
+
 // SpiceDB starts a container of SpiceDBImage for the test and gives its gRPC endpoint, host:port on 127.0.0.1. args
 // are the arguments of the spicedb program: serve-testing, or serve with a preshared key and the memory datastore. The
 // cleanup of the test removes the container. SpiceDB fails the test with the reason when the container cannot start,

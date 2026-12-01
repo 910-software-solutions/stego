@@ -88,11 +88,11 @@ func ReserveAndCharge(ctx context.Context, request *commands.ReserveAndChargeReq
 
 // startSpiceDB starts a local SpiceDB container of localtest (ST-STD-LOCAL-R04), with an in-memory datastore, and
 // gives its endpoint and preshared key. localtest runs it without privilege and with limits, and removes it when the
-// test ends. STEGO_TEST_SPICEDB names a running server in its place.
+// test ends. STEGO_TEST_SPICEDB names a running server on a loopback address in its place (localtest.RunningSpiceDB).
 func startSpiceDB(t *testing.T) (string, string) {
 	t.Helper()
-	if endpoint := os.Getenv("STEGO_TEST_SPICEDB"); endpoint != "" {
-		return endpoint, os.Getenv("STEGO_TEST_SPICEDB_KEY")
+	if endpoint, key, ok := localtest.RunningSpiceDB(t); ok {
+		return endpoint, key
 	}
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)

@@ -100,10 +100,11 @@ func TestNamespaceContractsGateCompilation(t *testing.T) {
 				},
 			}
 			// A namespace that is no Go import path, or that overlaps a path STEGO writes, is refused when the registry is
-			// loaded (ST-SUP-INV13, sec-500 L1); one that
-			// overlaps another component's is refused by checking.
+			// loaded (ST-SUP-INV13, sec-500 L1), and so is one that overlaps the namespace of another component of the
+			// registry that is not its alternative (ST-SUP-UC01-R02, ST-SUP-Q247 (a)); checking refuses any other fault.
 			validation, err := Validate(input)
-			refusedAtLoad := err != nil && (strings.Contains(err.Error(), "is not a valid Go import path") || strings.Contains(err.Error(), "which STEGO writes"))
+			refusedAtLoad := err != nil && (strings.Contains(err.Error(), "is not a valid Go import path") || strings.Contains(err.Error(), "which STEGO writes") ||
+				strings.Contains(err.Error(), "share a namespace only when each names the other in alternative_to"))
 			if !refusedAtLoad && (err != nil || !validation.HasErrors() || !strings.Contains(FormatValidation(validation), "[namespace]")) {
 				t.Fatalf("invalid namespace was accepted: result=%+v, err=%v", validation, err)
 			}

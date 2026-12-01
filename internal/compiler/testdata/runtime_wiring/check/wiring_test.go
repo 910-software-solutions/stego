@@ -39,8 +39,10 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
@@ -97,6 +99,8 @@ type service struct {
 	broker                                              *kafkatest.Broker
 	foreignDB, legacyDB                                 *sql.DB
 	schemaBeforeNext                                    string
+	// schemaBeforeMigration is the code of the schema read before the first migration job: NotFound on a fresh SpiceDB.
+	schemaBeforeMigration codes.Code
 	// restart stops the service process and starts it again.
 	restart func(t *testing.T)
 	// restartWith stops the service process and starts it again with the arguments given, such as --mode api.
@@ -330,6 +334,10 @@ func start(t *testing.T) *service {
 	must(t, err)
 	t.Cleanup(func() { conn.Close() })
 	s.spice = conn
+	// SpiceDB holds no schema before the first migration job, so the schema that ST-SUP-RC29-OC23-T02 reads after it is
+	// the job's own and not one that an earlier test or run left on a running server (security review sec-86 N1).
+	_, err = v1.NewSchemaServiceClient(conn).ReadSchema(context.Background(), &v1.ReadSchemaRequest{})
+	s.schemaBeforeMigration = status.Code(err)
 	keyFile := writeFile(t, "spicedb.key", []byte(spiceKey))
 	spice := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + keyFile, "STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
 	// The service reaches SpiceDB through the recording proxy, so a check can count its decisions, as the fake
@@ -829,6 +837,9 @@ func TestWiring(t *testing.T) {
 
 	t.Run("ST-SUP-RC29-OC23-T02 The generated migration job writes the schema to SpiceDB before the service starts", func(t *testing.T) {
 		s.t = t
+		if s.schemaBeforeMigration != codes.NotFound {
+			t.Fatalf("SpiceDB answered the schema read before the migration job with %v, want NotFound: it held a schema the job did not write, so the check needs a fresh SpiceDB", s.schemaBeforeMigration)
+		}
 		for _, want := range []string{"definition order", "definition note", "definition stego_floor"} {
 			if !strings.Contains(s.schemaBeforeNext, want) {
 				t.Errorf("SpiceDB holds no %q after the migration job:\n%s", want, s.schemaBeforeNext)

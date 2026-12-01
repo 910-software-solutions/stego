@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 )
 
@@ -46,8 +48,14 @@ func ParseEvidenceKind(value string) (EvidenceKind, error) {
 // comparison is made at the digest of the component's contract set.
 type QualityEvidence struct {
 	Component         string            `yaml:"component"`
+	Version           string            `yaml:"version,omitempty"`
 	ComponentDigest   string            `yaml:"component_digest"`
 	Kind              EvidenceKind      `yaml:"kind"`
+	Port              string            `yaml:"port,omitempty"`
+	Suite             string            `yaml:"suite,omitempty"`
+	SuiteDigest       string            `yaml:"suite_digest,omitempty"`
+	PortDigest        string            `yaml:"port_digest,omitempty"`
+	Figures           []Figure          `yaml:"figures,omitempty"`
 	Reviewer          string            `yaml:"reviewer"`
 	Result            string            `yaml:"result"`
 	Reference         string            `yaml:"reference"`
@@ -57,6 +65,13 @@ type QualityEvidence struct {
 	NoReferenceReason string            `yaml:"no_reference_reason,omitempty"`
 	Promises          []ComparedPromise `yaml:"promises,omitempty"`
 }
+
+// The results a piece of evidence states: a review, a benchmark, a comparison or a conformance run either passed or
+// failed, and only a pass counts toward the quality bar (sec-80 F2).
+const (
+	ResultPass = "pass"
+	ResultFail = "fail"
+)
 
 // ComparedPromise is one promise a reference makes, as a reference
 // comparison judged it: adopted as a contract of the component, or declined
@@ -71,20 +86,24 @@ type ComparedPromise struct {
 
 // bestOfBreed evaluates ST-SUP-SP07: a component's contract set is best of
 // breed when a reference comparison recorded at the set's current digest
-// names at least one best-in-field reference, or states why none exists, and
-// leaves no promise of a reference neither adopted as a contract nor declined
-// with a reason. It gives nil when the set is best of breed, and otherwise an
-// error that names the stale digests, the missing references or each
-// undecided promise.
-func bestOfBreed(comparison *QualityEvidence, contractSetDigest string) error {
+// passed, names at least one best-in-field reference of the component, or
+// states why none exists, and leaves no promise of a reference neither adopted
+// as a contract of the component that the registry holds nor declined with a
+// reason. It gives nil when the set is best of breed, and otherwise an error
+// that names the stale digests, the missing references or each undecided
+// promise.
+func bestOfBreed(reg *Registry, component *Component, comparison *QualityEvidence, contractSetDigest string) error {
 	if comparison == nil || comparison.Kind != EvidenceReferenceComparison {
 		return fmt.Errorf("the reference comparison is missing")
 	}
 	if comparison.ContractSetDigest != contractSetDigest {
 		return fmt.Errorf("the reference comparison of %s is stale: it was made at the contract set digest %s, and the current digest is %s", comparison.Component, comparison.ContractSetDigest, contractSetDigest)
 	}
-	if len(comparison.References) == 0 && strings.TrimSpace(comparison.NoReferenceReason) == "" {
-		return fmt.Errorf("the reference comparison of %s names no best-in-field reference and no reason why none exists", comparison.Component)
+	if comparison.Result != ResultPass {
+		return fmt.Errorf("the latest reference comparison of %s, recorded at %s, has the result %q; only a pass counts", comparison.Component, comparison.RecordedAt, comparison.Result)
+	}
+	if faults := comparisonFaults(reg, component, comparison.References, comparison.NoReferenceReason, comparison.Promises); len(faults) > 0 {
+		return fmt.Errorf("the reference comparison of %s does not hold: %s", comparison.Component, strings.Join(faults, "; "))
 	}
 	var undecided []string
 	for _, promise := range comparison.Promises {
@@ -98,4 +117,38 @@ func bestOfBreed(comparison *QualityEvidence, contractSetDigest string) error {
 		return fmt.Errorf("the reference comparison of %s leaves promises undecided: %s", comparison.Component, strings.Join(undecided, ", "))
 	}
 	return nil
+}
+
+// comparisonFaults gives a fault for a reference comparison that names no reference and no reason why none exists,
+// for each reference that is not a reference of the component (component.references), for a comparison of
+// references that judges no promise, for each promise of a reference the comparison does not name, and for each
+// adopted promise whose contract is not a file of the component's contract set (sec-80 F8). The promises are the
+// reviewer's account of what each reference promises; STEGO checks only that they are judged against the
+// component's own references and contracts.
+func comparisonFaults(reg *Registry, component *Component, references []string, reason string, promises []ComparedPromise) []string {
+	var faults []string
+	if len(references) == 0 && strings.TrimSpace(reason) == "" {
+		faults = append(faults, fmt.Sprintf("the reference comparison of %s names no best-in-field reference and no reason why none exists", component.Name))
+	}
+	for _, reference := range references {
+		if !slices.Contains(component.References, reference) {
+			faults = append(faults, fmt.Sprintf("the reference %s is not a reference of the component %s (its references: %s)", reference, component.Name, strings.Join(component.References, ", ")))
+		}
+	}
+	if len(references) > 0 && len(promises) == 0 {
+		faults = append(faults, fmt.Sprintf("the reference comparison of %s judges no promise of its references; it lists each promise with its verdict", component.Name))
+	}
+	for _, promise := range promises {
+		if !slices.Contains(references, promise.Reference) {
+			faults = append(faults, fmt.Sprintf("the promise %q is of %s, which the comparison does not name as a reference", promise.Promise, promise.Reference))
+		}
+		if promise.Verdict != "adopted" || strings.TrimSpace(promise.Contract) == "" {
+			continue
+		}
+		contract := path.Clean(promise.Contract)
+		if !strings.HasPrefix(contract, "contracts/") || !reg.hasFile(path.Join("components", component.Name, contract)) {
+			faults = append(faults, fmt.Sprintf("the promise %q is adopted as the contract %s, which is not a file of the contract set of %s (components/%s/contracts/)", promise.Promise, promise.Contract, component.Name, component.Name))
+		}
+	}
+	return faults
 }

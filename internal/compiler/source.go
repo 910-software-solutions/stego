@@ -62,6 +62,10 @@ func loadCompilationSource(input ReconcilerInput) (*compilationSource, error) {
 	if err := registry.CheckReleases(reg, input.Generators); err != nil {
 		return nil, &RegistryLoadError{err: err}
 	}
+	// A ga component that does not hold the quality bar at its current digest is refused (ST-SUP-UC05-R04).
+	if err := registry.CheckQualityBars(reg, func(name string) (string, error) { return ComponentDigest(reg.InputFiles(), name) }); err != nil {
+		return nil, &RegistryLoadError{err: err}
+	}
 	return &compilationSource{ServiceData: data, Service: service, Undeclared: undeclared, Registry: reg}, nil
 }
 
