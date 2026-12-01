@@ -24,6 +24,7 @@ type Registry struct {
 	archetypes map[string]*Archetype
 	components map[string]*Component
 	mixins     map[string]*Mixin
+	ports      map[string]*PortDefinition
 	sources    []SourceParts
 	// loaded is each source as it was loaded, and componentSource the index in loaded of the source that supplies
 	// each component, so that the release check reads a pinned source's history (ST-SUP-UC01-R03).
@@ -223,6 +224,12 @@ func LoadSources(sources ...Source) (*Registry, error) {
 			return nil, fmt.Errorf("mixin %s is an alias and adds or requires nothing of its own, in %s", name, file)
 		}
 		r.mixins[name] = item
+	}
+	if err := LoadPorts(r); err != nil {
+		return nil, err
+	}
+	if err := loadEvidence(r); err != nil {
+		return nil, err
 	}
 	if err := r.checkSourceClaims(sources, partOwner); err != nil {
 		return nil, err

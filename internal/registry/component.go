@@ -111,6 +111,9 @@ type Component struct {
 	// (ST-SUP-EN09, ST-SUP-EN14, ST-SUP-UC01-R08). It is a pointer so that the registry refuses a component that
 	// states no list.
 	Environment *[]EnvironmentVariable `yaml:"environment"`
+	// References are the best-in-field references the component is compared and benchmarked against; a benchmark
+	// of the component gives a figure for each (ST-SUP-UC05-R07).
+	References []string `yaml:"references,omitempty"`
 }
 
 // ArchitectureRole is where a component sits in a service: its layer, its flow part, and the side of each port it
