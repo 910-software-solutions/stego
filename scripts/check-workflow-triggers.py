@@ -6,21 +6,29 @@ Usage: check-workflow-triggers.py [--workflows <folder>]
 Review comes first, then CI once: a draft pull request runs no job, and CI runs when the pull request is marked
 ready for review. For every workflow file in the folder (.github/workflows by default) the check asks:
 
+- the file is one YAML document with no anchors, aliases, merge keys, duplicate keys or explicit tags other than
+  the core tags (str, int, bool, null, float, seq, map), and its top level is a map with an on: and a jobs: map; a
+  file that the parser cannot read (also one nested too deep) is a problem of that file, and the check goes on;
+- each trigger is one of push, pull_request, workflow_dispatch, schedule and workflow_call: another event (such as
+  pull_request_target, pull_request_review, issue_comment, create, merge_group or workflow_run) can run CI on a
+  draft or on another branch, so it is a problem;
 - a pull_request trigger lists exactly the types opened, synchronize, reopened and ready_for_review, so marking a
   pull request ready starts the workflow and a required check does not stay pending;
-- a workflow that a pull request triggers skips each job of a draft's run: the job's if: is
-  github.event_name != 'pull_request' || github.event.pull_request.draft == false, alone or joined to the job's own
-  condition as ${{ (<own>) && (<guard>) }} (a caller of a reusable workflow skips the whole call), or its if: is a
-  plain conjunction with github.event_name == 'push' or github.event_name != 'pull_request', or it needs a skipped
-  job and its if: has no always(), cancelled() or failure() that would run it after a skipped need;
-- a push trigger names its branches (only main) or its tags, so a push to a lane, feature or scratch branch starts
-  nothing;
+- a workflow that a pull request triggers skips each job of a draft's run (a caller of a reusable workflow skips the
+  whole call): the job's if: is the guard github.event_name != 'pull_request' || github.event.pull_request.draft ==
+  false, or a conjunction with no || outside parentheses and with the guard in parentheses as one of its terms, or a
+  conjunction with the term github.event_name == 'push' or github.event_name != 'pull_request'; or the job needs a
+  skipped job and its if: has no success(), always(), cancelled() or failure() (in any case) that would run it after
+  a skipped need. An if: is an expression, or one ${{ }} that is the whole value, with no white space around it;
+  string literals do not count as parentheses, operators or }};
+- a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
+  branch starts nothing; branches-ignore is a problem;
 - a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
   before the merge.
 
-The check reads the files as text in the layout the workflows use (two spaces per level), needs no YAML library,
-and runs no code of the workflows. It prints one line per problem and exits 1 when there is any, 0 when there is
-none, and 2 when it was called wrongly.
+The check parses each file with PyYAML (python3-yaml) and keeps every key and value as the text of the file, so the
+YAML 1.1 key on stays on and a quoted key reads as the key. It runs no code of the workflows. It prints one line per
+problem and exits 1 when there is any, 0 when there is none, and 2 when it was called wrongly.
 """
 
 import argparse
@@ -28,78 +36,150 @@ import re
 import sys
 from pathlib import Path
 
-TYPES = "[opened, synchronize, reopened, ready_for_review]"
+import yaml
+
+TRIGGERS = ("push", "pull_request", "workflow_dispatch", "schedule", "workflow_call")
+TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
+NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
+STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(", re.IGNORECASE)
+CORE_TAGS = {"tag:yaml.org,2002:" + name for name in ("str", "int", "bool", "null", "float", "seq", "map")}
+NULL = "tag:yaml.org,2002:null"
 
 
-def block_end(lines, start, indent):
-    """The index after the block that starts at lines[start] and holds the lines indented deeper than indent."""
-    i = start + 1
-    end = i
-    while i < len(lines):
-        line = lines[i]
-        if line.strip() and not line.lstrip().startswith("#"):
-            if len(line) - len(line.lstrip()) <= indent:
-                break
-            end = i + 1
-        i += 1
-    return end
+class Unreadable(Exception):
+    """A workflow file that the check does not read, with the reason."""
 
 
-def keys(lines, start, end, indent):
-    """The keys at one indentation inside lines[start:end], each with its block's lines."""
+def plain(node, where):
+    """The node as dicts, lists and strings (None for a null), with each scalar as its text in the file."""
+    if isinstance(node, yaml.ScalarNode):
+        return None if node.tag == NULL else node.value
+    if isinstance(node, yaml.SequenceNode):
+        return [plain(item, where) for item in node.value]
     found = {}
-    pattern = re.compile(r"^" + " " * indent + r"([A-Za-z0-9_-]+):(.*)$")
-    i = start
-    while i < end:
-        match = pattern.match(lines[i])
-        if match:
-            stop = block_end(lines, i, indent)
-            found[match.group(1)] = (match.group(2).strip(), lines[i + 1:stop])
-            i = stop
-        else:
-            i += 1
+    for key, value in node.value:
+        if not isinstance(key, yaml.ScalarNode) or key.tag == NULL:
+            raise Unreadable(f"{where}: a key is not a string")
+        if key.value == "<<":
+            raise Unreadable(f"{where}: merge key << is not allowed")
+        if key.value in found:
+            raise Unreadable(f"{where}: duplicate key {key.value}")
+        found[key.value] = plain(value, f"{where}.{key.value}")
     return found
 
 
-def section(lines, name):
-    for i, line in enumerate(lines):
-        if line.rstrip() == name + ":":
-            return i + 1, block_end(lines, i, 0)
-    return None
+def load(text):
+    """The workflow as plain data. Raises Unreadable for more than one document, an anchor or alias, an explicit tag
+    that is not a core tag, a merge key, a duplicate key, nesting too deep for the parser, or text that is not YAML."""
+    try:
+        documents = 0
+        for event in yaml.parse(text, Loader=yaml.SafeLoader):
+            if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+                raise Unreadable("anchors and aliases are not allowed")
+            if getattr(event, "tag", None) not in (None, "!") and event.tag not in CORE_TAGS:
+                raise Unreadable(f"tag {event.tag} is not allowed")
+            if isinstance(event, yaml.DocumentStartEvent):
+                documents += 1
+        if documents != 1:
+            raise Unreadable(f"{documents} YAML documents, want 1")
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+        if not isinstance(node, yaml.MappingNode):
+            raise Unreadable("the top level is not a map")
+        return plain(node, "top level")
+    except yaml.YAMLError as error:
+        raise Unreadable(f"not YAML: {str(error).splitlines()[0]}")
+    except RecursionError:
+        raise Unreadable("unreadable: nested too deep")
+
+
+def mask(expression):
+    """The expression with each character inside a string literal replaced by x, or None when a literal does not
+    end. Literals are in single quotes. A '' inside a literal reads here as the end of one literal and the start of
+    the next, which masks the same characters."""
+    out = []
+    i = 0
+    while i < len(expression):
+        if expression[i] != "'":
+            out.append(expression[i])
+            i += 1
+            continue
+        j = i + 1
+        while True:
+            if j >= len(expression):
+                return None
+            if expression[j] == "'":
+                break
+            j += 1
+        out.append("'" + "x" * (j - i - 1) + "'")
+        i = j + 1
+    return "".join(out)
+
+
+def terms(expression, operator):
+    """The terms of the expression split at operator outside parentheses, brackets and string literals, or None
+    when the parentheses or literals do not close in order."""
+    masked = mask(expression)
+    if masked is None:
+        return None
+    parts = []
+    depth = 0
+    start = 0
+    i = 0
+    while i < len(masked):
+        character = masked[i]
+        if character in "([":
+            depth += 1
+        elif character in ")]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and masked.startswith(operator, i):
+            parts.append(expression[start:i].strip())
+            i += len(operator)
+            start = i
+            continue
+        i += 1
+    if depth != 0:
+        return None
+    parts.append(expression[start:].strip())
+    return parts
+
+
+def expression(condition):
+    """The expression of an if: value: the value, or the text inside one ${{ }} that holds the whole value. None
+    when ${{ or }} is in another place, since GitHub then reads the value as a string, which is always true: text or
+    white space before ${{, or after the first }} outside a string literal (also a newline of an if: | block)."""
+    if "${{" not in condition and "}}" not in condition:
+        return condition.strip()
+    masked = mask(condition)
+    if masked is None or not masked.startswith("${{") or masked.count("${{") != 1:
+        return None
+    if masked.find("}}", 3) != len(condition) - 2:
+        return None
+    return condition[3:-2].strip()
+
+
+def conjunction(condition):
+    """The terms of the if: when it is a conjunction with no || outside parentheses, else None."""
+    text = expression(condition)
+    if text is None or terms(text, "||") != [text]:
+        return None
+    return terms(text, "&&")
 
 
 def guarded(condition):
-    """Whether the job's if: carries the draft guard, alone or as the last of two conditions joined with &&."""
-    if condition == GUARD:
+    """Whether the if: is the draft guard, or a conjunction with the guard in parentheses as one term."""
+    if expression(condition) == GUARD:
         return True
-    match = re.fullmatch(r"\$\{\{\s*\((.*)\)\s*&&\s*\((.*)\)\s*\}\}", condition)
-    return bool(match) and match.group(2) == GUARD
-
-
-def unwrap(condition):
-    match = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", condition)
-    return match.group(1) if match else condition
+    parts = conjunction(condition)
+    return parts is not None and "(" + GUARD + ")" in parts
 
 
 def never_on_pull_requests(condition):
-    """Whether the job's if: is a plain conjunction with a term that no pull_request event meets."""
-    expression = unwrap(condition)
-    if "||" in expression or "(" in expression.replace("cancelled()", ""):
-        return False
-    terms = [term.strip() for term in expression.split("&&")]
-    return "github.event_name == 'push'" in terms or "github.event_name != 'pull_request'" in terms
-
-
-STATUS = re.compile(r"\b(always|cancelled|failure)\(\)")
-
-
-def needs_of(value, body):
-    if value.startswith("["):
-        return [name.strip() for name in value.strip("[]").split(",") if name.strip()]
-    if value:
-        return [value]
-    return [line.strip()[2:].strip() for line in body if line.strip().startswith("- ")]
+    """Whether the if: is a conjunction with a term that no pull_request event meets."""
+    parts = conjunction(condition)
+    return parts is not None and any(term in parts for term in NEVER_ON_PULL_REQUESTS)
 
 
 def draft_safe(jobs):
@@ -110,12 +190,12 @@ def draft_safe(jobs):
     while changed:
         changed = False
         for job, body in jobs.items():
-            if job in safe:
+            if job in safe or not isinstance(body, dict):
                 continue
-            fields = keys(body, 0, len(body), 4)
-            condition = fields.get("if", ("", []))[0]
-            need = fields.get("needs")
-            needed = needs_of(need[0], need[1]) if need else []
+            condition = body.get("if")
+            condition = condition if isinstance(condition, str) else ""
+            needed = body.get("needs")
+            needed = [needed] if isinstance(needed, str) else needed if isinstance(needed, list) else []
             if (condition and (guarded(condition) or never_on_pull_requests(condition))) or (
                     not STATUS.search(condition) and any(name in safe for name in needed)):
                 safe.add(job)
@@ -123,35 +203,49 @@ def draft_safe(jobs):
     return safe
 
 
+def triggers_of(on):
+    """The triggers of on: as a map from event to its settings, or None when on: has another form."""
+    if isinstance(on, str):
+        return {on: None}
+    if isinstance(on, list) and all(isinstance(event, str) for event in on):
+        return {event: None for event in on}
+    if isinstance(on, dict):
+        return on
+    return None
+
+
 def check(path):
-    problems = []
-    lines = path.read_text().split("\n")
-    on = section(lines, "on")
-    if on is None:
+    try:
+        workflow = load(path.read_text())
+    except Unreadable as error:
+        return [f"{path.name}: {error}"]
+    triggers = triggers_of(workflow.get("on"))
+    if not triggers:
         return [f"{path.name}: no on: block"]
-    triggers = keys(lines, on[0], on[1], 2)
-    pull = triggers.get("pull_request")
-    push = triggers.get("push")
-    if "pull_request_target" in triggers:
-        problems.append(f"{path.name}: pull_request_target is not allowed")
-    if pull is not None:
-        fields = keys(pull[1], 0, len(pull[1]), 4)
-        types = fields.get("types")
-        if types is None or types[0] != TYPES:
-            problems.append(f"{path.name}: pull_request needs types: {TYPES}")
-    if push is not None:
-        fields = keys(push[1], 0, len(push[1]), 4)
-        if "tags" not in fields and fields.get("branches", ("",))[0] != "[main]":
-            problems.append(f"{path.name}: push needs branches: [main] (or tags)")
-        if "branches" in fields and pull is None:
+    problems = []
+    for event in triggers:
+        if event not in TRIGGERS:
+            problems.append(f"{path.name}: trigger {event} is not allowed (allowed: {', '.join(TRIGGERS)})")
+    pull = triggers.get("pull_request", False)
+    push = triggers.get("push", False)
+    if pull is not False:
+        types = pull.get("types") if isinstance(pull, dict) else None
+        if types != TYPES:
+            problems.append(f"{path.name}: pull_request needs types: [{', '.join(TYPES)}]")
+    if push is not False:
+        fields = push if isinstance(push, dict) else {}
+        if "branches-ignore" in fields:
+            problems.append(f"{path.name}: push branches-ignore is not allowed")
+        if ("branches" in fields or "tags" not in fields) and fields.get("branches") != ["main"]:
+            problems.append(f"{path.name}: push needs branches: [main] (or tags only)")
+        if "branches" in fields and pull is False:
             problems.append(f"{path.name}: push to main without a pull_request trigger: its checks do not run on a ready pull request")
-    if pull is not None:
-        jobs = section(lines, "jobs")
-        if jobs is None:
+    if pull is not False:
+        jobs = workflow.get("jobs")
+        if not isinstance(jobs, dict) or not jobs:
             return problems + [f"{path.name}: no jobs: block"]
-        bodies = {job: body for job, (_, body) in keys(lines, jobs[0], jobs[1], 2).items()}
-        safe = draft_safe(bodies)
-        for job in bodies:
+        safe = draft_safe(jobs)
+        for job in jobs:
             if job not in safe:
                 problems.append(f"{path.name}: job {job} runs on a draft pull request: its if: needs {GUARD}")
     return problems
