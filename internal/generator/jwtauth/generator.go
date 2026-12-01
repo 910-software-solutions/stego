@@ -190,11 +190,19 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	return files, wiring, nil
 }
 
-// validKeyID reports whether a declared key ID is at most 255 bytes of valid text with no control character and no
-// space at its ends, as the key set of the runtime takes it (ST-SUP-RP13-LC19).
+// validKeyID reports whether a declared key ID is at most 255 bytes of valid UTF-8 with no space at its ends and no
+// control character, format character (such as U+200B or U+FEFF), line or paragraph separator or U+FFFD: the rule of
+// clean in registry/runtime/authn, so generation refuses what the key set of the runtime refuses (ST-SUP-RP13-LC19).
 func validKeyID(value string) bool {
-	return len(value) <= 255 && utf8.ValidString(value) && strings.TrimSpace(value) == value &&
-		strings.IndexFunc(value, unicode.IsControl) < 0
+	if len(value) > 255 || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == utf8.RuneError {
+			return false
+		}
+	}
+	return true
 }
 
 func validRolesClaim(value string) bool {

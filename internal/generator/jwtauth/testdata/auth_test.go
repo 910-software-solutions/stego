@@ -584,8 +584,15 @@ func TestDeclaredKeyID(t *testing.T) {
 			if body["detail"] != want || strings.Contains(recorder.Body.String(), "k7") {
 				t.Errorf("%s: the 401 body is %s, want the detail %q", c.name, recorder.Body, want)
 			}
+			challenge := `Bearer error="invalid_token"`
+			if c.named {
+				challenge = `Bearer error="invalid_token", error_description="the key ID of the token is not the declared key ID"`
+			}
+			if got := recorder.Header().Get("WWW-Authenticate"); got != challenge {
+				t.Errorf("%s: the challenge is %q, want %q", c.name, got, challenge)
+			}
 		}
-		for _, kid := range []string{strings.Repeat("k", 256), "k\n1", " k1", "k1 "} {
+		for _, kid := range []string{strings.Repeat("k", 256), "k\n1", " k1", "k1 ", "k\u200b1", "\ufeffk1", "k\u20281", "k\ufffd1", "k\xff1"} {
 			if _, err := NewVerifier(Config{Issuer: "https://issuer.example", Audience: "example-api", PublicKey: &key.PublicKey, KeyID: kid}); err == nil {
 				t.Errorf("the key ID %q was accepted", kid)
 			}

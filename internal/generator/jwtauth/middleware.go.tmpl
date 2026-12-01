@@ -98,8 +98,8 @@ func NewVerifier(config Config) (*Verifier, error) {
     if key == nil || key.N == nil || key.N.Sign() <= 0 || key.N.BitLen() < 2048 || key.N.BitLen() > 8192 || key.N.Bit(0) == 0 || key.E != 65537 {
         return nil, errors.New("authentication requires a 2048 to 8192 bit RSA public key with exponent 65537")
     }
-    if len(config.KeyID) > 255 || strings.TrimSpace(config.KeyID) != config.KeyID || strings.IndexFunc(config.KeyID, unicode.IsControl) >= 0 || !utf8.ValidString(config.KeyID) {
-        return nil, errors.New("authentication key ID must be at most 255 bytes of text with no control character and no space at its ends")
+    if len(config.KeyID) > 255 || !cleanKeyID(config.KeyID) {
+        return nil, errors.New("authentication key ID must be at most 255 bytes of text with no control or invisible character and no space at its ends")
     }
     return &Verifier{
         parser: jwt.NewParser(
@@ -306,7 +306,7 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
         }
         ctx, err := v.Authenticate(r.Context(), raw)
         if errors.Is(err, ErrKeyID) {
-            writeAuthError(w, r, ErrKeyID.Error())
+            writeAuthChallenge(w, r, ErrKeyID.Error(), challengeKeyID)
             return
         }
         if err != nil {
@@ -373,14 +373,35 @@ func NewVerifierFromEnvironment() (*Verifier, error) {
     return verifier, nil
 }
 
+// cleanKeyID reports whether a key ID is valid UTF-8 with no space at its ends and no control character, format
+// character (such as U+200B or U+FEFF), line or paragraph separator, or U+FFFD: the rule of the key set of the runtime.
+func cleanKeyID(text string) bool {
+    if !utf8.ValidString(text) || strings.TrimSpace(text) != text { return false }
+    for _, r := range text {
+        if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == utf8.RuneError { return false }
+    }
+    return true
+}
+
+// The WWW-Authenticate challenges of a refused token: the one fixed challenge, and the one that names a kid that is
+// not the declared key ID, as the runtime middleware sends it. Neither holds a key ID.
+const (
+    challengeToken = `Bearer error="invalid_token"`
+    challengeKeyID = `Bearer error="invalid_token", error_description="the key ID of the token is not the declared key ID"`
+)
+
 func writeAuthError(w http.ResponseWriter, r *http.Request, detail string) {
+    writeAuthChallenge(w, r, detail, challengeToken)
+}
+
+func writeAuthChallenge(w http.ResponseWriter, r *http.Request, detail, challenge string) {
     response := map[string]any{
         "type": {{printf "%q" .ErrorType}}, "title": "Unauthorized", "status": http.StatusUnauthorized,
         "detail": detail, "code": {{printf "%q" .ErrorCode}}, "instance": r.URL.Path,
         "timestamp": time.Now().UTC().Format(time.RFC3339),
     }
     w.Header().Set("Content-Type", "application/problem+json")
-    w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+    w.Header().Set("WWW-Authenticate", challenge)
     w.Header().Set("Cache-Control", "no-store")
     w.WriteHeader(http.StatusUnauthorized)
     // Once headers are sent, a client write error cannot change this response.
