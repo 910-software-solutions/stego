@@ -1164,10 +1164,12 @@ hand; see [Specification checks](#specification-checks).
 | `stego lifecycle withdraw` | `stego lifecycle withdraw --registry <folder> (--component <name> \| --runtime <module>) --digest <digest> --fails-after <YYYY-MM-DD> --reason <text> [--reference <url>]...` |
 | `stego plan` | `stego plan [--show] [--base <ref>] [--strict]` |
 | `stego recover` | `stego recover` |
+| `stego registry add` | `stego registry add <component folder>` |
 | `stego registry compose` | `stego registry compose` |
 | `stego registry consumers` | `stego registry consumers <component> <checkout>...` |
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |
 | `stego registry inspect` | `stego registry inspect <component> \| --archetype <name> [--json]` |
+| `stego registry release` | `stego registry release <component> --version <version>` |
 | `stego registry search` | `stego registry search [--provides <port>] [--requires <port>] [--slot <slot>]` |
 | `stego registry sunsets` | `stego registry sunsets <checkout>...` |
 | `stego test` | `stego test [--] [<test arguments>...]` |
@@ -1179,6 +1181,25 @@ The environment file of `stego env check` has a schema that STEGO owns: see
 [docs/environment-file.md](docs/environment-file.md), with one example file.
 
 The standing check of the registry pin in `stego validate`, `stego plan` and `stego apply` reads the lifecycle records at the head of a git registry with git: each git call has the deadline `STEGO_GIT_TIMEOUT` (2m by default, at most 24h) and the whole read stops after four deadlines. git settings given in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, or `GIT_CONFIG_PARAMETERS`) are not used for this read; give the credentials of the registry through a credential helper in your global git config instead.
+
+### What a release record proves
+
+`stego registry add` and `stego registry release` keep, in `releases.yaml` of the
+component's folder, the digest of each file that the component emits for two
+contrast declarations, for each released version. A version is major.minor.patch,
+with no pre-release and no build metadata. `stego registry compose` and `stego plan`
+refuse a component whose emitted code moved under its version, and, for a source
+pinned at a Git commit, a record that lost or rewrote a release that an earlier
+commit of that source recorded. Know these limits:
+
+- The digests cover the two contrast declarations only. They are a sample: emitted
+  code that changes only for other inputs, such as a second entity or another value
+  of a setting, keeps the same digests.
+- A plain registry folder or `STEGO_REGISTRY` has no history, so its record is
+  compared only with the emitted code, not with earlier records.
+- When the generator of a component does not declare what it reads, add and release
+  print a warning with the words `reads not checked`: its reads are not compared
+  with the component's declaration.
 
 ## Concepts
 

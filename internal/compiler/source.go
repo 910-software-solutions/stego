@@ -38,7 +38,15 @@ func loadCompilationSource(input ReconcilerInput) (*compilationSource, error) {
 	if len(dirs) == 0 {
 		dirs = []string{input.RegistryDir}
 	}
-	reg, err := registry.LoadDirectories(dirs...)
+	// Each source keeps the commit it is pinned at, so that the release check reads its history (ST-SUP-UC01-R03).
+	sources := make([]registry.Source, len(dirs))
+	for i, dir := range dirs {
+		sources[i] = registry.Source{Name: dir, Dir: dir}
+		if i < len(input.RegistryCommits) {
+			sources[i].Commit = input.RegistryCommits[i]
+		}
+	}
+	reg, err := registry.LoadSources(sources...)
 	if err != nil {
 		// A need is named as the service sees it, with the service name in place of {service} (ST-DLV-UC01-R02).
 		var refused *registry.NeedError
@@ -47,6 +55,11 @@ func loadCompilationSource(input ReconcilerInput) (*compilationSource, error) {
 			named.Need = strings.ReplaceAll(named.Need, "{service}", service.Name)
 			return nil, &RegistryLoadError{err: &named}
 		}
+		return nil, &RegistryLoadError{err: err}
+	}
+	// A component whose emitted code moved under its released version is refused before any check of the
+	// declaration (ST-SUP-UC01-R03).
+	if err := registry.CheckReleases(reg, input.Generators); err != nil {
 		return nil, &RegistryLoadError{err: err}
 	}
 	return &compilationSource{ServiceData: data, Service: service, Undeclared: undeclared, Registry: reg}, nil

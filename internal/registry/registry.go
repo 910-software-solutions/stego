@@ -25,6 +25,10 @@ type Registry struct {
 	components map[string]*Component
 	mixins     map[string]*Mixin
 	sources    []SourceParts
+	// loaded is each source as it was loaded, and componentSource the index in loaded of the source that supplies
+	// each component, so that the release check reads a pinned source's history (ST-SUP-UC01-R03).
+	loaded          []Source
+	componentSource map[string]int
 }
 
 // Archetypes returns all loaded archetypes.
@@ -84,6 +88,9 @@ func LoadDirectories(dirs ...string) (*Registry, error) {
 type Source struct {
 	Name string
 	Dir  string
+	// Commit is the commit a source in version control is pinned at (a Git address or a vendored copy, whose
+	// folder is a checkout of that commit), and empty for a plain folder and for STEGO_REGISTRY.
+	Commit string
 }
 
 // partCategories are the folders whose children are parts of the registry:
@@ -134,7 +141,13 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		}
 	}
 	source.hash = registryDigest(source.files)
-	r := &Registry{source: source, captured: captured, archetypes: make(map[string]*Archetype), components: make(map[string]*Component), mixins: make(map[string]*Mixin)}
+	r := &Registry{source: source, captured: captured, archetypes: make(map[string]*Archetype), components: make(map[string]*Component), mixins: make(map[string]*Mixin),
+		loaded: slices.Clone(sources), componentSource: map[string]int{}}
+	for name, owner := range partOwner {
+		if path.Dir(name) == "components" {
+			r.componentSource[path.Base(name)] = owner
+		}
+	}
 	for i, src := range sources {
 		parts := SourceParts{Name: src.Name, Trust: TrustOf(i)}
 		for name, owner := range partOwner {
@@ -210,6 +223,9 @@ func LoadSources(sources ...Source) (*Registry, error) {
 			return nil, fmt.Errorf("mixin %s is an alias and adds or requires nothing of its own, in %s", name, file)
 		}
 		r.mixins[name] = item
+	}
+	if err := r.checkSourceClaims(sources, partOwner); err != nil {
+		return nil, err
 	}
 	if err := r.checkReadWith(); err != nil {
 		return nil, err
@@ -419,6 +435,29 @@ const exampleSuffix = ".tmpl"
 func exampleFile(name string) bool {
 	parts := strings.SplitN(name, "/", 4)
 	return len(parts) == 4 && parts[0] == "archetypes" && parts[2] == "example" && strings.HasSuffix(parts[3], exampleSuffix) && len(parts[3]) > len(exampleSuffix)
+}
+
+// templateFile tells whether a registry path is a file of a component's template data:
+// components/<name>/templates/<path>.tmpl (ST-SUP-EN09, decision of 2026-12-01 on the registry authoring commands).
+func templateFile(name string) bool {
+	parts := strings.SplitN(name, "/", 4)
+	return len(parts) == 4 && parts[0] == "components" && parts[2] == "templates" && strings.HasSuffix(parts[3], exampleSuffix) && len(parts[3]) > len(exampleSuffix)
+}
+
+// ComponentTemplates gives the template data of a component: each captured file under its templates folder, by its
+// path in the component's folder, such as templates/store.go.tmpl. A component with none gives nil.
+func (r *Registry) ComponentTemplates(name string) map[string][]byte {
+	prefix := "components/" + name + "/"
+	var templates map[string][]byte
+	for file, record := range r.source.files {
+		if strings.HasPrefix(file, prefix) && templateFile(file) {
+			if templates == nil {
+				templates = map[string][]byte{}
+			}
+			templates[strings.TrimPrefix(file, prefix)] = bytes.Clone(record.data)
+		}
+	}
+	return templates
 }
 
 // exampleFolders are the folders of a project that example content may write into, beside the declaration: the

@@ -107,8 +107,9 @@ func ResolveRegistry(opts ResolveOptions) (*ResolveResult, error) {
 	result := &ResolveResult{}
 	for i, src := range cfg.Registry {
 		local := locals[i]
-		var dir string
+		var dir, commit string
 		if src.Vendor != "" {
+			commit = src.Ref
 			dir, err = sourceSubdirectory(opts.ProjectDir, src.Vendor)
 			if err != nil {
 				return nil, fmt.Errorf("registry source %s: vendor path %s: %w", sourceName(src), src.Vendor, err)
@@ -123,6 +124,7 @@ func ResolveRegistry(opts ResolveOptions) (*ResolveResult, error) {
 			if err != nil {
 				return nil, fmt.Errorf("registry source %s: %w", sourceName(src), err)
 			}
+			commit = src.Ref
 		}
 		if src.Path != "" {
 			dir, err = sourceSubdirectory(dir, src.Path)
@@ -131,7 +133,7 @@ func ResolveRegistry(opts ResolveOptions) (*ResolveResult, error) {
 			}
 		}
 		result.Dirs = append(result.Dirs, dir)
-		result.Sources = append(result.Sources, Source{Name: sourceName(src), Dir: dir})
+		result.Sources = append(result.Sources, Source{Name: sourceName(src), Dir: dir, Commit: commit})
 	}
 	result.Dir = result.Dirs[0]
 	result.Ref = cfg.Registry[0].Ref
