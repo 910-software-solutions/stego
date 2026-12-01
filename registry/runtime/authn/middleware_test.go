@@ -9,6 +9,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -315,5 +317,60 @@ func TestProblemType(t *testing.T) {
 				t.Errorf("ProblemTypeOf(%q, %d, %q) = %q, want %q", c.base, c.status, c.code, got, c.want)
 			}
 		}
+	})
+}
+
+func TestMiddlewareKeyID(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC19-T03 The 401 of a kid that is not the declared key ID names that cause", func(t *testing.T) {
+		key := authntest.NewKey(t, "k1")
+		other := authntest.NewKey(t, "k1")
+		file := filepath.Join(t.TempDir(), "key.pem")
+		if err := os.WriteFile(file, key.PublicPEM(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		set, err := NewKeySet(context.Background(), KeySource{PEMFile: file, KeyID: "declared-k7"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: set})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := goodClaims()
+		expired := goodClaims()
+		expired["iat"], expired["exp"] = time.Now().Add(-time.Hour).Unix(), time.Now().Add(-30*time.Minute).Unix()
+		const named = `Bearer error="invalid_token", error_description="the key ID of the token is not the declared key ID"`
+		const plain = `Bearer error="invalid_token"`
+		for _, c := range []struct {
+			name, token, challenge, detail string
+		}{
+			{"another kid", authntest.Mint(t, authntest.Header("sent-k9"), claims, key), named,
+				"The key ID (kid) of the token is not the key ID that the service declares."},
+			{"no kid", authntest.Mint(t, map[string]any{"alg": "RS256", "typ": "JWT"}, claims, key), named,
+				"The key ID (kid) of the token is not the key ID that the service declares."},
+			// Another refusal keeps the one fixed answer: a token of another key and an expired token.
+			{"another key", authntest.Mint(t, authntest.Header("sent-k9"), claims, other), plain, "The request is not authenticated."},
+			{"an expired token", authntest.Mint(t, authntest.Header("declared-k7"), expired, key), plain, "The request is not authenticated."},
+		} {
+			response, body, reached := serveWith(v, "/orders/7", http.Header{"Authorization": {"Bearer " + c.token}})
+			if response.StatusCode != http.StatusUnauthorized || reached != nil {
+				t.Fatalf("%s: the answer is %d", c.name, response.StatusCode)
+			}
+			if got := response.Header.Get("WWW-Authenticate"); got != c.challenge {
+				t.Errorf("%s: the challenge is %q, want %q", c.name, got, c.challenge)
+			}
+			var document map[string]any
+			if err := json.Unmarshal(body, &document); err != nil {
+				t.Fatalf("%s: the body is not JSON: %v", c.name, err)
+			}
+			if document["detail"] != c.detail || document["code"] != "SVC-AUT-001" || document["status"] != float64(401) {
+				t.Errorf("%s: the body is %s, want the detail %q", c.name, body, c.detail)
+			}
+			text := string(body) + strings.Join(response.Header.Values("WWW-Authenticate"), " ")
+			if strings.Contains(text, "declared-k7") || strings.Contains(text, "sent-k9") || strings.Contains(text, c.token) {
+				t.Errorf("%s: the answer holds a key ID or the token: %s", c.name, text)
+			}
+		}
+		expectAccepted(t, v, authntest.Mint(t, authntest.Header("declared-k7"), claims, key))
 	})
 }

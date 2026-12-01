@@ -109,7 +109,7 @@ func TestApplyRecordsTheIdentityTheCompilerReports(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeProjectFile(t, ".stego/state.yaml", string(data))
+		writeProjectFile(t, ".stego/state.yaml", sealRecord(string(data)))
 		if plan := mustStego(t, "plan"); strings.Contains(plan, "No changes.") {
 			t.Fatalf("the plan of a legacy record hides the missing compiler build:\n%s", plan)
 		}

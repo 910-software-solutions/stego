@@ -176,7 +176,7 @@ func TestBaseLongText(t *testing.T) {
 		data := []byte(td01)
 		archetype := "  archetype:\n    name: rest-crud\n    version: 3.0.0\n    runtime:\n      version: v0.207.0\n"
 		records := map[string][]byte{
-			"a record with no postgres-adapter pin and a runtime": append(recordFor(data), []byte(archetype)...),
+			"a record with no postgres-adapter pin and a runtime": completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(data)+"\n"+archetype)),
 			"a record with no pin":                                recordFor(data),
 			"a postgres-adapter pin that does not parse":          runtimeRecord(t, data, "6.x", "v0.207.0"),
 		}

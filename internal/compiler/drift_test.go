@@ -491,13 +491,15 @@ func TestDetectDrift_StateWithoutInputs(t *testing.T) {
 		t.Fatalf("Reconcile failed: %v", err)
 	}
 	// Simulate an old state by clearing the recorded input manifest after
-	// apply. Older compilers wrote state without an input manifest.
+	// apply. Older compilers wrote state without an input manifest, before format version 3, which every compiler
+	// that also records the archetype writes with one (ST-GEN-UC09-R04).
 	if err := Apply(plan, projectDir, outDir); err != nil {
 		t.Fatalf("Apply failed: %v", err)
 	}
 	oldState := *plan.NewState.LastApplied
 	oldState.Inputs = nil
-	stateData, err := yaml.Marshal(&State{FormatVersion: StateFormatVersion, LastApplied: &oldState})
+	oldState.Archetype = nil
+	stateData, err := yaml.Marshal(&State{FormatVersion: 2, LastApplied: &oldState})
 	if err != nil {
 		t.Fatal(err)
 	}

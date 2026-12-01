@@ -99,8 +99,14 @@ func TestInputManifestRejectsPlanSubstitution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A record of an older compiler, before format version 3, holds no manifest.
 	state.LastApplied.Inputs = nil
-	if err := SaveState(path, state); err != nil {
+	state.LastApplied.Archetype = nil
+	old, err := yaml.Marshal(&State{FormatVersion: 2, LastApplied: state.LastApplied})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, old, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	plan, err = Reconcile(input)

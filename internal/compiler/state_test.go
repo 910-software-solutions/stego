@@ -23,17 +23,18 @@ func TestSaveAndLoadState(t *testing.T) {
 
 	state := &State{
 		LastApplied: &AppliedState{
-			ServiceHash: "abc123",
+			ServiceHash: HashBytes([]byte("abc123")),
 			Components: map[string]ComponentState{
-				"rest-api": {Version: "2.1.0", SHA: "f4e5d6"},
+				"rest-api": {Version: "2.1.0", SHA: HashBytes([]byte("f4e5d6"))},
 			},
 			Files: map[string]string{
-				"main.go":                 "hash1",
-				"internal/api/handler.go": "hash2",
+				"main.go":                 HashBytes([]byte("1")),
+				"internal/api/handler.go": HashBytes([]byte("2")),
 			},
 		},
 	}
 
+	completeApplied(state.LastApplied)
 	if err := SaveState(path, state); err != nil {
 		t.Fatalf("SaveState failed: %v", err)
 	}
@@ -51,7 +52,7 @@ func TestSaveAndLoadState(t *testing.T) {
 	if loaded.LastApplied == nil {
 		t.Fatal("expected LastApplied to be set")
 	}
-	if loaded.LastApplied.ServiceHash != "abc123" {
+	if loaded.LastApplied.ServiceHash != HashBytes([]byte("abc123")) {
 		t.Errorf("expected service hash abc123, got %s", loaded.LastApplied.ServiceHash)
 	}
 	if len(loaded.LastApplied.Components) != 1 {
@@ -61,7 +62,7 @@ func TestSaveAndLoadState(t *testing.T) {
 	if comp.Version != "2.1.0" {
 		t.Errorf("expected version 2.1.0, got %s", comp.Version)
 	}
-	if comp.SHA != "f4e5d6" {
+	if comp.SHA != HashBytes([]byte("f4e5d6")) {
 		t.Errorf("expected SHA f4e5d6, got %s", comp.SHA)
 	}
 	if len(loaded.LastApplied.Files) != 2 {
@@ -91,17 +92,18 @@ func TestSaveAndLoadState_WithEntityFieldState(t *testing.T) {
 
 	state := &State{
 		LastApplied: &AppliedState{
-			ServiceHash: "abc123",
+			ServiceHash: HashBytes([]byte("abc123")),
 			Entities: map[string][]EntityFieldState{
 				"User": {
-					{Name: "email", Type: "string", Hash: "hash1"},
-					{Name: "score", Type: "int32", Hash: "hash2"},
+					{Name: "email", Type: "string", Hash: HashBytes([]byte("hash1"))},
+					{Name: "score", Type: "int32", Hash: HashBytes([]byte("hash2"))},
 				},
 			},
-			Files: map[string]string{"main.go": "hash3"},
+			Files: map[string]string{"main.go": HashBytes([]byte("3"))},
 		},
 	}
 
+	completeApplied(state.LastApplied)
 	if err := SaveState(path, state); err != nil {
 		t.Fatalf("SaveState failed: %v", err)
 	}
@@ -117,10 +119,10 @@ func TestSaveAndLoadState_WithEntityFieldState(t *testing.T) {
 	if len(fields) != 2 {
 		t.Fatalf("expected 2 fields, got %d", len(fields))
 	}
-	if fields[0].Name != "email" || fields[0].Type != "string" || fields[0].Hash != "hash1" {
+	if fields[0].Name != "email" || fields[0].Type != "string" || fields[0].Hash != HashBytes([]byte("hash1")) {
 		t.Errorf("unexpected first field: %+v", fields[0])
 	}
-	if fields[1].Name != "score" || fields[1].Type != "int32" || fields[1].Hash != "hash2" {
+	if fields[1].Name != "score" || fields[1].Type != "int32" || fields[1].Hash != HashBytes([]byte("hash2")) {
 		t.Errorf("unexpected second field: %+v", fields[1])
 	}
 }

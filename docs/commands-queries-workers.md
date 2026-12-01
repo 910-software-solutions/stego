@@ -1870,6 +1870,25 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.222.0
+
+Runtime v0.222.0 holds each change of runtime v0.221.0 too.
+
+- `authn.KeySource` has the new field `KeyID`, only for a `PEMFile`. With a
+  PEM key file and no key ID, `Verify` now accepts a token whatever its
+  `kid`, and still verifies its signature against the one key; before, it
+  refused every token that named a `kid`, and Keycloak and most issuers
+  always send one. With a key ID, `Verify` accepts only a token whose `kid`
+  is that key ID, and the 401 names the cause: the challenge
+  `Bearer error="invalid_token", error_description="the key ID of the token
+  is not the declared key ID"` and a problem detail that says so. The cause
+  is named only for a token that the key signed and that passes each other
+  check, and no answer holds a key ID (ST-SUP-RP13-LC19; security review
+  sec-86 N5). `service.Auth` and `service.Settings` have the field `KeyID`,
+  which the runtime wiring gives from the `key_id` setting of jwt-auth.
+- `authz.Runtime.WaitFor` does not change; ST-SUP-RP06-LC24-T07 now also
+  proves a read that fails as the wait ends (security review sec-85 R1).
+
 ### Release notes for runtime v0.221.0
 
 Runtime v0.221.0 holds each change of runtime v0.220.0 too.

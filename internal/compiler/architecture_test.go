@@ -1118,6 +1118,7 @@ func TestReadArchitecture(t *testing.T) {
 				t.Fatal(err)
 			}
 			state := &State{FormatVersion: StateFormatVersion, LastApplied: &AppliedState{ProjectFiles: map[string]string{ArchitectureFile: HashBytes(recorded)}}}
+			completeApplied(state.LastApplied)
 			if err := SaveState(filepath.Join(project, ".stego", "state.yaml"), state); err != nil {
 				t.Fatal(err)
 			}
@@ -1189,6 +1190,7 @@ func TestReadArchitecture(t *testing.T) {
 				t.Fatal(err)
 			}
 			state := &State{FormatVersion: StateFormatVersion, LastApplied: &AppliedState{CompilerBuild: build, ProjectFiles: map[string]string{ArchitectureFile: HashBytes(model)}}}
+			completeApplied(state.LastApplied)
 			if err := SaveState(filepath.Join(project, ".stego", "state.yaml"), state); err != nil {
 				t.Fatal(err)
 			}

@@ -415,9 +415,16 @@ func TestAComponentFixCarriesNoUnrelatedChanges(t *testing.T) {
 				path == "last_applied.inputs.files..stego/config.yaml.sha256", path == "last_applied.inputs.sha256":
 			// The hash the record keeps of the file that the fix changes is part of the fix.
 			case path == "last_applied.files."+componentAFile:
+			// The digest of the record covers the whole record, so it changes with any change above; it is checked
+			// below to be the digest of the new record.
+			case path == "record_sha256":
 			default:
 				t.Errorf("the record changed %s, which is neither component A's digest, the file of its fix, nor the registry reference", path)
 			}
+		}
+		record := s.read(t, ".stego/state.yaml")
+		if digest, _ := after["record_sha256"].(string); digest == "" || digest != compiler.HashBytes([]byte(unsealRecord(record))) || record != sealRecord(record) {
+			t.Errorf("the record does not end with the digest of its content: record_sha256 is %q", digest)
 		}
 		if pinnedDigest(t, s, componentA) == da1 {
 			t.Error("the record keeps DA1 after the pin moved to R2")
