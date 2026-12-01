@@ -127,8 +127,8 @@ func TestRegistryAlternatives(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(project, "service.yaml"), []byte(rpcDeclaration+"  application-grpc-processes: grpc-processes\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		env[0] = "STEGO_REGISTRY=" + oneSided
-		run = f.runStegoIn(t, project, env, "validate")
+		oneSidedEnv := []string{"STEGO_REGISTRY=" + oneSided, "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.11"}
+		run = f.runStegoIn(t, project, oneSidedEnv, "validate")
 		if output = run.stdout + run.stderr; run.err == nil || !strings.Contains(output, `"grpc-application" and "grpc-processes" are alternatives`) {
 			t.Fatalf("validate does not refuse grpc-application and grpc-processes when only grpc-application names the other:\n%s", output)
 		}
