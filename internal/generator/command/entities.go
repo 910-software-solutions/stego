@@ -95,7 +95,9 @@ type entity struct {
 	decl types.Entity
 	// invariants are the declared invariants of the service, whose index or trigger on the entity's table a refusal
 	// names (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
-	invariants   []types.DeclaredInvariant
+	invariants []types.DeclaredInvariant
+	// entities are the entities of the service, among which a sum_limit finds its parent (ST-SUP-RC01-OC19).
+	entities     []types.Entity
 	goName       string
 	table        string
 	fields       []*entityField
@@ -194,6 +196,8 @@ type Relations struct {
 	// invariants are the declared invariants of the service, which the Constraints and the Unique of each entity
 	// name (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
 	invariants []types.DeclaredInvariant
+	// entities are the entities of the service, among which a sum_limit finds its parent.
+	entities []types.Entity
 }
 
 // Of gives the names of the relations that the schema declares on the resource type.
@@ -216,7 +220,7 @@ const (
 func SchemaRelations(ctx gen.Context) (Relations, error) {
 	setting := ctx.Authorization
 	if setting == nil || setting.SchemaPath == "" {
-		return Relations{invariants: ctx.Invariants}, nil
+		return Relations{invariants: ctx.Invariants, entities: ctx.Entities}, nil
 	}
 	source, ok := ctx.Inputs[setting.SchemaPath]
 	if !ok {
@@ -226,7 +230,7 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	if err != nil {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
-	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants}
+	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities}
 	for _, e := range ctx.Entities {
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
@@ -266,7 +270,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children, invariants: relations.invariants}
+		witnessFields: relations.children, invariants: relations.invariants, entities: relations.entities}
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
@@ -733,8 +737,9 @@ func renderCheck(w *writer, e *entity) {
 		}
 	}
 	// The trigger of a sum_limit on the entity names the invariant as its constraint (ST-SUP-RC01-OC19): a write
-	// that passes the limit is invalid, naming the summed field.
-	limits := postgresadapter.InvariantConstraints(e.invariants, e.decl)
+	// that passes the limit is invalid, naming the summed field, and a change of the parent that lowers the limit
+	// under the sum is invalid, naming the limit.
+	limits := postgresadapter.InvariantConstraints(e.invariants, e.entities, e.decl)
 	for _, name := range slices.Sorted(maps.Keys(limits)) {
 		put(name, limits[name])
 	}

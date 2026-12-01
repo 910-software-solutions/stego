@@ -519,6 +519,40 @@ func checkNamesApart(models []tableModel) error {
 			}
 		}
 	}
+	// A declared invariant names its index or its constraint trigger, and the command maps an error of the database
+	// to a field by that name or by the name of a column, so the name of an invariant is no column, CHECK or foreign
+	// key of a table it is on: of its entity, and for a sum_limit of the parent too (security review of PR #75, I2).
+	byTable := map[string]tableModel{}
+	for _, table := range models {
+		byTable[table.name] = table
+	}
+	for _, table := range models {
+		for _, invariant := range table.invariants {
+			on := []tableModel{table}
+			if invariant.kind == invariantSumLimit {
+				on = append(on, byTable[invariant.parentTable])
+			}
+			for _, t := range on {
+				names := map[string]string{primaryName(t.name): "the primary key"}
+				for _, column := range t.columns {
+					names[column.name] = "the column"
+				}
+				for _, check := range t.checks {
+					names[check.name] = "the CHECK"
+				}
+				for _, fk := range t.foreign {
+					names[fk.name] = "the foreign key"
+				}
+				if t.owned {
+					names[TenantKeyName(t.name, t.lead[0])] = "the foreign key"
+				}
+				if part, ok := names[invariant.name]; ok {
+					return fmt.Errorf("declared invariant %s: its name is the name of %s %s of the table %s, and the database and the command name both by it; give the invariant another name",
+						invariant.name, part, invariant.name, t.name)
+				}
+			}
+		}
+	}
 	return nil
 }
 

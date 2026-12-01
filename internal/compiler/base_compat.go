@@ -706,6 +706,32 @@ func droppedEntityFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	return faults
 }
 
+// invariantsMoved names the declared invariants on the entity, or on the parent of a sum_limit, that the head adds
+// to the base or removes from it, such as "adds the invariant within_budget (sum_limit on Allocation.amount)", or
+// gives "" when the head keeps them all.
+func invariantsMoved(base, head []types.DeclaredInvariant, entity string) string {
+	on := func(invariant types.DeclaredInvariant) bool {
+		name, _, _ := strings.Cut(invariant.On, ".")
+		parent, _, _ := strings.Cut(invariant.Parent, ".")
+		return name == entity || (invariant.Kind == "sum_limit" && strings.EqualFold(parent, entity))
+	}
+	named := func(list []types.DeclaredInvariant, invariant types.DeclaredInvariant) bool {
+		return slices.ContainsFunc(list, func(i types.DeclaredInvariant) bool { return i.Name == invariant.Name })
+	}
+	var parts []string
+	for _, invariant := range head {
+		if on(invariant) && !named(base, invariant) {
+			parts = append(parts, fmt.Sprintf("adds the invariant %s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
+		}
+	}
+	for _, invariant := range base {
+		if on(invariant) && !named(head, invariant) {
+			parts = append(parts, fmt.Sprintf("removes the invariant %s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
+		}
+	}
+	return strings.Join(parts, " and ")
+}
+
 // baselineOutput is what the postgres-adapter generator gives for the baselines of the base and of the head: the
 // tables of 001_initial and the digest of the schema marker (postgresadapter.Baseline).
 type baselineOutput struct {
@@ -713,6 +739,9 @@ type baselineOutput struct {
 	baseMarker, headMarker string
 	// headChanges are the schema changes of the head, by which a fault of a changed table names its cause.
 	headChanges []types.SchemaChange
+	// baseInvariants and headInvariants are the declared invariants of the base and of the head, by which a fault of
+	// changed indexes names an invariant that the head adds or removes (security review of PR #75, I1).
+	baseInvariants, headInvariants []types.DeclaredInvariant
 	// built is the baseline of the base as the generator of its release built it, when that is a postgres-adapter
 	// before PublicSearchVersion and the base writes sensitivity: public on a field: that generator gave no search
 	// index on such a field (decision ST-DECL-Q46 (a)).
@@ -781,7 +810,7 @@ func generatedBaselines(applied *AppliedState, base, head *types.ServiceDeclarat
 			SchemaChanges: service.SchemaChanges, SchemaHistory: service.SchemaHistory, Invariants: service.Invariants, Tenancy: pooledTenancy(service, components),
 			DroppedEntities: dropped, DroppedCollections: gen.StoredCollections(service.DroppedCollections, service.SchemaChanges), EntityOrder: service.EntityOrder, CollectionOrder: service.CollectionOrder})
 	}
-	out := &baselineOutput{headChanges: head.SchemaChanges}
+	out := &baselineOutput{headChanges: head.SchemaChanges, baseInvariants: base.Invariants, headInvariants: head.Invariants}
 	var err error
 	if out.base, out.baseMarker, err = baseline(base, baseComponents, false); err != nil {
 		return nil, false
@@ -838,6 +867,10 @@ func (o *baselineOutput) faults(earlier []BaseFault) []BaseFault {
 		case before.Create != after.Create:
 			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: before.Entity, Message: fmt.Sprintf(
 				"the head changes the table %s of 001_initial with no schema step: %sA database with rows holds the table of the base, so the head's migration job would fail its ledger check; keep the fields of %s in the order and with the settings of the base, and declare each change as a schema change", before.Table, createDifference(before, after, o.headChanges), before.Entity)})
+		case before.Indexes != after.Indexes && invariantsMoved(o.baseInvariants, o.headInvariants, before.Entity) != "":
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: before.Entity, Message: fmt.Sprintf(
+				"the head %s; the migration emits a declared invariant in 001_initial of its table only, and a database with rows holds the table of the base, so the next migration job would fail its schema check; keep the invariants on %s as the base has them, and declare a new invariant on an entity of a later release",
+				invariantsMoved(o.baseInvariants, o.headInvariants, before.Entity), before.Entity)})
 		case before.Indexes != after.Indexes:
 			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: before.Entity, Message: fmt.Sprintf(
 				"the collections or the fields over %s change its indexes in 001_initial: the base gives\n%sand the head gives\n%sNo schema change builds such an index yet, so the next migration job of a database with rows would fail; keep the list, the scope and implicit fields, the upsert keys of the collections over %s and the sensitivity of its searched fields as the base has them", before.Entity, before.Indexes, after.Indexes, before.Entity)})

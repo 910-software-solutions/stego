@@ -36,8 +36,10 @@ var invariantFieldForm = fieldNameForm
 // whereTerm is one term of the Where of a declared invariant: a field, an operator and a literal, such as
 // status = 'active' or done = false. A string literal holds no quote. The generated migration writes the condition
 // into a partial index or a constraint, so checking takes only this form and no other SQL. A comparison with null is
-// not of the form: in SQL it never matches, so the index or constraint would hold for no row.
-var whereTerm = regexp.MustCompile(`^([a-z][a-z0-9_]{0,62}) *(=|<>|!=) *(true|false|-?[0-9]{1,18}|'[A-Za-z0-9 _.:-]{0,255}')$`)
+// not of the form: in SQL it never matches, so the index or constraint would hold for no row. A whole number has its
+// one canonical form, with no leading zero and no -0, which PostgreSQL gives back as the predicate of the index, so
+// the schema manifest names the predicate that the database holds (security review of PR #75, L2).
+var whereTerm = regexp.MustCompile(`^([a-z][a-z0-9_]{0,62}) *(=|<>|!=) *(true|false|0|-?[1-9][0-9]{0,17}|'[A-Za-z0-9 _.:-]{0,255}')$`)
 
 // mixinEventPublisher is the deprecated alias of durable-events plus kafka-events (ST-SUP-INV17).
 const mixinEventPublisher = "event-publisher"

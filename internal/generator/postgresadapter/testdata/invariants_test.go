@@ -135,7 +135,13 @@ func invariantDatabase(t *testing.T) *sql.DB {
 // tenantTx begins a transaction of the tenant as the runtime role.
 func tenantTx(t *testing.T, db *sql.DB, tenant string) *sql.Tx {
 	t.Helper()
-	tx, err := db.Begin()
+	return tenantTxAt(t, db, tenant, sql.LevelDefault)
+}
+
+// tenantTxAt begins a transaction of the tenant as the runtime role at the isolation level.
+func tenantTxAt(t *testing.T, db *sql.DB, tenant string, level sql.IsolationLevel) *sql.Tx {
+	t.Helper()
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: level})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,6 +181,8 @@ func writeRow(t *testing.T, db *sql.DB, tenant, statement string, args ...any) (
 
 const (
 	insertRoom       = `INSERT INTO public."rooms" ("id", "name") VALUES ($1, 'room')`
+	insertFloorRoom  = `INSERT INTO public."rooms" ("id", "name", "floor") VALUES ($1, $2, $3)`
+	setLimit         = `UPDATE public."budgets" SET "limit" = $2 WHERE "id" = $1`
 	insertBooking    = `INSERT INTO public."bookings" ("id", "room_id", "status") VALUES ($1, $2, $3)`
 	insertBudget     = `INSERT INTO public."budgets" ("id", "name", "limit") VALUES ($1, 'budget', $2)`
 	insertAllocation = `INSERT INTO public."allocations" ("id", "budget_id", "amount") VALUES ($1, $2, $3)`
@@ -363,6 +371,155 @@ func TestInvariants(t *testing.T) {
 			if n, sum := allocations(t, db, b); n != c.wantN || sum != c.wantSum {
 				t.Errorf("%s: the budget holds %d allocations of %d, want %d of %d", c.name, n, sum, c.wantN, c.wantSum)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC17-T03 The predicate of a unique invariant in the schema manifest is the text that PostgreSQL gives for its index", func(t *testing.T) {
+		// Security review of PR #75, L2: a predicate that is not the text of pg_get_expr fails the schema check of
+		// every start. invariantDatabase checks the manifest; this compares the two texts of each partial index.
+		db := invariantDatabase(t)
+		want := map[string]string{}
+		for _, table := range bookings.SchemaManifest.Tables {
+			for _, index := range table.Indexes {
+				if index.Predicate != "" {
+					want[index.Name] = index.Predicate
+				}
+			}
+		}
+		if want["one_name_per_floor"] == "" || want["one_active_per_room"] == "" {
+			t.Fatalf("the schema manifest names no predicate of one_name_per_floor or one_active_per_room: %v", want)
+		}
+		for name, predicate := range want {
+			var got string
+			if err := db.QueryRow(`SELECT pg_catalog.pg_get_expr(i.indpred, i.indrelid) FROM pg_catalog.pg_index i WHERE i.indexrelid = ('public.' || $1)::pg_catalog.regclass`, name).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != predicate {
+				t.Errorf("the index %s: PostgreSQL gives the predicate %q, the schema manifest %q", name, got, predicate)
+			}
+		}
+		// The index holds where its condition holds: a second room of a name on floor 3 is refused, on floor 0 not.
+		for i, c := range []struct {
+			floor int
+			code  string
+		}{{3, ""}, {3, "23505"}, {0, ""}, {0, ""}, {-12, ""}, {-12, ""}} {
+			if code, constraint := writeRow(t, db, "tenant-a", insertFloorRoom, uuid.NewString(), "hall", c.floor); code != c.code || (code != "" && constraint != "one_name_per_floor") {
+				t.Errorf("room %d on floor %d: SQLSTATE %q on %q, want %q on one_name_per_floor", i, c.floor, code, constraint, c.code)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC19-T06 A change of the parent that lowers its limit under the sum is refused, also while a child insert holds the parent", func(t *testing.T) {
+		// Security review of PR #75, M1.
+		db := invariantDatabase(t)
+		b := budget(t, db, "tenant-a", 100)
+		for _, amount := range []int64{60, 40} {
+			if code, _ := writeRow(t, db, "tenant-a", insertAllocation, uuid.NewString(), b, amount); code != "" {
+				t.Fatalf("an allocation of %d is refused with %s", amount, code)
+			}
+		}
+		for _, c := range []struct {
+			limit int64
+			code  string
+		}{{99, "23514"}, {150, ""}, {100, ""}, {10, "23514"}} {
+			if code, constraint := writeRow(t, db, "tenant-a", setLimit, b, c.limit); code != c.code || (code != "" && constraint != "within_budget") {
+				t.Errorf("the limit set to %d under the sum 100: SQLSTATE %q on %q, want %q on within_budget", c.limit, code, constraint, c.code)
+			}
+		}
+		var limit int64
+		if err := db.QueryRow(`SELECT "limit" FROM public."budgets" WHERE "id" = $1`, b).Scan(&limit); err != nil || limit != 100 {
+			t.Errorf("the budget has the limit %d (%v), want 100", limit, err)
+		}
+		// A budget of another tenant with the same limit counts none of these allocations.
+		other := budget(t, db, "tenant-b", 100)
+		if code, _ := writeRow(t, db, "tenant-b", setLimit, other, 1); code != "" {
+			t.Errorf("the limit of an empty budget of another tenant set to 1: %s", code)
+		}
+
+		// Two orders of a child insert and a change of the limit in two transactions: the second waits for the first
+		// and then sees its row.
+		for _, insertFirst := range []bool{true, false} {
+			b := budget(t, db, "tenant-a", 100)
+			first, second := tenantTx(t, db, "tenant-a"), tenantTx(t, db, "tenant-a")
+			insert := func(tx *sql.Tx) error {
+				_, err := tx.Exec(insertAllocation, uuid.NewString(), b, 60)
+				return err
+			}
+			lower := func(tx *sql.Tx) error {
+				_, err := tx.Exec(setLimit, b, 50)
+				return err
+			}
+			run1, run2 := insert, lower
+			if !insertFirst {
+				run1, run2 = lower, insert
+			}
+			if err := run1(first); err != nil {
+				t.Fatal(err)
+			}
+			pid := backend(t, second)
+			done := make(chan error, 1)
+			go func() {
+				if err := run2(second); err != nil {
+					done <- err
+					return
+				}
+				done <- second.Commit()
+			}()
+			waitBlocked(t, db, pid)
+			if err := first.Commit(); err != nil {
+				t.Fatalf("insert first %t: the first commit failed: %v", insertFirst, err)
+			}
+			select {
+			case err := <-done:
+				if code, constraint := stateOf(t, err); code != "23514" || constraint != "within_budget" {
+					t.Errorf("insert first %t: the second transaction: SQLSTATE %q on %q, want the check violation 23514 on within_budget", insertFirst, code, constraint)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("insert first %t: the second transaction did not end after the first committed", insertFirst)
+			}
+			var limit int64
+			if err := db.QueryRow(`SELECT "limit" FROM public."budgets" WHERE "id" = $1`, b).Scan(&limit); err != nil {
+				t.Fatal(err)
+			}
+			if n, sum := allocations(t, db, b); sum > limit {
+				t.Errorf("insert first %t: the budget holds %d allocations of %d over its limit %d", insertFirst, n, sum, limit)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC19-T07 A sum_limit refuses a write outside READ COMMITTED with a serialization failure", func(t *testing.T) {
+		// Security review of PR #75, L1: a statement of a REPEATABLE READ transaction keeps the snapshot of the
+		// transaction after a lock wait, so its sum could miss a child that committed meanwhile.
+		db := invariantDatabase(t)
+		b := budget(t, db, "tenant-a", 100)
+		for _, level := range []sql.IsolationLevel{sql.LevelRepeatableRead, sql.LevelSerializable} {
+			for _, c := range []struct {
+				name, statement string
+				args            []any
+			}{
+				{"an allocation", insertAllocation, []any{uuid.NewString(), b, 10}},
+				{"a new limit", setLimit, []any{b, 90}},
+			} {
+				tx := tenantTxAt(t, db, "tenant-a", level)
+				_, err := tx.Exec(c.statement, c.args...)
+				if code, constraint := stateOf(t, err); code != "40001" || constraint != "within_budget" {
+					t.Errorf("%s at %s: SQLSTATE %q on %q, want the serialization failure 40001 on within_budget", c.name, level, code, constraint)
+				}
+				tx.Rollback()
+			}
+		}
+		// READ COMMITTED takes both.
+		if code, _ := writeRow(t, db, "tenant-a", insertAllocation, uuid.NewString(), b, 10); code != "" {
+			t.Errorf("an allocation at READ COMMITTED is refused with %s", code)
+		}
+		if code, _ := writeRow(t, db, "tenant-a", setLimit, b, 90); code != "" {
+			t.Errorf("a new limit at READ COMMITTED is refused with %s", code)
+		}
+		// A change of the budget that keeps its limit does not sum, so it is taken at any level.
+		tx := tenantTxAt(t, db, "tenant-a", sql.LevelRepeatableRead)
+		if _, err := tx.Exec(`UPDATE public."budgets" SET "name" = 'renamed' WHERE "id" = $1`, b); err != nil {
+			code, _ := stateOf(t, err)
+			t.Errorf("a new name of the budget at REPEATABLE READ is refused with %s", code)
 		}
 	})
 }

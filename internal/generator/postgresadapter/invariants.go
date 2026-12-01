@@ -35,13 +35,16 @@ type invariantModel struct {
 	// function is the source of the trigger function of a sum_limit, which the manifest names whole.
 	function string
 	// field is the declared field that a sum_limit sums, which a refusal of the command names, and parent the entity
-	// that holds its limit.
-	field, parent string
+	// that holds its limit; parentTable is the table of parent, on which a second constraint trigger runs the
+	// function when a row of it changes (security review of PR #75, M1).
+	field, parent, parentTable string
 }
 
 // whereTermForm is one term of the where of a declared invariant, the form that checking holds it to
-// (ST-DECL-INV30): a field, an operator and a literal.
-var whereTermForm = regexp.MustCompile(`^([a-z][a-z0-9_]{0,62}) *(=|<>|!=) *(true|false|-?[0-9]{1,18}|'[A-Za-z0-9 _.:-]{0,255}')$`)
+// (ST-DECL-INV30): a field, an operator and a literal. A whole number has its one canonical form, with no leading
+// zero and no -0, which is the text that pg_get_expr gives back for the predicate of the index (security review of
+// PR #75, L2).
+var whereTermForm = regexp.MustCompile(`^([a-z][a-z0-9_]{0,62}) *(=|<>|!=) *(true|false|0|-?[1-9][0-9]{0,17}|'[A-Za-z0-9 _.:-]{0,255}')$`)
 
 // changedByStep refuses a declared invariant over an entity that a schema change of the declaration changes: the
 // adapter emits an invariant in the migration of the first release of its table only, and a step that adds the
@@ -67,9 +70,14 @@ func (m invariantModel) sql(table tableModel) string {
 		}
 		return statement + ";\n"
 	case invariantSumLimit:
+		// The second trigger runs the function on a change of the parent row, so a limit is never lowered under the
+		// sum of its children (security review of PR #75, M1). The parent table comes before the table of the child,
+		// which refers to it.
 		return fmt.Sprintf("CREATE FUNCTION public.%s() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $stego$%s$stego$;\n"+
-			"CREATE CONSTRAINT TRIGGER %s AFTER INSERT OR UPDATE ON public.%s FOR EACH ROW EXECUTE FUNCTION public.%s();\n",
-			sqlIdentifier(m.name), m.function, sqlIdentifier(m.name), sqlIdentifier(table.name), sqlIdentifier(m.name))
+			"CREATE CONSTRAINT TRIGGER %s AFTER INSERT OR UPDATE ON public.%s FOR EACH ROW EXECUTE FUNCTION public.%s();\n"+
+			"CREATE CONSTRAINT TRIGGER %s AFTER UPDATE ON public.%s FOR EACH ROW EXECUTE FUNCTION public.%s();\n",
+			sqlIdentifier(m.name), m.function, sqlIdentifier(m.name), sqlIdentifier(table.name), sqlIdentifier(m.name),
+			sqlIdentifier(m.name), sqlIdentifier(m.parentTable), sqlIdentifier(m.name))
 	}
 	return ""
 }
@@ -148,6 +156,13 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 			if slices.Contains(model.columns, f.ColumnName()) {
 				return model, "", fmt.Errorf("by names %s twice", name)
 			}
+			if f.Optional || f.Computed {
+				// A unique index takes two rows with NULL in a column of its key as distinct, so the invariant would not
+				// hold for rows with no value; the schema check of the runtime library takes no index that treats nulls
+				// as not distinct (security review of PR #75, L3).
+				return model, "", fmt.Errorf("by names the field %s.%s, which may hold no value, and a unique index does not compare rows with no value; make %s required or leave it out of by",
+					entity.Name, name, name)
+			}
 			model.columns = append(model.columns, f.ColumnName())
 		}
 		if invariant.Where != "" {
@@ -179,6 +194,16 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 	if err != nil {
 		return model, "", err
 	}
+	// The trigger locks the parent row and sums the children of its tenant, so the parent is another entity that the
+	// tenant owns as it owns the child: the runtime role reads a shared table and does not lock or write it, and a
+	// shared limit would be one for every tenant while each tenant sums its own rows (security review of PR #75, M2).
+	switch {
+	case parent.Name == entity.Name:
+		return model, "", fmt.Errorf("the parent %s is the entity %s itself; a sum_limit sums the children of another entity", parentName, entity.Name)
+	case owned[entity.Name] != owned[parent.Name] || (key != "" && !owned[parent.Name]):
+		return model, "", fmt.Errorf("the parent %s is %s and %s is %s; a sum_limit takes a parent that the tenant owns as it owns the child, because the trigger locks the parent row and sums the rows of one tenant",
+			parent.Name, ownership(parent, key), entity.Name, ownership(entity, key))
+	}
 	limit, ok := invariantField(parent, limitName)
 	switch {
 	case !ok:
@@ -186,10 +211,22 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 	case limit.Secret() || !numericField(limit):
 		return model, "", fmt.Errorf("the limit %s.%s is not a number", parent.Name, limitName)
 	}
-	model.field, model.parent = summed.Name, parent.Name
+	model.field, model.parent, model.parentTable = summed.Name, parent.Name, tableName(parent.Name)
 	model.function = sumLimitFunction(invariant.Name, tableName(entity.Name), tableName(parent.Name), summed.ColumnName(), ref.ColumnName(),
-		limit.ColumnName(), key, owned[entity.Name], owned[parent.Name])
+		limit.ColumnName(), key, owned[entity.Name])
 	return model, entity.Name, nil
+}
+
+// ownership names how the tenant holds the rows of the entity, for a refusal: owned, shared or system, and with no
+// tenant column the rows of the one tenant.
+func ownership(entity types.Entity, key string) string {
+	switch {
+	case key == "":
+		return "not owned by a tenant"
+	case ownedEntity(entity):
+		return "owned by the tenant"
+	}
+	return entity.Tenant
 }
 
 // numericField tells whether a field holds a number that a sum and a limit compare.
@@ -233,31 +270,56 @@ func parentReference(entity types.Entity, name string, byName map[string]types.E
 	return refs[0], parent, nil
 }
 
-// sumLimitFunction gives the source of the trigger function of a sum_limit (ST-SUP-RC01-OC19). It first locks the
-// parent row FOR NO KEY UPDATE, so two writers of children of one parent take turns, and then reads the sum of the
-// children and the limit in a statement of its own: under READ COMMITTED each statement of the function takes a new
-// snapshot, so the sum that it reads after the lock wait holds the children that the writer before committed. A
-// fill that holds the parent from GetForUpdate takes no stronger lock with it and does not deadlock. A limit that is
-// null limits nothing. The error names the invariant, the table and the column, never a value.
-func sumLimitFunction(name, child, parent, column, ref, limit, key string, childOwned, parentOwned bool) string {
-	parentKey := "p.id = NEW." + sqlIdentifier(ref)
+// sumLimitFunction gives the source of the trigger function of a sum_limit (ST-SUP-RC01-OC19), which runs on a write
+// of a child and on a change of the parent row. On a child it first locks the parent row FOR NO KEY UPDATE, so two
+// writers of children of one parent take turns, and then reads the sum of the children and the limit in a statement
+// of its own: under READ COMMITTED each statement of the function takes a new snapshot, so the sum that it reads
+// after the lock wait holds the children that the writer before committed. A fill that holds the parent from
+// GetForUpdate takes no stronger lock with it and does not deadlock. On the parent, the UPDATE holds the row, so a
+// writer of a child waits for it, and the function compares the new limit with the sum of the children, which it
+// reads in a statement after the update (security review of PR #75, M1). A limit that is null limits nothing. In a
+// transaction that is not READ COMMITTED a statement does not take a new snapshot, so the sum could miss a child that
+// committed during the lock wait: the function then raises a serialization failure, which the runtime retries as a
+// conflict (security review of PR #75, L1). The error names the invariant, the table and the column, never a value.
+func sumLimitFunction(name, child, parent, column, ref, limit, key string, owned bool) string {
 	tenant := sqlIdentifier(key)
-	if childOwned && parentOwned {
-		parentKey = "p." + tenant + " = NEW." + tenant + " AND " + parentKey
-	}
+	parentKey := "p.id = NEW." + sqlIdentifier(ref)
 	childKey := "c." + sqlIdentifier(ref) + " = NEW." + sqlIdentifier(ref)
-	if childOwned {
+	childrenOf := "c." + sqlIdentifier(ref) + " = NEW.id"
+	if owned {
+		parentKey = "p." + tenant + " = NEW." + tenant + " AND " + parentKey
 		childKey = "c." + tenant + " = NEW." + tenant + " AND " + childKey
+		childrenOf = "c." + tenant + " = NEW." + tenant + " AND " + childrenOf
 	}
+	sum := "(SELECT COALESCE(sum(c." + sqlIdentifier(column) + "), 0) FROM public." + sqlIdentifier(child) + " c WHERE "
 	message := fmt.Sprintf("the sum of %s.%s passes the limit %s.%s of the invariant %s", child, column, parent, limit, name)
+	raise := func(table, column string) string {
+		return "    RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = " + sqlString(name) + ", TABLE = " + sqlString(table) +
+			", COLUMN = " + sqlString(column) + ", MESSAGE = " + sqlString(message) + ";\n"
+	}
+	readCommitted := "  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN\n" +
+		"    RAISE EXCEPTION USING ERRCODE = 'serialization_failure', CONSTRAINT = " + sqlString(name) + ", MESSAGE = " +
+		sqlString("the invariant "+name+" sums its children under READ COMMITTED only") + ";\n  END IF;\n"
+	newLimit := "NEW." + sqlIdentifier(limit)
 	return "\nBEGIN\n" +
+		"  IF TG_TABLE_NAME = " + sqlString(parent) + " THEN\n" +
+		"    IF " + newLimit + " IS NULL OR " + newLimit + " IS NOT DISTINCT FROM OLD." + sqlIdentifier(limit) + " THEN\n      RETURN NULL;\n    END IF;\n" +
+		indent(readCommitted) +
+		"    IF " + sum + childrenOf + ") > " + newLimit + " THEN\n" +
+		"  " + raise(parent, limit) +
+		"    END IF;\n    RETURN NULL;\n  END IF;\n" +
 		"  IF NEW." + sqlIdentifier(ref) + " IS NULL THEN\n    RETURN NULL;\n  END IF;\n" +
+		readCommitted +
 		"  PERFORM 1 FROM public." + sqlIdentifier(parent) + " p WHERE " + parentKey + " FOR NO KEY UPDATE;\n" +
-		"  IF (SELECT COALESCE(sum(c." + sqlIdentifier(column) + "), 0) FROM public." + sqlIdentifier(child) + " c WHERE " + childKey + ")\n" +
+		"  IF " + sum + childKey + ")\n" +
 		"     > (SELECT p." + sqlIdentifier(limit) + " FROM public." + sqlIdentifier(parent) + " p WHERE " + parentKey + ") THEN\n" +
-		"    RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = " + sqlString(name) + ", TABLE = " + sqlString(child) +
-		", COLUMN = " + sqlString(column) + ", MESSAGE = " + sqlString(message) + ";\n" +
+		raise(child, column) +
 		"  END IF;\n  RETURN NULL;\nEND\n"
+}
+
+// indent puts two more spaces before each line of the statements.
+func indent(statements string) string {
+	return "  " + strings.ReplaceAll(strings.TrimSuffix(statements, "\n"), "\n", "\n  ") + "\n"
 }
 
 // invariantWhere gives the condition of a unique invariant as the migration writes it and as pg_get_expr writes the
@@ -312,19 +374,38 @@ func invariantWhere(where string, column func(string) (types.Field, error)) (str
 	return strings.Join(sqlTerms, " AND "), predicate, nil
 }
 
-// InvariantConstraints gives, for the entity, the declared field that each sum_limit on it sums, by the name of the
-// invariant, which the error of its trigger names as the constraint: the command generator puts each in the
-// Constraints of the entity, so a write that passes the limit is invalid, naming the field, and never an internal
-// error (ST-SUP-RC01-OC19).
-func InvariantConstraints(invariants []types.DeclaredInvariant, entity types.Entity) map[string]string {
+// InvariantConstraints gives, for the entity, the declared field that each sum_limit names in the error of its
+// trigger, by the name of the invariant, which the error names as the constraint: the summed field on the entity of
+// the children, and the limit on the entity of the parent, whose change the trigger refuses when it lowers the limit
+// under the sum (security review of PR #75, M1). The command generator puts each in the Constraints of the entity, so
+// a write that passes the limit is invalid, naming the field, and never an internal error (ST-SUP-RC01-OC19).
+// entities are the entities of the service, among which the parent is found.
+func InvariantConstraints(invariants []types.DeclaredInvariant, entities []types.Entity, entity types.Entity) map[string]string {
+	byName := map[string]types.Entity{}
+	for _, e := range entities {
+		byName[e.Name] = e
+	}
 	out := map[string]string{}
 	for _, invariant := range invariants {
 		name, field, _ := strings.Cut(invariant.On, ".")
-		if invariant.Kind != invariantSumLimit || name != entity.Name {
+		if invariant.Kind != invariantSumLimit {
 			continue
 		}
-		if f, ok := invariantField(entity, field); ok {
-			out[invariant.Name] = f.Name
+		if name == entity.Name {
+			if f, ok := invariantField(entity, field); ok {
+				out[invariant.Name] = f.Name
+			}
+			continue
+		}
+		child, ok := byName[name]
+		if !ok {
+			continue
+		}
+		parentName, limitName, _ := strings.Cut(invariant.Parent, ".")
+		if _, parent, err := parentReference(child, parentName, byName); err == nil && parent.Name == entity.Name {
+			if f, ok := invariantField(entity, limitName); ok {
+				out[invariant.Name] = f.Name
+			}
 		}
 	}
 	return out
