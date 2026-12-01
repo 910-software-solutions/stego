@@ -17,7 +17,7 @@ func schemaChangePath(i int) string { return fmt.Sprintf("schema_changes[%d]", i
 func schemaStepPath(i int) string   { return fmt.Sprintf("schema_history[%d]", i) }
 
 // schemaChangeKinds are the kinds of schema change, in the order the specification gives them.
-var schemaChangeKinds = []string{"add", "rename", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate"}
+var schemaChangeKinds = []string{"add", "rename", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index"}
 
 // backfillKinds are the kinds of schema change whose expand step starts a backfill, which runs only in controller
 // mode.
@@ -40,7 +40,7 @@ const (
 // for add and drop, which may change a whole entity. A relax names its field and gives the field before the change
 // as its Definition (decision on finding F12, owner, 2026-11-13).
 var schemaValues = map[string]map[string]schemaValue{
-	"field":              {"add": valueOptional, "rename": valueRequired, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired},
+	"field":              {"add": valueOptional, "rename": valueRequired, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired},
 	"from":               {"rename": valueRequired, "retype": valueRequired, "seal": valueOptional},
 	"conversion":         {"retype": valueRequired},
 	"inverse_conversion": {"retype": valueRequired},
@@ -84,7 +84,7 @@ func validateSchemaChangeKind(changes []types.SchemaChange) []ValidationError {
 		}
 		seen[change.ID] = true
 		if !contains(schemaChangeKinds, change.Kind) {
-			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, rename, retype, require, drop, unique, relax, within, seal or relate", change.ID, change.Kind)})
+			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, rename, retype, require, drop, unique, relax, within, seal, relate or index", change.ID, change.Kind)})
 			continue
 		}
 		for _, value := range []string{"field", "from", "conversion", "inverse_conversion", "fill_value", "definition", "relation"} {
@@ -247,7 +247,7 @@ func shapeAtStep(service *types.ServiceDeclaration, change types.SchemaChange) s
 	shape.step = schemaStepPath(at)
 	var later []types.SchemaChange
 	for _, other := range service.SchemaChanges {
-		if position, ok := first[other.ID]; ok && other.Entity == change.Entity && position > at && other.Kind != "unique" && other.Kind != "within" && other.Kind != "relate" {
+		if position, ok := first[other.ID]; ok && other.Entity == change.Entity && position > at && other.Kind != "unique" && other.Kind != "within" && other.Kind != "relate" && other.Kind != "index" {
 			later = append(later, other)
 		}
 	}
@@ -441,6 +441,12 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 			if reason := relateFault(service, entity, change.Relation); reason != "" {
 				fault(".relation", reason)
 			}
+		case "index":
+			// An index gives a string field in the search of a listed entity its prefix index (ST-DECL-INV58,
+			// ST-SUP-RC01-OC55; decision on the security review sec-73, M1).
+			if reason := indexFault(service, entity, change); reason != "" {
+				fault(".field", reason)
+			}
 		case "within":
 			// The reference of a within holds its key within a field (ST-DECL-INV58, ST-DECL-Q42).
 			switch field, _ := findField(entity, change.Field); {
@@ -470,6 +476,34 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 		}
 	}
 	return faults
+}
+
+// indexFault gives why the index change names no field that a prefix index serves, or empty: the field of the change
+// at its step is a public string field in the search (not out of it, types.Field.Unsearched) of an entity that a
+// collection lists, and no index change before it names it (ST-DECL-INV58, ST-SUP-RC01-OC55; decision on the security
+// review sec-73, M1).
+func indexFault(service *types.ServiceDeclaration, entity types.Entity, change types.SchemaChange) string {
+	field, found := findField(entity, change.Field)
+	switch {
+	case !found:
+		return "the entity does not declare the field whose prefix index an index change builds"
+	case field.Type != types.FieldTypeString || !field.Public() || field.Unsearched():
+		return "the field is not a public string field in the search; an index change builds the prefix index of such a field, which a list searches by field ^= 'text'"
+	case !slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
+		return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
+	}):
+		return "no collection lists the entity, so no list searches the field; an index change builds the prefix index of a field of a listed entity"
+	}
+	// The first index change of the field builds its index, and each later one is refused.
+	for _, other := range service.SchemaChanges {
+		if other.ID == change.ID {
+			break
+		}
+		if other.Kind == "index" && other.Entity == change.Entity && other.Field == change.Field {
+			return fmt.Sprintf("the index change %q names the field before it; one index change builds its prefix index", other.ID)
+		}
+	}
+	return ""
 }
 
 // validateDroppedEntities checks that each entity with dropped_by names a schema change of kind drop with no field
@@ -516,7 +550,7 @@ func openSchemaChanges(service *types.ServiceDeclaration) []types.SchemaChange {
 	var open []types.SchemaChange
 	for _, change := range service.SchemaChanges {
 		// A unique of a field finishes at its expand step too, which builds its unique index (ST-GEN-Q48).
-		if (change.Kind == "relax" && !change.RelaxesSearch()) || change.Kind == "within" || change.Kind == "relate" || change.UniqueOfField(service.Entities) {
+		if (change.Kind == "relax" && !change.RelaxesSearch()) || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.UniqueOfField(service.Entities) {
 			continue
 		}
 		if steps := phases[change.ID]; len(steps) > 0 && steps[len(steps)-1] == "expand" {
@@ -563,6 +597,8 @@ func validateSchemaSteps(service *types.ServiceDeclaration) []ValidationError {
 			fault("a change of kind relax has an expand step only, which finishes it in place; only a relax with the item searchable has a contract step, which drops the search index of the field")
 		case len(steps) == 2 && change.Kind == "within":
 			fault("a change of kind within has an expand step only, which adds and validates the key")
+		case len(steps) == 2 && change.Kind == "index":
+			fault("a change of kind index has an expand step only, which builds the prefix index and finishes the change")
 		case len(steps) == 2 && change.Kind == "relate":
 			fault("a change of kind relate has an expand step only; the relate job of the controller gives each row the tuple")
 		case len(steps) == 2 && change.UniqueOfField(service.Entities):

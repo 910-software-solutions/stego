@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -83,6 +84,12 @@ type Spec struct {
 	// list refuses a filter and an order on it, as the generated list handler does, also for a hand-written query
 	// fill (ST-SUP-RP11-LC24). NewEntity refuses a name that is not one of Columns.
 	Unsearched []string
+	// Prefixed are the columns of the string fields with a prefix index (ST-SUP-RC01-OC55): each keeps a lower-case
+	// copy, the stored generated column LowerColumn(column) of the C collation, which the index orders after the
+	// tenant column. A list takes a prefix condition only on such a column and reads it as a range of the copy
+	// (ST-SUP-RP11-LC25; decision on the security review sec-73, M2). NewEntity refuses a name that is not one of
+	// Columns, that Types does not declare ColumnText or that is out of the search.
+	Prefixed []string
 	// ValidID is the generated check of the form of a key, such as ValidUUID. Get runs no statement for a key that
 	// it refuses, decides it as a missing row, and answers ErrNotFound, so a malformed key never fails the read
 	// statement with 500 (walkthrough 10, B4). Nil checks no form.
@@ -443,8 +450,14 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			return nil, fmt.Errorf("query: the entity %s declares %q out of the search, which is not one of its columns", spec.Name, column)
 		}
 	}
+	for _, column := range spec.Prefixed {
+		if !seen[column] || spec.Types[column] != ColumnText || slices.Contains(spec.Unsearched, column) {
+			return nil, fmt.Errorf("query: the entity %s declares %q with a prefix index, which is not one of its text columns in the search", spec.Name, column)
+		}
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
 	spec.Unsearched = append([]string(nil), spec.Unsearched...)
+	spec.Prefixed = append([]string(nil), spec.Prefixed...)
 	spec.Types = maps.Clone(spec.Types)
 	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii},
 		load: load}, nil

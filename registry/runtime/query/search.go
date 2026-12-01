@@ -11,13 +11,16 @@ import (
 // decimal number or a bool. The generated code gives the kind of each declared field that a search may name.
 type FieldKind int
 
-// The kinds of a field of a list search.
+// The kinds of a field of a list search. KindString is a public string field, which a search compares for equality
+// like KindText and also by a case-insensitive prefix (ST-SUP-RP11-LC25); KindText is a text that a search compares
+// for equality only, such as an enum or a ref.
 const (
 	KindText FieldKind = iota + 1
 	KindInt32
 	KindInt64
 	KindFloat
 	KindBool
+	KindString
 )
 
 // MaxSearch is the longest text of a list search.
@@ -26,7 +29,9 @@ const MaxSearch = 4096
 // ParseSearch reads the search of a list into its filter (ST-SUP-RP11-LC20): one or more conditions
 // field = value joined by and, in any case of and, where field is one of fields and value is a text in single
 // quotes, with two quotes for one and no NUL, a whole number in the range of its kind, a decimal number, or true or
-// false, of the field's kind. It refuses, with an error that wraps ErrBadRequest and holds no part of the text, a
+// false, of the field's kind. A condition field ^= 'text' on a field of KindString is a prefix condition
+// (ST-SUP-RP11-LC25): the field starts with the text in any case; the text is not empty, and ^= on a field of
+// another kind is refused. It refuses, with an error that wraps ErrBadRequest and holds no part of the text, a
 // search longer than MaxSearch, that is not valid UTF-8, that has more than most conditions, that names another
 // field or a field twice, or that has any other form. most is the room that the list's own conditions, such as a
 // scope and implicit fields, leave of MaxFilter. The empty search is no filter.
@@ -50,15 +55,26 @@ func ParseSearch(text string, fields map[string]FieldKind, most int) ([]Equal, e
 		}
 		seen[name] = true
 		p.space()
-		if !p.take("=") {
-			return nil, bad("has a condition that is not field = value")
+		prefix := p.take("^=")
+		if !prefix && !p.take("=") {
+			return nil, bad("has a condition that is not field = value or field ^= 'text'")
+		}
+		if prefix && kind != KindString {
+			return nil, bad("has a prefix condition on a field that is not a text field in the search")
 		}
 		p.space()
-		value, ok := p.value(kind)
+		read := kind
+		if read == KindString {
+			read = KindText
+		}
+		value, ok := p.value(read)
 		if !ok {
 			return nil, bad("has a value that is not of its field's kind")
 		}
-		where = append(where, Equal{Field: name, Value: value})
+		if prefix && value == "" {
+			return nil, bad("has a prefix condition with an empty text")
+		}
+		where = append(where, Equal{Field: name, Value: value, Prefix: prefix})
 		if len(where) > min(most, MaxFilter) {
 			return nil, bad(fmt.Sprintf("has more than %d conditions", min(most, MaxFilter)))
 		}

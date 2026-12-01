@@ -43,6 +43,9 @@ var relateStepsTests []byte
 //go:embed testdata/long_text_steps_test.go
 var longTextStepsTests []byte
 
+//go:embed testdata/prefix_steps_test.go
+var prefixStepsTests []byte
+
 const tablesModule = "example.com/tables-check"
 
 // runtimeService gives the context of a pooled service on the runtime data path whose adapter writes to ns and
@@ -217,6 +220,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		{notesBefore("notesbase", "notesbasetenancy"), "notesbase_access.json"}, {notesUpgrade("notesup", "notesuptenancy"), "notesup_access.json"},
 		{notesContract("notesupc", "notesupctenancy"), "notesupc_access.json"},
 		{notesFresh("notesfresh", "notesfreshtenancy"), "notesfresh_access.json"},
+		{prefixBase("prefixbase", "prefixbasetenancy"), "prefixbase_access.json"}, {prefixHead("prefixhead", "prefixheadtenancy"), "prefixhead_access.json"},
 		{relateService("relate", "relatetenancy", types.SchemaChange{ID: "payout-tenant-relate", Kind: "relate", Entity: "Payout", Relation: "tenant"},
 			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}} {
 		// The adapter names the roles of the tenancy component in the migration of a step.
@@ -244,12 +248,12 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goMod := "module " + tablesModule + "\n\ngo 1.26.11\n\nrequire (\n github.com/google/uuid v1.6.0\n github.com/jackc/pgx/v5 v5.11.0\n github.com/910-software-solutions/stego/registry/runtime v0.219.0\n)\n\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n"
+	goMod := "module " + tablesModule + "\n\ngo 1.26.11\n\nrequire (\n github.com/google/uuid v1.6.0\n github.com/jackc/pgx/v5 v5.11.0\n github.com/910-software-solutions/stego/registry/runtime v0.220.0\n)\n\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n"
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for name, body := range map[string][]byte{"tables_test.go": tablesTests, "table_steps_test.go": tableStepsTests, "relax_steps_test.go": relaxStepsTests, "drop_steps_test.go": dropStepsTests,
-		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests} {
+		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -270,7 +274,12 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 	if before == nil {
 		t.Fatal("the boards service has no marker digest of a release before")
 	}
-	run := exec.Command("go", "test", "-json", "-mod=readonly", "-count=1", "-timeout=300s", "./check")
+	args := []string{"test", "-json", "-mod=readonly", "-count=1", "-timeout=300s"}
+	// STEGO_TABLES_RUN runs only the generated tests that it matches, for a local run of one case; CI runs them all.
+	if only := os.Getenv("STEGO_TABLES_RUN"); only != "" {
+		args = append(args, "-run", only)
+	}
+	run := exec.Command("go", append(args, "./check")...)
 	run.Dir, run.Env = project, localtest.GoEnv(append(localtest.PostgresEnv(t), "STEGO_TEST_MARKER_BEFORE="+string(before[1]))...)
 	output, _ := run.CombinedOutput()
 	passed := map[string]bool{}
@@ -589,6 +598,10 @@ func TestTables(t *testing.T) {
 		passedIn(t, passed, log, "TestLongTextSteps", "ST-SUP-RC01-OC53-T03")
 	})
 	t.Run("ST-SUP-RC01-OC44-T02 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC44-T02") })
+	// The case of testdata/prefix_steps_test.go runs in the same generated module, under TestPrefixSteps.
+	t.Run("ST-SUP-RC01-OC55-T02 The index steps add the lower-case copy and build the prefix index of a character varying and of a text column, which the migration job and the schema check take, on a new database and on one with rows", func(t *testing.T) {
+		passedIn(t, passed, log, "TestPrefixSteps", "ST-SUP-RC01-OC55-T02")
+	})
 	// The cases of testdata/drop_steps_test.go run in the same generated module, under TestDropSteps.
 	onDrop := func(t *testing.T, id string) {
 		t.Helper()

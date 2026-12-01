@@ -102,6 +102,9 @@ type entity struct {
 	// fields of the rest-api collections of the entity. They stay out of the unsearched set of its Spec, so the query
 	// runtime takes the list's own filter (ST-SUP-RP11-LC24).
 	filtered map[string]bool
+	// prefixed tells whether a field of the entity has a prefix index (gen.Context.PrefixIndexed): its Spec names the
+	// column in Prefixed, so the runtime takes a prefix condition on it (ST-SUP-RC01-OC55). Nil names none.
+	prefixed func(entity, field string) bool
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -274,6 +277,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		if slices.Contains(q.reads, e) {
 			return nil, refuse("reads %s twice", name)
 		}
+		e.prefixed = ctx.PrefixIndexed
 		q.reads = append(q.reads, e)
 	}
 	if ctx.Authorization != nil {
