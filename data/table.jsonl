@@ -35,7 +35,7 @@
 {"id":"ST-SUP-EN02-TB","title":"output_namespace","entity_id":"ST-SUP-EN02","name":"component.yaml","storage":"file","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-EN03-TB","title":"archetype.yaml","entity_id":"ST-SUP-EN03","name":"archetype.yaml","storage":"file","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-EN05-TB","title":"mixin.yaml","entity_id":"ST-SUP-EN05","name":"mixin.yaml","storage":"file","file":"internal/registry/registry.go"}
-{"id":"ST-SUP-EN06-TB","title":"port.yaml","entity_id":"ST-SUP-EN06","name":"ports/<name>/port.yaml","storage":"file","file":"internal/registry/ports.go"}
+{"id":"ST-SUP-EN06-TB","title":"registry.PortFile","entity_id":"ST-SUP-EN06","name":"ports/<name>/port.yaml","storage":"file","file":"internal/registry/ports.go"}
 {"id":"ST-SUP-EN08-TB","title":"slots/<slot>.proto","entity_id":"ST-SUP-EN08","name":"slots/<slot>.proto","storage":"file","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-EN09-TB","title":"component.yaml","entity_id":"ST-SUP-EN09","name":"component.yaml","storage":"file","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-EN11-TB","title":"registry.QualityEvidence","entity_id":"ST-SUP-EN11","name":"evidence/<component>.yaml","storage":"file","file":"internal/registry/quality.go"}
