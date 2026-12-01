@@ -1447,7 +1447,8 @@ func writeDeployment(input compiler.DeploymentInput) (compiler.DeploymentFiles, 
 		pins[name] = delivery.PipelinePins{Pipeline: stated.Pipeline, Checks: stated.Checks, Signer: stated.Signer}
 	}
 	source := delivery.ContainerSource{OutputDir: input.OutputDir, Fills: input.HoldsFills, Replacements: input.LocalModules}
-	written, err := delivery.WriteDelivery(input.Service, input.Release, input.Requirements, probes, input.Modes, source, stanza, provider, pins)
+	shutdown := delivery.WorkerShutdown{DrainBound: input.Shutdown.DrainBound, LeaseRelease: input.Shutdown.LeaseRelease}
+	written, err := delivery.WriteDelivery(input.Service, input.Release, input.Requirements, probes, input.Modes, shutdown, source, stanza, provider, pins)
 	if err != nil {
 		return compiler.DeploymentFiles{}, err
 	}

@@ -866,7 +866,8 @@ const DeliveryObjectFile = "deploy/argocd/applicationset.yaml"
 // import. A run writes the files that the platform
 // requirements need, and apply removes a file of the base that a run no longer writes.
 var BaseFiles = []string{"deploy/base/kustomization.yaml", "deploy/base/service-account.yaml", "deploy/base/deployment.yaml",
-	"deploy/base/worker-service-account.yaml", "deploy/base/worker-deployment.yaml", "deploy/base/service.yaml", "deploy/base/role.yaml", "deploy/base/role-binding.yaml", "deploy/base/migration-job.yaml",
+	"deploy/base/worker-service-account.yaml", "deploy/base/worker-deployment.yaml", "deploy/base/service.yaml",
+	"deploy/base/network-policy.yaml", "deploy/base/worker-network-policy.yaml", "deploy/base/role.yaml", "deploy/base/role-binding.yaml", "deploy/base/migration-job.yaml",
 	"deploy/components/secret-files/kustomization.yaml", "deploy/components/secret-files/remove-env.yaml",
 	"deploy/components/secret-files/mount-files.yaml", "deploy/components/secret-files/remove-worker-env.yaml",
 	"deploy/components/secret-files/mount-worker-files.yaml", "deploy/components/secret-files/remove-job-env.yaml",
@@ -907,6 +908,10 @@ type DeploymentInput struct {
 	// states none, or nil for a binary with no mode selection. With the api mode and a background mode, the base
 	// runs them in two Deployments (ST-DLV-UC07-R07).
 	Modes []string
+	// Shutdown are the bounds of the shutdown of the worker and controller modes that the start configuration of the
+	// runtime wiring gives (WorkerShutdownBounds), from which the base writes the grace period of the Deployment of
+	// those modes (ST-SUP-RC15-OC41, decision on ST-SUP-Q250 (a)); zero for a binary with no modes.
+	Shutdown ShutdownBounds
 }
 
 // DeploymentFiles are the files of the Kubernetes base and of the delivery object, and the lines of the plan.
@@ -935,8 +940,12 @@ func deploymentFiles(write DeploymentWriter, svcDecl *types.ServiceDeclaration, 
 		}
 		probes = &served
 	}
+	var shutdown ShutdownBounds
+	if modes != nil {
+		shutdown = WorkerShutdownBounds
+	}
 	written, err := write(DeploymentInput{Service: svcDecl.Name, Requirements: requirements, Probes: probes, Delivery: svcDecl.Delivery, Pipelines: pipelines,
-		OutputDir: filepath.ToSlash(outDirName), HoldsFills: holdsFills, LocalModules: modules, Release: release, Modes: modes})
+		OutputDir: filepath.ToSlash(outDirName), HoldsFills: holdsFills, LocalModules: modules, Release: release, Modes: modes, Shutdown: shutdown})
 	if err != nil {
 		return nil, nil, fmt.Errorf("writing the Kubernetes base: %w", err)
 	}

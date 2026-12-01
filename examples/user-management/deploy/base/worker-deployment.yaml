@@ -459,6 +459,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: user-management-worker
+      terminationGracePeriodSeconds: 35
       volumes:
         - emptyDir:
             sizeLimit: 64Mi

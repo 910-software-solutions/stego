@@ -1,0 +1,23 @@
+# The Kubernetes base of the service. stego apply writes this file from the declaration and the platform
+# requirements, with no value that differs per environment: the platform's overlay supplies them, and every
+# overlay must set the image by digest, because the image of the base is a name that no registry serves. Do not
+# edit it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/name: user-management
+  name: user-management
+spec:
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+    matchLabels:
+      app.kubernetes.io/name: user-management
+  policyTypes:
+    - Ingress
