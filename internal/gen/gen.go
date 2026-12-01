@@ -344,6 +344,7 @@ type Context struct {
 // entity and the collections over it, which the declaration keeps with dropped_by (ST-GEN-Q47).
 // A seal is undone by giving the field its sensitivity From in its clear column, and for From secret the mark of a
 // secret that an older generator stored in clear (types.Field.ClearStored, ST-SUP-RC01-OC49).
+// An index is undone by taking the change off SchemaChanges, so its field has no prefix index (PrefixIndexed).
 // AtSchemaStep refuses a change of another kind, and a change with no step.
 func (c Context) AtSchemaStep(steps int) (Context, error) {
 	first := map[string]int{}
@@ -358,7 +359,7 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 		if !stepped {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
-		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && !change.UniqueOfField(c.Entities) {
+		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
 		// A relate changes no table: the stored shape is the same before and after its step (decision ST-SUP-Q212 (a)).
@@ -376,8 +377,16 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 		shaped.Entities[i] = entity
 	}
 	shaped.Collections = append([]types.Collection(nil), c.Collections...)
+	// An index is undone by taking the change off the schema changes of the shape: the prefix index of its field is
+	// in the shape only while an index change names the field (PrefixIndexed, ST-SUP-RC01-OC55).
+	shaped.SchemaChanges = slices.DeleteFunc(slices.Clone(c.SchemaChanges), func(change types.SchemaChange) bool {
+		return change.Kind == "index" && slices.ContainsFunc(undo, func(u types.SchemaChange) bool { return u.ID == change.ID })
+	})
 	sort.SliceStable(undo, func(i, j int) bool { return first[undo[i].ID] > first[undo[j].ID] })
 	for _, change := range undo {
+		if change.Kind == "index" {
+			continue
+		}
 		if change.Kind == "drop" && change.Field == "" {
 			// A drop of an entity is undone by giving back the entity, as the declaration still declares it with
 			// dropped_by, and each collection over it, each in its place (ST-GEN-Q47).
@@ -676,6 +685,19 @@ func firstName(renamed map[[2]string]string, entity, from string) string {
 		from = earlier
 	}
 	return from
+}
+
+// PrefixIndexed tells whether the field field of the entity entity has a prefix index, the lower-case copy of its
+// column and the index of the tenant column and the copy that a prefix search of the field (field ^= 'text') uses
+// (decision on the security review sec-73, M2): a schema change of
+// kind index names it (ST-SUP-RC01-OC55, ST-DECL-INV57). Only an index step builds it, on a table of 001_initial or
+// of an add step alike, so no released migration body changes, and a list offers the prefix search only on such a
+// field (ST-SUP-RC20-OC60; decision on the security review sec-73, M1). In a context of AtSchemaStep, an index whose
+// step is not in the shape names no field.
+func (c Context) PrefixIndexed(entity, field string) bool {
+	return slices.ContainsFunc(c.SchemaChanges, func(change types.SchemaChange) bool {
+		return change.Kind == "index" && change.Entity == entity && change.Field == field
+	})
 }
 
 // SealColumn gives the sealed column of a field that a seal moves out of the clear column column: <column>_sealed,

@@ -715,6 +715,83 @@ func acceptUnique(t Table, n string, key, primary []string, columns map[string]t
 	return n == UniqueName(t.Name, rest)
 }
 
+// copyFacts are the facts of a column of a table that acceptCopies reads: its type as format_type gives it, its
+// collation as schema.name, and whether it is NOT NULL.
+type copyFacts struct {
+	typ, collation string
+	notNull        bool
+}
+
+// acceptCopies gives the generated columns of the entity table t (oid) that the manifest does not list and that are
+// the lower-case copy of a later index step in its exact form (ST-SUP-RC01-OC55; decision on the security review
+// sec-73, M2): the column LowerColumn(source) of the type text with the C collation, nullable, stored, generated
+// ALWAYS AS lower(source), or lower((source)::text) for a source of the type character varying, as pg_get_expr gives
+// it with the search path pg_catalog, pg_temp, so the expression runs only lower of pg_catalog; the source a column
+// of the type text or character varying that is no column of the primary key, no column that the manifest marks
+// Secret and no sealed column <column>_sealed; each name quoted as quote_ident quotes it. A copy has no constraint,
+// and its index, of the tenant column and the copy, is a plain index that the release before accepts as any other
+// index that is not unique, so the release before the index step starts on the database after it, and a generated
+// column of any other expression stays a fault.
+func acceptCopies(ctx context.Context, tx *sql.Tx, t Table, oid uint32, columns map[string]copyFacts) (map[string]bool, error) {
+	listed := map[string]bool{}
+	for _, c := range t.Columns {
+		listed[c.Name] = true
+	}
+	type candidate struct{ name, source, got, want string }
+	var candidates []candidate
+	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.pg_get_expr(d.adbin, d.adrelid),
+  pg_catalog.quote_ident(s.attname), s.attname
+  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+  JOIN pg_catalog.pg_attribute s ON s.attrelid = a.attrelid AND s.attnum > 0 AND NOT s.attisdropped AND s.attnum <> a.attnum
+  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = 's'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND s.attnum = ANY (i.indkey))`, oid)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var c candidate
+		var quoted string
+		if err := rows.Scan(&c.name, &c.got, &quoted, &c.source); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if listed[c.name] || c.name != LowerColumn(c.source) {
+			continue
+		}
+		c.want = "lower(" + quoted + ")"
+		if strings.HasPrefix(columns[c.source].typ, "character varying") {
+			c.want = "lower((" + quoted + ")::text)"
+		}
+		candidates = append(candidates, c)
+	}
+	if err := closed(rows); err != nil {
+		return nil, err
+	}
+	accepted := map[string]bool{}
+	for _, c := range candidates {
+		copied, source := columns[c.name], columns[c.source]
+		if c.got != c.want || copied.typ != "text" || copied.collation != "pg_catalog.C" || copied.notNull ||
+			(source.typ != "text" && !strings.HasPrefix(source.typ, "character varying")) || strings.HasSuffix(c.source, "_sealed") ||
+			slices.ContainsFunc(t.Columns, func(m Column) bool { return m.Name == c.source && m.Secret }) {
+			continue
+		}
+		accepted[c.name] = true
+	}
+	return accepted, nil
+}
+
+// LowerColumn gives the name that the generator gives the lower-case copy of a column, which the index of a prefix
+// search orders (ST-SUP-RC01-OC55): <column>_lower, or, when that is longer than 63 bytes, its first 46 bytes, an
+// underscore and the first 16 hexadecimal digits of its SHA-256 digest, as the generator's sqlName gives it. The query
+// runtime names the copy so too (query.LowerColumn).
+func LowerColumn(column string) string {
+	n := column + "_lower"
+	if len(n) <= 63 {
+		return n
+	}
+	return n[:46] + "_" + digestPrefix(n)
+}
+
 // UniqueName gives the name that the generator gives the unique index of the key columns of a table, after its tenant
 // column: <table>_<column>_..._key, or, when that is longer than 63 bytes, its first 46 bytes, an underscore and the
 // first 16 hexadecimal digits of its SHA-256 digest, as the generator's sqlName gives it.

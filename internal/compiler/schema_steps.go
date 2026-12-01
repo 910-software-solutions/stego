@@ -89,8 +89,9 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 // tables with rows at its expand step (ST-SUP-RC01-OC46, ST-DECL-Q42). A drop keeps the old column or table readable
 // for the release before at its expand step and drops it at its contract step (ST-SUP-RC01-OC34, ST-SUP-RC01-OC47). A
 // seal adds the sealed column of a field in clear at its expand step, which the controller seals, and drops the clear
-// column at its contract step (ST-SUP-RC01-OC49, ST-SUP-RC01-OC50).
-var generatedSchemaKinds = map[string]bool{"add": true, "rename": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true}
+// column at its contract step (ST-SUP-RC01-OC49, ST-SUP-RC01-OC50). An index builds the prefix index of a string field
+// in the search at its expand step (ST-SUP-RC01-OC55).
+var generatedSchemaKinds = map[string]bool{"add": true, "rename": true, "retype": true, "require": true, "relax": true, "within": true, "drop": true, "seal": true, "relate": true, "index": true}
 
 // unbuiltSchemaChanges refuses a declaration with a schema change of a kind that generation does not carry out
 // yet, naming the change and its kind. Checking still accepts it (stego validate), so the author can declare it.
