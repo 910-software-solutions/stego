@@ -274,6 +274,17 @@ for the verified caller. Until the former data path is removed, STEGO reads the
 record of the repository's HEAD commit to choose the data path, and it refuses
 a project with no record outside a Git repository.
 
+The record ends with the line `record_sha256: <digest>`, the SHA-256 of every
+byte before it (record format version 7). `stego drift`, `stego plan`,
+`stego apply` and the fleet sweep refuse a record whose digest does not hold
+as broken, so a record cut short by a bad merge or a partial copy is never
+read as current. The digest has no key: it detects damage, not tampering.
+Someone who edits the record can write a digest of their own, or turn it into
+an older format version, which has none; review and the Git history guard
+against that. Keep the record's LF line ends: a checkout that turns them into
+CRLF changes the bytes the digest covers, and STEGO refuses the record. On
+Windows, add the line `.stego/state.yaml -text` to `.gitattributes`.
+
 Consumers can compose a pinned common registry with local application
 extensions (a retired record, in git history). Common component copies are not
 required. Application output paths use `component_namespaces`; offline builds
