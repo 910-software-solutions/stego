@@ -263,7 +263,7 @@ func TestMigrations(t *testing.T) {
 			passed[event.Test] = true
 		}
 	}
-	for _, id := range []string{"ST-SUP-RC27-OC03-T01", "ST-SUP-RC27-OC03-T02", "ST-SUP-RC27-OC04-T01", "ST-SUP-RC27-OC04-T03", "ST-SUP-RC27-OC04-T05", "ST-SUP-RC01-OC40-T01", "ST-SUP-RC01-OC40-T02", "ST-SUP-RC27-OC07-T01", "ST-SUP-RC27-OC07-T02", "ST-SUP-RC27-OC04-T06", "ST-SUP-RC27-OC04-T07", "ST-SUP-RC27-OC04-T08", "ST-SUP-RC27-OC04-T10", "ST-SUP-RC27-OC04-T11", "ST-SUP-RC27-OC04-T12", "ST-SUP-RC27-OC04-T14", "ST-SUP-RC27-OC08-T01", "ST-SUP-RC27-OC08-T02", "ST-SUP-RC27-OC08-T03"} {
+	for _, id := range []string{"ST-SUP-RC27-OC03-T01", "ST-SUP-RC27-OC03-T02", "ST-SUP-RC27-OC04-T01", "ST-SUP-RC27-OC04-T03", "ST-SUP-RC27-OC04-T05", "ST-SUP-RC01-OC40-T01", "ST-SUP-RC01-OC40-T02", "ST-SUP-RC27-OC07-T01", "ST-SUP-RC27-OC07-T02", "ST-SUP-RC27-OC04-T06", "ST-SUP-RC27-OC04-T07", "ST-SUP-RC27-OC04-T08", "ST-SUP-RC27-OC04-T10", "ST-SUP-RC27-OC04-T11", "ST-SUP-RC27-OC04-T12", "ST-SUP-RC27-OC04-T14", "ST-SUP-RC27-OC08-T01", "ST-SUP-RC27-OC08-T02", "ST-SUP-RC27-OC08-T03", "ST-SUP-RC27-OC08-T04", "ST-SUP-RC27-OC08-T05", "ST-SUP-RC27-OC08-T06"} {
 		t.Run(id+" passes in the generated service", func(t *testing.T) {
 			if own := ownSubtest(ran, func(name string) bool {
 				return strings.HasPrefix(name, "TestTenancy/"+id+"_") || strings.HasPrefix(name, "TestTwoServices/"+id+"_") || strings.HasPrefix(name, "TestOpenSessions/"+id+"_") ||

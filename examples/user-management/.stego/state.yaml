@@ -168,7 +168,7 @@ last_applied:
         internal/storage/schema_generation.go: 6afe6b0a0f4fc2e0e630846899e065fe2b110cf7cd0084e410f28f05d2ea3b1e
         internal/storage/schema_manifest.go: b93cecc9cf41b0d31d6146d8227004f67109ee8eb6daadabfdbfe1e426810abe
         internal/storage/tables.go: f3eaaff347c443b907317549ab299251599a0976e0796e2362e18b227f154ec3
-        internal/tenancy/isolation.go: c50155369d0085a123a0f91c655dde1c9f64731a777ef7603c32daebc9c8abe1
+        internal/tenancy/isolation.go: d5f596f7fc3e09a1897a5a948c9aa0df144caca2b7c81dc38e2ae65c41a72285
         internal/tenancy/migrations/roles.sql: 97d9f345a8bd6feff7c0e64d64d6bac390ebb4b10a3c051e5cf9da7cf4f1c955
         internal/tenancy/migrations/row_security.sql: 6813d74ed06f5df636433d5335339bcb4338f05de418002cd7ef94b60f44b6d9
         internal/tenancy/row_security.go: 0810ecf62fc5261a835ab12ea0242a31c614d2cc54bc141209a26e7842459a7a
