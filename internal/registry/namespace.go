@@ -105,33 +105,57 @@ func NamespacesOverlap(first, second string) bool {
 	return a != "" && b != "" && (a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/"))
 }
 
-// NamespaceClaims gives a fault for each other component of the components whose output namespace overlaps the
-// namespace of the component name, naming both components and both namespaces (ST-SUP-UC01-R02).
-func NamespaceClaims(name string, components map[string]*Component) []string {
-	component := components[name]
-	if component == nil {
-		return nil
-	}
-	var faults []string
-	for _, other := range slices.Sorted(maps.Keys(components)) {
-		if other != name && components[other] != nil && NamespacesOverlap(component.OutputNamespace, components[other].OutputNamespace) {
-			faults = append(faults, fmt.Sprintf("the component %s claims the output namespace %s, and the component %s already claims %s, which overlaps it", name, component.OutputNamespace, other, components[other].OutputNamespace))
-		}
-	}
-	return faults
+// MutualAlternatives tells whether each of two components names the other in alternative_to, so that they may
+// claim overlapping output namespaces in one registry and a service composes at most one of them
+// (ST-SUP-UC01-R02, ST-SUP-Q247 (a)).
+func MutualAlternatives(first, second *Component) bool {
+	return first != nil && second != nil && slices.Contains(first.AlternativeTo, second.Name) && slices.Contains(second.AlternativeTo, first.Name)
 }
 
-// checkSourceClaims refuses two components of two sources of one composition whose output namespaces overlap,
-// naming both components, both namespaces and both registries (ST-SUP-UC01-R02). Inside one source, the overlaps
-// of components that are never active together, such as the providers of one port, are left to the namespace check
-// of the compiler, which refuses an overlap inside one service.
-func (r *Registry) checkSourceClaims(sources []Source, owner map[string]int) error {
+// checkAlternativeNames refuses an alternative_to list that holds an empty name, the component's own name or one
+// name twice (ST-SUP-Q247 (a)).
+func checkAlternativeNames(component *Component) error {
+	seen := map[string]bool{}
+	for _, other := range component.AlternativeTo {
+		switch {
+		case strings.TrimSpace(other) == "":
+			return fmt.Errorf("component %s: alternative_to holds an empty name", component.Name)
+		case other == component.Name:
+			return fmt.Errorf("component %s: alternative_to names the component itself", component.Name)
+		case seen[other]:
+			return fmt.Errorf("component %s: alternative_to names %s twice", component.Name, other)
+		}
+		seen[other] = true
+	}
+	return nil
+}
+
+// checkNamespaceClaims refuses two components of the active registry whose output namespaces overlap, naming both
+// components and both namespaces (ST-SUP-UC01-R02). Two components of one source may share a namespace only when
+// each names the other in alternative_to (ST-SUP-Q247 (a)); the compiler then refuses a service that composes both.
+// Two components of two sources never share one, and the refusal names both registries too. Each name in
+// alternative_to is a component of the active registry.
+func (r *Registry) checkNamespaceClaims(sources []Source, owner map[string]int) error {
 	names := slices.Sorted(maps.Keys(r.components))
+	for _, name := range names {
+		for _, other := range r.components[name].AlternativeTo {
+			if r.components[other] == nil {
+				return fmt.Errorf("the component %s names %s in alternative_to, which the registry does not hold", name, other)
+			}
+		}
+	}
 	for i, name := range names {
 		for _, other := range names[:i] {
-			first, second := owner["components/"+other], owner["components/"+name]
-			if first == second || !NamespacesOverlap(r.components[name].OutputNamespace, r.components[other].OutputNamespace) {
+			if !NamespacesOverlap(r.components[name].OutputNamespace, r.components[other].OutputNamespace) {
 				continue
+			}
+			first, second := owner["components/"+other], owner["components/"+name]
+			if first == second {
+				if MutualAlternatives(r.components[name], r.components[other]) {
+					continue
+				}
+				return fmt.Errorf("the component %s claims the output namespace %s and the component %s claims the output namespace %s in the registry %s, which overlap; two components of one registry share a namespace only when each names the other in alternative_to, so give one of them another namespace or state each as the alternative of the other",
+					other, r.components[other].OutputNamespace, name, r.components[name].OutputNamespace, sources[first].Name)
 			}
 			if first > second {
 				name, other, first, second = other, name, second, first

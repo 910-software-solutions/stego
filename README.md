@@ -1172,6 +1172,7 @@ hand; see [Specification checks](#specification-checks).
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |
 | `stego registry graduate` | `stego registry graduate <component>` |
 | `stego registry inspect` | `stego registry inspect <component> \| --archetype <name> [--json]` |
+| `stego registry promote` | `stego registry promote <component> --to <common registry checkout> [--sunset <YYYY-MM-DD>]` |
 | `stego registry release` | `stego registry release <component> --version <version>` |
 | `stego registry search` | `stego registry search [--provides <port>] [--requires <port>] [--slot <slot>]` |
 | `stego registry sunsets` | `stego registry sunsets <checkout>...` |

@@ -16,7 +16,9 @@ func TestResponseMappingPreparedInputsGateOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := processPreflightInput(t, strings.Replace(string(metadata), "name: grpc-processes", "name: stub-api", 1), "grpcapi")
+	// The stub registry holds no grpc-application, which grpc-processes names as its alternative.
+	stub := strings.Replace(strings.Replace(string(metadata), "name: grpc-processes", "name: stub-api", 1), "alternative_to: [grpc-application]\n", "", 1)
+	input := processPreflightInput(t, stub, "grpcapi")
 	probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "Parcel", Fields: []gen.GoModelField{{Name: "id", Selection: "ID", Type: types.FieldTypeString}}}}}
 	input.Generators["stub-store"] = probe
 	servicePath := filepath.Join(input.ProjectDir, "service.yaml")

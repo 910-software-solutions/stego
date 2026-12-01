@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -32,6 +33,26 @@ func validateComponentNamespaces(components map[string]*registry.Component) []Va
 			if previous != "" && (a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")) {
 				errors = append(errors, ValidationError{
 					Category: "namespace", Rule: "namespace", Path: "component_namespaces." + name, Found: namespace, Message: fmt.Sprintf("components %q and %q have overlapping output namespaces %q and %q", other, name, previous, namespace),
+				})
+			}
+		}
+	}
+	return errors
+}
+
+// validateAlternativeComponents refuses a service whose active components hold two components of which one names
+// the other in alternative_to: they are alternatives that may share an output namespace, and a service composes at
+// most one of them, even when component_namespaces gives one of them another folder (ST-SUP-UC01-R02,
+// ST-SUP-Q247 (a)).
+func validateAlternativeComponents(components map[string]*registry.Component) []ValidationError {
+	var errors []ValidationError
+	names := sortedKeys(components)
+	for i, name := range names {
+		for _, other := range names[:i] {
+			if slices.Contains(components[name].AlternativeTo, other) || slices.Contains(components[other].AlternativeTo, name) {
+				errors = append(errors, ValidationError{
+					Category: "namespace", Rule: "alternative_to", Path: "components", Found: other + ", " + name,
+					Message: fmt.Sprintf("components %q and %q are alternatives of each other (alternative_to), and a service composes at most one of them; keep one", other, name),
 				})
 			}
 		}

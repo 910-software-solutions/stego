@@ -231,7 +231,7 @@ func LoadSources(sources ...Source) (*Registry, error) {
 	if err := loadEvidence(r); err != nil {
 		return nil, err
 	}
-	if err := r.checkSourceClaims(sources, partOwner); err != nil {
+	if err := r.checkNamespaceClaims(sources, partOwner); err != nil {
 		return nil, err
 	}
 	if err := r.checkReadWith(); err != nil {

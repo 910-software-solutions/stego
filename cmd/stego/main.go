@@ -1104,6 +1104,8 @@ func runRegistry(args []string) error {
 		return runRegistryEvidence(args[1:], os.Stdout, os.Stderr, time.Now())
 	case "graduate":
 		return runRegistryGraduate(args[1:], os.Stdout, os.Stderr)
+	case "promote":
+		return runRegistryPromote(args[1:], os.Stdout, os.Stderr, time.Now())
 	case "--help", "-h":
 		printRegistryUsage()
 		return nil
@@ -1127,6 +1129,7 @@ func printRegistryUsage() {
 	fmt.Fprintln(os.Stderr, "  define-port  Check a port folder and define the port in a registry checkout")
 	fmt.Fprintln(os.Stderr, "  evidence   Record quality evidence of a component at its current digest")
 	fmt.Fprintln(os.Stderr, "  graduate   Move a component one stage up, to ga only with the quality bar")
+	fmt.Fprintln(os.Stderr, "  promote    Copy a local component into a common registry checkout at alpha, for review")
 }
 
 // runRegistrySearch implements `stego registry search`.

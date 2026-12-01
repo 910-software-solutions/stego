@@ -1,11 +1,15 @@
+# Version 1.9.0 states the components it is an alternative to (grpc-application), which share its output namespace
+# grpcapi: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 # Version 1.8.0 states the gRPC variables as read by the api mode, and the TLS files as not required on their own
 # and required when the process serves gRPC, as grpc-application 2.4.0 does, so that a service can list both
 # components with no conflict of the variables (security review of PR #465, I1).
 kind: component
 name: grpc-processes
-version: 1.8.0
+version: 1.9.0
 stage: ga
 output_namespace: grpcapi
+# The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).
+alternative_to: [grpc-application]
 config:
   response_mappings:
     type: list
