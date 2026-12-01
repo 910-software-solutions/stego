@@ -113,5 +113,24 @@ func TestRegistryAlternatives(t *testing.T) {
 				t.Fatalf("validate does not name %q:\n%s", word, output)
 			}
 		}
+		// One side only: grpc-processes states no alternative_to and has a namespace of its own, so the registry
+		// loads, and grpc-application still names it; validate refuses the service that composes both (sec-82 G3).
+		oneSided := shippedAlternativeCopy(t, "grpc-processes")
+		file := filepath.Join(oneSided, "components", "grpc-processes", "component.yaml")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(strings.Replace(string(data), "output_namespace: grpcapi\n", "output_namespace: grpcprocesses\n", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, "service.yaml"), []byte(rpcDeclaration+"  application-grpc-processes: grpc-processes\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env[0] = "STEGO_REGISTRY=" + oneSided
+		run = f.runStegoIn(t, project, env, "validate")
+		if output = run.stdout + run.stderr; run.err == nil || !strings.Contains(output, `"grpc-application" and "grpc-processes" are alternatives`) {
+			t.Fatalf("validate does not refuse grpc-application and grpc-processes when only grpc-application names the other:\n%s", output)
+		}
 	})
 }

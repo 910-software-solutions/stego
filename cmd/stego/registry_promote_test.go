@@ -73,6 +73,7 @@ func TestRegistryPromote(t *testing.T) {
 		f.localSHA = commitRegistry(t, f.local, map[string]string{
 			"components/local-a/templates/local.go.tmpl": "package {{service}}\n",
 			"components/local-a/contracts/local.yaml":    "kind: contract\npromises: [one]\n",
+			"components/local-a/README.md":               "# local-a\n",
 		})
 		registryProject(t, f.project, "", pinned(f.common, f.commonSHA), pinned(f.local, f.localSHA))
 		local := promotedDigest(t, f.local, "local-a")
@@ -80,6 +81,10 @@ func TestRegistryPromote(t *testing.T) {
 		output := promoteRun(t, f, "local-a", "--to", checkout).accepted(t)
 		if !strings.Contains(output, "local-a") || !strings.Contains(output, local) {
 			t.Fatalf("promote does not print the component and its digest %s:\n%s", local, output)
+		}
+		// A file that is no registry input is not copied, and promote names it (sec-82 G5).
+		if !strings.Contains(output, "not copied (no registry input): components/local-a/README.md") {
+			t.Fatalf("promote does not name the README.md it did not copy:\n%s", output)
 		}
 		if copied := promotedDigest(t, checkout, "local-a"); copied != local {
 			t.Fatalf("the copy has the digest %s, want %s", copied, local)
@@ -90,8 +95,11 @@ func TestRegistryPromote(t *testing.T) {
 			if err != nil || entry.IsDir() {
 				return err
 			}
-			count++
 			relative, _ := filepath.Rel(source, file)
+			if relative == "README.md" {
+				return nil
+			}
+			count++
 			want, _ := os.ReadFile(file)
 			got, err := os.ReadFile(filepath.Join(checkout, "components", "local-a", relative))
 			if err != nil {
@@ -157,6 +165,23 @@ func TestRegistryPromote(t *testing.T) {
 		}
 		if refs := git(t, f.common, "for-each-ref"); refs != commonRefs || git(t, f.common, "status", "--porcelain") != commonStatus {
 			t.Fatalf("promote changed the common registry's repository:\n%s", refs)
+		}
+	})
+}
+
+func TestRegistryPromoteSourceFolder(t *testing.T) {
+	t.Run("ST-SUP-UC06-R03-T03 Promotion into a folder that the project's composition reads is refused, and the folder does not change", func(t *testing.T) {
+		f := newSupplyingFixture(t)
+		// A plain-folder registry that STEGO_REGISTRY names: a copy of the common registry with local-a beside it.
+		plain := filepath.Join(t.TempDir(), "plain-registry")
+		git(t, filepath.Dir(plain), "clone", "-q", f.local, plain)
+		before := git(t, plain, "status", "--porcelain", "--untracked-files=all")
+		for _, to := range []string{plain, filepath.Join(plain, "components")} {
+			run := f.runStegoIn(t, f.project, []string{"STEGO_REGISTRY=" + plain}, "registry", "promote", "local-a", "--to", to)
+			run.refused(t, "registry source", "separate checkout")
+		}
+		if after := git(t, plain, "status", "--porcelain", "--untracked-files=all"); after != before {
+			t.Fatalf("the refused promotion changed the registry folder:\n%s", after)
 		}
 	})
 }

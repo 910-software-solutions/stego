@@ -25,6 +25,10 @@ type Promotion struct {
 	LocalStage types.Stage
 	Sunset     string
 	Files      map[string][]byte
+	// Skipped are the files of the component's folder in the local registry that are no registry input (such as a
+	// README.md), by their path in the registry: the registry neither reads nor digests them, so they are not copied
+	// and the caller names them (sec-82 G5).
+	Skipped []string
 }
 
 // Promote gives the promotion of the component name of the active registry into the common registry checkout
@@ -68,6 +72,16 @@ func Promote(active, target *Registry, name, sunset string, today time.Time) (*P
 			promotion.Files[file] = slices.Clone(record.data)
 		}
 	}
+	if dir := active.loaded[source].Dir; dir != "" {
+		_ = fs.WalkDir(os.DirFS(dir), folder, func(file string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				if _, copied := promotion.Files[file]; !copied {
+					promotion.Skipped = append(promotion.Skipped, file)
+				}
+			}
+			return nil
+		})
+	}
 	definition := path.Join(folder, "component.yaml")
 	text, err := stagedDeclaration(promotion.Files[definition], types.StageAlpha, sunset)
 	if err != nil {
@@ -78,15 +92,20 @@ func Promote(active, target *Registry, name, sunset string, today time.Time) (*P
 }
 
 // WritePromotion writes the files of a promotion into the checkout root through os.Root, in a component folder
-// that did not exist, and loads the checkout again. When the checkout does not load with the copy at alpha, it
+// that did not exist under the checkout's components folder, which must exist (sec-82 G1), and loads the checkout
+// again. When the checkout does not load with the copy at alpha, or the component digest of the copy as loaded from
+// the checkout (digest, compiler.ComponentDigest) is not want, the digest in the local registry (sec-82 G4), it
 // removes the folder again and gives the reason, so a refused promotion leaves the checkout as it was. It makes no
 // commit and writes nothing else (ST-SUP-UC06-R03).
-func WritePromotion(root string, promotion *Promotion) error {
+func WritePromotion(root string, promotion *Promotion, digest func(files map[string][]byte, name string) (string, error), want string) error {
 	tree, err := os.OpenRoot(root)
 	if err != nil {
 		return err
 	}
 	defer tree.Close()
+	if info, err := tree.Lstat("components"); err != nil || !info.IsDir() {
+		return fmt.Errorf("the checkout %s holds no components folder, so it is no checkout of a common registry; the promotion is not written", root)
+	}
 	folder := path.Join("components", promotion.Component)
 	if _, err := tree.Lstat(folder); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("the checkout holds %s already; the promotion is not written", folder)
@@ -106,6 +125,13 @@ func WritePromotion(root string, promotion *Promotion) error {
 		}
 		if copied := reloaded.Component(promotion.Component); copied == nil || copied.Stage != types.StageAlpha || copied.Sunset != promotion.Sunset {
 			return fmt.Errorf("the component %s is not at alpha with the sunset %s after the write", promotion.Component, promotion.Sunset)
+		}
+		got, err := digest(reloaded.InputFiles(), promotion.Component)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("the copy of the component %s in the checkout has the digest %s, not its digest %s in the local registry", promotion.Component, got, want)
 		}
 		return nil
 	}()
