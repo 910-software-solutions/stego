@@ -67,17 +67,26 @@ func evidenceFile(name string) string {
 	return path.Join(EvidenceFolder, name+".yaml")
 }
 
-// EvidenceOf gives the quality evidence recorded for a component, or nil when the registry holds none. It refuses a
-// file that names another component or holds a piece that is not valid evidence (pieceFaults, sec-80 F1).
+// EvidenceOf gives the quality evidence recorded for a component in the evidence folder of its own source, the
+// source that supplies the component, or nil when that source holds none: evidence in another source does not count
+// for it (sec-80b B4). It refuses a file that names another component or holds a piece that is not valid evidence
+// (pieceFaults, sec-80 F1).
 func (r *Registry) EvidenceOf(name string) (*EvidenceRecord, error) {
-	file := evidenceFile(name)
-	data, err := r.ReadFile(file)
-	if errors.Is(err, os.ErrNotExist) {
+	index, known := r.componentSource[name]
+	if !known || index >= len(r.captured) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	file := evidenceFile(name)
+	data, ok := r.captured[index].files[file]
+	if !ok {
+		return nil, nil
 	}
+	return parseEvidenceRecord(data.data, file, name)
+}
+
+// parseEvidenceRecord decodes the evidence file of the component name, refusing a file that names another component
+// or holds a piece that is not valid evidence (pieceFaults).
+func parseEvidenceRecord(data []byte, file, name string) (*EvidenceRecord, error) {
 	record, err := parser.ParseKind(data, file, "evidence", func(record *EvidenceRecord) string { return record.Kind })
 	if err != nil {
 		return nil, err
@@ -163,17 +172,18 @@ func parseGABeforeTheBar(data []byte, file string) (*GABeforeTheBar, error) {
 	return parser.ParseKind(data, file, "ga-before-the-bar", func(list *GABeforeTheBar) string { return list.Kind })
 }
 
-// loadEvidence checks the evidence folder of the loaded registry (sec-80 F1): each file is the evidence of a
-// component of the registry, every piece of which is valid (EvidenceOf), or the list of the ga components that were
-// ga before the bar, each of which the registry holds at ga.
+// loadEvidence checks the evidence folder of each source of the loaded registry (sec-80 F1): each file is the
+// evidence of a component of the registry, every piece of which is valid (parseEvidenceRecord), or the list of the ga
+// components that were ga before the bar, each of which the registry holds at ga.
 func loadEvidence(r *Registry) error {
 	for _, file := range r.filesUnder(EvidenceFolder) {
 		base := path.Base(file)
 		if path.Dir(file) != EvidenceFolder || path.Ext(base) != ".yaml" {
 			return fmt.Errorf("%s is not a file of the evidence folder: it holds <component>.yaml and %s only", file, GABeforeTheBarFile)
 		}
+		data := r.source.files[file].data
 		if base == GABeforeTheBarFile {
-			list, err := parseGABeforeTheBar(r.source.files[file].data, file)
+			list, err := parseGABeforeTheBar(data, file)
 			if err != nil {
 				return err
 			}
@@ -188,7 +198,7 @@ func loadEvidence(r *Registry) error {
 		if r.components[name] == nil {
 			return fmt.Errorf("%s is the evidence of the component %s, which the registry does not hold", file, name)
 		}
-		if _, err := r.EvidenceOf(name); err != nil {
+		if _, err := parseEvidenceRecord(data, file, name); err != nil {
 			return err
 		}
 	}
@@ -484,10 +494,15 @@ func WriteEvidence(root string, record *EvidenceRecord) error {
 type historyFile struct {
 	commit, file string
 	data         []byte
+	// evidenceBefore is set for the list of the ga components before the bar at a commit that added it, when a
+	// parent of that commit already held a file under the evidence folder (sec-80b B2).
+	evidenceBefore bool
 }
 
 // sourceHistory reads, from the history of the commit a source is pinned at, each version of each file under the
-// folders at each commit that added or changed it, newest first.
+// folders at each commit that added or changed it, newest first. Rename detection is off (--no-renames), so a
+// version that arrived by a rename or a copy is read as added (sec-80b B3). For the list of the ga components before
+// the bar at a commit that added it, it reads whether a parent of that commit held a file under the evidence folder.
 func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 	gitCommand := func(args ...string) ([]byte, error) {
 		command := exec.Command("git", append([]string{"-c", "log.showSignature=false"}, args...)...)
@@ -500,7 +515,7 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 		}
 		return output, nil
 	}
-	log, err := gitCommand(append([]string{"log", "--relative", "--format=commit %H", "--name-only", "--diff-filter=AM", source.Commit, "--"}, folders...)...)
+	log, err := gitCommand(append([]string{"log", "--relative", "--no-renames", "--format=commit %H", "--name-status", "--diff-filter=AM", source.Commit, "--"}, folders...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -511,14 +526,29 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 			commit = after
 			continue
 		}
-		if line == "" || commit == "" || path.Ext(line) != ".yaml" {
+		status, file, found := strings.Cut(line, "\t")
+		if !found || commit == "" || path.Ext(file) != ".yaml" {
 			continue
 		}
-		data, err := gitCommand("show", commit+":./"+line)
+		data, err := gitCommand("show", commit+":./"+file)
 		if err != nil {
 			return nil, err
 		}
-		history = append(history, historyFile{commit: commit, file: line, data: data})
+		entry := historyFile{commit: commit, file: file, data: data}
+		if status == "A" && file == path.Join(EvidenceFolder, GABeforeTheBarFile) {
+			parents, err := gitCommand("rev-list", "--parents", "-n", "1", commit)
+			if err != nil {
+				return nil, err
+			}
+			for _, parent := range strings.Fields(string(parents))[1:] {
+				held, err := gitCommand("ls-tree", "-r", "--name-only", parent, "--", EvidenceFolder)
+				if err != nil {
+					return nil, err
+				}
+				entry.evidenceBefore = entry.evidenceBefore || len(bytes.TrimSpace(held)) > 0
+			}
+		}
+		history = append(history, entry)
 	}
 	return history, nil
 }
@@ -526,20 +556,28 @@ func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
 // keepsEvidenceHistory refuses a pinned source whose evidence or port definitions were rewritten (sec-80 F1, F6):
 // each piece an earlier commit recorded for a component is still its piece at the same place, the list of the ga
 // components that were ga before the bar holds no name that an earlier list did not, and each port definition an
-// earlier commit held is the same, byte for byte.
-func keepsEvidenceHistory(r *Registry, source Source, history []historyFile) error {
+// earlier commit held is the same, byte for byte. The list is created in the commit that first creates the evidence
+// folder, or never, and once committed it is not removed: it ends as components: [] (sec-80b B1, B2). Evidence and
+// the list are compared with the files of the source itself, the index-th source of r.
+func keepsEvidenceHistory(r *Registry, index int, source Source, history []historyFile) error {
+	files := r.captured[index].files
 	for _, earlier := range history {
 		switch {
 		case path.Dir(earlier.file) == EvidenceFolder && path.Base(earlier.file) == GABeforeTheBarFile:
+			if earlier.evidenceBefore {
+				return fmt.Errorf("registry source %s: %s is created at the commit %s, after the evidence folder was; the list of the ga components before the bar is created in the commit that first creates the evidence folder, or never", source.Name, earlier.file, earlier.commit)
+			}
+			data, ok := files[earlier.file]
+			if !ok {
+				return fmt.Errorf("registry source %s: %s, which the commit %s held, is removed; the list of the ga components before the bar stays, and ends as components: [] once each of them holds the bar", source.Name, earlier.file, earlier.commit)
+			}
 			list, err := parseGABeforeTheBar(earlier.data, earlier.file)
 			if err != nil {
 				continue
 			}
-			current := &GABeforeTheBar{}
-			if data, ok := r.source.files[earlier.file]; ok {
-				if current, err = parseGABeforeTheBar(data.data, earlier.file); err != nil {
-					return err
-				}
+			current, err := parseGABeforeTheBar(data.data, earlier.file)
+			if err != nil {
+				return err
 			}
 			for _, name := range current.Components {
 				if !slices.Contains(list.Components, name) {
@@ -553,14 +591,12 @@ func keepsEvidenceHistory(r *Registry, source Source, history []historyFile) err
 				continue
 			}
 			var now []QualityEvidence
-			if r.components[name] != nil {
-				record, err := r.EvidenceOf(name)
+			if data, ok := files[earlier.file]; ok {
+				record, err := parseEvidenceRecord(data.data, earlier.file, name)
 				if err != nil {
 					return err
 				}
-				if record != nil {
-					now = record.Records
-				}
+				now = record.Records
 			}
 			for i, piece := range before.Records {
 				if i >= len(now) || !reflect.DeepEqual(now[i], piece) {
