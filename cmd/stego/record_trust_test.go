@@ -1,13 +1,13 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/compiler"
 )
 
 // These tests start from ST-GEN-TD03 and drive stego drift through the
@@ -15,11 +15,11 @@ import (
 
 // sealRecord gives a record that a test edited by hand its digest line again, as SaveState writes it: the last line
 // "record_sha256: <digest>" over every byte before it (state format version 7, ST-GEN-UC09-R04). A test that is not
-// about the digest seals its edit, so the record is refused only for the fault the test is about.
+// about the digest seals its edit, so the record is refused only for the fault the test is about. The digest is
+// compiler.HashBytes, the function SaveState writes it with, so the seal cannot drift from the record format.
 func sealRecord(record string) string {
 	record = unsealRecord(record)
-	sum := sha256.Sum256([]byte(record))
-	return record + "record_sha256: " + hex.EncodeToString(sum[:]) + "\n"
+	return record + "record_sha256: " + compiler.HashBytes([]byte(record)) + "\n"
 }
 
 // unsealRecord gives the record without its digest line, as a record of a format version before 7 is written.

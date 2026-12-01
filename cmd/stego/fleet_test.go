@@ -128,11 +128,14 @@ func (f *fleetFixture) rewriteRecord(t *testing.T, folder, name string, pins []f
 		}
 		applied["components"] = components
 	}
+	// The digest line covers every byte before it, so it is written again over the edited record: the record of
+	// each service but foxtrot passes stego drift (ST-GEN-UC09-R04).
+	delete(record, "record_sha256")
 	data, err = yaml.Marshal(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(sealRecord(string(data))), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
