@@ -1164,10 +1164,12 @@ hand; see [Specification checks](#specification-checks).
 | `stego lifecycle withdraw` | `stego lifecycle withdraw --registry <folder> (--component <name> \| --runtime <module>) --digest <digest> --fails-after <YYYY-MM-DD> --reason <text> [--reference <url>]...` |
 | `stego plan` | `stego plan [--show] [--base <ref>] [--strict]` |
 | `stego recover` | `stego recover` |
+| `stego registry add` | `stego registry add <component folder>` |
 | `stego registry compose` | `stego registry compose` |
 | `stego registry consumers` | `stego registry consumers <component> <checkout>...` |
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |
 | `stego registry inspect` | `stego registry inspect <component> \| --archetype <name> [--json]` |
+| `stego registry release` | `stego registry release <component> --version <version>` |
 | `stego registry search` | `stego registry search [--provides <port>] [--requires <port>] [--slot <slot>]` |
 | `stego registry sunsets` | `stego registry sunsets <checkout>...` |
 | `stego test` | `stego test [--] [<test arguments>...]` |

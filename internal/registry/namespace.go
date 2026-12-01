@@ -95,3 +95,50 @@ func WritesOwnNamespace(name string, components map[string]*Component, files []s
 	}
 	return nil
 }
+
+// NamespacesOverlap tells whether two output namespaces claim one folder: they are the same, or one is inside the
+// other, with the case of the letters ignored, as the namespace check of the compiler compares them
+// (ST-SUP-UC01-R02). A namespace that only starts with the same letters, such as internal/storefront beside
+// internal/store, does not overlap.
+func NamespacesOverlap(first, second string) bool {
+	a, b := strings.ToLower(first), strings.ToLower(second)
+	return a != "" && b != "" && (a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/"))
+}
+
+// NamespaceClaims gives a fault for each other component of the components whose output namespace overlaps the
+// namespace of the component name, naming both components and both namespaces (ST-SUP-UC01-R02).
+func NamespaceClaims(name string, components map[string]*Component) []string {
+	component := components[name]
+	if component == nil {
+		return nil
+	}
+	var faults []string
+	for _, other := range slices.Sorted(maps.Keys(components)) {
+		if other != name && components[other] != nil && NamespacesOverlap(component.OutputNamespace, components[other].OutputNamespace) {
+			faults = append(faults, fmt.Sprintf("the component %s claims the output namespace %s, and the component %s already claims %s, which overlaps it", name, component.OutputNamespace, other, components[other].OutputNamespace))
+		}
+	}
+	return faults
+}
+
+// checkSourceClaims refuses two components of two sources of one composition whose output namespaces overlap,
+// naming both components, both namespaces and both registries (ST-SUP-UC01-R02). Inside one source, the overlaps
+// of components that are never active together, such as the providers of one port, are left to the namespace check
+// of the compiler, which refuses an overlap inside one service.
+func (r *Registry) checkSourceClaims(sources []Source, owner map[string]int) error {
+	names := slices.Sorted(maps.Keys(r.components))
+	for i, name := range names {
+		for _, other := range names[:i] {
+			first, second := owner["components/"+other], owner["components/"+name]
+			if first == second || !NamespacesOverlap(r.components[name].OutputNamespace, r.components[other].OutputNamespace) {
+				continue
+			}
+			if first > second {
+				name, other, first, second = other, name, second, first
+			}
+			return fmt.Errorf("the component %s of the registry %s claims the output namespace %s, and the component %s of the registry %s already claims %s, which overlaps it; one namespace is claimed by one component of the active registry, so rename the namespace of %s",
+				name, sources[second].Name, r.components[name].OutputNamespace, other, sources[first].Name, r.components[other].OutputNamespace, name)
+		}
+	}
+	return nil
+}

@@ -133,6 +133,21 @@ type InputFault struct {
 
 func (f *InputFault) Error() string { return f.Message }
 
+// Reads are the inputs that a generator reads: the settings of its component's config schema, the ports and the
+// slots, each by its name (ST-SUP-UC01-R01).
+type Reads struct {
+	Settings []string
+	Ports    []string
+	Slots    []string
+}
+
+// ReadsDeclarer states, before the generator runs, the inputs that it reads with the template data of its
+// component's folder, so that stego registry add and release refuse a read that the component does not declare
+// before any file is rendered (ST-SUP-UC01-R01). It must not render or write anything.
+type ReadsDeclarer interface {
+	Reads(templates map[string][]byte) (Reads, error)
+}
+
 // InputProvider declares source files before generation. The compiler reads
 // each file once and checks its snapshot again before it applies output.
 type InputProvider interface {
@@ -143,6 +158,12 @@ type InputProvider interface {
 type Context struct {
 	// Inputs contains compiler-read, project-relative source files.
 	Inputs map[string][]byte
+
+	// Templates is the template data of the component's folder in the registry: each file under its templates
+	// folder, by its path in the component's folder, such as templates/store.go.tmpl. The generator code is in the
+	// stego binary, selected by the component's name; a generator whose templates are compiled in reads none
+	// (decision of 2026-12-01 on the registry authoring commands). Generators must not change it.
+	Templates map[string][]byte
 
 	// Conventions from the archetype (layout, error handling, logging, etc.).
 	Conventions types.Convention

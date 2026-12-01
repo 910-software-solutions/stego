@@ -110,7 +110,7 @@ func captureRegistryBounded(dir string, keepData bool, byteLimit int64, fileLimi
 				if !info.Mode().IsRegular() {
 					return fmt.Errorf("registry input must be a regular file: %s", relative)
 				}
-				if extension := path.Ext(relative); extension != ".yaml" && extension != ".proto" && !exampleFile(relative) {
+				if extension := path.Ext(relative); extension != ".yaml" && extension != ".proto" && !exampleFile(relative) && !templateFile(relative) {
 					continue
 				}
 				if len(snapshot.files) >= fileLimit {

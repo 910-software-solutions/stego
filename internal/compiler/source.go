@@ -49,6 +49,11 @@ func loadCompilationSource(input ReconcilerInput) (*compilationSource, error) {
 		}
 		return nil, &RegistryLoadError{err: err}
 	}
+	// A component whose emitted code moved under its released version is refused before any check of the
+	// declaration (ST-SUP-UC01-R03).
+	if err := registry.CheckReleases(reg, input.Generators); err != nil {
+		return nil, &RegistryLoadError{err: err}
+	}
 	return &compilationSource{ServiceData: data, Service: service, Undeclared: undeclared, Registry: reg}, nil
 }
 

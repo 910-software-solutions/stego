@@ -1,0 +1,354 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The registry authoring commands stego registry add and stego registry release (ST-SUP-UC01), in the compiled-in
+// generator model (decision of 2026-12-01): a component's folder holds its declaration, its template data and its
+// contracts, and its generator code is in the stego binary, selected by its name. The tests run the test build of
+// stego (the build tag stegotesthook), which holds the generator of each fixture component of ST-SUP-TD01: a template
+// generator that renders the folder's templates and appends the component's name to the file
+// STEGO_TEST_GENERATOR_MARKER names each time it runs (cmd/stego/registry_fixture_hook.go).
+
+// storeTemplate is the template data of store-a: one file that varies with the entity, the module, the package and
+// its setting enabled.
+const storeTemplate = "package {{service}}\n\n// Store keeps the rows of {{entity}}; enabled: {{setting \"enabled\"}}.\nconst Module = \"{{module}}\"\n"
+
+// authoringFixture is the common registry of ST-SUP-TD01 in a Git checkout, with store-a added by stego registry add
+// at 1.0.0 and committed, and the file of the generator marker.
+type authoringFixture struct {
+	root, commit, marker string
+}
+
+func newAuthoringFixture(t *testing.T) *authoringFixture {
+	t.Helper()
+	files := commonRegistryFiles()
+	files["components/store-a/templates/store.go.tmpl"] = storeTemplate
+	f := &authoringFixture{marker: filepath.Join(t.TempDir(), "generator-marker")}
+	f.root, _ = registryRepository(t, "common-registry", files)
+	f.run(t, f.root, nil, "registry", "add", "components/store-a").accepted(t)
+	f.commit = commitRegistry(t, f.root, nil)
+	if err := os.Remove(f.marker); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// run runs the test build of stego in a folder, with STEGO_REGISTRY unset unless env sets it and the generator
+// marker set.
+func (f *authoringFixture) run(t *testing.T, folder string, env []string, args ...string) composeRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, stegoHookBinary(t), args...)
+	command.Dir = folder
+	command.Env = stegoEnv(append([]string{"XDG_CACHE_HOME=" + filepath.Join(filepath.Dir(f.marker), "cache"), "STEGO_REGISTRY=",
+		"STEGO_TEST_GENERATOR_MARKER=" + f.marker, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}, env...)...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	err := command.Run()
+	return composeRun{stdout: stdout.String(), stderr: stderr.String(), err: err}
+}
+
+// add runs stego registry add on the folder of a component in the checkout.
+func (f *authoringFixture) add(t *testing.T, name string) composeRun {
+	t.Helper()
+	return f.run(t, f.root, nil, "registry", "add", filepath.Join("components", name))
+}
+
+// release runs stego registry release in the checkout.
+func (f *authoringFixture) release(t *testing.T, name, version string) composeRun {
+	t.Helper()
+	return f.run(t, f.root, nil, "registry", "release", name, "--version", version)
+}
+
+// put writes files into the checkout, removing each whose content is empty, without a commit.
+func (f *authoringFixture) put(t *testing.T, files map[string]string) {
+	t.Helper()
+	for name, data := range files {
+		target := filepath.Join(f.root, filepath.FromSlash(name))
+		if data == "" {
+			if err := os.RemoveAll(target); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// state is a digest of the path, the mode and the bytes of each file of the checkout outside .git.
+func (f *authoringFixture) state(t *testing.T) string {
+	t.Helper()
+	sum := sha256.New()
+	err := filepath.WalkDir(f.root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && entry.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		sum.Write([]byte(name + "\x00" + info.Mode().String() + "\x00"))
+		if !entry.IsDir() {
+			data, err := os.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			sum.Write(data)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// ran reports whether a generator ran since the marker was last removed.
+func (f *authoringFixture) ran(t *testing.T) bool {
+	t.Helper()
+	_, err := os.Stat(f.marker)
+	return err == nil
+}
+
+// refusedUnchanged runs one command, and fails the test unless it was refused naming every word and not one of
+// absent, wrote nothing to the checkout and ran no generator when noRun is set.
+func (f *authoringFixture) refusedUnchanged(t *testing.T, noRun bool, absent []string, command func() composeRun, words ...string) composeRun {
+	t.Helper()
+	_ = os.Remove(f.marker)
+	before := f.state(t)
+	run := command()
+	run.refused(t, words...)
+	for _, word := range absent {
+		if strings.Contains(run.stderr, word) {
+			t.Fatalf("the refusal names %q, which it must not:\n%s", word, run.stderr)
+		}
+	}
+	if after := f.state(t); after != before {
+		t.Fatalf("the refused run changed the registry checkout:\n%s", run.stderr)
+	}
+	if noRun && f.ran(t) {
+		t.Fatalf("a generator ran before the refusal:\n%s", run.stderr)
+	}
+	return run
+}
+
+// newAComponent is the declaration of new-a of ST-SUP-TD01 restated: it provides new-port and requires store-port,
+// with the setting enabled, its namespace internal/newa and a full architecture role; each change replaces or
+// removes one part, by the part's first line, with "" to remove it.
+func newAComponent(name, namespace string, changes map[string]string) string {
+	parts := []string{
+		"kind: component",
+		"environment: []",
+		"name: " + name,
+		"version: 1.0.0",
+		"stage: ga",
+		"output_namespace: " + namespace,
+		"config:\n  enabled:\n    type: bool",
+		"requires: [store-port]",
+		"provides: [new-port]",
+		"slots: []",
+		"architecture:\n  layer: handler\n  flow: Serves the test.\n  ports:\n    new-port: inbound\n    store-port: outbound",
+	}
+	var kept []string
+	for _, part := range parts {
+		key, _, _ := strings.Cut(part, ":")
+		if replacement, changed := changes[key]; changed {
+			part = replacement
+		}
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(kept, "\n") + "\n"
+}
+
+// newATemplate is the template data of new-a: it reads the setting enabled and the port store-port.
+const newATemplate = "package {{service}}\n\n// Handler of {{entity}} on {{port \"store-port\"}}; enabled: {{setting \"enabled\"}}.\nconst Module = \"{{module}}\"\n"
+
+// putNewA writes the folder of a component like new-a into the checkout, with its template data.
+func (f *authoringFixture) putNewA(t *testing.T, name, namespace string, changes map[string]string, template string) {
+	t.Helper()
+	f.put(t, map[string]string{
+		"components/" + name + "/component.yaml":      newAComponent(name, namespace, changes),
+		"components/" + name + "/templates/a.go.tmpl": template,
+	})
+}
+
+func TestRegistryAdd(t *testing.T) {
+	t.Run("ST-SUP-UC01-R01-T01 A component with no config schema is refused, and its generator does not run", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putNewA(t, "new-a", "internal/newa", map[string]string{"config": ""}, newATemplate)
+		f.refusedUnchanged(t, true, nil, func() composeRun { return f.add(t, "new-a") }, "new-a", "config schema", "missing")
+	})
+	t.Run("ST-SUP-UC01-R01-T02 A component whose generator reads a setting, a port or a slot that it does not declare is refused before any file is written", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		for _, read := range []struct{ template, word string }{
+			{newATemplate + "// retries: {{setting \"retries\"}}\n", "the setting retries"},
+			{newATemplate + "// cache: {{port \"cache-port\"}}\n", "the port cache-port"},
+			{newATemplate + "// {{slot \"after_save\"}}\n", "the slot after_save"},
+		} {
+			f.putNewA(t, "new-a", "internal/newa", nil, read.template)
+			f.refusedUnchanged(t, true, nil, func() composeRun { return f.add(t, "new-a") }, "new-a", read.word)
+		}
+	})
+	t.Run("ST-SUP-UC01-R01-T03 A component that declares its config schema, its ports and its slots is accepted", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putNewA(t, "new-a", "internal/newa", nil, newATemplate)
+		output := f.add(t, "new-a").accepted(t)
+		if !strings.Contains(output, "Accepted the component new-a at version 1.0.0") {
+			t.Fatalf("add does not name new-a and 1.0.0 as accepted:\n%s", output)
+		}
+		if _, err := os.Stat(filepath.Join(f.root, "components", "new-a", "releases.yaml")); err != nil {
+			t.Fatalf("add recorded no release of new-a: %v", err)
+		}
+	})
+	t.Run("ST-SUP-UC01-R02-T01 A component whose namespace another component claims is refused, naming both", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		for _, namespace := range []string{"internal/store", "Internal/Store", "internal/store/cache"} {
+			f.putNewA(t, "new-b", namespace, nil, newATemplate)
+			f.refusedUnchanged(t, true, nil, func() composeRun { return f.add(t, "new-b") }, "new-b", "store-a", "namespace "+namespace, "claims internal/store")
+		}
+	})
+	t.Run("ST-SUP-UC01-R02-T02 A namespace that only starts with the same letters as a claimed one is accepted", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putNewA(t, "new-b", "internal/storefront", nil, newATemplate)
+		if output := f.add(t, "new-b").accepted(t); !strings.Contains(output, "new-b") {
+			t.Fatalf("add does not name new-b:\n%s", output)
+		}
+	})
+	t.Run("ST-SUP-UC01-R05-T01 A component that states no architecture role is refused, naming the component", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putNewA(t, "new-a", "internal/newa", map[string]string{"architecture": ""}, newATemplate)
+		f.refusedUnchanged(t, true, nil, func() composeRun { return f.add(t, "new-a") }, "new-a", "architecture role")
+	})
+	t.Run("ST-SUP-UC01-R05-T02 A component whose role leaves out its layer, its part in a request flow or the side of one port is refused, naming the part", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		for _, role := range []struct{ architecture, word string }{
+			{"architecture:\n  flow: Serves the test.\n  ports:\n    new-port: inbound\n    store-port: outbound", "states no layer"},
+			{"architecture:\n  layer: handler\n  ports:\n    new-port: inbound\n    store-port: outbound", "part in a request flow"},
+			{"architecture:\n  layer: handler\n  flow: Serves the test.\n  ports:\n    new-port: inbound", "no side for the port store-port"},
+		} {
+			f.putNewA(t, "new-a", "internal/newa", map[string]string{"architecture": role.architecture}, newATemplate)
+			f.refusedUnchanged(t, true, nil, func() composeRun { return f.add(t, "new-a") }, "new-a", role.word)
+		}
+	})
+	t.Run("ST-SUP-UC01-R06-T01 Adding a component that emits a static file is refused, naming each static file", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.put(t, map[string]string{
+			"components/static-gen/component.yaml":         newAComponent("static-gen", "internal/static", nil),
+			"components/static-gen/templates/util.go.tmpl": "package util\n\nfunc Max(a, b int) int { return max(a, b) }\n",
+			"components/static-gen/templates/mod.go.tmpl":  "package {{service}}\n\nconst Path = \"{{module}}\"\n",
+			"components/static-gen/templates/var.go.tmpl":  newATemplate,
+		})
+		f.refusedUnchanged(t, false, []string{"internal/static/var.go"}, func() composeRun { return f.add(t, "static-gen") },
+			"static-gen", "internal/static/util.go", "internal/static/mod.go", "runtime library")
+	})
+	t.Run("ST-SUP-UC01-R07-T01 Adding a component whose schema marks a setting or a slot input as a bypass is refused, naming each marked one", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		bypass := func(name, mark string) map[string]string {
+			changes := map[string]string{
+				"config":       "config:\n  skip_authz:\n    type: bool\n" + mark + "  cache_ttl:\n    type: string",
+				"slots":        "slots:\n  - name: before_check\n    phase: before_store\n    operations: [create]\n    proto: stego.components.slots.BeforeCheck",
+				"architecture": "architecture:\n  layer: handler\n  flow: Serves the test.\n  ports:\n    new-port: inbound\n    store-port: outbound",
+			}
+			skip := "  bool skip_check = 2;" + map[bool]string{true: " // " + "stego:bypass", false: ""}[mark != ""] + "\n"
+			return map[string]string{
+				"components/" + name + "/component.yaml":           newAComponent(name, "internal/"+strings.ReplaceAll(name, "-", ""), changes),
+				"components/" + name + "/templates/a.go.tmpl":      "package {{service}}\n\n// {{entity}} {{setting \"cache_ttl\"}} {{slot \"before_check\"}}\nconst Module = \"{{module}}\"\n",
+				"components/" + name + "/slots/before_check.proto": "syntax = \"proto3\";\n\npackage stego.components.slots;\n\nmessage BeforeCheckRequest {\n  string entity = 1;\n" + skip + "}\n\nmessage BeforeCheckResponse {}\n\nservice BeforeCheck {\n  rpc Check(BeforeCheckRequest) returns (BeforeCheckResponse);\n}\n",
+			}
+		}
+		f.put(t, bypass("bypass-a", "    bypass: true\n"))
+		f.refusedUnchanged(t, true, []string{"cache_ttl"}, func() composeRun { return f.add(t, "bypass-a") }, "bypass-a", "the setting skip_authz", "the input skip_check of the slot before_check")
+		if _, err := os.Stat(filepath.Join(f.root, "components", "bypass-a", "releases.yaml")); err == nil {
+			t.Fatal("the refused bypass-a has a release record")
+		}
+		f.put(t, bypass("plain-a", ""))
+		f.add(t, "plain-a").accepted(t)
+	})
+}
+
+func TestRegistryRelease(t *testing.T) {
+	changedStore := map[string]string{"components/store-a/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order.\n"}
+	t.Run("ST-SUP-UC01-R03-T01 A release whose emitted code changed under the old version is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.put(t, changedStore)
+		f.refusedUnchanged(t, false, nil, func() composeRun { return f.release(t, "store-a", "1.0.0") }, "store-a", "1.0.0", "internal/store/store.go", "changed")
+	})
+	t.Run("ST-SUP-UC01-R03-T02 A component whose emitted code changed without a new version is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		changed := commitRegistry(t, f.root, changedStore)
+		project := registryProject(t, "", "", pinned(f.root, changed))
+		putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
+		env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}
+		for _, args := range [][]string{{"registry", "compose"}, {"plan"}} {
+			f.run(t, project, env, args...).refused(t, "store-a 1.0.0 is released with other emitted code", "internal/store/store.go")
+		}
+		// The same project at the commit of the release composes.
+		accepted := registryProject(t, "", "", pinned(f.root, f.commit))
+		f.run(t, accepted, nil, "registry", "compose").accepted(t)
+	})
+	t.Run("ST-SUP-UC01-R03-T03 A release at a new version records the version", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.put(t, changedStore)
+		if output := f.release(t, "store-a", "1.1.0").accepted(t); !strings.Contains(output, "1.1.0") {
+			t.Fatalf("release does not name 1.1.0:\n%s", output)
+		}
+		inspect := f.run(t, f.root, []string{"STEGO_REGISTRY=" + f.root}, "registry", "inspect", "store-a").accepted(t)
+		if !strings.Contains(inspect, "Version:   1.1.0") {
+			t.Fatalf("inspect does not show 1.1.0:\n%s", inspect)
+		}
+		// The released code composes at 1.1.0.
+		released := commitRegistry(t, f.root, nil)
+		f.run(t, registryProject(t, "", "", pinned(f.root, released)), nil, "registry", "compose").accepted(t)
+	})
+	t.Run("ST-SUP-UC01-R06-T02 Releasing a version that adds a static file is refused, naming the file", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.put(t, map[string]string{"components/store-a/templates/version.go.tmpl": "package store\n\nconst Version = \"1.1.0\"\n"})
+		f.refusedUnchanged(t, false, []string{"internal/store/store.go"}, func() composeRun { return f.release(t, "store-a", "1.1.0") }, "store-a", "internal/store/version.go", "runtime library")
+	})
+	t.Run("ST-SUP-UC01-R07-T02 Releasing a version of a component that adds a bypass mark is refused, naming the marked setting", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		data, err := os.ReadFile(filepath.Join(f.root, "components", "store-a", "component.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.put(t, map[string]string{"components/store-a/component.yaml": strings.Replace(string(data), "    type: bool\n", "    type: bool\n    bypass: true\n", 1)})
+		f.refusedUnchanged(t, true, nil, func() composeRun { return f.release(t, "store-a", "1.1.0") }, "store-a", "1.1.0", "the setting enabled", "bypass")
+		if status := git(t, f.root, "status", "--porcelain", "components/store-a/releases.yaml"); status != "" {
+			t.Fatalf("the refused release changed the release record of store-a: %s", status)
+		}
+	})
+}
+
+func TestRegistryComposeClaims(t *testing.T) {
+	t.Run("ST-SUP-UC01-R02-T03 Two components in two sources that claim one namespace are refused, naming both", func(t *testing.T) {
+		f := newSupplyingFixture(t)
+		files := localRegistryFiles()
+		files["components/local-a/component.yaml"] = strings.Replace(files["components/local-a/component.yaml"], "output_namespace: internal/local", "output_namespace: internal/store", 1)
+		f.localSHA = commitRegistry(t, f.local, files)
+		registryProject(t, f.project, "", pinned(f.common, f.commonSHA), pinned(f.local, f.localSHA))
+		f.compose(t).refused(t, "local-a", "store-a", "internal/store", f.common, f.local)
+	})
+}

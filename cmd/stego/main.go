@@ -1094,6 +1094,10 @@ func runRegistry(args []string) error {
 		return runRegistryConsumers(args[1:], os.Stdout, os.Stderr)
 	case "sunsets":
 		return runRegistrySunsets(args[1:], os.Stdout, os.Stderr, time.Now())
+	case "add":
+		return runRegistryAdd(args[1:], os.Stdout, os.Stderr)
+	case "release":
+		return runRegistryRelease(args[1:], os.Stdout, os.Stderr)
 	case "--help", "-h":
 		printRegistryUsage()
 		return nil
@@ -1112,6 +1116,8 @@ func printRegistryUsage() {
 	fmt.Fprintln(os.Stderr, "  compose    Compose the pinned registry sources into the active set")
 	fmt.Fprintln(os.Stderr, "  consumers  List the recorded services that use a component")
 	fmt.Fprintln(os.Stderr, "  sunsets    List the recorded services that use a component past its sunset")
+	fmt.Fprintln(os.Stderr, "  add        Check a new component folder of a registry checkout and record its first version")
+	fmt.Fprintln(os.Stderr, "  release    Check a component of a registry checkout and record its new version")
 }
 
 // runRegistrySearch implements `stego registry search`.
@@ -1500,7 +1506,21 @@ func writeRequirements(service string, components []compiler.ComponentNeeds) (co
 	return compiler.RequirementsFiles{Requirements: files.Requirements, Reference: files.Reference}, nil
 }
 
+// testGenerators adds the generators of the fixture components to the generator table. It is nil in a product
+// build; a test build (the build tag stegotesthook) sets it (registry_fixture_hook.go).
+var testGenerators func(map[string]gen.Generator)
+
 func defaultGenerators() map[string]gen.Generator {
+	generators := productGenerators()
+	if testGenerators != nil {
+		testGenerators(generators)
+	}
+	return generators
+}
+
+// productGenerators is the generator table of the product: the generator code of each component of the shipped
+// registry, selected by the component's name.
+func productGenerators() map[string]gen.Generator {
 	return map[string]gen.Generator{
 		"rest-api":              &restapi.Generator{},
 		"browser-backend":       &browserbackend.Generator{},

@@ -35,6 +35,10 @@ func runRegistryCompose(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A component whose emitted code moved under its released version is refused (ST-SUP-UC01-R03).
+	if err := registry.CheckReleases(active, defaultGenerators()); err != nil {
+		return err
+	}
 	sources := active.Sources()
 	fmt.Fprintf(stdout, "Active registry: %d sources, content digest %s\n", len(sources), active.ContentHash())
 	for _, source := range sources {

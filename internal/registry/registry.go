@@ -211,6 +211,9 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		}
 		r.mixins[name] = item
 	}
+	if err := r.checkSourceClaims(sources, partOwner); err != nil {
+		return nil, err
+	}
 	if err := r.checkReadWith(); err != nil {
 		return nil, err
 	}
@@ -419,6 +422,29 @@ const exampleSuffix = ".tmpl"
 func exampleFile(name string) bool {
 	parts := strings.SplitN(name, "/", 4)
 	return len(parts) == 4 && parts[0] == "archetypes" && parts[2] == "example" && strings.HasSuffix(parts[3], exampleSuffix) && len(parts[3]) > len(exampleSuffix)
+}
+
+// templateFile tells whether a registry path is a file of a component's template data:
+// components/<name>/templates/<path>.tmpl (ST-SUP-EN09, decision of 2026-12-01 on the registry authoring commands).
+func templateFile(name string) bool {
+	parts := strings.SplitN(name, "/", 4)
+	return len(parts) == 4 && parts[0] == "components" && parts[2] == "templates" && strings.HasSuffix(parts[3], exampleSuffix) && len(parts[3]) > len(exampleSuffix)
+}
+
+// ComponentTemplates gives the template data of a component: each captured file under its templates folder, by its
+// path in the component's folder, such as templates/store.go.tmpl. A component with none gives nil.
+func (r *Registry) ComponentTemplates(name string) map[string][]byte {
+	prefix := "components/" + name + "/"
+	var templates map[string][]byte
+	for file, record := range r.source.files {
+		if strings.HasPrefix(file, prefix) && templateFile(file) {
+			if templates == nil {
+				templates = map[string][]byte{}
+			}
+			templates[strings.TrimPrefix(file, prefix)] = bytes.Clone(record.data)
+		}
+	}
+	return templates
 }
 
 // exampleFolders are the folders of a project that example content may write into, beside the declaration: the
