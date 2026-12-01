@@ -25,6 +25,10 @@ type Registry struct {
 	components map[string]*Component
 	mixins     map[string]*Mixin
 	sources    []SourceParts
+	// loaded is each source as it was loaded, and componentSource the index in loaded of the source that supplies
+	// each component, so that the release check reads a pinned source's history (ST-SUP-UC01-R03).
+	loaded          []Source
+	componentSource map[string]int
 }
 
 // Archetypes returns all loaded archetypes.
@@ -84,6 +88,9 @@ func LoadDirectories(dirs ...string) (*Registry, error) {
 type Source struct {
 	Name string
 	Dir  string
+	// Commit is the commit a source in version control is pinned at (a Git address or a vendored copy, whose
+	// folder is a checkout of that commit), and empty for a plain folder and for STEGO_REGISTRY.
+	Commit string
 }
 
 // partCategories are the folders whose children are parts of the registry:
@@ -134,7 +141,13 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		}
 	}
 	source.hash = registryDigest(source.files)
-	r := &Registry{source: source, captured: captured, archetypes: make(map[string]*Archetype), components: make(map[string]*Component), mixins: make(map[string]*Mixin)}
+	r := &Registry{source: source, captured: captured, archetypes: make(map[string]*Archetype), components: make(map[string]*Component), mixins: make(map[string]*Mixin),
+		loaded: slices.Clone(sources), componentSource: map[string]int{}}
+	for name, owner := range partOwner {
+		if path.Dir(name) == "components" {
+			r.componentSource[path.Base(name)] = owner
+		}
+	}
 	for i, src := range sources {
 		parts := SourceParts{Name: src.Name, Trust: TrustOf(i)}
 		for name, owner := range partOwner {

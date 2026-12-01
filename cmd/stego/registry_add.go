@@ -13,7 +13,8 @@ import (
 // runRegistryAdd implements `stego registry add <component folder>` (ST-SUP-CLI07). The folder is
 // components/<name> of a registry checkout; it holds the component's declaration, its template data and its
 // contracts, and its generator code is in this binary, selected by the component's name. It loads the checkout,
-// so that the registry's own checks run, calls registry.CheckAdd (ST-SUP-CMD01-H), and on acceptance writes the
+// so that the registry's own checks run, calls registry.CheckAdd (ST-SUP-CMD01-H), prints each warning (such as a
+// generator whose reads were not checked) to stderr, and on acceptance writes the
 // release record of the component's first version into its folder and prints the component and its version. A
 // refused component leaves the checkout unchanged.
 func runRegistryAdd(args []string, stdout, stderr io.Writer) error {
@@ -40,11 +41,14 @@ func runRegistryAdd(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("stego registry add refuses the component %s: %w", name, err)
 	}
-	record, err := registry.CheckAdd(reg, name, defaultGenerators())
+	record, warnings, err := registry.CheckAdd(reg, name, defaultGenerators())
+	for _, warning := range warnings {
+		fmt.Fprintln(stderr, warning)
+	}
 	if err != nil {
 		return err
 	}
-	if err := registry.WriteRelease(root, record); err != nil {
+	if err := registry.WriteRelease(reg, root, record); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Accepted the component %s at version %s; its release record is %s\n", name, record.Releases[0].Version, filepath.Join("components", name, registry.ReleaseFile))

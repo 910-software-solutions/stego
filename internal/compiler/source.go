@@ -38,7 +38,15 @@ func loadCompilationSource(input ReconcilerInput) (*compilationSource, error) {
 	if len(dirs) == 0 {
 		dirs = []string{input.RegistryDir}
 	}
-	reg, err := registry.LoadDirectories(dirs...)
+	// Each source keeps the commit it is pinned at, so that the release check reads its history (ST-SUP-UC01-R03).
+	sources := make([]registry.Source, len(dirs))
+	for i, dir := range dirs {
+		sources[i] = registry.Source{Name: dir, Dir: dir}
+		if i < len(input.RegistryCommits) {
+			sources[i].Commit = input.RegistryCommits[i]
+		}
+	}
+	reg, err := registry.LoadSources(sources...)
 	if err != nil {
 		// A need is named as the service sees it, with the service name in place of {service} (ST-DLV-UC01-R02).
 		var refused *registry.NeedError

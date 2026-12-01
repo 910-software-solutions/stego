@@ -288,6 +288,31 @@ func TestRegistryAdd(t *testing.T) {
 		f.putFiles(t, bypass("plain-a", ""))
 		f.addComponent(t, "plain-a").accepted(t)
 	})
+	t.Run("ST-SUP-UC01-R01-T04 A component whose generator does not declare what it reads is accepted with a warning that its reads were not checked", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putNewA(t, "opaque-a", "internal/opaque", nil, newATemplate)
+		run := f.addComponent(t, "opaque-a")
+		run.accepted(t)
+		if !strings.Contains(run.stderr, "reads not checked") || !strings.Contains(run.stderr, "opaque-a") {
+			t.Fatalf("add gives no warning that the reads of opaque-a were not checked:\n%s", run.stderr)
+		}
+		f.putFiles(t, map[string]string{"components/opaque-a/templates/a.go.tmpl": newATemplate + "// Second release.\n"})
+		release := f.releaseComponent(t, "opaque-a", "1.1.0")
+		release.accepted(t)
+		if !strings.Contains(release.stderr, "reads not checked") || !strings.Contains(release.stderr, "opaque-a") {
+			t.Fatalf("release gives no warning that the reads of opaque-a were not checked:\n%s", release.stderr)
+		}
+		f.putNewA(t, "new-a", "internal/newa", nil, newATemplate)
+		declared := f.addComponent(t, "new-a")
+		declared.accepted(t)
+		if strings.Contains(declared.stderr, "reads not checked") {
+			t.Fatalf("add warns for new-a, whose generator declares its reads:\n%s", declared.stderr)
+		}
+	})
+	t.Run("ST-SUP-UC01-R01-T05 Adding a component that is added already is refused, naming its release record", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.refusedUnchanged(t, true, nil, func() composeRun { return f.addComponent(t, "store-a") }, "store-a", "added already", "releases.yaml", "1.0.0", "stego registry release")
+	})
 }
 
 func TestRegistryRelease(t *testing.T) {
@@ -340,6 +365,45 @@ func TestRegistryRelease(t *testing.T) {
 		if status := git(t, f.root, "status", "--porcelain", "components/store-a/releases.yaml"); status != "" {
 			t.Fatalf("the refused release changed the release record of store-a: %s", status)
 		}
+	})
+	t.Run("ST-SUP-UC01-R03-T04 A release at a version not later than the last, or at the version of an earlier release, is refused and leaves the record unchanged", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putFiles(t, changedStore)
+		f.releaseComponent(t, "store-a", "1.1.0").accepted(t)
+		f.putFiles(t, map[string]string{"components/store-a/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order of their key.\n"})
+		f.refusedUnchanged(t, false, nil, func() composeRun { return f.releaseComponent(t, "store-a", "1.0.5") }, "store-a", "1.0.5", "not later than 1.1.0")
+		f.refusedUnchanged(t, false, nil, func() composeRun { return f.releaseComponent(t, "store-a", "1.0.0") }, "store-a", "released at 1.0.0 already")
+	})
+	t.Run("ST-SUP-UC01-R03-T05 Add and release refuse a version with pre-release or build metadata", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		for _, version := range []string{"1.0.0-rc1", "1.0.0+b"} {
+			f.putNewA(t, "new-a", "internal/newa", map[string]string{"version": "version: " + version}, newATemplate)
+			f.refusedUnchanged(t, true, nil, func() composeRun { return f.addComponent(t, "new-a") }, "new-a", version, "major.minor.patch")
+		}
+		f.putFiles(t, map[string]string{"components/new-a": ""})
+		f.putFiles(t, changedStore)
+		for _, version := range []string{"1.1.0-rc1", "1.1.0+b"} {
+			f.refusedUnchanged(t, true, nil, func() composeRun { return f.releaseComponent(t, "store-a", version) }, "store-a", version, "major.minor.patch")
+		}
+	})
+	t.Run("ST-SUP-UC01-R03-T06 A pinned commit whose release record lost a released version or rewrote its digests is refused by compose and plan", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}
+		refusedAt := func(commit string, words ...string) {
+			t.Helper()
+			project := registryProject(t, "", "", pinned(f.root, commit))
+			putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
+			for _, args := range [][]string{{"registry", "compose"}, {"plan"}} {
+				f.runAuthoring(t, project, env, args...).refused(t, words...)
+			}
+		}
+		removed := commitRegistry(t, f.root, map[string]string{"components/store-a/releases.yaml": ""})
+		refusedAt(removed, "release record of the component store-a was removed", "1.0.0", f.commit)
+		// The template moves and add writes a new record at 1.0.0 with the new digests, as a hand edit would.
+		f.putFiles(t, changedStore)
+		f.addComponent(t, "store-a").accepted(t)
+		rewritten := commitRegistry(t, f.root, nil)
+		refusedAt(rewritten, "release record of the component store-a rewrote the digests of the version 1.0.0", "internal/store/store.go", f.commit)
 	})
 }
 
