@@ -135,18 +135,19 @@ func (e *QualityBarError) Error() string {
 	return "ga components that do not hold the quality bar at their current digest:\n  - " + strings.Join(e.Faults, "\n  - ")
 }
 
-// GABeforeTheBar lists each ga component that was ga before its registry kept quality evidence, by its name and
+// gaBeforeTheBar lists each ga component that was ga before its registry kept quality evidence, by its name and
 // its exact component digest (compiler.ComponentDigest): CheckQualityBars does not hold such a component to the bar
 // while it has no evidence and its current digest is the listed digest, so any change of the component holds it to
 // the bar (fix80e, sec-80e E5). The list is compiled into stego and changes only through a reviewed change of this
 // file; a registry holds no list of its own. It is empty: no registry that keeps evidence holds such a component yet
-// (recording the evidence of the shipped registry is a follow-up). A test build of stego may add entries
-// (cmd/stego/registry_fixture_hook.go).
-var GABeforeTheBar = map[string]string{}
+// (recording the evidence of the shipped registry is a follow-up). It is unexported and no product code writes it:
+// only a test build of stego adds entries, through AddGABeforeTheBar in ladder_testhook.go, which the build tag
+// stegotesthook compiles in (sec-80f G3).
+var gaBeforeTheBar = map[string]string{}
 
 // CheckQualityBars is the check of stego registry compose and stego plan (ST-SUP-UC05-R04, sec-80 F1): in each
 // source of the loaded registry that keeps quality evidence, every ga component holds the quality bar at its current
-// digest, which digest gives (compiler.ComponentDigest), as graduation to ga needs it, unless GABeforeTheBar lists it
+// digest, which digest gives (compiler.ComponentDigest), as graduation to ga needs it, unless gaBeforeTheBar lists it
 // at that digest and it has no evidence. So a stage of ga written by hand, and a ga component whose digest moved
 // since its evidence, are refused until the evidence is recorded at the current digest. A source keeps evidence when
 // it holds a folder evidence/ or, pinned at a commit, when any earlier commit held a file under evidence/, so
@@ -195,7 +196,7 @@ func CheckQualityBars(reg *Registry, digest func(name string) (string, error)) e
 		if err != nil {
 			return err
 		}
-		if excused, listed := GABeforeTheBar[name]; listed && excused == current && !evidenced[name] {
+		if excused, listed := gaBeforeTheBar[name]; listed && excused == current && !evidenced[name] {
 			continue
 		}
 		missing, err := qualityFaults(reg, component, current)

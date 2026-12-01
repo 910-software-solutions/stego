@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -959,6 +962,67 @@ func TestRegistryQualityBarHistory(t *testing.T) {
 		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
 		f.pinnedRefused(t, false, "the component store-a is ga and does not hold the quality bar", "the security review is missing")
 	})
+	t.Run("ST-SUP-UC05-R04-T22 A product build of stego ignores STEGO_TEST_GA_BEFORE_THE_BAR", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
+		f.recordQualityBar(t, "beta-x", []string{"beta-x-port"})
+		// The test build excuses the ga components of ST-SUP-TD01 through the variable.
+		f.pinnedRuns(t, true)[0].accepted(t)
+		project := registryProject(t, "", "", pinned(f.root, git(t, f.root, "rev-parse", "HEAD")))
+		command := exec.Command(stegoBinary(t), "registry", "compose")
+		command.Dir = project
+		command.Env = stegoEnv("XDG_CACHE_HOME="+f.cache, "STEGO_REGISTRY=", "STEGO_TEST_GA_BEFORE_THE_BAR="+f.gaBeforeTheBar, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		var stdout, stderr bytes.Buffer
+		command.Stdout, command.Stderr = &stdout, &stderr
+		err := command.Run()
+		run := composeRun{stdout: stdout.String(), stderr: stderr.String(), err: err}
+		run.refused(t, "the component store-a is ga and does not hold the quality bar")
+	})
+	t.Run("ST-SUP-UC05-R04-T23 A vendored copy that is a shallow clone is refused, naming the full clone it needs", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
+		pin := evidenceRemovedByHand(t, f)
+		f.vendoredRun(t, pin, nil, "--depth", "1").refused(t, "is a shallow clone", "vendor the registry with a full clone")
+	})
+	t.Run("ST-SUP-UC05-R04-T24 A replace ref or a graft in a vendored copy does not cut the history that is read", func(t *testing.T) {
+		f := newGraduationFixture(t, "beta-x-port")
+		f.excuseGABeforeTheBar(t)
+		pin := evidenceRemovedByHand(t, f)
+		// The pinned commit is shown with no parent: by a replace ref, then by .git/info/grafts.
+		f.vendoredRun(t, pin, func(vendored string) { git(t, vendored, "replace", "--graft", pin) }).refused(t, "the component beta-x is ga and does not hold the quality bar")
+		f.vendoredRun(t, pin, func(vendored string) {
+			if err := os.WriteFile(filepath.Join(vendored, ".git", "info", "grafts"), []byte(pin+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}).refused(t, "the component beta-x is ga and does not hold the quality bar")
+	})
+}
+
+// evidenceRemovedByHand commits evidence/retired.yaml, then removes evidence/ and sets beta-x to ga by hand, and gives
+// the last commit: a source that held evidence and must stay held to the bar (sec-80b B1).
+func evidenceRemovedByHand(t *testing.T, f *authoringFixture) string {
+	t.Helper()
+	commitRegistry(t, f.root, map[string]string{"evidence/retired.yaml": "kind: evidence\ncomponent: retired\nrecords: []\n"})
+	f.putFiles(t, map[string]string{"evidence": ""})
+	f.stageByHand(t)
+	return commitRegistry(t, f.root, nil)
+}
+
+// vendoredRun runs stego registry compose in a project that vendors a clone of the checkout at pin, made with the
+// clone arguments given and changed by prepare when it is not nil.
+func (f *authoringFixture) vendoredRun(t *testing.T, pin string, prepare func(vendored string), cloneArgs ...string) composeRun {
+	t.Helper()
+	project := registryProject(t, "", "", registrySource{url: "https://unreachable.invalid/common.git", ref: pin, vendor: "vendor/common"})
+	vendored := filepath.Join(project, "vendor", "common")
+	if output, err := exec.Command("git", slices.Concat([]string{"clone", "-q"}, cloneArgs, []string{"file://" + f.root, vendored})...).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v\n%s", err, output)
+	}
+	git(t, vendored, "checkout", "-q", "--detach", pin)
+	if prepare != nil {
+		prepare(vendored)
+	}
+	putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
+	return f.runAuthoring(t, project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}, "registry", "compose")
 }
 
 func TestRegistryGraduatePutBack(t *testing.T) {

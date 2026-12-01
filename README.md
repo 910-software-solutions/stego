@@ -1219,8 +1219,11 @@ that keeps evidence to the same bar:
 - Evidence is append-only across the commits of a pinned source, and counts only
   from the source that supplies the component.
 - A registry cannot excuse a component from the bar. The only excuse is the list
-  compiled into stego (`registry.GABeforeTheBar`), which names a component and its
-  exact digest; any change of the component holds it to the bar. The list is empty.
+  compiled into stego (`gaBeforeTheBar` in `internal/registry/ladder.go`), which names
+  a component and its exact digest; any change of the component holds it to the bar.
+  The list is empty.
+- A pinned source must hold its full history: a vendored copy that is a shallow clone
+  is refused (vendor with a full clone), and replace refs and grafts are ignored.
 - A plain registry folder or `STEGO_REGISTRY` has no history, so only the files it
   holds now are checked.
 

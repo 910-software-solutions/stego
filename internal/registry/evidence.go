@@ -494,6 +494,33 @@ func parseHistoryLog(log []byte, statuses bool) []historyEntry {
 	return entries
 }
 
+// historyGit gives a function that runs git in the folder of a pinned source to read its history, naming what is read
+// in a refusal. Replace refs and a graft file are ignored (GIT_NO_REPLACE_OBJECTS=1, GIT_GRAFT_FILE=/dev/null), so
+// neither rewrites the history that is read, and a shallow repository is refused, since its history is cut at its
+// shallow commits and would hold none of the earlier versions the checks compare with (sec-80f G1).
+func historyGit(source Source, what string) (func(args ...string) ([]byte, error), error) {
+	gitCommand := func(args ...string) ([]byte, error) {
+		command := exec.Command("git", append([]string{"-c", "log.showSignature=false"}, args...)...)
+		command.Dir = source.Dir
+		command.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE="+os.DevNull)
+		var stderr bytes.Buffer
+		command.Stderr = &stderr
+		output, err := command.Output()
+		if err != nil {
+			return nil, fmt.Errorf("registry source %s: reading the history of its %s: git %s: %v: %s", source.Name, what, args[0], err, strings.TrimSpace(stderr.String()))
+		}
+		return output, nil
+	}
+	shallow, err := gitCommand("rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(shallow)) == "true" {
+		return nil, fmt.Errorf("registry source %s is a shallow clone, so its history, which the checks of its evidence, ports and release records read, is cut; vendor the registry with a full clone (git fetch --unshallow in the vendored copy)", source.Name)
+	}
+	return gitCommand, nil
+}
+
 // sourceHistory reads, from the history of the commit a source is pinned at, each version of each file under the
 // folders at each commit that added or changed it, newest first. Rename detection is off (--no-renames), so a
 // version that arrived by a rename or a copy is read as added (sec-80b B3). Every parent of a merge is followed
@@ -501,16 +528,9 @@ func parseHistoryLog(log []byte, statuses bool) []historyEntry {
 // (git merge -s ours) nor a file that a merge adds by itself hides a version (sec-80c C1). The log is read with -z,
 // so a path that git would quote, such as one with a byte above 0x7f, is read as it is (sec-80e E3).
 func sourceHistory(source Source, folders ...string) ([]historyFile, error) {
-	gitCommand := func(args ...string) ([]byte, error) {
-		command := exec.Command("git", append([]string{"-c", "log.showSignature=false"}, args...)...)
-		command.Dir = source.Dir
-		var stderr bytes.Buffer
-		command.Stderr = &stderr
-		output, err := command.Output()
-		if err != nil {
-			return nil, fmt.Errorf("registry source %s: reading the history of its evidence and ports: git %s: %v: %s", source.Name, args[0], err, strings.TrimSpace(stderr.String()))
-		}
-		return output, nil
+	gitCommand, err := historyGit(source, "evidence and ports")
+	if err != nil {
+		return nil, err
 	}
 	log, err := gitCommand(append([]string{"log", "-z", "--relative", "--no-renames", "--full-history", "-m", "--format=commit %H", "--name-status", "--diff-filter=AMT", source.Commit, "--"}, folders...)...)
 	if err != nil {

@@ -37,10 +37,11 @@ func init() {
 		generators[opaqueComponent] = &opaqueGenerator{inner: templateGenerator{name: opaqueComponent}}
 	}
 	// STEGO_TEST_GA_BEFORE_THE_BAR adds entries to the compiled-in list of the ga components of before the quality
-	// bar, as a reviewed change of registry.GABeforeTheBar would: name=digest, separated by commas (fix80e).
+	// bar, as a reviewed change of ladder.go would: name=digest, separated by commas (fix80e). A product build does
+	// not compile this file, so it ignores the variable (sec-80f G3).
 	for _, entry := range strings.Split(os.Getenv("STEGO_TEST_GA_BEFORE_THE_BAR"), ",") {
 		if name, digest, found := strings.Cut(entry, "="); found {
-			registry.GABeforeTheBar[name] = digest
+			registry.AddGABeforeTheBar(name, digest)
 		}
 	}
 }

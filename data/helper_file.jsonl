@@ -59,6 +59,7 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
 {"record_id":"ST-SUP-CMD01-H","file":"cmd/stego/registry_fixture_hook.go"}
+{"record_id":"ST-SUP-CMD05-H","file":"internal/registry/ladder_testhook.go"}
 {"record_id":"ST-SUP-RC01-G20","file":"internal/generator/postgresadapter/invariants.go"}
 {"record_id":"ST-SUP-RC01-G20","file":"internal/generator/postgresadapter/runtime_access.go.tmpl"}
 {"record_id":"ST-SUP-RC01-G20","file":"internal/generator/postgresadapter/sealed_columns.go"}
