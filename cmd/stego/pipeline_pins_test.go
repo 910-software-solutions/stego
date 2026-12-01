@@ -64,8 +64,10 @@ func pinsOfCIFile(t *testing.T, dir, provider string) delivery.PipelinePins {
 	return pipeline.Pins
 }
 
-// projectListing gives each file of the project folder, .git aside, with the digest of its content, so a changed,
-// added or removed file is seen whether git tracks it or not.
+// projectListing gives each entry of the project folder, .git included, with its type, its mode bits and, for a
+// regular file, the digest of its content, so a file or a folder written, changed, removed or made executable is
+// seen, whether git tracks it or not, a hook planted in .git/hooks included. Only .git/index and .git/logs, which a
+// git command may refresh, are left out.
 func projectListing(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	listing := map[string]string{}
@@ -73,25 +75,99 @@ func projectListing(t *testing.T, dir string) map[string]string {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && entry.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		data, err := os.ReadFile(path)
+		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(data)
-		rel, _ := filepath.Rel(dir, path)
-		listing[rel] = hex.EncodeToString(sum[:])
+		rel = filepath.ToSlash(rel)
+		if rel == ".git/index" {
+			return nil
+		}
+		if rel == ".git/logs" {
+			return filepath.SkipDir
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		described := info.Mode().String()
+		switch {
+		case info.Mode().IsRegular():
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(data)
+			described += " " + hex.EncodeToString(sum[:])
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			described += " -> " + target
+		}
+		listing[rel] = described
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return listing
+}
+
+// pinVariants are the spellings of a declaration that tries to set a pinned reference or the trusted signer of the
+// CI file: the field of the record (key) in other cases, flow style, an escaped key, the names the CI file uses, a
+// pipelines map as the registry states it, the field at the top level or inside ci, through an anchor and a merge
+// key, under a plain anchor, in a repeated delivery key and in a second YAML document. Each gives the text after the
+// declaration of ST-DLV-TD01 for the CI provider, the acceptance of the ci-pipeline component included.
+func pinVariants(key, escaped string, aliases []string) []struct {
+	name   string
+	stanza func(provider, value string) string
+} {
+	type variant = struct {
+		name   string
+		stanza func(provider, value string) string
+	}
+	block := func(field string) func(provider, value string) string {
+		return func(provider, value string) string {
+			return "delivery:\n  ci: " + provider + "\n  " + field + ": \"" + value + "\"\n" + pipelineAcceptance
+		}
+	}
+	variants := []variant{
+		{"delivery." + key, block(key)},
+		{"title case", block(strings.ToUpper(key[:1]) + key[1:])},
+		{"upper case", block(strings.ToUpper(key))},
+		{"escaped key", block(`"` + escaped + `"`)},
+	}
+	for _, alias := range aliases {
+		variants = append(variants, variant{alias, block(alias)})
+	}
+	return append(variants,
+		variant{"flow style", func(provider, value string) string {
+			return "delivery: {ci: " + provider + ", " + key + ": \"" + value + "\"}\n" + pipelineAcceptance
+		}},
+		variant{"pipelines map", func(provider, value string) string {
+			return "delivery:\n  ci: " + provider + "\n  pipelines:\n    " + provider + ": {" + key + ": \"" + value + "\"}\n" + pipelineAcceptance
+		}},
+		variant{"top level", func(provider, value string) string {
+			return "delivery:\n  ci: " + provider + "\n" + key + ": \"" + value + "\"\n" + pipelineAcceptance
+		}},
+		variant{"inside ci", func(provider, value string) string {
+			return "delivery:\n  ci: {provider: " + provider + ", " + key + ": \"" + value + "\"}\n" + pipelineAcceptance
+		}},
+		variant{"anchor and merge key", func(provider, value string) string {
+			return "x-pins: &pins\n  " + key + ": \"" + value + "\"\ndelivery:\n  <<: *pins\n  ci: " + provider + "\n" + pipelineAcceptance
+		}},
+		variant{"plain anchor", func(provider, value string) string {
+			return "delivery: &stanza\n  ci: " + provider + "\n  " + key + ": \"" + value + "\"\n" + pipelineAcceptance
+		}},
+		variant{"repeated delivery key", func(provider, value string) string {
+			return "delivery:\n  ci: " + provider + "\n" + pipelineAcceptance + "delivery:\n  ci: " + provider + "\n  " + key + ": \"" + value + "\"\n"
+		}},
+		variant{"second document", func(provider, value string) string {
+			return "delivery:\n  ci: " + provider + "\n" + pipelineAcceptance + "---\ndelivery:\n  ci: " + provider + "\n  " + key + ": \"" + value + "\"\n"
+		}},
+	)
 }
 
 func TestPipelinePinsFromRegistry(t *testing.T) {
@@ -108,7 +184,9 @@ func TestPipelinePinsFromRegistry(t *testing.T) {
 				delivery.PipelinePins{Pipeline: otherPipeline, Checks: otherChecks, Signer: otherSigner},
 				delivery.PipelinePins{Pipeline: otherBundle, Checks: otherChecksBundle, Signer: otherChainsKey}},
 		} {
-			env := requirementsEnv(registry.dir)
+			// Variables that name a pin or a signer are no input of apply: the CI file keeps the registry's pins.
+			env := append(requirementsEnv(registry.dir), "STEGO_PIPELINE="+otherPipeline, "STEGO_CHECKS="+otherChecks, "STEGO_SIGNER="+otherSigner,
+				"STEGO_TRUSTED_SIGNER="+otherSigner, "STEGO_PIPELINE_PINS="+otherBundle, "TRUSTED_SIGNER="+otherChainsKey)
 			for _, provider := range []struct {
 				name string
 				want delivery.PipelinePins
@@ -122,41 +200,44 @@ func TestPipelinePinsFromRegistry(t *testing.T) {
 		}
 	})
 
-	// A declaration that sets a pipeline reference or a trusted signer is refused by the strict decoder of the
-	// delivery stanza, which has no field for either, naming the path; apply then writes nothing.
-	refused := func(t *testing.T, field, value string) {
+	// A declaration that sets a pipeline reference or a trusted signer is refused, whatever its spelling: the strict
+	// decoder of the delivery stanza has no field for either and the YAML reader refuses anchors, merge keys,
+	// repeated keys and a second document. Apply then changes nothing in the project folder.
+	refused := func(t *testing.T, key, escaped string, aliases []string, value string) {
 		t.Helper()
 		env := requirementsEnv(pipelineRegistry(t))
-		for _, provider := range []string{delivery.GitHubActions, delivery.Konflux} {
-			dir := deliveryProject(t, "delivery:\n  ci: "+provider+"\n  "+field+": \""+value+"\"\n"+pipelineAcceptance)
-			before := projectListing(t, dir)
-			stdout, stderr, err := runInProject(t, dir, env, "apply")
-			if err == nil {
-				t.Fatalf("%s: stego apply accepts a declaration that sets delivery.%s:\n%s", provider, field, stdout)
-			}
-			// The strict decoder says a field that the declaration does not declare is unknown, with its whole path.
-			if printed := stdout + stderr; !strings.Contains(printed, `unknown field "delivery.`+field+`"`) {
-				t.Errorf("%s: stego apply refuses delivery.%s with %q, want the path delivery.%s named as an unknown field", provider, field, printed, field)
-			}
-			after := projectListing(t, dir)
-			for file, sum := range after {
-				if before[file] != sum {
-					t.Errorf("%s: stego apply changed or wrote %s", provider, file)
+		for _, variant := range pinVariants(key, escaped, aliases) {
+			for _, provider := range []string{delivery.GitHubActions, delivery.Konflux} {
+				dir := deliveryProject(t, variant.stanza(provider, value))
+				before := projectListing(t, dir)
+				stdout, stderr, err := runInProject(t, dir, env, "apply")
+				if err == nil {
+					t.Errorf("%s, %s: stego apply accepts the declaration:\n%s", variant.name, provider, stdout)
 				}
-			}
-			for file := range before {
-				if _, held := after[file]; !held {
-					t.Errorf("%s: stego apply removed %s", provider, file)
+				// The record's own spelling is refused by its path, as a field the declaration does not declare.
+				if printed := stdout + stderr; variant.name == "delivery."+key && !strings.Contains(printed, `unknown field "delivery.`+key+`"`) {
+					t.Errorf("%s: stego apply refuses delivery.%s with %q, want the path delivery.%s named as an unknown field", provider, key, printed, key)
+				}
+				after := projectListing(t, dir)
+				for entry, described := range after {
+					if before[entry] != described {
+						t.Errorf("%s, %s: the refused apply wrote or changed %s (%s, was %q)", variant.name, provider, entry, described, before[entry])
+					}
+				}
+				for entry := range before {
+					if _, held := after[entry]; !held {
+						t.Errorf("%s, %s: the refused apply removed %s", variant.name, provider, entry)
+					}
 				}
 			}
 		}
 	}
 
 	t.Run("ST-DLV-UC04-R01-T02 A declaration that sets a pipeline reference is refused, naming the path", func(t *testing.T) {
-		refused(t, "pipeline", otherPipeline)
+		refused(t, "pipeline", `pip\u0065line`, nil, otherPipeline)
 	})
 
 	t.Run("ST-DLV-UC04-R01-T03 A declaration that sets a trusted signer is refused, naming the path", func(t *testing.T) {
-		refused(t, "signer", otherSigner)
+		refused(t, "signer", `sig\u006eer`, []string{"trusted_signer", "trusted-signer"}, otherSigner)
 	})
 }

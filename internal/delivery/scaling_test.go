@@ -2,12 +2,11 @@ package delivery
 
 import (
 	"bytes"
+	"io"
 	"maps"
 	"path"
-	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -23,31 +22,14 @@ var scalingKinds = []string{"HorizontalPodAutoscaler", "ScaledObject", "ScaledJo
 // scalingGroups are the API groups of those objects.
 var scalingGroups = []string{"autoscaling/", "keda.sh/"}
 
-// writeScalingBase writes the base of the service orders of ST-DLV-TD02 with the modes. WriteBase takes the bounds of
-// the shutdown of the worker and controller modes as a sixth argument once ST-SUP-Q250 (a) is built (PR #90); this
-// helper gives it the bounds of the start configuration (20 s and 10 s) when the signature has it, so the test reads
-// the same base before and after that change.
+// writeScalingBase writes the base of the service orders of ST-DLV-TD02 with the modes and the bounds of the shutdown
+// that the start configuration gives (testShutdown), and reads it back with LoadBase.
 func writeScalingBase(t *testing.T, modes []string) Base {
 	t.Helper()
-	write := reflect.ValueOf(WriteBase)
-	args := []reflect.Value{reflect.ValueOf("orders"), reflect.ValueOf(testRelease), reflect.ValueOf(workerRequirements(t)),
-		reflect.ValueOf(healthCheckProbes), reflect.ValueOf(modes)}
-	for i := len(args); i < write.Type().NumIn(); i++ {
-		bound := reflect.New(write.Type().In(i)).Elem()
-		if bound.Kind() == reflect.Struct {
-			for field, value := range map[string]time.Duration{"DrainBound": 20 * time.Second, "LeaseRelease": 10 * time.Second} {
-				if f := bound.FieldByName(field); f.IsValid() && f.CanSet() {
-					f.Set(reflect.ValueOf(value))
-				}
-			}
-		}
-		args = append(args, bound)
-	}
-	out := write.Call(args)
-	if err, _ := out[len(out)-1].Interface().(error); err != nil {
+	base, _, err := WriteBase("orders", testRelease, workerRequirements(t), healthCheckProbes, modes, testShutdown)
+	if err != nil {
 		t.Fatalf("the modes %v: %v", modes, err)
 	}
-	base := out[0].Interface().(Base)
 	if _, err := LoadBase(base.Files); err != nil {
 		t.Fatalf("LoadBase refuses the base of the modes %v: %v", modes, err)
 	}
@@ -71,8 +53,11 @@ func TestKubernetesBaseScaling(t *testing.T) {
 				decoder := yaml.NewDecoder(bytes.NewReader(data))
 				for {
 					var resource map[string]any
-					if err := decoder.Decode(&resource); err != nil {
+					if err := decoder.Decode(&resource); err == io.EOF {
 						break
+					} else if err != nil {
+						// A document that is not a mapping would end the scan and hide the documents after it.
+						t.Fatalf("the modes %v: %s: %v", modes, file, err)
 					}
 					kind, _ := resource["kind"].(string)
 					if slices.Contains(scalingKinds, kind) {
