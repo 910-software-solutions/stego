@@ -1632,6 +1632,48 @@ such as `{ name: name, type: string, unique_composite: [team_id, name] }`. Then
 the conflict tells only of the rows under the parent of the write. A get query of a key that is not a UUID is a missing
 row: 404, or `NotFound` over gRPC, with no statement.
 
+### A declared invariant
+
+A rule across rows that the store keeps is a declared invariant under
+`invariants` of the service. From postgres-adapter 6.41.0 (archetypes 3.305.0,
+1.305.0) two kinds are emitted, each named by the invariant, such as
+`{ name: one_active_per_room, kind: unique, on: Booking, by: [room_id], where: status = 'active' }`
+and `{ name: within_budget, kind: sum_limit, on: Allocation.amount, parent: Budget.limit }`
+as items of `invariants`:
+
+- `unique` is a unique index of the tenant and the `by` fields, partial on
+  `where` when it has one. A `where` compares a text or enum field with a
+  quoted text, a bool field with `true` or `false`, or an integer field with a
+  whole number. A write that breaks it gets 409 `conflict` that names the `by`
+  fields, as a `unique_composite` does. Each `by` field is required: a unique
+  index does not compare rows with no value, so an optional `by` field is
+  refused. A whole number in `where` has no leading zero and is not `-0`.
+- `sum_limit` is a constraint trigger on the table of `on` (the entity and the
+  number field it sums). `parent` is the reference field or the referenced
+  entity, and the number field of its limit. The trigger locks the parent row
+  `FOR NO KEY UPDATE`, then reads the sum in a statement of its own, so two
+  writers of children of one parent take turns and the second sees the row of
+  the first. A fill that holds the parent from `GetForUpdate` does not
+  deadlock with it. A write that takes the sum over the limit gets 400
+  `invalid` that names the summed field. A second trigger on the parent table
+  refuses a change that lowers the limit under the sum: 400 `invalid` that
+  names the limit field. A limit that is null limits nothing, so make the
+  limit field required unless no limit is meant. The parent is another entity
+  that the tenant owns as it owns the child; a `shared` or `system` parent is
+  refused. The trigger checks under READ COMMITTED, the level of every
+  generated transaction; in a transaction of another level it gives a
+  serialization failure (SQLSTATE 40001), which the runtime retries as a
+  conflict.
+
+The kind `no_overlap` is accepted by checking and refused by generation until
+a generator emits it (decision ST-SUP-Q246): state the rule as a slot binding
+at `before_create` and `before_update` for now. An invariant over an entity
+that a schema change of the declaration changes is refused too: declare it in
+a release with no change of that entity. The name of an invariant is no
+column, CHECK or foreign key name of a table it is on. Add an invariant to an entity that a
+release already holds only with a schema step: the release check refuses a
+new index or trigger on a table of the base.
+
 ### Outage answers
 
 When the authorization provider does not answer in the decision time limit,

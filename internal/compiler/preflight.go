@@ -143,6 +143,13 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	if input.CheckOnly && unbuiltSchemaChanges(svcDecl) != nil {
 		schemaChanges, schemaHistory = nil, nil
 	}
+	// Checking takes a declared invariant on its form alone (ST-DECL-INV30); the fields that its emission needs and
+	// the kinds that a generator emits are for generation (ST-STD-TXN-R17), so a run that only checks gives the
+	// generators none.
+	invariants := svcDecl.Invariants
+	if input.CheckOnly {
+		invariants = nil
+	}
 	// A renamed field keeps its API name, the name before its first rename, and is stored in the column of its
 	// declared name (ST-GEN-UC12-R04).
 	entities, dropped, err := storedEntities(svcDecl, schemaChanges)
@@ -162,6 +169,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			Collections:     collections,
 			SchemaChanges:   schemaChanges,
 			SchemaHistory:   schemaHistory,
+			Invariants:      invariants,
 			SlotBindings:    svcDecl.Slots,
 			Observations:    svcDecl.Observations,
 			Emitters:        declaredEmitters(svcDecl),
@@ -399,18 +407,30 @@ func declaredDestinations(svcDecl *types.ServiceDeclaration, componentNames []st
 	return out
 }
 
-// unemittedInvariants refuses, for generation, each declared invariant (ST-DECL-EN17): no generator emits one yet as the constraint of
-// the store that ST-STD-TXN-R17 names, so a generation that went on would give a service that does not enforce a
-// rule that checking accepted. The error names each invariant, its kind and its entity, and no file is written.
-func unemittedInvariants(invariants []types.DeclaredInvariant) error {
-	if len(invariants) == 0 {
-		return nil
-	}
-	names := make([]string, 0, len(invariants))
+// unemittedInvariants refuses, for generation, each declared invariant (ST-DECL-EN17) that no selected generator
+// emits as the constraint of the store that ST-STD-TXN-R17 names, so a generation that went on would give a service
+// that does not enforce a rule that checking accepted. From postgres-adapter 6.41.0 the adapter emits unique as a
+// partial unique index (ST-SUP-RC01-OC17) and sum_limit as a constraint trigger (ST-SUP-RC01-OC19); no_overlap is
+// not emitted yet, because the schema check of the runtime library takes no exclusion index over a range of two
+// fields on a table with row-level security, so it is refused, and so is every invariant of a service whose
+// components hold no postgres-adapter. The error names each invariant, its kind and its entity, and no file is
+// written.
+// postgresAdapter is the component that emits the declared invariants of the kinds it knows.
+const postgresAdapter = "postgres-adapter"
+
+func unemittedInvariants(invariants []types.DeclaredInvariant, components []string) error {
+	stored := slices.Contains(components, postgresAdapter)
+	var names []string
 	for _, invariant := range invariants {
+		if stored && (invariant.Kind == "unique" || invariant.Kind == "sum_limit") {
+			continue
+		}
 		names = append(names, fmt.Sprintf("%s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
 	}
-	return fmt.Errorf("no generator emits a declared invariant yet, so the service would not enforce %s; remove the invariants until a component emits them (ST-STD-TXN-R17)",
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("no generator of this service emits %s as a constraint of the store, so the service would not enforce it; postgres-adapter emits the kinds unique and sum_limit, and no_overlap stays a slot binding until a generator emits it (ST-STD-TXN-R17)",
 		strings.Join(names, ", "))
 }
 

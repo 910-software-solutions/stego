@@ -331,6 +331,9 @@ type tableModel struct {
 	// Secret, so the schema check of the release before takes no unique index of a later step on them
 	// (ST-SUP-RP15-LC01; security review of PR #484, L2).
 	secret []string
+	// invariants are the declared invariants on the entity of the table that the adapter emits after its indexes
+	// (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	invariants []invariantModel
 }
 
 // columnModel is one column: its name, its type, its NOT NULL, its DEFAULT clause, and its default as the schema
@@ -403,6 +406,10 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 	if err != nil {
 		return nil, err
 	}
+	invariants, err := invariantModels(ctx, owned, key)
+	if err != nil {
+		return nil, err
+	}
 	var models []tableModel
 	for _, entity := range ordered {
 		table := tableModel{name: tableName(entity.Name), entity: entity.Name, owned: owned[entity.Name]}
@@ -462,6 +469,7 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 				table.unique = append(table.unique, columns)
 			}
 		}
+		table.invariants = invariants[entity.Name]
 		models = append(models, table)
 	}
 	if err := checkNamesApart(models); err != nil {
@@ -523,6 +531,13 @@ func checkNamesApart(models []tableModel) error {
 				return err
 			}
 		}
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantUnique {
+				if err := claim(relations, invariant.name, "the index of the declared invariant "+invariant.name); err != nil {
+					return err
+				}
+			}
+		}
 		// The lower-case copy of a column with a prefix index is a column of the table too.
 		columns := map[string]string{}
 		for _, column := range table.columns {
@@ -531,6 +546,43 @@ func checkNamesApart(models []tableModel) error {
 		for _, column := range table.prefix {
 			if err := claim(columns, lowerName(column), "the lower-case copy of "+table.name+"."+column); err != nil {
 				return err
+			}
+		}
+	}
+	// A declared invariant names its index or its constraint trigger, and the command maps an error of the database
+	// to a field by that name or by the name of a column, so the name of an invariant is no column, CHECK or foreign
+	// key of a table it is on: of its entity, and for a sum_limit of the parent too (security review of PR #75, I2).
+	byTable := map[string]tableModel{}
+	for _, table := range models {
+		byTable[table.name] = table
+	}
+	for _, table := range models {
+		for _, invariant := range table.invariants {
+			on := []tableModel{table}
+			if invariant.kind == invariantSumLimit {
+				on = append(on, byTable[invariant.parentTable])
+			}
+			for _, t := range on {
+				names := map[string]string{primaryName(t.name): "the primary key"}
+				for _, column := range t.columns {
+					names[column.name] = "the column"
+				}
+				for _, check := range t.checks {
+					names[check.name] = "the CHECK"
+				}
+				for _, fk := range t.foreign {
+					names[fk.name] = "the foreign key"
+				}
+				for _, column := range t.prefix {
+					names[lowerName(column)] = "the lower-case copy column"
+				}
+				if t.owned {
+					names[TenantKeyName(t.name, t.lead[0])] = "the foreign key"
+				}
+				if part, ok := names[invariant.name]; ok {
+					return fmt.Errorf("declared invariant %s: its name is the name of %s %s of the table %s, and the database and the command name both by it; give the invariant another name",
+						invariant.name, part, invariant.name, t.name)
+				}
 			}
 		}
 	}
@@ -830,6 +882,10 @@ func indexSQL(table tableModel) string {
 	}
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))
+	}
+	// The declared invariants on the entity of the table (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	for _, invariant := range table.invariants {
+		out.WriteString(invariant.sql(table))
 	}
 	return out.String()
 }
