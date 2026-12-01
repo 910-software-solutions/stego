@@ -56,7 +56,8 @@ import (
 	"example.com/crud/out/slots"
 )
 
-// tablesSQL is the migration 001_initial of the PostgreSQL adapter for the declaration (ST-SUP-RC01-OC41).
+// tablesSQL is the migration 001_initial of the PostgreSQL adapter for the declaration (ST-SUP-RC01-OC41), then the
+// migration of each schema step: the add step of Invoice (ST-SUP-RC20-OC60).
 //
 //go:embed tables.sql
 var tablesSQL string
@@ -193,10 +194,12 @@ var tables = []string{"orders", "customers", "todos", "folders", "books", "setti
 // env is the running service: its database with the runtime role, its runtimes and its HTTP server.
 type env struct {
 	// ring is the key ring of the sealed secrets, which a check opens a stored secret with.
-	ring     *sealed.Ring
-	t        *testing.T
-	ctx      context.Context
-	admin    *sql.DB
+	ring  *sealed.Ring
+	t     *testing.T
+	ctx   context.Context
+	admin *sql.DB
+	// runtime is the pool of the runtime role, which row-level security holds (security review sec-73, M2).
+	runtime  *sql.DB
 	server   *httptest.Server
 	verifier *authn.Verifier
 	key      *authntest.Key
@@ -476,6 +479,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	runtimeDSN := u.String()
 	pool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
+	e.runtime = pool
 	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	maintainAudit(t, e.ctx, pool)
@@ -3522,6 +3526,106 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 		if r := list("folder_id = '" + one + "'"); r.status != http.StatusOK || sorted(memoIDs(t, r)...) != sorted(first, second) {
 			t.Errorf("the search of folder one among 20000 invoices answered %d, want 200 with the two invoices", r.status)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC60-T01 A prefix search of the generated service finds the rows by the start of a text field and uses its index", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		other := e.as("u-1", newTenant())
+		folder := e.create(a, "folders", "folder", `{"name":"f"}`)
+		otherFolder := e.create(other, "folders", "folder", `{"name":"g"}`)
+		alpha := e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"Alpha"}`)
+		alpine := e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"alpine"}`)
+		e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"beta"}`)
+		percent := e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"50%_off"}`)
+		e.create(a, "invoices", "invoice", `{"folder_id":"`+folder+`","number":"50Xoff"}`)
+		// A row of another tenant that the search would match is never listed.
+		e.create(other, "invoices", "invoice", `{"folder_id":"`+otherFolder+`","number":"Alfa"}`)
+		list := func(search string) reply {
+			return e.send(a, http.MethodGet, "/api/v1/invoices?search="+url.QueryEscape(search), "", "")
+		}
+		sorted := func(ids ...string) string {
+			slices.Sort(ids)
+			return strings.Join(ids, ",")
+		}
+		for _, c := range []struct {
+			search string
+			want   []string
+		}{
+			{"number ^= 'al'", []string{alpha, alpine}},
+			{"number ^= 'AL'", []string{alpha, alpine}},
+			{"number ^= 'alp' and folder_id = '" + folder + "'", []string{alpha, alpine}},
+			{"number ^= '50%_'", []string{percent}},
+			{"number ^= '50_'", nil},
+			{"number ^= 'lph'", nil},
+		} {
+			r := list(c.search)
+			if got := sorted(memoIDs(t, r)...); r.status != http.StatusOK || got != sorted(c.want...) {
+				t.Errorf("the search %s answered %d with %s, want 200 with %s", c.search, r.status, got, sorted(c.want...))
+			}
+		}
+		// Pages of one row give each row once.
+		var paged []string
+		next := ""
+		for range 5 {
+			r := e.send(a, http.MethodGet, "/api/v1/invoices?pageSize=1&search="+url.QueryEscape("number ^= 'al'")+next, "", "")
+			if r.status != http.StatusOK {
+				t.Fatalf("a page of the prefix search answered %d %s", r.status, r.body)
+			}
+			paged = append(paged, memoIDs(t, r)...)
+			cursor := r.member(t, "next")
+			if cursor == "" {
+				break
+			}
+			next = "&cursor=" + url.QueryEscape(cursor)
+		}
+		if sorted(paged...) != sorted(alpha, alpine) || len(paged) != 2 {
+			t.Errorf("the pages of one row of the prefix search gave %v, want %s", paged, sorted(alpha, alpine))
+		}
+		// A prefix on a ref, on a field that the entity does not declare, and with an empty text are 400 before any row.
+		for _, search := range []string{"folder_id ^= '" + folder[:4] + "'", "payer_id ^= 'a'", "number ^= ''", "total ^= 'a'"} {
+			if r := list(search); r.status != http.StatusBadRequest {
+				t.Errorf("the search %s answered %d %s, want 400", search, r.status, r.body)
+			}
+		}
+		// A string field in the search with no prefix index, the name of a folder, takes equality and not a prefix: a
+		// prefix search of it would read the rows of the tenant (security review sec-73, M1).
+		if r := e.send(a, http.MethodGet, "/api/v1/folders?search="+url.QueryEscape("name ^= 'f'"), "", ""); r.status != http.StatusBadRequest {
+			t.Errorf("a prefix search of the name of a folder, which has no prefix index, answered %d %s, want 400", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodGet, "/api/v1/folders?search="+url.QueryEscape("name = 'f'"), "", ""); r.status != http.StatusOK || len(memoIDs(t, r)) != 1 {
+			t.Errorf("an equal search of the name of a folder answered %d %s, want 200 with the folder", r.status, r.body)
+		}
+		// The statement of a prefix search uses the prefix index of number among 20000 invoices.
+		if _, err := e.admin.ExecContext(e.ctx, `INSERT INTO invoices (tenant_id, id, folder_id, number) SELECT $1, gen_random_uuid(), $2::uuid, 'x-' || g FROM generate_series(1, 20000) g`, a.tenant.ID(), folder); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
+			t.Fatal(err)
+		}
+		// The predicate is the one of the query runtime, a range of the lower-case copy of number, each name with its
+		// schema (security review sec-73, I1), explained on the runtime role's pool in a transaction of the tenant, so
+		// row-level security holds (sec-73, M2).
+		tx, err := tenant.Begin(e.ctx, e.runtime, a.tenant, &sql.TxOptions{ReadOnly: true})
+		must(t, err)
+		defer func() { _ = tx.Rollback() }()
+		rows, err := tx.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND number_lower OPERATOR(pg_catalog.>=) (pg_catalog.lower($2::pg_catalog.text) COLLATE pg_catalog."C")
+  AND number_lower OPERATOR(pg_catalog.<) ((pg_catalog.left(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), -1) OPERATOR(pg_catalog.||) pg_catalog.chr((pg_catalog.ascii(pg_catalog.right(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), 1)) OPERATOR(pg_catalog.+) (1 OPERATOR(pg_catalog.+) (pg_catalog.int4(pg_catalog.ascii(pg_catalog.right(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), 1)) OPERATOR(pg_catalog.=) 55295) OPERATOR(pg_catalog.*) 2048))))) COLLATE pg_catalog."C") ORDER BY id LIMIT 101`, a.tenant.ID(), "al")
+		must(t, err)
+		var plan strings.Builder
+		for rows.Next() {
+			var line string
+			must(t, rows.Scan(&line))
+			plan.WriteString(line + "\n")
+		}
+		must(t, rows.Err())
+		rows.Close()
+		if !strings.Contains(plan.String(), "invoices_number_prefix") || strings.Contains(plan.String(), "Seq Scan") {
+			t.Errorf("the plan of a prefix search of number on the runtime role's pool uses no prefix index:\n%s", plan.String())
+		}
+		if r := list("number ^= 'AL'"); r.status != http.StatusOK || sorted(memoIDs(t, r)...) != sorted(alpha, alpine) {
+			t.Errorf("the prefix search among 20000 invoices answered %d, want 200 with the two invoices", r.status)
 		}
 	})
 

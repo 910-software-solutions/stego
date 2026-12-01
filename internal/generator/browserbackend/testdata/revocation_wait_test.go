@@ -1,10 +1,12 @@
 package browser
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,8 +167,12 @@ func TestReadsOfANewObject(t *testing.T) {
 		const reads = 6
 		require(t, MaxReadsPerWait == reads, "the reads of one session for one revocation do not share one slot")
 		// Each read holds a permit of the API while it waits; past its share of the permits the proxy answers 503
-		// at once, as for any request.
-		permits := cap(f.backend.main.permits)
+		// at once, as for any request. The requests that wait on the API are at most half of its permits: a read past
+		// that limit is a request with no slot (security review of PR #63, L5). The reads of one slot keep a waiting
+		// place for each other free place of the wait pool (security review of PR #72, L7).
+		permits, waits := cap(f.backend.main.permits), cap(f.backend.main.waits)
+		limit := max(1, permits/2) - (waits - 1)
+		want := min(reads, permits, limit)
 		f.mu.Lock()
 		f.hold, f.held, f.revocationState = make(chan struct{}), make(chan struct{}, reads), "pending"
 		f.mu.Unlock()
@@ -178,7 +184,7 @@ func TestReadsOfANewObject(t *testing.T) {
 		}
 		// The relay makes the revocation complete once the reads wait at the API.
 		kept := 0
-		for timeout := time.After(10 * time.Second); kept < min(reads, permits); kept++ {
+		for timeout := time.After(10 * time.Second); kept < want; kept++ {
 			select {
 			case <-f.held:
 				continue
@@ -197,11 +203,12 @@ func TestReadsOfANewObject(t *testing.T) {
 			case w.Code == 201:
 				ok++
 			case w.Code == 503 && permits < reads:
+			case w.Code == 503 && w.Header().Get("Authz-Revocation") == "pending" && limit < reads:
 			default:
 				require(t, false, "a read of the new object answered "+strconv.Itoa(w.Code)+" "+w.Header().Get("Authz-Revocation")+" "+w.Body.String()+", want 201 after the relay")
 			}
 		}
-		require(t, kept == min(reads, permits) && ok == min(reads, permits), "the reads of one session for one revocation did not share one wait: "+strconv.Itoa(kept)+" waited and "+strconv.Itoa(ok)+" answered")
+		require(t, kept == want && ok >= want, "the reads of one session for one revocation did not share one wait: "+strconv.Itoa(kept)+" waited and "+strconv.Itoa(ok)+" answered")
 		f.mu.Lock()
 		f.hold, f.held, f.revocationState = nil, nil, ""
 		f.mu.Unlock()
@@ -218,6 +225,232 @@ func TestReadsOfANewObject(t *testing.T) {
 		require(t, <-done == 201, "the slot of the session was not given back")
 		f.mu.Lock()
 		f.hold, f.held, f.revocationState = nil, nil, ""
+		f.mu.Unlock()
+	})
+}
+
+// sendWaiting sends a read of the session that waits for the revocation after, and gives its answer, or nil and the
+// channel of its answer when the test API keeps it, as it keeps each request that the proxy sends to wait.
+func sendWaiting(t *testing.T, f *fixture, session *http.Cookie, after string) (*httptest.ResponseRecorder, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer <- send(f.backend, "GET", apiPrefix+"/records/record-1", "", []*http.Cookie{session}, http.Header{"Authz-Revocation-After": {after}})
+	}()
+	select {
+	case w := <-answer:
+		return w, nil
+	case <-f.held:
+		return nil, answer
+	case <-time.After(10 * time.Second):
+		t.Fatal("a waiting read got no answer and was not kept at the API")
+		return nil, nil
+	}
+}
+
+// requireNotSent requires that the request that what names, sent while f.paths had reads entries, sent only the one
+// state read of the revocation to the API, and never the read itself.
+func requireNotSent(t *testing.T, f *fixture, reads int, revocation, what string) {
+	t.Helper()
+	f.mu.Lock()
+	sent := append([]string(nil), f.paths[reads:]...)
+	f.mu.Unlock()
+	require(t, len(sent) == 1 && sent[0] == revocation, what+" was sent to the API, or the proxy did not read the state once: "+strings.Join(sent, " "))
+}
+
+// sendCancellable sends a read of the session that waits for the revocation after with a context that cancel ends,
+// and requires that the test API keeps it.
+func sendCancellable(t *testing.T, f *fixture, session *http.Cookie, after string) (context.CancelFunc, <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest("GET", origin+apiPrefix+"/records/record-1", nil).WithContext(ctx)
+		r.AddCookie(session)
+		r.Header.Set("Authz-Revocation-After", after)
+		w := httptest.NewRecorder()
+		f.backend.ServeHTTP(w, r)
+		answer <- w
+	}()
+	select {
+	case w := <-answer:
+		cancel()
+		require(t, false, "a waiting read that the test cancels later answered "+strconv.Itoa(w.Code)+" and was not kept at the API")
+	case <-f.held:
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("a waiting read got no answer and was not kept at the API")
+	}
+	return cancel, answer
+}
+
+func TestWaitingRequestsOfAnAPI(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC07-T05 The requests that wait on one API stay at most half of its permits, and a read past MaxReadsPerWait on one slot gets 503 revocation_pending and is never sent", func(t *testing.T) {
+		f := setup(t)
+		first, _ := login(t, f)
+		second, _ := login(t, f)
+		other, _ := login(t, f)
+		permits, waits := cap(f.backend.main.permits), cap(f.backend.main.waits)
+		limit := max(1, permits/2)
+		// The reads of one session for one revocation share one slot, so they keep a waiting place for each other
+		// free place of the wait pool (security review of PR #72, L7).
+		shared := limit - (waits - 1)
+		require(t, waits >= 2 && shared >= 2 && limit < MaxReadsPerWait, "the API of the fixture has no room to show the limit of its waiting requests")
+		f.mu.Lock()
+		f.hold, f.held, f.revocationState = make(chan struct{}), make(chan struct{}, 2*MaxReadsPerWait), "pending"
+		f.mu.Unlock()
+		var answers []<-chan *httptest.ResponseRecorder
+		// One session sends as many waiting reads for one revocation as the limit of the API. They wait until the
+		// waiting requests and the free places of the wait pool are at the limit; the others get 503 at once.
+		kept := 0
+		for range limit {
+			w, answer := sendWaiting(t, f, first, revocation)
+			if w == nil {
+				kept++
+				answers = append(answers, answer)
+				continue
+			}
+			requireRevocationPending(t, w, "pending", "a read of the session past the waiting places of its slot")
+		}
+		// While the wait pool has a place, a waiting read of another session gets it: the reads of the first session
+		// cannot take the whole limit of the API (security review of PR #72, L7).
+		w, answer := sendWaiting(t, f, second, revocation)
+		require(t, w == nil, "a waiting read of another session was refused while the wait pool had a place")
+		answers = append(answers, answer)
+		require(t, kept == shared, "the session kept "+strconv.Itoa(kept)+" waiting reads on its slot, want "+strconv.Itoa(shared))
+		// At the limit, a further read of the slot and a read of another session get 503 revocation_pending after one
+		// state read, and are never sent: the waiting requests cannot hold the permits of the other users (security
+		// review of PR #63, L5).
+		for _, test := range []struct {
+			session *http.Cookie
+			what    string
+		}{{first, "a read of the session past half of the permits"}, {second, "a read of another session past half of the permits"}} {
+			f.mu.Lock()
+			reads := len(f.paths)
+			f.mu.Unlock()
+			w, _ := sendWaiting(t, f, test.session, revocation)
+			require(t, w != nil, test.what+" was sent to the API to wait")
+			requireRevocationPending(t, w, "pending", test.what)
+			requireNotSent(t, f, reads, revocation, test.what)
+		}
+		// The other half of the permits stays for the requests that do not wait.
+		w = send(f.backend, "GET", apiPrefix+"/records/record-1", "", []*http.Cookie{other}, nil)
+		require(t, w.Code == 201, "the waiting requests took the permits of a read that does not wait")
+		close(f.hold)
+		for _, answer := range answers {
+			w := <-answer
+			require(t, w.Code == 201, "a waiting read did not get its answer")
+		}
+
+		// A waiting read that its client cancels gives its waiting place back: with the limit of waiting reads held
+		// and then cancelled, a new waiting read of another session waits at the API (security review of PR #72, L8).
+		f.mu.Lock()
+		f.hold = make(chan struct{})
+		f.mu.Unlock()
+		var cancels []context.CancelFunc
+		answers = nil
+		for _, session := range []*http.Cookie{first, second} {
+			for range limit {
+				if len(cancels) == shared && session == first || len(cancels) == limit {
+					break
+				}
+				cancel, answer := sendCancellable(t, f, session, revocation)
+				cancels, answers = append(cancels, cancel), append(answers, answer)
+			}
+		}
+		f.mu.Lock()
+		before := len(f.paths)
+		f.mu.Unlock()
+		w, _ = sendWaiting(t, f, other, revocation)
+		require(t, w != nil, "a read past the limit of waiting reads was sent to the API to wait")
+		requireRevocationPending(t, w, "pending", "a read past the limit of waiting reads")
+		requireNotSent(t, f, before, revocation, "a read past the limit of waiting reads")
+		for _, cancel := range cancels {
+			cancel()
+		}
+		for _, answer := range answers {
+			select {
+			case <-answer:
+			case <-time.After(10 * time.Second):
+				t.Fatal("a cancelled waiting read did not end")
+			}
+		}
+		w, answer = sendWaiting(t, f, other, revocation)
+		require(t, w == nil, "the cancelled waiting reads did not give their waiting places back: a new waiting read was refused")
+		close(f.hold)
+		require(t, (<-answer).Code == 201, "the waiting read after the cancelled ones did not get its answer")
+
+		// One slot holds at most MaxReadsPerWait reads: with permits and room for more waiting requests on the API, a
+		// further read of the session for the revocation gets 503 revocation_pending and is never sent (security
+		// review of PR #63, L6).
+		f.mu.Lock()
+		f.hold, f.held = make(chan struct{}), make(chan struct{}, 2*MaxReadsPerWait)
+		f.mu.Unlock()
+		f.backend.main.permits = make(chan struct{}, 2*MaxReadsPerWait+2)
+		f.backend.main.sessions.mu.Lock()
+		f.backend.main.sessions.limit = MaxReadsPerWait + waits
+		f.backend.main.sessions.mu.Unlock()
+		answers = nil
+		for i := range MaxReadsPerWait {
+			w, answer := sendWaiting(t, f, first, revocation)
+			require(t, w == nil, "waiting read "+strconv.Itoa(i+1)+" of the slot was not kept at the API")
+			answers = append(answers, answer)
+		}
+		f.mu.Lock()
+		reads := len(f.paths)
+		f.mu.Unlock()
+		w, _ = sendWaiting(t, f, first, revocation)
+		require(t, w != nil, "the read past MaxReadsPerWait on one slot was sent to the API to wait")
+		requireRevocationPending(t, w, "pending", "the read past MaxReadsPerWait on one slot")
+		requireNotSent(t, f, reads, revocation, "the read past MaxReadsPerWait on one slot")
+		close(f.hold)
+		for _, answer := range answers {
+			w := <-answer
+			require(t, w.Code == 201, "a waiting read of the slot did not get its answer")
+		}
+		f.mu.Lock()
+		f.hold, f.held, f.revocationState = nil, nil, ""
+		f.mu.Unlock()
+	})
+}
+
+func TestRevocationStateOfAnotherID(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC07-T06 A request with no slot whose state read answers for another revocation gets 503 revocation_pending unknown and is never sent", func(t *testing.T) {
+		f := setup(t)
+		active, _ := login(t, f)
+		f.mu.Lock()
+		f.hold, f.held, f.revocationState = make(chan struct{}), make(chan struct{}, 2), "complete"
+		f.mu.Unlock()
+		// The session holds its one slot with a read for the first revocation, so its read for the second revocation
+		// has no slot and the proxy reads the state of the second revocation.
+		w, first := sendWaiting(t, f, active, revocation)
+		require(t, w == nil, "the first waiting read was not kept at the API")
+		// A 200 complete for another revocation tells nothing of this one: unknown, never a read with wait=0
+		// (security review of PR #63, I6). The answer for its own id lets the read go on with wait=0.
+		for _, test := range []struct{ id, what string }{
+			{strings.TrimPrefix(revocation, "/authz/revocations/"), "a read whose state read answered complete for another revocation"},
+			{"", ""},
+		} {
+			f.mu.Lock()
+			f.revocationID = test.id
+			reads := len(f.paths)
+			f.mu.Unlock()
+			w, _ := sendWaiting(t, f, active, secondRevocation)
+			require(t, w != nil, "a read with no slot was sent to the API to wait")
+			if test.id != "" {
+				requireRevocationPending(t, w, "unknown", test.what)
+				requireNotSent(t, f, reads, secondRevocation, test.what)
+				continue
+			}
+			f.mu.Lock()
+			prefer := f.requests[len(f.requests)-1].Get("Prefer")
+			f.mu.Unlock()
+			require(t, w.Code == 201 && prefer == "wait=0", "a read with no slot of a complete revocation was refused or waited")
+		}
+		close(f.hold)
+		require(t, (<-first).Code == 201, "the first waiting read did not get its answer")
+		f.mu.Lock()
+		f.hold, f.held, f.revocationState, f.revocationID = nil, nil, "", ""
 		f.mu.Unlock()
 	})
 }
