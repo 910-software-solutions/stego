@@ -153,6 +153,7 @@ type Runtime struct {
 
 // declared are the settings of the verifier that the declaration states.
 var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, Header: declaredHeader, KeyFile: declaredKeyFile,
+	{{- if .KeyID}} KeyID: {{printf "%q" .KeyID}},{{end}}
 	RoleClaim: declaredRoleClaim, Component: declaredAuthComponent{{if .Discovery}}, Discovery: true, CAFile: declaredCAFile, SubjectClaim: declaredSubjectClaim,
 	Algorithms: []string{ {{- range $i, $a := .Algorithms}}{{if $i}}, {{end}}{{printf "%q" $a}}{{end -}} }{{if .AcceptIDToken}}, AcceptIDToken: true{{end}}{{end}}}
 

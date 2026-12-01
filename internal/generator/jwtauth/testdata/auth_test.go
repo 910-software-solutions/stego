@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -515,6 +516,78 @@ func TestDeclaredTrustWins(t *testing.T) {
 		for _, name := range []string{"STEGO_AUTH_ISSUER", "STEGO_AUTH_AUDIENCE"} {
 			if !strings.Contains(string(source), `declaredValue("`+name+`"`) || strings.Contains(string(source), `envOrDefault("`+name+`"`) {
 				t.Errorf("the emitted middleware does not take %s through declaredValue", name)
+			}
+		}
+	})
+}
+
+func TestDeclaredKeyID(t *testing.T) {
+	t.Run("ST-SUP-RC11-OC11-T02 The emitted verifier of a key file takes a token whatever its kid, and only the declared key_id when one is declared", func(t *testing.T) {
+		key, otherKey := keyForTest(t), keyForTest(t)
+		header := func(kid string) map[string]any {
+			if kid == "" {
+				return nil
+			}
+			return map[string]any{"kid": kid}
+		}
+		// With no key_id, the kid of a token is not compared: Keycloak and most issuers always send one.
+		open := verifierForTest(t, key)
+		for _, kid := range []string{"", "k1", "rotated-2026"} {
+			if _, err := open.Verify(signed(t, validClaims(), jwt.SigningMethodRS256, key, header(kid))); err != nil {
+				t.Errorf("with no key_id a token with the kid %q was refused: %v", kid, err)
+			}
+		}
+		if _, err := open.Verify(signed(t, validClaims(), jwt.SigningMethodRS256, otherKey, header("k1"))); err == nil {
+			t.Error("with no key_id a token of another key was accepted")
+		}
+		declared, err := NewVerifier(Config{Issuer: "https://issuer.example", Audience: "example-api", PublicKey: &key.PublicKey, KeyID: "declared-k7"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := declared.Verify(signed(t, validClaims(), jwt.SigningMethodRS256, key, header("declared-k7"))); err != nil {
+			t.Fatalf("a token with the declared kid was refused: %v", err)
+		}
+		expired := validClaims()
+		expired["exp"] = time.Now().Add(-time.Second).Unix()
+		for _, c := range []struct {
+			name, token string
+			named       bool
+		}{
+			{"another kid", signed(t, validClaims(), jwt.SigningMethodRS256, key, header("sent-k9")), true},
+			{"no kid", signed(t, validClaims(), jwt.SigningMethodRS256, key, nil), true},
+			{"a kid in another case", signed(t, validClaims(), jwt.SigningMethodRS256, key, header("DECLARED-K7")), true},
+			// Only a token that the key signed and that passes each other check learns the cause.
+			{"another key", signed(t, validClaims(), jwt.SigningMethodRS256, otherKey, header("sent-k9")), false},
+			{"an expired token", signed(t, expired, jwt.SigningMethodRS256, key, header("sent-k9")), false},
+			{"alg none", signed(t, validClaims(), jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, header("declared-k7")), false},
+		} {
+			id, err := declared.Verify(c.token)
+			if err == nil || !reflect.DeepEqual(id, Identity{}) {
+				t.Errorf("%s: accepted (%+v), want a refusal", c.name, id)
+				continue
+			}
+			if errors.Is(err, ErrKeyID) != c.named || strings.Contains(err.Error(), "k7") || strings.Contains(err.Error(), "k9") {
+				t.Errorf("%s: the refusal is %q, want the key ID cause %t and no key ID", c.name, err, c.named)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/orders/7", nil)
+			request.Header.Set("Authorization", "Bearer "+c.token)
+			recorder := httptest.NewRecorder()
+			declared.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Errorf("%s reached the handler", c.name) })).ServeHTTP(recorder, request)
+			var body map[string]any
+			if recorder.Code != http.StatusUnauthorized || json.Unmarshal(recorder.Body.Bytes(), &body) != nil {
+				t.Fatalf("%s: the answer is %d %s", c.name, recorder.Code, recorder.Body)
+			}
+			want := "invalid authentication token"
+			if c.named {
+				want = "the key ID of the token is not the declared key ID"
+			}
+			if body["detail"] != want || strings.Contains(recorder.Body.String(), "k7") {
+				t.Errorf("%s: the 401 body is %s, want the detail %q", c.name, recorder.Body, want)
+			}
+		}
+		for _, kid := range []string{strings.Repeat("k", 256), "k\n1", " k1", "k1 "} {
+			if _, err := NewVerifier(Config{Issuer: "https://issuer.example", Audience: "example-api", PublicKey: &key.PublicKey, KeyID: kid}); err == nil {
+				t.Errorf("the key ID %q was accepted", kid)
 			}
 		}
 	})

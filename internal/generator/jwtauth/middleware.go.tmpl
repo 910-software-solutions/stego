@@ -16,6 +16,7 @@ import (
     "strings"
     "strconv"
     "time"
+    "unicode"
     "unicode/utf8"
 
     "github.com/golang-jwt/jwt/v5"
@@ -53,13 +54,20 @@ type Config struct {
     Audience string
     PublicKey *rsa.PublicKey
     RolesClaim string
+    // KeyID, when it is not empty, is the one kid that a token must name (key_id). Empty: the kid is not compared.
+    KeyID string
 }
+
+// ErrKeyID is the refusal of a token that the key signed and that passes each other check, but whose kid is not
+// the declared key ID. Its text holds no key ID.
+var ErrKeyID = errors.New("the key ID of the token is not the declared key ID")
 
 // Verifier can be shared by HTTP and application transport adapters.
 type Verifier struct {
     parser *jwt.Parser
     key *rsa.PublicKey
     rolesPath []string
+    keyID string
 }
 
 type jwtClaims struct {
@@ -90,6 +98,9 @@ func NewVerifier(config Config) (*Verifier, error) {
     if key == nil || key.N == nil || key.N.Sign() <= 0 || key.N.BitLen() < 2048 || key.N.BitLen() > 8192 || key.N.Bit(0) == 0 || key.E != 65537 {
         return nil, errors.New("authentication requires a 2048 to 8192 bit RSA public key with exponent 65537")
     }
+    if len(config.KeyID) > 255 || strings.TrimSpace(config.KeyID) != config.KeyID || strings.IndexFunc(config.KeyID, unicode.IsControl) >= 0 || !utf8.ValidString(config.KeyID) {
+        return nil, errors.New("authentication key ID must be at most 255 bytes of text with no control character and no space at its ends")
+    }
     return &Verifier{
         parser: jwt.NewParser(
             jwt.WithValidMethods([]string{"RS256"}),
@@ -101,6 +112,7 @@ func NewVerifier(config Config) (*Verifier, error) {
         ),
         key: &rsa.PublicKey{N: new(big.Int).Set(key.N), E: key.E},
         rolesPath: rolesPath,
+        keyID: config.KeyID,
     }, nil
 }
 
@@ -135,6 +147,7 @@ func (v *Verifier) Verify(raw string) (Identity, error) {
         if err := checkJSONObject(data); err != nil { return Identity{}, err }
     }
     claims := new(jwtClaims)
+    undeclared := false
     token, err := v.parser.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
         if token.Method != jwt.SigningMethodRS256 {
             return nil, errors.New("unsupported signing algorithm")
@@ -147,6 +160,10 @@ func (v *Verifier) Verify(raw string) (Identity, error) {
                 return nil, errors.New("unsupported token header")
             }
         }
+        if v.keyID != "" {
+            kid, ok := token.Header["kid"].(string)
+            undeclared = !ok || kid != v.keyID
+        }
         return v.key, nil
     })
     if err != nil || token == nil || !token.Valid {
@@ -155,6 +172,9 @@ func (v *Verifier) Verify(raw string) (Identity, error) {
     if err := accessTokenOnly(parts[1]); err != nil { return Identity{}, err }
     roles, err := v.roles(parts[1])
     if err != nil { return Identity{}, err }
+    // The cause is named only for a token that the key signed and that passes each other check, so no caller
+    // finds the declared key ID by trial.
+    if undeclared { return Identity{}, ErrKeyID }
     return Identity{Issuer: claims.Issuer, UserID: claims.Subject, Role: claims.Role, Attributes: claims.Attributes,
         Username: claims.Username, Email: claims.Email, GivenName: claims.GivenName, FamilyName: claims.FamilyName, Roles: roles, ExpiresAt:claims.ExpiresAt.Time}, nil
 }
@@ -285,6 +305,10 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
             return
         }
         ctx, err := v.Authenticate(r.Context(), raw)
+        if errors.Is(err, ErrKeyID) {
+            writeAuthError(w, r, ErrKeyID.Error())
+            return
+        }
         if err != nil {
             writeAuthError(w, r, "invalid authentication token")
             return
@@ -343,6 +367,7 @@ func NewVerifierFromEnvironment() (*Verifier, error) {
         Audience: audience,
         PublicKey: key,
         RolesClaim: envOrDefault("STEGO_AUTH_ROLES_CLAIM", {{printf "%q" .RolesClaim}}),
+        KeyID: {{printf "%q" .KeyID}},
     })
     if err != nil { return nil, err }
     return verifier, nil

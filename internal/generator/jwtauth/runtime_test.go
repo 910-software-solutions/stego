@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -145,5 +146,29 @@ func TestAuthenticationTelemetryPeerValidation(t *testing.T) {
 		if _, _, err := new(Generator).Generate(ctx); err == nil {
 			t.Fatal("invalid telemetry peer accepted")
 		}
+	}
+}
+
+// TestKeyIDConfiguration: the key_id setting is bounded text, and the emitted verifier takes it as declared
+// (ST-SUP-RC11-OC11-T02 proves its behaviour in the generated module).
+func TestKeyIDConfiguration(t *testing.T) {
+	for _, value := range []any{42, nil, strings.Repeat("k", 256), "k\n1", " k1", "k1 "} {
+		if _, _, err := new(Generator).Generate(gen.Context{ComponentConfig: map[string]any{"key_id": value}}); err == nil {
+			t.Errorf("the key_id %q was accepted", value)
+		}
+	}
+	files, _, err := new(Generator).Generate(gen.Context{ComponentConfig: map[string]any{"key_id": "declared-k7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(files[0].Content), `KeyID:      "declared-k7"`) {
+		t.Errorf("the emitted verifier does not take the declared key_id:\n%s", files[0].Content)
+	}
+	plain, _, err := new(Generator).Generate(gen.Context{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plain[0].Content), `KeyID:      "",`) {
+		t.Error("the emitted verifier of no key_id does not state an empty key ID")
 	}
 }
