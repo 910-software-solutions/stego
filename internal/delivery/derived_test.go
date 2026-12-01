@@ -47,7 +47,7 @@ func TestBaseDerivesFromTheDeclaration(t *testing.T) {
 	t.Run("ST-DLV-INV08-T The Kubernetes base holds only what the declaration derives, with probes and default resources, and no environment value", func(t *testing.T) {
 		requirements := workerRequirements(t)
 		for _, modes := range [][]string{nil, {"api", "worker", "controller"}} {
-			first, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, modes)
+			first, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, modes, testShutdown)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +66,7 @@ func TestBaseDerivesFromTheDeclaration(t *testing.T) {
 			for name, value := range map[string]string{"PORT": "9443", "LOG_LEVEL": "debug", "STEGO_MODE": "worker", "KUBERNETES_NAMESPACE": "orders-prod", "HOSTNAME": "node-7.example"} {
 				t.Setenv(name, value)
 			}
-			second, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, modes)
+			second, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, modes, testShutdown)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +81,7 @@ func TestBaseDerivesFromTheDeclaration(t *testing.T) {
 				t.Fatal("the fixture does not state the egress payments")
 			}
 			without := slices.Concat(requirements[:at], requirements[at+1+end:])
-			third, _, err := WriteBase("orders", testRelease, without, healthCheckProbes, modes)
+			third, _, err := WriteBase("orders", testRelease, without, healthCheckProbes, modes, testShutdown)
 			if err != nil {
 				t.Fatal(err)
 			}
