@@ -378,7 +378,9 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	for _, file := range response.File {
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "pb", file.GetName()), Content: []byte(file.GetContent())})
 	}
-	runtimeFiles, err := renderFiles(ctx, struct{}{}, []templateSource{{"transport/runtime.go", runtimeSource}})
+	// The transport runtime of the runtime data path has no registration hook of the 1.x factory: only the generated
+	// servers register, and nothing calls a hook (ST-SUP-RC07-OC18).
+	runtimeFiles, err := renderFiles(ctx, struct{ Hooks bool }{false}, []templateSource{{"transport/runtime.go", runtimeSource}})
 	if err != nil {
 		return nil, nil, err
 	}

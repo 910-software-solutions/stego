@@ -24,3 +24,11 @@ GORM store, and its settings factory_package, watch_events, processes and
 response_mappings: STEGO no longer generates the GORM store
 (ST-SUP-RC20-OC39). The runtime supplies TLS, verified identity, request and
 stream limits, and shutdown.
+
+Version 2.7.0 removes the hooks of the 1.x registration factory from the
+emitted transport runtime: PrepareRegistrar, OnClose,
+SetCleanupObservations, ResourceVersion, SetResourceVersion,
+RetainedResourceRead and SetResourceState. No emitted code called them,
+because only the generated servers register (ST-SUP-RC07-OC18). The
+transport runtime of grpc-processes keeps them for its hand-written
+application.
