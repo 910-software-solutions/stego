@@ -282,6 +282,12 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 	run := exec.Command("go", append(args, "./check")...)
 	run.Dir, run.Env = project, localtest.GoEnv(append(localtest.PostgresEnv(t), "STEGO_TEST_MARKER_BEFORE="+string(before[1]))...)
 	output, _ := run.CombinedOutput()
+	return checkOutput(output)
+}
+
+// checkOutput reads the go test -json output of a generated module: the tests that passed by name, and the output
+// of each test and of the module.
+func checkOutput(output []byte) (map[string]bool, tableOutput) {
 	passed := map[string]bool{}
 	// The output of the module is collected in a local builder and kept as a string. A strings.Builder that holds
 	// text keeps its own address, which can be a stack address, so a copy of it in a value that the caller keeps

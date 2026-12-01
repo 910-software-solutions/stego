@@ -203,6 +203,11 @@ func TestBaseCompat(t *testing.T) {
 			"  - {id: user-priority-require, kind: require, entity: User, field: priority, fill_value: 0}\n",
 			"  - {change: user-priority-require, phase: expand}\n")
 		teamAdded := withChanges(addTeam(td01), teamAdd, teamAddExpand)
+		// Pool and Draw are entities that no schema change of the base touches, so the adapter emits an invariant over
+		// them.
+		seated := strings.Replace(td01, "entities:\n", "entities:\n  - name: Pool\n    fields:\n      - { name: seats, type: int64 }\n"+
+			"  - name: Draw\n    fields:\n      - { name: pool_id, type: ref, to: Pool }\n      - { name: amount, type: int64 }\n", 1)
+		withLimit := strings.TrimRight(seated, "\n") + "\ninvariants:\n  - {name: within_seats, kind: sum_limit, on: Draw.amount, parent: Pool.seats}\n"
 		cases := []struct{ name, base, head, says string }{
 			{"retype of an added field", added, strings.Replace(added, nickname, "      - { name: nickname, type: int64, optional: true }\n", 1), "changes the stored shape of User.nickname"},
 			{"added field made required with no default", added, strings.Replace(added, nickname, "      - { name: nickname, type: string }\n", 1), "changes the stored shape of User.nickname"},
@@ -215,6 +220,10 @@ func TestBaseCompat(t *testing.T) {
 			{"declared add of a unique field with a default", td01, withChanges(strings.Replace(td01, metadata, metadata+"      - { name: code, type: string, unique: true, default: x }\n", 1), "  - {id: add-user-code, kind: add, entity: User, field: code}\n", "  - {change: add-user-code, phase: expand}\n"), "both unique and a default"},
 			{"entity made versioned", td01, strings.Replace(td01, "  - name: User\n", "  - name: User\n    versioned: true\n", 1), "changes the table settings of User"},
 			{"base unique invariant removed", withInvariant, td01, "removes or changes the invariant user-email-org"},
+			// Security review of PR #75, I1: the fault names the invariant that the head adds or removes, not the
+			// collections.
+			{"sum_limit invariant added on base entities", seated, withLimit, "the head adds the invariant within_seats (sum_limit on Draw.amount); the migration emits a declared invariant in 001_initial of its table only"},
+			{"sum_limit invariant removed from base entities", withLimit, seated, "the head removes the invariant within_seats (sum_limit on Draw.amount); the migration emits a declared invariant in 001_initial of its table only"},
 			{"new unique change takes over a base invariant's name", withInvariant, withChanges(strings.Replace(withInvariant, "by: [email, org_id]", "by: [display_name]", 1), "  - {id: user-email-org-unique, kind: unique, entity: User, field: user-email-org}\n", "  - {change: user-email-org-unique, phase: expand}\n"), "names user-email-org, an invariant that the base declares"},
 			{"declared add of a field unique when live with a default", td01, withChanges(strings.Replace(td01, metadata, metadata+"      - { name: code, type: string, unique_when_live: true, default: x }\n", 1), "  - {id: add-user-code, kind: add, entity: User, field: code}\n", "  - {change: add-user-code, phase: expand}\n"), "both unique and a default"},
 			{"constraints of a base field changed with its type kept", td01, strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, max_length: 5, unique: true }", 1), "keeps its type"},

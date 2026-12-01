@@ -3,6 +3,15 @@ name: Dependency environment checks
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dependency-environment.yml'
+      - 'internal/appbuild/dependencies.go'
+      - 'internal/appbuild/dependencies_test.go'
+      - 'internal/compiler/transaction.go'
+      - 'internal/compiler/dependencies_test.go'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/dependency-environment.yml'
       - 'internal/appbuild/dependencies.go'
@@ -19,6 +28,7 @@ concurrency:
 
 jobs:
   dependencies:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     env:

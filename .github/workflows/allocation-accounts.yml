@@ -3,6 +3,21 @@ name: Allocation account identity
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - '.github/workflows/allocation-accounts.yml'
+      - 'internal/generator/kubernetesservice/allocation*'
+      - 'internal/generator/kubernetesservice/testdata/allocation_service_accounts_test.go'
+      - 'internal/generator/kubernetesservice/testdata/allocation_endpoint_renderer_test.go'
+      - 'registry/components/kubernetes-service/component.yaml'
+      - 'scripts/check-allocation-account-identity.py'
+      - 'scripts/test_allocation_account_identity.py'
+      - 'scripts/check-allocation-peer-bindings.py'
+      - 'scripts/test_allocation_peer_bindings.py'
+      - 'scripts/check-allocation-control-identity.py'
+      - 'scripts/test_allocation_control_identity.py'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/allocation-accounts.yml'
       - 'internal/generator/kubernetesservice/allocation*'
@@ -25,6 +40,7 @@ concurrency:
 
 jobs:
   identity:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:

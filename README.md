@@ -1183,6 +1183,8 @@ hand; see [Specification checks](#specification-checks).
 The environment file of `stego env check` has a schema that STEGO owns: see
 [docs/environment-file.md](docs/environment-file.md), with one example file.
 
+The standing check of the registry pin in `stego validate`, `stego plan` and `stego apply` reads the lifecycle records at the head of a git registry with git: each git call has the deadline `STEGO_GIT_TIMEOUT` (2m by default, at most 24h) and the whole read stops after four deadlines. git settings given in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, or `GIT_CONFIG_PARAMETERS`) are not used for this read; give the credentials of the registry through a credential helper in your global git config instead.
+
 ### What a release record proves
 
 `stego registry add` and `stego registry release` keep, in `releases.yaml` of the

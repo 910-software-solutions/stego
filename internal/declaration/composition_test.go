@@ -206,6 +206,8 @@ func TestDeclaredInvariants(t *testing.T) {
 			"done = null":                    "never matches",
 			"done <> null":                   "never matches",
 			"title != null":                  "never matches",
+			"title = 007":                    "",
+			"title = -0":                     "",
 		} {
 			invariant := "{name: unique_open_title, kind: unique, on: Todo, by: [title], where: \"" + where + "\"}"
 			faults := ruleFaults(td02Composition(t, "", "invariants:\n  - "+invariant+"\n"), "declared-invariant")

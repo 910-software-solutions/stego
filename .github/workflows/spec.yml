@@ -25,6 +25,7 @@ on:
       - 'scripts/test_*.py'
       - '.github/workflows/spec.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -42,6 +43,7 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: lathe check
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -50,6 +52,11 @@ jobs:
         with:
           path: stego
           persist-credentials: false
+      # Review first, then CI once: no workflow runs a job on a draft pull request or on a push to another branch
+      # than main, and every workflow a push to main runs also runs on a ready pull request.
+      - name: Check the workflow triggers
+        working-directory: stego
+        run: python3 -B scripts/check-workflow-triggers.py
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: Jared4Robertson/lathe

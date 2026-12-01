@@ -408,6 +408,31 @@ func TestRegistryRelease(t *testing.T) {
 		rewritten := commitRegistry(t, f.root, nil)
 		refusedAt(rewritten, "release record of the component store-a rewrote the digests of the version 1.0.0", "internal/store/store.go", f.commit)
 	})
+	t.Run("ST-SUP-UC01-R03-T09 A release record that arrived by git mv is compared too: a later rewrite of its digests is refused", func(t *testing.T) {
+		folder := t.TempDir()
+		files := commonRegistryFiles()
+		files["components/store-a/templates/store.go.tmpl"] = storeTemplate
+		f := &authoringFixture{marker: filepath.Join(folder, "generator-marker"), cache: filepath.Join(folder, "cache")}
+		f.root, _ = registryRepository(t, "common-registry", files)
+		// The record of 1.0.0 is written by add, kept under another name in one commit and moved into place with git mv
+		// in the next, so it never shows as added under releases.yaml unless renames are off.
+		f.addComponent(t, "store-a").accepted(t)
+		git(t, f.root, "add", "components/store-a/releases.yaml")
+		git(t, f.root, "mv", "components/store-a/releases.yaml", "components/store-a/held.yaml")
+		commitRegistry(t, f.root, nil)
+		git(t, f.root, "mv", "components/store-a/held.yaml", "components/store-a/releases.yaml")
+		moved := commitRegistry(t, f.root, nil)
+		if status := git(t, f.root, "show", "--format=", "--name-status", "-M", moved); !strings.HasPrefix(status, "R") {
+			t.Fatalf("the commit %s does not show the record as renamed: %s", moved, status)
+		}
+		// The template moves and add writes the record again at 1.0.0 with the new digests, as a hand edit would.
+		f.putFiles(t, changedStore)
+		f.putFiles(t, map[string]string{"components/store-a/releases.yaml": ""})
+		f.addComponent(t, "store-a").accepted(t)
+		rewritten := commitRegistry(t, f.root, nil)
+		project := registryProject(t, "", "", pinned(f.root, rewritten))
+		f.runAuthoring(t, project, nil, "registry", "compose").refused(t, "release record of the component store-a rewrote the digests of the version 1.0.0", "internal/store/store.go", moved)
+	})
 }
 
 func TestRegistryComposeClaims(t *testing.T) {

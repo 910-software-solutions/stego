@@ -87,7 +87,12 @@ name: postgres-adapter
 # definition, lower((field)::text) for a character varying column; the schema manifest names it by its definition. No
 # add step builds one, so no applied migration changes its body (ST-SUP-RC01-OC55, decision ST-SUP-Q244, security
 # review sec-73 H1 and M1). It needs runtime v0.220.0.
-version: 6.40.0
+# Version 6.41.0 (after 6.40.0 of fu run 24) emits the declared invariants of the kinds unique, as a partial unique
+# index named by the invariant, and sum_limit, as a constraint trigger named by the invariant that locks the parent row
+# FOR NO KEY UPDATE and then reads the sum (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19), each in the migration of the first
+# release of the table and in the schema manifest; it refuses every other kind, no_overlap too, naming the invariant and
+# the slot it belongs in (ST-SUP-RC01-OC20, decision ST-SUP-Q246).
+version: 6.41.0
 stage: ga
 output_namespace: internal/storage
 
