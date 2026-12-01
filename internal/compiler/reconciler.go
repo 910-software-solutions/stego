@@ -470,8 +470,8 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 		if err := unbuiltSchemaChanges(source.Service); err != nil {
 			return nil, err
 		}
-		// Checking accepts a declared invariant; generation refuses it until a generator emits it.
-		if err := unemittedInvariants(source.Service.Invariants); err != nil {
+		// Checking accepts a declared invariant; generation refuses one that no selected generator emits.
+		if err := unemittedInvariants(source.Service.Invariants, source.Resolved.Names); err != nil {
 			return nil, err
 		}
 		// Checking accepts an entity of kind ledger; generation refuses it until the service mounts the ledger.

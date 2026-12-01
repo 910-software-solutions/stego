@@ -1014,6 +1014,73 @@ func TestRPCRevocation(t *testing.T) {
 	})
 }
 
+func TestInvariantMapping(t *testing.T) {
+	// Security review of PR #75, L4: the runtime maps a check violation of the trigger of a sum_limit to an invalid
+	// write naming the field of Constraints (400), and a unique violation of the index of a unique invariant to a
+	// conflict naming the fields of Unique (409); without these entries both are internal errors or name no key.
+	room := types.Entity{Name: "Room", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString}}}
+	booking := types.Entity{Name: "Booking", Fields: []types.Field{{Name: "room_id", Type: types.FieldTypeRef, To: "Room"},
+		{Name: "status", Type: types.FieldTypeEnum, Values: []string{"active", "cancelled"}}}}
+	budget := types.Entity{Name: "Budget", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString}, {Name: "limit", Type: types.FieldTypeInt64}}}
+	allocation := types.Entity{Name: "Allocation", Fields: []types.Field{{Name: "budget_id", Type: types.FieldTypeRef, To: "Budget"}, {Name: "amount", Type: types.FieldTypeInt64}}}
+	entities := []types.Entity{room, booking, budget, allocation}
+	byName := map[string]types.Entity{}
+	for _, e := range entities {
+		byName[e.Name] = e
+	}
+	ctx := gen.Context{Entities: entities, Invariants: []types.DeclaredInvariant{
+		{Name: "one_active_per_room", Kind: "unique", On: "Booking", By: []string{"room_id"}, Where: "status = 'active'"},
+		{Name: "within_budget", Kind: "sum_limit", On: "Allocation.amount", Parent: "Budget.limit"},
+	}}
+	relations, err := SchemaRelations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func(e types.Entity) string {
+		t.Helper()
+		p, err := planEntity(e, byName, "tenant_id", relations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &writer{}
+		renderEntity(w, p, "tenant_id")
+		return w.String()
+	}
+	block := func(text, start string) string {
+		at := strings.Index(text, start)
+		if at < 0 {
+			return ""
+		}
+		end := strings.Index(text[at:], "\t},\n")
+		return text[at : at+end]
+	}
+	t.Run("ST-SUP-RC01-OC17-T04 The generated entity names the key of a unique invariant in Unique, so a second row in its scope is a conflict naming the key", func(t *testing.T) {
+		text := render(booking)
+		if unique := block(text, "Unique: map[string]string{"); !strings.Contains(unique, "\"one_active_per_room\": \"room_id\",") {
+			t.Errorf("Unique of Booking does not name one_active_per_room with its key room_id:\n%s", text)
+		}
+		if strings.Contains(block(text, "Constraints: map[string]string{"), "one_active_per_room") {
+			t.Errorf("Constraints of Booking names the index one_active_per_room:\n%s", text)
+		}
+	})
+	t.Run("ST-SUP-RC01-OC19-T08 The generated entities name the summed field and the limit of a sum_limit in Constraints, so a write that passes the limit is invalid naming the field", func(t *testing.T) {
+		for _, c := range []struct {
+			entity types.Entity
+			field  string
+		}{{allocation, "amount"}, {budget, "limit"}} {
+			text := render(c.entity)
+			if constraints := block(text, "Constraints: map[string]string{"); !strings.Contains(constraints, "\"within_budget\": \""+c.field+"\",") {
+				t.Errorf("Constraints of %s does not name within_budget with the field %s:\n%s", c.entity.Name, c.field, text)
+			}
+		}
+		for _, e := range []types.Entity{room, booking} {
+			if text := render(e); strings.Contains(text, "within_budget") {
+				t.Errorf("the entity %s names within_budget, which is not on its table:\n%s", e.Name, text)
+			}
+		}
+	})
+}
+
 func TestUniqueEmission(t *testing.T) {
 	t.Run("ST-SUP-RC32-OC22-T01 The generated entity names the declared fields of each unique index of its table", func(t *testing.T) {
 		member := types.Entity{Name: "Member", Fields: []types.Field{

@@ -230,7 +230,7 @@ When `response_format: envelope` is set in the archetype conventions, the `rest-
 - `pageSize` -- items per page (default: 100, max: 65500)
 - `orderBy` -- comma-separated, each entry is `field_name` or `field_name asc|desc` (default direction: asc). When omitted, the default sort is `created_time desc` (newest first).
 - `order` -- sort direction override: `asc` or `desc` (applied to `orderBy` field)
-- `search` -- TSL filter expression (see Open Questions)
+- `search` -- conditions `field = value` joined by `and`; `field ^= 'text'` matches the start of a public string field in the search in any case, and a `%` or `_` of the text matches only itself (decision ST-SUP-Q244)
 - `fields` -- sparse fieldset selection, comma-separated field names (`id` is always included even if not listed)
 
 **List response fields:**

@@ -157,6 +157,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, syncRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, relaxRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, uniqueRuntimeFaults(state.LastApplied, declaration, head)...)
+	check.Faults = append(check.Faults, indexRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
@@ -706,6 +707,32 @@ func droppedEntityFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	return faults
 }
 
+// invariantsMoved names the declared invariants on the entity, or on the parent of a sum_limit, that the head adds
+// to the base or removes from it, such as "adds the invariant within_budget (sum_limit on Allocation.amount)", or
+// gives "" when the head keeps them all.
+func invariantsMoved(base, head []types.DeclaredInvariant, entity string) string {
+	on := func(invariant types.DeclaredInvariant) bool {
+		name, _, _ := strings.Cut(invariant.On, ".")
+		parent, _, _ := strings.Cut(invariant.Parent, ".")
+		return name == entity || (invariant.Kind == "sum_limit" && strings.EqualFold(parent, entity))
+	}
+	named := func(list []types.DeclaredInvariant, invariant types.DeclaredInvariant) bool {
+		return slices.ContainsFunc(list, func(i types.DeclaredInvariant) bool { return i.Name == invariant.Name })
+	}
+	var parts []string
+	for _, invariant := range head {
+		if on(invariant) && !named(base, invariant) {
+			parts = append(parts, fmt.Sprintf("adds the invariant %s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
+		}
+	}
+	for _, invariant := range base {
+		if on(invariant) && !named(head, invariant) {
+			parts = append(parts, fmt.Sprintf("removes the invariant %s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
+		}
+	}
+	return strings.Join(parts, " and ")
+}
+
 // baselineOutput is what the postgres-adapter generator gives for the baselines of the base and of the head: the
 // tables of 001_initial and the digest of the schema marker (postgresadapter.Baseline).
 type baselineOutput struct {
@@ -713,6 +740,9 @@ type baselineOutput struct {
 	baseMarker, headMarker string
 	// headChanges are the schema changes of the head, by which a fault of a changed table names its cause.
 	headChanges []types.SchemaChange
+	// baseInvariants and headInvariants are the declared invariants of the base and of the head, by which a fault of
+	// changed indexes names an invariant that the head adds or removes (security review of PR #75, I1).
+	baseInvariants, headInvariants []types.DeclaredInvariant
 	// built is the baseline of the base as the generator of its release built it, when that is a postgres-adapter
 	// before PublicSearchVersion and the base writes sensitivity: public on a field: that generator gave no search
 	// index on such a field (decision ST-DECL-Q46 (a)).
@@ -778,10 +808,10 @@ func generatedBaselines(applied *AppliedState, base, head *types.ServiceDeclarat
 			}
 		}
 		return postgresadapter.Baseline(gen.Context{Entities: entities, Collections: gen.StoredCollections(service.Collections, service.SchemaChanges),
-			SchemaChanges: service.SchemaChanges, SchemaHistory: service.SchemaHistory, Tenancy: pooledTenancy(service, components),
+			SchemaChanges: service.SchemaChanges, SchemaHistory: service.SchemaHistory, Invariants: service.Invariants, Tenancy: pooledTenancy(service, components),
 			DroppedEntities: dropped, DroppedCollections: gen.StoredCollections(service.DroppedCollections, service.SchemaChanges), EntityOrder: service.EntityOrder, CollectionOrder: service.CollectionOrder})
 	}
-	out := &baselineOutput{headChanges: head.SchemaChanges}
+	out := &baselineOutput{headChanges: head.SchemaChanges, baseInvariants: base.Invariants, headInvariants: head.Invariants}
 	var err error
 	if out.base, out.baseMarker, err = baseline(base, baseComponents, false); err != nil {
 		return nil, false
@@ -838,6 +868,10 @@ func (o *baselineOutput) faults(earlier []BaseFault) []BaseFault {
 		case before.Create != after.Create:
 			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: before.Entity, Message: fmt.Sprintf(
 				"the head changes the table %s of 001_initial with no schema step: %sA database with rows holds the table of the base, so the head's migration job would fail its ledger check; keep the fields of %s in the order and with the settings of the base, and declare each change as a schema change", before.Table, createDifference(before, after, o.headChanges), before.Entity)})
+		case before.Indexes != after.Indexes && invariantsMoved(o.baseInvariants, o.headInvariants, before.Entity) != "":
+			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: before.Entity, Message: fmt.Sprintf(
+				"the head %s; the migration emits a declared invariant in 001_initial of its table only, and a database with rows holds the table of the base, so the next migration job would fail its schema check; keep the invariants on %s as the base has them, and declare a new invariant on an entity of a later release",
+				invariantsMoved(o.baseInvariants, o.headInvariants, before.Entity), before.Entity)})
 		case before.Indexes != after.Indexes:
 			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: before.Entity, Message: fmt.Sprintf(
 				"the collections or the fields over %s change its indexes in 001_initial: the base gives\n%sand the head gives\n%sNo schema change builds such an index yet, so the next migration job of a database with rows would fail; keep the list, the scope and implicit fields, the upsert keys of the collections over %s and the sensitivity of its searched fields as the base has them", before.Entity, before.Indexes, after.Indexes, before.Entity)})
@@ -1728,6 +1762,42 @@ func uniqueRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclara
 		}
 		return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
 			"the base runs %s, whose schema check refuses the unique index that the unique %s builds on columns that it has, so its pods cannot restart after the step's index migration; deploy a release with the runtime library %s or later, with no new schema step, first", pinned, step.Change, UniqueRuntimeVersion)}}
+	}
+	return nil
+}
+
+// IndexRuntimeVersion is the first runtime library version whose schema check accepts the prefix index of an index
+// step on a table that its manifest lists, in its exact form (ST-SUP-RP15-LC01, ST-SUP-RC01-OC55; security review
+// sec-73).
+const IndexRuntimeVersion = "v0.220.0"
+
+// indexRuntimeFaults refuses a head with a new index step when the record at the base pins a runtime library before
+// IndexRuntimeVersion, or none: the schema check of that release refuses the prefix index of the step, an index with
+// an expression that its manifest does not name, so its pods cannot restart after the step's index migration. The
+// fault names the runtime version to deploy first (ST-GEN-INV36). A base with no postgres-adapter has no schema check
+// of its tables.
+func indexRuntimeFaults(applied *AppliedState, base, head *types.ServiceDeclaration) []BaseFault {
+	if _, pinned := applied.Components["postgres-adapter"]; !pinned {
+		return nil
+	}
+	version := ""
+	if applied.Archetype != nil && applied.Archetype.Runtime != nil {
+		version = applied.Archetype.Runtime.Version
+	}
+	if semver.IsValid(version) && semver.Compare(version, IndexRuntimeVersion) >= 0 {
+		return nil
+	}
+	for _, step := range head.SchemaHistory[min(len(base.SchemaHistory), len(head.SchemaHistory)):] {
+		at := slices.IndexFunc(head.SchemaChanges, func(c types.SchemaChange) bool { return c.ID == step.Change })
+		if at < 0 || head.SchemaChanges[at].Kind != "index" {
+			continue
+		}
+		pinned := version
+		if pinned == "" {
+			pinned = "no runtime library"
+		}
+		return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
+			"the base runs %s, whose schema check refuses the prefix index that the index %s builds, so its pods cannot restart after the step's index migration; deploy a release with the runtime library %s or later, with no new schema step, first", pinned, step.Change, IndexRuntimeVersion)}}
 	}
 	return nil
 }

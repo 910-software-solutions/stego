@@ -516,3 +516,8 @@
 {"source_id":"ST-SUP-Q245","target_id":"ST-GEN-INV33"}
 {"source_id":"ST-SUP-Q245","target_id":"ST-SUP-RC01-OC54"}
 {"source_id":"ST-SUP-Q245","target_id":"ST-SUP-RC20-OC59"}
+{"source_id":"ST-SUP-Q246","target_id":"ST-STD-TXN-R17"}
+{"source_id":"ST-SUP-Q246","target_id":"ST-SUP-RC01-OC17"}
+{"source_id":"ST-SUP-Q246","target_id":"ST-SUP-RC01-OC18"}
+{"source_id":"ST-SUP-Q246","target_id":"ST-SUP-RC01-OC19"}
+{"source_id":"ST-SUP-Q246","target_id":"ST-SUP-RC01-OC20"}

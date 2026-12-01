@@ -53,7 +53,7 @@
             "name": "search",
             "in": "query",
             "required": false,
-            "description": "TSL filter expression for searching entities",
+            "description": "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false",
             "schema": {
               "type": "string"
             }
@@ -573,7 +573,7 @@
             "name": "search",
             "in": "query",
             "required": false,
-            "description": "TSL filter expression for searching entities",
+            "description": "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false",
             "schema": {
               "type": "string"
             }
@@ -906,7 +906,7 @@
             "name": "search",
             "in": "query",
             "required": false,
-            "description": "TSL filter expression for searching entities",
+            "description": "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false",
             "schema": {
               "type": "string"
             }
@@ -1756,7 +1756,7 @@
             "name": "search",
             "in": "query",
             "required": false,
-            "description": "TSL filter expression for searching entities",
+            "description": "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false",
             "schema": {
               "type": "string"
             }

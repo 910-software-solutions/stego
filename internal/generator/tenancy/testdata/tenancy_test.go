@@ -24,7 +24,7 @@ import (
 // owned are the tables of the owned entities Widget and Order, and others the tables of the shared entity
 // Catalog and the system entity Mark.
 var (
-	owned  = []string{"widgets", "orders"}
+	owned  = []string{"widgets", "orders", "tags"}
 	others = []string{"catalogs", "marks"}
 )
 
@@ -1044,7 +1044,7 @@ func runtimeLogin(t *testing.T, admin *sql.DB) *sql.DB {
 	return db
 }
 
-// seed writes one Widget and one Order for each of the tenants as the administrator, who bypasses row-level
+// seed writes one Widget, one Order and one Tag for each of the tenants as the administrator, who bypasses row-level
 // security; the foreign keys are off for the session, so no tenant list is needed.
 func seed(t *testing.T, admin *sql.DB, tenants ...string) {
 	t.Helper()
@@ -1060,10 +1060,13 @@ func seed(t *testing.T, admin *sql.DB, tenants ...string) {
 	defer conn.ExecContext(ctx, "RESET session_replication_role")
 	for _, tenant := range tenants {
 		widget := uuid.NewString()
-		if _, err := conn.ExecContext(ctx, `INSERT INTO public."widgets" (tenant_id, id, name) VALUES ($1, $2, $3)`, tenant, widget, "w-"+tenant); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."widgets" (tenant_id, id, name, capacity) VALUES ($1, $2, $3, 10)`, tenant, widget, "w-"+tenant); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO public."orders" (tenant_id, id, number, widget_id) VALUES ($1, $2, $3, $4)`, tenant, uuid.NewString(), "o-"+tenant, widget); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."orders" (tenant_id, id, number, widget_id, quantity) VALUES ($1, $2, $3, $4, 1)`, tenant, uuid.NewString(), "o-"+tenant, widget); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO public."tags" (tenant_id, id, label) VALUES ($1, $2, $3)`, tenant, uuid.NewString(), "Tag-"+tenant); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1087,6 +1090,20 @@ func TestIsolation(t *testing.T) {
 		}
 		if strings.Join(report.Tables, ",") != strings.Join(owned, ",") {
 			t.Errorf("the suite checked the tables %v, want every owned table %v", report.Tables, owned)
+		}
+		// The pass holds on owned tables that carry a lower-case copy column with its prefix index, a partial unique
+		// index of an invariant and the triggers of a sum_limit (postgres-adapter 6.40.0 and 6.41.0).
+		for what, query := range map[string]string{
+			"the lower-case copy tags.label_lower": `SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.tags'::regclass AND attname = 'label_lower' AND attgenerated = 's'`,
+			"the prefix index of tags":            `SELECT pg_catalog.count(*) FROM pg_catalog.pg_indexes WHERE schemaname = 'public' AND tablename = 'tags' AND indexdef LIKE '%label_lower%'`,
+			"the partial unique index of orders":     `SELECT pg_catalog.count(*) FROM pg_catalog.pg_index WHERE indrelid = 'public.orders'::regclass AND indisunique AND indpred IS NOT NULL`,
+			"the sum_limit trigger of orders":        `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.orders'::regclass AND tgname LIKE '%within_capacity%'`,
+			"the sum_limit trigger of widgets":       `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.widgets'::regclass AND tgname LIKE '%within_capacity%'`,
+		} {
+			var n int
+			if err := admin.QueryRow(query).Scan(&n); err != nil || n == 0 {
+				t.Errorf("the migrated schema has no %s (%d, %v)", what, n, err)
+			}
 		}
 		// As the administrator, a superuser that bypasses row-level security, the suite refuses before it reads a table.
 		report, err = tenancy.Isolation(ctx, admin)
@@ -1194,13 +1211,14 @@ func TestIsolation(t *testing.T) {
 		for _, statement := range []string{
 			`ALTER TABLE public."widgets" ALTER COLUMN id SET DEFAULT pg_catalog.gen_random_uuid()`,
 			`ALTER TABLE public."widgets" ALTER COLUMN name SET DEFAULT 'stego-isolation-proof'`,
+			`ALTER TABLE public."widgets" ALTER COLUMN capacity SET DEFAULT 1`,
 		} {
 			if _, err := admin.Exec(statement); err != nil {
 				t.Fatal(err)
 			}
 		}
 		defer func() {
-			if _, err := admin.Exec(`ALTER TABLE public."widgets" ALTER COLUMN id DROP DEFAULT, ALTER COLUMN name DROP DEFAULT`); err != nil {
+			if _, err := admin.Exec(`ALTER TABLE public."widgets" ALTER COLUMN id DROP DEFAULT, ALTER COLUMN name DROP DEFAULT, ALTER COLUMN capacity DROP DEFAULT`); err != nil {
 				t.Fatal(err)
 			}
 		}()
