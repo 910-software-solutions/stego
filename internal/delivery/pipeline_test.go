@@ -30,7 +30,7 @@ var (
 // pipelineOf writes the delivery of the service orders for the provider with the pins and gives its CI file.
 func pipelineOf(t *testing.T, provider string, pins map[string]PipelinePins) (string, []byte) {
 	t.Helper()
-	written, err := WriteDelivery("orders", testRelease, workerRequirements(t), &healthCheckProbes, nil, ContainerSource{OutputDir: "out"}, nil, provider, pins)
+	written, err := WriteDelivery("orders", testRelease, workerRequirements(t), &healthCheckProbes, nil, WorkerShutdown{}, ContainerSource{OutputDir: "out"}, nil, provider, pins)
 	if err != nil {
 		t.Fatalf("%s: %v", provider, err)
 	}

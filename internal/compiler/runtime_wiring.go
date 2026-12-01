@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
@@ -49,6 +50,28 @@ const restAPIComponent = "rest-api"
 
 // kafkaProducerComponent is the component whose change events go to Kafka through the outbox worker.
 const kafkaProducerComponent = "kafka-producer"
+
+// ShutdownBounds are the bounds of the shutdown of the worker and controller modes: the drain bound of the worker
+// mode and the release of the controller lease.
+type ShutdownBounds struct {
+	DrainBound   time.Duration
+	LeaseRelease time.Duration
+}
+
+// WorkerShutdownBounds are the bounds that the start configuration of the runtime wiring gives the worker and
+// controller modes (DrainBound and LeaseRelease of the emitted package, whose sum is its ShutdownBound), and from
+// which the Kubernetes base writes the grace period of the Deployment of those modes (DeploymentInput.Shutdown,
+// ST-SUP-RC15-OC41, decision on ST-SUP-Q250 (a)): one value, so the two cannot drift apart. They are the defaults of
+// the runtime (service.DefaultDrainBound, the renew interval lease.DefaultRenew), which the wiring now states.
+var WorkerShutdownBounds = ShutdownBounds{DrainBound: 20 * time.Second, LeaseRelease: 10 * time.Second}
+
+// durationExpression gives a duration as a Go expression of the emitted code, in whole seconds when it is one.
+func durationExpression(d time.Duration) string {
+	if d%time.Second == 0 {
+		return fmt.Sprintf("%d * time.Second", d/time.Second)
+	}
+	return fmt.Sprintf("%d * time.Millisecond", d/time.Millisecond)
+}
 
 // runtimeWiringInput is what the compiler reads to write the runtime wiring of a service.
 type runtimeWiringInput struct {
@@ -134,6 +157,9 @@ type runtimeWiringData struct {
 	// Relates are the IDs of the relate steps in the schema history: the relate job of the controller gives each row
 	// the tuple of the relation under the backfill lease of the change (decision ST-SUP-Q212 (a)).
 	Relates []string
+	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
+	// the worker and controller modes gives; renderRuntimeWiring sets them.
+	DrainBound, LeaseRelease string
 }
 
 // runtimeWiring gives the runtime wiring package of a service on the runtime data path and its wiring of main.go
@@ -395,6 +421,8 @@ func commandSecrets(ctx gen.Context) (bool, error) {
 
 // renderRuntimeWiring renders the runtime wiring package.
 func renderRuntimeWiring(data runtimeWiringData) ([]byte, error) {
+	data.DrainBound = durationExpression(WorkerShutdownBounds.DrainBound)
+	data.LeaseRelease = durationExpression(WorkerShutdownBounds.LeaseRelease)
 	tmpl, err := template.New("runtime-wiring").Parse(runtimeWiringSource)
 	if err != nil {
 		return nil, err
