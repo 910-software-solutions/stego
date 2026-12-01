@@ -518,6 +518,13 @@ func addedToTable(old, next tableModel, out *stepAddition) error {
 		}
 		fmt.Fprintf(&out.body, "ALTER TABLE %s ADD COLUMN %s;\n", table, columnSQL(column))
 	}
+	// The step of an index change adds the lower-case copy of its column, and then builds its prefix index
+	// CONCURRENTLY (ST-SUP-RC01-OC55; decision on the security review sec-73, M2).
+	for _, column := range next.prefix {
+		if !slices.Contains(old.prefix, column) {
+			out.body.WriteString(lowerColumnSQL(next, column))
+		}
+	}
 	if !subset(old.checks, next.checks) || !subset(old.foreign, next.foreign) || !subset(old.search, next.search) || !subset(old.prefix, next.prefix) || !subset(old.unique, next.unique) {
 		return fmt.Errorf("the step changes or removes a constraint or an index of the table %s, and an add step only adds", old.name)
 	}
@@ -794,6 +801,10 @@ func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaC
 	table := "public." + sqlIdentifier(name)
 	out := &stepAddition{}
 	fmt.Fprintf(&out.body, "ALTER TABLE %s ADD COLUMN %s %s;\n", table, sqlIdentifier(u.name), u.typ)
+	if slices.Contains(next.prefix, pair.u) {
+		// The new column keeps its lower-case copy too, which its prefix index orders (ST-SUP-RC01-OC55).
+		out.body.WriteString(lowerColumnSQL(next, pair.u))
+	}
 	for _, check := range next.checks {
 		if check.name == sqlName(name, pair.u, "check") {
 			fmt.Fprintf(&out.body, "ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s) NOT VALID;\n", table, sqlIdentifier(check.name), check.expression)
@@ -912,9 +923,20 @@ func contractSQL(ctx gen.Context, before, after []tableModel, change types.Schem
 	}
 	add(contractStatement{sql: fmt.Sprintf("DROP TRIGGER IF EXISTS %s ON %s", sqlIdentifier(trigger), table), guard: true,
 		also: []string{fmt.Sprintf("ALTER TABLE %s DROP CONSTRAINT IF EXISTS %s", table, sqlIdentifier(complete)),
-			fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s", table, sqlIdentifier(k.name))}})
+			dropColumnSQL(table, old, k.name)}})
 	add(contractStatement{sql: fmt.Sprintf("DROP FUNCTION IF EXISTS %s.%s()", StepSchema, sqlIdentifier(trigger))})
 	return out, nil
+}
+
+// dropColumnSQL gives the statement that drops the column column of the table table (public.<name>), whose model
+// before the drop is old: DROP COLUMN IF EXISTS, which drops the CHECK and the indexes of the column, after the
+// lower-case copy of a column with a prefix index, which PostgreSQL does not drop with the column it is generated
+// from (ST-SUP-RC01-OC55).
+func dropColumnSQL(table string, old tableModel, column string) string {
+	if slices.Contains(old.prefix, column) {
+		return fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s, DROP COLUMN IF EXISTS %s", table, sqlIdentifier(lowerName(column)), sqlIdentifier(column))
+	}
+	return fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s", table, sqlIdentifier(column))
 }
 
 // changeText names a rename or a retype as a fault text names it: the rename of Board.title to heading, or the retype

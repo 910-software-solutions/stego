@@ -194,10 +194,12 @@ var tables = []string{"orders", "customers", "todos", "folders", "books", "setti
 // env is the running service: its database with the runtime role, its runtimes and its HTTP server.
 type env struct {
 	// ring is the key ring of the sealed secrets, which a check opens a stored secret with.
-	ring     *sealed.Ring
-	t        *testing.T
-	ctx      context.Context
-	admin    *sql.DB
+	ring  *sealed.Ring
+	t     *testing.T
+	ctx   context.Context
+	admin *sql.DB
+	// runtime is the pool of the runtime role, which row-level security holds (security review sec-73, M2).
+	runtime  *sql.DB
 	server   *httptest.Server
 	verifier *authn.Verifier
 	key      *authntest.Key
@@ -477,6 +479,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	runtimeDSN := u.String()
 	pool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
+	e.runtime = pool
 	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	maintainAudit(t, e.ctx, pool)
@@ -3601,8 +3604,14 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
 			t.Fatal(err)
 		}
-		// The predicate is the one of the query runtime, each name with its schema (security review sec-73, I1).
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND pg_catalog.lower(number) OPERATOR(pg_catalog.~~) pg_catalog.like_escape(pg_catalog.lower($2::pg_catalog.text) OPERATOR(pg_catalog.||) '%', E'\\') ORDER BY id LIMIT 101`, a.tenant.ID(), "al")
+		// The predicate is the one of the query runtime, a range of the lower-case copy of number, each name with its
+		// schema (security review sec-73, I1), explained on the runtime role's pool in a transaction of the tenant, so
+		// row-level security holds (sec-73, M2).
+		tx, err := tenant.Begin(e.ctx, e.runtime, a.tenant, &sql.TxOptions{ReadOnly: true})
+		must(t, err)
+		defer func() { _ = tx.Rollback() }()
+		rows, err := tx.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND number_lower OPERATOR(pg_catalog.>=) (pg_catalog.lower($2::pg_catalog.text) COLLATE pg_catalog."C")
+  AND number_lower OPERATOR(pg_catalog.<) ((pg_catalog.left(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), -1) OPERATOR(pg_catalog.||) pg_catalog.chr((pg_catalog.ascii(pg_catalog.right(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), 1)) OPERATOR(pg_catalog.+) (1 OPERATOR(pg_catalog.+) (pg_catalog.int4(pg_catalog.ascii(pg_catalog.right(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), 1)) OPERATOR(pg_catalog.=) 55295) OPERATOR(pg_catalog.*) 2048))))) COLLATE pg_catalog."C") ORDER BY id LIMIT 101`, a.tenant.ID(), "al")
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {
@@ -3612,8 +3621,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 		must(t, rows.Err())
 		rows.Close()
-		if !strings.Contains(plan.String(), "invoices_number_prefix") {
-			t.Errorf("the plan of a prefix search of number uses no prefix index:\n%s", plan.String())
+		if !strings.Contains(plan.String(), "invoices_number_prefix") || strings.Contains(plan.String(), "Seq Scan") {
+			t.Errorf("the plan of a prefix search of number on the runtime role's pool uses no prefix index:\n%s", plan.String())
 		}
 		if r := list("number ^= 'AL'"); r.status != http.StatusOK || sorted(memoIDs(t, r)...) != sorted(alpha, alpine) {
 			t.Errorf("the prefix search among 20000 invoices answered %d, want 200 with the two invoices", r.status)

@@ -154,7 +154,7 @@ func searchKind(f types.Field, prefixed bool) string {
 		}
 	case types.FieldTypeString:
 		// A public string field in the search with a prefix index takes a case-insensitive prefix condition too, which
-		// its index of lower(column) text_pattern_ops serves (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
+		// the index of its lower-case copy serves (ST-SUP-RC20-OC60, decision ST-SUP-Q244).
 		if prefixed {
 			return "KindString"
 		}
@@ -515,7 +515,7 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 			set[kv[0]] = true
 		}
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered)
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed)
 	if err != nil {
 		return nil, fmt.Errorf("rest-api: %w", err)
 	}

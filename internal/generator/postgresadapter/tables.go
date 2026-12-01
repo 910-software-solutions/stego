@@ -320,11 +320,12 @@ type tableModel struct {
 	// indexes, each after lead.
 	search []string
 	unique [][]string
-	// prefix are the columns of the prefix indexes, each lower(column) text_pattern_ops after lead: the string
-	// fields in the search of a listed entity that a schema change of kind index names (gen.Context.PrefixIndexed,
-	// ST-SUP-RC01-OC55, decision ST-SUP-Q244). Only the step of such a change builds one, so no migration that a
-	// release applied, 001_initial or the step of an add, changes its body (decision on the security review sec-73,
-	// M1).
+	// prefix are the columns with a prefix index: the string fields in the search of a listed entity that a schema
+	// change of kind index names (gen.Context.PrefixIndexed, ST-SUP-RC01-OC55, decision ST-SUP-Q244). Each keeps a
+	// lower-case copy, the stored generated column lowerName(column) of the C collation, and the prefix index is
+	// the index of lead and the copy, so a prefix search under row-level security reads it with a range of the copy
+	// (decision on the security review sec-73, M2). Only the step of such a change adds them, so no migration that a
+	// release applied, 001_initial or the step of an add, changes its body (sec-73, M1).
 	prefix []string
 	// secret are the columns that hold the sealed bytes or the hash of a secret field, which the manifest marks
 	// Secret, so the schema check of the release before takes no unique index of a later step on them
@@ -363,6 +364,10 @@ func searchName(table, column string) string { return sqlName(table, column, "se
 
 // prefixName gives the name of the prefix index of a column of a table (ST-SUP-RC01-OC55).
 func prefixName(table, column string) string { return sqlName(table, column, "prefix") }
+
+// lowerName gives the name of the lower-case copy of a column: <column>_lower, cut as sqlName cuts a name, as the
+// runtime's manifest.LowerColumn and query.LowerColumn give it (ST-SUP-RC01-OC55).
+func lowerName(column string) string { return sqlName(column, "lower") }
 
 // UniqueIndexes gives the unique indexes of the declared keys of entity, by the name that the migration gives each
 // index, with the columns of its key after the tenant column: each unique field and each unique_composite group
@@ -515,6 +520,16 @@ func checkNamesApart(models []tableModel) error {
 		}
 		for _, column := range table.prefix {
 			if err := claim(relations, prefixName(table.name, column), "the prefix index of "+table.name+" ("+column+")"); err != nil {
+				return err
+			}
+		}
+		// The lower-case copy of a column with a prefix index is a column of the table too.
+		columns := map[string]string{}
+		for _, column := range table.columns {
+			columns[column.name] = "the column " + column.name + " of " + table.name
+		}
+		for _, column := range table.prefix {
+			if err := claim(columns, lowerName(column), "the lower-case copy of "+table.name+"."+column); err != nil {
 				return err
 			}
 		}
@@ -716,32 +731,43 @@ func searchIndexSQL(table tableModel, column string) string {
 		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), column)), ", "))
 }
 
-// prefixIndexSQL gives the statement of the prefix index of a column (ST-SUP-RC01-OC55): the tenant column, then
-// lower(column) with the operator class text_pattern_ops, so the LIKE of a prefix search uses it whatever the
-// collation of the database (ST-SUP-RP11-LC25). The function is named with its schema, so no function of another
-// schema on the search path of the migration takes its place.
-func prefixIndexSQL(table tableModel, column string) string {
-	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(prefixName(table.name, column)),
-		sqlIdentifier(table.name), strings.Join(append(quoted(table.lead), "pg_catalog.lower("+sqlIdentifier(column)+") text_pattern_ops"), ", "))
+// lowerColumnSQL gives the statement that adds the lower-case copy of a column (ST-SUP-RC01-OC55; decision on the
+// security review sec-73, M2): the stored generated column lowerName(column), text of the C collation, generated
+// always as lower(column). A prefix search reads the copy with a range of the C collation, whose operators are
+// leakproof, so under row-level security its index serves the search, while lower(column) or LIKE would read every
+// row of the tenant. The function is named with its schema, so no function of another schema on the search path of
+// the migration takes its place. On a table with rows the statement writes each row again under an ACCESS EXCLUSIVE
+// lock, within the statement timeout of a step.
+func lowerColumnSQL(table tableModel, column string) string {
+	return fmt.Sprintf("ALTER TABLE public.%s ADD COLUMN %s text COLLATE pg_catalog.\"C\" GENERATED ALWAYS AS (pg_catalog.lower(%s)) STORED;\n",
+		sqlIdentifier(table.name), sqlIdentifier(lowerName(column)), sqlIdentifier(column))
 }
 
-// prefixIndexDefinition gives the definition of the prefix index of a column as pg_get_indexdef writes it, which
-// follows the type of the column: lower takes text, so PostgreSQL casts a character varying column, the column of a
-// string field with max_length, and writes lower((column)::text); a text column is lower(column) (security review
-// sec-73, H1). The migration of the index step checks the index against it (indexBuilt), and the schema check of a
-// start against the manifest, so a definition of another text fails both.
-func prefixIndexDefinition(table tableModel, column string) string {
-	keys := []string{}
-	if len(table.lead) > 0 {
-		keys = append(keys, deparsedList(table.lead))
-	}
+// lowerExpression gives the expression of the lower-case copy of a column as pg_get_expr gives it, which follows the
+// type of the column: lower takes text, so PostgreSQL casts a character varying column, the column of a string
+// field with max_length, and writes lower((column)::text); a text column is lower(column) (security review sec-73,
+// H1). The schema check of a start compares the copy with it (manifest.Column.Generated).
+func lowerExpression(table tableModel, column string) string {
 	argument := deparsedName(column)
 	if c, ok := findColumn(table, column); ok && strings.HasPrefix(c.typ, "character varying") {
 		argument = "(" + argument + ")::text"
 	}
-	keys = append(keys, "lower("+argument+") text_pattern_ops")
+	return "lower(" + argument + ")"
+}
+
+// prefixIndexSQL gives the statement of the prefix index of a column (ST-SUP-RC01-OC55): the tenant column, then the
+// lower-case copy of the column (lowerColumnSQL), with the default operator class and the C collation of the copy,
+// so the range of a prefix search uses it (ST-SUP-RP11-LC25).
+func prefixIndexSQL(table tableModel, column string) string {
+	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(prefixName(table.name, column)),
+		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), lowerName(column))), ", "))
+}
+
+// prefixIndexDefinition gives the definition of the prefix index of a column as pg_get_indexdef writes it. The
+// migration of the index step checks the index against it (indexBuilt).
+func prefixIndexDefinition(table tableModel, column string) string {
 	return "CREATE INDEX " + deparsedName(prefixName(table.name, column)) + " ON public." + deparsedName(table.name) +
-		" USING btree (" + strings.Join(keys, ", ") + ")"
+		" USING btree (" + deparsedList(append(append([]string{}, table.lead...), lowerName(column))) + ")"
 }
 
 func uniqueIndexSQL(table tableModel, columns []string) string {
@@ -783,6 +809,10 @@ func tableSQL(table tableModel) string {
 		lines = append(lines, "CONSTRAINT "+sqlIdentifier(fk.name)+" "+foreignSQL(fk))
 	}
 	fmt.Fprintf(&out, "CREATE TABLE public.%s (\n  %s\n);\n", sqlIdentifier(table.name), strings.Join(lines, ",\n  "))
+	// The lower-case copy of each column with a prefix index (ST-SUP-RC01-OC55).
+	for _, column := range table.prefix {
+		out.WriteString(lowerColumnSQL(table, column))
+	}
 	return out.String()
 }
 

@@ -666,8 +666,9 @@ func firstName(renamed map[[2]string]string, entity, from string) string {
 	return from
 }
 
-// PrefixIndexed tells whether the field field of the entity entity has a prefix index, the index of the tenant column
-// and lower(column) text_pattern_ops that a prefix search of the field (field ^= 'text') uses: a schema change of
+// PrefixIndexed tells whether the field field of the entity entity has a prefix index, the lower-case copy of its
+// column and the index of the tenant column and the copy that a prefix search of the field (field ^= 'text') uses
+// (decision on the security review sec-73, M2): a schema change of
 // kind index names it (ST-SUP-RC01-OC55, ST-DECL-INV57). Only an index step builds it, on a table of 001_initial or
 // of an add step alike, so no released migration body changes, and a list offers the prefix search only on such a
 // field (ST-SUP-RC20-OC60; decision on the security review sec-73, M1). In a context of AtSchemaStep, an index whose

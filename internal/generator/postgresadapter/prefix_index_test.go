@@ -35,12 +35,12 @@ func vendorRelease(indexed bool) gen.Context {
 }
 
 func TestPrefixIndex(t *testing.T) {
-	t.Run("ST-SUP-RC01-OC55-T01 Each text field that an index step names has its prefix index, built by that step alone", func(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC55-T01 Each text field that an index step names has its lower-case copy and its prefix index, built by that step alone", func(t *testing.T) {
 		// With no index step, no table has a prefix index: the step of an add keeps the body that a release before
 		// 6.40.0 applied, as does 001_initial (decision on the security review sec-73, M1).
 		plain := generatedFiles(t, vendorRelease(false))
 		for path, body := range plain {
-			if strings.Contains(body, "_prefix") {
+			if strings.Contains(body, "_prefix") || strings.Contains(body, "_lower") {
 				t.Errorf("%s has a prefix index with no index step:\n%s", path, body)
 			}
 		}
@@ -49,11 +49,15 @@ func TestPrefixIndex(t *testing.T) {
 			files["vendors/migrations/001_initial.sql"] != plain["vendors/migrations/001_initial.sql"] {
 			t.Error("an index step changes the body of 001_initial or of the step that adds Vendor")
 		}
-		// Each index step builds its prefix index CONCURRENTLY in its index migration, on a table of an add step and
-		// on a table of 001_initial alike.
+		// Each index step adds the lower-case copy of its column, a stored generated column of the C collation, in its
+		// own migration, and then builds its prefix index of the tenant column and the copy CONCURRENTLY in its index
+		// migration, on a table of an add step and on a table of 001_initial alike (decision on the security review
+		// sec-73, M2).
 		for path, index := range map[string]string{
-			"vendors/migrations/step_0002_vendor-name-index_expand_index_01.sql": `CREATE INDEX CONCURRENTLY IF NOT EXISTS "vendors_name_prefix" ON public."vendors" ("tenant_id", pg_catalog.lower("name") text_pattern_ops);`,
-			"vendors/migrations/step_0003_board-title-index_expand_index_01.sql": `CREATE INDEX CONCURRENTLY IF NOT EXISTS "boards_title_prefix" ON public."boards" ("tenant_id", pg_catalog.lower("title") text_pattern_ops);`,
+			"vendors/migrations/step_0002_vendor-name-index_expand.sql":          `ALTER TABLE public."vendors" ADD COLUMN "name_lower" text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower("name")) STORED;`,
+			"vendors/migrations/step_0002_vendor-name-index_expand_index_01.sql": `CREATE INDEX CONCURRENTLY IF NOT EXISTS "vendors_name_prefix" ON public."vendors" ("tenant_id", "name_lower");`,
+			"vendors/migrations/step_0003_board-title-index_expand.sql":          `ALTER TABLE public."boards" ADD COLUMN "title_lower" text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower("title")) STORED;`,
+			"vendors/migrations/step_0003_board-title-index_expand_index_01.sql": `CREATE INDEX CONCURRENTLY IF NOT EXISTS "boards_title_prefix" ON public."boards" ("tenant_id", "title_lower");`,
 		} {
 			if body, ok := files[path]; !ok || !strings.Contains(body, index) {
 				t.Errorf("%s does not build %s:\n%s", path, index, body)
@@ -61,26 +65,32 @@ func TestPrefixIndex(t *testing.T) {
 		}
 		for _, column := range []string{"code", "kind", "contact"} {
 			for path, body := range files {
-				if strings.Contains(body, "vendors_"+column+"_prefix") {
+				if strings.Contains(body, "vendors_"+column+"_prefix") || strings.Contains(body, column+"_lower") {
 					t.Errorf("the field %s, out of the search or not a public string, has a prefix index in %s", column, path)
 				}
 			}
 		}
-		// The manifest names the index in the exact definition that pg_get_indexdef gives, so the schema check of a
-		// start takes the expression and the operator class (ST-SUP-RP15-LC01-T20).
+		// The manifest names the copy with its exact expression, as pg_get_expr gives it, and the index of the tenant
+		// column and the copy, so the schema check of a start takes them (ST-SUP-RP15-LC01-T20); the index step checks
+		// the index by the definition that pg_get_indexdef gives.
 		manifest := files["vendors/schema_manifest.go"]
-		if want := `{Name: "vendors_name_prefix", Columns: []string{"tenant_id", "name"}, Lookup: true, Definition: "CREATE INDEX vendors_name_prefix ON public.vendors USING btree (tenant_id, lower(name) text_pattern_ops)"}`; !strings.Contains(manifest, want) {
-			t.Errorf("the schema manifest does not name the prefix index %s:\n%s", want, manifest)
+		for _, want := range []string{`{Name: "name_lower", Type: "text", NotNull: false, Generated: "lower(name)"}`,
+			`{Name: "vendors_name_prefix", Columns: []string{"tenant_id", "name_lower"}, Lookup: true}`} {
+			if !strings.Contains(manifest, want) {
+				t.Errorf("the schema manifest does not name %s:\n%s", want, manifest)
+			}
 		}
-		// A string field with max_length is a character varying column, whose definition casts it to text, as
-		// pg_get_indexdef writes it (security review sec-73, H1).
+		if want := `"CREATE INDEX vendors_name_prefix ON public.vendors USING btree (tenant_id, name_lower)"`; !strings.Contains(files["vendors/migrate.go"], want) {
+			t.Errorf("the index step does not check the definition %s", want)
+		}
+		// A string field with max_length is a character varying column, whose copy casts it to text, as pg_get_expr
+		// writes it (security review sec-73, H1).
 		long := vendorRelease(true)
 		n := 100
 		long.Entities[len(long.Entities)-1].Fields[0].MaxLength = &n
 		longFiles := generatedFiles(t, long)
-		definition := "CREATE INDEX vendors_name_prefix ON public.vendors USING btree (tenant_id, lower((name)::text) text_pattern_ops)"
-		if !strings.Contains(longFiles["vendors/schema_manifest.go"], `Definition: "`+definition+`"`) || !strings.Contains(longFiles["vendors/migrate.go"], `"`+definition+`"`) {
-			t.Errorf("the manifest or the index step of a max_length field does not have the definition %s:\n%s", definition, longFiles["vendors/migrate.go"])
+		if want := `{Name: "name_lower", Type: "text", NotNull: false, Generated: "lower((name)::text)"}`; !strings.Contains(longFiles["vendors/schema_manifest.go"], want) {
+			t.Errorf("the manifest of a max_length field does not name %s:\n%s", want, longFiles["vendors/schema_manifest.go"])
 		}
 		// An entity that no collection lists has none.
 		unlisted := vendorRelease(true)
@@ -100,8 +110,34 @@ func TestPrefixIndex(t *testing.T) {
 		if strings.Contains(laterFiles["vendors/migrations/step_0004_add-vendor-city_expand.sql"], "_prefix") {
 			t.Error("the add of Vendor.city builds a prefix index; only its index step does")
 		}
-		if body := laterFiles["vendors/migrations/step_0005_vendor-city-index_expand_index_01.sql"]; !strings.Contains(body, `CREATE INDEX CONCURRENTLY IF NOT EXISTS "vendors_city_prefix" ON public."vendors" ("tenant_id", pg_catalog.lower("city") text_pattern_ops);`) {
+		if body := laterFiles["vendors/migrations/step_0005_vendor-city-index_expand_index_01.sql"]; !strings.Contains(body, `CREATE INDEX CONCURRENTLY IF NOT EXISTS "vendors_city_prefix" ON public."vendors" ("tenant_id", "city_lower");`) {
 			t.Errorf("the index step of Vendor.city builds no prefix index of city CONCURRENTLY:\n%s", body)
+		}
+		// A field whose copy would have the name of a field of the entity is refused.
+		clash := vendorRelease(true)
+		clash.Entities[len(clash.Entities)-1].Fields = append(clash.Entities[len(clash.Entities)-1].Fields, types.Field{Name: "name_lower", Type: types.FieldTypeString, Optional: true})
+		if _, _, err := new(postgresadapter.Generator).Generate(clash); err == nil || !strings.Contains(err.Error(), "name_lower") {
+			t.Errorf("a field with the name of the copy of Vendor.name gave %v, want a refusal", err)
+		}
+		// The drop of a field with a prefix index drops its copy in the same statement, as PostgreSQL does not drop a
+		// generated column with the column it reads; a relax that changes the type of the column is refused, as
+		// PostgreSQL does not change the type of a column that a generated column reads.
+		dropped := vendorRelease(true)
+		dropped.Entities[len(dropped.Entities)-1].Fields = dropped.Entities[len(dropped.Entities)-1].Fields[1:]
+		dropped.SchemaChanges = append(dropped.SchemaChanges, types.SchemaChange{ID: "drop-vendor-name", Kind: "drop", Entity: "Vendor", Field: "name", Definition: "string, first"})
+		dropped.SchemaHistory = append(dropped.SchemaHistory, types.SchemaStep{Change: "drop-vendor-name", Phase: "expand"}, types.SchemaStep{Change: "drop-vendor-name", Phase: "contract"})
+		droppedFiles := generatedFiles(t, dropped)
+		if want := `ALTER TABLE public.\"vendors\" DROP COLUMN IF EXISTS \"name_lower\", DROP COLUMN IF EXISTS \"name\"`; !strings.Contains(droppedFiles["vendors/migrate.go"], want) {
+			t.Errorf("the contract of the drop of Vendor.name does not drop its copy with %s:\n%s", want, droppedFiles["vendors/migrate.go"])
+		}
+		relaxed := vendorRelease(true)
+		m := 200
+		relaxed.Entities[len(relaxed.Entities)-1].Fields[0].MaxLength = &m
+		relaxed.SchemaChanges = append(relaxed.SchemaChanges, types.SchemaChange{ID: "relax-vendor-name", Kind: "relax", Entity: "Vendor", Field: "name", Definition: "max_length 100"})
+		relaxed.SchemaHistory = append(relaxed.SchemaHistory, types.SchemaStep{Change: "relax-vendor-name", Phase: "expand"})
+		relaxed.Entities[len(relaxed.Entities)-1].Fields[0].MaxLength = &m
+		if _, _, err := new(postgresadapter.Generator).Generate(relaxed); err == nil || !strings.Contains(err.Error(), "lower-case copy") {
+			t.Errorf("a relax of the type of Vendor.name after its index step gave %v, want a refusal", err)
 		}
 	})
 }

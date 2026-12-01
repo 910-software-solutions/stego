@@ -164,6 +164,12 @@ func relaxSteps(ctx gen.Context, position int, before, after []tableModel, chang
 			}
 		}
 	}
+	if typeChange && slices.Contains(old.prefix, oldColumn.name) {
+		// The lower-case copy of the column is generated from it, and PostgreSQL does not change the type of a column
+		// that a generated column reads; no step changes the copy yet (ST-SUP-RC01-OC55; decision on the security
+		// review sec-73, M2).
+		return nil, fmt.Errorf("a relax of %s.%s changes the type of a column with a prefix index, whose lower-case copy no step changes yet", name, change.Field)
+	}
 	relaxCheck := hasCheck && (checkChange || (typeChange && hadCheck))
 	dropFirst := hadCheck && (typeChange || !hasCheck)
 	var parts []string

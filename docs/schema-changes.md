@@ -322,12 +322,13 @@ invariant of the entity cannot have the same name.
 ## Index steps
 
 A list searches a public string field in its search by a case-insensitive
-prefix, `search=name ^= 'acme'`, only when the field has a prefix index: the
-index of the tenant column and `lower(name) text_pattern_ops`, such as
-`vendors_name_prefix` (ST-SUP-RC01-OC55, decision ST-SUP-Q244). Without it, a
-prefix search would read every row of the tenant, so the list answers 400 for
-`^=` on that field and takes only `=` (security review sec-73, M1). An index
-step builds the prefix index of one field. It has an expand step only:
+prefix, `search=name ^= 'acme'`, only when the field has a prefix index: a
+lower-case copy of the column, `name_lower`, and the index of the tenant
+column and the copy, such as `vendors_name_prefix` (ST-SUP-RC01-OC55,
+decision ST-SUP-Q244). Without it, a prefix search would read every row of
+the tenant, so the list answers 400 for `^=` on that field and takes only `=`
+(security review sec-73, M1). An index step adds the copy and builds the
+prefix index of one field. It has an expand step only:
 
 ```yaml
 schema_changes:
@@ -342,14 +343,33 @@ collection lists: not `pii` or `secret`, and not out of the search
 index step names a field. Its step comes after the step that adds the field
 or its entity, if any.
 
-The step builds the index `CONCURRENTLY` in its index migration, which blocks
-no read and no write, and checks its definition before its ledger row. The
-definition follows the column: a field with `max_length` is a
-`character varying` column, which PostgreSQL casts to `text` for `lower`, as
-in `lower((name)::text)`. The schema manifest names the index by its
-definition, so the schema check of each start checks it too. The schema check
-of the release before takes the new index, so its pods can restart after the
-index migration.
+The copy is a stored generated column, `text` with the C collation,
+generated always as `lower(name)`; for a field with `max_length`, a
+`character varying` column, PostgreSQL casts the column to `text` for
+`lower`, as in `lower((name)::text)`. A list reads the copy with a range in
+the C collation, from the lower case of the text up to the next text that
+does not start with it. Under row-level security PostgreSQL uses an index
+only for a condition whose operators are leakproof: the `>=` and `<` of text
+are, while `lower(name)` and `LIKE` are not, so an index of `lower(name)`
+would never serve the list of the runtime role (security review sec-73, M2).
+
+The step adds the copy in its own migration. On a table with rows,
+PostgreSQL writes each row again for a stored generated column, under a lock
+that blocks reads and writes, and the step has the statement timeout of a
+step that takes a strong lock, 15 seconds: a table too large for that fails
+the step, and the migration job stops with its error and changes nothing.
+Then the step builds the index `CONCURRENTLY` in its index migration, which
+blocks no read and no write, and checks its definition before its ledger
+row. The schema manifest names the copy with its expression and the index
+with its columns, so the schema check of each start checks them too. The
+schema check of the release before takes the copy in its exact form and the
+index, so its pods can restart after the index step.
+
+PostgreSQL does not change the type of a column that a generated column
+reads, so a `relax` that changes the type of a field with a prefix index,
+such as a longer `max_length`, is refused at generation. The contract of a
+`drop` of such a field, and of a `seal`, `rename` or `retype` of it, drops the
+copy with the column.
 
 Every prefix index comes from an index step: of an entity of `001_initial`, of
 an entity or a field that an earlier add step added, and of one that an add

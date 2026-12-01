@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/generator/capability"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 func TestColumnTypes(t *testing.T) {
@@ -18,6 +19,18 @@ func TestColumnTypes(t *testing.T) {
 		order := `Types: map[string]query.ColumnType{"id": query.ColumnText, "status": query.ColumnText, "total": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},`
 		if n := strings.Count(source, "Types: map[string]query.ColumnType{"); n != strings.Count(source, "query.NewEntity(query.Spec{") || !strings.Contains(source, want) || !strings.Contains(source, order) {
 			t.Fatalf("queries.go has %d Types declarations, want one for each entity, %s for Charge and %s for Order:\n%s", n, want, order, source)
+		}
+		// No entity names a prefix index with no index change; with the index change of Order.status, a public string
+		// field in the search, the Spec of Order names its column in Prefixed, so the runtime takes a prefix condition
+		// on it (ST-SUP-RC01-OC55; decision on the security review sec-73, M2).
+		if strings.Contains(source, "Prefixed:") {
+			t.Errorf("queries.go names a prefix index with no index change:\n%s", source)
+		}
+		indexed := shopContext(t)
+		indexed.SchemaChanges = append(indexed.SchemaChanges, types.SchemaChange{ID: "order-status-index", Kind: "index", Entity: "Order", Field: "status"})
+		withIndex := strings.Join(strings.Fields(string(generated(t, indexed)["queries/queries.go"])), " ")
+		if n := strings.Count(withIndex, `Prefixed: []string{"status"},`); n == 0 || strings.Count(withIndex, "Prefixed:") != n {
+			t.Errorf("with the index change of Order.status, queries.go names the prefix indexes %d times, want Prefixed: []string{\"status\"} for Order only:\n%s", n, withIndex)
 		}
 		for read, want := range map[string]string{
 			capability.ReadText: "ColumnText", capability.ReadInt: "ColumnInt", capability.ReadInt32: "ColumnInt",

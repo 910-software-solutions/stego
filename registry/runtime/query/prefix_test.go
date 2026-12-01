@@ -16,12 +16,15 @@ func TestListPrefix(t *testing.T) {
 	t.Run("ST-SUP-RP11-LC25-T01 A prefix search matches the start of a text field in any case, and a wildcard of the text matches only itself", func(t *testing.T) {
 		e := newEnv(t)
 		rt := e.runtimeOf(t, &fakeDecision{decide: allowAll})
+		// The sku keeps its lower-case copy with its prefix index, as an index step makes them (ST-SUP-RC01-OC55).
+		e.insert(t, `ALTER TABLE app.reservations ADD COLUMN sku_lower text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower(sku)) STORED`)
+		e.insert(t, `CREATE INDEX reservations_sku_prefix ON app.reservations (tenant_id, sku_lower)`)
 		// The vendors of the record are reservations whose sku is the vendor name. Tenant t2 has a row for each search,
 		// which no list of t1 may give.
-		for i, name := range []string{"Smith", "smithers", "Blacksmith", "50%_off", "50Xoff", `a\b`, `a\\b`} {
+		for i, name := range append([]string{"Smith", "smithers", "Blacksmith", "50%_off", "50Xoff", `a\b`, `a\\b`}, unicodeNames...) {
 			e.insert(t, "INSERT INTO app.reservations (tenant_id, id, sku) VALUES ('t1', $1, $2)", fmt.Sprintf("v-%02d", i), name)
 		}
-		for i, name := range []string{"Smitty", "SMI-2", "50%_two", `a\b-t2`, "x' or 1=1 --"} {
+		for i, name := range []string{"Smitty", "SMI-2", "50%_two", `a\b-t2`, "x' or 1=1 --", "İstanbul-t2", "a\U0010FFFF-t2", "\U0010FFFF-t2", "\uD7FF-t2"} {
 			e.insert(t, "INSERT INTO app.reservations (tenant_id, id, sku) VALUES ('t2', $1, $2)", fmt.Sprintf("w-%02d", i), name)
 		}
 		vendors := typedReservations(t)
@@ -70,8 +73,8 @@ func TestListPrefix(t *testing.T) {
 			search string
 			want   []string
 		}{
-			{"sku ^= 'smi'", []string{"Smith", "smithers"}},
-			{"sku ^= 'SMI'", []string{"Smith", "smithers"}},
+			{"sku ^= 'smi'", []string{"Smith", "smithers", "smi"}},
+			{"sku ^= 'SMI'", []string{"Smith", "smithers", "smi"}},
 			{"sku ^= '50%'", []string{"50%_off"}},
 			{"sku ^= '50%_'", []string{"50%_off"}},
 			{"sku ^= '50_'", nil},
@@ -80,6 +83,15 @@ func TestListPrefix(t *testing.T) {
 			{`sku ^= 'a\\'`, []string{`a\\b`}},
 			{"sku ^= 'x'' or 1=1 --'", nil},
 			{"sku ^= 'mith'", nil},
+			// The edges of the range: the text itself, U+10FFFF after the text and alone, and U+D7FF, after which
+			// U+E000 is the next code point.
+			{"sku ^= 'a\U0010FFFF'", []string{"a\U0010FFFF", "a\U0010FFFFb", "a\U0010FFFF\U0010FFFF"}},
+			{"sku ^= 'A\U0010FFFF\U0010FFFF'", []string{"a\U0010FFFF\U0010FFFF"}},
+			{"sku ^= '\U0010FFFF'", []string{"\U0010FFFF", "\U0010FFFFz"}},
+			{"sku ^= '\U0010FFFFZ'", []string{"\U0010FFFFz"}},
+			{"sku ^= '\uD7FF'", []string{"\uD7FF", "\uD7FFx"}},
+			{"sku ^= 'straße'", []string{"Straße"}},
+			{"sku ^= '日本'", []string{"日本", "日本語テキスト"}},
 		} {
 			// Every page size gives the same rows: one page, pages of one row, in the order of the key and of the sku,
 			// on the runtime role's pool and on a pool that row-level security does not hold, so the scope of the
@@ -89,7 +101,7 @@ func TestListPrefix(t *testing.T) {
 					for _, order := range [][]OrderBy{nil, bySKU} {
 						got, err := list(db, c.search, limit, order)
 						slices.Sort(got)
-						if err != nil || !slices.Equal(got, c.want) {
+						if want := slices.Sorted(slices.Values(c.want)); err != nil || !slices.Equal(got, want) {
 							t.Errorf("%s (limit %d, order %v, bypass %v) gave %q, %v; want %q", c.search, limit, order, db == e.admin, got, err, c.want)
 						}
 					}
@@ -97,12 +109,57 @@ func TestListPrefix(t *testing.T) {
 			}
 		}
 		// A page of one row at a time in the order of the sku gives each row once, in order.
-		if got, err := list(e.admin, "sku ^= 's'", 1, bySKU); err != nil || !slices.Equal(got, []string{"Smith", "smithers"}) {
-			t.Errorf("the pages of one row in sku order gave %q, %v", got, err)
+		var ordered []string
+		rows, err := e.admin.Query(`SELECT sku FROM app.reservations WHERE tenant_id = 't1' AND sku IN ('Smith', 'smi', 'smithers') ORDER BY sku, id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var sku string
+			if err := rows.Scan(&sku); err != nil {
+				t.Fatal(err)
+			}
+			ordered = append(ordered, sku)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := list(e.db, "sku ^= 'smi'", 1, bySKU); err != nil || len(ordered) != 3 || !slices.Equal(got, ordered) {
+			t.Errorf("the pages of one row in sku order gave %q, %v; want %q in the database's order", got, err, ordered)
 		}
 
-		// The statement compares lower(column) LIKE with a bound and escaped value, and no text of the search. Each
-		// function, operator and type is named with its schema, and the escape character is an E'' literal (sec-73 I1).
+		// Each search of a list of texts gives the rows of t1 whose sku, in lower case, starts with the text in lower
+		// case, as the database's own lower and starts_with give them: the case mapping of the copy and of the text
+		// is the database's, as for the Turkish İ and ı, the sharp s and the texts of several bytes a character.
+		for _, text := range append(slices.Clone(unicodeNames), "i", "I", "İ", "ı", "ss", "SS", "ẞ", "Ä", "ä", "a", "A", "\U0010FFFF\U0010FFFF", "\uE000", "ÜNÏ", "äP") {
+			var want []string
+			rows, err := e.admin.Query(`SELECT sku FROM app.reservations WHERE tenant_id = 't1' AND pg_catalog.starts_with(pg_catalog.lower(sku), pg_catalog.lower($1))`, text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				var sku string
+				if err := rows.Scan(&sku); err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, sku)
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(want)
+			search := "sku ^= '" + strings.ReplaceAll(text, "'", "''") + "'"
+			for _, db := range []*sql.DB{e.db, e.admin} {
+				got, err := list(db, search, 100, nil)
+				slices.Sort(got)
+				if err != nil || !slices.Equal(got, want) {
+					t.Errorf("%q (bypass %v) gave %q, %v; the database's lower and starts_with give %q", search, db == e.admin, got, err, want)
+				}
+			}
+		}
+
+		// The statement compares the lower-case copy with two bounds of the bound text, and no text of the search.
+		// Each function, operator, type and collation is named with its schema (sec-73 I1).
 		rec := &statements{}
 		tx, err := tenant.Begin(context.Background(), e.traced(t, rec), tn, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
@@ -126,10 +183,11 @@ func TestListPrefix(t *testing.T) {
 				read = &s
 			}
 		}
-		if read == nil || !strings.Contains(read.sql, "pg_catalog.lower(sku) OPERATOR(pg_catalog.~~) pg_catalog.like_escape(pg_catalog.lower($2::pg_catalog.text) OPERATOR(pg_catalog.||) '%', E'\\\\')") ||
-			!strings.Contains(read.sql, TenantColumn+" = $1") || strings.Contains(read.sql, "'x") ||
-			len(read.args) < 2 || read.args[1] != `50\%\_'x` {
-			t.Errorf("the prefix statement is %+v, want lower(sku) LIKE with the escaped text bound as $2", read)
+		if read == nil || !strings.Contains(read.sql, `sku_lower OPERATOR(pg_catalog.>=) (pg_catalog.lower($2::pg_catalog.text) COLLATE pg_catalog."C")`) ||
+			!strings.Contains(read.sql, `sku_lower OPERATOR(pg_catalog.<) ((pg_catalog.left(pg_catalog.rtrim(pg_catalog.lower($2::pg_catalog.text), pg_catalog.chr(1114111)), -1)`) ||
+			!strings.Contains(read.sql, TenantColumn+" = $1") || strings.Contains(read.sql, "'x") || strings.Contains(read.sql, "~~") ||
+			len(read.args) < 2 || read.args[1] != `50%_'x` {
+			t.Errorf("the prefix statement is %+v, want a range of sku_lower with the text bound as $2", read)
 		}
 
 		// A prefix search refuses an empty text and a field of another kind, with an error that holds no part of the
@@ -153,6 +211,7 @@ func TestListPrefix(t *testing.T) {
 			"a number":      {{Field: "amount", Value: int64(4), Prefix: true}},
 			"an int column": {{Field: "amount", Value: "4", Prefix: true}},
 			"a pii field":   {{Field: "card_last4", Value: "4", Prefix: true}},
+			"a NUL":         {{Field: "id", Value: "a\x00", Prefix: true}},
 		} {
 			_, err := Run(context.Background(), rt, qc, bound(t, "t1", "user:u-7", qc.Name()), struct{}{},
 				func(ctx context.Context, _ struct{}, h *Handle[noProbe]) (ListResult[Charge], error) {
@@ -167,14 +226,18 @@ func TestListPrefix(t *testing.T) {
 			}
 		}
 		// A text column of an entity that declares no types is refused too: the runtime takes a prefix condition only on
-		// a column that Spec.Types declares text (security review sec-73, L1).
+		// a column that Spec.Types declares text (security review sec-73, L1), and that Spec.Prefixed names, as only
+		// such a column has the lower-case copy (sec-73, M2).
 		untyped := reservationEntity(t)
 		qu := mustQuery(t, "untyped", untyped)
-		for _, typed := range []bool{false, true} {
-			entity, query := untyped, qu
-			if typed {
-				entity, query = vendors, q
-			}
+		unprefixed := typedReservationsWith(t, nil)
+		qn := mustQuery(t, "unprefixed", unprefixed)
+		for _, c := range []struct {
+			entity *Entity[Reservation]
+			query  *Query
+			typed  bool
+		}{{untyped, qu, false}, {unprefixed, qn, false}, {vendors, q, true}} {
+			entity, query, typed := c.entity, c.query, c.typed
 			tx, err := tenant.Begin(context.Background(), e.db, tn, &sql.TxOptions{ReadOnly: true})
 			if err != nil {
 				t.Fatal(err)
@@ -230,12 +293,24 @@ func TestListPrefix(t *testing.T) {
 	})
 }
 
+// unicodeNames are the skus of t1 with characters of several bytes, whose lower case the database's case mapping
+// gives, and with the code points at the edges of the bounds of a prefix range (ST-SUP-RP11-LC25).
+var unicodeNames = []string{"İstanbul", "istanbul", "ISTANBUL", "ıslak", "Straße", "STRASSE", "strasse", "ẞig", "日本", "日本語テキスト",
+	"Ünïcode", "Äpfel", "äpfel", "smi", "sm", "a\U0010FFFF", "a\U0010FFFFb", "a\U0010FFFF\U0010FFFF", "\U0010FFFF", "\U0010FFFFz",
+	"\uD7FF", "\uD7FFx", "\uE000", "\uE000x", "b"}
+
 // typedReservations is reservationEntity with the declared type of each column, text, as the query generator gives
-// every entity (security review sec-73, L1).
+// every entity (security review sec-73, L1), and the prefix index of sku.
 func typedReservations(t *testing.T) *Entity[Reservation] {
 	t.Helper()
+	return typedReservationsWith(t, []string{"sku"})
+}
+
+// typedReservationsWith is typedReservations with the prefix indexes of the columns prefixed.
+func typedReservationsWith(t *testing.T, prefixed []string) *Entity[Reservation] {
+	t.Helper()
 	e, err := NewEntity(Spec{Name: "reservation", Schema: "app", Table: "reservations", Key: "id", Columns: []string{"id", "sku"},
-		Types: map[string]ColumnType{"id": ColumnText, "sku": ColumnText}},
+		Types: map[string]ColumnType{"id": ColumnText, "sku": ColumnText}, Prefixed: prefixed},
 		func(r Row) (Reservation, error) {
 			id, err := r.Text("id")
 			if err != nil {

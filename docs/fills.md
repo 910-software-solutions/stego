@@ -441,11 +441,10 @@ that names it gets 400 with a detail that names the field.
 - A list also searches a string field in the search by a case-insensitive
   prefix, such as `search=name ^= 'smi'`, which finds Smith and smithers
   (rest-api 4.50.0 and runtime v0.220.0, decision ST-SUP-Q244). A `%` or
-  `_` of the text matches only itself. An entity that an add step adds has
-  a prefix index of each such field: `(tenant_id, lower(field)
-  text_pattern_ops)` (postgres-adapter 6.40.0). An entity of `001_initial`
-  has none, so its prefix search reads the rows of its tenant until a
-  schema change builds the index (ST-SUP-Q245, open).
+  `_` of the text matches only itself. The list takes `^=` only on a field
+  with a prefix index, which a schema change of kind `index` builds: a
+  lower-case copy of the column and the index of the tenant column and the
+  copy (postgres-adapter 6.40.0, see Index steps in schema-changes.md).
 
 <!-- excerpt -->
 ```yaml

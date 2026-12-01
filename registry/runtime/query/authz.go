@@ -118,9 +118,10 @@ type ListRequest struct {
 // string, a bool, an int, int32 or int64, or a float64; NULL matches no condition.
 //
 // With Prefix true the condition is a prefix condition (ST-SUP-RP11-LC25): Value is a text that is not empty, and
-// the column, in lower case, starts with it in lower case. Each \, % and _ of the text matches only itself. The
-// column is a text column: List refuses a prefix condition on a column that Spec.Types does not declare ColumnText,
-// also when the entity declares no types (security review sec-73, L1).
+// the column, in lower case, starts with it in lower case. Each character of the text, a \, % and _ too, matches only
+// itself. The column is a text column with a prefix index: List refuses a prefix condition on a column that
+// Spec.Types does not declare ColumnText, also when the entity declares no types (security review sec-73, L1), or
+// that Spec.Prefixed does not name (decision on the security review sec-73, M2).
 type Equal struct {
 	Field  string
 	Value  any
@@ -148,8 +149,8 @@ func (e *entity) checkFilter(where []Equal) error {
 		seen[w.Field] = true
 		if w.Prefix {
 			v, ok := w.Value.(string)
-			if !ok || v == "" || e.spec.Types[w.Field] != ColumnText {
-				return fmt.Errorf("%w: the prefix condition on the field %s of %s needs a text field and a text that is not empty", ErrBadRequest, w.Field, e.spec.Name)
+			if !ok || v == "" || e.spec.Types[w.Field] != ColumnText || !slices.Contains(e.spec.Prefixed, w.Field) {
+				return fmt.Errorf("%w: the prefix condition on the field %s of %s needs a text field with a prefix index and a text that is not empty", ErrBadRequest, w.Field, e.spec.Name)
 			}
 		}
 		switch v := w.Value.(type) {
@@ -190,17 +191,16 @@ const padKey = "00000000-0000-0000-0000-000000000000"
 
 // filterSQL gives the predicate of a filter, " AND field = $n" for each condition, with its parameters numbered from
 // first, and the values; with keys that are not nil, also " AND key = ANY($n)", so only the rows of those keys are
-// read (ST-SUP-RP11-LC20). A prefix condition is prefixCondition, whose value is the text with each \, % and _
-// escaped (ST-SUP-RP11-LC25): no SQL is made of the text, and the pattern is a constant of the plan, so an index of
-// lower(field) text_pattern_ops serves it.
+// read (ST-SUP-RP11-LC20). A prefix condition is prefixCondition, a range of the lower-case copy of the column with
+// the text as its parameter (ST-SUP-RP11-LC25): no SQL is made of the text.
 func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []any) {
 	var b strings.Builder
 	args := make([]any, 0, len(where)+1)
 	for i, w := range where {
 		if w.Prefix {
-			fmt.Fprintf(&b, prefixCondition, w.Field, first+i)
 			text, _ := w.Value.(string)
-			args = append(args, likeEscaper.Replace(text))
+			b.WriteString(prefixCondition(LowerColumn(w.Field), first+i, text))
+			args = append(args, text)
 			continue
 		}
 		fmt.Fprintf(&b, " AND %s = $%d", w.Field, first+i)
@@ -213,16 +213,46 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 	return b.String(), args
 }
 
-// prefixCondition is the predicate of a prefix condition on a column, %s, with its parameter number, %d: the
-// lower-case column LIKE the lower-case text and %, with the escape character \. Each function, operator and type is
-// named with its schema pg_catalog, so no object of another schema on the search path takes its place, and the
-// escape character is the E” literal, whatever standard_conforming_strings says (security review sec-73, I1).
-// LIKE ... ESCAPE is the operator ~~ on like_escape of the pattern, so the planner reads the same prefix and the
-// index of pg_catalog.lower(column) text_pattern_ops serves it.
-const prefixCondition = " AND pg_catalog.lower(%s) OPERATOR(pg_catalog.~~) pg_catalog.like_escape(pg_catalog.lower($%d::pg_catalog.text) OPERATOR(pg_catalog.||) '%%', E'\\\\')"
+// prefixCondition gives the predicate of a prefix condition on the lower-case copy of a column, copy, whose text is
+// the parameter n (ST-SUP-RP11-LC25; decision on the security review sec-73, M2): the copy, the stored generated
+// column lower(column) of the C collation (LowerColumn), lies in the range from lower($n) up to the least text that
+// is greater than every text that starts with lower($n), each bound in the C collation. The C collation compares
+// UTF-8 bytes, which is the order of the code points, so the texts that start with a prefix p are those from p up
+// to, and not including, p with its last character one code point higher, after each U+10FFFF at its end is cut
+// off: no character follows U+10FFFF, and one more of them only makes the text longer. The code point after U+D7FF
+// is U+E000, as no text holds a surrogate. A text of U+10FFFF characters alone has no such bound, and every text
+// from it on starts with it, so the predicate is the lower bound alone. The bounds hold no column and the operators
+// >= and < of text are leakproof (text_ge, text_lt), so under row-level security the planner takes the range as the
+// condition of the index of the tenant column and the copy, while lower(column) or LIKE, which are not leakproof,
+// would read every row of the tenant. Each function, operator, type and collation is named with its schema, so no
+// object of another schema on the search path takes its place (security review sec-73, I1). lower of the
+// parameter runs in the database, with the same case mapping as the copy.
+func prefixCondition(copy string, n int, text string) string {
+	lower := fmt.Sprintf("pg_catalog.lower($%d::pg_catalog.text)", n)
+	condition := fmt.Sprintf(" AND %s OPERATOR(pg_catalog.>=) (%s COLLATE pg_catalog.\"C\")", copy, lower)
+	if strings.Trim(text, maxRune) == "" {
+		return condition
+	}
+	trimmed := fmt.Sprintf("pg_catalog.rtrim(%s, pg_catalog.chr(1114111))", lower)
+	last := fmt.Sprintf("pg_catalog.ascii(pg_catalog.right(%s, 1))", trimmed)
+	next := fmt.Sprintf("(%[1]s OPERATOR(pg_catalog.+) (1 OPERATOR(pg_catalog.+) (pg_catalog.int4(%[1]s OPERATOR(pg_catalog.=) 55295) OPERATOR(pg_catalog.*) 2048)))", last)
+	return condition + fmt.Sprintf(" AND %s OPERATOR(pg_catalog.<) ((pg_catalog.left(%s, -1) OPERATOR(pg_catalog.||) pg_catalog.chr(%s)) COLLATE pg_catalog.\"C\")", copy, trimmed, next)
+}
 
-// likeEscaper escapes the LIKE wildcards % and _ and the escape character \ of a prefix text (ST-SUP-RP11-LC25).
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+// maxRune is U+10FFFF, the last code point, which lower keeps as it is.
+const maxRune = "\U0010FFFF"
+
+// LowerColumn gives the name of the lower-case copy of a column, as the generator names it (ST-SUP-RC01-OC55):
+// <column>_lower, or, when that is longer than 63 bytes, its first 46 bytes, an underscore and the first 16
+// hexadecimal digits of its SHA-256 digest. The schema check names the copy so too (manifest.LowerColumn).
+func LowerColumn(column string) string {
+	n := column + "_lower"
+	if len(n) <= 63 {
+		return n
+	}
+	sum := sha256.Sum256([]byte(n))
+	return n[:46] + "_" + hex.EncodeToString(sum[:8])
+}
 
 // MaxSearchKeys is the most keys that an ordered list of an entity of small expected cardinality takes from the
 // resource search (ST-SUP-RP11-LC20).

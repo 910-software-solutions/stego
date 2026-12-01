@@ -599,7 +599,7 @@ func TestTables(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC44-T02 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC44-T02") })
 	// The case of testdata/prefix_steps_test.go runs in the same generated module, under TestPrefixSteps.
-	t.Run("ST-SUP-RC01-OC55-T02 The index steps build the prefix index of a character varying and of a text column, which the migration job and the schema check take, on a new database and on one with rows", func(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC55-T02 The index steps add the lower-case copy and build the prefix index of a character varying and of a text column, which the migration job and the schema check take, on a new database and on one with rows", func(t *testing.T) {
 		passedIn(t, passed, log, "TestPrefixSteps", "ST-SUP-RC01-OC55-T02")
 	})
 	// The cases of testdata/drop_steps_test.go run in the same generated module, under TestDropSteps.

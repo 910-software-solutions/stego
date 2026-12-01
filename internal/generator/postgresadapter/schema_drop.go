@@ -231,7 +231,7 @@ func dropContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 			return nil, fmt.Errorf("the table %s keeps the column %s after the contract of its drop", name, change.Field)
 		}
 		out.from = change.Field
-		out.statements = []contractStatement{{sql: fmt.Sprintf("ALTER TABLE %s DROP COLUMN IF EXISTS %s", table, sqlIdentifier(change.Field)), guard: true},
+		out.statements = []contractStatement{{sql: dropColumnSQL(table, old, change.Field), guard: true},
 			{sql: purgeCountsSQL("counter = " + sqlString(change.Entity+"."+change.Field))}}
 		return out, nil
 	}

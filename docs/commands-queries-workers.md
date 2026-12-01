@@ -1839,20 +1839,26 @@ Runtime v0.220.0 holds each change of runtime v0.219.0 too.
   `query.ParseSearch` refuses `^=` on a field of another kind, such as an
   enum or a ref (`query.KindText`), and an empty text. Substring and
   full-text search stay out.
-- `query.Equal` has the new field `Prefix`. With `Prefix` true,
+- `query.Equal` has the new field `Prefix`, and `query.Spec` the new field
+  `Prefixed`, the columns with a prefix index. With `Prefix` true,
   `Repository.List` keeps the rows whose column, in lower case, starts with
-  the text in lower case: the statement compares `lower(column) LIKE
-  (lower($n::text) || '%') ESCAPE '\'` with the escaped text bound as a
-  parameter, in the same statement as the tenant scope, the permission
-  search and the order. The cursor of a prefix filter is refused for the
-  equal filter of the same text. `List` refuses a prefix condition with an
-  empty text, a value that is not a text, or a column whose declared type
-  in `Spec.Types` is not text.
-- `manifest.Index` has the new field `Definition`. An index of the manifest
-  with a definition, such as the prefix index `(tenant_id, lower(name)
-  text_pattern_ops)`, must have exactly that definition as
-  `pg_get_indexdef` gives it; its columns and the rule of the default
-  operator class do not apply to it (ST-SUP-RP15-LC01).
+  the text in lower case: the statement compares the lower-case copy of the
+  column, `query.LowerColumn(column)`, a stored generated column of the C
+  collation, with a range from `lower($n)` up to the next text that does
+  not start with it, with the text bound as a parameter, in the same
+  statement as the tenant scope, the permission search and the order. The
+  operators of the range are leakproof, so under row-level security the
+  prefix index of the tenant column and the copy serves it (security review
+  sec-73, M2). The cursor of a prefix filter is refused for the equal filter
+  of the same text. `List` refuses a prefix condition with an empty text, a
+  value that is not a text, a column whose declared type in `Spec.Types` is
+  not text, or a column that `Spec.Prefixed` does not name.
+- `manifest.Column` has the new field `Generated`: the column must be a
+  stored generated column of exactly that expression, as `pg_get_expr`
+  gives it, with the C collation, such as the copy `name_lower` of
+  `lower(name)`. On the table of a declared entity, the schema check takes a
+  generated column that the manifest does not list only in the exact form of
+  the copy of a later index step, `manifest.LowerColumn` (ST-SUP-RP15-LC01).
 
 ### Release notes for runtime v0.219.0
 

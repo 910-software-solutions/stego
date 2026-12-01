@@ -715,69 +715,77 @@ func acceptUnique(t Table, n string, key, primary []string, columns map[string]t
 	return n == UniqueName(t.Name, rest)
 }
 
-// acceptPrefix tells whether the index n of the entity table t, whose definition pg_get_indexdef gives as
-// definition, is the prefix index of a later index step in its exact form (ST-SUP-RC01-OC55; security review sec-73):
-// CREATE INDEX <table>_<column>_prefix ON <schema>.<table> USING btree (<lead>, lower(<column>) text_pattern_ops),
-// with the columns of the primary key of the table (primary) but its last, the key id, as its lead, which on an owned
-// table is the tenant column, and a column of the type text, or lower((<column>)::text) for a column of the type
-// character varying, that is no column of that lead, no column that the manifest marks Secret and no sealed column
-// <column>_sealed; each name quoted as quote_ident quotes it, and named as PrefixName names it. Its expression runs
-// only lower of pg_catalog, as the check reads the definition with the search path pg_catalog, pg_temp, and its
-// operator class and collation are in the definition. The caller checks that the index is valid and ready, not
-// unique and has no predicate. So the release before the index step starts on the database after it, and an index of
-// any other expression stays a fault.
-func acceptPrefix(ctx context.Context, tx *sql.Tx, t Table, n, definition string, primary []string, columns map[string]tableColumn) (bool, error) {
-	if len(primary) == 0 || primary[len(primary)-1] != "id" {
-		return false, nil
-	}
-	lead := primary[:len(primary)-1]
-	if (t.RowSecurity || t.CheckGrants) && len(lead) == 0 {
-		return false, nil
-	}
-	for column, c := range columns {
-		if n != PrefixName(t.Name, column) || slices.Contains(lead, column) || strings.HasSuffix(column, "_sealed") ||
-			slices.ContainsFunc(t.Columns, func(m Column) bool { return m.Name == column && m.Secret }) {
-			continue
-		}
-		cast := strings.HasPrefix(c.typ, "character varying")
-		if c.typ != "text" && !cast {
-			continue
-		}
-		names := append([]string{n, t.Schema, t.Name, column}, lead...)
-		quoted := make([]string, 0, len(names))
-		rows, err := tx.QueryContext(ctx, "SELECT pg_catalog.quote_ident(n) FROM pg_catalog.unnest($1::pg_catalog.text[]) WITH ORDINALITY AS u(n, o) ORDER BY o", names)
-		if err != nil {
-			return false, err
-		}
-		for rows.Next() {
-			var q string
-			if err := rows.Scan(&q); err != nil {
-				rows.Close()
-				return false, err
-			}
-			quoted = append(quoted, q)
-		}
-		if err := rows.Close(); err != nil {
-			return false, err
-		}
-		if len(quoted) != len(names) {
-			return false, nil
-		}
-		argument := quoted[3]
-		if cast {
-			argument = "(" + argument + ")::text"
-		}
-		keys := append(append([]string{}, quoted[4:]...), "lower("+argument+") text_pattern_ops")
-		return definition == "CREATE INDEX "+quoted[0]+" ON "+quoted[1]+"."+quoted[2]+" USING btree ("+strings.Join(keys, ", ")+")", nil
-	}
-	return false, nil
+// copyFacts are the facts of a column of a table that acceptCopies reads: its type as format_type gives it, its
+// collation as schema.name, and whether it is NOT NULL.
+type copyFacts struct {
+	typ, collation string
+	notNull        bool
 }
 
-// PrefixName gives the name that the generator gives the prefix index of a column of a table: <table>_<column>_prefix,
-// or, when that is longer than 63 bytes, its first 46 bytes, an underscore and the first 16 hexadecimal digits of its
-// SHA-256 digest, as the generator's sqlName gives it (ST-SUP-RC01-OC55).
-func PrefixName(table, column string) string {
-	n := table + "_" + column + "_prefix"
+// acceptCopies gives the generated columns of the entity table t (oid) that the manifest does not list and that are
+// the lower-case copy of a later index step in its exact form (ST-SUP-RC01-OC55; decision on the security review
+// sec-73, M2): the column LowerColumn(source) of the type text with the C collation, nullable, stored, generated
+// ALWAYS AS lower(source), or lower((source)::text) for a source of the type character varying, as pg_get_expr gives
+// it with the search path pg_catalog, pg_temp, so the expression runs only lower of pg_catalog; the source a column
+// of the type text or character varying that is no column of the primary key, no column that the manifest marks
+// Secret and no sealed column <column>_sealed; each name quoted as quote_ident quotes it. A copy has no constraint,
+// and its index, of the tenant column and the copy, is a plain index that the release before accepts as any other
+// index that is not unique, so the release before the index step starts on the database after it, and a generated
+// column of any other expression stays a fault.
+func acceptCopies(ctx context.Context, tx *sql.Tx, t Table, oid uint32, columns map[string]copyFacts) (map[string]bool, error) {
+	listed := map[string]bool{}
+	for _, c := range t.Columns {
+		listed[c.Name] = true
+	}
+	type candidate struct{ name, source, got, want string }
+	var candidates []candidate
+	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.pg_get_expr(d.adbin, d.adrelid),
+  pg_catalog.quote_ident(s.attname), s.attname
+  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+  JOIN pg_catalog.pg_attribute s ON s.attrelid = a.attrelid AND s.attnum > 0 AND NOT s.attisdropped AND s.attnum <> a.attnum
+  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = 's'
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND s.attnum = ANY (i.indkey))`, oid)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var c candidate
+		var quoted string
+		if err := rows.Scan(&c.name, &c.got, &quoted, &c.source); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if listed[c.name] || c.name != LowerColumn(c.source) {
+			continue
+		}
+		c.want = "lower(" + quoted + ")"
+		if strings.HasPrefix(columns[c.source].typ, "character varying") {
+			c.want = "lower((" + quoted + ")::text)"
+		}
+		candidates = append(candidates, c)
+	}
+	if err := closed(rows); err != nil {
+		return nil, err
+	}
+	accepted := map[string]bool{}
+	for _, c := range candidates {
+		copied, source := columns[c.name], columns[c.source]
+		if c.got != c.want || copied.typ != "text" || copied.collation != "pg_catalog.C" || copied.notNull ||
+			(source.typ != "text" && !strings.HasPrefix(source.typ, "character varying")) || strings.HasSuffix(c.source, "_sealed") ||
+			slices.ContainsFunc(t.Columns, func(m Column) bool { return m.Name == c.source && m.Secret }) {
+			continue
+		}
+		accepted[c.name] = true
+	}
+	return accepted, nil
+}
+
+// LowerColumn gives the name that the generator gives the lower-case copy of a column, which the index of a prefix
+// search orders (ST-SUP-RC01-OC55): <column>_lower, or, when that is longer than 63 bytes, its first 46 bytes, an
+// underscore and the first 16 hexadecimal digits of its SHA-256 digest, as the generator's sqlName gives it. The query
+// runtime names the copy so too (query.LowerColumn).
+func LowerColumn(column string) string {
+	n := column + "_lower"
 	if len(n) <= 63 {
 		return n
 	}
