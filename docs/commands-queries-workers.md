@@ -1870,6 +1870,18 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.221.0
+
+Runtime v0.221.0 holds each change of runtime v0.220.0 too.
+
+- `authz.Runtime.WaitFor` and `WaitInTenant` answer the last read of the
+  revocation before the wait ends. When the end of the wait (the wait of the
+  caller or the wait cap) and a read came at the same time, a call could
+  answer from the result before that read: `ErrRevocationNotFound` in place
+  of pending, so the status route and a read with `Authz-Revocation-After`
+  answered 404, or pending in place of complete (ST-SUP-RP06-LC24-T07; the
+  flaky test ST-SUP-RP06-LC26-T02). The API does not change.
+
 ### Release notes for runtime v0.220.0
 
 Runtime v0.220.0 holds each change of runtime v0.219.0 too.
