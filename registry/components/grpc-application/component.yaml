@@ -1,3 +1,7 @@
+# Version 2.7.0 drops the dead hooks of the 1.x registration factory from the emitted transport runtime
+# (out/grpcapi/transport/runtime.go): PrepareRegistrar, OnClose, SetCleanupObservations, ResourceVersion,
+# SetResourceVersion, RetainedResourceRead, SetResourceState and their registrar types. Only the generated servers
+# register, and no emitted code called them (ST-SUP-RC07-OC18). grpc-processes keeps them.
 # Version 2.6.0 states the components it is an alternative to (grpc-processes), which share its output namespace
 # grpcapi: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 # Version 2.5.0 writes the line rpc.process.failed in the one form of the lines of the runtime, with the timestamp and
@@ -8,7 +12,7 @@
 # not hold as active with PERMISSION_DENIED and the code tenant.not_provisioned (ST-SUP-RC27-OC11).
 kind: component
 name: grpc-application
-version: 2.6.0
+version: 2.7.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).
