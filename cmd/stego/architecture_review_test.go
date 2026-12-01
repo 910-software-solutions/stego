@@ -346,6 +346,13 @@ func TestArchitectureReview(t *testing.T) {
 			t.Fatalf("the record lists no hash of the view:\n%s", record)
 		}
 		brokenBy("the hash of the view edited by hand", strings.Replace(record, line[0], line[1]+strings.Repeat("0", 64), 1))
+		// A checkout that turns LF into CRLF: the fault names the line ends and the fix (security review sec-88, Y7).
+		s.write(t, ".stego/state.yaml", strings.ReplaceAll(record, "\n", "\r\n"))
+		stdout, stderr, _ := s.stego(t, "drift")
+		if output := stdout + stderr; !strings.Contains(output, "CRLF line ends") || !strings.Contains(output, `".stego/state.yaml -text"`) {
+			t.Fatalf("drift of the record with CRLF line ends does not name them and the fix:\n%s", output)
+		}
+		brokenBy("CRLF line ends", strings.ReplaceAll(record, "\n", "\r\n"))
 	})
 
 	t.Run("ST-GEN-UC09-R04-T03 Drift names the record as broken when it lacks a part that every compiler since format version 3 writes", func(t *testing.T) {

@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -294,13 +295,19 @@ func validateRecordParts(state *State) error {
 
 // checkRecordDigest checks the digest of a record of format version 7 or later: its last line must be
 // "record_sha256: <digest>", the digest of every byte before that line. A record of an older format version holds
-// no digest.
+// no digest. The digest has no key: it detects a record that was cut short, damaged or edited without it, not one
+// that someone rewrote on purpose with a digest of its own, or turned into an older format version; Git history and
+// review guard against that (security review sec-88, Y6).
 func checkRecordDigest(raw []byte, state *State) error {
 	if state.FormatVersion < formatWithRecordDigest {
 		if state.RecordSHA256 != "" {
 			return fmt.Errorf("the record of format version %d holds record_sha256, which format version %d adds", state.FormatVersion, formatWithRecordDigest)
 		}
 		return nil
+	}
+	if bytes.Contains(raw, []byte("\r\n")) {
+		// A checkout that turns LF into CRLF changes the bytes the digest covers (security review sec-88, Y7).
+		return fmt.Errorf("the record has CRLF line ends, which change the bytes its digest covers: check it out with LF line ends, such as with the line \".stego/state.yaml -text\" in .gitattributes")
 	}
 	text := string(raw)
 	start := strings.LastIndex(text, "\n"+recordDigestKey)
