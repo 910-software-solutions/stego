@@ -45,9 +45,9 @@
 {"id":"ST-DECL-INV111-RL","title":"declaration.validateKeyLength","invariant_id":"ST-DECL-INV111","file":"internal/declaration/key_length.go"}
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
-{"id":"ST-DECL-INV14-RL","title":"compiler.acceptanceFault","invariant_id":"ST-DECL-INV14","file":"internal/compiler/selection.go"}
+{"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
-{"id":"ST-DECL-INV16-RL","title":"compiler.acceptanceFault","invariant_id":"ST-DECL-INV16","file":"internal/compiler/selection.go"}
+{"id":"ST-DECL-INV16-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV16","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV17-RL","title":"gen.ValidateGoImportNamespace","invariant_id":"ST-DECL-INV17","file":"internal/gen/go_namespace.go"}
 {"id":"ST-DECL-INV18-RL","title":"declaration.validateDefaultsLeft","invariant_id":"ST-DECL-INV18","file":"internal/declaration/reach.go"}
 {"id":"ST-DECL-INV19-RL","title":"declaration.validateTenancyClaim","invariant_id":"ST-DECL-INV19","file":"internal/declaration/tenancy.go"}

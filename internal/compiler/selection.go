@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
@@ -75,22 +74,19 @@ func selectComponents(svc *types.ServiceDeclaration) []selection {
 // acceptanceClock is the clock that the expiry of an acceptance reads; tests set a fixed time.
 var acceptanceClock = time.Now
 
-// acceptanceDate is the form of the date of an acceptance (ST-DECL-EN07).
-const acceptanceDate = "2006-01-02"
-
-// acceptanceFault is the one rule of an experimental acceptance (ST-DECL-EN07, ST-DECL-INV14, ST-DECL-INV16): a
-// component whose stage is not ga reaches a service only when the declaration accepts it by name, with a date and a
-// reason. The date is a date, has not run out, which it holds to the end of its date in UTC, and is not later than
-// the sunset of the component (ST-DECL-INV15, which Declaring holds in declaration.AcceptanceOutlivesSunset; the
-// compiler gives it the sunset of the component from the registry). It gives nil for a ga component and for an
-// acceptance that holds, and else the fault: at path when the declaration does not accept the component, and at
-// experimental_acceptances when its acceptance does not hold. reached says how the component reaches the service, in
-// the words of the message, such as "the tenancy setting selects the component tenancy".
+// acceptanceFault is the one rule of an experimental acceptance (ST-DECL-EN07): a component whose stage is not ga
+// reaches a service only when the declaration accepts it by name, with a date and a reason. The date is a date, has
+// not run out, which it holds to the end of its date in UTC (ST-DECL-INV14, ST-DECL-INV16, which Declaring holds in
+// declaration.AcceptanceLapse), and is not later than the sunset of the component (ST-DECL-INV15, which Declaring
+// holds in declaration.AcceptanceOutlivesSunset; the compiler gives it the sunset of the component from the
+// registry). It gives nil for a ga component and for an acceptance that holds, and else the fault: at path when the
+// declaration does not accept the component, and at experimental_acceptances when its acceptance does not hold.
+// reached says how the component reaches the service, in the words of the message, such as "the tenancy setting
+// selects the component tenancy".
 func acceptanceFault(svc *types.ServiceDeclaration, name string, component *registry.Component, path, reached string) *ValidationError {
 	if component == nil || registry.FitForGoldenPath(component) {
 		return nil
 	}
-	today := acceptanceClock().UTC().Format(acceptanceDate)
 	add := fmt.Sprintf("add an experimental acceptance: experimental_acceptances: [{component: %s, accepted_until: <a date no later than %s>, reason: <why the service accepts it>}]", name, component.Sunset)
 	var accepted *types.ExperimentalAcceptance
 	for i := range svc.ExperimentalAcceptances {
@@ -98,22 +94,25 @@ func acceptanceFault(svc *types.ServiceDeclaration, name string, component *regi
 			accepted = &svc.ExperimentalAcceptances[i]
 		}
 	}
-	switch {
-	case accepted == nil:
+	if accepted == nil {
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: path, Found: name,
 			Message: fmt.Sprintf("%s, which is %s, and the declaration does not accept it by name; %s", reached, component.Stage, add)}
-	case accepted.AcceptedUntil == "":
+	}
+	// The date and the reason of the acceptance, read at the clock in UTC (declaration.AcceptanceLapse).
+	switch declaration.AcceptanceLapse(accepted.AcceptedUntil, accepted.Reason, acceptanceClock()) {
+	case declaration.LapseNoDate:
 		// An acceptance with no date never runs out, so it is refused for the date it lacks (ST-DECL-INV14).
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: name,
 			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until \"\" has run out or is not a date: it gives no date accepted_until; %s", reached, component.Stage, add)}
-	case !validDate(accepted.AcceptedUntil) || accepted.AcceptedUntil < today:
+	case declaration.LapseRunOut:
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: accepted.AcceptedUntil,
 			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until %q has run out or is not a date; %s", reached, component.Stage, accepted.AcceptedUntil, add)}
-	case strings.TrimSpace(accepted.Reason) == "":
+	case declaration.LapseNoReason:
 		// The reason lets a reader judge the risk; an acceptance without one is refused (ST-DECL-INV14).
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: name,
 			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until %s gives no reason; %s", reached, component.Stage, accepted.AcceptedUntil, add)}
-	case declaration.AcceptanceOutlivesSunset(accepted.AcceptedUntil, component.Sunset):
+	}
+	if declaration.AcceptanceOutlivesSunset(accepted.AcceptedUntil, component.Sunset) {
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: accepted.AcceptedUntil,
 			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until %s is later than its sunset %s (ST-DECL-INV15); %s", reached, component.Stage, accepted.AcceptedUntil, component.Sunset, add)}
 	}
@@ -177,11 +176,6 @@ func validatePipelineComponent(svc *types.ServiceDeclaration, reg *registry.Regi
 		return []ValidationError{*fault}
 	}
 	return nil
-}
-
-func validDate(text string) bool {
-	_, err := time.Parse(acceptanceDate, text)
-	return err == nil
 }
 
 // selectedComponentMissing refuses generation of a declaration whose settings select a component that the registry
