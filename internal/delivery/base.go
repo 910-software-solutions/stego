@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -28,10 +29,15 @@ const (
 	// WorkerServiceAccountFile holds the ServiceAccount <service>-worker of the worker Deployment, so that the pods of
 	// the background modes do not run as the identity of the api mode (security review of PR #424).
 	WorkerServiceAccountFile = BaseFolder + "/worker-service-account.yaml"
-	ServiceFile              = BaseFolder + "/service.yaml"
-	RoleFile                 = BaseFolder + "/role.yaml"
-	RoleBindingFile          = BaseFolder + "/role-binding.yaml"
-	MigrationJobFile         = BaseFolder + "/migration-job.yaml"
+	// NetworkPolicyFile and WorkerNetworkPolicyFile hold the NetworkPolicy of the pods of the Deployment <service> and
+	// of the worker Deployment of a base with modes: ingress reaches the pods of the api mode alone
+	// (ST-SUP-RC15-OC45).
+	NetworkPolicyFile       = BaseFolder + "/network-policy.yaml"
+	WorkerNetworkPolicyFile = BaseFolder + "/worker-network-policy.yaml"
+	ServiceFile             = BaseFolder + "/service.yaml"
+	RoleFile                = BaseFolder + "/role.yaml"
+	RoleBindingFile         = BaseFolder + "/role-binding.yaml"
+	MigrationJobFile        = BaseFolder + "/migration-job.yaml"
 )
 
 // SecretFilesFolder is the folder, in the project folder, of the opt-in kustomize Component that gives each secret
@@ -81,7 +87,8 @@ const SecretFileMode = 0o400
 
 // BaseFiles are the paths of every file that the Kubernetes base may hold, in the order of the kustomization file,
 // and then the files of the Component secret-files and of the Component fs-group.
-var BaseFiles = []string{KustomizationFile, ServiceAccountFile, DeploymentFile, WorkerServiceAccountFile, WorkerDeploymentFile, ServiceFile, RoleFile, RoleBindingFile, MigrationJobFile,
+var BaseFiles = []string{KustomizationFile, ServiceAccountFile, DeploymentFile, WorkerServiceAccountFile, WorkerDeploymentFile, ServiceFile,
+	NetworkPolicyFile, WorkerNetworkPolicyFile, RoleFile, RoleBindingFile, MigrationJobFile,
 	SecretFilesKustomization, SecretFilesRemoval, SecretFilesMounts, SecretFilesWorkerRemoval, SecretFilesWorkerMounts, SecretFilesJobRemoval, SecretFilesJobMounts,
 	FSGroupKustomization, FSGroupDeployment, FSGroupWorker, FSGroupJob}
 
@@ -126,6 +133,42 @@ func modeSides(modes []string) (split, backgroundOnly bool) {
 	api := slices.Contains(modes, "api")
 	background := slices.Contains(modes, "worker") || slices.Contains(modes, "controller")
 	return api && background, !api && background
+}
+
+// WorkerShutdown are the bounds of the shutdown of the worker and controller modes that the start configuration of
+// the generated runtime gives them: the drain bound of the worker mode, within which the claimed messages and the
+// running worker runs finish (ST-SUP-RP09-LC06), and the bound of the release of the controller lease. The base takes
+// them as its input, so that the grace period of a Deployment of those modes follows the start configuration and no
+// constant of its own (ST-SUP-RC15-OC41, decision on ST-SUP-Q250 (a)).
+type WorkerShutdown struct {
+	DrainBound   time.Duration
+	LeaseRelease time.Duration
+}
+
+// GraceMargin is the time, past the drain bound and the lease release, that the grace period of a Deployment of the
+// worker and controller modes leaves the process to close its pools and exit before Kubernetes kills it.
+const GraceMargin = 5 * time.Second
+
+// MaxGracePeriod is the longest grace period that the base gives a Deployment: a longer one would hold each node
+// drain and rollout that long (security review sec-90, V2).
+const MaxGracePeriod = time.Hour
+
+// gracePeriod gives the terminationGracePeriodSeconds of a Deployment of the worker and controller modes: longer than
+// the drain bound plus the lease release, by GraceMargin, in whole seconds rounded up. It refuses a shutdown with no
+// drain bound or no lease release, since the base cannot know the grace period then, and a grace period above
+// MaxGracePeriod. Each bound is compared with MaxGracePeriod before the sum, so the sum cannot overflow.
+func (s WorkerShutdown) gracePeriod() (int64, error) {
+	if s.DrainBound <= 0 || s.LeaseRelease <= 0 {
+		return 0, fmt.Errorf("the Deployment of the worker and controller modes needs the drain bound and the lease release of the start configuration for its grace period (ST-SUP-RC15-OC41); got %s and %s", s.DrainBound, s.LeaseRelease)
+	}
+	if s.DrainBound > MaxGracePeriod || s.LeaseRelease > MaxGracePeriod {
+		return 0, fmt.Errorf("the drain bound %s and the lease release %s give the Deployment of the worker and controller modes a grace period above %s (ST-SUP-RC15-OC41)", s.DrainBound, s.LeaseRelease, MaxGracePeriod)
+	}
+	total := s.DrainBound + s.LeaseRelease + GraceMargin
+	if total > MaxGracePeriod {
+		return 0, fmt.Errorf("the drain bound %s and the lease release %s give the Deployment of the worker and controller modes a grace period above %s (ST-SUP-RC15-OC41)", s.DrainBound, s.LeaseRelease, MaxGracePeriod)
+	}
+	return int64((total + time.Second - 1) / time.Second), nil
 }
 
 // modeArgs gives the args of a Deployment of a split base: one --mode option for each of its declared modes.
@@ -289,11 +332,11 @@ const noProbePort = "no Kubernetes base is written: the platform requirements gi
 // CI file and says so in the plan.
 //
 // release is the digest of the schema of the release, in hex, which names the migration Job (MigrationJobName).
-func WriteDelivery(service, release string, requirements []byte, probes *ProbeSource, modes []string, source ContainerSource, stanza *ArgoCDStanza, provider string, pins map[string]PipelinePins) (DeploymentFiles, error) {
+func WriteDelivery(service, release string, requirements []byte, probes *ProbeSource, modes []string, shutdown WorkerShutdown, source ContainerSource, stanza *ArgoCDStanza, provider string, pins map[string]PipelinePins) (DeploymentFiles, error) {
 	if provider != "" && provider != GitHubActions && provider != Konflux {
 		return DeploymentFiles{}, &StanzaError{Path: "delivery.ci", Reason: fmt.Sprintf("the CI provider %q is not %s or %s", provider, GitHubActions, Konflux)}
 	}
-	written, err := WriteDeployment(service, release, requirements, probes, modes, source, stanza)
+	written, err := WriteDeployment(service, release, requirements, probes, modes, shutdown, source, stanza)
 	if err != nil {
 		return DeploymentFiles{}, err
 	}
@@ -319,11 +362,11 @@ func WriteDelivery(service, release string, requirements []byte, probes *ProbeSo
 // offline Containerfile of the image that the base runs (ST-DLV-CMD03), and then, as the base is written, the
 // delivery object from the Argo CD part of the delivery stanza, or none when the declaration has no such part
 // (ST-DLV-PO04).
-func WriteDeployment(service, release string, requirements []byte, probes *ProbeSource, modes []string, source ContainerSource, stanza *ArgoCDStanza) (DeploymentFiles, error) {
+func WriteDeployment(service, release string, requirements []byte, probes *ProbeSource, modes []string, shutdown WorkerShutdown, source ContainerSource, stanza *ArgoCDStanza) (DeploymentFiles, error) {
 	if probes == nil {
 		return DeploymentFiles{Notes: []string{NoBase}}, nil
 	}
-	base, written, err := WriteBase(service, release, requirements, *probes, modes)
+	base, written, err := WriteBase(service, release, requirements, *probes, modes, shutdown)
 	if errors.Is(err, errNoProbePort) {
 		return DeploymentFiles{Notes: []string{fmt.Sprintf(noProbePort, probes.PortVariable)}}, nil
 	}
@@ -372,8 +415,9 @@ func deliveryObjectFor(written BaseWritten, stanza *ArgoCDStanza) (*Application,
 // a RoleBinding for the cluster permissions. It sets no replicas, namespace, image digest, host name, address or
 // secret value (ST-DLV-INV08), and it reads the base back with LoadBase before it gives it (ST-DLV-INV09). When the
 // migrate mode alone reads a variable of the service, the base also holds the migration Job of the release, named
-// from the digest release (migrationJob, ST-DLV-UC07-R06).
-func WriteBase(service, release string, requirements []byte, probes ProbeSource, modes []string) (Base, BaseWritten, error) {
+// from the digest release (migrationJob, ST-DLV-UC07-R06). A Deployment of the worker and controller modes gets the
+// grace period that shutdown gives (WorkerShutdown); a base with such a Deployment refuses a shutdown with no bounds.
+func WriteBase(service, release string, requirements []byte, probes ProbeSource, modes []string, shutdown WorkerShutdown) (Base, BaseWritten, error) {
 	stated, err := LoadRequirements(requirements)
 	if err != nil {
 		return Base{}, BaseWritten{}, err
@@ -425,6 +469,16 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 	if len(modes) > 0 {
 		readiness = WorkerReadiness
 	}
+	// A Deployment that runs the worker and controller modes gets a grace period longer than their shutdown: the
+	// drain bound of the worker mode plus the lease release of the start configuration (ST-SUP-RC15-OC41, decision
+	// on ST-SUP-Q250 (a)). A Deployment of the api mode, or of a binary with no modes, keeps the default of
+	// Kubernetes.
+	var grace int64
+	if split || backgroundOnly {
+		if grace, err = shutdown.gracePeriod(); err != nil {
+			return Base{}, BaseWritten{}, err
+		}
+	}
 	// workload gives the container and the pod of one Deployment: its readiness, its args, its ports and its
 	// environment entries of its side of the modes. The base always writes the settings of the restricted Pod
 	// Security Standard and a read-only root file system, whatever level the requirements state; an overlay may
@@ -452,9 +506,13 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 		if len(environment) > 0 {
 			container["env"] = environment
 		}
-		return map[string]any{"serviceAccountName": account, "automountServiceAccountToken": len(permissions) > 0, "containers": []any{container},
+		pod := map[string]any{"serviceAccountName": account, "automountServiceAccountToken": len(permissions) > 0, "containers": []any{container},
 			"securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
-			"volumes":         []any{map[string]any{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": TmpSizeLimit}}}}, switched
+			"volumes":         []any{map[string]any{"name": "tmp", "emptyDir": map[string]any{"sizeLimit": TmpSizeLimit}}}}
+		if side == workerSide {
+			pod["terminationGracePeriodSeconds"] = grace
+		}
+		return pod, switched
 	}
 	var ports []any
 	for _, requirement := range ingress {
@@ -485,12 +543,13 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 	// which never changes, nor that of the Service takes one of its pods.
 	var workerSwitched []secretFile
 	worker := ""
+	var workerLabels map[string]any
 	if split {
 		worker = workerName(service)
 		if !serviceLabel.MatchString(worker) {
 			return Base{}, BaseWritten{}, fmt.Errorf("the worker Deployment %s is not a Kubernetes name: a DNS label of at most 63 characters; use a service name of at most 56 characters", worker)
 		}
-		workerLabels := map[string]any{nameLabel: worker, partOfLabel: service, componentLabel: workerSide}
+		workerLabels = map[string]any{nameLabel: worker, partOfLabel: service, componentLabel: workerSide}
 		// The worker Deployment runs as its own ServiceAccount, of the name of the Deployment: a token or an audit
 		// line of a worker pod never names the identity of the api mode, and a platform can grant each side apart.
 		if err := add(WorkerServiceAccountFile, map[string]any{"apiVersion": "v1", "kind": "ServiceAccount",
@@ -520,6 +579,42 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 		if err := add(ServiceFile, map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": metadata,
 			"spec": map[string]any{"selector": labels, "ports": servicePorts}}); err != nil {
 			return Base{}, BaseWritten{}, err
+		}
+	}
+
+	// A base with modes holds a NetworkPolicy for the pods of each Deployment (ST-SUP-RC15-OC45): the pods that run
+	// the api mode take ingress on the ports of the ingresses alone, and the pods that run only the worker and
+	// controller modes take none, also when those are the only declared modes. A NetworkPolicy cannot block the
+	// node of a pod, so the kubelet still reaches the probes. A binary with no modes keeps no policy.
+	if len(modes) > 0 {
+		// The policy of the pods of <service> also needs the pods to carry no component label: the worker pods of a
+		// service <x> carry the name <x>-worker, so a service named <x>-worker in the same namespace would otherwise
+		// select them (security review sec-90, V1).
+		policy := func(name string, podLabels map[string]any, ingressPorts []any, expressions []any) map[string]any {
+			selector := map[string]any{"matchLabels": podLabels}
+			if len(expressions) > 0 {
+				selector["matchExpressions"] = expressions
+			}
+			spec := map[string]any{"podSelector": selector, "policyTypes": []any{"Ingress"}}
+			if len(ingressPorts) > 0 {
+				spec["ingress"] = []any{map[string]any{"ports": ingressPorts}}
+			}
+			return map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+				"metadata": map[string]any{"name": name, "labels": podLabels}, "spec": spec}
+		}
+		var apiPorts []any
+		if !backgroundOnly {
+			for _, requirement := range ingress {
+				apiPorts = append(apiPorts, map[string]any{"port": requirement.Port, "protocol": "TCP"})
+			}
+		}
+		if err := add(NetworkPolicyFile, policy(service, labels, apiPorts, []any{map[string]any{"key": componentLabel, "operator": "DoesNotExist"}})); err != nil {
+			return Base{}, BaseWritten{}, err
+		}
+		if worker != "" {
+			if err := add(WorkerNetworkPolicyFile, policy(worker, workerLabels, nil, nil)); err != nil {
+				return Base{}, BaseWritten{}, err
+			}
 		}
 	}
 
@@ -979,7 +1074,7 @@ func encodeWith(header string, object map[string]any) ([]byte, error) {
 }
 
 // baseKinds are the kinds of resource that a Kubernetes base may hold.
-var baseKinds = []string{"ServiceAccount", "Deployment", "Service", "Role", "RoleBinding", "Job"}
+var baseKinds = []string{"ServiceAccount", "Deployment", "Service", "NetworkPolicy", "Role", "RoleBinding", "Job"}
 
 // LoadBase reads the files of a Kubernetes base back and holds them to plain kustomize (ST-DLV-REPO03,
 // ST-DLV-INV09): each file is one of the base folder or of the Component secret-files; the kustomization file has
@@ -1064,6 +1159,10 @@ func LoadBase(files map[string][]byte) (map[string]map[string]any, error) {
 			}
 			if err := checkDeploymentVolumes(content); err != nil {
 				return nil, fmt.Errorf("%s: %w", file, err)
+			}
+		case "NetworkPolicy":
+			if file != NetworkPolicyFile && file != WorkerNetworkPolicyFile {
+				return nil, fmt.Errorf("%s holds a NetworkPolicy out of %s and %s", file, NetworkPolicyFile, WorkerNetworkPolicyFile)
 			}
 		case "Job":
 			if job != "" || file != MigrationJobFile {

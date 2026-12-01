@@ -56,7 +56,7 @@ func readinessOf(c map[string]any) string {
 func TestModeDeployments(t *testing.T) {
 	t.Run("ST-DLV-UC07-R07-T01 The api mode and the background modes run in their own Deployments, each with its probes and the variables of its modes", func(t *testing.T) {
 		requirements := workerRequirements(t)
-		base, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, []string{"api", "worker", "controller"})
+		base, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, []string{"api", "worker", "controller"}, testShutdown)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestModeDeployments(t *testing.T) {
 			{[]string{"worker", "controller"}, WorkerReadiness, true},
 			{nil, "/readyz", true},
 		} {
-			one, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, test.modes)
+			one, _, err := WriteBase("orders", testRelease, requirements, healthCheckProbes, test.modes, testShutdown)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +187,7 @@ func TestModeDeployments(t *testing.T) {
 		// A worker Deployment name that is not a DNS label is refused.
 		long := strings.Repeat("o", 57)
 		renamed := []byte(strings.Replace(string(requirements), "service: orders\n", "service: "+long+"\n", 1))
-		if _, _, err := WriteBase(long, testRelease, renamed, healthCheckProbes, []string{"api", "worker"}); err == nil || !strings.Contains(err.Error(), "worker Deployment") {
+		if _, _, err := WriteBase(long, testRelease, renamed, healthCheckProbes, []string{"api", "worker"}, testShutdown); err == nil || !strings.Contains(err.Error(), "worker Deployment") {
 			t.Errorf("a worker Deployment name of more than 63 characters was not refused for its name: %v", err)
 		}
 		// LoadBase refuses a worker Deployment with another name.
@@ -214,7 +214,7 @@ func TestModeDeployments(t *testing.T) {
 			}
 		}
 		for _, modes := range [][]string{{"api", "worker", "controller"}, {"worker", "controller"}, {"api"}, nil} {
-			base, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, modes)
+			base, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, modes, testShutdown)
 			if err != nil {
 				t.Fatalf("modes %v: %v", modes, err)
 			}
@@ -263,7 +263,7 @@ func TestModeDeployments(t *testing.T) {
 		// The fixture of ST-DLV-TD02 with one cluster permission, so that the base holds a Role and a RoleBinding.
 		requirements := strings.Replace(string(workerRequirements(t)), "requirements:\n",
 			"requirements:\n  - kind: cluster permission\n    name: orders-maps\n    resource: configmaps\n    verbs: [get]\n    components: [kubernetes-client]\n", 1)
-		base, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, []string{"api", "worker", "controller"})
+		base, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, []string{"api", "worker", "controller"}, testShutdown)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +299,7 @@ func TestModeDeployments(t *testing.T) {
 
 		// One Deployment alone runs as the ServiceAccount of the service, and the base holds no worker ServiceAccount.
 		for _, modes := range [][]string{{"api"}, {"worker", "controller"}, nil} {
-			one, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, modes)
+			one, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, modes, testShutdown)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestModeDeployments(t *testing.T) {
 		if _, err := LoadBase(changed); err == nil {
 			t.Error("LoadBase accepts a worker ServiceAccount with another name")
 		}
-		one, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, []string{"api"})
+		one, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, []string{"api"}, testShutdown)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +329,7 @@ func TestModeDeployments(t *testing.T) {
 	t.Run("ST-DLV-UC07-R07-T05 LoadBase holds each Deployment to its own ServiceAccount, and the RoleBinding to exactly those", func(t *testing.T) {
 		requirements := strings.Replace(string(workerRequirements(t)), "requirements:\n",
 			"requirements:\n  - kind: cluster permission\n    name: orders-maps\n    resource: configmaps\n    verbs: [get]\n    components: [kubernetes-client]\n", 1)
-		base, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, []string{"api", "worker", "controller"})
+		base, _, err := WriteBase("orders", testRelease, []byte(requirements), healthCheckProbes, []string{"api", "worker", "controller"}, testShutdown)
 		if err != nil {
 			t.Fatal(err)
 		}
