@@ -14,6 +14,7 @@ import (
 	"text/template/parse"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/registry"
 )
 
 // A test build of stego (go build -tags stegotesthook) holds the generator code of the fixture components of
@@ -22,7 +23,7 @@ import (
 // holds no part of this file.
 
 // fixtureComponents are the names of the fixture components whose generator the test build holds.
-var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a", "beta-x"}
+var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a", "beta-x", "st\u00f6re-a"}
 
 // opaqueComponent is the fixture component whose generator does not declare what it reads, as no product generator
 // does yet: add and release warn that its reads were not checked (sec-78 F3).
@@ -34,6 +35,14 @@ func init() {
 			generators[name] = &templateGenerator{name: name}
 		}
 		generators[opaqueComponent] = &opaqueGenerator{inner: templateGenerator{name: opaqueComponent}}
+	}
+	// STEGO_TEST_GA_BEFORE_THE_BAR adds entries to the compiled-in list of the ga components of before the quality
+	// bar, as a reviewed change of ladder.go would: name=digest, separated by commas (fix80e). A product build does
+	// not compile this file, so it ignores the variable (sec-80f G3).
+	for _, entry := range strings.Split(os.Getenv("STEGO_TEST_GA_BEFORE_THE_BAR"), ",") {
+		if name, digest, found := strings.Cut(entry, "="); found {
+			registry.AddGABeforeTheBar(name, digest)
+		}
 	}
 }
 

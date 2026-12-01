@@ -176,9 +176,19 @@ func TestRegistryPromoteSourceFolder(t *testing.T) {
 		plain := filepath.Join(t.TempDir(), "plain-registry")
 		git(t, filepath.Dir(plain), "clone", "-q", f.local, plain)
 		before := git(t, plain, "status", "--porcelain", "--untracked-files=all")
-		for _, to := range []string{plain, filepath.Join(plain, "components")} {
+		// The folder itself, a folder inside it, a folder that holds it, a symbolic link to it and a path relative to
+		// the project (sec-82b H1).
+		link := filepath.Join(t.TempDir(), "link-to-plain")
+		if err := os.Symlink(plain, link); err != nil {
+			t.Fatal(err)
+		}
+		relative, err := filepath.Rel(f.project, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, to := range []string{plain, filepath.Join(plain, "components"), filepath.Dir(plain), link, relative} {
 			run := f.runStegoIn(t, f.project, []string{"STEGO_REGISTRY=" + plain}, "registry", "promote", "local-a", "--to", to)
-			run.refused(t, "registry source", "separate checkout")
+			run.refused(t, "is, holds or lies inside", "registry source", "separate checkout")
 		}
 		if after := git(t, plain, "status", "--porcelain", "--untracked-files=all"); after != before {
 			t.Fatalf("the refused promotion changed the registry folder:\n%s", after)

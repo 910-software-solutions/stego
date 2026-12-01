@@ -285,6 +285,14 @@ func TestClientKeyPrefix(t *testing.T) {
 			if strings.Contains(text, "stego"+".dev") {
 				t.Fatalf("%s holds the old key prefix", file.Path)
 			}
+			// A key that the client writes or selects by in its own code, also one with no STEGO prefix at all, must
+			// have the STEGO prefix (security review sec-84, J5): a literal key of a label or annotation path, of a
+			// labels or annotations object, and each literal of a key name the component holds.
+			for _, key := range literalKeys(text) {
+				if !strings.HasPrefix(key, "stego.jsell-rh.github.io/") {
+					t.Fatalf("%s writes or selects by the key %q, which is not under stego.jsell-rh.github.io/", file.Path, key)
+				}
+			}
 			if keys := keyPattern.FindAllString(text, -1); len(keys) > 0 {
 				for _, key := range keys {
 					if !strings.HasPrefix(key, "stego.jsell-rh.github.io/") {
@@ -303,4 +311,31 @@ func TestClientKeyPrefix(t *testing.T) {
 			}
 		}
 	})
+}
+
+// keyPaths match a literal key after a label or annotation path ("metadata","labels","key"), keyObjects a labels or
+// annotations object (a map key "labels": or a variable labels... := Object{...}) whose literal keys keyLiteral reads,
+// and keyNames a literal that names a key the component holds (ST-SUP-RC14-OC54-T01).
+var (
+	keyPaths   = regexp.MustCompile(`"(?:labels|annotations)"\s*,\s*"([^"]+)"`)
+	keyObjects = regexp.MustCompile(`(?i)(?:"(?:labels|annotations)"\s*:|\b\w*(?:labels|annotations)\w*\s*:?=)\s*(?:map\[string\](?:string|any)|Object)\{([^}]*)\}`)
+	keyLiteral = regexp.MustCompile(`"([^"]+)"\s*:`)
+	keyNames   = regexp.MustCompile(`"([^"\s]*(?:allocation-profile|pinned-namespace-uid))"`)
+)
+
+// literalKeys gives each literal label or annotation key of the Go source text.
+func literalKeys(text string) []string {
+	var keys []string
+	for _, m := range keyPaths.FindAllStringSubmatch(text, -1) {
+		keys = append(keys, m[1])
+	}
+	for _, m := range keyObjects.FindAllStringSubmatch(text, -1) {
+		for _, k := range keyLiteral.FindAllStringSubmatch(m[1], -1) {
+			keys = append(keys, k[1])
+		}
+	}
+	for _, m := range keyNames.FindAllStringSubmatch(text, -1) {
+		keys = append(keys, m[1])
+	}
+	return keys
 }

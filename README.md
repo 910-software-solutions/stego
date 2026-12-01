@@ -1184,6 +1184,8 @@ hand; see [Specification checks](#specification-checks).
 The environment file of `stego env check` has a schema that STEGO owns: see
 [docs/environment-file.md](docs/environment-file.md), with one example file.
 
+The standing check of the registry pin in `stego validate`, `stego plan` and `stego apply` reads the lifecycle records at the head of a git registry with git: each git call has the deadline `STEGO_GIT_TIMEOUT` (2m by default, at most 24h) and the whole read stops after four deadlines. git settings given in the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, or `GIT_CONFIG_PARAMETERS`) are not used for this read; give the credentials of the registry through a credential helper in your global git config instead.
+
 ### What a release record proves
 
 `stego registry add` and `stego registry release` keep, in `releases.yaml` of the
@@ -1202,6 +1204,29 @@ commit of that source recorded. Know these limits:
 - When the generator of a component does not declare what it reads, add and release
   print a warning with the words `reads not checked`: its reads are not compared
   with the component's declaration.
+
+### What the quality bar holds
+
+`stego registry graduate` moves a component to ga only with the quality bar at its
+current digest: a passed security review, benchmark and design review, a conformance
+pass for each port it provides, and a reference comparison that decides every promise,
+each recorded with `stego registry evidence` in `evidence/<component>.yaml`.
+`stego registry compose` and `stego plan` hold every ga component of a registry source
+that keeps evidence to the same bar:
+
+- A source keeps evidence when it holds an `evidence/` folder or, pinned at a Git
+  commit, when any earlier commit of its history held a file under `evidence/`
+  (every parent of a merge is read). Removing the folder does not leave the bar.
+- Evidence is append-only across the commits of a pinned source, and counts only
+  from the source that supplies the component.
+- A registry cannot excuse a component from the bar. The only excuse is the list
+  compiled into stego (`gaBeforeTheBar` in `internal/registry/ladder.go`), which names
+  a component and its exact digest; any change of the component holds it to the bar.
+  The list is empty.
+- A pinned source must hold its full history: a vendored copy that is a shallow clone
+  is refused (vendor with a full clone), and replace refs and grafts are ignored.
+- A plain registry folder or `STEGO_REGISTRY` has no history, so only the files it
+  holds now are checked.
 
 ## Concepts
 

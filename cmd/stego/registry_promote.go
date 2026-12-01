@@ -112,7 +112,7 @@ func promoteTargetFree(to string, sources []registry.Source) error {
 			continue
 		}
 		if promoteFolderWithin(target, dir) || promoteFolderWithin(dir, target) {
-			return fmt.Errorf("the checkout %s is the folder of the registry source %s that this project reads; promote writes only into a separate checkout of the common registry, whose change is reviewed", to, source.Name)
+			return fmt.Errorf("the checkout %s is, holds or lies inside the folder of the registry source %s that this project reads; promote writes only into a separate checkout of the common registry, whose change is reviewed", to, source.Name)
 		}
 	}
 	return nil

@@ -135,6 +135,8 @@ func TestService(t *testing.T) {
 	})
 	p.mustGo("vet", "./...")
 	run := &checkRun{}
+	t.Run("ST-SUP-RC27-OC05-T03 A worker opens no transaction without a tenant, and none for an empty tenant list", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC27-OC05-T03") })
+	t.Run("ST-SUP-RC27-OC05-T01 A worker runs once per tenant in its own transaction, which starts with the tenant set", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC27-OC05-T01") })
 	t.Run("ST-SUP-RC35-OC04-T01 An interval worker runs once for each tenant a tick and skips an overlapping tick", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC35-OC04-T01") })
 	t.Run("ST-SUP-RC35-OC05-T01 Of two instances only the lease holder runs a single worker", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC35-OC05-T01") })
 	t.Run("ST-SUP-RC35-OC06-T01 A staged message reaches its consuming worker once, and a failed run is retried", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC35-OC06-T01") })
