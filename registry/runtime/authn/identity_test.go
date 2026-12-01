@@ -199,6 +199,16 @@ func TestIdentityClaims(t *testing.T) {
 		if tenantID, ok := id.TenantClaim(); !ok || tenantID != "t1" {
 			t.Errorf("the tenant claim is %q, %v", tenantID, ok)
 		}
+		// A tenant of exactly MaxTenantBytes bytes, most of them in four-byte characters, is accepted: the limit is on
+		// bytes and includes the last one (security review sec-70, L2).
+		edge := goodClaims()
+		edge["tenant"] = strings.Repeat("\U00020000", 63) + "abc"
+		if len(edge["tenant"].(string)) != MaxTenantBytes {
+			t.Fatalf("the edge tenant has %d bytes, want %d", len(edge["tenant"].(string)), MaxTenantBytes)
+		}
+		if tenantID, ok := expectAccepted(t, v, authntest.Mint(t, header, edge, key)).TenantClaim(); !ok || tenantID != edge["tenant"] {
+			t.Errorf("the tenant claim of %d bytes is %q, %v, want it whole", MaxTenantBytes, tenantID, ok)
+		}
 		// A role path that is absent from the token gives no roles, with no fallback to another claim.
 		for name, change := range map[string]func(map[string]any){
 			"no role claim":                     func(c map[string]any) { delete(c, "realm_access") },

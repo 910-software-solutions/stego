@@ -50,6 +50,7 @@ var organizationViewEntity = must(query.NewEntity(query.Spec{Name: "Organization
 	ValidID:      query.ValidUUID,
 	ResourceType: "organization", ReadPermission: "view", ListPermission: "view",
 	Unsearched: []string{"description"},
+	Types:      map[string]query.ColumnType{"id": query.ColumnText, "name": query.ColumnText, "description": query.ColumnText, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
 }, loadOrganizationView))
 
 // LoadOrganizationView builds a OrganizationView from a stored row, for the declarations of the handler package.
@@ -110,6 +111,7 @@ var userViewEntity = must(query.NewEntity(query.Spec{Name: "User", Schema: "publ
 	Columns:      []string{"id", "email", "display_name", "role", "org_id", "metadata", "created_time", "updated_time"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "member", ReadPermission: "view", ListPermission: "view",
+	Types: map[string]query.ColumnType{"id": query.ColumnText, "email": query.ColumnText, "display_name": query.ColumnText, "role": query.ColumnText, "org_id": query.ColumnText, "metadata": query.ColumnJSON, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
 }, loadUserView))
 
 // LoadUserView builds a UserView from a stored row, for the declarations of the handler package.
@@ -166,6 +168,7 @@ var orgSettingViewEntity = must(query.NewEntity(query.Spec{Name: "OrgSetting", S
 	Columns:      []string{"id", "org_id", "key", "value", "generation", "created_time", "updated_time"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "org_setting", ReadPermission: "view", ListPermission: "view",
+	Types: map[string]query.ColumnType{"id": query.ColumnText, "org_id": query.ColumnText, "key": query.ColumnText, "value": query.ColumnJSON, "generation": query.ColumnInt, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
 }, loadOrgSettingView))
 
 // LoadOrgSettingView builds a OrgSettingView from a stored row, for the declarations of the handler package.
@@ -222,6 +225,7 @@ var activityEntryViewEntity = must(query.NewEntity(query.Spec{Name: "ActivityEnt
 	Columns:      []string{"id", "source_type", "source_id", "action", "detail", "created_time", "updated_time"},
 	ValidID:      query.ValidUUID,
 	ResourceType: "activity_entry", ReadPermission: "view", ListPermission: "view",
+	Types: map[string]query.ColumnType{"id": query.ColumnText, "source_type": query.ColumnText, "source_id": query.ColumnText, "action": query.ColumnText, "detail": query.ColumnJSON, "created_time": query.ColumnTime, "updated_time": query.ColumnTime},
 }, loadActivityEntryView))
 
 // LoadActivityEntryView builds a ActivityEntryView from a stored row, for the declarations of the handler package.

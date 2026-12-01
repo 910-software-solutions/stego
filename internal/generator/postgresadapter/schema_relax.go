@@ -123,6 +123,9 @@ func relaxSteps(ctx gen.Context, position int, before, after []tableModel, chang
 		return nil, fmt.Errorf("a relax of %s.%s with the item searchable has no search index of the field to drop: the field before the step has none, or the field after it is still in the search", name, change.Field)
 	case !searched && stays:
 		return nil, fmt.Errorf("a relax of %s.%s puts the field in the search, and no step builds its search index", name, change.Field)
+	case searched != stays && slices.Contains(old.prefix, change.Field):
+		// No step drops a prefix index yet (ST-SUP-RC01-OC55).
+		return nil, fmt.Errorf("a relax of %s.%s takes the field out of the search, and its prefix index, which no step drops yet", name, change.Field)
 	case searched != stays:
 		same.search = old.search
 	}
@@ -160,6 +163,12 @@ func relaxSteps(ctx gen.Context, position int, before, after []tableModel, chang
 				return nil, fmt.Errorf("a relax of %s.%s takes the enum value %s away, which rows and the release before may hold", name, change.Field, value)
 			}
 		}
+	}
+	if typeChange && slices.Contains(old.prefix, oldColumn.name) {
+		// The lower-case copy of the column is generated from it, and PostgreSQL does not change the type of a column
+		// that a generated column reads; no step changes the copy yet (ST-SUP-RC01-OC55; decision on the security
+		// review sec-73, M2).
+		return nil, fmt.Errorf("a relax of %s.%s changes the type of a column with a prefix index, whose lower-case copy no step changes yet", name, change.Field)
 	}
 	relaxCheck := hasCheck && (checkChange || (typeChange && hadCheck))
 	dropFirst := hadCheck && (typeChange || !hasCheck)

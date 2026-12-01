@@ -426,14 +426,14 @@ func TestUnsearchedSpec(t *testing.T) {
 		if want := `Unsearched: []string{"note", "tag", "body_text"},`; !strings.Contains(contract, want) {
 			t.Errorf("the query entity of Order is %q, want %s", contract, want)
 		}
-		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}})
+		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got, want := spec(string(view)), `Unsearched: []string{"note", "body_text"},`; !strings.Contains(got, want) {
 			t.Errorf("the view entity of Order with tag implicit is %q, want %s", got, want)
 		}
-		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil)
+		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

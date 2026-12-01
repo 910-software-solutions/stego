@@ -5,10 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 func TestDeclaredInvariantRefused(t *testing.T) {
 	t.Run("ST-STD-TXN-R17-T01 Generation refuses a declared invariant that no generator emits, naming it and its entity", func(t *testing.T) {
+		// The components of the test project are stubs and hold no postgres-adapter, so no selected generator emits
+		// the invariant.
 		input := snapshotTestInput(t)
 		path := filepath.Join(input.ProjectDir, "service.yaml")
 		data, err := os.ReadFile(path)
@@ -32,6 +36,24 @@ func TestDeclaredInvariantRefused(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(input.ProjectDir, name)); !os.IsNotExist(err) {
 				t.Fatal("the refused generation changed project files", name, err)
 			}
+		}
+	})
+	t.Run("ST-STD-TXN-R17-T02 Generation takes unique and sum_limit with postgres-adapter, and refuses no_overlap and an invariant with no postgres-adapter", func(t *testing.T) {
+		unique := types.DeclaredInvariant{Name: "one_active", Kind: "unique", On: "Booking", By: []string{"room_id"}}
+		limit := types.DeclaredInvariant{Name: "within_budget", Kind: "sum_limit", On: "Allocation.amount", Parent: "Budget.limit"}
+		overlap := types.DeclaredInvariant{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"room_id"}, Range: "starts_at, ends_at"}
+		withAdapter := []string{"rest-api", "postgres-adapter"}
+		if err := unemittedInvariants([]types.DeclaredInvariant{unique, limit}, withAdapter); err != nil {
+			t.Errorf("postgres-adapter emits unique and sum_limit, and generation refused them: %v", err)
+		}
+		err := unemittedInvariants([]types.DeclaredInvariant{unique, overlap, limit}, withAdapter)
+		if err == nil || !strings.Contains(err.Error(), "no_double_booking (no_overlap on Booking)") || strings.Contains(err.Error(), "one_active") ||
+			strings.Contains(err.Error(), "within_budget") || !strings.Contains(err.Error(), "ST-STD-TXN-R17") {
+			t.Errorf("no_overlap with postgres-adapter gave %v; want the refusal of no_double_booking only", err)
+		}
+		err = unemittedInvariants([]types.DeclaredInvariant{unique, limit}, []string{"rest-api", "stub-store"})
+		if err == nil || !strings.Contains(err.Error(), "one_active (unique on Booking)") || !strings.Contains(err.Error(), "within_budget (sum_limit on Allocation.amount)") {
+			t.Errorf("a service with no postgres-adapter gave %v; want the refusal of both invariants", err)
 		}
 	})
 }

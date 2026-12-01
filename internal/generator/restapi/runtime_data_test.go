@@ -10,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,6 +217,11 @@ func crudContext() gen.Context {
 		Tenancy:        &gen.Tenancy{Key: "tenant_id"},
 		Idempotency:    &types.Idempotency{RequiredOn: []types.Operation{types.OpCreate, types.OpPatch}, Retention: "24h", Fingerprint: "body"},
 		PeerNamespaces: map[string]string{"idempotency": "idempotency", "postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"},
+		// An add step adds Invoice, and an index step gives number its prefix index, so a list searches number by a
+		// prefix; no other string field has one, so a list searches it for equality only (ST-SUP-RC01-OC55,
+		// ST-SUP-RC20-OC60; decision on the security review sec-73, M1).
+		SchemaChanges: []types.SchemaChange{{ID: "add-invoice", Kind: "add", Entity: "Invoice"}, {ID: "invoice-number-index", Kind: "index", Entity: "Invoice", Field: "number"}},
+		SchemaHistory: []types.SchemaStep{{Change: "add-invoice", Phase: "expand"}, {Change: "invoice-number-index", Phase: "expand"}},
 	})
 }
 
@@ -306,18 +312,39 @@ func crudTables(t testing.TB, ctx gen.Context) []byte {
 	t.Helper()
 	adapter := gen.Context{OutputNamespace: "storage", ModuleName: ctx.ModuleName, ServiceName: ctx.ServiceName,
 		Tenancy: ctx.Tenancy, Entities: ctx.Entities, Collections: ctx.Collections, PeerNamespaces: map[string]string{"postgres-adapter": "storage", gen.TenancyComponent: "tenancy", "command": "commands", "query": "queries"},
-		ComponentConfig: map[string]any{"schema_generation": "tables-v1", "writer_lease": "off"}}
+		ComponentConfig: map[string]any{"schema_generation": "tables-v1", "writer_lease": "off"},
+		SchemaChanges:   ctx.SchemaChanges, SchemaHistory: ctx.SchemaHistory}
 	files, _, err := new(postgresadapter.Generator).Generate(adapter)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The migration 001_initial, then each migration of the steps in the order of their names, which is the order of
+	// the ledger: the add step of Invoice makes its table, and the index migration of its index step the prefix index
+	// of number, with no CONCURRENTLY, as a new database builds it in one transaction (ST-SUP-RC01-OC55,
+	// ST-SUP-RC20-OC60).
+	var initial []byte
+	steps := map[string][]byte{}
 	for _, f := range files {
-		if f.Path == "storage/migrations/001_initial.sql" {
-			return f.Content
+		switch {
+		case f.Path == "storage/migrations/001_initial.sql":
+			initial = f.Content
+		case strings.HasPrefix(f.Path, "storage/migrations/step_"):
+			steps[f.Path] = f.Content
 		}
 	}
-	t.Fatal("the PostgreSQL adapter gave no migration 001_initial")
-	return nil
+	if initial == nil {
+		t.Fatal("the PostgreSQL adapter gave no migration 001_initial")
+	}
+	out := slices.Clone(initial)
+	for i, step := range ctx.SchemaHistory {
+		if name := postgresadapter.StepMigrationFile("storage", postgresadapter.StepMigrationName(i+1, step.Change, step.Phase)); steps[name] == nil {
+			t.Fatalf("the PostgreSQL adapter gave no migration %s", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(steps)) {
+		out = append(append(out, '\n'), strings.Replace(string(steps[name]), " CONCURRENTLY", "", 1)...)
+	}
+	return out
 }
 
 // TestDumpRuntimeData writes the generated files of the test service to STEGO_CRUD_DUMP, for a reader.
@@ -420,7 +447,7 @@ func newCrudProject(t *testing.T, ctx gen.Context, files map[string][]byte) *cru
 		t.Fatal(err)
 	}
 	p.write("go.sum", sums)
-	p.write("go.mod", []byte("module "+ctx.ModuleName+"\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.219.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
+	p.write("go.mod", []byte("module "+ctx.ModuleName+"\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.220.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	return p
@@ -817,6 +844,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC15-T09 The before_patch gate sees each field that a null clears, and can refuse the clear",
 	"ST-SUP-RC20-OC15-T10 The after_patch slot gets each field that a null cleared",
 	"ST-SUP-RC20-OC59-T01 A list searches a ref with searchable true by equality, takes only a UUID, and uses its index",
+	"ST-SUP-RC20-OC60-T01 A prefix search of the generated service finds the rows by the start of a text field and uses its index",
 	"ST-SUP-RC20-OC44-T02 A secret kept field is refused whenever the body gives it, so the answer tells nothing of its value",
 	"ST-SUP-RC20-OC48-T03 A compare-only secret with writable never is refused whenever a body gives it, and no write stores it",
 	"ST-SUP-RC20-OC48-T04 No answer holds a member of a secret field, also not of a required one",
