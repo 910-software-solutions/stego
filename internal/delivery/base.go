@@ -367,7 +367,8 @@ func deliveryObjectFor(written BaseWritten, stanza *ArgoCDStanza) (*Application,
 }
 
 // WriteBase writes the plain kustomize base of the service (ST-DLV-CMD03) from its platform requirements alone: a
-// ServiceAccount, a Deployment with the probes and the default resources, a Service for each ingress, and a Role and
+// ServiceAccount, a Deployment with the probes and the default resources, a Service for the ingresses unless the
+// modes are only the worker and controller modes, and a Role and
 // a RoleBinding for the cluster permissions. It sets no replicas, namespace, image digest, host name, address or
 // secret value (ST-DLV-INV08), and it reads the base back with LoadBase before it gives it (ST-DLV-INV09). When the
 // migrate mode alone reads a variable of the service, the base also holds the migration Job of the release, named
@@ -468,6 +469,11 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 	if backgroundOnly {
 		side = workerSide
 	}
+	// A Deployment of the worker and controller modes alone declares no container port, as the worker Deployment of a
+	// split base: those modes serve no ingress, and the probes need no declared port (security review sec-87 W4).
+	if backgroundOnly {
+		ports = nil
+	}
 	pod, switched := workload(side, service, readiness, ports)
 	if err := add(DeploymentFile, map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": metadata,
 		"spec": map[string]any{"selector": map[string]any{"matchLabels": labels},
@@ -500,7 +506,9 @@ func WriteBase(service, release string, requirements []byte, probes ProbeSource,
 		}
 	}
 
-	if len(ingress) > 0 {
+	// The Service selects the pods of the api mode alone: a base whose modes are only the worker and controller modes
+	// gets none, whatever ingress its components state (ST-SUP-RC15-OC42).
+	if len(ingress) > 0 && !backgroundOnly {
 		var servicePorts []any
 		for _, requirement := range ingress {
 			servicePort := map[string]any{"port": requirement.Port, "targetPort": requirement.Port, "protocol": "TCP"}
