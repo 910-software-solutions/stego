@@ -592,6 +592,12 @@ func TestTables(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC24-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC24-T01") })
 	t.Run("ST-SUP-RC01-OC44-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC44-T01") })
+	t.Run("ST-SUP-RC01-OC27-T01 Each step row records its compatible_with set, and an old row has none", func(t *testing.T) {
+		onPostgres(t, "ST-SUP-RC01-OC27-T01")
+	})
+	t.Run("ST-SUP-RC01-OC28-T01 Rows ahead of the code are accepted only within their compatible_with set", func(t *testing.T) {
+		onPostgres(t, "ST-SUP-RC01-OC28-T01")
+	})
 	// The cases of testdata/relax_steps_test.go run in the same generated module, under TestRelaxSteps.
 	t.Run("ST-SUP-RC01-OC45-T03 Each relax migration scans no row under its strong lock, and the release before starts and works after each one", func(t *testing.T) {
 		onRelax(t, "ST-SUP-RC01-OC45-T03")
