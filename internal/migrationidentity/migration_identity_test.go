@@ -354,6 +354,10 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			map[string]string{
 				"domain/order/probes.go": "package order\n\nimport _ \"example.com/svc/out/probes\"\n",
 				"out/probes/probes.go":   "package probes\n\nimport \"os\"\n\nfunc init() { os.Setenv(\"PGOPTIONS\", \"-c statement_timeout=1\") }\n"})
+		k4skip := with(k4, map[string]string{
+			"fills/tick/tool.go":     "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/tools/gone\"\n",
+			"domain/order/broken.go": "//go:build ignore\n\npackage order\n\nimport _ example.com/svc/out/gone\n",
+			"domain/order/mock.go":   "//go:build mock\n\npackage order\n\nimport _ \"example.com/svc/out/mocks\"\n"})
 		// K6 (N5): a package that the wiring imports with the blank name and that embeds a file (added whole).
 		k6n5 := with(base, map[string]string{
 			"out/internal/stegoruntime/sub.go":         "package stegoruntime\n\nimport _ \"example.com/svc/out/internal/stegoruntime/extra\"\n",
@@ -387,6 +391,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			{"K1 N4 the nil parameter of parts formatted (String)", k1n4, changed(t, k1n4, api, "String() string { return \"r1\" }", "String() string { return \"r2\" }")},
 			{"K3 run reached from a var initializer of main", k3, changed(t, k3, "out/main.go", "func run() { slots.Wire();", "func run() { os.Exit(5); slots.Wire();")},
 			{"K4 func init of a generated package that only a fill imports", k4, changed(t, k4, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"K4 the same beside a fill import that the project does not hold and a file that does not parse (sec-99 P2)", k4skip, changed(t, k4skip, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"K6 N5 an embedded file of a package that the wiring imports with the blank name", k6n5, changed(t, k6n5, "out/internal/stegoruntime/extra/x.sql", "CREATE TABLE x", "DROP TABLE orders; CREATE TABLE x")},
 			{"K6 a var of the wiring whose value is a receive", receive, changed(t, receive, "out/internal/stegoruntime/ready.go", "<-ready", "<-other")},
 		}
@@ -462,14 +467,13 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"generated file no parse":   {changed(t, base, "out/internal/storage/schema_manifest.go", "const SchemaRelease", "const const"), "parsing the generated file"},
 			"missing generated package": {without("out/workers/workers.go"), "out/workers"},
 			// What the printed declarations of main and the wiring would not show (security review sec-97: P3, Q4).
-			"P3 an embedded file of the wiring":                      {changed(t, base, "out/internal/stegoruntime/embed.go", "", "package stegoruntime\n\nimport _ \"embed\"\n\n//go:embed extra_grants.sql\nvar extraGrants string\n"), "//go:embed in out/internal/stegoruntime/embed.go"},
-			"Q4 an embed directive in main":                          {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:embed one.sql\nvar extra string\n\nfunc refuseEnvironment() {}"), "//go:embed in out/main.go"},
-			"a linkname directive in main":                           {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:linkname refuseEnvironment runtime.exit\nfunc refuseEnvironment() {}"), "//go:linkname in out/main.go"},
-			"cgo in the wiring":                                      {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\nimport \"C\"\n"), "import of C"},
-			"K2 cgo as a raw string in the wiring":                   {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\n// int role(void) { return 1; }\nimport `C`\n"), "import of C"},
-			"K4 a hand-written package that main imports is missing": {changed(t, base, "out/main.go", "\t\"os\"\n", "\t\"os\"\n\n\t_ \"example.com/svc/fills/gone\"\n"), "hand-written package fills/gone"},
-			"an assembly file in the wiring":                         {changed(t, base, "out/internal/stegoruntime/role_amd64.s", "", "TEXT ·role(SB),0,$0\n"), "non-Go source out/internal/stegoruntime/role_amd64.s"},
-			"a runtime module replaced by a folder":                  {changed(t, base, "go.mod", "", "\nreplace github.com/jackc/pgx/v5 => ../pgx\n"), "replaces the module github.com/jackc/pgx/v5"},
+			"P3 an embedded file of the wiring":     {changed(t, base, "out/internal/stegoruntime/embed.go", "", "package stegoruntime\n\nimport _ \"embed\"\n\n//go:embed extra_grants.sql\nvar extraGrants string\n"), "//go:embed in out/internal/stegoruntime/embed.go"},
+			"Q4 an embed directive in main":         {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:embed one.sql\nvar extra string\n\nfunc refuseEnvironment() {}"), "//go:embed in out/main.go"},
+			"a linkname directive in main":          {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:linkname refuseEnvironment runtime.exit\nfunc refuseEnvironment() {}"), "//go:linkname in out/main.go"},
+			"cgo in the wiring":                     {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\nimport \"C\"\n"), "import of C"},
+			"K2 cgo as a raw string in the wiring":  {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\n// int role(void) { return 1; }\nimport `C`\n"), "import of C"},
+			"an assembly file in the wiring":        {changed(t, base, "out/internal/stegoruntime/role_amd64.s", "", "TEXT ·role(SB),0,$0\n"), "non-Go source out/internal/stegoruntime/role_amd64.s"},
+			"a runtime module replaced by a folder": {changed(t, base, "go.mod", "", "\nreplace github.com/jackc/pgx/v5 => ../pgx\n"), "replaces the module github.com/jackc/pgx/v5"},
 		}
 		for name, c := range cases {
 			id, err := ComputeMigrationIdentity(identityFS(c.files))
@@ -481,6 +485,42 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		fsys["out/internal/authz/link.zed"] = &fstest.MapFile{Data: []byte("schema.zed"), Mode: fs.ModeSymlink | 0o777}
 		if id, err := ComputeMigrationIdentity(fsys); err == nil || !strings.Contains(err.Error(), "not a regular file") || id.Digest != "" {
 			t.Errorf("a symbolic link in a part: got %q, error %v, want a refusal", id.Digest, err)
+		}
+		// A hand-written Go file whose imports are read is checked as a generated file is (sec-99 I1).
+		for name, mode := range map[string]fs.FileMode{"a symbolic link": fs.ModeSymlink | 0o777, "a named pipe": fs.ModeNamedPipe | 0o644} {
+			fsys := identityFS(base)
+			fsys["fills/tick/link.go"] = &fstest.MapFile{Data: []byte("package tick\n"), Mode: mode}
+			if id, err := ComputeMigrationIdentity(fsys); err == nil || !strings.Contains(err.Error(), "fills/tick/link.go is not a regular file") || id.Digest != "" {
+				t.Errorf("%s as a hand-written Go file: got %q, error %v, want a refusal", name, id.Digest, err)
+			}
+		}
+
+		// What the build never compiles holds no code that runs, so it is not refused (sec-99 P2), and a change of
+		// hand-written code only leaves the identity as it is.
+		want := mustIdentity(t, base)
+		fill := func(name, text string) map[string]string { return changed(t, base, "fills/tick/"+name, "", text) }
+		sameModule := func(text string) map[string]string {
+			return changed(t, fill("x.go", "package tick\n\nimport _ \"example.com/svc/shared/client\"\n"), "go.mod", "", text)
+		}
+		accepted := map[string]struct {
+			files map[string]string
+			same  bool
+		}{
+			"K4 a hand-written package that main imports and the project does not hold":   {changed(t, base, "out/main.go", "\t\"os\"\n", "\t\"os\"\n\n\t_ \"example.com/svc/fills/gone\"\n"), false},
+			"A3 a go:build ignore tool file that imports a missing package of the module": {fill("tool.go", "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/tools/gone\"\n"), true},
+			"A4 a go:build mock file that imports a missing out/mocks":                    {fill("mock.go", "//go:build mock\n\npackage tick\n\nimport _ \"example.com/svc/out/mocks\"\n"), true},
+			"A4b a _windows.go file that imports a missing package":                       {fill("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/fills/win\"\n"), true},
+			"A7 a nested module that go.mod replaces with a folder out of the project":    {sameModule("\nrequire example.com/svc/shared v0.0.0-00010101000000-000000000000\n\nreplace example.com/svc/shared => ../shared\n"), true},
+			"A8 a released module under the module path of the project":                   {changed(t, sameModule("\nrequire example.com/svc/shared v1.2.0\n"), "go.sum", "", "example.com/svc/shared v1.2.0 h1:FOO=\n"), true},
+			"A14 a build-ignored file with a broken import line":                          {fill("broken.go", "//go:build ignore\n\npackage tick\n\nimport _ example.com/svc/fills/gone\n"), true},
+		}
+		for name, c := range accepted {
+			id, err := ComputeMigrationIdentity(identityFS(c.files))
+			if err != nil {
+				t.Errorf("%s: refused (%v), want an identity", name, err)
+			} else if c.same && id.Digest != want.Digest {
+				t.Errorf("%s: the identity changed from %s to %s", name, want.Digest, id.Digest)
+			}
 		}
 	})
 
@@ -558,6 +598,26 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			}
 			if a, b := mustIdentity(t, otherModule(files, "v0.30.0")), mustIdentity(t, otherModule(files, "v0.31.0")); a.Digest == b.Digest {
 				t.Errorf("%s: a change of the version of a module that the checked runtime library does not require left the identity %s", name, a.Digest)
+			}
+		}
+		// The project's own nested module that go.mod replaces with a folder of the project, as erp-demo's api module
+		// does with its domain module (sec-99 P1): never a part and never refused, with any runtime library. A module
+		// of the runtime library replaced with a folder is still refused.
+		nested := func(files map[string]string) map[string]string {
+			out := changed(t, files, "go.mod", "", "\nrequire example.com/svc/domain v0.0.0-00010101000000-000000000000\n\nreplace example.com/svc/domain => ./domain\n")
+			out["domain/go.mod"] = "module example.com/svc/domain\n\ngo 1.26.11\n"
+			return out
+		}
+		for name, files := range map[string]map[string]string{"the checked runtime library": base, "a later runtime library": later} {
+			id, err := ComputeMigrationIdentity(identityFS(nested(files)))
+			if err != nil {
+				t.Errorf("%s: the project's own nested module replaced with ./domain was refused: %v", name, err)
+			} else if want := mustIdentity(t, files); id.Digest != want.Digest {
+				t.Errorf("%s: the project's own nested module changed the identity from %s to %s", name, want.Digest, id.Digest)
+			}
+			pgx := changed(t, nested(files), "go.mod", "", "\nreplace github.com/jackc/pgx/v5 => ./pgx\n")
+			if _, err := ComputeMigrationIdentity(identityFS(pgx)); err == nil || !strings.Contains(err.Error(), "replaces the module github.com/jackc/pgx/v5, a part of the migration identity, with the folder ./pgx") {
+				t.Errorf("%s: a module of the runtime library replaced with a folder of the project: error %v, want a refusal", name, err)
 			}
 		}
 		// The runtime library that the generator pins today (the example's go.mod) is one that the lists were checked

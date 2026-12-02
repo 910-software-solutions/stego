@@ -262,7 +262,9 @@ func moduleSum(sums, modulePath, version string) string {
 
 // dependencies adds a part for each module of runtimeDependencies that go.mod requires: the selected version, its
 // go.sum hash, and its replacement; for a runtime library that the lists were not checked against, which may
-// require other modules, a part for each module that go.mod requires. It refuses a module of a part that go.mod
+// require other modules, a part for each module that go.mod requires but the project's own modules (a module whose
+// path is under the module path of the project, such as a domain module that go.mod replaces with ./domain: the
+// runtime library cannot require it, and its code is hand-written). It refuses a module of a part that go.mod
 // replaces with a folder, which has no fixed identity.
 func (b *identityBuilder) dependencies() error {
 	file, sums, err := readModule(b.project)
@@ -273,13 +275,16 @@ func (b *identityBuilder) dependencies() error {
 		if r.Mod.Path == RuntimeModule || (b.classified && !slices.Contains(runtimeDependencies, r.Mod.Path)) {
 			continue
 		}
+		if strings.HasPrefix(r.Mod.Path, b.module+"/") && !slices.Contains(runtimeDependencies, r.Mod.Path) {
+			continue
+		}
 		text := r.Mod.Version + " " + moduleSum(sums, r.Mod.Path, r.Mod.Version)
 		for _, rep := range file.Replace {
 			if rep.Old.Path != r.Mod.Path || (rep.Old.Version != "" && rep.Old.Version != r.Mod.Version) {
 				continue
 			}
 			if rep.New.Version == "" {
-				return fmt.Errorf("go.mod replaces the module %s, which the runtime library runs, with the folder %s, which has no fixed identity", r.Mod.Path, rep.New.Path)
+				return fmt.Errorf("go.mod replaces the module %s, a part of the migration identity, with the folder %s, which has no fixed identity: require a released version", r.Mod.Path, rep.New.Path)
 			}
 			text += " => " + rep.New.Path + " " + rep.New.Version + " " + moduleSum(sums, rep.New.Path, rep.New.Version)
 		}
@@ -481,7 +486,10 @@ func (b *identityBuilder) handWrittenOf(file *ast.File) []string {
 // handWrittenImports reads the import lines of the hand-written packages of the folders dirs, and of each
 // hand-written package that they import, directly or not, and queues each generated package that one of them
 // imports for its initialization: Go runs it at the start of every mode, the mode migrate included. The code of a
-// hand-written package is not a part.
+// hand-written package is not a part. The build constraints of a file are not read, so a file that the build
+// leaves out only adds packages. A folder that the project does not hold (a package of another module under the
+// module path, a file that the build leaves out) and a file whose imports do not parse are skipped: the build
+// compiles neither, so no code of theirs runs. A file that is not a regular file is refused.
 func (b *identityBuilder) handWrittenImports(dirs []string) error {
 	for len(dirs) > 0 {
 		dir := dirs[0]
@@ -491,6 +499,9 @@ func (b *identityBuilder) handWrittenImports(dirs []string) error {
 		}
 		b.handDone[dir] = true
 		entries, err := fs.ReadDir(b.project, dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("reading the hand-written package %s: %w", dir, err)
 		}
@@ -499,22 +510,30 @@ func (b *identityBuilder) handWrittenImports(dirs []string) error {
 			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 				continue
 			}
+			if !entry.Type().IsRegular() {
+				return fmt.Errorf("%s is not a regular file", name)
+			}
 			data, err := fs.ReadFile(b.project, name)
 			if err != nil {
 				return err
 			}
 			file, err := parser.ParseFile(token.NewFileSet(), name, data, parser.ImportsOnly)
 			if err != nil {
-				return fmt.Errorf("parsing the imports of the hand-written file: %w", err)
+				continue
 			}
 			for _, spec := range file.Imports {
 				importPath, err := strconv.Unquote(spec.Path.Value)
 				if err != nil {
-					return err
+					continue
 				}
-				if generated, ok := b.generatedDir(importPath); ok {
-					b.initQueue = append(b.initQueue, generated)
+				generated, ok := b.generatedDir(importPath)
+				if !ok {
+					continue
 				}
+				if _, err := fs.Stat(b.project, generated); errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				b.initQueue = append(b.initQueue, generated)
 			}
 			dirs = append(dirs, b.handWrittenOf(file)...)
 		}
