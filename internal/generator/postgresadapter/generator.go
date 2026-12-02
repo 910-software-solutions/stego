@@ -236,6 +236,7 @@ var reservedTypeNames = map[string]bool{
 	"contractStatementRun": true, "violatesCheck": true, "contractRefusal": true, "keyRefusal": true, "keyFault": true, "foreignKeyFault": true, "uniqueKeyFault": true, "faultName": true, "digestRefusal": true, "ledgerRefusal": true, "lastName": true, "foreignLedger": true, "historyRemedy": true, "laterRemedy": true, "refusedCause": true, "digestRemedy": true, "contractWait": true, "sealWait": true, "backfillWait": true, "reportsWait": true, "releaseWait": true, "MigrationDigests": true, "EarlierMigrationDigests": true, "earlierDigest": true, "RegisterSealCheckpoints": true, "applySealCheckpoints": true, "refreshSealCheckpoints": true, "sealCheckpoints": true, "RegisterEarlierDigests": true, "rowsLeft": true, "runningReleases": true, "releaseWindow": true,
 	"SchemaRelease": true, "SchemaSteps": true, "BackfillCopies": true,
 	"BackfillDuplicates": true, "DuplicateCount": true, "duplicateQuote": true, "duplicateTenantList": true, "checkUnique": true, "tenantCount": true, "duplicatesWait": true,
+	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
 	"OpenDatabase":             true,
@@ -350,6 +351,10 @@ type Migration struct {
 	Definition       string
 	Body             string
 	Contract         *ContractStep
+	// Then is the statement at the end of the Body of an index migration that runs after the index is built and
+	// checked, and Count the contract step of the unique change whose index it builds (RegisterUniqueIndexStep).
+	Then  string
+	Count *ContractStep
 }
 
 // ContractStep is what the contract step of a rename checks before it
@@ -606,6 +611,32 @@ func RegisterIndexStep(name, index, body, definition string) {
 			return err
 		}
 		return indexBuilt(ctx, tx, index, definition)
+	}})
+}
+
+// RegisterUniqueIndexStep adds the index migration of the contract step of a
+// unique change of a declared invariant (ST-SUP-RC01-OC35), as
+// RegisterIndexStep does: body is its CREATE UNIQUE INDEX CONCURRENTLY and
+// then then, the DROP INDEX CONCURRENTLY of the lookup index of the duplicate
+// count that the expand step built, which applyIndex runs after the unique
+// index is built and checked, before the ledger row (security review of PR
+// #98, M1). step is the contract step of the change: when the build fails on
+// two rows of one key and the rows of the listed tenants hold no duplicate
+// group, the refusal names rows of a tenant that the tenant list does not hold
+// (security review of PR #98, L2). A new database builds the index and drops
+// the lookup index in its one transaction, with no CONCURRENTLY.
+func RegisterUniqueIndexStep(name, index, body, then, definition string, step ContractStep) {
+	build := strings.Replace(strings.TrimSuffix(body, then), " CONCURRENTLY", "", 1)
+	drop := strings.Replace(then, " CONCURRENTLY", "", 1)
+	migrations = append(migrations, Migration{Name: name, Digest: Digest(body), Step: true, CompatibleWith: []string{}, StatementTimeout: longStatementTimeout, Index: index, Definition: definition, Body: body, Then: then, Count: &step, Func: func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, build); err != nil {
+			return err
+		}
+		if err := indexBuilt(ctx, tx, index, definition); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, drop)
+		return err
 	}})
 }
 
@@ -1222,7 +1253,7 @@ func applyIndex(ctx context.Context, db Database, ordered []Migration, m Migrati
 	if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', '0', false)"); err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, m.Body); err != nil {
+	if _, err := conn.ExecContext(ctx, strings.TrimSuffix(m.Body, m.Then)); err != nil {
 		build := fmt.Errorf("migration %s: %w", m.Name, err)
 		// Two rows that hold one value of a unique key stop the build of its index with a refusal that names the
 		// migration, the index and the table, and no row value (ST-SUP-RC01-OC38, ST-GEN-Q48).
@@ -1230,10 +1261,25 @@ func applyIndex(ctx context.Context, db Database, ordered []Migration, m Migrati
 		if err := dropAfterFailure(context.WithoutCancel(ctx), conn, m.Index); err != nil {
 			return fmt.Errorf("%w; %v", build, err)
 		}
+		// The duplicates of a unique change of a declared invariant whose contract check counted no group are rows
+		// of a tenant that the tenant list does not hold (security review of PR #98, L2).
+		var refused *keyRefusal
+		if m.Count != nil && errors.As(build, &refused) && unlistedDuplicates(ctx, conn, *m.Count) {
+			refused.text = fmt.Sprintf("the migration %s does not build the unique index %s of %s: two or more rows of the table hold one value of its key, and the rows of the tenants of the tenant list stego_tenants hold no duplicate group of the key of the invariant, so those rows are of a tenant that the tenant list does not hold; provision that tenant and correct or remove its rows of each group, or remove the rows of that tenant, then run the migration job again (ST-SUP-RC01-OC35)",
+				m.Name, m.Index, indexTable(m.Definition))
+		}
 		return build
 	}
 	if err := indexBuilt(ctx, conn, m.Index, m.Definition); err != nil {
 		return fmt.Errorf("migration %s: %w", m.Name, err)
+	}
+	// The index migration of a unique change of a declared invariant drops the lookup index of the duplicate count
+	// once the unique index is there; a drop that fails writes no ledger row, and the next run, whose build finds the
+	// index, drops it again (security review of PR #98, M1).
+	if m.Then != "" {
+		if _, err := conn.ExecContext(ctx, m.Then); err != nil {
+			return fmt.Errorf("migration %s: %w", m.Name, err)
+		}
 	}
 	return inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
 		next, err := pending(tx)
@@ -1727,11 +1773,7 @@ func checkSeal(ctx context.Context, tx *sql.Tx, c ContractStep, table string) er
 // wrote the ledger row of the step, so a rerun after a failed index build
 // runs the index migration alone.
 func checkUnique(ctx context.Context, tx *sql.Tx, c ContractStep, table string) error {
-	where := ""
-	if c.Where != "" {
-		where = " WHERE " + c.Where
-	}
-	count := "SELECT pg_catalog.count(*) FROM (SELECT 1 FROM ONLY " + table + where + " GROUP BY " + c.Key + " HAVING pg_catalog.count(*) > 1) d"
+	count := uniqueCount(c, table)
 	var complete bool
 	var failed int64
 	err := tx.QueryRowContext(ctx, "SELECT b.completed_at IS NOT NULL, b.failed_rows FROM stego_schema.backfills b WHERE b.change_id = $1", c.Change).Scan(&complete, &failed)
@@ -1748,6 +1790,11 @@ func checkUnique(ctx context.Context, tx *sql.Tx, c ContractStep, table string) 
 	case !complete:
 		state = "the backfill is not complete"
 	}
+	// The count reads the rows of each listed tenant and changes nothing, so it runs under the long statement timeout,
+	// as a VALIDATE does, and not under the timeout of a step that takes a strong lock (security review of PR #98, L1).
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('statement_timeout', $1, true)", longStatementTimeout); err != nil {
+		return err
+	}
 	groups, err := tenantCount(ctx, tx, c, count)
 	if state != "" {
 		known := "unknown"
@@ -1763,6 +1810,37 @@ func checkUnique(ctx context.Context, tx *sql.Tx, c ContractStep, table string) 
 		return &contractRefusal{text: fmt.Sprintf("the contract step of the schema change %s waits for its duplicates: duplicate groups of the key of the invariant in the rows of the listed tenants: %d; correct or remove the rows of each group, so that no two rows of a tenant hold one value of the key, then run the migration job again", c.Change, groups), wait: duplicatesWait}
 	}
 	return nil
+}
+
+// uniqueCount gives the query that counts the duplicate groups of the key of
+// the unique change c among the rows of table that the condition of its
+// invariant selects.
+func uniqueCount(c ContractStep, table string) string {
+	where := ""
+	if c.Where != "" {
+		where = " WHERE " + c.Where
+	}
+	return "SELECT pg_catalog.count(*) FROM (SELECT 1 FROM ONLY " + table + where + " GROUP BY " + c.Key + " HAVING pg_catalog.count(*) OPERATOR(pg_catalog.>) 1) d"
+}
+
+// unlistedDuplicates tells whether the rows of the listed tenants of the
+// table of the unique change c hold no duplicate group of its key, counted
+// as checkUnique counts them, in a read-only transaction on conn under the
+// long statement timeout: then the rows that stopped the build of its index
+// are of a tenant that the tenant list does not hold, which no count under
+// row-level security reads (security review of PR #98, L2). It gives false
+// when the count fails.
+func unlistedDuplicates(ctx context.Context, conn *sql.Conn, c ContractStep) bool {
+	var groups int64
+	err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)", longStatementTimeout); err != nil {
+			return err
+		}
+		var err error
+		groups, err = tenantCount(ctx, tx, c, uniqueCount(c, quoteIdentifier(c.Schema)+"."+quoteIdentifier(c.Table)))
+		return err
+	})
+	return err == nil && groups == 0
 }
 
 // rowsLeft counts the rows of the table of c whose old column is set and
@@ -1984,6 +2062,10 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 	// that validates its constraints (ST-SUP-RC01-OC22, ST-SUP-RC01-OC38).
 	for _, step := range steps {
 		switch {
+		case step.Index != "" && step.Count != nil:
+			c := step.Count
+			fmt.Fprintf(&buf, "\tRegisterUniqueIndexStep(%q, %q, %q, %q, %q, ContractStep{Change: %q, Schema: %q, Table: %q, TenantColumn: %q, TenantSchema: %q, Unique: true, Key: %q, Where: %q})\n",
+				step.Name, step.Index, step.Body, step.Then, step.Definition, c.change, c.schema, c.tableName, c.tenant, c.tenantSchema, c.key, c.where)
 		case step.Index != "":
 			fmt.Fprintf(&buf, "\tRegisterIndexStep(%q, %q, %q, %q)\n", step.Name, step.Index, step.Body, step.Definition)
 		case step.Validate:

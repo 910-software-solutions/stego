@@ -43,7 +43,13 @@ type schemaStep struct {
 	Body       string
 	Index      string
 	Definition string
-	Validate   bool
+	// Then, for the index migration of the contract step of a unique change of a declared invariant, is the statement
+	// at the end of Body that drops the lookup index of its duplicate count after the unique index is built, and Count
+	// is that contract step, by which a failed build recounts the duplicate groups of the listed tenants
+	// (security review of PR #98, M1 and L2).
+	Then     string
+	Count    *contractStep
+	Validate bool
 	// Validations are the constraints that the migration of a step that validates, Validate, validates in the order
 	// of its body: a foreign key through the helper of the tenant runtime, past row-level security (ST-SUP-RP04-LC10).
 	Validations []validation
@@ -132,8 +138,9 @@ func validateBody(validates []validation) string {
 }
 
 // stepIndex is one index of a step on a table with rows: its qualified name, its CREATE INDEX CONCURRENTLY and its
-// definition as pg_get_indexdef writes it.
-type stepIndex struct{ name, statement, definition string }
+// definition as pg_get_indexdef writes it, and then, the statement that runs after the index is built, or empty: the
+// DROP INDEX CONCURRENTLY of the lookup index of the duplicate count of a unique change of a declared invariant.
+type stepIndex struct{ name, statement, definition, then string }
 
 // IndexMigrationName and ValidateMigrationName give the ledger names of the migrations after the migration name of
 // a step: the build of its index number n from 1, in two digits, and the validation of its constraints. They sort
@@ -296,11 +303,12 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		if invariantUnique {
 			name := StepMigrationName(i+1, change.ID, step.Phase)
 			if step.Phase == "expand" {
-				body, err := uniqueExpandSQL(ctx, change)
+				body, index, err := uniqueExpandSQL(ctx, after, change)
 				if err != nil {
 					return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
 				}
-				steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Body: body})
+				steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Body: body},
+					schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement, Index: index.name, Definition: index.definition})
 				before = after
 				continue
 			}
@@ -318,7 +326,8 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
 			}
 			steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Contract: contract, Expand: expand},
-				schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement, Index: index.name, Definition: index.definition})
+				schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement + index.then, Index: index.name, Definition: index.definition,
+					Then: index.then, Count: contract})
 			before = after
 			continue
 		}

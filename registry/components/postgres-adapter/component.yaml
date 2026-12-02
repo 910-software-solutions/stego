@@ -97,8 +97,12 @@ name: postgres-adapter
 # of the key of the invariant into that row and schema.backfill.duplicate_groups; its contract step refuses, with the
 # change and the count and no row value, while the backfill is not complete or a duplicate group is left, and then
 # builds the unique index of the invariant CONCURRENTLY in its own index migration (ST-SUP-RC01-OC24,
-# ST-SUP-RC01-OC38). The release of the expand step leaves the index out of its tables and its schema manifest. No
-# runtime change: the runtime library already writes and reports the duplicate groups of a backfill.
+# ST-SUP-RC01-OC38). The release of the expand step leaves the index out of its tables and its schema manifest. The
+# expand step builds a plain lookup index of the tenant and the key CONCURRENTLY, through which each batch of the count
+# finds the rows of a key, the backfill halves a batch slower than 1 s, and the index migration of the contract drops
+# the lookup index after the unique index is built; a build that meets duplicates of a tenant that the tenant list
+# does not hold says so (security review of PR #98). No runtime change: the runtime library already writes and
+# reports the duplicate groups of a backfill.
 version: 6.42.0
 stage: ga
 output_namespace: internal/storage

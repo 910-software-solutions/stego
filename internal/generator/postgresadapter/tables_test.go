@@ -544,6 +544,14 @@ func TestTables(t *testing.T) {
 		if strings.Contains(body, "INDEX") || !strings.Contains(body, "INSERT INTO stego_schema.backfills (change_id) VALUES ('site-name-eu-unique')") {
 			t.Errorf("the expand step of the unique change is:\n%s\nwant the checkpoint row of its backfill and no index", body)
 		}
+		// Its index migration builds the lookup index of the duplicate count, a plain index of the tenant and the key
+		// with no condition, CONCURRENTLY (security review of PR #98, M1).
+		if want := `CREATE INDEX CONCURRENTLY IF NOT EXISTS "site_name_eu_dups" ON public."sites" ("tenant_id", "name");` + "\n"; generated(t, expanded, "invstep/migrations/step_0001_site-name-eu-unique_expand_index_01.sql") != want {
+			t.Errorf("the index migration of the expand step is not %q", want)
+		}
+		if migrate := generated(t, expanded, "invstep/migrate.go"); !strings.Contains(migrate, `RegisterIndexStep("step_0001_site-name-eu-unique_expand_index_01", "public.\"site_name_eu_dups\"", `) {
+			t.Error("migrate.go of the release of the expand step does not register the lookup index of the duplicate count")
+		}
 		for _, file := range []string{"invstep/migrations/001_initial.sql", "invstep/schema_manifest.go"} {
 			if strings.Contains(generated(t, expanded, file), "site_name_eu") {
 				t.Errorf("%s of the release of the expand step names the index of the invariant", file)
@@ -556,8 +564,14 @@ func TestTables(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "site_name_eu" ON public."sites" ("tenant_id", "name") WHERE "region" = 'eu';` + "\n"; generated(t, contracted, "invstepc/migrations/step_0002_site-name-eu-unique_contract_index_01.sql") != want {
+		// The index migration of the contract step builds the unique index and then drops the lookup index of the
+		// duplicate count, so the contract leaves the unique index alone.
+		if want := `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "site_name_eu" ON public."sites" ("tenant_id", "name") WHERE "region" = 'eu';` + "\n" +
+			`DROP INDEX CONCURRENTLY IF EXISTS public."site_name_eu_dups";` + "\n"; generated(t, contracted, "invstepc/migrations/step_0002_site-name-eu-unique_contract_index_01.sql") != want {
 			t.Errorf("the index migration of the contract step is not %q", want)
+		}
+		if migrate := generated(t, contracted, "invstepc/migrate.go"); !strings.Contains(migrate, `RegisterUniqueIndexStep("step_0002_site-name-eu-unique_contract_index_01", "public.\"site_name_eu\"", `) {
+			t.Error("migrate.go of the release of the contract step does not register the unique index with its lookup index drop")
 		}
 		if body := generated(t, contracted, "invstepc/migrations/step_0002_site-name-eu-unique_contract.sql"); body != "" {
 			t.Errorf("the contract migration changes the schema:\n%s", body)
@@ -574,6 +588,12 @@ func TestTables(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC24-T02 The contract migration of a unique refuses while a duplicate group is left", func(t *testing.T) {
 		onSteps(t, "ST-SUP-RC01-OC24-T02")
+	})
+	t.Run("ST-SUP-RC01-OC38-T01 A failed index build drops the invalid index at once, leaving no index and no index ledger row; the next run builds it", func(t *testing.T) {
+		onSteps(t, "ST-SUP-RC01-OC38-T01")
+	})
+	t.Run("ST-SUP-RC01-OC35-T03 Duplicates of a tenant that the tenant list does not hold stop the index build with a refusal that names that case", func(t *testing.T) {
+		onSteps(t, "ST-SUP-RC01-OC35-T03")
 	})
 	t.Run("ST-SUP-RC01-OC23-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC23-T01") })
 	t.Run("ST-SUP-RC01-OC25-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC25-T01") })

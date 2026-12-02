@@ -963,7 +963,7 @@ func TestDuplicateCountWiring(t *testing.T) {
 		body := text[loop:migrate]
 		for _, want := range []string{"d.Step(tenantSchema)", "key, parts := d.Settings()",
 			"backfills = append(backfills, service.Backfill{Change: d.Change, Step: step, Table: d.Table,",
-			"Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause}})"} {
+			"Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause, TargetBatchTime: svcstorage.DuplicateBatchTime}})"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("the duplicate count of the migration job does not hold %s:\n%s", want, body)
 			}

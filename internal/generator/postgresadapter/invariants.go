@@ -506,13 +506,38 @@ func uniqueInvariantOf(ctx gen.Context, change types.SchemaChange) (invariantMod
 // (ST-SUP-RC01-OC35): it changes no table and enforces nothing, so no write of either release is refused before the
 // contract step; it makes the table of the backfill checkpoints with its two functions, as the expand step of a rename
 // does, and the checkpoint row of the change, into which the backfill of the migration job writes the count of the
-// duplicate groups of the key of the invariant.
-func uniqueExpandSQL(ctx gen.Context, change types.SchemaChange) (string, error) {
-	if _, err := uniqueInvariantOf(ctx, change); err != nil {
-		return "", err
+// duplicate groups of the key of the invariant. Its index migration builds the lookup index of the duplicate count,
+// CONCURRENTLY (duplicateIndex), so each batch of the count finds the rows of a key through it.
+func uniqueExpandSQL(ctx gen.Context, tables []tableModel, change types.SchemaChange) (string, stepIndex, error) {
+	model, err := uniqueInvariantOf(ctx, change)
+	if err != nil {
+		return "", stepIndex{}, err
+	}
+	table, ok := findTable(tables, tableName(change.Entity))
+	if !ok {
+		return "", stepIndex{}, fmt.Errorf("the unique change names the entity %s, whose table is not there", change.Entity)
 	}
 	return backfillsTable + ";\n" + backfillFunctions +
-		fmt.Sprintf("INSERT INTO stego_schema.backfills (change_id) VALUES (%s) ON CONFLICT (change_id) DO NOTHING;\n", sqlString(change.ID)), nil
+		fmt.Sprintf("INSERT INTO stego_schema.backfills (change_id) VALUES (%s) ON CONFLICT (change_id) DO NOTHING;\n", sqlString(change.ID)), duplicateIndex(table, model), nil
+}
+
+// duplicateIndexName gives the name of the lookup index of the duplicate count of the unique invariant invariant:
+// <invariant>_dups, cut as sqlName cuts a name.
+func duplicateIndexName(invariant string) string { return sqlName(invariant, "dups") }
+
+// duplicateIndex gives the lookup index that the expand step of a unique change of the invariant model builds on its
+// table (security review of PR #98, M1): a plain index of the tenant column and the columns of the key, with no
+// condition, which no schema manifest names. Without it each batch of the duplicate count reads every row of the
+// tenant, so the whole count grows with the square of the rows. It has no condition, because the schema check of the
+// release before the expand step, which runs on beside it, refuses an index with a predicate that its manifest does
+// not name, and takes a plain index that is not unique; the condition of the invariant filters the rows that it finds.
+// The index migration of the contract step drops it, CONCURRENTLY, after the unique index is built.
+func duplicateIndex(table tableModel, model invariantModel) stepIndex {
+	name := duplicateIndexName(model.name)
+	key := append(append([]string{}, table.lead...), model.columns...)
+	return stepIndex{name: "public." + sqlIdentifier(name),
+		statement:  concurrently(fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(name), sqlIdentifier(table.name), strings.Join(quoted(key), ", "))),
+		definition: "CREATE INDEX " + deparsedName(name) + " ON public." + deparsedName(table.name) + " USING btree (" + deparsedList(key) + ")"}
 }
 
 // uniqueContractSQL gives the contract step of a unique change of a declared invariant (ST-SUP-RC01-OC35,
@@ -520,7 +545,8 @@ func uniqueExpandSQL(ctx gen.Context, change types.SchemaChange) (string, error)
 // change is complete and that no two rows of a listed tenant hold one value of the key of the invariant, and refuses
 // with the change and the count of the duplicate groups and no row value; then the unique index of the invariant, by
 // its name, with its key after the tenant column and its condition, is its own migration, built CONCURRENTLY with
-// its definition checked before its ledger row (ST-SUP-RC01-OC38). before is the tables of the expand step, with no
+// its definition checked before its ledger row (ST-SUP-RC01-OC38), which then drops the lookup index of the duplicate
+// count that the expand step built (duplicateIndex). before is the tables of the expand step, with no
 // index of the invariant, and after the tables after the step, with it.
 func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types.SchemaChange) (*contractStep, stepIndex, error) {
 	name := tableName(change.Entity)
@@ -544,7 +570,8 @@ func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types
 	if model.predicate != "" {
 		definition += " WHERE " + model.predicate
 	}
-	index := stepIndex{name: "public." + sqlIdentifier(model.name), statement: concurrently(model.sql(next)), definition: definition}
+	index := stepIndex{name: "public." + sqlIdentifier(model.name), statement: concurrently(model.sql(next)), definition: definition,
+		then: "DROP INDEX CONCURRENTLY IF EXISTS " + duplicateIndex(next, model).name + ";\n"}
 	return out, index, nil
 }
 
@@ -600,6 +627,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	%[2]q
 )
@@ -623,6 +651,11 @@ type DuplicateCount struct {
 // is expand, which the migration job runs before the rollout (ST-SUP-RC01-OC35).
 var BackfillDuplicates = []DuplicateCount{
 %[3]s}
+
+// DuplicateBatchTime is the target time of one batch of a duplicate count, which the migration job gives the backfill
+// as its TargetBatchTime: a batch that takes longer halves the rows of the next, so a batch stays well under the
+// statement timeout of the lease runtime on a large tenant (security review of PR #98, M1).
+const DuplicateBatchTime = time.Second
 
 // Settings gives the key type of the batches of d.
 func (d DuplicateCount) Settings() (lease.KeyType, []lease.KeyType) {

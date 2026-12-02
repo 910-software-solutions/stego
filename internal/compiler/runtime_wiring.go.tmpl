@@ -707,7 +707,7 @@ func Migrate(ctx context.Context) error {
 	}
 {{- if .Duplicates}}
 	// The backfill of each open unique change of a declared invariant counts the duplicate groups of its key, which
-	// block its contract step (ST-SUP-RC01-OC35).
+	// block its contract step (ST-SUP-RC01-OC35); a batch slower than its target time halves the next one.
 	for _, d := range svcstorage.BackfillDuplicates {
 		step, err := d.Step(tenantSchema)
 		if err != nil {
@@ -715,7 +715,7 @@ func Migrate(ctx context.Context) error {
 		}
 		key, parts := d.Settings()
 		backfills = append(backfills, service.Backfill{Change: d.Change, Step: step, Table: d.Table,
-			Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause}})
+			Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause, TargetBatchTime: svcstorage.DuplicateBatchTime}})
 	}
 {{- end}}
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks

@@ -848,9 +848,40 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 	}
 	const invariantExpandStep, invariantContract, invariantIndex, invariantName = "step_0001_site-name-eu-unique_expand", "step_0002_site-name-eu-unique_contract",
 		"step_0002_site-name-eu-unique_contract_index_01", "site_name_eu"
+	// The lookup index of the duplicate count, which the expand step builds and the index migration of the contract
+	// step drops after the unique index is built (security review of PR #98, M1).
+	const lookupIndex, lookupMigration = "site_name_eu_dups", "step_0001_site-name-eu-unique_expand_index_01"
+	// siteIndexes gives the names of the indexes of the table sites.
+	siteIndexes := func(t *testing.T, db *sql.DB) []string {
+		t.Helper()
+		var names string
+		if err := db.QueryRow(`SELECT coalesce(string_agg(c.relname::text, ',' ORDER BY c.relname::text COLLATE "C"), '') FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = 'public.sites'::regclass`).Scan(&names); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(names, ",")
+	}
+	// sortedNames gives names in byte order.
+	sortedNames := func(names []string) []string {
+		out := slices.Clone(names)
+		slices.Sort(out)
+		return out
+	}
+	// manifestReader gives a pool of the runtime role, as a release reads its schema manifest.
+	manifestReader := func(t *testing.T, own *pgx.ConnConfig, db *sql.DB) *sql.DB {
+		t.Helper()
+		if _, err := db.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'invariant-check'"); err != nil {
+			t.Fatal(err)
+		}
+		runtime := own.Copy()
+		runtime.User, runtime.Password = tenancy.RuntimeRole, "invariant-check"
+		reader := stdlib.OpenDB(*runtime)
+		t.Cleanup(func() { _ = reader.Close() })
+		return reader
+	}
 
 	t.Run("ST-SUP-RC01-OC35-T01 A unique change refuses no write before contract, and its duplicates block the contract", func(t *testing.T) {
 		own, db := invariantBase(t)
+		baseIndexes := siteIndexes(t, db)
 		// Two sites of tenant-a hold the name alpha in the region eu, the key of the invariant site_name_eu; an alpha of
 		// tenant-a in the region us, an alpha of tenant-b and the beta of tenant-a in eu and in us are outside that key.
 		first, second, third := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -868,6 +899,22 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		}
 		if present, _ := indexState(t, db, invariantName); present {
 			t.Error("the expand step built the unique index of the invariant")
+		}
+		// The expand step builds the lookup index of the duplicate count, a plain index of the tenant and the key, in its
+		// own index migration; the release before and the release of the expand step both accept the database with it.
+		if present, valid := indexState(t, db, lookupIndex); !present || !valid || !ledgerHolds(t, db, lookupMigration) {
+			t.Errorf("after the expand job the lookup index %s is present %v and valid %v, with its ledger row %v", lookupIndex, present, valid, ledgerHolds(t, db, lookupMigration))
+		}
+		var lookup string
+		if err := db.QueryRow(`SELECT pg_catalog.pg_get_indexdef('public.site_name_eu_dups'::regclass)`).Scan(&lookup); err != nil || lookup != "CREATE INDEX site_name_eu_dups ON public.sites USING btree (tenant_id, name)" {
+			t.Errorf("the lookup index is %q (%v), want a plain index of tenant_id and name", lookup, err)
+		}
+		reader := manifestReader(t, own, db)
+		if err := manifest.Check(ctx, reader, owned(uniquebase.SchemaManifest)); err != nil {
+			t.Errorf("after the expand step the schema manifest of the release before refuses the database: %v", err)
+		}
+		if err := manifest.Check(ctx, reader, owned(invstep.SchemaManifest)); err != nil {
+			t.Errorf("after the expand step the schema manifest of its release refuses the database: %v", err)
 		}
 		// The release of the expand step writes a third alpha of tenant-a in eu: nothing refuses it before the contract.
 		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, third); code != "" {
@@ -917,6 +964,11 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		if !ledgerHolds(t, db, invariantContract) || !ledgerHolds(t, db, invariantIndex) {
 			t.Error("after the contract the ledger does not hold the contract step and its index")
 		}
+		// The contract leaves the unique index of the invariant and no lookup index: the indexes of the table are those
+		// of the release before and the unique index.
+		if got, want := siteIndexes(t, db), append(baseIndexes, invariantName); !slices.Equal(got, sortedNames(want)) {
+			t.Errorf("after the contract the indexes of sites are %v, want %v", got, sortedNames(want))
+		}
 		if code, constraint := keyed(t, db, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, uuid.NewString()); code != "23505" || constraint != invariantName {
 			t.Errorf("after the contract a second alpha of tenant-a in eu gives %q on %q, want 23505 on %s", code, constraint, invariantName)
 		}
@@ -924,13 +976,6 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 			t.Errorf("a second alpha of tenant-a outside eu is refused: %s", code)
 		}
 		// The release of the contract step accepts the database.
-		if _, err := db.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'invariant-check'"); err != nil {
-			t.Fatal(err)
-		}
-		runtime := own.Copy()
-		runtime.User, runtime.Password = tenancy.RuntimeRole, "invariant-check"
-		reader := stdlib.OpenDB(*runtime)
-		defer reader.Close()
 		if err := manifest.Check(ctx, reader, owned(invstepc.SchemaManifest)); err != nil {
 			t.Errorf("after the contract the schema manifest of its release refuses the database: %v", err)
 		}
@@ -980,6 +1025,146 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		}
 		if code, constraint := keyed(t, db, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'n7', 'eu')`, uuid.NewString()); code != "23505" || constraint != invariantName {
 			t.Errorf("after the second run a second n7 gives %q on %q, want 23505 on %s", code, constraint, invariantName)
+		}
+	})
+
+	// A duplicate written after the contract check passes and before the concurrent build ends (security review of
+	// PR #98, SEC98-X1; decision ST-SUP-Q253 (a)).
+	t.Run("ST-SUP-RC01-OC38-T01 A failed index build drops the invalid index at once, leaving no index and no index ledger row; the next run builds it", func(t *testing.T) {
+		own, db := invariantBase(t)
+		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, uuid.NewString()); code != "" {
+			t.Fatal(code)
+		}
+		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return invstep.Migrate(ctx, conn) }, "invstep_access.json")
+		if got := countDuplicates(t, own); len(got) > 1 || (len(got) == 1 && got[0] != 0) {
+			t.Fatalf("emitted %v", got)
+		}
+		// An open write of the release of the expand step: a second alpha in eu, not yet committed.
+		dup := uuid.NewString()
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, s := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize(), "SELECT pg_catalog.set_config('app.tenant', 'tenant-a', true)"} {
+			if _, err := tx.Exec(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, dup); err != nil {
+			t.Fatal(err)
+		}
+		job := stdlib.OpenDB(*own)
+		defer job.Close()
+		conn := ownerSession(t, job)
+		done := make(chan error, 1)
+		go func() { done <- invstepc.Migrate(ctx, conn) }()
+		waited := ""
+		for i := 0; i < 300 && waited == ""; i++ {
+			select {
+			case err := <-done:
+				t.Fatalf("the contract job ended before the open write committed: %v", err)
+			default:
+			}
+			_ = db.QueryRow(`SELECT coalesce(max(left(query, 60)), '') FROM pg_catalog.pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`).Scan(&waited)
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Logf("the job waits in: %s", waited)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		err = <-done
+		t.Logf("the contract job gives: %v", err)
+		if err == nil {
+			t.Fatal("the contract job built the index over a duplicate")
+		}
+		var refused interface{ Refusal() string }
+		if !errors.As(err, &refused) || strings.Contains(err.Error(), "alpha") || strings.Contains(err.Error(), "tenant-a") || strings.Contains(err.Error(), dup) {
+			t.Errorf("the failure %v is no refusal or holds a row value", err)
+		}
+		// The duplicate is of a listed tenant, so the refusal does not name a tenant that the list does not hold.
+		if strings.Contains(err.Error(), "tenant list does not hold") {
+			t.Errorf("the refusal %v names a tenant that the tenant list does not hold", err)
+		}
+		var named interface{ FaultClass() string }
+		if !errors.As(err, &named) || named.FaultClass() != "schema_change.unique_duplicates" {
+			t.Errorf("the failure %v has no fault class schema_change.unique_duplicates", err)
+		}
+		present, valid := indexState(t, db, invariantName)
+		t.Logf("after the failed build: index present %v valid %v, contract ledger %v, index ledger %v", present, valid, ledgerHolds(t, db, invariantContract), ledgerHolds(t, db, invariantIndex))
+		if present || ledgerHolds(t, db, invariantIndex) {
+			t.Error("the failed build left an index or an index ledger row")
+		}
+		if !ledgerHolds(t, db, invariantContract) {
+			t.Error("the contract check passed and the ledger does not hold the contract step")
+		}
+		// A rerun with the duplicate still there refuses again, retryable.
+		if err := invstepc.Migrate(ctx, conn); err == nil {
+			t.Error("the rerun with the duplicate built the index")
+		} else if !errors.As(err, &refused) {
+			t.Errorf("the rerun gives %v, no refusal", err)
+		}
+		if _, err := db.Exec(`DELETE FROM public."sites" WHERE "id" = $1`, dup); err != nil {
+			t.Fatal(err)
+		}
+		if err := invstepc.Migrate(ctx, conn); err != nil {
+			t.Fatalf("the rerun after the duplicate is gone: %v", err)
+		}
+		if present, valid := indexState(t, db, invariantName); !present || !valid || !ledgerHolds(t, db, invariantIndex) {
+			t.Errorf("after the rerun index present %v valid %v", present, valid)
+		}
+		if present, _ := indexState(t, db, lookupIndex); present {
+			t.Error("after the rerun the lookup index of the duplicate count is still there")
+		}
+	})
+
+	// Duplicates of a tenant that the tenant list does not hold: the contract check, which counts the rows of each
+	// listed tenant, counts no group, and the index build meets them (security review of PR #98, L2).
+	t.Run("ST-SUP-RC01-OC35-T03 Duplicates of a tenant that the tenant list does not hold stop the index build with a refusal that names that case", func(t *testing.T) {
+		own, db := invariantBase(t)
+		var rows []string
+		for i := 0; i < 2; i++ {
+			id := uuid.NewString()
+			rows = append(rows, id)
+			if code := write(t, db, "tenant-z", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'zeta', 'eu')`, id); code != "" {
+				t.Fatal(code)
+			}
+		}
+		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return invstep.Migrate(ctx, conn) }, "invstep_access.json")
+		if got := countDuplicates(t, own); len(got) != 0 {
+			t.Errorf("the backfill over the listed tenants emitted the duplicate groups %v, want none", got)
+		}
+		job := stdlib.OpenDB(*own)
+		defer job.Close()
+		conn := ownerSession(t, job)
+		err := invstepc.Migrate(ctx, conn)
+		t.Logf("the contract job gives: %v", err)
+		var refused interface{ Refusal() string }
+		if !errors.As(err, &refused) || !strings.Contains(refused.Refusal(), "so those rows are of a tenant that the tenant list does not hold") {
+			t.Fatalf("the contract job gives %v, want a refusal that names rows of a tenant that the tenant list does not hold", err)
+		}
+		for _, value := range append(rows, "zeta", "tenant-z") {
+			if strings.Contains(err.Error(), value) {
+				t.Errorf("the refusal %v holds the row value %s", err, value)
+			}
+		}
+		var named interface{ FaultClass() string }
+		if !errors.As(err, &named) || named.FaultClass() != "schema_change.unique_duplicates" {
+			t.Errorf("the refusal %v has no fault class schema_change.unique_duplicates", err)
+		}
+		if present, _ := indexState(t, db, invariantName); present || ledgerHolds(t, db, invariantIndex) || !ledgerHolds(t, db, invariantContract) {
+			t.Errorf("after the refusal the index is present %v, the index ledger row %v and the contract ledger row %v, want no index, no index row and the contract row",
+				present, ledgerHolds(t, db, invariantIndex), ledgerHolds(t, db, invariantContract))
+		}
+		// The rows of that tenant go; the next run builds the index.
+		if _, err := db.Exec(`DELETE FROM public."sites" WHERE "id" = $1`, rows[1]); err != nil {
+			t.Fatal(err)
+		}
+		if err := invstepc.Migrate(ctx, conn); err != nil {
+			t.Fatalf("the rerun after the duplicate is gone: %v", err)
+		}
+		if present, valid := indexState(t, db, invariantName); !present || !valid || !ledgerHolds(t, db, invariantIndex) {
+			t.Errorf("after the rerun the index is present %v and valid %v", present, valid)
 		}
 	})
 }
