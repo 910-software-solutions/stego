@@ -2,6 +2,8 @@ package postgresadapter
 
 import (
 	"fmt"
+	"go/format"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -48,15 +50,54 @@ var whereTermForm = regexp.MustCompile(`^([a-z][a-z0-9_]{0,62}) *(=|<>|!=) *(tru
 
 // changedByStep refuses a declared invariant over an entity that a schema change of the declaration changes: the
 // adapter emits an invariant in the migration of the first release of its table only, and a step that adds the
-// table, or changes a field, would need its own form of the index or the trigger.
-func changedByStep(changes []types.SchemaChange, entities ...string) error {
-	for _, change := range changes {
-		if change.Entity != "" && slices.Contains(entities, change.Entity) {
-			return fmt.Errorf("the schema change %s changes %s, and an invariant over an entity that a schema change changes is not emitted yet; declare the invariant in a release with no change of %s",
-				change.ID, change.Entity, change.Entity)
+// table, or changes a field, would need its own form of the index or the trigger. A unique invariant that a unique
+// change names is emitted by the contract step of that change (ST-SUP-RC01-OC35): the change itself, and each other
+// change of the entity whose steps all come before the first step of that change, are no refusal; a change of the
+// entity with a step at or after it is.
+func changedByStep(ctx gen.Context, invariant string, entities ...string) error {
+	first := map[string]int{}
+	last := map[string]int{}
+	for i, step := range ctx.SchemaHistory {
+		if _, seen := first[step.Change]; !seen {
+			first[step.Change] = i
+		}
+		last[step.Change] = i
+	}
+	var unique *types.SchemaChange
+	for i, change := range ctx.SchemaChanges {
+		if change.Field == invariant && change.UniqueOfInvariant(ctx.Entities, ctx.Invariants) {
+			unique = &ctx.SchemaChanges[i]
 		}
 	}
+	for _, change := range ctx.SchemaChanges {
+		if change.Entity == "" || !slices.Contains(entities, change.Entity) {
+			continue
+		}
+		if unique != nil {
+			at, stepped := first[unique.ID]
+			if change.ID == unique.ID || (stepped && last[change.ID] < at) {
+				continue
+			}
+			return fmt.Errorf("the schema change %s changes %s at or after the first step of the unique change %s of the invariant, and a unique change of an invariant over an entity that a later schema change changes is not carried out yet; declare %s in a later release, after the contract step of %s",
+				change.ID, change.Entity, unique.ID, change.ID, unique.ID)
+		}
+		return fmt.Errorf("the schema change %s changes %s, and an invariant over an entity that a schema change changes is not emitted yet; declare the invariant in a release with no change of %s, or make it unique by a unique change that names it (ST-SUP-RC01-OC35)",
+			change.ID, change.Entity, change.Entity)
+	}
 	return nil
+}
+
+// openUnique tells whether the invariant is named by a unique change whose contract step the schema history does not
+// hold: its unique index is not there yet, so the tables and the schema manifest of the release leave it out
+// (ST-SUP-RC01-OC35).
+func openUnique(ctx gen.Context, invariant string) bool {
+	for _, change := range ctx.SchemaChanges {
+		if change.Field != invariant || !change.UniqueOfInvariant(ctx.Entities, ctx.Invariants) {
+			continue
+		}
+		return !slices.ContainsFunc(ctx.SchemaHistory, func(s types.SchemaStep) bool { return s.Change == change.ID && s.Phase == "contract" })
+	}
+	return false
 }
 
 // sql gives the statements of the invariant after the CREATE TABLE of table.
@@ -113,10 +154,13 @@ func invariantModels(ctx gen.Context, owned map[string]bool, key string) (map[st
 	for _, invariant := range ctx.Invariants {
 		model, entity, err := invariantModelOf(invariant, byName, owned, key)
 		if err == nil {
-			err = changedByStep(ctx.SchemaChanges, entity, model.parent)
+			err = changedByStep(ctx, invariant.Name, entity, model.parent)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("declared invariant %s: %w", invariant.Name, err)
+		}
+		if openUnique(ctx, invariant.Name) {
+			continue
 		}
 		models[entity] = append(models[entity], model)
 	}
@@ -434,3 +478,250 @@ func InvariantIndexes(invariants []types.DeclaredInvariant, entity types.Entity)
 	}
 	return out
 }
+
+// uniqueInvariantOf gives the model of the declared invariant that the unique change names, over the entities of
+// ctx, and refuses one that the adapter cannot emit, as the first release of its table would (ST-SUP-RC01-OC17).
+func uniqueInvariantOf(ctx gen.Context, change types.SchemaChange) (invariantModel, error) {
+	key := tenantColumn(ctx)
+	owned := map[string]bool{}
+	byName := map[string]types.Entity{}
+	for _, entity := range ctx.Entities {
+		owned[entity.Name] = key != "" && ownedEntity(entity)
+		byName[entity.Name] = entity
+	}
+	for _, invariant := range ctx.Invariants {
+		if invariant.Name != change.Field || invariant.Kind != invariantUnique {
+			continue
+		}
+		model, _, err := invariantModelOf(invariant, byName, owned, key)
+		if err != nil {
+			return model, fmt.Errorf("declared invariant %s: %w", invariant.Name, err)
+		}
+		return model, nil
+	}
+	return invariantModel{}, fmt.Errorf("the unique change names %s, which is no declared invariant of kind unique on %s", change.Field, change.Entity)
+}
+
+// uniqueExpandSQL gives the migration of the expand step of a unique change of a declared invariant
+// (ST-SUP-RC01-OC35): it changes no table and enforces nothing, so no write of either release is refused before the
+// contract step; it makes the table of the backfill checkpoints with its two functions, as the expand step of a rename
+// does, and the checkpoint row of the change, into which the backfill of the migration job writes the count of the
+// duplicate groups of the key of the invariant.
+func uniqueExpandSQL(ctx gen.Context, change types.SchemaChange) (string, error) {
+	if _, err := uniqueInvariantOf(ctx, change); err != nil {
+		return "", err
+	}
+	return backfillsTable + ";\n" + backfillFunctions +
+		fmt.Sprintf("INSERT INTO stego_schema.backfills (change_id) VALUES (%s) ON CONFLICT (change_id) DO NOTHING;\n", sqlString(change.ID)), nil
+}
+
+// uniqueContractSQL gives the contract step of a unique change of a declared invariant (ST-SUP-RC01-OC35,
+// ST-SUP-RC01-OC24): its migration changes no schema and checks, in its own transaction, that the backfill of the
+// change is complete and that no two rows of a listed tenant hold one value of the key of the invariant, and refuses
+// with the change and the count of the duplicate groups and no row value; then the unique index of the invariant, by
+// its name, with its key after the tenant column and its condition, is its own migration, built CONCURRENTLY with
+// its definition checked before its ledger row (ST-SUP-RC01-OC38). before is the tables of the expand step, with no
+// index of the invariant, and after the tables after the step, with it.
+func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types.SchemaChange) (*contractStep, stepIndex, error) {
+	name := tableName(change.Entity)
+	old, okOld := findTable(before, name)
+	next, okNext := findTable(after, name)
+	if !okOld || !okNext {
+		return nil, stepIndex{}, fmt.Errorf("the unique change names the entity %s, whose table is not there", change.Entity)
+	}
+	at := slices.IndexFunc(next.invariants, func(m invariantModel) bool { return m.name == change.Field && m.kind == invariantUnique })
+	if at < 0 || slices.ContainsFunc(old.invariants, func(m invariantModel) bool { return m.name == change.Field }) {
+		return nil, stepIndex{}, fmt.Errorf("the contract step of the unique change does not add the index of the invariant %s to the table %s", change.Field, name)
+	}
+	model := next.invariants[at]
+	key := append(append([]string{}, next.lead...), model.columns...)
+	out := &contractStep{change: change.ID, table: "public." + sqlIdentifier(name), schema: "public", tableName: name, unique: true,
+		key: strings.Join(quoted(key), ", "), where: model.where}
+	if old.owned {
+		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), "public"
+	}
+	definition := "CREATE UNIQUE INDEX " + deparsedName(model.name) + " ON public." + deparsedName(next.name) + " USING btree (" + deparsedList(key) + ")"
+	if model.predicate != "" {
+		definition += " WHERE " + model.predicate
+	}
+	index := stepIndex{name: "public." + sqlIdentifier(model.name), statement: concurrently(model.sql(next)), definition: definition}
+	return out, index, nil
+}
+
+// duplicatesFile is the Go file of the backfill of each open unique change of a declared invariant.
+const duplicatesFile = "backfill_duplicates.go"
+
+// generateDuplicateCounts gives backfill_duplicates.go, the variable BackfillDuplicates with the batch of the backfill
+// of each unique change of a declared invariant whose last step is expand (ST-SUP-RC01-OC35), which the migration
+// job of the runtime wiring runs with the backfills of the renames; and false when the schema history has none.
+func generateDuplicateCounts(ctx gen.Context) (gen.File, bool, error) {
+	contracted := map[string]bool{}
+	for _, step := range ctx.SchemaHistory {
+		if step.Phase == "contract" {
+			contracted[step.Change] = true
+		}
+	}
+	key := tenantColumn(ctx)
+	var entries strings.Builder
+	for _, change := range ctx.SchemaChanges {
+		if !change.UniqueOfInvariant(ctx.Entities, ctx.Invariants) || contracted[change.ID] {
+			continue
+		}
+		model, err := uniqueInvariantOf(ctx, change)
+		if err != nil {
+			return gen.File{}, false, fmt.Errorf("schema change %s: %w", change.ID, err)
+		}
+		tenant := ""
+		for _, entity := range ctx.Entities {
+			if entity.Name == change.Entity && key != "" && ownedEntity(entity) {
+				tenant = key
+			}
+		}
+		fmt.Fprintf(&entries, "{Change: %q, Table: %q, TenantColumn: %q, Key: %#v, Where: %q},\n", change.ID, tableName(change.Entity), tenant, model.columns, model.where)
+	}
+	if entries.Len() == 0 {
+		return gen.File{}, false, nil
+	}
+	source := fmt.Sprintf(duplicatesSource, path.Base(ctx.OutputNamespace), leaseImport, entries.String())
+	formatted, err := format.Source([]byte(source))
+	if err != nil {
+		return gen.File{}, false, fmt.Errorf("formatting %s: %w", duplicatesFile, err)
+	}
+	return gen.File{Path: path.Join(ctx.OutputNamespace, duplicatesFile), Content: formatted}, true, nil
+}
+
+// duplicatesSource is the source of backfill_duplicates.go: %[1]s is the package, %[2]s the import of the lease
+// runtime and %[3]s the entries of BackfillDuplicates.
+const duplicatesSource = `package %[1]s
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	%[2]q
+)
+
+// DuplicateCount is the batch of the backfill of a unique change of a declared invariant at expand
+// (ST-SUP-RC01-OC35): in the table public.Table it reads the rows after the checkpoint key in the order of the key,
+// and counts each row that is the first, by its id, of two or more rows that hold one value of the columns Key of
+// the invariant, of one tenant, among the rows that Where, the condition of the invariant, selects: each duplicate
+// group counts once, at its first row. It writes no row and changes no table, so it refuses no write. The key of the
+// batches is (TenantColumn, id) for an owned table, and id for a shared one. The batch runs as the owner role, which
+// row-level security binds to the tenant of the transaction, so a batch of an owned table reads the rows of one
+// tenant of the tenant list, as the copy of a rename does (lease.Copy). The checkpoint row of the change sums the
+// counts, and the probe reports them as schema.backfill.duplicate_groups: counts only, never a row value.
+type DuplicateCount struct {
+	Change, Table, TenantColumn string
+	Key                         []string
+	Where                       string
+}
+
+// BackfillDuplicates are the batches of the backfill of each unique change of a declared invariant whose last step
+// is expand, which the migration job runs before the rollout (ST-SUP-RC01-OC35).
+var BackfillDuplicates = []DuplicateCount{
+%[3]s}
+
+// Settings gives the key type of the batches of d.
+func (d DuplicateCount) Settings() (lease.KeyType, []lease.KeyType) {
+	if d.TenantColumn == "" {
+		return lease.KeyUUID, nil
+	}
+	return lease.KeyComposite, []lease.KeyType{lease.KeyText, lease.KeyUUID}
+}
+
+// duplicateQuote quotes one SQL name.
+func duplicateQuote(n string) string { return "\"" + strings.ReplaceAll(n, "\"", "\"\"") + "\"" }
+
+// duplicateTenantList gives the schema and the name of the tenant list that SQL text names.
+const duplicateTenantList = "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass($1::pg_catalog.text)"
+
+// Step gives the step of d over the tenant list stego_tenants of the schema tenantSchema, empty for public.
+func (d DuplicateCount) Step(tenantSchema string) (lease.Step, error) {
+	if d.Change == "" || d.Table == "" || len(d.Key) == 0 {
+		return nil, errors.New("backfill: a duplicate count needs its change, its table and the columns of its key")
+	}
+	if tenantSchema == "" {
+		tenantSchema = "public"
+	}
+	tenants := duplicateQuote(tenantSchema) + ".stego_tenants"
+	table := "public." + duplicateQuote(d.Table)
+	where, own, same := "", "", []string{}
+	if d.Where != "" {
+		where = " AND (" + d.Where + ")"
+	}
+	if d.TenantColumn != "" {
+		own = duplicateQuote(d.TenantColumn) + " = $3 AND "
+		same = append(same, "o."+duplicateQuote(d.TenantColumn)+" = r."+duplicateQuote(d.TenantColumn))
+	}
+	for _, column := range d.Key {
+		same = append(same, "o."+duplicateQuote(column)+" = r."+duplicateQuote(column))
+	}
+	group := strings.Join(same, " AND ")
+	batch := "WITH batch AS (SELECT id FROM ONLY " + table + " WHERE " + own + "($1::text IS NULL OR id > $1::uuid) ORDER BY id LIMIT $2)\n" +
+		"SELECT (SELECT pg_catalog.count(*) FROM batch), (SELECT pg_catalog.count(*) FROM ONLY " + table + " r WHERE " + strings.ReplaceAll(own, duplicateQuote(d.TenantColumn), "r."+duplicateQuote(d.TenantColumn)) +
+		"r.id IN (SELECT b.id FROM batch b)" + where +
+		" AND EXISTS (SELECT 1 FROM ONLY " + table + " o WHERE " + group + where + " AND o.id > r.id)" +
+		" AND NOT EXISTS (SELECT 1 FROM ONLY " + table + " o WHERE " + group + where + " AND o.id < r.id)), (SELECT id::text FROM batch ORDER BY id DESC LIMIT 1)"
+	return func(ctx context.Context, tx *sql.Tx, after *lease.Key, limit int) (lease.Batch, error) {
+		var schema, name string
+		if d.TenantColumn != "" {
+			err := tx.QueryRowContext(ctx, duplicateTenantList, tenants).Scan(&schema, &name)
+			if errors.Is(err, sql.ErrNoRows) {
+				return lease.Batch{}, fmt.Errorf("backfill: the tenant list %%s is not there", tenants)
+			}
+			if err != nil {
+				return lease.Batch{}, err
+			}
+		}
+		next := "SELECT pg_catalog.min(tenant_id) FROM " + duplicateQuote(schema) + "." + duplicateQuote(name) + " WHERE $1::text IS NULL OR tenant_id > $1::text"
+		var tenant, id sql.NullString
+		if after != nil {
+			if d.TenantColumn == "" {
+				id = sql.NullString{String: after.Value, Valid: true}
+			} else if len(after.Parts) == 2 {
+				tenant = sql.NullString{String: after.Parts[0].Value, Valid: true}
+				id = sql.NullString{String: after.Parts[1].Value, Valid: true}
+			}
+		}
+		if d.TenantColumn != "" && !tenant.Valid {
+			if err := tx.QueryRowContext(ctx, next, nil).Scan(&tenant); err != nil {
+				return lease.Batch{}, err
+			}
+		}
+		for {
+			if d.TenantColumn != "" && !tenant.Valid {
+				return lease.Batch{}, nil
+			}
+			if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', $1, true)", tenant.String); err != nil {
+				return lease.Batch{}, err
+			}
+			args := []any{id, limit}
+			if d.TenantColumn != "" {
+				args = append(args, tenant.String)
+			}
+			var read, groups int64
+			var last sql.NullString
+			if err := tx.QueryRowContext(ctx, batch, args...).Scan(&read, &groups, &last); err != nil {
+				return lease.Batch{}, err
+			}
+			if read > 0 {
+				key := lease.UUIDKey(last.String)
+				if d.TenantColumn != "" {
+					key = lease.CompositeKey(lease.TextKey(tenant.String), key)
+				}
+				return lease.Batch{Read: int(read), LastKey: key, Duplicates: groups}, nil
+			}
+			if d.TenantColumn == "" {
+				return lease.Batch{}, nil
+			}
+			if err := tx.QueryRowContext(ctx, next, tenant.String).Scan(&tenant); err != nil {
+				return lease.Batch{}, err
+			}
+			id = sql.NullString{}
+		}
+	}, nil
+}
+`

@@ -157,6 +157,9 @@ type runtimeWiringData struct {
 	// Relates are the IDs of the relate steps in the schema history: the relate job of the controller gives each row
 	// the tuple of the relation under the backfill lease of the change (decision ST-SUP-Q212 (a)).
 	Relates []string
+	// Duplicates are the IDs of the unique changes of a declared invariant whose last step is expand: the migration
+	// job runs the backfill of each, which counts the duplicate groups of its key (ST-SUP-RC01-OC35).
+	Duplicates []string
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
@@ -206,6 +209,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	data.Ring, data.Seals = sealing(svc)
 	data.Relates = relating(svc)
+	data.Duplicates = duplicateCounts(svc)
 	if !data.Ring && len(svc.Commands) > 0 {
 		var err error
 		if data.Ring, err = commandSecrets(in.Contexts[commandComponent]); err != nil {
@@ -383,6 +387,24 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 // Leases gives the IDs of the open seals and of the relate steps, whose backfill lease the migration job makes.
 func (d runtimeWiringData) Leases() []string {
 	return append(append([]string(nil), d.Seals...), d.Relates...)
+}
+
+// duplicateCounts gives the IDs of the unique changes of a declared invariant whose last step is expand, whose
+// backfill counts the duplicate groups of the key of the invariant (ST-SUP-RC01-OC35).
+func duplicateCounts(svc *types.ServiceDeclaration) []string {
+	contracted := map[string]bool{}
+	for _, step := range svc.SchemaHistory {
+		if step.Phase == "contract" {
+			contracted[step.Change] = true
+		}
+	}
+	var open []string
+	for _, change := range svc.SchemaChanges {
+		if change.UniqueOfInvariant(svc.Entities, svc.Invariants) && !contracted[change.ID] {
+			open = append(open, change.ID)
+		}
+	}
+	return open
 }
 
 // relating gives the IDs of the relate steps in the schema history (decision ST-SUP-Q212 (a)).

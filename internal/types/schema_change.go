@@ -56,6 +56,18 @@ func (c SchemaChange) UniqueOfField(entities []Entity) bool {
 	return false
 }
 
+// UniqueOfInvariant tells whether the change is a unique change of a declared invariant: a change of kind unique
+// whose Field names a declared invariant of kind unique on its entity in invariants (ST-DECL-INV58). Its expand step
+// makes the checkpoint row of its backfill, which counts the duplicate groups of the key, and its contract step
+// refuses while a duplicate group is left and then builds the unique index of the invariant (ST-SUP-RC01-OC35). A
+// change that UniqueOfField takes is not one.
+func (c SchemaChange) UniqueOfInvariant(entities []Entity, invariants []DeclaredInvariant) bool {
+	if c.Kind != "unique" || c.UniqueOfField(entities) {
+		return false
+	}
+	return slices.ContainsFunc(invariants, func(i DeclaredInvariant) bool { return i.Name == c.Field && i.Kind == "unique" && i.On == c.Entity })
+}
+
 // WithoutUnique gives the fields of an entity before a unique of the field name: the field with no unique, no
 // unique_when_live and no unique_composite, and each other field that declares the same unique_composite group
 // with no unique_composite and no unique_when_live (ST-GEN-INV33, ST-GEN-Q48). It gives the fields unchanged when
