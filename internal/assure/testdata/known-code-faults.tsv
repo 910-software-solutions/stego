@@ -49,7 +49,6 @@ ST-STD-CODE-R04	examples/user-management/fills/org-name-validator/validator_test
 ST-STD-CODE-R04	examples/user-management/fills/org-provisioner/provisioner_test.go	examples/user-management/fills/org-provisioner/provisioner_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	examples/user-management/fills/rbac-policy/policy_test.go	examples/user-management/fills/rbac-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	examples/user-management/fills/send-welcome/welcome_test.go	examples/user-management/fills/send-welcome/welcome_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/appbuild/source_test.go	internal/appbuild/source_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/appbuild/state_test.go	internal/appbuild/state_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/browserapplication/config_test.go	internal/browserapplication/config_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/browserassets/bundle_test.go	internal/browserassets/bundle_test.go	the test file names no test record's ID in a test or subtest name
