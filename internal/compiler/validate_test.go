@@ -4313,14 +4313,25 @@ collections:
 }
 
 func TestValidateLiveUnique(t *testing.T) {
+	t.Run("ST-DECL-INV33-T A unique-when-live field without one complete unique key is refused", func(t *testing.T) {
+		testValidateLiveUnique(t)
+	})
+}
+
+// testValidateLiveUnique checks each declaration of ST-DECL-INV33-T: a unique-when-live field that is unique, or a
+// member of a composite key whose members are each live, is accepted; one with no key, with both a unique mark and a
+// composite key, with a member that is not live, outside its key, with members in another order, computed or in an
+// upsert key is refused with its reason.
+func testValidateLiveUnique(t *testing.T) {
 	for _, tc := range []struct{ name, fields, key, failure string }{
 		{"single", "      - {name: name, type: string, unique: true, unique_when_live: true}\n", "", ""},
 		{"composite", "      - {name: name, type: string, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string, unique_composite: [name, tenant], unique_when_live: true}\n", "", ""},
 		{"missing_key", "      - {name: name, type: string, unique_when_live: true}\n", "", "requires unique"},
+		{"unique_and_composite", "      - {name: name, type: string, unique: true, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string, unique_composite: [name, tenant], unique_when_live: true}\n", "", "cannot combine unique and unique_composite"},
 		{"missing_member", "      - {name: name, type: string, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string}\n", "", "same ordered composite"},
 		{"missing_self", "      - {name: name, type: string, unique_composite: [tenant], unique_when_live: true}\n      - {name: tenant, type: string}\n", "", "requires this field"},
 		{"wrong_order", "      - {name: name, type: string, unique_composite: [name, tenant], unique_when_live: true}\n      - {name: tenant, type: string, unique_composite: [tenant, name], unique_when_live: true}\n", "", "same ordered composite"},
-		{"computed", "      - {name: name, type: string, computed: true, unique: true, unique_when_live: true}\n", "", "computed field"},
+		{"computed", "      - {name: name, type: string, computed: true, unique: true, unique_when_live: true}\n", "", "unique_when_live cannot apply to a computed field"},
 		{"upsert", "      - {name: name, type: string, unique: true, unique_when_live: true}\n", "    upsert_key: [name]\n", "upsert_key cannot include"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

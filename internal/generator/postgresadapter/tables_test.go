@@ -248,7 +248,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goMod := "module " + tablesModule + "\n\ngo 1.26.11\n\nrequire (\n github.com/google/uuid v1.6.0\n github.com/jackc/pgx/v5 v5.11.0\n github.com/910-software-solutions/stego/registry/runtime v0.222.0\n)\n\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n"
+	goMod := "module " + tablesModule + "\n\ngo 1.26.11\n\nrequire (\n github.com/google/uuid v1.6.0\n github.com/jackc/pgx/v5 v5.11.0\n github.com/910-software-solutions/stego/registry/runtime v0.223.0\n)\n\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n"
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -592,6 +592,12 @@ func TestTables(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC24-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC24-T01") })
 	t.Run("ST-SUP-RC01-OC44-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC44-T01") })
+	t.Run("ST-SUP-RC01-OC27-T01 Each step row records its compatible_with set, and an old row has none", func(t *testing.T) {
+		onPostgres(t, "ST-SUP-RC01-OC27-T01")
+	})
+	t.Run("ST-SUP-RC01-OC28-T01 Rows ahead of the code are accepted only within their compatible_with set", func(t *testing.T) {
+		onPostgres(t, "ST-SUP-RC01-OC28-T01")
+	})
 	// The cases of testdata/relax_steps_test.go run in the same generated module, under TestRelaxSteps.
 	t.Run("ST-SUP-RC01-OC45-T03 Each relax migration scans no row under its strong lock, and the release before starts and works after each one", func(t *testing.T) {
 		onRelax(t, "ST-SUP-RC01-OC45-T03")

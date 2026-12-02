@@ -308,6 +308,47 @@ func (d *database) start(release, mode string) *api {
 	}
 }
 
+// refusedStart starts a process of the release in the mode on the database and expects it to stop before it answers
+// /livez; it gives the log of the process.
+func (d *database) refusedStart(release, mode string) string {
+	t := d.t
+	port := freePort(t)
+	cursor := make([]byte, 32)
+	_, _ = rand.Read(cursor)
+	log := &buffer{}
+	process := exec.Command(binary(release))
+	process.Env = append(append(os.Environ(), d.env...), "STEGO_MODE="+mode, "PORT="+port, "DATABASE_URL="+d.as(stegoruntime.RuntimeRole),
+		"STEGO_WORKER_DATABASE_URL="+d.as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+d.as(stegoruntime.RelayRole),
+		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(d.key.JWK())),
+		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
+		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION="+release)
+	process.Stdout, process.Stderr = log, log
+	must(t, process.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- process.Wait() }()
+	a := &api{base: "http://127.0.0.1:" + port}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		select {
+		case err := <-exited:
+			if err == nil {
+				t.Errorf("the %s %s process exited 0, want a refused start:\n%s", release, mode, log)
+			}
+			return log.String()
+		default:
+		}
+		if a.live() {
+			_ = process.Process.Kill()
+			<-exited
+			t.Fatalf("the %s %s process answers /livez, want a refused start:\n%s", release, mode, log)
+		}
+		if time.Now().After(deadline) {
+			_ = process.Process.Kill()
+			<-exited
+			t.Fatalf("the %s %s process neither stopped nor answered /livez within 30 s:\n%s", release, mode, log)
+		}
+	}
+}
+
 func (a *api) live() bool {
 	response, err := http.Get(a.base + "/livez")
 	if err != nil {
@@ -1351,16 +1392,19 @@ func TestContract(t *testing.T) {
 				t.Errorf("%s alerts a schema mismatch on the contracted schema:\n%s", name, a.log)
 			}
 		}
-		// v1 can no longer start: its migration job refuses the ledger, and an api replica alerts the schema
-		// mismatch, as the start of a pod alerts and does not refuse (decision on finding F10, owner, 2026-11-13).
+		// v1 can no longer start: its migration job refuses the ledger, and an api replica refuses to start, as the
+		// contract row of v3 names the expand step that v1 does not hold (ST-SUP-RC01-OC28; decision on ST-SUP-Q252
+		// (b), orchestrator, 2026-12-02, which replaces the alert of finding F10 for this case).
 		j := d.migrate("v1")
 		if err := j.wait(time.Minute); err == nil || !strings.Contains(j.out.String(), `"stego.stage":"migrate.ledger_check"`) {
 			t.Errorf("the migration job of v1 after the contract ends with %v:\n%s\nwant a refusal at its ledger check", err, j.out)
 		}
-		late := d.serve("v1")
-		until(t, 10*time.Second, "v1 alerts the schema mismatch", func() bool {
-			return strings.Contains(late.log.String(), "does not satisfy the schema manifest")
-		})
+		late := d.refusedStart("v1", "api")
+		for _, want := range []string{`"service.start.migration_refused"`, `"stego.stage":"service.start.migration"`, "later release"} {
+			if !strings.Contains(late, want) {
+				t.Errorf("the refused start of v1 after the contract does not log %s:\n%s", want, late)
+			}
+		}
 	})
 }
 

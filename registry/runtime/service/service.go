@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -465,7 +466,10 @@ WHERE n.nspname = 'stego_schema' AND c.relname = 'migrations' AND c.relkind = 'r
 	var state, cause string
 	switch {
 	case applied:
-		return checkDigests(ctx, db, release, digests, earlier)
+		if err := checkDigests(ctx, db, release, digests, earlier); err != nil {
+			return err
+		}
+		return checkAhead(ctx, db, release, digests)
 	case !present:
 		state, cause = "is not in the database, so no migration Job has run on it", MigrationCauseNoLedger
 	case !readable:
@@ -536,6 +540,99 @@ func checkDigests(ctx context.Context, db *sql.DB, release string, digests map[s
 	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
 }
 
+// ErrMigrationLedger is the refusal of a start on a database whose migration ledger holds a migration of a later
+// release that this release cannot accept (ST-SUP-RC01-OC28, decision on ST-SUP-Q252 (b)).
+var ErrMigrationLedger = errors.New("the ledger holds a migration of a later release that this release cannot accept")
+
+// checkAhead reads, as the runtime role, the ledger rows in the byte order of their names, as the migration job
+// orders the ledger, and refuses each row of a migration that this release does not hold (digests and release),
+// whatever its name, unless the row has a compatible_with set and this release holds each migration that the set
+// names (ST-SUP-RC01-OC28; security review sec-95 E1). A row that sorts before release is a row of a later release
+// or of another history too, such as a base migration that a later release added. With no digests (the parts of an
+// earlier generator), the release names only its last migration, so only the rows after it are checked. A row with no set, as a release before the sets wrote it or as a
+// ledger with no column compatible_with holds it, needs an exact match, so it refuses. The main case is a rollback:
+// an older release starts on a database after the contract step of a later release, whose schema it does not
+// satisfy (decision on ST-SUP-Q252 (b)). The refusal names the migrations only, no digest and no other value of the
+// ledger, on a log line of the level error and in its error; New writes nothing before it.
+func checkAhead(ctx context.Context, db *sql.DB, release string, digests map[string]string) error {
+	held := map[string]bool{release: true}
+	for name := range digests {
+		held[name] = true
+	}
+	var column bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+WHERE attrelid = 'stego_schema.migrations'::pg_catalog.regclass AND attname = 'compatible_with' AND attnum > 0 AND NOT attisdropped)`).Scan(&column); err != nil {
+		return fmt.Errorf("service: read the migration ledger %s in the catalog: %w", LedgerTable, err)
+	}
+	query := "SELECT version, NULL::pg_catalog.text FROM " + LedgerTable
+	if column {
+		query = "SELECT version, pg_catalog.array_to_json(compatible_with)::pg_catalog.text FROM " + LedgerTable
+	}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("service: read the compatible_with sets of the migration ledger %s: %w", LedgerTable, err)
+	}
+	defer rows.Close()
+	type row struct {
+		name string
+		set  sql.NullString
+	}
+	var ahead []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.name, &r.set); err != nil {
+			return fmt.Errorf("service: read the compatible_with sets of the migration ledger %s: %w", LedgerTable, err)
+		}
+		// Go compares strings byte by byte, the order of COLLATE "C" in which the migration job reads the ledger.
+		if !held[r.name] && (len(digests) > 0 || r.name > release) {
+			ahead = append(ahead, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("service: read the compatible_with sets of the migration ledger %s: %w", LedgerTable, err)
+	}
+	sort.Slice(ahead, func(i, j int) bool { return ahead[i].name < ahead[j].name })
+	for _, r := range ahead {
+		var text, migration string
+		var set []string
+		switch {
+		case !r.set.Valid:
+			text, migration = fmt.Sprintf("the migration ledger %s holds the migration %s, which this release (last migration %s) does not hold and which has no compatible_with set: "+
+				"a later release applied it, or a build of another history, and this release cannot run on its schema", LedgerTable, cleanName(r.name), release), cleanName(r.name)
+		case json.Unmarshal([]byte(r.set.String), &set) != nil:
+			text, migration = fmt.Sprintf("the migration ledger %s holds the migration %s of a later release, whose compatible_with set this release cannot read", LedgerTable, cleanName(r.name)), cleanName(r.name)
+		default:
+			for _, name := range set {
+				if !held[name] {
+					text, migration = fmt.Sprintf("the migration ledger %s holds the schema step %s of a later release, which needs the migration %s, and this release does not hold it",
+						LedgerTable, cleanName(r.name), cleanName(name)), cleanName(r.name)
+					break
+				}
+			}
+		}
+		if text == "" {
+			continue
+		}
+		text += ". Deploy that release or a later one; this release does not start on the database, and nothing in the database changed"
+		slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", migration, "ledger", LedgerTable, "stage", "service.start.migration")
+		return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationLedger, text), cause: MigrationCauseLater}
+	}
+	return nil
+}
+
+// cleanName gives a migration name of the ledger for a refusal: the name as it is when it is a migration
+// name of the adapter, and a fixed text else, so no other value of the ledger leaves the check.
+func cleanName(name string) string {
+	if migrationName.MatchString(name) {
+		return name
+	}
+	return "(a name that is not a migration name)"
+}
+
+// migrationName is the form of a migration name of the adapter, which the release report of the ledger takes too:
+// lower case letters, digits, _ and -, at most 200.
+var migrationName = regexp.MustCompile(`^[0-9a-z_-]{1,200}$`)
+
 // migrationError is a start that the check of the migration ledger refused (ST-SUP-RP14-LC07, ST-SUP-RP14-LC13): its
 // error is ErrMigrationPending or ErrMigrationChanged with the text of the log line. The failure record of the
 // process names its fault class, the ledger as its object, a fixed remedy and a cause class, so the record tells the
@@ -553,6 +650,7 @@ func (e *migrationError) Unwrap() error { return e.err }
 const (
 	MigrationPendingFault = "migration.pending"
 	MigrationChangedFault = "migration.changed"
+	MigrationLaterFault   = "migration.later"
 )
 
 // The cause classes of a refused check of the migration ledger: no ledger, a ledger that the runtime role may not
@@ -562,12 +660,16 @@ const (
 	MigrationCauseNotGranted = "ledger_not_granted"
 	MigrationCauseMissing    = "migration_missing"
 	MigrationCauseDigest     = "digest_changed"
+	MigrationCauseLater      = "migration_later"
 )
 
-// FaultClass gives the fault class: pending or changed.
+// FaultClass gives the fault class: pending, changed or later.
 func (e *migrationError) FaultClass() string {
 	if errors.Is(e.err, ErrMigrationChanged) {
 		return MigrationChangedFault
+	}
+	if errors.Is(e.err, ErrMigrationLedger) {
+		return MigrationLaterFault
 	}
 	return MigrationPendingFault
 }
@@ -579,6 +681,9 @@ func (e *migrationError) FaultObject() string { return "migration_ledger" }
 func (e *migrationError) FaultRemedy() string {
 	if errors.Is(e.err, ErrMigrationChanged) {
 		return "the ledger holds another body of a migration of this release, and the body of an applied migration never changes: deploy the release that applied it, or a release that keeps its body and brings the change in a new schema step"
+	}
+	if errors.Is(e.err, ErrMigrationLedger) {
+		return "a later release applied a migration that this release cannot accept, such as the contract step of a schema change: deploy that release or a later one; the log line service.start.migration_refused names the migrations"
 	}
 	return "run the migration Job of this release (the service binary with the argument migrate, in Kubernetes the Job <service>-migrate-<release> of the base) and wait until it completes; this process starts again until then"
 }
@@ -1006,7 +1111,8 @@ func identifyLog(service, instance string) {
 // not open; service.start.spicedb for a SpiceDB that the service cannot use; service.start.authn.discovery for a discovery document that the key set refused,
 // service.start.authn.keys for another key source that it refused, service.start.schema_manifest for a database that
 // does not hold the schema manifest (ST-SUP-RP14-LC06), service.start.migration for a database whose migration
-// ledger does not hold the last migration of the release (ST-SUP-RP14-LC07), and empty for every other failure.
+// ledger does not hold the last migration of the release (ST-SUP-RP14-LC07) or holds a migration of a later release
+// that this release cannot accept (ST-SUP-RC01-OC28), and empty for every other failure.
 func StartStage(err error) string {
 	var setting *SettingError
 	var database *databaseError
@@ -1020,7 +1126,7 @@ func StartStage(err error) string {
 		return "service.start.spicedb"
 	case errors.Is(err, manifest.ErrNotSatisfied):
 		return "service.start.schema_manifest"
-	case errors.Is(err, ErrMigrationPending) || errors.Is(err, ErrMigrationChanged):
+	case errors.Is(err, ErrMigrationPending) || errors.Is(err, ErrMigrationChanged) || errors.Is(err, ErrMigrationLedger):
 		return "service.start.migration"
 	case errors.Is(err, authn.ErrDiscovery):
 		return "service.start.authn.discovery"

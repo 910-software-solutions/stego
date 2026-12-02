@@ -1870,6 +1870,28 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.223.0
+
+Runtime v0.223.0 holds each change of runtime v0.222.0 too.
+
+- `service.New` refuses a database whose migration ledger holds a row that
+  the release does not hold (`Parts.Migrations` and `Parts.Release`),
+  whatever its name, unless the row has a `compatible_with` set and the
+  release holds each migration that the set names. Parts with no
+  `Parts.Migrations` (an earlier generator) get the check only for the rows
+  after `Parts.Release` in the byte order of the names. A row with no set, or a ledger with no column
+  `compatible_with`, needs an exact match. This is the rule of the ledger
+  check of the migration job (ST-SUP-RC01-OC28; decision ST-SUP-Q252 (b)), so
+  a rollback to a release before a contract step stops at the start, before
+  the release report. The error is `service.ErrMigrationLedger` at the stage
+  `service.start.migration`, with the fault class `migration.later` and the
+  cause class `migration_later`. The error and the log line
+  `service.start.migration_refused` name the migrations only: no digest, and
+  a fixed text in place of a set value that is not a migration name. A set
+  with a NULL or empty element, or a set that does not read as a list of
+  names, refuses too; a ledger that the check cannot read fails the start
+  with an error that is not `ErrMigrationLedger`.
+
 ### Release notes for runtime v0.222.0
 
 Runtime v0.222.0 holds each change of runtime v0.221.0 too.
