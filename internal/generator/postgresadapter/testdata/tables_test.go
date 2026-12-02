@@ -1160,6 +1160,133 @@ WHERE pronamespace = 'stego_schema'::regnamespace AND proname IN ('backfill_read
 		}
 	})
 
+	// job runs the migration job of one release as the owner role, as migrate does, and gives its error.
+	job := func(t *testing.T, cfg *pgx.ConnConfig, run func(context.Context, *sql.Conn) error) error {
+		t.Helper()
+		ctx := context.Background()
+		db := stdlib.OpenDB(*cfg)
+		defer db.Close()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(ctx, "SET ROLE "+pgx.Identifier{tenancy.OwnerRole}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+		return run(ctx, conn)
+	}
+	base := func(ctx context.Context, conn *sql.Conn) error { return boardsrnbase.Migrate(ctx, conn) }
+	atExpand := func(ctx context.Context, conn *sql.Conn) error { return boardsrn.Migrate(ctx, conn) }
+	const expandStep, contractStep = "step_0001_board-title-rename_expand", "step_0002_board-title-rename_contract"
+	// ledgerSets reads each ledger row with its compatible_with set, as text, or "none" for a row with no set.
+	ledgerSets := func(t *testing.T, db *sql.DB) map[string]string {
+		t.Helper()
+		rows, err := db.Query(`SELECT version, coalesce(compatible_with::text, 'none') FROM stego_schema.migrations`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		sets := map[string]string{}
+		for rows.Next() {
+			var version, set string
+			if err := rows.Scan(&version, &set); err != nil {
+				t.Fatal(err)
+			}
+			sets[version] = set
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return sets
+	}
+
+	t.Run("ST-SUP-RC01-OC27-T01 Each step row records its compatible_with set, and an old row has none", func(t *testing.T) {
+		upCfg, up := contractBase(t)
+		finish(t, up)
+		if err := contract(t, upCfg); err != nil {
+			t.Fatalf("the contract step: %v", err)
+		}
+		sets := ledgerSets(t, up)
+		earlier := boardsrnbase.MigrationDigests()
+		if len(earlier) == 0 {
+			t.Fatal("the release before registers no migration")
+		}
+		for name := range earlier {
+			if set, found := sets[name]; !found || set != "none" {
+				t.Errorf("the row %s of the release before has the set %q (found %v), want no set", name, set, found)
+			}
+		}
+		// The expand step writes its migration and those of its sync trigger, indexes and validation, each a row of
+		// the step at expand with the empty set; the contract step writes one row.
+		expandRows := 0
+		for name, set := range sets {
+			switch {
+			case earlier[name] != "" || name == contractStep:
+			case strings.HasPrefix(name, expandStep):
+				expandRows++
+				if set != "{}" {
+					t.Errorf("the row %s of the step at expand has the set %q, want the empty set", name, set)
+				}
+			default:
+				t.Errorf("the ledger holds the row %s with the set %q, which is of no release of the change", name, set)
+			}
+		}
+		if _, found := sets[expandStep]; !found || expandRows < 2 {
+			t.Errorf("the ledger holds %d rows of the step at expand, want its migration %s and those of its parts: %v", expandRows, expandStep, sets)
+		}
+		if got := sets[contractStep]; got != "{"+expandStep+"}" {
+			t.Errorf("the contract row has the set %q, want the expand step's migration %s", got, expandStep)
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC28-T01 Rows ahead of the code are accepted only within their compatible_with set", func(t *testing.T) {
+		ctx := context.Background()
+		// opens runs the migration job and the read-only ledger check of the code of run on the database, and gives
+		// the error of the job; a refusal changes neither the catalog nor the ledger, and the check agrees with it.
+		opens := func(t *testing.T, cfg *pgx.ConnConfig, db *sql.DB, name string, run func(context.Context, *sql.Conn) error, check func(context.Context, *sql.DB) error) error {
+			t.Helper()
+			before := catalog(t, db)
+			err := job(t, cfg, run)
+			if err != nil && !slices.Equal(before, catalog(t, db)) {
+				t.Errorf("the refused job of %s changed the catalog or the ledger", name)
+			}
+			if checked := check(ctx, db); (checked == nil) != (err == nil) {
+				t.Errorf("the ledger check of %s gives %v, and its job %v", name, checked, err)
+			}
+			return err
+		}
+		baseCheck := func(ctx context.Context, db *sql.DB) error { return boardsrnbase.CheckLedger(ctx, db) }
+		expandCheck := func(ctx context.Context, db *sql.DB) error { return boardsrn.CheckLedger(ctx, db) }
+		upCfg, up := contractBase(t)
+		if err := opens(t, upCfg, up, "the code before the change", base, baseCheck); err != nil {
+			t.Errorf("the code before the change refuses the database at expand: %v", err)
+		}
+		finish(t, up)
+		if err := contract(t, upCfg); err != nil {
+			t.Fatalf("the contract step: %v", err)
+		}
+		if err := opens(t, upCfg, up, "the code before the change", base, baseCheck); !errors.Is(err, boardsrnbase.ErrMigrationLedger) {
+			t.Errorf("the code before the change opens the database after contract with %v, want ErrMigrationLedger", err)
+		}
+		if err := opens(t, upCfg, up, "the code at expand", atExpand, expandCheck); err != nil {
+			t.Errorf("the code at expand refuses the database after contract: %v", err)
+		}
+		// On a second database at expand, the row ahead of the code before the change is the expand row alone.
+		otherCfg, other := contractBase(t)
+		for _, c := range []struct{ name, set string }{
+			{"a set that names a migration the code does not register", "'{step_0009_board-title-other_expand}'"},
+			{"no set", "NULL"},
+		} {
+			if _, err := other.Exec("UPDATE stego_schema.migrations SET compatible_with = " + c.set + " WHERE version = '" + expandStep + "'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := opens(t, otherCfg, other, "the code before the change", base, baseCheck); !errors.Is(err, boardsrnbase.ErrMigrationLedger) {
+				t.Errorf("the code before the change opens the database whose row ahead has %s with %v, want ErrMigrationLedger", c.name, err)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC01-OC44-T01 The contract migration refuses while a release that does not know the change reports itself", func(t *testing.T) {
 		upCfg, up := contractBase(t)
 		finish(t, up)

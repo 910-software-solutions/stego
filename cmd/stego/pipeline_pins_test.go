@@ -67,7 +67,8 @@ func pinsOfCIFile(t *testing.T, dir, provider string) delivery.PipelinePins {
 // projectListing gives each entry of the project folder, .git included, with its type, its mode bits and, for a
 // regular file, the digest of its content, so a file or a folder written, changed, removed or made executable is
 // seen, whether git tracks it or not, a hook planted in .git/hooks included. Only .git/index and .git/logs, which a
-// git command may refresh, are left out.
+// git command may refresh, are left out. The tests of a refused command share it: TestPipelinePinsFromRegistry
+// (sec-92 B1) and TestChangedDeclarationFills (sec-94 D1).
 func projectListing(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	listing := map[string]string{}
