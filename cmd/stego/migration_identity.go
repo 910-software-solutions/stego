@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -17,8 +18,10 @@ one line with the lower-case hex SHA-256 of all that the migration job of the re
 releases that differ only in hand-written code or in STEGO_SERVICE_VERSION, and differs when a migration, the
 SpiceDB schema, the release identity row or another input of the job differs. With --parts, it first prints one
 line for each part, "<sha256> <part>", in byte order of the parts, and then the identity.
-It reads the files of the project and changes none. Exits 1 when the project has no migration job or its inputs
-cannot be read, and 2 on a usage error.
+It reads the files of the project and changes none. Exits 0 only after it printed the identity; 1 when the project
+has no migration job, its inputs cannot be read or covered, or standard output cannot be written; and 2 on a usage
+error and for -h or --help, which print this text on standard error. Accept as an identity only a last line of
+exactly 64 lower-case hex digits; treat anything else as "run the job".
 `
 
 // runMigration implements stego migration and its one subcommand, identity (ST-DLV-CH03).
@@ -36,9 +39,8 @@ func runMigration(args []string, stdout, stderr io.Writer) error {
 	fs.Usage = func() { fmt.Fprint(stderr, migrationUsage) }
 	parts := fs.Bool("parts", false, "print each part of the identity before it")
 	if err := fs.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
-			return err
-		}
+		// -h and --help exit 2 with nothing on standard output, so a caller that reads the identity from standard
+		// output never takes the help for an identity.
 		return exitStatus{code: 2, reason: err.Error()}
 	}
 	if fs.NArg() > 1 {
@@ -53,11 +55,15 @@ func runMigration(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return exitStatus{code: 1, reason: "migration identity: " + err.Error()}
 	}
+	var out bytes.Buffer
 	if *parts {
 		for _, part := range id.Parts {
-			fmt.Fprintf(stdout, "%s %s\n", part.Digest, part.Name)
+			fmt.Fprintf(&out, "%s %s\n", part.Digest, part.Name)
 		}
 	}
-	fmt.Fprintln(stdout, id.Digest)
+	fmt.Fprintln(&out, id.Digest)
+	if _, err := stdout.Write(out.Bytes()); err != nil {
+		return exitStatus{code: 1, reason: "migration identity: writing standard output: " + err.Error()}
+	}
 	return nil
 }

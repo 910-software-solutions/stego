@@ -6,51 +6,78 @@ does (ST-DLV-DS03, ST-DLV-CLI03). A deploy tool can run the job only when the id
 from the identity of the release whose job last completed on the same database and SpiceDB.
 
 ```sh
-id=$(stego migration identity api)          # 64 hex digits
+id=$(stego migration identity api) || id=""
+printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{64}' || id=""   # not one 64-hex line: no identity, run the job
 stego migration identity --parts api        # "<sha256> <part>" per part, then the identity
 ```
 
-It reads the files of the project and changes none. Exit 1: the project has no migration job, or its inputs cannot
-be read (no `out/internal/stegoruntime`, a runtime library that `go.mod` replaces or that `go.sum` does not hash, a
-generated file that does not parse). Exit 2: a usage error. Treat each failure as "run the job".
+Accept as an identity only an exit status of 0 and a last line of exactly 64 lower-case hex digits
+(`^[0-9a-f]{64}$`); treat everything else, an empty output included, as "run the job". It reads the files of the
+project and changes none. Exit 1: the project has no migration job, its inputs cannot be read or covered (no
+`out/internal/stegoruntime`, a runtime library that `go.mod` replaces or that `go.sum` does not hash, a module of the
+runtime library replaced by a folder, a generated file that does not parse, a `//go:embed` or `//go:linkname`
+directive, `import "C"` or a non-Go source in `out/` or the wiring), or standard output cannot be written. Exit 2: a
+usage error, and `-h` or `--help` of `migration identity`, which print the usage on standard error and nothing on
+standard output. Treat each failure as "run the job".
 
 ## What it covers
 
 | Part | What it holds | Why |
 | --- | --- | --- |
 | `runtime <module>` | the version of `registry/runtime` that `go.mod` requires and its `go.sum` hash | the steps of the job, the migration texts of the outbox, audit, idempotency, tenant, inbox and authorization tables, the schema manifest check, the release identity row |
-| `decl out <name>` | each declaration of the generated `main` that the mode `migrate` reaches from `main` (with `init`), with no comment | the start of the mode before `Migrate` |
-| `decl out/internal/stegoruntime <name>` | each declaration of the runtime wiring that `Migrate` reaches: roles, grants, tenant schema, seal leases, the `parts` func, ... | the `service.Migration` value and the parts that the job checks |
-| `file <path>` | each file of each generated package that those declarations name, and of each generated package that one of them imports, with sub-folders of no Go file (`migrations/`); CR LF read as LF | the ledger (migration names, bodies, `compatible_with` sets, contract steps), `SchemaRelease`, the schema manifest, backfills, the SpiceDB schema text and definitions, the audit, outbox, tenancy and inbox packages, worker names and leases |
+| `module <path>` | for each module that the runtime library requires directly (pgx, authzed-go, spicedb, gRPC, ...) and that `go.mod` requires: the selected version, its `go.sum` hash and its replacement | the driver that runs the migration texts, the SpiceDB client and schema compiler that write and read back the schema; a fill can raise them with no runtime change |
+| `decl out <name>` | each declaration of the generated `main` that the mode `migrate` runs: what `main` reaches, each `func init` (named by its file and place, so two of one text are two parts) and each package-level var whose value has a call, with no comment | the start of the mode before `Migrate` |
+| `decl out/internal/stegoruntime <name>` | each declaration of the runtime wiring that `Migrate` reaches, each `func init` and each var whose value has a call: roles, grants, tenant schema, seal leases, the `parts` func, ... | the `service.Migration` value and the parts that the job checks |
+| `decl <package> <name>` | each `func init` and each var whose value has a call, with what they reach, of every other generated package that `main` or the wiring imports, directly or not | Go runs them before `main` in every mode |
+| `file <path>` | each file of each generated package that one of those declarations names (a method called on a parameter of its type included), that such a package imports, or that a part imports with the dot name, with sub-folders of no Go file (`migrations/`), and every file of its folder tree when it uses `//go:embed`; CR LF read as LF | the ledger (migration names, bodies, `compatible_with` sets, contract steps), `SchemaRelease`, the schema manifest, backfills, the SpiceDB schema text and definitions, the audit, outbox, tenancy and inbox packages, worker names and leases |
 
 So it changes with a new or changed migration, the SpiceDB schema, the release identity row (`Parts.Release` and the
-workers digest), the roles, grants, leases and backfills, and the runtime library; and with the form
-`stego-migration-identity/1`.
+workers digest), the roles, grants, leases and backfills, the runtime library and its modules, and any generated code
+that runs in the mode `migrate`; and with the form `stego-migration-identity/1`. In today's generated output the
+wiring calls `api.Entities()` for `Parts.Collections` and the route package `internal/api` builds its commands and
+queries in var initializers, so the route package (and `slots` and `tracing`, which it imports) is a part: a change of
+a route changes the identity, and the job runs once more. That is safe; a narrower identity needs a generator that
+keeps code out of what runs at the start.
 
 ## What it leaves out, and why that is safe
 
-- **Hand-written code** (fills, domain packages): the job receives only generated values and runtime texts; the
-  generated workers package names fills, but the job reads only worker names, leases and consumer tables.
-- **Generated route packages** (`internal/api`, commands, queries) and declarations that `Migrate` does not reach
-  (routes, `run`, `DeclarationVersion`): the job does not run them. A type of a route package in a func signature
-  (the `afterSlots` parameter of `parts`) runs no code: `Migrate` passes nil.
+- **Hand-written code** (fills, domain packages). The generated `main` imports every fill, so each fill's `func init`
+  and package-level var initializers **do run in the mode `migrate`**, before `Migrate`. They are not parts. This is
+  safe only because a fill cannot reach the generated state of the job (Go's `internal` rule keeps it out of
+  `out/internal/*`) and because **fills must not change process or runtime-library state at init**: no `os.Setenv`, no
+  change of an exported var of the runtime library, of `slog`'s default logger, of `http.DefaultTransport` or of a
+  `database/sql` driver. A fill that does so needs a run of the job on each change.
+- **Declarations that the mode `migrate` does not run** (routes of the wiring, `run`, `DeclarationVersion`): the job
+  does not run them. A type of a generated package in a func signature (the `afterSlots` parameter of `parts`) runs
+  no code of that package unless the func selects on the parameter: `Migrate` passes nil.
 - **Fields of `service.Parts` and `service.WorkerParts` that the job does not read** (`partsNotRead`,
-  `workerPartsNotRead` in `internal/delivery/migration_identity.go`). A test fails when the runtime library adds a
-  field that is in neither list (ST-DLV-DS03-T06); an unlisted field is part of the identity.
+  `workerPartsNotRead` in `internal/delivery/migration_identity.go`), when their value has no call. The lists hold
+  for the runtime library versions in `partsClassifiedFor` (version and `go.sum` hash); for any other runtime library
+  no field is left out. A test fails when the runtime library adds a field that is in neither list (ST-DLV-DS03-T06),
+  and when the generator pins a runtime library that the lists were not checked against (ST-DLV-DS03-T09).
 - **`STEGO_SERVICE_VERSION` and every other setting of the environment**: the identity is of the release, not of the
   environment. A new database, a restored database, another SpiceDB or a change of the migration settings needs a run
   of the job whatever the identity.
-- **Other modules of `go.mod`** (the driver, gRPC): they do not change the SQL or the schema that the job writes.
+- **Other modules of `go.mod`** that the runtime library does not require directly, and `vendor/` and `go.work`,
+  which the generated Containerfile does not use (`GOWORK=off`, `-mod=readonly`).
 
 ## What a skipped job does not do
 
-The job also does maintenance that does not depend on the release. A deploy tool that skips it must know:
+The job also does work that does not depend on the release. A deploy tool that skips it must know that none of this
+happens until the next run:
 
 - **Audit partitions** of this month and the next: the controller lease runs the same maintenance (`audit.Maintainer`).
 - **Release reports older than one day** (`lease.CleanReleases`): only the job deletes them. The rows of processes
   that stopped with no report stay until the next run; a report out of its window does not count as running.
 - **A backfill that a run stopped** resumes on the next run only: record the identity only after a job that completed.
 - **The schema manifest check** of the job refuses a database that was changed by hand; the start of a pod only alerts.
+- **The SpiceDB schema** is not written again, waited for or read back. A SpiceDB whose datastore was reset or
+  restored, or whose schema another writer changed, keeps the wrong schema; the read-back check that refuses a schema
+  that another writer wrote does not run.
+- **The idempotent texts are not run again**: roles, `REVOKE`/`GRANT` of the runtime, worker, relay and purge roles,
+  row-level security, the controller lease rows. Grants or objects dropped or changed by hand stay so.
+- **The outbox identity-sequence check** does not run.
+- **The validation of `NOT VALID` tenant keys** does not run.
 
 So run the job when the identity changes, when the last run failed, and at least on a fixed period (for example
 daily).

@@ -28,6 +28,23 @@ const MigrationIdentityForm = "stego-migration-identity/1"
 // migration texts of the outbox, audit, idempotency, tenant and authorization tables.
 const RuntimeModule = "github.com/910-software-solutions/stego/registry/runtime"
 
+// runtimeDependencies are the modules that the runtime library requires directly (registry/runtime/go.mod; a test
+// holds the two equal): the code that the job runs through the runtime library, such as the driver (pgx) that runs
+// the migration texts and the SpiceDB client and schema compiler (authzed-go, spicedb) that write and read back the
+// schema. The version of each that the go.mod of the project selects, with its go.sum hash, is a part.
+var runtimeDependencies = []string{
+	"github.com/authzed/authzed-go", "github.com/authzed/spicedb", "github.com/felixge/httpsnoop",
+	"github.com/google/uuid", "github.com/jackc/pgx/v5", "github.com/twmb/franz-go",
+	"github.com/twmb/franz-go/pkg/kfake", "github.com/twmb/franz-go/pkg/kmsg", "go.opentelemetry.io/otel",
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc",
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc",
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc", "go.opentelemetry.io/otel/log",
+	"go.opentelemetry.io/otel/metric", "go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/sdk/log",
+	"go.opentelemetry.io/otel/sdk/metric", "go.opentelemetry.io/otel/trace", "go.opentelemetry.io/proto/otlp",
+	"golang.org/x/crypto", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
+	"google.golang.org/protobuf",
+}
+
 // The paths, in the project, of the generated output, of the package of the runtime wiring (compiler
 // RuntimeWiringNamespace in the output), and of the go.mod and go.sum of the service module.
 const (
@@ -35,11 +52,19 @@ const (
 	identityWiring = "out/internal/stegoruntime"
 )
 
-// partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library) does not
-// read: the job reads only Release and WorkerNames (the release identity row), Schema, the roles, AuthzSchema,
-// Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker role). The value of a
-// field of this list, in the Parts literal of the wiring, is not part of the identity. Every other field is,
-// so a field that a later runtime adds is part of the identity until it is classified.
+// partsClassifiedFor are the versions of the runtime library, with their go.sum hash, whose service.Migrate the
+// lists partsNotRead and workerPartsNotRead were checked against. For a project that requires another version of
+// the runtime library no field is left out: a later runtime library may read a field that these lists drop.
+var partsClassifiedFor = map[string]string{
+	"v0.223.0": "h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=",
+}
+
+// partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
+// partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
+// the roles, AuthzSchema, Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker
+// role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
+// runs no code (it has no call). Every other field is, so a field that a later runtime adds is part of the identity
+// until it is classified.
 var partsNotRead = []string{
 	"Service", "DeclarationVersion", "Instance", "SchemaSteps", "Migrations", "EarlierMigrations",
 	"SubjectType", "TenantClaim", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
@@ -56,6 +81,11 @@ var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "Aud
 // the other modes, and main returns after Migrate in the mode migrate.
 var mainStops = []string{"run"}
 
+// otherSources are the file name suffixes of the non-Go sources that the go command compiles or links into a
+// package (cgo, assembly, objects): code that no declaration shows.
+var otherSources = []string{".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".m", ".s", ".S", ".sx", ".f", ".F",
+	".for", ".f90", ".syso", ".swig", ".swigcxx"}
+
 // MigrationPart is one part of the migration identity: its name and the lower-case hex SHA-256 of its content.
 type MigrationPart struct {
 	Name, Digest string
@@ -70,21 +100,30 @@ type MigrationIdentity struct {
 
 // ComputeMigrationIdentity computes the migration identity of the release of a service project from its files
 // alone (ST-DLV-DS03): the digest of all that the migration job of the release (the mode migrate of its binary)
-// does. Its parts are the runtime library that go.mod requires, with its go.sum hash; each declaration of the
-// generated main and runtime wiring packages that the mode migrate reaches from main and Migrate, printed with no
-// comment, with the fields of service.Parts and service.WorkerParts that the job does not read left out; and each
-// file of every generated package that those declarations name, and of every generated package that one of those
-// imports, with each CR LF as LF. Hand-written code (fills, domain packages), the generated packages of the routes,
-// and the settings of the environment (STEGO_SERVICE_VERSION among them) are not parts. It refuses a project with no
-// runtime wiring, a runtime library that go.mod replaces or that go.sum does not hash, a generated file that does not
-// parse, and a file that is not a regular file.
+// does. Its parts are the runtime library that go.mod requires, with its go.sum hash, and the modules that the
+// runtime library requires, at the version that go.mod selects, with theirs; each declaration of the generated main
+// and runtime wiring packages that the mode migrate runs: what main and Migrate reach, each func init, and each
+// package-level var whose value runs code (has a call), printed with no comment, with the fields of service.Parts
+// and service.WorkerParts that the job does not read left out when their value runs no code and the runtime library
+// is one that the lists were checked against; each func init and each var whose value runs code, with what they
+// reach, of every other generated package that those packages import, directly or not; and each file of every
+// generated package that one of those declarations names, that a part imports, or that a part imports with the dot
+// name, with each CR LF as LF. Hand-written code (fills, domain packages), the declarations of a generated package
+// that run only in the other modes, and the settings of the environment (STEGO_SERVICE_VERSION among them) are not
+// parts. It refuses a project with no runtime wiring, a runtime library that go.mod replaces or that go.sum does
+// not hash, a generated file that does not parse, a file that is not a regular file, and a main or wiring package
+// whose code no declaration shows (//go:embed, //go:linkname, cgo, a non-Go source).
 func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
-	module, runtime, err := identityModule(project)
+	module, version, sum, err := identityModule(project)
 	if err != nil {
 		return MigrationIdentity{}, err
 	}
-	b := &identityBuilder{project: project, module: module, parts: map[string][]byte{}, packages: map[string]bool{}}
-	b.parts["runtime "+RuntimeModule] = []byte(runtime)
+	b := &identityBuilder{project: project, module: module, parts: map[string][]byte{}, packages: map[string]bool{},
+		initDone: map[string]bool{}, classified: partsClassifiedFor[version] == sum}
+	b.parts["runtime "+RuntimeModule] = []byte(version + " " + sum)
+	if err := b.dependencies(); err != nil {
+		return MigrationIdentity{}, err
+	}
 	mainPkg, err := b.parse(identityOutput)
 	if err != nil {
 		return MigrationIdentity{}, err
@@ -99,6 +138,11 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 	if wiring.decls["Migrate"] == nil {
 		return MigrationIdentity{}, fmt.Errorf("the runtime wiring %s has no func Migrate, so it has no migration job", identityWiring)
 	}
+	for _, pkg := range []*goPackage{mainPkg, wiring} {
+		if err := pkg.refuseHidden(); err != nil {
+			return MigrationIdentity{}, err
+		}
+	}
 	b.packages[identityOutput], b.packages[identityWiring] = true, true
 	if err := b.reach(mainPkg, "main", mainStops); err != nil {
 		return MigrationIdentity{}, err
@@ -106,11 +150,32 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 	if err := b.reach(wiring, "Migrate", nil); err != nil {
 		return MigrationIdentity{}, err
 	}
-	for len(b.queue) > 0 {
-		dir := b.queue[0]
-		b.queue = b.queue[1:]
-		if err := b.whole(dir); err != nil {
+	b.initQueue = append(slices.Clone(mainPkg.imports), wiring.imports...)
+	for {
+		for len(b.queue) > 0 {
+			dir := b.queue[0]
+			b.queue = b.queue[1:]
+			if err := b.whole(dir); err != nil {
+				return MigrationIdentity{}, err
+			}
+		}
+		if len(b.initQueue) == 0 {
+			break
+		}
+		dir := b.initQueue[0]
+		b.initQueue = b.initQueue[1:]
+		if b.packages[dir] || b.initDone[dir] {
+			continue
+		}
+		if err := b.initialize(dir); err != nil {
 			return MigrationIdentity{}, err
+		}
+	}
+	// A package that a later step adds whole needs no declaration parts of its own: its files hold them. So the
+	// parts are the same whatever order the packages are visited in.
+	for dir := range b.initDone {
+		if b.packages[dir] {
+			maps.DeleteFunc(b.parts, func(name string, _ []byte) bool { return strings.HasPrefix(name, "decl "+dir+" ") })
 		}
 	}
 	return identityOf(b.parts), nil
@@ -131,45 +196,88 @@ func identityOf(parts map[string][]byte) MigrationIdentity {
 	return id
 }
 
-// identityModule reads the module path of the service from go.mod and the runtime library that it requires, as the
-// text "<version> <go.sum hash of the module>". It refuses a replaced runtime library, which has no fixed identity.
-func identityModule(project fs.FS) (module, runtime string, err error) {
-	data, err := fs.ReadFile(project, "go.mod")
+// identityModule reads the module path of the service from go.mod and the version of the runtime library that it
+// requires, with its go.sum hash. It refuses a replaced runtime library, which has no fixed identity.
+func identityModule(project fs.FS) (module, version, sum string, err error) {
+	file, sums, err := readModule(project)
 	if err != nil {
-		return "", "", fmt.Errorf("reading go.mod of the project: %w", err)
-	}
-	file, err := modfile.Parse("go.mod", data, nil)
-	if err != nil {
-		return "", "", err
-	}
-	if file.Module == nil || file.Module.Mod.Path == "" {
-		return "", "", errors.New("go.mod of the project names no module")
+		return "", "", "", err
 	}
 	for _, r := range file.Replace {
 		if r.Old.Path == RuntimeModule {
-			return "", "", fmt.Errorf("go.mod replaces the runtime library %s, which then has no fixed identity: require a released version", RuntimeModule)
+			return "", "", "", fmt.Errorf("go.mod replaces the runtime library %s, which then has no fixed identity: require a released version", RuntimeModule)
 		}
 	}
-	version := ""
 	for _, r := range file.Require {
 		if r.Mod.Path == RuntimeModule {
 			version = r.Mod.Version
 		}
 	}
 	if version == "" {
-		return "", "", fmt.Errorf("go.mod of the project does not require the runtime library %s", RuntimeModule)
+		return "", "", "", fmt.Errorf("go.mod of the project does not require the runtime library %s", RuntimeModule)
+	}
+	if sum = moduleSum(sums, RuntimeModule, version); sum == "" {
+		return "", "", "", fmt.Errorf("go.sum of the project has no hash of the runtime library %s %s", RuntimeModule, version)
+	}
+	return file.Module.Mod.Path, version, sum, nil
+}
+
+// readModule reads go.mod and go.sum of the project.
+func readModule(project fs.FS) (*modfile.File, string, error) {
+	data, err := fs.ReadFile(project, "go.mod")
+	if err != nil {
+		return nil, "", fmt.Errorf("reading go.mod of the project: %w", err)
+	}
+	file, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	if file.Module == nil || file.Module.Mod.Path == "" {
+		return nil, "", errors.New("go.mod of the project names no module")
 	}
 	sums, err := fs.ReadFile(project, "go.sum")
 	if err != nil {
-		return "", "", fmt.Errorf("reading go.sum of the project: %w", err)
+		return nil, "", fmt.Errorf("reading go.sum of the project: %w", err)
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(sums), "\r\n", "\n"), "\n") {
+	return file, strings.ReplaceAll(string(sums), "\r\n", "\n"), nil
+}
+
+// moduleSum gives the go.sum hash of the module zip of path at version, or "".
+func moduleSum(sums, modulePath, version string) string {
+	for _, line := range strings.Split(sums, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 3 && fields[0] == RuntimeModule && fields[1] == version {
-			return file.Module.Mod.Path, version + " " + fields[2], nil
+		if len(fields) == 3 && fields[0] == modulePath && fields[1] == version {
+			return fields[2]
 		}
 	}
-	return "", "", fmt.Errorf("go.sum of the project has no hash of the runtime library %s %s", RuntimeModule, version)
+	return ""
+}
+
+// dependencies adds a part for each module of runtimeDependencies that go.mod requires: the selected version, its
+// go.sum hash, and its replacement. It refuses a module that go.mod replaces with a folder, which has no fixed
+// identity.
+func (b *identityBuilder) dependencies() error {
+	file, sums, err := readModule(b.project)
+	if err != nil {
+		return err
+	}
+	for _, r := range file.Require {
+		if !slices.Contains(runtimeDependencies, r.Mod.Path) {
+			continue
+		}
+		text := r.Mod.Version + " " + moduleSum(sums, r.Mod.Path, r.Mod.Version)
+		for _, rep := range file.Replace {
+			if rep.Old.Path != r.Mod.Path || (rep.Old.Version != "" && rep.Old.Version != r.Mod.Version) {
+				continue
+			}
+			if rep.New.Version == "" {
+				return fmt.Errorf("go.mod replaces the module %s, which the runtime library runs, with the folder %s, which has no fixed identity", r.Mod.Path, rep.New.Path)
+			}
+			text += " => " + rep.New.Path + " " + rep.New.Version + " " + moduleSum(sums, rep.New.Path, rep.New.Version)
+		}
+		b.parts["module "+r.Mod.Path] = []byte(text)
+	}
+	return nil
 }
 
 // identityBuilder collects the parts of one identity.
@@ -181,6 +289,12 @@ type identityBuilder struct {
 	// whose files are still to add whole.
 	packages map[string]bool
 	queue    []string
+	// initQueue are the folders of the generated packages that a decl-level package imports, whose func init and
+	// var initializers run at the start of the mode migrate; initDone those whose roots are parts.
+	initQueue []string
+	initDone  map[string]bool
+	// classified holds when the runtime library is one whose Parts fields partsNotRead was checked against.
+	classified bool
 }
 
 // goPackage is one generated package, parsed with no comment: its top-level declarations by name, and the file of
@@ -190,11 +304,16 @@ type goPackage struct {
 	decls map[string][]declaration
 	// methods are the methods of each type name.
 	methods map[string][]declaration
-	// roots are the declarations that run whatever the package does: func init and the var specs of the blank name.
+	// roots are the declarations that run whatever the package does: each func init, each var spec of the blank
+	// name, and each var spec whose value runs code.
 	roots []declaration
-	// imports are the folders of the generated packages that a file of the package imports, and initialized those
-	// that a file imports with the blank or the dot name, whose func init runs whatever the package uses.
-	imports, initialized []string
+	// imports are the folders of the generated packages that a file of the package imports, and dotted those that a
+	// file imports with the dot name, whose names the declarations use with no package name.
+	imports, dotted []string
+	// hidden are the constructs of the package whose code or input no declaration shows: //go:embed and
+	// //go:linkname directives, an import of C, and non-Go sources; embeds holds when a file embeds files.
+	hidden []string
+	embeds bool
 }
 
 // declaration is one top-level declaration: a func, or one spec of a const, var or type declaration.
@@ -215,6 +334,9 @@ func (b *identityBuilder) parse(dir string) (*goPackage, error) {
 	fset := token.NewFileSet()
 	for _, entry := range entries {
 		name := entry.Name()
+		if !entry.IsDir() && slices.ContainsFunc(otherSources, func(s string) bool { return strings.HasSuffix(name, s) }) {
+			pkg.hidden = append(pkg.hidden, "the non-Go source "+path.Join(dir, name))
+		}
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
@@ -225,6 +347,12 @@ func (b *identityBuilder) parse(dir string) (*goPackage, error) {
 		if err != nil {
 			return nil, err
 		}
+		commented, err := parser.ParseFile(fset, path.Join(dir, name), data, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("parsing the generated file: %w", err)
+		}
+		pkg.scanHidden(commented, path.Join(dir, name))
+		// The declarations are parsed again with no comment, so a comment is not part of their printed form.
 		file, err := parser.ParseFile(fset, path.Join(dir, name), data, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("parsing the generated file: %w", err)
@@ -235,13 +363,45 @@ func (b *identityBuilder) parse(dir string) (*goPackage, error) {
 		}
 		for name, dir := range imports {
 			pkg.imports = append(pkg.imports, dir)
-			if strings.HasPrefix(name, "_ ") || strings.HasPrefix(name, ". ") {
-				pkg.initialized = append(pkg.initialized, dir)
+			if strings.HasPrefix(name, ". ") {
+				pkg.dotted = append(pkg.dotted, dir)
 			}
 		}
-		pkg.add(file, imports)
+		pkg.add(file, name, imports)
 	}
+	slices.Sort(pkg.imports)
+	pkg.imports = slices.Compact(pkg.imports)
+	slices.Sort(pkg.dotted)
 	return pkg, nil
+}
+
+// scanHidden records the directives of file that change what the package holds or links, and an import of C.
+func (p *goPackage) scanHidden(file *ast.File, name string) {
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			switch {
+			case strings.HasPrefix(c.Text, "//go:embed"):
+				p.embeds = true
+				p.hidden = append(p.hidden, "the directive //go:embed in "+name)
+			case strings.HasPrefix(c.Text, "//go:linkname"):
+				p.hidden = append(p.hidden, "the directive //go:linkname in "+name)
+			}
+		}
+	}
+	for _, spec := range file.Imports {
+		if spec.Path.Value == `"C"` {
+			p.hidden = append(p.hidden, "the import of C (cgo) in "+name)
+		}
+	}
+}
+
+// refuseHidden refuses a package of declaration parts (main, the wiring) with code or input that no declaration
+// shows, which its printed declarations would leave out of the identity.
+func (p *goPackage) refuseHidden() error {
+	if len(p.hidden) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the generated package %s holds %s, which the migration identity cannot cover: no migration identity", p.dir, p.hidden[0])
 }
 
 // importsOf gives the generated packages that file imports, by the name that the file uses for each.
@@ -302,8 +462,15 @@ func (b *identityBuilder) packageName(dir string) (string, error) {
 	return "", fmt.Errorf("the generated package %s has no Go file", dir)
 }
 
-// add adds the top-level declarations of file to the package.
-func (p *goPackage) add(file *ast.File, imports map[string]string) {
+// add adds the top-level declarations of file, of the name fileName, to the package. Each func init and each var
+// spec of the blank name is a root of its own, named by its file and its place in it, so two of the same text are
+// two parts: each runs.
+func (p *goPackage) add(file *ast.File, fileName string, imports map[string]string) {
+	count := map[string]int{}
+	positional := func(name string) string {
+		count[name]++
+		return fmt.Sprintf("%s %s#%d", name, fileName, count[name])
+	}
 	for _, d := range file.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
@@ -314,19 +481,21 @@ func (p *goPackage) add(file *ast.File, imports map[string]string) {
 				continue
 			}
 			if d.Name.Name == "init" {
+				decl.name = positional("init")
 				p.roots = append(p.roots, decl)
 				continue
 			}
 			p.decls[d.Name.Name] = append(p.decls[d.Name.Name], decl)
 		case *ast.GenDecl:
-			p.addGen(d, imports)
+			p.addGen(d, imports, positional)
 		}
 	}
 }
 
 // addGen adds the specs of a const, var or type declaration. A const spec with no value repeats the one before it
-// (iota), so each name of such a declaration stands for the whole declaration.
-func (p *goPackage) addGen(d *ast.GenDecl, imports map[string]string) {
+// (iota), so each name of such a declaration stands for the whole declaration. A var spec whose value runs code is
+// a root: it runs at the start of the program whether a declaration names it or not.
+func (p *goPackage) addGen(d *ast.GenDecl, imports map[string]string, positional func(string) string) {
 	whole := false
 	for _, spec := range d.Specs {
 		if v, ok := spec.(*ast.ValueSpec); ok && len(v.Values) == 0 && d.Tok == token.CONST {
@@ -342,16 +511,44 @@ func (p *goPackage) addGen(d *ast.GenDecl, imports map[string]string) {
 		case *ast.TypeSpec:
 			p.decls[s.Name.Name] = append(p.decls[s.Name.Name], declaration{node: node, tok: d.Tok, imports: imports, name: s.Name.Name})
 		case *ast.ValueSpec:
+			runs := d.Tok == token.VAR && slices.ContainsFunc(s.Values, func(e ast.Expr) bool { return runsCode(e) })
+			rooted := false
 			for _, n := range s.Names {
 				decl := declaration{node: node, tok: d.Tok, imports: imports, name: n.Name}
 				if n.Name == "_" {
+					decl.name = positional("_")
 					p.roots = append(p.roots, decl)
+					rooted = true
 					continue
 				}
 				p.decls[n.Name] = append(p.decls[n.Name], decl)
+				if runs && !rooted {
+					p.roots = append(p.roots, decl)
+					rooted = true
+				}
 			}
 		}
 	}
+}
+
+// runsCode tells whether evaluating expr runs code: it holds a call or a receive outside the body of a func literal.
+// A conversion counts as a call, which at worst makes a part of what runs no code.
+func runsCode(expr ast.Node) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			found = true
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // receiverName gives the type name of a receiver.
@@ -369,15 +566,18 @@ func receiverName(expr ast.Expr) string {
 	return ""
 }
 
-// reach adds the declarations of pkg that root reaches, and its roots, as parts, and queues each generated package
-// that they name. It does not follow a name of stops.
+// reach adds the declarations of pkg that root reaches (none for an empty root), and its roots, as parts, and
+// queues each generated package that they name and that the package imports with the dot name. It does not follow
+// a name of stops.
 func (b *identityBuilder) reach(pkg *goPackage, root string, stops []string) error {
 	seen := map[string]bool{}
 	var queue []declaration
 	queue = append(queue, pkg.roots...)
-	queue = append(queue, pkg.decls[root]...)
-	seen[root] = true
-	for _, dir := range pkg.initialized {
+	if root != "" {
+		queue = append(queue, pkg.decls[root]...)
+		seen[root] = true
+	}
+	for _, dir := range pkg.dotted {
 		b.enqueue(dir)
 	}
 	for _, s := range stops {
@@ -385,7 +585,7 @@ func (b *identityBuilder) reach(pkg *goPackage, root string, stops []string) err
 	}
 	for i := 0; i < len(queue); i++ {
 		decl := queue[i]
-		filterParts(decl.node, decl.imports)
+		b.filterParts(decl.node, decl.imports)
 		text, err := printNode(decl.node)
 		if err != nil {
 			return err
@@ -409,6 +609,24 @@ func (b *identityBuilder) reach(pkg *goPackage, root string, stops []string) err
 	return nil
 }
 
+// initialize adds what runs at the start of the program in the generated package of the folder dir, which a
+// package of declaration parts imports but no declaration names: its func init and var initializers that run code,
+// with what they reach. A package whose code or input no declaration shows is added whole instead. It queues the
+// packages that the package imports, whose initialization runs too.
+func (b *identityBuilder) initialize(dir string) error {
+	b.initDone[dir] = true
+	pkg, err := b.parse(dir)
+	if err != nil {
+		return err
+	}
+	if len(pkg.hidden) > 0 {
+		b.enqueue(dir)
+		return nil
+	}
+	b.initQueue = append(b.initQueue, pkg.imports...)
+	return b.reach(pkg, "", nil)
+}
+
 // enqueue queues the generated package of the folder dir, to add its files whole.
 func (b *identityBuilder) enqueue(dir string) {
 	if !b.packages[dir] {
@@ -418,8 +636,12 @@ func (b *identityBuilder) enqueue(dir string) {
 }
 
 // filterParts leaves out of each service.Parts and service.WorkerParts literal in node the fields that the migration
-// job does not read.
-func filterParts(node ast.Node, imports map[string]string) {
+// job does not read, when their value runs no code and the runtime library is one that the lists were checked
+// against. A value that runs code (Collections: api.Entities()) is evaluated by the job, so it stays a part.
+func (b *identityBuilder) filterParts(node ast.Node, imports map[string]string) {
+	if !b.classified {
+		return
+	}
 	ast.Inspect(node, func(n ast.Node) bool {
 		lit, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -448,7 +670,7 @@ func filterParts(node ast.Node, imports map[string]string) {
 				return false
 			}
 			key, ok := kv.Key.(*ast.Ident)
-			return ok && slices.Contains(drop, key.Name)
+			return ok && slices.Contains(drop, key.Name) && !runsCode(kv.Value)
 		})
 		return true
 	})
@@ -465,10 +687,28 @@ func runtimeServiceName(imports map[string]string) string {
 }
 
 // namesOf gives the identifiers that node names, and calls generated for the folder of each generated package that
-// it names by a selector out of a func signature. A type of a generated package in the parameters or results of a
-// func runs no code of that package: a value of it comes from the caller, whose expression names the package, or is
-// nil, as the parameter of the route package in the parts func of the wiring is in the mode migrate.
+// it names by a selector out of a func signature, and of each generated package whose type a parameter or result
+// of a func of node has when the func selects on that parameter (a method called on it, even on nil, runs code of
+// that package). A type of a generated package in the parameters or results of a func that only passes the value
+// on runs no code of that package: a value of it comes from the caller, whose expression names the package.
 func namesOf(node ast.Node, imports map[string]string, generated func(dir string)) []string {
+	params := map[string][]string{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		if ft, ok := n.(*ast.FuncType); ok {
+			for _, list := range []*ast.FieldList{ft.Params, ft.Results} {
+				if list == nil {
+					continue
+				}
+				for _, field := range list.List {
+					dirs := typePackages(field.Type, imports)
+					for _, name := range field.Names {
+						params[name.Name] = append(params[name.Name], dirs...)
+					}
+				}
+			}
+		}
+		return true
+	})
 	var names []string
 	var walk func(n ast.Node, signature bool) bool
 	walk = func(n ast.Node, signature bool) bool {
@@ -486,6 +726,11 @@ func namesOf(node ast.Node, imports map[string]string, generated func(dir string
 					}
 					return false
 				}
+				if !signature {
+					for _, dir := range params[x.Name] {
+						generated(dir)
+					}
+				}
 			}
 		case *ast.Ident:
 			names = append(names, n.Name)
@@ -494,6 +739,22 @@ func namesOf(node ast.Node, imports map[string]string, generated func(dir string
 	}
 	ast.Inspect(node, func(n ast.Node) bool { return walk(n, false) })
 	return names
+}
+
+// typePackages gives the folders of the generated packages that a type expression names.
+func typePackages(expr ast.Expr, imports map[string]string) []string {
+	var dirs []string
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if x, ok := sel.X.(*ast.Ident); ok {
+				if dir, ok := imports[x.Name]; ok {
+					dirs = append(dirs, dir)
+				}
+			}
+		}
+		return true
+	})
+	return dirs
 }
 
 // printNode prints node in the gofmt form, with no comment.
@@ -507,7 +768,9 @@ func printNode(node ast.Node) ([]byte, error) {
 }
 
 // whole adds each file of the generated package of the folder dir, and of its folders that hold no Go file (such as
-// migrations), as a part, with each CR LF as LF, and queues each generated package that a Go file of it imports.
+// migrations), as a part, with each CR LF as LF, and queues each generated package that a Go file of it imports. A
+// package that embeds files adds every file of its folder tree, sub-folders with Go files and test files included:
+// a //go:embed pattern may name any of them.
 func (b *identityBuilder) whole(dir string) error {
 	pkg, err := b.parse(dir)
 	if err != nil {
@@ -516,28 +779,28 @@ func (b *identityBuilder) whole(dir string) error {
 	for _, imported := range pkg.imports {
 		b.enqueue(imported)
 	}
-	return b.files(dir, true)
+	return b.files(dir, true, pkg.embeds)
 }
 
-// files adds the files of dir and of each sub-folder that holds no Go file.
-func (b *identityBuilder) files(dir string, top bool) error {
+// files adds the files of dir and of each sub-folder that holds no Go file, or of each sub-folder when all holds.
+func (b *identityBuilder) files(dir string, top, all bool) error {
 	entries, err := fs.ReadDir(b.project, dir)
 	if err != nil {
 		return err
 	}
-	if !top && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !e.IsDir() && strings.HasSuffix(e.Name(), ".go") }) {
+	if !top && !all && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !e.IsDir() && strings.HasSuffix(e.Name(), ".go") }) {
 		return nil
 	}
 	for _, entry := range entries {
 		name := path.Join(dir, entry.Name())
 		switch {
 		case entry.IsDir():
-			if err := b.files(name, false); err != nil {
+			if err := b.files(name, false, all); err != nil {
 				return err
 			}
 		case !entry.Type().IsRegular():
 			return fmt.Errorf("%s is not a regular file", name)
-		case strings.HasSuffix(name, "_test.go"):
+		case strings.HasSuffix(name, "_test.go") && !all:
 		default:
 			data, err := fs.ReadFile(b.project, name)
 			if err != nil {

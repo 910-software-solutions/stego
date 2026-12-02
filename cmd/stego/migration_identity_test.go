@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +10,11 @@ import (
 	"strings"
 	"testing"
 )
+
+// failingWriter is a standard output that cannot be written.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
 
 // identityLine is the output line of stego migration identity: 64 lower-case hex digits.
 var identityLine = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -81,12 +88,21 @@ func TestMigrationIdentityCommand(t *testing.T) {
 		if got := identityIn(t, dir, nil); got != want {
 			t.Errorf("after a change of the fill %s the identity is %s, want %s", fills[0], got, want)
 		}
-		migration := filepath.Join(dir, "out", "internal", "storage", "migrations", "002_more.sql")
-		if err := os.WriteFile(migration, []byte("CREATE TABLE more (id int);\n"), 0o644); err != nil {
+		// The job runs the SQL of the first migration from the Go constant InitialTables, not from migrations/*.sql.
+		tables := filepath.Join(dir, "out", "internal", "storage", "tables.go")
+		data, err = os.ReadFile(tables)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changedSQL := strings.Replace(string(data), "character varying(50)", "character varying(60)", 1)
+		if changedSQL == string(data) {
+			t.Fatalf("%s holds no column of the type character varying(50)", tables)
+		}
+		if err := os.WriteFile(tables, []byte(changedSQL), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if got := identityIn(t, dir, nil); got == want {
-			t.Errorf("after a new migration file the identity is still %s", got)
+			t.Errorf("after a change of the SQL constant InitialTables the identity is still %s", got)
 		}
 	})
 
@@ -100,6 +116,34 @@ func TestMigrationIdentityCommand(t *testing.T) {
 		stdout, stderr, err := runStego(t, "migration", "identity", t.TempDir())
 		if code := exitCode(t, err); code != 1 || stdout != "" || !strings.Contains(stderr, "go.mod") {
 			t.Errorf("an empty folder: exit %d, stdout %q, stderr %q; want exit 1 with an error that names go.mod", code, stdout, stderr)
+		}
+	})
+
+	t.Run("ST-DLV-DS03-T11 stego migration identity never exits 0 without printing the identity", func(t *testing.T) {
+		for _, flag := range []string{"-h", "--help"} {
+			stdout, stderr, err := runStego(t, "migration", "identity", flag)
+			if code := exitCode(t, err); code != 2 || stdout != "" || !strings.Contains(stderr, "Usage: stego migration identity") {
+				t.Errorf("stego migration identity %s: exit %d, stdout %q, stderr %q; want exit 2, the usage on standard error and nothing on standard output", flag, code, stdout, stderr)
+			}
+		}
+		project := filepath.Join("..", "..", "examples", "user-management")
+		for _, args := range [][]string{{"identity", project}, {"identity", "--parts", project}} {
+			err := runMigration(args, failingWriter{}, io.Discard)
+			var status exitStatus
+			if !errors.As(err, &status) || status.code != 1 || !strings.Contains(status.reason, "standard output") {
+				t.Errorf("migration %v with a standard output that cannot be written: %v; want exit 1 that names standard output", args, err)
+			}
+		}
+		f, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		command := exec.Command(stegoBinary(t), "migration", "identity", project)
+		command.Env = stegoEnv()
+		command.Stdout = f // opened read-only: each write fails
+		if code := exitCode(t, command.Run()); code != 1 {
+			t.Errorf("with a standard output open only for reading the exit status is %d, want 1", code)
 		}
 	})
 }
