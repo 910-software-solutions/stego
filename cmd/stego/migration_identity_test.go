@@ -68,7 +68,7 @@ func TestMigrationIdentityCommand(t *testing.T) {
 		if len(lines) < 3 || lines[len(lines)-1] != want {
 			t.Fatalf("--parts printed %q, want the parts and the identity %s last", out, want)
 		}
-		part := regexp.MustCompile(`^[0-9a-f]{64} (runtime|decl|file) \S`)
+		part := regexp.MustCompile(`^[0-9a-f]{64} (runtime|module|decl|file) \S`)
 		for _, line := range lines[:len(lines)-1] {
 			if !part.MatchString(line) {
 				t.Errorf("--parts printed the line %q, want a digest and a part name", line)

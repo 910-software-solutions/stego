@@ -1173,6 +1173,7 @@ hand; see [Specification checks](#specification-checks).
 | `stego init` | `stego init --archetype <name> [--empty] [--module <path>]` |
 | `stego lifecycle supersede` | `stego lifecycle supersede --registry <folder> (--component <name> \| --runtime <module>) --digest <digest> --successor <digest> [--successor-component <name>] --fails-after <YYYY-MM-DD> --needs-declaration-change yes\|no --needs-fill-change yes\|no --summary <text> [--reference <url>]...` |
 | `stego lifecycle withdraw` | `stego lifecycle withdraw --registry <folder> (--component <name> \| --runtime <module>) --digest <digest> --fails-after <YYYY-MM-DD> --reason <text> [--reference <url>]...` |
+| `stego migration identity` | `stego migration identity [--parts] [<project-dir>]` |
 | `stego plan` | `stego plan [--show] [--base <ref>] [--strict]` |
 | `stego recover` | `stego recover` |
 | `stego registry add` | `stego registry add <component folder>` |
