@@ -77,10 +77,11 @@ func MissingAddSteps(base BaseSource, head *types.ServiceDeclaration) ([]types.S
 	return steps, nil
 }
 
-// generatedSchemaKinds are the kinds of schema change whose steps generation carries out. A unique of a declared
-// invariant has no generated step migration yet, so generation refuses it rather than write code that does not move
-// the rows; a unique of a field builds the unique index of the field at its expand step (ST-SUP-RC01-OC38,
-// ST-GEN-Q48), as unbuiltSchemaChanges lets it pass. An add is a step
+// generatedSchemaKinds are the kinds of schema change whose steps generation carries out. A unique of a field builds
+// the unique index of the field at its expand step (ST-SUP-RC01-OC38, ST-GEN-Q48), and a unique of a declared
+// invariant counts the duplicate groups of its key by a backfill at expand and builds its unique index at contract
+// (ST-SUP-RC01-OC35), as unbuiltSchemaChanges lets them pass; a unique of a declared invariant over an entity that
+// another change changes at or after its first step is not carried out yet. An add is a step
 // migration of the postgres-adapter after the baseline 001_initial: the table of a new entity with its row-level
 // security, or the column of a new field (ST-SUP-RC01-OC22, ST-GEN-UC12-R02, ST-GEN-UC12-R06). A rename at expand
 // adds the new column, the sync trigger and the backfill of its change (ST-GEN-UC12-R02, ST-GEN-UC12-R03,
@@ -96,14 +97,38 @@ var generatedSchemaKinds = map[string]bool{"add": true, "rename": true, "retype"
 // unbuiltSchemaChanges refuses a declaration with a schema change of a kind that generation does not carry out
 // yet, naming the change and its kind. Checking still accepts it (stego validate), so the author can declare it.
 func unbuiltSchemaChanges(service *types.ServiceDeclaration) error {
-	var refused []string
+	var refused, later []string
+	first, last := map[string]int{}, map[string]int{}
+	for i, step := range service.SchemaHistory {
+		if _, seen := first[step.Change]; !seen {
+			first[step.Change] = i
+		}
+		last[step.Change] = i
+	}
 	for _, change := range service.SchemaChanges {
+		if change.UniqueOfInvariant(service.Entities, service.Invariants) {
+			// The unique index of the invariant comes at the contract step, on the table as that step finds it, so no
+			// other change of the entity may have a step at or after the first step of the unique change
+			// (ST-SUP-RC01-OC35).
+			for _, other := range service.SchemaChanges {
+				at, stepped := first[change.ID]
+				if other.ID != change.ID && other.Entity == change.Entity && stepped && last[other.ID] >= at {
+					refused = append(refused, fmt.Sprintf("%s (%s)", change.ID, change.Kind))
+					later = append(later, fmt.Sprintf("%s changes %s at or after the first step of %s", other.ID, change.Entity, change.ID))
+					break
+				}
+			}
+			continue
+		}
 		if !generatedSchemaKinds[change.Kind] && !change.UniqueOfField(service.Entities) {
 			refused = append(refused, fmt.Sprintf("%s (%s)", change.ID, change.Kind))
 		}
 	}
 	if len(refused) == 0 {
 		return nil
+	}
+	if len(later) > 0 {
+		return fmt.Errorf("generation does not carry out the schema change %s yet: a unique change of a declared invariant is carried out only when no other schema change changes its entity at or after its first step (%s), so STEGO writes no code for the declaration; declare that change in a release after the contract step of the unique change", strings.Join(refused, ", "), strings.Join(later, "; "))
 	}
 	return fmt.Errorf("generation does not carry out the schema change %s yet: STEGO generates no migration, trigger or backfill for that kind, so it writes no code for the declaration; plan and apply wait until the kind is built", strings.Join(refused, ", "))
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -26,9 +27,11 @@ import (
 	"example.com/tables-check/boardsrtc"
 	"example.com/tables-check/boardsslug"
 	"example.com/tables-check/bounds"
+	"example.com/tables-check/invstep"
 	"example.com/tables-check/previous"
 	"example.com/tables-check/storage"
 	"example.com/tables-check/tenancy"
+	"example.com/tables-check/uniquebase"
 	"example.com/tables-check/widgets"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
@@ -2922,6 +2925,175 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 			if _, err := up.Exec(c.Validate()); err != nil {
 				t.Errorf("the completeness CHECK of %s does not validate after its batches: %v", c.Change, err)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC36-T01 A batch moves only unset rows after the checkpoint, fills or counts rows that do not convert, and counts duplicates", func(t *testing.T) {
+		// tenantList makes the tenant list with tenant-a and tenant-b as the owner role, as the migration job does.
+		tenantList := func(t *testing.T, db *sql.DB) {
+			t.Helper()
+			list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"} {
+				if _, err := tx.Exec(statement); err != nil {
+					_ = tx.Rollback()
+					t.Fatalf("%.60s: %v", statement, err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// rowVersions reads each row of the table with the transaction that last wrote it (xmin), so a batch that
+		// writes a row, even with the same values, shows.
+		rowVersions := func(t *testing.T, db *sql.DB, table string) map[string]string {
+			t.Helper()
+			rows, err := db.Query(`SELECT "id"::text, xmin::text || ':' || pg_catalog.row_to_json(r)::text FROM public.` + pgx.Identifier{table}.Sanitize() + ` r`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			out := map[string]string{}
+			for rows.Next() {
+				var id, version string
+				if err := rows.Scan(&id, &version); err != nil {
+					t.Fatal(err)
+				}
+				out[id] = version
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+
+		// The rename of Board.title to heading at expand over 12 boards of tenant-a: the first run moves each, a second
+		// run over the same key range moves none and writes no row.
+		renameCfg, rename := database(t, cfg, admin)
+		migrate(t, renameCfg, rename, func(ctx context.Context, conn *sql.Conn) error { return boardsrnbase.Migrate(ctx, conn) }, "boardsrnbase_access.json")
+		tenantList(t, rename)
+		if code := write(t, rename, "tenant-a", `INSERT INTO public."boards" ("id", "title") SELECT gen_random_uuid(), 'b' || g FROM generate_series(1, 12) g`); code != "" {
+			t.Fatalf("the release before writes no boards: %s", code)
+		}
+		migrate(t, renameCfg, rename, func(ctx context.Context, conn *sql.Conn) error { return boardsrn.Migrate(ctx, conn) }, "boardsrn_access.json")
+		renameCopy := boardsrn.BackfillCopies[0]
+		renameCopy.Tenants = "public.stego_tenants"
+		if moved, failed := batches(t, rename, renameCopy); moved != 12 || failed != 0 {
+			t.Errorf("the batch of the rename moves %d and counts %d failed, want 12 and 0", moved, failed)
+		}
+		was := rowVersions(t, rename, "boards")
+		if moved, failed := batches(t, rename, renameCopy); moved != 0 || failed != 0 {
+			t.Errorf("a second batch of the rename over the same rows moves %d and counts %d failed, want 0 and 0", moved, failed)
+		}
+		if now := rowVersions(t, rename, "boards"); !maps.Equal(was, now) {
+			t.Errorf("a second batch of the rename wrote rows:\nbefore %v\nafter  %v", was, now)
+		}
+		for title, values := range rowsOf(t, rename, "boards", "title", "heading") {
+			if values[0] != title || values[1] != title {
+				t.Errorf("the board %s holds the title and heading %v after the batches, want the title in both", title, values)
+			}
+		}
+
+		// The retype of Board.revision at expand over 20 boards, 3 of which do not convert: with no fill value the batch
+		// counts the 3 and leaves them unset, again over the same rows; with the fill value it fills the 3 alone.
+		var revisions []string
+		for i := 0; i < 20; i++ {
+			revision := strconv.Itoa(i)
+			if i%7 == 3 {
+				revision = "x" + revision
+			}
+			revisions = append(revisions, revision)
+		}
+		_, retype := retyped(t, revisions, nil)
+		noFill := retypeCopy(t, "board-revision-retype")
+		noFill.Convert = strings.Replace(noFill.Convert, "ELSE '0' END", "ELSE NULL END", 1)
+		noFill.Guard = "pg_catalog.pg_input_is_valid({K}, 'pg_catalog.int8')"
+		if moved, failed := batches(t, retype, noFill); moved != 17 || failed != 3 {
+			t.Errorf("the batch with no fill value moves %d and counts %d failed, want 17 and 3", moved, failed)
+		}
+		was = rowVersions(t, retype, "boards")
+		if moved, failed := batches(t, retype, noFill); moved != 0 || failed != 3 {
+			t.Errorf("a second batch with no fill value moves %d and counts %d failed, want 0 and 3", moved, failed)
+		}
+		if now := rowVersions(t, retype, "boards"); !maps.Equal(was, now) {
+			t.Errorf("a second batch with no fill value wrote rows:\nbefore %v\nafter  %v", was, now)
+		}
+		for title, values := range rowsOf(t, retype, "boards", "revision", "revision_int64") {
+			if strings.HasPrefix(values[0], "x") != (values[1] == "<null>") {
+				t.Errorf("the board %s holds %v after the batch with no fill value, want the new value unset exactly when the old does not convert", title, values)
+			}
+		}
+		if moved, failed := batches(t, retype, retypeCopy(t, "board-revision-retype")); moved != 3 || failed != 0 {
+			t.Errorf("the batch with the fill value moves %d and counts %d failed, want 3 and 0", moved, failed)
+		}
+		for title, values := range rowsOf(t, retype, "boards", "revision", "revision_int64") {
+			if strings.HasPrefix(values[0], "x") && values[1] != "0" {
+				t.Errorf("the board %s holds %v after the batch with the fill value, want the fill value 0", title, values)
+			}
+		}
+
+		// The unique change site-name-eu-unique at expand over sites with two duplicate groups of its key in tenant-a
+		// (alpha twice and beta three times in eu), and rows outside the key, delta of each tenant in eu among them, which
+		// is one value in two tenants and so no group: its batch counts 2 groups and writes no row.
+		uniqueCfg, unique := database(t, cfg, admin)
+		migrate(t, uniqueCfg, unique, func(ctx context.Context, conn *sql.Conn) error { return uniquebase.Migrate(ctx, conn) }, "uniquebase_access.json")
+		tenantList(t, unique)
+		for _, row := range []struct{ tenant, name, region string }{
+			{"tenant-a", "alpha", "eu"}, {"tenant-a", "alpha", "eu"}, {"tenant-a", "beta", "eu"}, {"tenant-a", "beta", "eu"},
+			{"tenant-a", "beta", "eu"}, {"tenant-a", "gamma", "eu"}, {"tenant-a", "alpha", "us"}, {"tenant-a", "gamma", "us"},
+			{"tenant-a", "gamma", "us"}, {"tenant-a", "delta", "eu"}, {"tenant-b", "alpha", "eu"}, {"tenant-b", "delta", "eu"},
+		} {
+			if code := write(t, unique, row.tenant, `INSERT INTO public."sites" ("id", "name", "region") VALUES (gen_random_uuid(), $1, $2)`, row.name, row.region); code != "" {
+				t.Fatalf("the release before writes no site: %s", code)
+			}
+		}
+		migrate(t, uniqueCfg, unique, func(ctx context.Context, conn *sql.Conn) error { return invstep.Migrate(ctx, conn) }, "invstep_access.json")
+		if len(invstep.BackfillDuplicates) != 1 {
+			t.Fatalf("the release of the unique change has the duplicate counts %+v, want one", invstep.BackfillDuplicates)
+		}
+		count := invstep.BackfillDuplicates[0]
+		step, err := count.Step("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		was = rowVersions(t, unique, "sites")
+		tx, err := unique.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+		var groups int64
+		var read int
+		var after *lease.Key
+		for {
+			batch, err := step(context.Background(), tx, after, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if batch.Read == 0 {
+				break
+			}
+			read, groups = read+batch.Read, groups+batch.Duplicates
+			key := batch.LastKey
+			after = &key
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if read != 12 || groups != 2 {
+			t.Errorf("the batches of the duplicate count read %d rows and count %d duplicate groups, want 12 and 2", read, groups)
+		}
+		if now := rowVersions(t, unique, "sites"); !maps.Equal(was, now) {
+			t.Errorf("the batches of the duplicate count wrote rows:\nbefore %v\nafter  %v", was, now)
 		}
 	})
 

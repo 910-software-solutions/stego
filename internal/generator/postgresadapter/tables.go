@@ -1064,6 +1064,11 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	} else if ok {
 		files = append(files, relate)
 	}
+	if duplicates, ok, err := generateDuplicateCounts(ctx); err != nil {
+		return nil, nil, err
+	} else if ok {
+		files = append(files, duplicates)
+	}
 	// The migration job of the runtime wiring runs the ledger (service.Migrate), so the wiring has no call after
 	// the database opens.
 	wiring := &gen.Wiring{

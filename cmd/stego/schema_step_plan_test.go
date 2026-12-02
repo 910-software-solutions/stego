@@ -376,12 +376,16 @@ func TestSchemaStepPlan(t *testing.T) {
 	t.Run("ST-GEN-UC12-R02-T03 Plan and apply refuse a declared schema change whose kind generation does not carry out yet", func(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)
-		s.write(t, "service.yaml", noteFields("[{name: title, type: string}]")+titleUnique)
+		// The unique change of the invariant unique_title is built (ST-SUP-RC01-OC35), but not with a later change of
+		// its entity: the add of Note.body after its expand step.
+		laterAdd := strings.Replace(strings.Replace(titleUnique, "field: unique_title}\n", "field: unique_title}\n  - {id: add-note-body, kind: add, entity: Note, field: body}\n", 1),
+			"phase: expand}\n", "phase: expand}\n  - {change: add-note-body, phase: expand}\n", 1)
+		s.write(t, "service.yaml", noteFields("[{name: title, type: string}, {name: body, type: string, optional: true}]")+laterAdd)
 		before := tree(t, s.service)
 		for _, command := range []string{"plan", "apply"} {
 			stdout, stderr, err := s.stego(t, command, "--base", "HEAD")
-			if err == nil || !strings.Contains(stdout+stderr, "does not carry out the schema change note-title-unique (unique) yet") {
-				t.Errorf("stego %s of a declared unique: %v, want a refusal that names the change and its kind:\n%s%s", command, err, stdout, stderr)
+			if err == nil || !strings.Contains(stdout+stderr, "does not carry out the schema change note-title-unique (unique) yet") || !strings.Contains(stdout+stderr, "add-note-body changes Note at or after the first step of note-title-unique") {
+				t.Errorf("stego %s of a declared unique with a later add of its entity: %v, want a refusal that names the change, its kind and the later change:\n%s%s", command, err, stdout, stderr)
 			}
 		}
 		if !maps.Equal(before, tree(t, s.service)) {

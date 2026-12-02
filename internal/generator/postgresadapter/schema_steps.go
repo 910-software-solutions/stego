@@ -43,7 +43,13 @@ type schemaStep struct {
 	Body       string
 	Index      string
 	Definition string
-	Validate   bool
+	// Then, for the index migration of the contract step of a unique change of a declared invariant, is the statement
+	// at the end of Body that drops the lookup index of its duplicate count after the unique index is built, and Count
+	// is that contract step, by which a failed build recounts the duplicate groups of the listed tenants
+	// (security review of PR #98, M1 and L2).
+	Then     string
+	Count    *contractStep
+	Validate bool
 	// Validations are the constraints that the migration of a step that validates, Validate, validates in the order
 	// of its body: a foreign key through the helper of the tenant runtime, past row-level security (ST-SUP-RP04-LC10).
 	Validations []validation
@@ -75,6 +81,11 @@ type contractStep struct {
 	// index, with drop, is the search index that the contract of a relax with the item searchable drops: its check is
 	// the running releases alone while the index is there (ST-SUP-RC01-OC53).
 	index string
+	// unique tells that the step is the contract of a unique change of a declared invariant, whose check is its
+	// backfill and the duplicate groups of key, the quoted columns of the key of the invariant after the tenant
+	// column, among the rows that where, its condition as the migration writes it, selects (ST-SUP-RC01-OC35).
+	unique     bool
+	key, where string
 }
 
 // contractStatement is one statement of a contract step: its SQL; when, a query that gives whether the statement
@@ -127,8 +138,9 @@ func validateBody(validates []validation) string {
 }
 
 // stepIndex is one index of a step on a table with rows: its qualified name, its CREATE INDEX CONCURRENTLY and its
-// definition as pg_get_indexdef writes it.
-type stepIndex struct{ name, statement, definition string }
+// definition as pg_get_indexdef writes it, and then, the statement that runs after the index is built, or empty: the
+// DROP INDEX CONCURRENTLY of the lookup index of the duplicate count of a unique change of a declared invariant.
+type stepIndex struct{ name, statement, definition, then string }
 
 // IndexMigrationName and ValidateMigrationName give the ledger names of the migrations after the migration name of
 // a step: the build of its index number n from 1, in two digits, and the validation of its constraints. They sort
@@ -275,15 +287,49 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		// A unique of a field adds the unique index of the field at its expand step, as addedSQL builds each new unique
 		// key of a table with rows, and finishes the change (ST-SUP-RC01-OC38, ST-GEN-Q48).
 		fieldUnique := change.UniqueOfField(ctx.Entities)
+		// A unique change of a declared invariant counts the duplicate groups of its key by a backfill at expand, and
+		// at contract refuses while one is left and builds the unique index of the invariant (ST-SUP-RC01-OC35).
+		invariantUnique := change.UniqueOfInvariant(ctx.Entities, ctx.Invariants)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || fieldUnique) && step.Phase == "expand")
+		built := change.Kind == "rename" || change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop and a seal", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a rename, a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {
 			return nil, err
+		}
+		if invariantUnique {
+			name := StepMigrationName(i+1, change.ID, step.Phase)
+			if step.Phase == "expand" {
+				body, index, err := uniqueExpandSQL(ctx, after, change)
+				if err != nil {
+					return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				}
+				steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Body: body},
+					schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement, Index: index.name, Definition: index.definition})
+				before = after
+				continue
+			}
+			expand := ""
+			for j, earlier := range ctx.SchemaHistory[:i] {
+				if earlier.Change == change.ID && earlier.Phase == "expand" {
+					expand = StepMigrationName(j+1, change.ID, earlier.Phase)
+				}
+			}
+			if expand == "" {
+				return nil, fmt.Errorf("schema_history[%d]: the contract step of %s has no expand step before it", i, change.ID)
+			}
+			contract, index, err := uniqueContractSQL(ctx, before, after, change)
+			if err != nil {
+				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+			}
+			steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Contract: contract, Expand: expand},
+				schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement + index.then, Index: index.name, Definition: index.definition,
+					Then: index.then, Count: contract})
+			before = after
+			continue
 		}
 		if change.Kind == "drop" && step.Phase == "expand" {
 			// A drop at expand keeps the old column or table and only takes from it what the release of the change
