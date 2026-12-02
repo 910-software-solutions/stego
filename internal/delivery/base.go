@@ -333,8 +333,10 @@ const noProbePort = "no Kubernetes base is written: the platform requirements gi
 //
 // release is the digest of the schema of the release, in hex, which names the migration Job (MigrationJobName).
 func WriteDelivery(service, release string, requirements []byte, probes *ProbeSource, modes []string, shutdown WorkerShutdown, source ContainerSource, stanza *ArgoCDStanza, provider string, pins map[string]PipelinePins) (DeploymentFiles, error) {
-	if provider != "" && provider != GitHubActions && provider != Konflux {
-		return DeploymentFiles{}, &StanzaError{Path: "delivery.ci", Reason: fmt.Sprintf("the CI provider %q is not %s or %s", provider, GitHubActions, Konflux)}
+	if provider != "" {
+		if _, err := ParseProvider(provider); err != nil {
+			return DeploymentFiles{}, &StanzaError{Path: "delivery.ci", Reason: err.Error()}
+		}
 	}
 	written, err := WriteDeployment(service, release, requirements, probes, modes, shutdown, source, stanza)
 	if err != nil {
