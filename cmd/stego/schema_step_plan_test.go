@@ -535,7 +535,7 @@ func TestSchemaStepPlan(t *testing.T) {
 		}
 		// The same base, whose record pins the runtime library before the one that holds the fixed template.
 		s.write(t, "service.yaml", smallServiceDeclaration)
-		s.write(t, ".stego/state.yaml", pin.ReplaceAllString(record, "${1}v0.94.0"))
+		s.write(t, ".stego/state.yaml", sealRecord(pin.ReplaceAllString(record, "${1}v0.94.0")))
 		git(t, s.service, "commit", "-q", "-am", "base at v0.94.0")
 		s.write(t, "service.yaml", noteFields(renamedTitle)+titleRename)
 		stdout, stderr, err := s.stego(t, "compat", "--base", "HEAD")

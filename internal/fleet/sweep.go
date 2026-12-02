@@ -6,6 +6,8 @@ package fleet
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -27,8 +29,34 @@ const OutputFolder = "out"
 // RecordFormats are the record formats the sweep reads: format version 2 names each component's digest, and format
 // version 3 adds the archetype with its runtime library pin, format version 4 adds the data path, which the sweep
 // does not read, format version 5 removes it again (ST-SUP-RC20-OC39), and format version 6 adds the generated files
-// of the project folder, which the sweep does not read (ST-DLV-REPO01).
-var RecordFormats = []int{2, 3, 4, 5, 6}
+// of the project folder, which the sweep does not read (ST-DLV-REPO01), and format version 7 adds the digest of the
+// record in its last line, which the sweep checks as drift does: a record whose digest does not hold is broken and
+// its checkout unknown (ST-GEN-UC09-R04, ST-DIS-UC02-R02).
+var RecordFormats = []int{2, 3, 4, 5, 6, 7}
+
+// digestFormat is the first record format whose last line is "record_sha256: <digest>", the SHA-256 of every byte
+// before that line (ST-GEN-UC09-R04).
+const digestFormat = 7
+
+// recordDigest checks the last line of a record of format version 7 or later, with the rule of the compiler's
+// checkRecordDigest: the record must end with "record_sha256: <digest>" and the digest must be the SHA-256 of every
+// byte before that line. It gives why the record is broken, or nil.
+func recordDigest(data []byte) error {
+	if bytes.Contains(data, []byte("\r\n")) {
+		return errors.New("it has CRLF line ends")
+	}
+	const key = "\nrecord_sha256: "
+	start := bytes.LastIndex(data, []byte(key))
+	if start < 0 || !bytes.HasSuffix(data, []byte("\n")) {
+		return errors.New("it does not end with its digest line")
+	}
+	digest := string(data[start+len(key) : len(data)-1])
+	sum := sha256.Sum256(data[:start+1])
+	if !componentDigest.MatchString(digest) || digest != hex.EncodeToString(sum[:]) {
+		return errors.New("its digest does not match its content")
+	}
+	return nil
+}
 
 // maxRecordBytes bounds one record.
 const maxRecordBytes = 8 << 20
@@ -127,7 +155,12 @@ func readCheckout(checkout string) (Service, *Unknown) {
 		return unknown(0, "its record is not valid YAML: %v", err)
 	}
 	if !slices.Contains(RecordFormats, head.FormatVersion) {
-		return unknown(head.FormatVersion, "its record has format version %d, and the sweep reads only format versions 2 to 6, which name each component digest", head.FormatVersion)
+		return unknown(head.FormatVersion, "its record has format version %d, and the sweep reads only format versions 2 to 7, which name each component digest", head.FormatVersion)
+	}
+	if head.FormatVersion >= digestFormat {
+		if err := recordDigest(data); err != nil {
+			return unknown(head.FormatVersion, "its record is broken: %v", err)
+		}
 	}
 	var r record
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
