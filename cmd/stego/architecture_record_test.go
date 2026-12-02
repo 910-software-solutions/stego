@@ -76,12 +76,14 @@ func TestEveryCodeRunWritesTheArchitecture(t *testing.T) {
 		}
 
 		// Apply again with no change changes nothing.
-		before := tree(t, s.parent)
+		// projectListing holds every entry, .git included, with its type and mode bits, so a mode, a folder or a hook
+		// that apply touched is seen too.
+		before := projectListing(t, s.parent)
 		if stdout := s.must(t, "apply"); !strings.Contains(stdout, "No changes.") {
 			t.Errorf("apply with no change did not say that nothing changed:\n%s", stdout)
 		}
-		if !maps.Equal(before, tree(t, s.parent)) {
-			t.Fatal("apply with no change changed a file")
+		if changed := changedEntries(before, projectListing(t, s.parent)); len(changed) > 0 {
+			t.Fatalf("apply with no change changed the project:\n%s", strings.Join(changed, "\n"))
 		}
 
 		// One byte of the view changed is drift that names the view.

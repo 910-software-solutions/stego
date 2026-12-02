@@ -109,7 +109,7 @@ func TestPlanAndApplyWireOnlyQualifiedFills(t *testing.T) {
 				p.replace(t, "fills/stale-fill/policy.go", "// Policy allows each request.", "// Policy allows each request, as before.")
 			}
 			bound(t, p, c.first, c.second, c.third, c.at)
-			before := p.tree(t, ".")
+			before := projectListing(t, p.dir)
 			for _, command := range []struct {
 				name string
 				run  func([]string) error
@@ -128,26 +128,12 @@ func TestPlanAndApplyWireOnlyQualifiedFills(t *testing.T) {
 						t.Errorf("after the refusal of %s, %s is there: %v", command.name, file, err)
 					}
 				}
-				if after := p.tree(t, "."); fmt.Sprint(after) != fmt.Sprint(before) {
-					t.Errorf("the refusal of %s changed the project:\n%s", command.name, treeChange(before, after))
+				// projectListing records the type, the mode bits and the digest of each entry, folders and links
+				// included, so a refusal that only made a file executable or left an empty folder is seen too.
+				if changed := changedEntries(before, projectListing(t, p.dir)); len(changed) > 0 {
+					t.Errorf("the refusal of %s changed the project:\n%s", command.name, strings.Join(changed, "\n"))
 				}
 			}
 		})
 	}
-}
-
-// treeChange names each path of two trees whose hash differs or that only one of them holds.
-func treeChange(before, after map[string]string) string {
-	var changed []string
-	for path, hash := range before {
-		if after[path] != hash {
-			changed = append(changed, path)
-		}
-	}
-	for path := range after {
-		if _, ok := before[path]; !ok {
-			changed = append(changed, path+" (new)")
-		}
-	}
-	return strings.Join(changed, "\n")
 }
