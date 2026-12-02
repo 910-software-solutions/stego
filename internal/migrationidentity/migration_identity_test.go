@@ -336,6 +336,31 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"out/slots/hooks.go":          "package slots\n\nimport _ \"example.com/svc/out/internal/hooks\"\n",
 			"out/internal/hooks/hooks.go": "package hooks\n\nfunc init() { setup(1) }\n\nfunc setup(int) {}\n"})
 		registered := with(base, map[string]string{"out/internal/stegoruntime/c.go": "package stegoruntime\n\nvar _ = register(\"x\")\n\nfunc register(string) bool { return true }\n"})
+		// The delta review of sec-97: K1 (N1-N4) other uses of the nil parameter of parts than a selector on it.
+		const api = "out/internal/api/api.go"
+		release := changed(t, noCollections, api, "", "\nfunc (*AfterSlots) Release() string { return \"r1\" }\n\nfunc (*AfterSlots) String() string { return \"r1\" }\n")
+		k1n1 := with(changed(t, release, wiring, "Release: svcstorage.SchemaRelease,", "Release: release(afterSlots),"), map[string]string{
+			"out/internal/stegoruntime/release.go": "package stegoruntime\n\nfunc release(v any) string { return v.(interface{ Release() string }).Release() }\n"})
+		k1n2 := changed(t, release, wiring, "Release: svcstorage.SchemaRelease,", "Release: func() string { a := afterSlots; return a.Release() }(),")
+		k1n3 := with(changed(t, release, wiring, "Release: svcstorage.SchemaRelease,", "Release: rel(afterSlots),"), map[string]string{
+			"out/internal/stegoruntime/release.go": "package stegoruntime\n\nfunc rel[T interface{ Release() string }](v T) string { return v.Release() }\n"})
+		k1n4 := with(changed(t, release, wiring, "Release: svcstorage.SchemaRelease,", "Release: release(afterSlots),"), map[string]string{
+			"out/internal/stegoruntime/release.go": "package stegoruntime\n\nimport \"fmt\"\n\nfunc release(v any) string { return fmt.Sprint(v) }\n"})
+		// K3 (N9): a var initializer of main that calls run, which the path from main does not follow.
+		k3 := changed(t, base, "out/main.go", "func refuseEnvironment() {}", "func refuseEnvironment() {}\n\nvar booted = boot()\n\nfunc boot() bool { run(); return true }")
+		// K4 (N11): a generated package that only a fill imports, through a domain package.
+		k4 := with(changed(t, changed(t, base, "out/main.go", "\t\"os\"\n", "\t\"os\"\n\n\t_ \"example.com/svc/fills/tick\"\n"),
+			"fills/tick/tick.go", "package tick\n", "package tick\n\nimport _ \"example.com/svc/domain/order\"\n"),
+			map[string]string{
+				"domain/order/probes.go": "package order\n\nimport _ \"example.com/svc/out/probes\"\n",
+				"out/probes/probes.go":   "package probes\n\nimport \"os\"\n\nfunc init() { os.Setenv(\"PGOPTIONS\", \"-c statement_timeout=1\") }\n"})
+		// K6 (N5): a package that the wiring imports with the blank name and that embeds a file (added whole).
+		k6n5 := with(base, map[string]string{
+			"out/internal/stegoruntime/sub.go":         "package stegoruntime\n\nimport _ \"example.com/svc/out/internal/stegoruntime/extra\"\n",
+			"out/internal/stegoruntime/extra/extra.go": "package extra\n\nimport (\n\t_ \"embed\"\n\n\tsvcstorage \"example.com/svc/out/internal/storage\"\n)\n\n//go:embed x.sql\nvar x string\n\nfunc init() { svcstorage.Register(\"002\", x) }\n",
+			"out/internal/stegoruntime/extra/x.sql":    "CREATE TABLE x (id int);\n"})
+		// K6 (mutant K-e): a var of the wiring whose value is a receive and nothing else.
+		receive := with(base, map[string]string{"out/internal/stegoruntime/ready.go": "package stegoruntime\n\nvar ready, other chan bool\n\nvar first = <-ready\n"})
 		pairs := []struct {
 			name          string
 			before, after map[string]string
@@ -356,6 +381,14 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			{"X1 func init of a package that the wiring imports with the blank name", blank, changed(t, blank, "out/internal/register/register.go", "\"002_more\"", "\"003_more\"")},
 			{"X2 the first spec of an iota const group of which a later name is reached", constGroup, changed(t, constGroup, "out/internal/stegoruntime/count.go", "iota + 5", "iota + 6")},
 			{"X3 a literal of a generated package named service", namedService, changed(t, namedService, "out/internal/stegoruntime/gen.go", "\"x\"", "\"y\"")},
+			{"K1 N1 the nil parameter of parts passed as any and asserted to an interface", k1n1, changed(t, k1n1, api, "Release() string { return \"r1\" }", "Release() string { return \"r2\" }")},
+			{"K1 N2 the nil parameter of parts copied to a local", k1n2, changed(t, k1n2, api, "Release() string { return \"r1\" }", "Release() string { return \"r2\" }")},
+			{"K1 N3 the nil parameter of parts passed to a generic func", k1n3, changed(t, k1n3, api, "Release() string { return \"r1\" }", "Release() string { return \"r2\" }")},
+			{"K1 N4 the nil parameter of parts formatted (String)", k1n4, changed(t, k1n4, api, "String() string { return \"r1\" }", "String() string { return \"r2\" }")},
+			{"K3 run reached from a var initializer of main", k3, changed(t, k3, "out/main.go", "func run() { slots.Wire();", "func run() { os.Exit(5); slots.Wire();")},
+			{"K4 func init of a generated package that only a fill imports", k4, changed(t, k4, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"K6 N5 an embedded file of a package that the wiring imports with the blank name", k6n5, changed(t, k6n5, "out/internal/stegoruntime/extra/x.sql", "CREATE TABLE x", "DROP TABLE orders; CREATE TABLE x")},
+			{"K6 a var of the wiring whose value is a receive", receive, changed(t, receive, "out/internal/stegoruntime/ready.go", "<-ready", "<-other")},
 		}
 		for _, p := range pairs {
 			if a, b := mustIdentity(t, p.before), mustIdentity(t, p.after); a.Digest == b.Digest {
@@ -429,12 +462,14 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"generated file no parse":   {changed(t, base, "out/internal/storage/schema_manifest.go", "const SchemaRelease", "const const"), "parsing the generated file"},
 			"missing generated package": {without("out/workers/workers.go"), "out/workers"},
 			// What the printed declarations of main and the wiring would not show (security review sec-97: P3, Q4).
-			"P3 an embedded file of the wiring":     {changed(t, base, "out/internal/stegoruntime/embed.go", "", "package stegoruntime\n\nimport _ \"embed\"\n\n//go:embed extra_grants.sql\nvar extraGrants string\n"), "//go:embed in out/internal/stegoruntime/embed.go"},
-			"Q4 an embed directive in main":         {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:embed one.sql\nvar extra string\n\nfunc refuseEnvironment() {}"), "//go:embed in out/main.go"},
-			"a linkname directive in main":          {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:linkname refuseEnvironment runtime.exit\nfunc refuseEnvironment() {}"), "//go:linkname in out/main.go"},
-			"cgo in the wiring":                     {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\nimport \"C\"\n"), "import of C"},
-			"an assembly file in the wiring":        {changed(t, base, "out/internal/stegoruntime/role_amd64.s", "", "TEXT ·role(SB),0,$0\n"), "non-Go source out/internal/stegoruntime/role_amd64.s"},
-			"a runtime module replaced by a folder": {changed(t, base, "go.mod", "", "\nreplace github.com/jackc/pgx/v5 => ../pgx\n"), "replaces the module github.com/jackc/pgx/v5"},
+			"P3 an embedded file of the wiring":                      {changed(t, base, "out/internal/stegoruntime/embed.go", "", "package stegoruntime\n\nimport _ \"embed\"\n\n//go:embed extra_grants.sql\nvar extraGrants string\n"), "//go:embed in out/internal/stegoruntime/embed.go"},
+			"Q4 an embed directive in main":                          {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:embed one.sql\nvar extra string\n\nfunc refuseEnvironment() {}"), "//go:embed in out/main.go"},
+			"a linkname directive in main":                           {changed(t, base, "out/main.go", "func refuseEnvironment() {}", "//go:linkname refuseEnvironment runtime.exit\nfunc refuseEnvironment() {}"), "//go:linkname in out/main.go"},
+			"cgo in the wiring":                                      {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\nimport \"C\"\n"), "import of C"},
+			"K2 cgo as a raw string in the wiring":                   {changed(t, base, "out/internal/stegoruntime/cgo.go", "", "package stegoruntime\n\n// int role(void) { return 1; }\nimport `C`\n"), "import of C"},
+			"K4 a hand-written package that main imports is missing": {changed(t, base, "out/main.go", "\t\"os\"\n", "\t\"os\"\n\n\t_ \"example.com/svc/fills/gone\"\n"), "hand-written package fills/gone"},
+			"an assembly file in the wiring":                         {changed(t, base, "out/internal/stegoruntime/role_amd64.s", "", "TEXT ·role(SB),0,$0\n"), "non-Go source out/internal/stegoruntime/role_amd64.s"},
+			"a runtime module replaced by a folder":                  {changed(t, base, "go.mod", "", "\nreplace github.com/jackc/pgx/v5 => ../pgx\n"), "replaces the module github.com/jackc/pgx/v5"},
 		}
 		for name, c := range cases {
 			id, err := ComputeMigrationIdentity(identityFS(c.files))
@@ -509,9 +544,20 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		later := changed(t, changed(t, base, "go.mod", "runtime v0.223.0", "runtime v0.224.0"), "go.sum", "",
 			"github.com/910-software-solutions/stego/registry/runtime v0.224.0 h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=\n")
 		otherZip := changed(t, base, "go.sum", "h1:lU+S2", "h1:xU+S2")
+		// A module that the checked runtime library does not require (sec-97 K5): not a part with the checked runtime
+		// library, a part with any other, which may require it.
+		otherModule := func(files map[string]string, version string) map[string]string {
+			return changed(t, changed(t, files, "go.mod", "", "\nrequire golang.org/x/text "+version+" // indirect\n"), "go.sum", "", "golang.org/x/text "+version+" h1:FOO=\n")
+		}
+		if a, b := mustIdentity(t, otherModule(base, "v0.30.0")), mustIdentity(t, otherModule(base, "v0.31.0")); a.Digest != b.Digest {
+			t.Errorf("with the checked runtime library a module that it does not require changed the identity")
+		}
 		for name, files := range map[string]map[string]string{"a later runtime library": later, "another zip of the checked version": otherZip} {
 			if a, b := mustIdentity(t, files), mustIdentity(t, unread(files)); a.Digest == b.Digest {
 				t.Errorf("%s: a change of a field that the checked runtime library does not read left the identity %s", name, a.Digest)
+			}
+			if a, b := mustIdentity(t, otherModule(files, "v0.30.0")), mustIdentity(t, otherModule(files, "v0.31.0")); a.Digest == b.Digest {
+				t.Errorf("%s: a change of the version of a module that the checked runtime library does not require left the identity %s", name, a.Digest)
 			}
 		}
 		// The runtime library that the generator pins today (the example's go.mod) is one that the lists were checked

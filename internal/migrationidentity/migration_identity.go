@@ -105,12 +105,14 @@ type MigrationIdentity struct {
 // does. Its parts are the runtime library that go.mod requires, with its go.sum hash, and the modules that the
 // runtime library requires, at the version that go.mod selects, with theirs; each declaration of the generated main
 // and runtime wiring packages that the mode migrate runs: what main and Migrate reach, each func init, and each
-// package-level var whose value runs code (has a call), printed with no comment, with the fields of service.Parts
-// and service.WorkerParts that the job does not read left out when their value runs no code and the runtime library
-// is one that the lists were checked against; each func init and each var whose value runs code, with what they
-// reach, of every other generated package that those packages import, directly or not; and each file of every
+// package-level var whose value runs code (has a call or a receive), with what they reach, printed with no comment,
+// with the fields of service.Parts and service.WorkerParts that the job does not read left out when their value
+// runs no code and the runtime library is one that the lists were checked against; each func init and each var
+// whose value runs code, with what they reach, of every other generated package that those packages import,
+// directly, through another generated package or through a hand-written package (a fill); and each file of every
 // generated package that one of those declarations names, that a part imports, or that a part imports with the dot
-// name, with each CR LF as LF. Hand-written code (fills, domain packages), the declarations of a generated package
+// name, with each CR LF as LF. For a runtime library that the lists were not checked against, every module that
+// go.mod requires is a part. Hand-written code (fills, domain packages), the declarations of a generated package
 // that run only in the other modes, and the settings of the environment (STEGO_SERVICE_VERSION among them) are not
 // parts. It refuses a project with no runtime wiring, a runtime library that go.mod replaces or that go.sum does
 // not hash, a generated file that does not parse, a file that is not a regular file, and a main or wiring package
@@ -121,7 +123,7 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 		return MigrationIdentity{}, err
 	}
 	b := &identityBuilder{project: project, module: module, parts: map[string][]byte{}, packages: map[string]bool{},
-		initDone: map[string]bool{}, classified: partsClassifiedFor[version] == sum}
+		initDone: map[string]bool{}, handDone: map[string]bool{}, classified: partsClassifiedFor[version] == sum}
 	b.parts["runtime "+RuntimeModule] = []byte(version + " " + sum)
 	if err := b.dependencies(); err != nil {
 		return MigrationIdentity{}, err
@@ -153,6 +155,9 @@ func ComputeMigrationIdentity(project fs.FS) (MigrationIdentity, error) {
 		return MigrationIdentity{}, err
 	}
 	b.initQueue = append(slices.Clone(mainPkg.imports), wiring.imports...)
+	if err := b.handWrittenImports(append(slices.Clone(mainPkg.handWritten), wiring.handWritten...)); err != nil {
+		return MigrationIdentity{}, err
+	}
 	for {
 		for len(b.queue) > 0 {
 			dir := b.queue[0]
@@ -256,15 +261,16 @@ func moduleSum(sums, modulePath, version string) string {
 }
 
 // dependencies adds a part for each module of runtimeDependencies that go.mod requires: the selected version, its
-// go.sum hash, and its replacement. It refuses a module that go.mod replaces with a folder, which has no fixed
-// identity.
+// go.sum hash, and its replacement; for a runtime library that the lists were not checked against, which may
+// require other modules, a part for each module that go.mod requires. It refuses a module of a part that go.mod
+// replaces with a folder, which has no fixed identity.
 func (b *identityBuilder) dependencies() error {
 	file, sums, err := readModule(b.project)
 	if err != nil {
 		return err
 	}
 	for _, r := range file.Require {
-		if !slices.Contains(runtimeDependencies, r.Mod.Path) {
+		if r.Mod.Path == RuntimeModule || (b.classified && !slices.Contains(runtimeDependencies, r.Mod.Path)) {
 			continue
 		}
 		text := r.Mod.Version + " " + moduleSum(sums, r.Mod.Path, r.Mod.Version)
@@ -295,6 +301,8 @@ type identityBuilder struct {
 	// var initializers run at the start of the mode migrate; initDone those whose roots are parts.
 	initQueue []string
 	initDone  map[string]bool
+	// handDone are the folders of the hand-written packages of the module whose imports were read.
+	handDone map[string]bool
 	// classified holds when the runtime library is one whose Parts fields partsNotRead was checked against.
 	classified bool
 }
@@ -312,6 +320,9 @@ type goPackage struct {
 	// imports are the folders of the generated packages that a file of the package imports, and dotted those that a
 	// file imports with the dot name, whose names the declarations use with no package name.
 	imports, dotted []string
+	// handWritten are the folders of the packages of the module out of the generated output (fills, domain
+	// packages) that a file of the package imports.
+	handWritten []string
 	// hidden are the constructs of the package whose code or input no declaration shows: //go:embed and
 	// //go:linkname directives, an import of C, and non-Go sources; embeds holds when a file embeds files.
 	hidden []string
@@ -363,6 +374,7 @@ func (b *identityBuilder) parse(dir string) (*goPackage, error) {
 		if err != nil {
 			return nil, err
 		}
+		pkg.handWritten = append(pkg.handWritten, b.handWrittenOf(file)...)
 		for name, dir := range imports {
 			pkg.imports = append(pkg.imports, dir)
 			if strings.HasPrefix(name, ". ") {
@@ -374,6 +386,8 @@ func (b *identityBuilder) parse(dir string) (*goPackage, error) {
 	slices.Sort(pkg.imports)
 	pkg.imports = slices.Compact(pkg.imports)
 	slices.Sort(pkg.dotted)
+	slices.Sort(pkg.handWritten)
+	pkg.handWritten = slices.Compact(pkg.handWritten)
 	return pkg, nil
 }
 
@@ -391,7 +405,8 @@ func (p *goPackage) scanHidden(file *ast.File, name string) {
 		}
 	}
 	for _, spec := range file.Imports {
-		if spec.Path.Value == `"C"` {
+		// The go command reads the path unquoted, so import `C` is cgo too.
+		if importPath, err := strconv.Unquote(spec.Path.Value); err == nil && importPath == "C" {
 			p.hidden = append(p.hidden, "the import of C (cgo) in "+name)
 		}
 	}
@@ -440,6 +455,71 @@ func (b *identityBuilder) generatedDir(importPath string) (string, bool) {
 		return "", false
 	}
 	return rest, true
+}
+
+// handWrittenOf gives the folders, in the project, of the packages of the module out of the generated output that
+// file imports.
+func (b *identityBuilder) handWrittenOf(file *ast.File) []string {
+	var dirs []string
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		if _, ok := b.generatedDir(importPath); ok {
+			continue
+		}
+		if importPath == b.module {
+			dirs = append(dirs, ".")
+		} else if rest, ok := strings.CutPrefix(importPath, b.module+"/"); ok {
+			dirs = append(dirs, rest)
+		}
+	}
+	return dirs
+}
+
+// handWrittenImports reads the import lines of the hand-written packages of the folders dirs, and of each
+// hand-written package that they import, directly or not, and queues each generated package that one of them
+// imports for its initialization: Go runs it at the start of every mode, the mode migrate included. The code of a
+// hand-written package is not a part.
+func (b *identityBuilder) handWrittenImports(dirs []string) error {
+	for len(dirs) > 0 {
+		dir := dirs[0]
+		dirs = dirs[1:]
+		if b.handDone[dir] {
+			continue
+		}
+		b.handDone[dir] = true
+		entries, err := fs.ReadDir(b.project, dir)
+		if err != nil {
+			return fmt.Errorf("reading the hand-written package %s: %w", dir, err)
+		}
+		for _, entry := range entries {
+			name := path.Join(dir, entry.Name())
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			data, err := fs.ReadFile(b.project, name)
+			if err != nil {
+				return err
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), name, data, parser.ImportsOnly)
+			if err != nil {
+				return fmt.Errorf("parsing the imports of the hand-written file: %w", err)
+			}
+			for _, spec := range file.Imports {
+				importPath, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					return err
+				}
+				if generated, ok := b.generatedDir(importPath); ok {
+					b.initQueue = append(b.initQueue, generated)
+				}
+			}
+			dirs = append(dirs, b.handWrittenOf(file)...)
+		}
+	}
+	return nil
 }
 
 // packageName reads the package clause of the first Go file of dir.
@@ -570,21 +650,27 @@ func receiverName(expr ast.Expr) string {
 
 // reach adds the declarations of pkg that root reaches (none for an empty root), and its roots, as parts, and
 // queues each generated package that they name and that the package imports with the dot name. It does not follow
-// a name of stops.
+// a name of stops from root; the roots, which run at the start of every mode, follow every name.
 func (b *identityBuilder) reach(pkg *goPackage, root string, stops []string) error {
 	seen := map[string]bool{}
-	var queue []declaration
-	queue = append(queue, pkg.roots...)
-	if root != "" {
-		queue = append(queue, pkg.decls[root]...)
-		seen[root] = true
-	}
 	for _, dir := range pkg.dotted {
 		b.enqueue(dir)
 	}
+	if err := b.follow(pkg, slices.Clone(pkg.roots), seen); err != nil {
+		return err
+	}
+	if root == "" || seen[root] {
+		return nil
+	}
+	seen[root] = true
 	for _, s := range stops {
 		seen[s] = true
 	}
+	return b.follow(pkg, slices.Clone(pkg.decls[root]), seen)
+}
+
+// follow adds the declarations of queue, and those that they reach and that seen does not hold, as parts.
+func (b *identityBuilder) follow(pkg *goPackage, queue []declaration, seen map[string]bool) error {
 	for i := 0; i < len(queue); i++ {
 		decl := queue[i]
 		b.filterParts(decl.node, decl.imports)
@@ -626,6 +712,9 @@ func (b *identityBuilder) initialize(dir string) error {
 		return nil
 	}
 	b.initQueue = append(b.initQueue, pkg.imports...)
+	if err := b.handWrittenImports(pkg.handWritten); err != nil {
+		return err
+	}
 	return b.reach(pkg, "", nil)
 }
 
@@ -690,9 +779,10 @@ func runtimeServiceName(imports map[string]string) string {
 
 // namesOf gives the identifiers that node names, and calls generated for the folder of each generated package that
 // it names by a selector out of a func signature, and of each generated package whose type a parameter or result
-// of a func of node has when the func selects on that parameter (a method called on it, even on nil, runs code of
-// that package). A type of a generated package in the parameters or results of a func that only passes the value
-// on runs no code of that package: a value of it comes from the caller, whose expression names the package.
+// of a func of node has when node uses that parameter out of a func signature: a method called on it, even on nil,
+// runs code of that package, and so may each other use (a copy, an interface, a generic func, fmt). A type of a
+// generated package in the parameters or results of a func that does not use the value runs no code of that
+// package.
 func namesOf(node ast.Node, imports map[string]string, generated func(dir string)) []string {
 	params := map[string][]string{}
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -728,13 +818,13 @@ func namesOf(node ast.Node, imports map[string]string, generated func(dir string
 					}
 					return false
 				}
-				if !signature {
-					for _, dir := range params[x.Name] {
-						generated(dir)
-					}
-				}
 			}
 		case *ast.Ident:
+			if !signature {
+				for _, dir := range params[n.Name] {
+					generated(dir)
+				}
+			}
 			names = append(names, n.Name)
 		}
 		return true
@@ -780,6 +870,9 @@ func (b *identityBuilder) whole(dir string) error {
 	}
 	for _, imported := range pkg.imports {
 		b.enqueue(imported)
+	}
+	if err := b.handWrittenImports(pkg.handWritten); err != nil {
+		return err
 	}
 	return b.files(dir, true, pkg.embeds)
 }
