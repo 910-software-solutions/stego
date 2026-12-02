@@ -1,6 +1,10 @@
 package types
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestObservationDeclarationsRejectAmbiguousOwnership(t *testing.T) {
 	valid := func() Entity {
@@ -153,4 +157,97 @@ func TestDeletingObservationValuesRequireValidCleanupContract(t *testing.T) {
 			}
 		})
 	}
+}
+
+// wellFormedVersioned is a versioned entity with each kind of resource version metadata, well formed and within its
+// limits: generation fields, an observation group, conditions, cleanup owners and a cleanup target.
+func wellFormedVersioned() Entity {
+	return Entity{Name: "Record", Versioned: true, GenerationFields: []string{"desired"},
+		Observations:   map[string][]string{"health": {"status"}},
+		Conditions:     map[string][]string{"health": {"Ready", "Degraded"}},
+		CleanupOwners:  []string{"worker"},
+		CleanupTargets: map[string]string{"worker": "target"},
+		Fields: []Field{{Name: "desired", Type: FieldTypeString}, {Name: "status", Type: FieldTypeString, Optional: true},
+			{Name: "target", Type: FieldTypeString}}}
+}
+
+func TestVersionedMetadata(t *testing.T) {
+	t.Run("ST-DECL-INV34-T Resource version metadata on an entity that is not versioned, or malformed, is refused", func(t *testing.T) {
+		if problems := ValidateVersioned([]Entity{wellFormedVersioned()}); len(problems) != 0 {
+			t.Fatalf("a versioned entity with well-formed metadata is refused: %v", problems)
+		}
+		manyOwners := map[string][]string{}
+		for i := range 9 {
+			manyOwners[fmt.Sprintf("owner_%d", i)] = []string{"Ready"}
+		}
+		manyTypes := []string{}
+		for i := range 33 {
+			manyTypes = append(manyTypes, fmt.Sprintf("Type%d", i))
+		}
+		for _, tc := range []struct {
+			name, reason string
+			change       func(*Entity)
+			collections  []Collection
+		}{
+			// Each kind of metadata on an entity that is not versioned.
+			{"generation fields without versioned", "require versioned", func(e *Entity) {
+				*e = Entity{Name: "Record", GenerationFields: []string{"desired"}, Fields: e.Fields}
+			}, nil},
+			{"observations without versioned", "require versioned", func(e *Entity) {
+				*e = Entity{Name: "Record", Observations: map[string][]string{"health": {"status"}}, Fields: e.Fields}
+			}, nil},
+			{"conditions without versioned", "require versioned", func(e *Entity) {
+				*e = Entity{Name: "Record", Conditions: map[string][]string{"health": {"Ready"}}, Fields: e.Fields}
+			}, nil},
+			{"cleanup owners without versioned", "require versioned", func(e *Entity) {
+				*e = Entity{Name: "Record", CleanupOwners: []string{"worker"}, Fields: e.Fields}
+			}, nil},
+			{"cleanup targets without versioned", "require versioned", func(e *Entity) {
+				*e = Entity{Name: "Record", CleanupTargets: map[string]string{"worker": "target"}, Fields: e.Fields}
+			}, nil},
+			// Repeated or badly named owners and conditions.
+			{"repeated cleanup owner", "repeated cleanup owner", func(e *Entity) { e.CleanupOwners = []string{"worker", "worker"} }, nil},
+			{"badly named cleanup owner", "repeated cleanup owner", func(e *Entity) { e.CleanupOwners = []string{"Worker"}; e.CleanupTargets = nil }, nil},
+			{"badly named condition owner", "invalid condition owner", func(e *Entity) { e.Conditions = map[string][]string{"Health": {"Ready"}} }, nil},
+			{"condition owner with no condition", "invalid condition owner", func(e *Entity) { e.Conditions = map[string][]string{"health": nil} }, nil},
+			{"repeated condition", "repeated condition Ready", func(e *Entity) { e.Conditions = map[string][]string{"health": {"Ready", "Ready"}} }, nil},
+			{"badly named condition", "repeated condition ready", func(e *Entity) { e.Conditions = map[string][]string{"health": {"ready"}} }, nil},
+			// Conditions over their limits: more than 8 owners, more than 32 types.
+			{"nine condition owners", "exceed 8 owners or 32 types", func(e *Entity) { e.Conditions = manyOwners }, nil},
+			{"thirty-three condition types", "exceed 8 owners or 32 types", func(e *Entity) { e.Conditions = map[string][]string{"health": manyTypes} }, nil},
+			// Generation fields: a computed one, a repeated one.
+			{"computed generation field", "invalid or repeated generation field desired", func(e *Entity) { e.Fields[0].Computed = true }, nil},
+			{"repeated generation field", "invalid or repeated generation field desired", func(e *Entity) { e.GenerationFields = []string{"desired", "desired"} }, nil},
+			// An observation field that is required, has a default or is an upsert key.
+			{"required observation field", "observation field status must be", func(e *Entity) { e.Fields[1].Optional = false }, nil},
+			{"observation field with a default", "observation field status must be", func(e *Entity) { e.Fields[1].Default = "Healthy" }, nil},
+			{"observation field in an upsert key", "observation field status cannot be an upsert key", func(e *Entity) {},
+				[]Collection{{Name: "records", Entity: "Record", UpsertKey: []string{"status"}}}},
+			{"patchable observation field", "observation field status cannot be an upsert key or patchable", func(e *Entity) {},
+				[]Collection{{Name: "records", Entity: "Record", Patchable: []string{"status"}}}},
+			// A versioned entity with a field of a reserved name.
+			{"field resource_version", "field resource_version conflicts with resource version metadata", func(e *Entity) {
+				e.Fields = append(e.Fields, Field{Name: "resource_version", Type: FieldTypeString})
+			}, nil},
+			{"field conditions", "field conditions conflicts with condition metadata", func(e *Entity) {
+				e.Fields = append(e.Fields, Field{Name: "conditions", Type: FieldTypeString})
+			}, nil},
+			{"field cleanup_state", "field cleanup_state conflicts with cleanup metadata", func(e *Entity) {
+				e.Fields = append(e.Fields, Field{Name: "cleanup_state", Type: FieldTypeString})
+			}, nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				entity := wellFormedVersioned()
+				tc.change(&entity)
+				problems := ValidateVersioned([]Entity{entity}, tc.collections)
+				var said []string
+				for _, problem := range problems {
+					said = append(said, problem.Error())
+				}
+				if !strings.Contains(strings.Join(said, "\n"), tc.reason) {
+					t.Errorf("ValidateVersioned gives %q, want a refusal that says %q", said, tc.reason)
+				}
+			})
+		}
+	})
 }
