@@ -6,6 +6,7 @@
 {"id":"ST-BLD-DS02-SV","title":"appbuild.Verify","domain_service_id":"ST-BLD-DS02","file":"internal/appbuild/verify.go"}
 {"id":"ST-DLV-DS01-SV","title":"delivery.DeriveRequirements","domain_service_id":"ST-DLV-DS01","file":"internal/delivery/requirements.go"}
 {"id":"ST-DLV-DS02-SV","title":"delivery.CheckEnvironment","domain_service_id":"ST-DLV-DS02","file":"internal/delivery/environment.go"}
+{"id":"ST-DLV-DS03-SV","title":"migrationidentity.ComputeMigrationIdentity","domain_service_id":"ST-DLV-DS03","file":"internal/migrationidentity/migration_identity.go"}
 {"id":"ST-EXT-DS01-SV","title":"fill.Digest","domain_service_id":"ST-EXT-DS01","file":"internal/fill/digest.go"}
 {"id":"ST-EXT-DS02-SV","title":"fill.VerifySignOff","domain_service_id":"ST-EXT-DS02","file":"internal/fill/signoff.go"}
 {"id":"ST-GEN-DS01-SV","title":"compiler.ComponentDigest","domain_service_id":"ST-GEN-DS01","file":"internal/compiler/component_digest.go"}
