@@ -7,7 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -17,6 +19,9 @@ import (
 // test reads or copies the repository, and which can outlive the test (ST-STD-LOCAL-R05-T11).
 var noMaintenance = []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 
+// inv12 names the subtests that prove ST-BLD-INV12 in this file.
+const inv12 = "ST-BLD-INV12-T The source snapshot is the Git tree of the revision"
+
 func TestSourceTreeRejectsLinksAndMalformedEntries(t *testing.T) {
 	object := strings.Repeat("a", 40)
 	for _, entry := range []string{
@@ -25,15 +30,36 @@ func TestSourceTreeRejectsLinksAndMalformedEntries(t *testing.T) {
 		"100644 blob wrong\tfile\x00", "100644 blob " + object + "\tfile\x00\x00",
 		strings.Repeat("100644 blob "+object+"\tfile\x00", 2),
 	} {
-		if _, err := sourceTree([]byte(entry)); err == nil {
-			t.Fatal("invalid source tree was accepted")
-		}
+		t.Run(inv12+": tree entry "+strconv.Quote(entry), func(t *testing.T) {
+			if _, err := sourceTree([]byte(entry)); err == nil {
+				t.Fatal("invalid source tree was accepted")
+			}
+		})
+	}
+	// A link or a special file in the extracted snapshot is refused before it is compared with the tree.
+	for _, kind := range []string{"link", "fifo"} {
+		t.Run(inv12+": extracted "+kind, func(t *testing.T) {
+			root := t.TempDir()
+			put(t, root, "file", "hello\n")
+			var err error
+			if kind == "link" {
+				err = os.Symlink("file", filepath.Join(root, "other"))
+			} else {
+				err = syscall.Mkfifo(filepath.Join(root, "other"), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := inventory(root, maxFiles, maxBytes); err == nil {
+				t.Fatalf("the snapshot with a %s was accepted", kind)
+			}
+		})
 	}
 }
 
 func TestSourceArchiveMustMatchRawGitObjects(t *testing.T) {
 	for _, change := range []string{"none", "content", "mode", "missing", "extra"} {
-		t.Run(change, func(t *testing.T) {
+		t.Run(inv12+": "+change, func(t *testing.T) {
 			root := t.TempDir()
 			put(t, root, "file", "hello\n")
 			// This is Git's object name for the exact six-byte content.
@@ -68,7 +94,7 @@ func TestSourceArchiveMustMatchRawGitObjects(t *testing.T) {
 
 func TestGitExportAttributesCannotChangeSelectedSource(t *testing.T) {
 	for _, kind := range []string{"none", "committed omit", "local omit", "committed substitute"} {
-		t.Run(kind, func(t *testing.T) {
+		t.Run(inv12+": "+kind, func(t *testing.T) {
 			repo := t.TempDir()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
