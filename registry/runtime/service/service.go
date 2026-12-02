@@ -544,10 +544,12 @@ func checkDigests(ctx context.Context, db *sql.DB, release string, digests map[s
 // release that this release cannot accept (ST-SUP-RC01-OC28, decision on ST-SUP-Q252 (b)).
 var ErrMigrationLedger = errors.New("the ledger holds a migration of a later release that this release cannot accept")
 
-// checkAhead reads, as the runtime role, the ledger rows after release, the last migration of this release, in the
-// byte order of their names, as the migration job orders the ledger, and refuses each row of a migration that this
-// release does not hold (digests and release) unless the row has a compatible_with set and this release holds each
-// migration that the set names (ST-SUP-RC01-OC28). A row with no set, as a release before the sets wrote it or as a
+// checkAhead reads, as the runtime role, the ledger rows in the byte order of their names, as the migration job
+// orders the ledger, and refuses each row of a migration that this release does not hold (digests and release),
+// whatever its name, unless the row has a compatible_with set and this release holds each migration that the set
+// names (ST-SUP-RC01-OC28; security review sec-95 E1). A row that sorts before release is a row of a later release
+// or of another history too, such as a base migration that a later release added. With no digests (the parts of an
+// earlier generator), the release names only its last migration, so only the rows after it are checked. A row with no set, as a release before the sets wrote it or as a
 // ledger with no column compatible_with holds it, needs an exact match, so it refuses. The main case is a rollback:
 // an older release starts on a database after the contract step of a later release, whose schema it does not
 // satisfy (decision on ST-SUP-Q252 (b)). The refusal names the migrations only, no digest and no other value of the
@@ -582,7 +584,7 @@ WHERE attrelid = 'stego_schema.migrations'::pg_catalog.regclass AND attname = 'c
 			return fmt.Errorf("service: read the compatible_with sets of the migration ledger %s: %w", LedgerTable, err)
 		}
 		// Go compares strings byte by byte, the order of COLLATE "C" in which the migration job reads the ledger.
-		if r.name > release && !held[r.name] {
+		if !held[r.name] && (len(digests) > 0 || r.name > release) {
 			ahead = append(ahead, r)
 		}
 	}
@@ -595,8 +597,8 @@ WHERE attrelid = 'stego_schema.migrations'::pg_catalog.regclass AND attname = 'c
 		var set []string
 		switch {
 		case !r.set.Valid:
-			text, migration = fmt.Sprintf("the migration ledger %s holds the migration %s, which is after the last migration %s of this release and has no compatible_with set: "+
-				"a later release applied it, and this release cannot run on its schema", LedgerTable, cleanName(r.name), release), cleanName(r.name)
+			text, migration = fmt.Sprintf("the migration ledger %s holds the migration %s, which this release (last migration %s) does not hold and which has no compatible_with set: "+
+				"a later release applied it, or a build of another history, and this release cannot run on its schema", LedgerTable, cleanName(r.name), release), cleanName(r.name)
 		case json.Unmarshal([]byte(r.set.String), &set) != nil:
 			text, migration = fmt.Sprintf("the migration ledger %s holds the migration %s of a later release, whose compatible_with set this release cannot read", LedgerTable, cleanName(r.name)), cleanName(r.name)
 		default:

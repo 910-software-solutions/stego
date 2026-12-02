@@ -983,11 +983,51 @@ CREATE TABLE IF NOT EXISTS stego_schema.migrations (version text PRIMARY KEY, di
 			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, `{"x s3cret"}`)
 			refusedLater("a set that names a value that is not a migration name", expand, "not a migration name")
 
+			// A set with a NULL or an empty element, and a set that the check cannot read (two dimensions), refuse
+			// (security review sec-95 E2).
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, "{NULL}")
+			refusedLater("a set with a NULL element", expand, "not a migration name")
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, `{""}`)
+			refusedLater("a set with an empty element", expand, "not a migration name")
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, "{{001_initial,002_release}}")
+			refusedLater("a set of two dimensions", expand, "cannot read")
+
 			// A set within this release passes.
 			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, "{001_initial,002_release}")
 			if logs, err := start(); err != nil {
 				t.Fatalf("New with a row ahead whose set names migrations of this release gave %v:\n%s", err, logs)
 			}
+
+			// A row that this release does not hold and that sorts before its last migration, such as a base migration
+			// that a later release added, takes the same rule (security review sec-95 E1): no set refuses, the empty
+			// set passes.
+			const before = "001b_later_base"
+			admin("INSERT INTO stego_schema.migrations (version, digest) VALUES ($1, $2)", before, digest)
+			refusedLater("a row before the release with no set", before, "no compatible_with set")
+			admin("UPDATE stego_schema.migrations SET compatible_with = '{}' WHERE version = $1", before)
+			if logs, err := start(); err != nil {
+				t.Fatalf("New with a row before the release whose set is empty gave %v:\n%s", err, logs)
+			}
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", before, "{003_later_only}")
+			refusedLater("a row before the release whose set names a migration it does not hold", before, "003_later_only")
+
+			// A read that fails is an error of the check, not a pass and not ErrMigrationLedger (security review
+			// sec-95 E3).
+			closed, err := sql.Open("pgx", f.runtimeURL())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = closed.Close()
+			if err := checkAhead(ctx, closed, "002_release", declared.Migrations); err == nil || errors.Is(err, ErrMigrationLedger) ||
+				!strings.Contains(err.Error(), "read the migration ledger "+LedgerTable+" in the catalog") {
+				t.Errorf("the check of rows ahead on a closed pool gave %v, want an error of the catalog read that is not ErrMigrationLedger", err)
+			}
+			// A column compatible_with of another type fails the read of the sets, and the start.
+			admin("ALTER TABLE stego_schema.migrations ALTER COLUMN compatible_with TYPE text USING compatible_with::text")
+			if logs, err := start(); err == nil || errors.Is(err, ErrMigrationLedger) || !strings.Contains(err.Error(), "read the compatible_with sets") {
+				t.Errorf("New with a column compatible_with of another type gave %v, want an error of the read of the sets that is not ErrMigrationLedger:\n%s", err, logs)
+			}
+			admin("ALTER TABLE stego_schema.migrations ALTER COLUMN compatible_with TYPE pg_catalog.text[] USING compatible_with::pg_catalog.text[]")
 		})
 	})
 }
