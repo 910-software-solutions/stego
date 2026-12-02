@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -748,7 +749,10 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 			}
 		}
 	})
-	t.Run("ST-SUP-RC01-OC35-T01 A unique change refuses no write before contract, and its duplicates block the contract", func(t *testing.T) {
+	// invariantBase makes a database that the Site release before migrated, with the tenant list of tenant-a and
+	// tenant-b and the lease table, as the migration job of the runtime makes them (ST-SUP-RC01-OC35).
+	invariantBase := func(t *testing.T) (*pgx.ConnConfig, *sql.DB) {
+		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return uniquebase.Migrate(ctx, conn) }, "uniquebase_access.json")
 		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
@@ -769,31 +773,26 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		// Two sites of tenant-a hold the name alpha in the region eu, the key of the invariant site_name_eu; an alpha of
-		// tenant-a in the region us and an alpha of tenant-b are outside that key.
-		first, second, third := uuid.NewString(), uuid.NewString(), uuid.NewString()
-		for _, row := range []struct{ tenant, id, name, region string }{
-			{"tenant-a", first, "alpha", "eu"}, {"tenant-a", second, "alpha", "eu"}, {"tenant-a", uuid.NewString(), "alpha", "us"},
-			{"tenant-a", uuid.NewString(), "beta", "eu"}, {"tenant-b", uuid.NewString(), "alpha", "eu"},
-		} {
-			if code := write(t, db, row.tenant, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, $2, $3)`, row.id, row.name, row.region); code != "" {
-				t.Fatalf("the release before writes no site: %s", code)
-			}
+		return own, db
+	}
+	// ownerSession gives a session of the job pool as the owner role with the search path of the migration job.
+	ownerSession := func(t *testing.T, job *sql.DB) *sql.Conn {
+		t.Helper()
+		conn, err := job.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		const expand, contract, index, invariant = "step_0001_site-name-eu-unique_expand", "step_0002_site-name-eu-unique_contract",
-			"step_0002_site-name-eu-unique_contract_index_01", "site_name_eu"
-		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return invstep.Migrate(ctx, conn) }, "invstep_access.json")
-		if !ledgerHolds(t, db, expand) {
-			t.Fatalf("after the expand job the ledger does not hold %s", expand)
+		t.Cleanup(func() { _ = conn.Close() })
+		if _, err := conn.ExecContext(ctx, "SET ROLE "+pgx.Identifier{tenancy.OwnerRole}.Sanitize()+"; SET search_path = public, pg_temp"); err != nil {
+			t.Fatal(err)
 		}
-		if present, _ := indexState(t, db, invariant); present {
-			t.Error("the expand step built the unique index of the invariant")
-		}
-		// The release of the expand step writes a third alpha of tenant-a in eu: nothing refuses it before the contract.
-		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, third); code != "" {
-			t.Fatalf("a third alpha before the contract step is refused: %s", code)
-		}
-		// The backfill of the migration job, as the owner role under the lease of the change, counts the duplicate groups.
+		return conn
+	}
+	// countDuplicates runs the backfill of the release of the expand step as the migration job does, as the owner role
+	// under the lease of the change on its own session, in batches of two rows, and gives the counts it emitted as
+	// schema.backfill.duplicate_groups.
+	countDuplicates := func(t *testing.T, own *pgx.ConnConfig) []int64 {
+		t.Helper()
 		if len(invstep.BackfillDuplicates) != 1 || invstep.BackfillDuplicates[0].Change != "site-name-eu-unique" {
 			t.Fatalf("the release of the expand step has the duplicate counts %+v, want the one of site-name-eu-unique", invstep.BackfillDuplicates)
 		}
@@ -811,29 +810,72 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		}
 		job := stdlib.OpenDB(*own)
 		defer job.Close()
-		session := func() *sql.Conn {
-			conn, err := job.Conn(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := conn.ExecContext(ctx, "SET ROLE "+pgx.Identifier{tenancy.OwnerRole}.Sanitize()+"; SET search_path = public, pg_temp"); err != nil {
-				t.Fatal(err)
-			}
-			return conn
-		}
-		leaseConn, batchConn := session(), session()
-		defer leaseConn.Close()
-		defer batchConn.Close()
+		leaseConn, batchConn := ownerSession(t, job), ownerSession(t, job)
 		name := "stego.backfill." + count.Change
 		if err := lease.Declare(ctx, leaseConn, name); err != nil {
 			t.Fatal(err)
 		}
-		client, err := lease.New(leaseConn, name, "oc35-job", lease.Settings{})
+		client, err := lease.New(leaseConn, name, "invariant-job", lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := client.Hold(ctx, func(ctx context.Context, held *lease.Held) error { return backfill.Run(ctx, batchConn, held) }); err != nil {
 			t.Fatalf("the backfill of the duplicate count: %v", err)
+		}
+		_ = leaseConn.Close()
+		_ = batchConn.Close()
+		return seen.emitted()
+	}
+	// refusal runs the migration job of the release of the contract step and gives its refusal, which must name the
+	// change and hold none of the row values.
+	refusal := func(t *testing.T, conn *sql.Conn, values ...string) (string, error) {
+		t.Helper()
+		err := invstepc.Migrate(ctx, conn)
+		var refused interface{ Refusal() string }
+		if !errors.As(err, &refused) {
+			t.Fatalf("the contract step gives %v, want a refusal", err)
+		}
+		text := refused.Refusal()
+		if !strings.Contains(text, "site-name-eu-unique") {
+			t.Errorf("the refusal %q does not name the change", text)
+		}
+		for _, value := range values {
+			if strings.Contains(text, value) {
+				t.Errorf("the refusal %q holds the row value %s", text, value)
+			}
+		}
+		return text, err
+	}
+	const invariantExpandStep, invariantContract, invariantIndex, invariantName = "step_0001_site-name-eu-unique_expand", "step_0002_site-name-eu-unique_contract",
+		"step_0002_site-name-eu-unique_contract_index_01", "site_name_eu"
+
+	t.Run("ST-SUP-RC01-OC35-T01 A unique change refuses no write before contract, and its duplicates block the contract", func(t *testing.T) {
+		own, db := invariantBase(t)
+		// Two sites of tenant-a hold the name alpha in the region eu, the key of the invariant site_name_eu; an alpha of
+		// tenant-a in the region us, an alpha of tenant-b and the beta of tenant-a in eu and in us are outside that key.
+		first, second, third := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		for _, row := range []struct{ tenant, id, name, region string }{
+			{"tenant-a", first, "alpha", "eu"}, {"tenant-a", second, "alpha", "eu"}, {"tenant-a", uuid.NewString(), "alpha", "us"},
+			{"tenant-a", uuid.NewString(), "beta", "eu"}, {"tenant-a", uuid.NewString(), "beta", "us"}, {"tenant-b", uuid.NewString(), "alpha", "eu"},
+		} {
+			if code := write(t, db, row.tenant, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, $2, $3)`, row.id, row.name, row.region); code != "" {
+				t.Fatalf("the release before writes no site: %s", code)
+			}
+		}
+		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return invstep.Migrate(ctx, conn) }, "invstep_access.json")
+		if !ledgerHolds(t, db, invariantExpandStep) {
+			t.Fatalf("after the expand job the ledger does not hold %s", invariantExpandStep)
+		}
+		if present, _ := indexState(t, db, invariantName); present {
+			t.Error("the expand step built the unique index of the invariant")
+		}
+		// The release of the expand step writes a third alpha of tenant-a in eu: nothing refuses it before the contract.
+		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, third); code != "" {
+			t.Fatalf("a third alpha before the contract step is refused: %s", code)
+		}
+		// The backfill of the migration job counts the one duplicate group.
+		if got := countDuplicates(t, own); len(got) != 1 || got[0] != 1 {
+			t.Errorf("schema.backfill.duplicate_groups was emitted with %v, want one emission of 1", got)
 		}
 		var groups int64
 		var complete bool
@@ -843,37 +885,23 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		if groups != 1 || !complete {
 			t.Errorf("the checkpoint row holds %d duplicate groups and complete %v, want 1 and complete", groups, complete)
 		}
-		if got := seen.emitted(); len(got) != 1 || got[0] != 1 {
-			t.Errorf("schema.backfill.duplicate_groups was emitted with %v, want one emission of 1", got)
-		}
 		// The contract step refuses with the change and the count of the duplicate groups, and no row value; it writes no
 		// ledger row and builds no index.
-		conn := session()
-		defer conn.Close()
-		err = invstepc.Migrate(ctx, conn)
-		var refused interface{ Refusal() string }
-		if !errors.As(err, &refused) {
-			t.Fatalf("the contract over a duplicate group gives %v, want a refusal", err)
-		}
-		text := refused.Refusal()
-		for _, part := range []string{"site-name-eu-unique", "duplicate groups", ": 1;"} {
-			if !strings.Contains(text, part) {
-				t.Errorf("the refusal %q does not name %s", text, part)
-			}
-		}
-		for _, value := range []string{"alpha", "tenant-a", first, second, third} {
-			if strings.Contains(text, value) {
-				t.Errorf("the refusal %q holds the row value %s", text, value)
-			}
+		job := stdlib.OpenDB(*own)
+		defer job.Close()
+		conn := ownerSession(t, job)
+		text, err := refusal(t, conn, "alpha", "tenant-a", first, second, third)
+		if !strings.Contains(text, "duplicate groups of the key of the invariant in the rows of the listed tenants: 1;") {
+			t.Errorf("the refusal %q does not give the count 1 of the duplicate groups", text)
 		}
 		var named interface{ FaultClass() string }
 		if !errors.As(err, &named) || named.FaultClass() != "schema_change.unique_duplicates" {
 			t.Errorf("the refusal %v names no fault class schema_change.unique_duplicates", err)
 		}
-		if ledgerHolds(t, db, contract) || ledgerHolds(t, db, index) {
+		if ledgerHolds(t, db, invariantContract) || ledgerHolds(t, db, invariantIndex) {
 			t.Error("after the refusal the ledger holds the contract step")
 		}
-		if present, _ := indexState(t, db, invariant); present {
+		if present, _ := indexState(t, db, invariantName); present {
 			t.Error("after the refusal the unique index of the invariant is there")
 		}
 		// A person removes the duplicates; the contract step runs again and builds the unique index.
@@ -883,14 +911,14 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		if err := invstepc.Migrate(ctx, conn); err != nil {
 			t.Fatalf("the contract after the duplicates are gone: %v", err)
 		}
-		if present, valid := indexState(t, db, invariant); !present || !valid {
+		if present, valid := indexState(t, db, invariantName); !present || !valid {
 			t.Errorf("after the contract the unique index is present %v and valid %v", present, valid)
 		}
-		if !ledgerHolds(t, db, contract) || !ledgerHolds(t, db, index) {
+		if !ledgerHolds(t, db, invariantContract) || !ledgerHolds(t, db, invariantIndex) {
 			t.Error("after the contract the ledger does not hold the contract step and its index")
 		}
-		if code, constraint := keyed(t, db, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, uuid.NewString()); code != "23505" || constraint != invariant {
-			t.Errorf("after the contract a second alpha of tenant-a in eu gives %q on %q, want 23505 on %s", code, constraint, invariant)
+		if code, constraint := keyed(t, db, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'eu')`, uuid.NewString()); code != "23505" || constraint != invariantName {
+			t.Errorf("after the contract a second alpha of tenant-a in eu gives %q on %q, want 23505 on %s", code, constraint, invariantName)
 		}
 		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'alpha', 'us')`, uuid.NewString()); code != "" {
 			t.Errorf("a second alpha of tenant-a outside eu is refused: %s", code)
@@ -905,6 +933,53 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		defer reader.Close()
 		if err := manifest.Check(ctx, reader, owned(invstepc.SchemaManifest)); err != nil {
 			t.Errorf("after the contract the schema manifest of its release refuses the database: %v", err)
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC24-T02 The contract migration of a unique refuses while a duplicate group is left", func(t *testing.T) {
+		own, db := invariantBase(t)
+		// 100 sites of tenant-a in eu, of which two hold the name n7: one duplicate group.
+		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") SELECT gen_random_uuid(), 'n' || g, 'eu' FROM generate_series(1, 99) g`); code != "" {
+			t.Fatalf("the release before writes no sites: %s", code)
+		}
+		duplicate := uuid.NewString()
+		if code := write(t, db, "tenant-a", `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'n7', 'eu')`, duplicate); code != "" {
+			t.Fatalf("the release before writes no duplicate: %s", code)
+		}
+		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return invstep.Migrate(ctx, conn) }, "invstep_access.json")
+		job := stdlib.OpenDB(*own)
+		defer job.Close()
+		conn := ownerSession(t, job)
+		// Before its backfill completes, the contract step waits for it (ST-SUP-RC01-OC24).
+		before := catalog(t, db)
+		if text, _ := refusal(t, conn, "n7", "tenant-a", duplicate); !strings.Contains(text, "the backfill is not complete") {
+			t.Errorf("the contract before the backfill gives %q, want the wait for the backfill", text)
+		}
+		if got := countDuplicates(t, own); len(got) != 1 || got[0] != 1 {
+			t.Errorf("the backfill emitted the duplicate groups %v, want one emission of 1", got)
+		}
+		text, _ := refusal(t, conn, "n7", "tenant-a", duplicate)
+		if !strings.Contains(text, "duplicate groups of the key of the invariant in the rows of the listed tenants: 1;") {
+			t.Errorf("the refusal %q does not give the count 1 of the duplicate groups", text)
+		}
+		after := catalog(t, db)
+		if !slices.Equal(before, after) {
+			t.Errorf("the refused contract changed the catalog:\nbefore %v\nafter  %v", before, after)
+		}
+		if ledgerHolds(t, db, invariantContract) {
+			t.Error("after the refusal the ledger holds the contract step")
+		}
+		if _, err := db.Exec(`DELETE FROM public."sites" WHERE "id" = $1`, duplicate); err != nil {
+			t.Fatal(err)
+		}
+		if err := invstepc.Migrate(ctx, conn); err != nil {
+			t.Fatalf("the contract after the duplicate is gone: %v", err)
+		}
+		if !ledgerHolds(t, db, invariantContract) || !ledgerHolds(t, db, invariantIndex) {
+			t.Error("after the second run the ledger does not hold the contract step and its index")
+		}
+		if code, constraint := keyed(t, db, `INSERT INTO public."sites" ("id", "name", "region") VALUES ($1, 'n7', 'eu')`, uuid.NewString()); code != "23505" || constraint != invariantName {
+			t.Errorf("after the second run a second n7 gives %q on %q, want 23505 on %s", code, constraint, invariantName)
 		}
 	})
 }

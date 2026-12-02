@@ -572,6 +572,9 @@ func TestTables(t *testing.T) {
 		}
 		onSteps(t, "ST-SUP-RC01-OC35-T01")
 	})
+	t.Run("ST-SUP-RC01-OC24-T02 The contract migration of a unique refuses while a duplicate group is left", func(t *testing.T) {
+		onSteps(t, "ST-SUP-RC01-OC24-T02")
+	})
 	t.Run("ST-SUP-RC01-OC23-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC23-T01") })
 	t.Run("ST-SUP-RC01-OC25-T01 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC25-T01") })
 	t.Run("ST-SUP-RC01-OC23-T05 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC23-T05") })

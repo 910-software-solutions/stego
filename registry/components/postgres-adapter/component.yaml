@@ -92,7 +92,14 @@ name: postgres-adapter
 # FOR NO KEY UPDATE and then reads the sum (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19), each in the migration of the first
 # release of the table and in the schema manifest; it refuses every other kind, no_overlap too, naming the invariant and
 # the slot it belongs in (ST-SUP-RC01-OC20, decision ST-SUP-Q246).
-version: 6.41.0
+# Version 6.42.0 carries out the unique change of a declared invariant (ST-SUP-RC01-OC35): its expand step changes no
+# table and makes the checkpoint row of its backfill, whose batches (backfill_duplicates.go) count the duplicate groups
+# of the key of the invariant into that row and schema.backfill.duplicate_groups; its contract step refuses, with the
+# change and the count and no row value, while the backfill is not complete or a duplicate group is left, and then
+# builds the unique index of the invariant CONCURRENTLY in its own index migration (ST-SUP-RC01-OC24,
+# ST-SUP-RC01-OC38). The release of the expand step leaves the index out of its tables and its schema manifest. No
+# runtime change: the runtime library already writes and reports the duplicate groups of a backfill.
+version: 6.42.0
 stage: ga
 output_namespace: internal/storage
 

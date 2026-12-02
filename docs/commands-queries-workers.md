@@ -1672,7 +1672,11 @@ that a schema change of the declaration changes is refused too: declare it in
 a release with no change of that entity. The name of an invariant is no
 column, CHECK or foreign key name of a table it is on. Add an invariant to an entity that a
 release already holds only with a schema step: the release check refuses a
-new index or trigger on a table of the base.
+new index or trigger on a table of the base. For a `unique` invariant that
+step is the unique change of the invariant, from postgres-adapter 6.42.0
+(see [The unique change of a declared invariant](schema-changes.md#the-unique-change-of-a-declared-invariant)):
+the changes of its entity before that change's first step are then no
+refusal.
 
 ### Outage answers
 

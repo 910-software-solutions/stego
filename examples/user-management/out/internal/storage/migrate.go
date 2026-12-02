@@ -85,11 +85,20 @@ type Migration struct {
 // Index, for the contract step of a relax with the item searchable, is the
 // search index that the step drops, with Drop: the check is the running
 // releases alone while the index is there (ST-SUP-RC01-OC53).
+//
+// Unique, for the contract step of a unique change of a declared
+// invariant, tells that the check is the backfill of the change, complete
+// with no failed row, and the duplicate groups of Key, the quoted columns of
+// the key of the invariant, among the rows of the listed tenants that Where,
+// its condition, selects: one group refuses the step. The step changes no
+// schema; the index migration after it builds the unique index
+// (ST-SUP-RC01-OC35).
 type ContractStep struct {
 	Change, Schema, Table, Check, Definition, Trigger, Expand string
 	From, Old, New, TenantColumn, TenantSchema, Index         string
+	Key, Where                                                string
 	Statements                                                []ContractStatement
-	Drop, Seal                                                bool
+	Drop, Seal, Unique                                        bool
 }
 
 // ContractStatement is one statement of a contract step: SQL; When, a query
@@ -1213,6 +1222,9 @@ var (
 	backfillWait = contractWait{"schema_change.backfill_pending", "stego_schema.backfills", "the contract step waits for the backfill of its change: run the migration job of the release before until the backfill completes, then run the migration job again; the line migrate: the step is refused names the change and the rows left"}
 	reportsWait  = contractWait{"schema_change.release_reports", "stego_schema.releases", "the contract step finds no table of the release reports: run the migration job of the release of the expand step first; the line migrate: the step is refused names the change"}
 	releaseWait  = contractWait{"schema_change.release_before_running", "stego_schema.releases", "a release before the expand step still runs: stop it, then run the migration job again; the line migrate: the step is refused names the change and the releases"}
+	// The contract step of a unique change of a declared invariant waits while two rows hold one value of its key
+	// (ST-SUP-RC01-OC35).
+	duplicatesWait = contractWait{"schema_change.unique_duplicates", "stego_schema.backfills", "the contract step of a unique change waits while two or more rows of a tenant hold one value of the key of its invariant: find them with a GROUP BY of the key columns HAVING count(*) > 1 among the rows that the condition of the invariant selects, correct or remove them, then run the migration job again; the line migrate: the step is refused names the change and the count of the duplicate groups"}
 )
 
 func (r *contractRefusal) Error() string       { return r.text }
@@ -1265,6 +1277,9 @@ func checkContract(ctx context.Context, tx *sql.Tx, c ContractStep) (err error) 
 	}()
 	if c.Seal {
 		return checkSeal(ctx, tx, c, table)
+	}
+	if c.Unique {
+		return checkUnique(ctx, tx, c, table)
 	}
 	if c.Drop {
 		// A drop has no sync trigger and no backfill: while its old column or table is there, the check refuses
@@ -1413,12 +1428,65 @@ func checkSeal(ctx context.Context, tx *sql.Tx, c ContractStep, table string) er
 	return runningReleases(ctx, tx, c)
 }
 
+// checkUnique checks the contract step c of a unique change of a declared
+// invariant in tx (ST-SUP-RC01-OC35, ST-SUP-RC01-OC24): the backfill row of
+// the change must be complete with no failed row, and no two rows of a
+// tenant of the tenant list that the condition of the invariant selects may
+// hold one value of its key. A refusal gives the change and the count of the
+// duplicate groups, and no row value. A run before that passed this check
+// wrote the ledger row of the step, so a rerun after a failed index build
+// runs the index migration alone.
+func checkUnique(ctx context.Context, tx *sql.Tx, c ContractStep, table string) error {
+	where := ""
+	if c.Where != "" {
+		where = " WHERE " + c.Where
+	}
+	count := "SELECT pg_catalog.count(*) FROM (SELECT 1 FROM ONLY " + table + where + " GROUP BY " + c.Key + " HAVING pg_catalog.count(*) > 1) d"
+	var complete bool
+	var failed int64
+	err := tx.QueryRowContext(ctx, "SELECT b.completed_at IS NOT NULL, b.failed_rows FROM stego_schema.backfills b WHERE b.change_id = $1", c.Change).Scan(&complete, &failed)
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	state := ""
+	switch {
+	case !found:
+		state = "the backfill has no checkpoint row"
+	case failed > 0:
+		state = fmt.Sprintf("the backfill has %d failed rows", failed)
+	case !complete:
+		state = "the backfill is not complete"
+	}
+	groups, err := tenantCount(ctx, tx, c, count)
+	if state != "" {
+		known := "unknown"
+		if err == nil {
+			known = fmt.Sprint(groups)
+		}
+		return &contractRefusal{text: fmt.Sprintf("the contract step of the schema change %s waits for its backfill: %s; duplicate groups of the key of the invariant in the rows of the listed tenants: %s; run the migration job of the release of the expand step until the backfill completes", c.Change, state, known), wait: backfillWait}
+	}
+	if err != nil {
+		return err
+	}
+	if groups > 0 {
+		return &contractRefusal{text: fmt.Sprintf("the contract step of the schema change %s waits for its duplicates: duplicate groups of the key of the invariant in the rows of the listed tenants: %d; correct or remove the rows of each group, so that no two rows of a tenant hold one value of the key, then run the migration job again", c.Change, groups), wait: duplicatesWait}
+	}
+	return nil
+}
+
 // rowsLeft counts the rows of the table of c whose old column is set and
 // whose new column is empty: on an owned table, which has row-level security,
 // for each tenant of the tenant list in turn under its tenant setting.
 func rowsLeft(ctx context.Context, tx *sql.Tx, c ContractStep) (int64, error) {
 	table := quoteIdentifier(c.Schema) + "." + quoteIdentifier(c.Table)
-	count := "SELECT pg_catalog.count(*) FROM " + table + " WHERE " + c.Old + " IS NOT NULL AND " + c.New + " IS NULL"
+	return tenantCount(ctx, tx, c, "SELECT pg_catalog.count(*) FROM "+table+" WHERE "+c.Old+" IS NOT NULL AND "+c.New+" IS NULL")
+}
+
+// tenantCount runs the query count, which gives one count, on the table of
+// c: on an owned table, which has row-level security, for each tenant of the
+// tenant list in turn under its tenant setting, and gives the sum.
+func tenantCount(ctx context.Context, tx *sql.Tx, c ContractStep, count string) (int64, error) {
 	if c.TenantColumn == "" {
 		var n int64
 		err := tx.QueryRowContext(ctx, count).Scan(&n)

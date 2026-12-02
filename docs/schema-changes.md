@@ -315,9 +315,46 @@ those pods during the index migration.
 library, and names the version to deploy first. When you make a field of the
 base unique with no step, `stego compat` names the unique step to declare.
 
+A field and an invariant of the entity cannot have the same name.
+
+### The unique change of a declared invariant
+
 A `unique` change whose `field` names a declared invariant of kind `unique`
-is a different change, which generation does not build yet. A field and an
-invariant of the entity cannot have the same name.
+makes the invariant hold on a table with rows, from postgres-adapter 6.42.0
+(ST-SUP-RC01-OC35). It takes two releases:
+
+```yaml
+invariants:
+  - {name: site_name_eu, kind: unique, on: Site, by: [name], where: "region = 'eu'"}
+schema_changes:
+  - {id: site-name-eu-unique, kind: unique, entity: Site, field: site_name_eu}
+schema_history:
+  - {change: site-name-eu-unique, phase: expand}
+  # the next release adds:
+  - {change: site-name-eu-unique, phase: contract}
+```
+
+The expand step changes no table and refuses no write. Its migration job runs a
+backfill that counts the duplicate groups of the key of the invariant (rows of
+one tenant that the `where` selects and that hold one value of `by`), writes
+the count into the checkpoint row of the change in `stego_schema.backfills` and
+reports it as `schema.backfill.duplicate_groups`: counts only, never a value.
+
+The contract step checks, before it changes anything, that the backfill is
+complete and that no duplicate group is left in the tenants of the tenant
+list. While one is left it refuses with the fault class
+`schema_change.unique_duplicates`, the change and the count, and writes no
+ledger row: find the rows with a `GROUP BY` of the `by` columns `HAVING
+count(*) > 1`, correct or remove them, and run the migration job again. Then
+its index migration builds the unique index of the invariant, named by the
+invariant, `CONCURRENTLY`; a duplicate written in between stops that
+migration as for a unique step, and the job runs it again once it is gone.
+
+Limits: no other schema change of the entity may have a step at or after the
+first step of the unique change (declare it after the contract step), and the
+schema check of the release of the expand step does not know the new index, so
+its pods that restart after the contract step log a schema manifest fault
+(an alert, not a refusal) until the release of the contract step replaces them.
 
 ## Index steps
 

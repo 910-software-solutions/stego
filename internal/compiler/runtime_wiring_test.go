@@ -930,3 +930,58 @@ func TestRelateWiring(t *testing.T) {
 		}
 	})
 }
+
+func TestDuplicateCountWiring(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC35-T02 The wiring gives the migration job the duplicate count of each open unique change of a declared invariant, and none after its contract step", func(t *testing.T) {
+		invariants := []types.DeclaredInvariant{{Name: "site_name_eu", Kind: "unique", On: "Site", By: []string{"name"}, Where: "region = 'eu'"},
+			{Name: "site_code", Kind: "unique", On: "Site", By: []string{"code"}}}
+		entities := []types.Entity{{Name: "Site", Fields: []types.Field{{Name: "name", Type: "string"}, {Name: "code", Type: "string"}, {Name: "slug", Type: "string", Unique: true}}}}
+		changes := []types.SchemaChange{{ID: "site-name-eu-unique", Kind: "unique", Entity: "Site", Field: "site_name_eu"},
+			{ID: "site-code-unique", Kind: "unique", Entity: "Site", Field: "site_code"},
+			{ID: "site-slug-unique", Kind: "unique", Entity: "Site", Field: "slug"}}
+		svc := &types.ServiceDeclaration{Entities: entities, Invariants: invariants, SchemaChanges: changes,
+			SchemaHistory: []types.SchemaStep{{Change: "site-code-unique", Phase: "expand"}, {Change: "site-slug-unique", Phase: "expand"},
+				{Change: "site-name-eu-unique", Phase: "expand"}, {Change: "site-code-unique", Phase: "contract"}}}
+		// The unique of the field slug builds its index at expand and has no backfill (ST-GEN-Q48); site-code-unique is
+		// past its contract step; site-name-eu-unique alone is open.
+		if got := duplicateCounts(svc); !slices.Equal(got, []string{"site-name-eu-unique"}) {
+			t.Fatalf("the open unique changes of a declared invariant are %v, want site-name-eu-unique alone", got)
+		}
+		var data runtimeWiringData
+		data.schemaSteps(svc)
+		wiring, err := renderRuntimeWiring(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(wiring)
+		loop := strings.Index(text, "range svcstorage.BackfillDuplicates")
+		migrate := strings.Index(text, "return service.Migrate(ctx, settings, service.Migration{")
+		copies := strings.Index(text, "service.CopyBackfills(svcstorage.BackfillCopies, tenantSchema)")
+		if loop < 0 || copies < 0 || migrate < 0 || !(copies < loop && loop < migrate) {
+			t.Fatalf("the migration job of the wiring does not add the duplicate counts to its backfills after the copies and before the job runs:\n%s", text)
+		}
+		body := text[loop:migrate]
+		for _, want := range []string{"d.Step(tenantSchema)", "key, parts := d.Settings()",
+			"backfills = append(backfills, service.Backfill{Change: d.Change, Step: step, Table: d.Table,",
+			"Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause}})"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the duplicate count of the migration job does not hold %s:\n%s", want, body)
+			}
+		}
+		if !strings.Contains(text[migrate:], "Backfills: backfills,") {
+			t.Error("the migration job does not run the backfills it holds")
+		}
+		// After the contract step no backfill counts: the release of the contract step has no BackfillDuplicates.
+		svc.SchemaHistory = append(svc.SchemaHistory, types.SchemaStep{Change: "site-name-eu-unique", Phase: "contract"})
+		if got := duplicateCounts(svc); len(got) != 0 {
+			t.Errorf("after the contract steps the open unique changes are %v, want none", got)
+		}
+		none, err := renderRuntimeWiring(runtimeWiringData{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(none), "BackfillDuplicates") {
+			t.Error("the wiring of a service with no open unique change of a declared invariant names BackfillDuplicates")
+		}
+	})
+}
