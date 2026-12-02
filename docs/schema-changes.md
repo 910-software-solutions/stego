@@ -315,9 +315,61 @@ those pods during the index migration.
 library, and names the version to deploy first. When you make a field of the
 base unique with no step, `stego compat` names the unique step to declare.
 
+A field and an invariant of the entity cannot have the same name.
+
+### The unique change of a declared invariant
+
 A `unique` change whose `field` names a declared invariant of kind `unique`
-is a different change, which generation does not build yet. A field and an
-invariant of the entity cannot have the same name.
+makes the invariant hold on a table with rows, from postgres-adapter 6.42.0
+(ST-SUP-RC01-OC35). It takes two releases:
+
+```yaml
+invariants:
+  - {name: site_name_eu, kind: unique, on: Site, by: [name], where: "region = 'eu'"}
+schema_changes:
+  - {id: site-name-eu-unique, kind: unique, entity: Site, field: site_name_eu}
+schema_history:
+  - {change: site-name-eu-unique, phase: expand}
+  # the next release adds:
+  - {change: site-name-eu-unique, phase: contract}
+```
+
+The expand step changes no table and refuses no write. Its index migration
+builds a plain lookup index of the tenant column and the `by` columns,
+`<invariant>_dups`, `CONCURRENTLY`: it has no `where` and is not unique, so the
+schema check of the release before, which still runs, accepts it. Its
+migration job then runs a backfill that counts the duplicate groups of the key
+of the invariant (rows of one tenant that the `where` selects and that hold one
+value of `by`), writes the count into the checkpoint row of the change in
+`stego_schema.backfills` and reports it as `schema.backfill.duplicate_groups`:
+counts only, never a value. Each batch finds the rows of a key through the
+lookup index, so a batch costs about the same on a large tenant as on a small
+one (about 40 ms for 1000 rows of a tenant of 500 000 rows, against about
+0.8 s with no index), and a batch slower than 1 s halves the next one.
+
+The contract step checks, before it changes anything, that the backfill is
+complete and that no duplicate group is left in the tenants of the tenant
+list. While one is left it refuses with the fault class
+`schema_change.unique_duplicates`, the change and the count, and writes no
+ledger row: find the rows with a `GROUP BY` of the `by` columns `HAVING
+count(*) > 1`, correct or remove them, and run the migration job again. The
+count reads the rows of each listed tenant under the long statement timeout of
+1 h. Then its index migration builds the unique index of the invariant, named
+by the invariant, `CONCURRENTLY`, and drops the lookup index `CONCURRENTLY`
+before it writes its ledger row, so the table keeps the unique index alone. A
+duplicate written in between stops that migration as for a unique step: the
+invalid index is dropped at once, no index and no ledger row of the index
+migration stay, and the job builds it once the duplicate is gone. When the
+rows of the listed tenants hold no duplicate group and the build still meets
+one, the rows are of a tenant that the tenant list `stego_tenants` does not
+hold, which the count under row-level security does not read: the refusal
+says so; provision that tenant and correct its rows, or remove them.
+
+Limits: no other schema change of the entity may have a step at or after the
+first step of the unique change (declare it after the contract step), and the
+schema check of the release of the expand step does not know the new index, so
+its pods that restart after the contract step log a schema manifest fault
+(an alert, not a refusal) until the release of the contract step replaces them.
 
 ## Index steps
 

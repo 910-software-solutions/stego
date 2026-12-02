@@ -701,6 +701,28 @@ func uniqueHead(ns, tenancyNS string) gen.Context {
 	return ctx
 }
 
+// siteInvariant is the declared invariant of kind unique of the unique change of ST-SUP-RC01-OC35: the name of a
+// site is unique among the sites of a tenant in the region eu.
+var siteInvariant = types.DeclaredInvariant{Name: "site_name_eu", Kind: "unique", On: "Site", By: []string{"name"}, Where: "region = 'eu'"}
+
+// invariantExpand is uniqueBase with the invariant site_name_eu and its unique change site-name-eu-unique at expand,
+// whose backfill counts the duplicate groups of the key (ST-SUP-RC01-OC35).
+func invariantExpand(ns, tenancyNS string) gen.Context {
+	ctx := uniqueBase(ns, tenancyNS)
+	ctx.Invariants = []types.DeclaredInvariant{siteInvariant}
+	ctx.SchemaChanges = []types.SchemaChange{{ID: "site-name-eu-unique", Kind: "unique", Entity: "Site", Field: siteInvariant.Name}}
+	ctx.SchemaHistory = []types.SchemaStep{{Change: "site-name-eu-unique", Phase: "expand"}}
+	return ctx
+}
+
+// invariantContract is invariantExpand with the contract step of site-name-eu-unique, which builds the unique index
+// of the invariant (ST-SUP-RC01-OC35).
+func invariantContract(ns, tenancyNS string) gen.Context {
+	ctx := invariantExpand(ns, tenancyNS)
+	ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "site-name-eu-unique", Phase: "contract"})
+	return ctx
+}
+
 func TestUniqueOfFieldStep(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC38-T09 A unique of a field builds the unique index of the field in its index migration at expand, and has no contract step", func(t *testing.T) {
 		migrations := func(ctx gen.Context) map[string]string {

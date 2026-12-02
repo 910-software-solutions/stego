@@ -350,12 +350,19 @@ type Context struct {
 // A seal is undone by giving the field its sensitivity From in its clear column, and for From secret the mark of a
 // secret that an older generator stored in clear (types.Field.ClearStored, ST-SUP-RC01-OC49).
 // An index is undone by taking the change off SchemaChanges, so its field has no prefix index (PrefixIndexed).
+// A unique change of a declared invariant (types.SchemaChange.UniqueOfInvariant) builds its unique index at its
+// contract step, so its invariant is in the shape only after that step: until then it is undone by taking the
+// invariant off Invariants, also in the context of the whole history while the change is at expand
+// (ST-SUP-RC01-OC35).
 // AtSchemaStep refuses a change of another kind, and a change with no step.
 func (c Context) AtSchemaStep(steps int) (Context, error) {
-	first := map[string]int{}
+	first, contract := map[string]int{}, map[string]int{}
 	for i, step := range c.SchemaHistory {
 		if _, seen := first[step.Change]; !seen {
 			first[step.Change] = i
+		}
+		if step.Phase == "contract" {
+			contract[step.Change] = i
 		}
 	}
 	var undo []types.SchemaChange
@@ -364,8 +371,16 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 		if !stepped {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
-		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) {
+		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
+		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
+		}
+		if invariant {
+			// The unique index of the invariant comes at the contract step (ST-SUP-RC01-OC35).
+			if at, contracted := contract[change.ID]; !contracted || at >= steps {
+				undo = append(undo, change)
+			}
+			continue
 		}
 		// A relate changes no table: the stored shape is the same before and after its step (decision ST-SUP-Q212 (a)).
 		if at >= steps && change.Kind != "relate" {
@@ -390,6 +405,11 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 	sort.SliceStable(undo, func(i, j int) bool { return first[undo[i].ID] > first[undo[j].ID] })
 	for _, change := range undo {
 		if change.Kind == "index" {
+			continue
+		}
+		if change.UniqueOfInvariant(c.Entities, c.Invariants) {
+			// A unique change of a declared invariant is undone by taking the invariant off the shape (ST-SUP-RC01-OC35).
+			shaped.Invariants = slices.DeleteFunc(slices.Clone(shaped.Invariants), func(i types.DeclaredInvariant) bool { return i.Name == change.Field })
 			continue
 		}
 		if change.Kind == "drop" && change.Field == "" {
