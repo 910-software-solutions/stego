@@ -66,8 +66,14 @@ func WritePipeline(service, provider string, pins PipelinePins) (Pipeline, error
 	if !serviceLabel.MatchString(service) {
 		return Pipeline{}, fmt.Errorf("the service name %q is not a DNS label", service)
 	}
-	if !pinned(pins.Pipeline) || !pinned(pins.Checks) {
-		return Pipeline{}, fmt.Errorf("the ci-pipeline pins of %s are not each pinned by a full commit or a sha256 digest", provider)
+	if provider != GitHubActions && provider != Konflux {
+		return Pipeline{}, fmt.Errorf("the CI provider %q is not %s or %s", provider, GitHubActions, Konflux)
+	}
+	// Each pin is of the kind the provider takes: a full commit on the hosted CI provider, a sha256 digest on
+	// Konflux (security review sec-93 C1).
+	if !pinnedFor(provider, pins.Pipeline) || !pinnedFor(provider, pins.Checks) {
+		kind := map[string]string{GitHubActions: "a full 40-character commit", Konflux: "a sha256 digest"}[provider]
+		return Pipeline{}, fmt.Errorf("the ci-pipeline pins of %s are not each pinned by %s", provider, kind)
 	}
 	if !signerText.MatchString(pins.Signer) {
 		return Pipeline{}, fmt.Errorf("the trusted signer of %s is not one line with no expression", provider)
@@ -221,7 +227,7 @@ func LoadPipeline(provider string, data []byte) (Pipeline, error) {
 			return Pipeline{}, fmt.Errorf("the release job does not publish")
 		}
 		for _, job := range []githubJob{check, release} {
-			if !pinned(job.Uses) || !pinned(job.With.StegoChecks) || job.Uses != release.Uses || job.With.StegoChecks != release.With.StegoChecks || !signerText.MatchString(job.With.TrustedSigner) ||
+			if !pinnedFor(GitHubActions, job.Uses) || !pinnedFor(GitHubActions, job.With.StegoChecks) || job.Uses != release.Uses || job.With.StegoChecks != release.With.StegoChecks || !signerText.MatchString(job.With.TrustedSigner) ||
 				job.With.TrustedSigner != release.With.TrustedSigner {
 				// Both jobs pass the one trusted signer of the registry, so the check job cannot verify against another
 				// (security review sec-87 W2, ST-DLV-INV04).

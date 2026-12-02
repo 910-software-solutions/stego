@@ -27,6 +27,16 @@ var (
 	}
 )
 
+// expressionLocations are references whose location holds '$', '{' or '}', so an expression that the CI provider
+// evaluates, such as ${{ ... }}; each is refused at a commit and at a digest (security review sec-93 C1).
+var expressionLocations = []string{
+	"example/${{github.event.head_commit.message}}/.github/workflows/stego.yml@" + fullCommit,
+	"quay.io/example/${{secrets.TOKEN}}@" + fullDigest,
+	"example/$platform/stego.yml@" + fullCommit,
+	"example/{platform/stego.yml@" + fullCommit,
+	"example/platform}/stego.yml@" + fullDigest,
+}
+
 const (
 	workflowLocation = "example/platform/.github/workflows/stego.yml"
 	bundleLocation   = "quay.io/example/platform/stego-checks-bundle"
@@ -48,7 +58,7 @@ func TestPinnedReference(t *testing.T) {
 			}
 		}
 		// A reference with no pin at all, or with no location before its pin, is not pinned either.
-		for _, reference := range []string{workflowLocation, workflowLocation + ":latest", "@" + fullCommit, "a b@" + fullCommit} {
+		for _, reference := range append([]string{workflowLocation, workflowLocation + ":latest", "@" + fullCommit, "a b@" + fullCommit}, expressionLocations...) {
 			if pinned(reference) {
 				t.Errorf("the reference %q is pinned", reference)
 			}
@@ -86,7 +96,7 @@ func TestPinnedReference(t *testing.T) {
 			}
 		}
 		// A reference with no '@' names no pin, and one with no location before its pin is refused as well.
-		for _, reference := range []string{workflowLocation, "@" + fullCommit, "a b@" + fullCommit} {
+		for _, reference := range append([]string{workflowLocation, "@" + fullCommit, "a b@" + fullCommit}, expressionLocations...) {
 			if _, err := ParsePinnedReference(reference); err == nil {
 				t.Errorf("the reference %q is accepted", reference)
 			}

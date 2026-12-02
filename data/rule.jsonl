@@ -178,7 +178,7 @@
 {"id":"ST-GEN-INV31-RL","title":"compiler.validateSlotNames","invariant_id":"ST-GEN-INV31","file":"internal/compiler/validate.go"}
 {"id":"ST-GEN-INV32-RL","title":"compiler.validateComponentConfig","invariant_id":"ST-GEN-INV32","file":"internal/compiler/config.go"}
 {"id":"ST-GEN-INV33-RL","title":"compiler.validateBaseSchema","invariant_id":"ST-GEN-INV33","file":"internal/compiler/base_compat.go"}
-{"id":"ST-GEN-INV36-RL","title":"compiler.StepLedgerRule","invariant_id":"ST-GEN-INV36","file":"internal/compiler/base_compat.go"}
+{"id":"ST-GEN-INV36-RL","title":"compiler.ledgerVersionFaults","invariant_id":"ST-GEN-INV36","file":"internal/compiler/base_compat.go"}
 {"id":"ST-GEN-INV37-RL","title":"compiler.validateSelectedComponents","invariant_id":"ST-GEN-INV37","file":"internal/compiler/selection.go"}
 {"id":"ST-GEN-INV38-RL","title":"compiler.MigrationBodyFaults","invariant_id":"ST-GEN-INV38","file":"internal/compiler/base_compat.go"}
 {"id":"ST-GEN-INV39-RL","title":"compiler.eventFieldFaults","invariant_id":"ST-GEN-INV39","file":"internal/compiler/event_fields.go"}

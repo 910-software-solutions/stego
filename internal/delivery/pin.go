@@ -19,8 +19,10 @@ var (
 	commitPin = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// digestPin is a sha256 OCI digest: sha256: and 64 lower-case hexadecimal characters.
 	digestPin = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	// pinLocation is the location before the pin: printable characters with no space and no '@'.
-	pinLocation = regexp.MustCompile(`^[\x21-\x3f\x41-\x7e]{1,512}$`)
+	// pinLocation is the location before the pin: printable characters with no space, no '@' and no '$', '{' or
+	// '}', so that no location holds an expression that the CI provider evaluates, such as ${{ ... }} (as
+	// signerText, ST-DLV-Q16 (A)).
+	pinLocation = regexp.MustCompile(`^[\x21-\x23\x25-\x3f\x41-\x7a\x7c\x7e]{1,512}$`)
 )
 
 // ParsePinnedReference reads a reference written as <location>@<pin> and refuses it, with a reason that names the
@@ -56,4 +58,21 @@ func pinned(reference string) bool {
 func pinnedByDigest(reference string) bool {
 	ref, err := ParsePinnedReference(reference)
 	return err == nil && ref.ByDigest()
+}
+
+// pinnedFor tells if a pipeline reference is pinned by the kind of pin that the CI provider takes: a full commit
+// on the hosted CI provider, whose uses and checks name a repository at a commit, and a sha256 digest on Konflux,
+// whose bundles are OCI artifacts. Any other provider takes no pin.
+func pinnedFor(provider, reference string) bool {
+	ref, err := ParsePinnedReference(reference)
+	if err != nil {
+		return false
+	}
+	switch provider {
+	case GitHubActions:
+		return commitPin.MatchString(ref.Pin)
+	case Konflux:
+		return ref.ByDigest()
+	}
+	return false
 }
