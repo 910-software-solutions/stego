@@ -342,6 +342,7 @@
 {"source_id":"ST-DIS-TOOL01","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-DLV-CH01","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-DLV-CH02","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-DLV-CH03","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-DLV-CMD01-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-CMD02-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-CMD03-H","target_id":"ST-PAT-GO-CODE-SL01"}
@@ -349,6 +350,7 @@
 {"source_id":"ST-DLV-CMD05-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-DS01-SV","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-DS02-SV","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-DLV-DS03-SV","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-EN01-DM","target_id":"ST-PAT-GO-CODE-SL02"}
 {"source_id":"ST-DLV-EN01-TB","target_id":"ST-PAT-GO-CODE-SL02"}
 {"source_id":"ST-DLV-EN02-DM","target_id":"ST-PAT-GO-CODE-SL02"}

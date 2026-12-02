@@ -119,6 +119,8 @@ func main() {
 		err = runFleet(os.Args[2:])
 	case "env":
 		err = runEnv(os.Args[2:])
+	case "migration":
+		err = runMigration(os.Args[2:], os.Stdout, os.Stderr)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", cmd)
 		printUsage()
@@ -177,6 +179,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Delivery:")
 	fmt.Fprintln(os.Stderr, "  env check       Check an environment file against the platform requirements")
+	fmt.Fprintln(os.Stderr, "  migration identity  Print the digest of all that the migration job of the release does")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Other:")
 	fmt.Fprintln(os.Stderr, "  version         Print version")
