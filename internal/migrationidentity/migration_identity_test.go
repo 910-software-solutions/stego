@@ -1,4 +1,4 @@
-package delivery
+package migrationidentity
 
 import (
 	"go/ast"

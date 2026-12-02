@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/910-software-solutions/stego/internal/delivery"
+	"github.com/910-software-solutions/stego/internal/migrationidentity"
 )
 
 // migrationUsage is the usage of stego migration identity (ST-DLV-CLI03).
@@ -51,7 +51,7 @@ func runMigration(args []string, stdout, stderr io.Writer) error {
 	if fs.NArg() == 1 {
 		dir = fs.Arg(0)
 	}
-	id, err := delivery.ComputeMigrationIdentity(os.DirFS(dir))
+	id, err := migrationidentity.ComputeMigrationIdentity(os.DirFS(dir))
 	if err != nil {
 		return exitStatus{code: 1, reason: "migration identity: " + err.Error()}
 	}

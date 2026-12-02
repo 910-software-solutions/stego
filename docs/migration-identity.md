@@ -51,7 +51,7 @@ keeps code out of what runs at the start.
   does not run them. A type of a generated package in a func signature (the `afterSlots` parameter of `parts`) runs
   no code of that package unless the func selects on the parameter: `Migrate` passes nil.
 - **Fields of `service.Parts` and `service.WorkerParts` that the job does not read** (`partsNotRead`,
-  `workerPartsNotRead` in `internal/delivery/migration_identity.go`), when their value has no call. The lists hold
+  `workerPartsNotRead` in `internal/migrationidentity/migration_identity.go`), when their value has no call. The lists hold
   for the runtime library versions in `partsClassifiedFor` (version and `go.sum` hash); for any other runtime library
   no field is left out. A test fails when the runtime library adds a field that is in neither list (ST-DLV-DS03-T06),
   and when the generator pins a runtime library that the lists were not checked against (ST-DLV-DS03-T09).

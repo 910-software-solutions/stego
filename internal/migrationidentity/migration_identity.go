@@ -1,4 +1,6 @@
-package delivery
+// Package migrationidentity computes the migration identity of a release (ST-DLV-DS03): one SHA-256 digest of all that
+// the migration job of the release does, computed from the files of the service project alone.
+package migrationidentity
 
 import (
 	"bytes"
