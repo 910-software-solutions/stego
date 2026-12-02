@@ -14,8 +14,8 @@ stego migration identity --parts api        # "<sha256> <part>" per part, then t
 Accept as an identity only an exit status of 0 and a last line of exactly 64 lower-case hex digits
 (`^[0-9a-f]{64}$`); treat everything else, an empty output included, as "run the job". It reads the files of the
 project and changes none. Exit 1: the project has no migration job, its inputs cannot be read or covered (no
-`out/internal/stegoruntime`, a runtime library that `go.mod` replaces or that `go.sum` does not hash, a module of the
-runtime library replaced by a folder, a generated file that does not parse, a `//go:embed` or `//go:linkname`
+`out/internal/stegoruntime`, a runtime library that `go.mod` replaces or that `go.sum` does not hash, a module of a
+`module` part replaced by a folder, a generated file or a hand-written Go file that is not a regular file, a generated file that does not parse, a `//go:embed` or `//go:linkname`
 directive, `import "C"` or a non-Go source in `out/` or the wiring), or standard output cannot be written. Exit 2: a
 usage error, and `-h` or `--help` of `migration identity`, which print the usage on standard error and nothing on
 standard output. Treat each failure as "run the job".
@@ -25,11 +25,11 @@ standard output. Treat each failure as "run the job".
 | Part | What it holds | Why |
 | --- | --- | --- |
 | `runtime <module>` | the version of `registry/runtime` that `go.mod` requires and its `go.sum` hash | the steps of the job, the migration texts of the outbox, audit, idempotency, tenant, inbox and authorization tables, the schema manifest check, the release identity row |
-| `module <path>` | for each module that the runtime library requires directly (pgx, authzed-go, spicedb, gRPC, ...) and that `go.mod` requires: the selected version, its `go.sum` hash and its replacement | the driver that runs the migration texts, the SpiceDB client and schema compiler that write and read back the schema; a fill can raise them with no runtime change |
-| `decl out <name>` | each declaration of the generated `main` that the mode `migrate` runs: what `main` reaches, each `func init` (named by its file and place, so two of one text are two parts) and each package-level var whose value has a call, with no comment | the start of the mode before `Migrate` |
-| `decl out/internal/stegoruntime <name>` | each declaration of the runtime wiring that `Migrate` reaches, each `func init` and each var whose value has a call: roles, grants, tenant schema, seal leases, the `parts` func, ... | the `service.Migration` value and the parts that the job checks |
-| `decl <package> <name>` | each `func init` and each var whose value has a call, with what they reach, of every other generated package that `main` or the wiring imports, directly or not | Go runs them before `main` in every mode |
-| `file <path>` | each file of each generated package that one of those declarations names (a method called on a parameter of its type included), that such a package imports, or that a part imports with the dot name, with sub-folders of no Go file (`migrations/`), and every file of its folder tree when it uses `//go:embed`; CR LF read as LF | the ledger (migration names, bodies, `compatible_with` sets, contract steps), `SchemaRelease`, the schema manifest, backfills, the SpiceDB schema text and definitions, the audit, outbox, tenancy and inbox packages, worker names and leases |
+| `module <path>` | for each module that the runtime library requires directly (pgx, authzed-go, spicedb, gRPC, ...) and that `go.mod` requires: the selected version, its `go.sum` hash and its replacement; for a runtime library that is not in `partsClassifiedFor`, each module that `go.mod` requires but the project's own modules (a path under the project's module path, such as erp-demo's `api/domain` that `go.mod` replaces with `./domain`) | the driver that runs the migration texts, the SpiceDB client and schema compiler that write and read back the schema; a fill can raise them with no runtime change; another runtime library may require other modules |
+| `decl out <name>` | each declaration of the generated `main` that the mode `migrate` runs: what `main` reaches, each `func init` (named by its file and place, so two of one text are two parts) and each package-level var whose value has a call or a receive, with all that they reach (`run` included), with no comment | the start of the mode before `Migrate` |
+| `decl out/internal/stegoruntime <name>` | each declaration of the runtime wiring that `Migrate` reaches, each `func init` and each var whose value has a call or a receive: roles, grants, tenant schema, seal leases, the `parts` func, ... | the `service.Migration` value and the parts that the job checks |
+| `decl <package> <name>` | each `func init` and each var whose value has a call or a receive, with what they reach, of every other generated package that `main` or the wiring imports, directly, through another generated package or through a hand-written package (a fill or a domain package that imports `out/probes`, say) | Go runs them before `main` in every mode |
+| `file <path>` | each file of each generated package that one of those declarations names (the package of the type of a parameter that the func uses: a method called on it, a copy, an interface, a generic func, `fmt`), that such a package imports, or that a part imports with the dot name, with sub-folders of no Go file (`migrations/`), and every file of its folder tree when it uses `//go:embed`; CR LF read as LF | the ledger (migration names, bodies, `compatible_with` sets, contract steps), `SchemaRelease`, the schema manifest, backfills, the SpiceDB schema text and definitions, the audit, outbox, tenancy and inbox packages, worker names and leases |
 
 So it changes with a new or changed migration, the SpiceDB schema, the release identity row (`Parts.Release` and the
 workers digest), the roles, grants, leases and backfills, the runtime library and its modules, and any generated code
@@ -47,9 +47,16 @@ keeps code out of what runs at the start.
   `out/internal/*`) and because **fills must not change process or runtime-library state at init**: no `os.Setenv`, no
   change of an exported var of the runtime library, of `slog`'s default logger, of `http.DefaultTransport` or of a
   `database/sql` driver. A fill that does so needs a run of the job on each change.
+  The import lines of hand-written packages are read: a generated package that a fill imports (directly or through
+  a domain package) has its `func init` and var initializers in the identity. Build constraints are not read (a
+  file that the build leaves out only adds packages). An import of a folder that the project does not hold (a
+  package of another module under the module path, an import of a file that the build leaves out) and a file whose
+  imports do not parse are skipped: the build compiles neither, so none of their code runs. A hand-written Go file
+  that is not a regular file is refused.
 - **Declarations that the mode `migrate` does not run** (routes of the wiring, `run`, `DeclarationVersion`): the job
-  does not run them. A type of a generated package in a func signature (the `afterSlots` parameter of `parts`) runs
-  no code of that package unless the func selects on the parameter: `Migrate` passes nil.
+  does not run them, unless a `func init` or a var initializer reaches them. A type of a generated package in a func
+  signature (the `afterSlots` parameter of `parts`) runs no code of that package unless the func uses the parameter:
+  `Migrate` passes nil.
 - **Fields of `service.Parts` and `service.WorkerParts` that the job does not read** (`partsNotRead`,
   `workerPartsNotRead` in `internal/migrationidentity/migration_identity.go`), when their value has no call. The lists hold
   for the runtime library versions in `partsClassifiedFor` (version and `go.sum` hash); for any other runtime library
@@ -59,7 +66,11 @@ keeps code out of what runs at the start.
   environment. A new database, a restored database, another SpiceDB or a change of the migration settings needs a run
   of the job whatever the identity.
 - **Other modules of `go.mod`** that the runtime library does not require directly, and `vendor/` and `go.work`,
-  which the generated Containerfile does not use (`GOWORK=off`, `-mod=readonly`).
+  which the generated Containerfile does not use (`GOWORK=off`, `-mod=readonly`). This holds only for a runtime
+  library in `partsClassifiedFor`; for any other each module of `go.mod` is a part, and a project that replaces one
+  of them with a folder is refused. The project's own modules (a path under its module path, such as a domain
+  module that `go.mod` replaces with `./domain`) are never parts: the runtime library cannot require them, and
+  their code is hand-written.
 
 ## What a skipped job does not do
 
