@@ -978,12 +978,15 @@ func TestArchitectureValidation(t *testing.T) {
 		if err := ValidateArchitecture(data); err != nil {
 			t.Fatalf("the derived model is not valid: %v", err)
 		}
+		current := fmt.Sprintf(`"schema_version": %d,`, ArchitectureSchemaVersion)
 		for _, tc := range []struct{ name, from, to, want string }{
 			{"no layer", `"layer": "handler",`, ``, "layer"},
 			{"a bad side", `"side": "inbound"`, `"side": "left"`, "side"},
 			{"no phase", `"phase": "before_store",`, ``, "phase"},
 			{"an empty aspect with no reason", `"reason": "No component of the active set states a platform need or an environment variable."`, `"x": 1`, "platform_edges"},
-			{"an extra field", `"schema_version": 2,`, `"schema_version": 2, "notes": "hand-written",`, "notes"},
+			{"an extra field", current, current + ` "notes": "hand-written",`, "notes"},
+			{"a rule source of free text", `"rule": "ST-`, `"rule": "a hand-written note`, "the rule of a source"},
+			{"a default source of free text", `"default": "ST-`, `"default": "a hand-written note`, "the default of a source"},
 			{"a dangling ID", `"offered_by": "component:rest-api"`, `"offered_by": "component:gone"`, "component:gone"},
 			{"a step out of order", `"n": 2,`, `"n": 3,`, "numbered"},
 		} {
