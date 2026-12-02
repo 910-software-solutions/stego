@@ -68,7 +68,9 @@ func DetectDrift(projectDir, outDir string) (*DriftResult, error) {
 		return nil, fmt.Errorf("the record .stego/state.yaml is broken, so no generated file can be trusted as current: %w", err)
 	}
 	if state.LastApplied == nil {
-		return nil, fmt.Errorf("no state file found — run 'stego apply' first")
+		// The file is there and records no apply: a record cut after its first lines, or emptied, is broken, not
+		// missing (ST-GEN-UC09-R04).
+		return nil, fmt.Errorf("the record .stego/state.yaml is broken, so no generated file can be trusted as current: it records no apply")
 	}
 
 	result := &DriftResult{}

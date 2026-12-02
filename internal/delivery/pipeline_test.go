@@ -15,13 +15,13 @@ import (
 var (
 	firstPins = map[string]PipelinePins{
 		GitHubActions: {Pipeline: "platform/pipelines/.github/workflows/stego.yml@" + strings.Repeat("a1", 20),
-			Checks: "ghcr.io/platform/stego-checks@sha256:" + strings.Repeat("b2", 32), Signer: "https://github.com/platform/pipelines/.github/workflows/stego.yml@refs/heads/main"},
+			Checks: "platform/stego-checks@" + strings.Repeat("b2", 20), Signer: "https://github.com/platform/pipelines/.github/workflows/stego.yml@refs/heads/main"},
 		Konflux: {Pipeline: "quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:" + strings.Repeat("c3", 32),
 			Checks: "quay.io/platform/stego-checks-bundle@sha256:" + strings.Repeat("d4", 32), Signer: "k8s://openshift-pipelines/signing-secrets"},
 	}
 	secondPins = map[string]PipelinePins{
 		GitHubActions: {Pipeline: "platform/pipelines-v2/.github/workflows/stego.yml@" + strings.Repeat("e5", 20),
-			Checks: "ghcr.io/platform/stego-checks-v2@sha256:" + strings.Repeat("f6", 32), Signer: "https://github.com/platform-v2/release/.github/workflows/sign.yml@refs/heads/release"},
+			Checks: "platform/stego-checks-v2@" + strings.Repeat("f6", 20), Signer: "https://github.com/platform-v2/release/.github/workflows/sign.yml@refs/heads/release"},
 		Konflux: {Pipeline: "quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-v2@sha256:" + strings.Repeat("a7", 32),
 			Checks: "quay.io/platform/stego-checks-bundle-v2@sha256:" + strings.Repeat("b8", 32), Signer: "k8s://openshift-pipelines-v2/chains-key"},
 	}
@@ -44,22 +44,21 @@ func pipelineOf(t *testing.T, provider string, pins map[string]PipelinePins) (st
 
 // The pins that ST-DLV-INV03 and ST-DLV-SP02 accept, written here apart from the patterns of pipeline.go so that a
 // weaker pattern in the code is caught (security review sec-87 W1): a location at a full 40-character lower-case
-// commit, or a reference at a sha256 digest of 64 lower-case hex digits.
+// commit, or a reference at a sha256 digest of 64 lower-case hex digits; a location holds no '$', '{' or '}', so
+// no expression of the CI provider (security review sec-93 C1).
 var (
-	wantCommit = regexp.MustCompile(`^[^@\s]+@[0-9a-f]{40}$`)
-	wantDigest = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
+	wantCommit = regexp.MustCompile(`^[^@\s${}]+@[0-9a-f]{40}$`)
+	wantDigest = regexp.MustCompile(`^[^@\s${}]+@sha256:[0-9a-f]{64}$`)
 )
 
-// wantPinned tells whether a pin of the provider is pinned as the invariant says: the hosted pipeline at a commit,
-// the hosted STEGO checks at a commit or a digest, and both Konflux bundles at a digest.
+// wantPinned tells whether a pin of the provider is pinned as the invariant says: the hosted pipeline and the hosted
+// STEGO checks each at a commit, as the registry's ci-pipeline component names them, and both Konflux bundles at a
+// digest (security review sec-93 C1).
 func wantPinned(provider, which, value string) bool {
-	switch {
-	case provider == Konflux:
+	if provider == Konflux {
 		return wantDigest.MatchString(value)
-	case which == "pipeline":
-		return wantCommit.MatchString(value)
 	}
-	return wantCommit.MatchString(value) || wantDigest.MatchString(value)
+	return wantCommit.MatchString(value)
 }
 
 // loosePins are references that are not pinned: a branch, a tag, a short or a 39-character commit, a mutable image
@@ -202,13 +201,22 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 			}
 		}
 		// A reference that is not pinned is refused, for the pipeline and the checks of each provider; a Konflux
-		// bundle at a commit is refused too, since Konflux takes a digest only.
+		// bundle at a commit is refused too, since Konflux takes a digest only, and a hosted reference at a digest,
+		// since the hosted provider takes a commit only. A location that holds an expression of the CI provider is
+		// refused at either pin (security review sec-93 C1).
 		for _, provider := range []string{GitHubActions, Konflux} {
 			for _, which := range []string{"pipeline", "checks"} {
 				cases := loosePins(firstPins[provider].Pipeline)
+				location, pin, _ := strings.Cut(firstPins[provider].Pipeline, "@")
 				if provider == Konflux {
-					cases["commit on Konflux"] = strings.SplitN(firstPins[provider].Pipeline, "@", 2)[0] + "@" + strings.Repeat("a", 40)
+					cases["commit on Konflux"] = location + "@" + strings.Repeat("a", 40)
+				} else {
+					cases["digest on the hosted provider"] = location + "@sha256:" + strings.Repeat("a", 64)
 				}
+				cases["expression in the location"] = "o/${{github.event.head_commit.message}}/x.yml@" + pin
+				cases["dollar in the location"] = "o/$x/x.yml@" + pin
+				cases["open brace in the location"] = "o/{x/x.yml@" + pin
+				cases["close brace in the location"] = "o/x}/x.yml@" + pin
 				for kind, reference := range cases {
 					if wantPinned(provider, which, reference) {
 						t.Fatalf("the test case %s %q is pinned", kind, reference)
@@ -219,9 +227,31 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 					} else {
 						loose.Checks = reference
 					}
+					// WritePipeline refuses the pin itself, before it writes the file, not only when the file does not read
+					// back.
 					if _, err := WritePipeline("orders", provider, loose); err == nil {
 						t.Errorf("%s: WritePipeline accepts the %s %q (%s)", provider, which, reference, kind)
+					} else if !strings.Contains(err.Error(), "are not each pinned by") || strings.Contains(err.Error(), "does not read back") {
+						t.Errorf("%s: WritePipeline refuses the %s %q (%s) with %q, not for its pin", provider, which, reference, kind, err)
 					}
+				}
+			}
+		}
+		// A hosted CI file whose pipeline or checks is changed to a digest, or to a location with an expression, does
+		// not read back: LoadPipeline takes the same kind of pin as WritePipeline (security review sec-93 C1).
+		_, hosted := pipelineOf(t, GitHubActions, firstPins)
+		for _, pin := range []string{firstPins[GitHubActions].Pipeline, firstPins[GitHubActions].Checks} {
+			location, _, _ := strings.Cut(pin, "@")
+			for kind, changed := range map[string]string{
+				"digest":     location + "@sha256:" + strings.Repeat("a", 64),
+				"expression": "o/${{github.event.head_commit.message}}/x.yml@" + strings.Repeat("a", 40),
+			} {
+				data := strings.ReplaceAll(string(hosted), pin, changed)
+				if data == string(hosted) {
+					t.Fatalf("the hosted CI file does not hold the pin %q", pin)
+				}
+				if _, err := LoadPipeline(GitHubActions, []byte(data)); err == nil {
+					t.Errorf("LoadPipeline accepts the hosted CI file with %q (%s) for %q", changed, kind, pin)
 				}
 			}
 		}

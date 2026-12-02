@@ -154,12 +154,18 @@ func sealBase(t *testing.T) string {
 // runtimeRecord is adapterRecord with the archetype rest-crud on the runtime library runtime.
 func runtimeRecord(t *testing.T, declaration []byte, adapter, runtime string) []byte {
 	t.Helper()
-	return append(adapterRecord(t, declaration, adapter), []byte("  archetype:\n    name: rest-crud\n    version: 3.0.0\n    runtime:\n      version: "+runtime+"\n")...)
+	return completeRecord(t, append(rawAdapterRecord(t, declaration, adapter), []byte("  archetype:\n    name: rest-crud\n    version: 3.0.0\n    runtime:\n      version: "+runtime+"\n")...))
 }
 
 // adapterRecord is the record of a release of the declaration whose postgres-adapter is version, with the tenancy
 // component when the declaration selects it.
 func adapterRecord(t *testing.T, declaration []byte, version string) []byte {
+	t.Helper()
+	return completeRecord(t, rawAdapterRecord(t, declaration, version))
+}
+
+// rawAdapterRecord is adapterRecord as the test writes it, before completeRecord adds the parts every record holds.
+func rawAdapterRecord(t *testing.T, declaration []byte, version string) []byte {
 	t.Helper()
 	record := "format_version: 5\nlast_applied:\n  service_hash: " + HashBytes(declaration) + "\n  components:\n    postgres-adapter:\n      version: " + version + "\n"
 	for _, s := range selectComponents(parseHead(t, string(declaration))) {

@@ -12,9 +12,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/orders/internal/auditlog"
+	"example.com/orders/internal/eventsoutbox"
 	"example.com/orders/internal/idempotency"
 )
 
@@ -813,6 +817,525 @@ func TestDeadLetters(t *testing.T) {
 		}
 		if dead := e.deadLetters("t1"); len(dead) != 1 || dead[0].Kind != "t1-k1" {
 			t.Fatalf("t1 lists %+v as dead letters, want its message on key k", dead)
+		}
+	})
+}
+
+// testClock is the clock of the queue of the conflict test, which the test moves itself (ST-SUP-RC18-OC29).
+type testClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *testClock) Set(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = now
+}
+
+// queueRow is the dispatch state of one message of the queue table.
+type queueRow struct {
+	state, parkedFrom, cause string
+	attempts, conflicts      int64
+	availableAt              time.Time
+}
+
+// row reads the dispatch state of the message id as the outbox relay role, which the owner takes with SET ROLE.
+func (e *env) row(id uuid.UUID) queueRow {
+	e.t.Helper()
+	tx, err := e.owner.BeginTx(e.ctx, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(e.ctx, "SET LOCAL ROLE "+e.relayRole); err != nil {
+		e.t.Fatal(err)
+	}
+	var r queueRow
+	var parkedFrom, cause sql.NullString
+	if err := tx.QueryRowContext(e.ctx, `SELECT state, parked_from, park_cause, attempts, conflicts, available_at
+		FROM stego_outbox.messages WHERE id = $1`, id).Scan(&r.state, &parkedFrom, &cause, &r.attempts, &r.conflicts, &r.availableAt); err != nil {
+		e.t.Fatal(err)
+	}
+	r.parkedFrom, r.cause = parkedFrom.String, cause.String
+	return r
+}
+
+// enqueueTo writes one message of destination for the tenant and the resource key in a transaction of the tenant,
+// as the runtime role, and gives its ID.
+func (e *env) enqueueTo(destination, tenantID, key string) uuid.UUID {
+	e.t.Helper()
+	queue, err := NewQueue(e.runtime, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	tn := e.tn(tenantID)
+	tx, err := tenant.Begin(e.ctx, e.runtime, tn, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	m := outbox.Message{ID: uuid.New(), Destination: destination, ResourceKey: key, Kind: "changed", Payload: []byte(`{}`), Idempotent: true}
+	if err := queue.Enqueue(e.ctx, tx, m); err != nil {
+		_ = tx.Rollback()
+		e.t.Fatal(err)
+	}
+	if err := tenant.Commit(e.ctx, tx, tn); err != nil {
+		e.t.Fatal(err)
+	}
+	return m.ID
+}
+
+func TestConflicts(t *testing.T) {
+	t.Run("ST-SUP-RC18-OC29-T01 The queue table counts conflicts apart from attempts, and conflicts back off before they count", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		for _, column := range []string{"attempts", "conflicts"} {
+			if e.value(`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'stego_outbox'
+				AND table_name = 'messages' AND column_name = $1`, column) != "1" {
+				t.Fatalf("the queue table has no column %s", column)
+			}
+		}
+		id := e.enqueueTo("consumer", "t1", "account:1")
+		clock := &testClock{now: time.Now().Add(time.Minute).Truncate(time.Microsecond)}
+		workerQueue, err := NewQueue(e.worker, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const maxAttempts = 3
+		config := outbox.DefaultWorkerConfig()
+		config.PollInterval, config.MaxAttempts = 10*time.Millisecond, maxAttempts
+		worker, err := NewWorker(workerQueue, config, Ports{AuditSink: &recordingSink{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		calls := 0
+		// The consumer fill meets a conflict at each delivery, as RunConsumer marks one (ST-SUP-RP10-LC26).
+		if err := worker.Register(outbox.Destination{Name: "consumer", Idempotent: true, Handler: func(context.Context, *sql.Tx, outbox.Delivery) error {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			return outbox.Conflict(errors.New("could not serialize access"))
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		called := func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return calls
+		}
+		ctx, cancel := context.WithCancel(e.ctx)
+		ended := make(chan error, 1)
+		go func() { ended <- worker.Run(ctx) }()
+		defer func() {
+			cancel()
+			if err := <-ended; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("the worker ended with %v", err)
+			}
+		}()
+		for n := int64(1); ; n++ {
+			if n > 30 {
+				t.Fatal("the message did not park after 30 conflicts")
+			}
+			// Wait until the worker has moved the message after its conflict n.
+			var r queueRow
+			for deadline := time.Now().Add(15 * time.Second); ; {
+				r = e.row(id)
+				if r.state == "parked" || (r.state == "pending" && r.conflicts == n) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("conflict %d: the message is %+v after 15 s, %d calls", n, r, called())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := called(); got != int(n) {
+				t.Fatalf("after conflict %d the consumer had %d calls", n, got)
+			}
+			if r.state == "parked" {
+				// 20 conflicts in a row are free; each further one counts as a failed attempt, so the message parks
+				// at the attempts limit.
+				if n != 20+maxAttempts || r.attempts != maxAttempts || r.parkedFrom != "dispatching" || r.cause != outbox.CauseAttemptsExhausted {
+					t.Fatalf("the message parked at conflict %d as %+v, want conflict %d, %d attempts, cause %s", n, r, 20+maxAttempts, maxAttempts, outbox.CauseAttemptsExhausted)
+				}
+				break
+			}
+			if want := max(n-20, 0); r.attempts != want {
+				t.Fatalf("after conflict %d the message has %d attempts, want %d", n, r.attempts, want)
+			}
+			wait := r.availableAt.Sub(clock.Now())
+			base := min(100*time.Millisecond<<(n-1), 30*time.Second)
+			low, high := base, base+base/10
+			if base == 30*time.Second {
+				low, high = 27*time.Second, 30*time.Second
+			}
+			if wait < low || wait > high {
+				t.Fatalf("after conflict %d the wait is %v, want %v to %v", n, wait, low, high)
+			}
+			// The worker polls each 10 ms; before the clock reaches the wait, it does not send the message again.
+			time.Sleep(60 * time.Millisecond)
+			if got := called(); got != int(n) {
+				t.Fatalf("after conflict %d the message was sent again before its wait", n)
+			}
+			clock.Set(r.availableAt)
+		}
+	})
+}
+
+// crashingSink is the outside system of audit-sink in the test of idempotent destinations (ST-SUP-RC18-OC27): it
+// holds each event once, as an audit store does, and counts each call. At its first call, after it stores the event,
+// it ends the database sessions of the worker role that are in a transaction, so the relay loses the transaction
+// that would record the delivery: the relay crashes after the handler acts and before the acknowledgment.
+type crashingSink struct {
+	recordingSink
+	admin      *sql.DB
+	role       string
+	calls      []audit.UUID
+	crashed    bool
+	crashError error
+}
+
+func (s *crashingSink) Append(ctx context.Context, events []audit.Event) error {
+	err := s.recordingSink.Append(ctx, events)
+	s.mu.Lock()
+	for _, e := range events {
+		s.calls = append(s.calls, e.ID)
+	}
+	crash := !s.crashed
+	s.crashed = true
+	s.mu.Unlock()
+	if crash {
+		s.crashError = s.endWorkerTransactions()
+	}
+	return err
+}
+
+// endWorkerTransactions ends every session of the worker role that is in a transaction and waits until they are gone.
+func (s *crashingSink) endWorkerTransactions() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var ended int
+	if err := s.admin.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid)) FROM pg_stat_activity
+		WHERE usename = $1 AND xact_start IS NOT NULL`, s.role).Scan(&ended); err != nil {
+		return err
+	}
+	if ended == 0 {
+		return errors.New("no session of the worker role was in a transaction")
+	}
+	for {
+		var left int
+		if err := s.admin.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE usename = $1 AND xact_start IS NOT NULL`, s.role).Scan(&left); err != nil {
+			return err
+		}
+		if left == 0 {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// pendingDue gives the time that the one pending message of the queue waits for, read as the outbox relay role.
+func (e *env) pendingDue() (time.Time, bool) {
+	e.t.Helper()
+	tx, err := e.owner.BeginTx(e.ctx, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(e.ctx, "SET LOCAL ROLE "+e.relayRole); err != nil {
+		e.t.Fatal(err)
+	}
+	var due sql.NullTime
+	if err := tx.QueryRowContext(e.ctx, "SELECT max(available_at) FROM stego_outbox.messages WHERE state = 'pending'").Scan(&due); err != nil {
+		e.t.Fatal(err)
+	}
+	return due.Time, due.Valid
+}
+
+func (s *crashingSink) called() []audit.UUID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]audit.UUID(nil), s.calls...)
+}
+
+// recordAudit writes one audit event of tenant t1 through the generated audit enqueuer, as a write of the service
+// does, and gives its ID.
+func (e *env) recordAudit() audit.UUID {
+	e.t.Helper()
+	queue, err := NewQueue(e.runtime, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	enqueuer, err := AuditQueue(queue)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	writer, err := audit.NewWriter(enqueuer, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	t1 := e.tn("t1")
+	tx, err := tenant.Begin(e.ctx, e.runtime, t1, nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	stored, err := writer.Record(e.ctx, tx, t1, []audit.Event{{TenantID: "t1", ActorID: "user:u-7",
+		ActorKind: audit.ActorUser, Action: "create", ResourceType: "Order", ResourceID: "o1",
+		Outcome: audit.OutcomeOK, RequestID: "r1", Service: "orders"}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := tenant.Commit(e.ctx, tx, t1); err != nil {
+		e.t.Fatal(err)
+	}
+	return stored[0].ID
+}
+
+func TestIdempotentDestinations(t *testing.T) {
+	t.Run("ST-SUP-RC18-OC27-T01 Each destination of the wiring is idempotent and a delivery after a relay crash makes one effect", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		admin := stdlib.OpenDB(*e.cfg)
+		t.Cleanup(func() { admin.Close() })
+		clock := &testClock{now: time.Now().Add(time.Minute).Truncate(time.Microsecond)}
+		config := outbox.DefaultWorkerConfig()
+		config.PollInterval, config.PurgeEvery, config.RetryMin, config.RetryMax = 10*time.Millisecond, time.Second, 10*time.Millisecond, 20*time.Millisecond
+		sink := &crashingSink{admin: admin, role: e.workerRole}
+		// start runs a worker of the generated wiring on its own pool, as one relay process does, and gives its
+		// stop, which ends it as a kill does: the worker's pool goes with it.
+		start := func() (*outbox.Worker, func()) {
+			t.Helper()
+			pool := e.open(e.workerRole, rolePassword)
+			queue, err := NewQueue(pool, clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker, err := NewWorker(queue, config, Ports{AuditSink: sink})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(e.ctx)
+			ended := make(chan error, 1)
+			go func() { ended <- worker.Run(ctx) }()
+			return worker, func() {
+				cancel()
+				<-ended
+				pool.Close()
+			}
+		}
+		// The cases of the destinations of the wiring: a destination that the wiring registers with no case here
+		// fails the test, so a new destination gets its own case.
+		cases := map[string]bool{audit.SinkDestination: true}
+		worker, stop := start()
+		registrations := worker.Registrations()
+		if len(registrations) == 0 {
+			t.Fatal("the generated worker registers no destination")
+		}
+		for _, r := range registrations {
+			if !cases[r.Name] {
+				t.Fatalf("the generated worker registers %s, which this test has no case for", r.Name)
+			}
+			if !r.Idempotent {
+				t.Fatalf("the destination %s is not registered as idempotent", r.Name)
+			}
+		}
+		// The wiring of the same service with kafka-producer declares its destinations idempotent too; the replay
+		// of the Kafka destination after a crash needs a broker (ST-SUP-RC18-OC27-T02).
+		for _, rules := range eventsoutbox.Rules() {
+			if !rules.Idempotent {
+				t.Fatalf("the wiring with kafka-producer declares %s not idempotent", rules.Name)
+			}
+		}
+		if !slices.ContainsFunc(eventsoutbox.Rules(), func(r outbox.Rules) bool { return r.Name == "kafka" }) {
+			t.Fatalf("the wiring with kafka-producer declares %v, want the destination kafka", eventsoutbox.Rules())
+		}
+
+		// audit-sink: the relay crashes after the sink stored the event and before the message is done.
+		id := e.recordAudit()
+		deadline := time.Now().Add(15 * time.Second)
+		for len(sink.called()) == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		// Let the worker meet the ended session, then kill it.
+		time.Sleep(100 * time.Millisecond)
+		stop()
+		if sink.crashError != nil {
+			t.Fatalf("the crash of the relay: %v", sink.crashError)
+		}
+		if got := sink.called(); len(got) != 1 || got[0] != id {
+			t.Fatalf("before the restart the sink had the calls %v, want one call with the event %s", got, id)
+		}
+		if got := e.messages("state = 'done'"); got != "0" {
+			t.Fatal("the delivery was recorded although the relay lost its transaction")
+		}
+		// The restarted relay takes the message back when its lease ends, and delivers it again. The clock moves past
+		// the lease, and then only to the time a pending message waits for, so the new attempt keeps its lease.
+		_, stop = start()
+		defer stop()
+		clock.Set(clock.Now().Add(config.LeaseDuration + time.Second))
+		deadline = time.Now().Add(20 * time.Second)
+		for e.messages("state = 'done'") != "1" && time.Now().Before(deadline) {
+			if due, ok := e.pendingDue(); ok && due.After(clock.Now()) {
+				clock.Set(due)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got := e.messages("state = 'done'"); got != "1" {
+			t.Fatalf("the message is not done after the restart; the sink had the calls %v", sink.called())
+		}
+		calls := sink.called()
+		if len(calls) != 2 || calls[0] != id || calls[1] != id {
+			t.Fatalf("the sink had the calls %v, want two calls with the event %s", calls, id)
+		}
+		if held := sink.got(); len(held) != 1 || held[0].ID != id {
+			t.Fatalf("the sink holds %v, want the one event %s", held, id)
+		}
+	})
+}
+
+// tcpPeers gives the remote ports of the TCP connections that this process holds open or opens, read from the socket
+// descriptors of the process and the TCP tables of Linux.
+func tcpPeers(t *testing.T) []int {
+	t.Helper()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inodes := map[string]bool{}
+	for _, fd := range fds {
+		link, err := os.Readlink("/proc/self/fd/" + fd.Name())
+		if err == nil && strings.HasPrefix(link, "socket:[") {
+			inodes[strings.TrimSuffix(strings.TrimPrefix(link, "socket:["), "]")] = true
+		}
+	}
+	var peers []int
+	for _, table := range []string{"/proc/self/net/tcp", "/proc/self/net/tcp6"} {
+		text, err := os.ReadFile(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(text), "\n")[1:] {
+			f := strings.Fields(line)
+			// The states 01 established and 02 syn-sent are connections out or in; 0A is a listener.
+			if len(f) < 10 || !inodes[f[9]] || (f[3] != "01" && f[3] != "02") {
+				continue
+			}
+			var port int
+			if _, err := fmt.Sscanf(f[2][strings.LastIndex(f[2], ":")+1:], "%X", &port); err != nil {
+				t.Fatal(err)
+			}
+			peers = append(peers, port)
+		}
+	}
+	return peers
+}
+
+func TestWorkerMode(t *testing.T) {
+	t.Run("ST-SUP-RC18-OC25-T01 The worker mode dispatches a claimed message in process with no broker", func(t *testing.T) {
+		e := newEnv(t)
+		e.migrateAll()
+		for _, name := range os.Environ() {
+			if strings.Contains(strings.ToUpper(strings.SplitN(name, "=", 2)[0]), "KAFKA") {
+				t.Fatalf("the test runs with the broker setting %s; the worker mode needs none", strings.SplitN(name, "=", 2)[0])
+			}
+		}
+		// A sentinel listener on the address that a Kafka client dials when it is given no broker, 127.0.0.1:9092,
+		// counts each connection it accepts: a dial that the socket tables would miss, one that ends at once, shows
+		// here (security review sec-88, Y2).
+		sentinel, err := net.Listen("tcp", "127.0.0.1:9092")
+		if err != nil {
+			t.Fatalf("the test needs the Kafka default address 127.0.0.1:9092 free for its sentinel listener: %v", err)
+		}
+		var dialed atomic.Int64
+		go func() {
+			for {
+				conn, err := sentinel.Accept()
+				if err != nil {
+					return
+				}
+				dialed.Add(1)
+				conn.Close()
+			}
+		}()
+		defer sentinel.Close()
+		id := e.enqueueTo("consumer", "t1", "order:1")
+		workerQueue, err := NewQueue(e.worker, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := outbox.DefaultWorkerConfig()
+		config.PollInterval = 10 * time.Millisecond
+		worker, err := NewWorker(workerQueue, config, Ports{AuditSink: &recordingSink{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range worker.Registrations() {
+			if r.Name == "kafka" {
+				t.Fatal("the worker of a service with no broker registers the Kafka destination")
+			}
+		}
+		var mu sync.Mutex
+		var got []uuid.UUID
+		if err := worker.Register(outbox.Destination{Name: "consumer", Idempotent: true, Handler: func(_ context.Context, _ *sql.Tx, d outbox.Delivery) error {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, d.ID)
+			return nil
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		delivered := func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(got)
+		}
+		ctx, cancel := context.WithCancel(e.ctx)
+		ended := make(chan error, 1)
+		go func() { ended <- worker.Run(ctx) }()
+		// Each connection that the process holds while the worker claims and delivers goes to PostgreSQL.
+		peers := map[int]bool{}
+		deadline := time.Now().Add(15 * time.Second)
+		for (delivered() == 0 || e.messages("state = 'done'") != "1") && time.Now().Before(deadline) {
+			for _, port := range tcpPeers(t) {
+				peers[port] = true
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		for _, port := range tcpPeers(t) {
+			peers[port] = true
+		}
+		cancel()
+		if err := <-ended; err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("the worker ended with %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		// The handler is a function of this process, so a call of it is a dispatch in the process.
+		if len(got) != 1 || got[0] != id {
+			t.Fatalf("the handler got %v, want the message %s once", got, id)
+		}
+		if n := dialed.Load(); n != 0 {
+			t.Fatalf("the worker dialed the Kafka default address 127.0.0.1:9092 %d times, want none", n)
+		}
+		if e.messages(fmt.Sprintf("id = '%s' AND state = 'done'", id)) != "1" {
+			t.Fatal("the delivered message is not acknowledged")
+		}
+		if len(peers) == 0 {
+			t.Fatal("the process holds no TCP connection: the reading of the socket tables finds none")
+		}
+		for port := range peers {
+			if port != int(e.cfg.Port) {
+				t.Fatalf("the process holds a connection to port %d, want only PostgreSQL on %d", port, e.cfg.Port)
+			}
 		}
 	})
 }

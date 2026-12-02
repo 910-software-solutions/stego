@@ -123,7 +123,7 @@ func TestCompat(t *testing.T) {
 		}
 		sum := sha256.Sum256([]byte("CREATE TABLE notes_of_an_earlier_release (id uuid PRIMARY KEY);\n"))
 		earlier := hex.EncodeToString(sum[:])
-		s.write(t, ".stego/state.yaml", strings.Replace(record, match[0], match[1]+match[2]+": "+earlier, 1))
+		s.write(t, ".stego/state.yaml", sealRecord(strings.Replace(record, match[0], match[1]+match[2]+": "+earlier, 1)))
 		git(t, s.service, "commit", "-q", "-am", "the record of a release with another body of 001_initial")
 		// The working folder keeps the record of the head, which apply wrote.
 		s.write(t, ".stego/state.yaml", record)
@@ -166,7 +166,7 @@ func TestCompat(t *testing.T) {
 		edited := s.read(t, filepath.Join("out", filepath.FromSlash(match[2]))) + "\n// An edit by hand.\n"
 		s.write(t, filepath.Join("out", filepath.FromSlash(match[2])), edited)
 		sum := sha256.Sum256([]byte(edited))
-		s.write(t, ".stego/state.yaml", strings.Replace(record, match[0], match[1]+match[2]+": "+hex.EncodeToString(sum[:]), 1))
+		s.write(t, ".stego/state.yaml", sealRecord(strings.Replace(record, match[0], match[1]+match[2]+": "+hex.EncodeToString(sum[:]), 1)))
 		output, code := s.compat(t, "--base", "HEAD")
 		if code != 0 {
 			t.Fatalf("compat gave exit %d, want 0, as the warning changes no exit status:\n%s", code, output)
@@ -223,7 +223,7 @@ func TestCompat(t *testing.T) {
 		// wrote it, and keeps the record of the head, which apply wrote, in the working folder.
 		base := func(file, digest string) {
 			match := line(file)
-			s.write(t, ".stego/state.yaml", strings.Replace(record, match[0], match[1]+match[2]+": "+digest, 1))
+			s.write(t, ".stego/state.yaml", sealRecord(strings.Replace(record, match[0], match[1]+match[2]+": "+digest, 1)))
 			git(t, s.service, "commit", "-q", "-am", "the record of a release whose "+file+" has the digest "+digest)
 			s.write(t, ".stego/state.yaml", record)
 		}
