@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: 303090d683f90d089eba36c16c8118a01b7f5ee16449ca0c311dd79018834225
+    registry_content_sha256: 4e73fd5f0f2c8d9a6d29dd7e78905248be8239bc6530d6e0233656e10eb35154
     components:
         audit-log:
             version: 1.2.0
@@ -66,7 +66,7 @@ last_applied:
             sha: b29b2848da2274c2486d5cf6f9440b36e6d6b030a7b6936c786c6d92e2cbd779
         postgres-adapter:
             version: 6.42.0
-            sha: 9c458a7c1c103662935d3602468ebb46286ff84e1606dc7e01aab255466c77cb
+            sha: a61d049b618a81649c945911f747df2b349758f93e69bf71d952558ebba0b1c7
         query:
             version: 1.11.0
             sha: daa866123b5af334ef52e850fa6ad10b59739a1d8685a328ebf8e7942f789fc8
@@ -146,7 +146,7 @@ last_applied:
         internal/outbox/outbox.go: 44c456e439649d2507ee29860bff906e4a9c1f6db2faa91a60b64a6923623eaa
         internal/stegoruntime/runtime.go: 99db7b192d262e203553311ea1b977326feada6a92ee3f5d81e88ef77ad53828
         internal/storage/database.go: df45ec90240f44f96ef2365fdbc3b1b5d3f06fdc2d91dcf7352263effc8c5fee
-        internal/storage/migrate.go: 033a15665922c58e924912071620436175417e776fcdc198178f10a3a6967016
+        internal/storage/migrate.go: 7ea4e98c5c4516a249797c1fd37a1cd2f470f749587ca93ea350b4809e8028c1
         internal/storage/migrations/001_initial.sql: ab78775163028811859a9a67ca89769c43529c4a72451340e6551134668393f9
         internal/storage/migrations/step_0001_organization-description-relax_expand.sql: 7927ef57399a576dbfb97723ca030cc397b386b7abd4e28bfd9bb8ccf640890a
         internal/storage/runtime_access.go: 67aaf52025dcf413338a19d26035cd0d72582f00ede50d1d8b10d6bd0894b485
@@ -229,4 +229,4 @@ last_applied:
             version: v0.223.0
             sum: h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=
         imports_runtime: true
-record_sha256: fef4b7c25a75969c07471261f3a8ab70bfd2cdec5f2afc51fa94ebf0676c541b
+record_sha256: fb05f80c60158b0f58fc20fac8b2f002a9cf45e1231e9a9a3b91c567528a7ed1
