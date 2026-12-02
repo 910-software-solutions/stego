@@ -84,7 +84,8 @@ func TestArchitectureFromTheRunsInputsAlone(t *testing.T) {
 			}
 		}
 
-		// The schema holds a default and a rule to the form of a record ID, so neither can carry free text.
+		// The rule check of the model holds a default and a rule to the form of a record ID, so neither can carry
+		// free text.
 		for _, kind := range []string{"default", "rule"} {
 			model := first[architectureFiles[1]]
 			start := strings.Index(model, `"`+kind+`": "ST-`)
@@ -94,8 +95,8 @@ func TestArchitectureFromTheRunsInputsAlone(t *testing.T) {
 			value := start + len(`"`+kind+`": "`)
 			end := value + strings.Index(model[value:], `"`)
 			edited := model[:start] + `"` + kind + `": "the notes of README.md say so` + model[end:]
-			if err := compiler.ValidateArchitecture([]byte(edited)); err == nil || !strings.Contains(err.Error(), "schema") {
-				t.Errorf("a model whose %s source is free text is not refused by the schema: %v", kind, err)
+			if err := compiler.ValidateArchitecture([]byte(edited)); err == nil || !strings.Contains(err.Error(), "the "+kind+" of a source") || !strings.Contains(err.Error(), "free text") {
+				t.Errorf("a model whose %s source is free text is not refused by the rule check: %v", kind, err)
 			}
 		}
 	})

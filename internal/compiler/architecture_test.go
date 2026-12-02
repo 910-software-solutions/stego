@@ -985,8 +985,8 @@ func TestArchitectureValidation(t *testing.T) {
 			{"no phase", `"phase": "before_store",`, ``, "phase"},
 			{"an empty aspect with no reason", `"reason": "No component of the active set states a platform need or an environment variable."`, `"x": 1`, "platform_edges"},
 			{"an extra field", current, current + ` "notes": "hand-written",`, "notes"},
-			{"a rule source of free text", `"rule": "ST-`, `"rule": "a hand-written note`, "rule"},
-			{"a default source of free text", `"default": "ST-`, `"default": "a hand-written note`, "default"},
+			{"a rule source of free text", `"rule": "ST-`, `"rule": "a hand-written note`, "the rule of a source"},
+			{"a default source of free text", `"default": "ST-`, `"default": "a hand-written note`, "the default of a source"},
 			{"a dangling ID", `"offered_by": "component:rest-api"`, `"offered_by": "component:gone"`, "component:gone"},
 			{"a step out of order", `"n": 2,`, `"n": 3,`, "numbered"},
 		} {
@@ -1174,7 +1174,7 @@ func TestReadArchitecture(t *testing.T) {
 		// Each version pins the digest of its schema, so a change of the schema that keeps the version fails here.
 		// When this fails, raise ArchitectureSchemaVersion and the $id and schema_version of the schema, and add
 		// the digest of the new version.
-		schemaDigests := map[int]string{2: "22b8267f9bb511066c6f9d3c1edd5f1d3c4631427f0d874acb27ad80c214da21", 3: "37f59f7935335ff14949c6aca1a21a22e037fd6c2683c78a5448c488326f0086"}
+		schemaDigests := map[int]string{2: "22b8267f9bb511066c6f9d3c1edd5f1d3c4631427f0d874acb27ad80c214da21"}
 		if got := HashBytes(ArchitectureSchema); got != schemaDigests[ArchitectureSchemaVersion] {
 			t.Fatalf("the architecture schema has the digest %s, not the digest of version %d: a change of the schema must raise its version", got, ArchitectureSchemaVersion)
 		}

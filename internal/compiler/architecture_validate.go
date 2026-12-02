@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -99,8 +101,54 @@ func checkArchitectureVersion(instance any) error {
 	return &ArchitectureVersionError{Found: int(found)}
 }
 
+// recordID is the form of the ID of a record of the STEGO specification, such as ST-DECL-UC05-R06.
+var recordID = regexp.MustCompile(`^ST-[A-Z]+-[A-Z0-9-]+$`)
+
+// checkSourceRecords refuses each source of the model whose default or rule is not the ID of a record of the
+// specification, so neither can carry free text (decision (a) on ST-GEN-Q50). It walks every element of the model, so
+// a source of an element added later is checked too.
+func checkSourceRecords(v reflect.Value) error {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return checkSourceRecords(v.Elem())
+		}
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			if err := checkSourceRecords(v.Index(i)); err != nil {
+				return err
+			}
+		}
+	case reflect.Map:
+		iter := v.MapRange()
+		for iter.Next() {
+			if err := checkSourceRecords(iter.Value()); err != nil {
+				return err
+			}
+		}
+	case reflect.Struct:
+		if source, isSource := v.Interface().(ArchSource); isSource {
+			for kind, value := range map[string]string{"default": source.Default, "rule": source.Rule} {
+				if value != "" && !recordID.MatchString(value) {
+					return fmt.Errorf("the %s of a source is %q, which is not the ID of a STEGO record such as ST-DECL-UC05-R06: a source names no free text", kind, value)
+				}
+			}
+			return nil
+		}
+		for i := range v.NumField() {
+			if err := checkSourceRecords(v.Field(i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // checkArchitectureRules checks the rules between the elements of a model.
 func checkArchitectureRules(m *ArchitectureModel) error {
+	if err := checkSourceRecords(reflect.ValueOf(m)); err != nil {
+		return err
+	}
 	ids := map[string]bool{m.System.ID: true}
 	var fault error
 	declare := func(id string) {

@@ -212,8 +212,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: 88cbab758c2ea21775ae5ab77c5ed0091679967cec8245c71fe39f83f2405a5b
-        architecture/index.html: 85d564fe58075fdb4c6ff9c8c52f4b1f1b4ab43e7fd14b2f5c7d98d9a6d32d03
+        architecture/architecture.json: ec3b2b572861e18f477a9f81c1b8b0605f688acac077da36cd3582ce2774b8ca
+        architecture/index.html: a165fdf77ec6b6fa4de1632d26470fec058dc76d36f0a952132504e002770fa8
         deploy/base/deployment.yaml: 4c02284480b1642e8b09aa9eee8b7206d3d80f9583bc470dc3da98ae908b3d05
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: aec0822d70ce5ae1e7e433c7b29d2f971d0ca946d93d9b74cb19c3a3e003360f
@@ -244,4 +244,4 @@ last_applied:
             version: v0.223.0
             sum: h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=
         imports_runtime: true
-record_sha256: dacaf497ce990bde181aec12c6a90eaba94c03f0417d2b2574b7dd5995c1ed27
+record_sha256: d1d8088009696e89946f04866df80b5911f8039217ca4472fa901870348b2b50

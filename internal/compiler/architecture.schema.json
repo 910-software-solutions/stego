@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "stego:architecture/3",
+  "$id": "stego:architecture/2",
   "title": "STEGO architecture model",
-  "description": "The architecture model that stego apply writes as architecture/architecture.json (ST-GEN-RM04). Version 3: each change of the schema raises the version (ST-GEN-Q43); version 3 holds a default or rule source to a record ID of the specification (ST-GEN-Q50).",
+  "description": "The architecture model that stego apply writes as architecture/architecture.json (ST-GEN-RM04). Version 2: each change of the schema raises the version (ST-GEN-Q43).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -34,7 +34,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 3
+      "const": 2
     },
     "record": {
       "type": "object",
@@ -322,11 +322,11 @@
         },
         "default": {
           "type": "string",
-          "pattern": "^ST-[A-Z]+-[A-Z0-9-]+$"
+          "minLength": 1
         },
         "rule": {
           "type": "string",
-          "pattern": "^ST-[A-Z]+-[A-Z0-9-]+$"
+          "minLength": 1
         },
         "registry": {
           "type": "object",
