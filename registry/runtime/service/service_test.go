@@ -882,6 +882,113 @@ CREATE TABLE IF NOT EXISTS stego_schema.migrations (version text PRIMARY KEY, di
 				t.Fatalf("New with the earlier digest of another migration gave %v, want ErrMigrationChanged that names 002_release", err)
 			}
 		})
+		t.Run("ST-SUP-RC01-OC28-T02 The service start accepts ledger rows of a later release only within their compatible_with sets", func(t *testing.T) {
+			// The ledger of the job above holds 001_initial and 002_release, the migrations of this release, with the
+			// digest d. A later release adds the rename of Board.title: its step at expand, then its step at contract,
+			// whose compatible_with set names the expand step. The rows of the later release hold a digest that no
+			// refusal may show.
+			const (
+				expand   = "step_0001_board-title-rename_expand"
+				contract = "step_0002_board-title-rename_contract"
+				digest   = "dg-ahead-7f3c"
+			)
+			declared.Migrations = map[string]string{"001_initial": "d", "002_release": "d"}
+			defer func() { declared.Release, declared.Migrations = "002_release", nil }()
+			t.Cleanup(func() {
+				_, _ = f.admin.Exec("DELETE FROM stego_schema.migrations WHERE version NOT IN ('001_initial', '002_release')")
+			})
+			admin := func(statement string, args ...any) {
+				t.Helper()
+				if _, err := f.admin.ExecContext(ctx, statement, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := func() (n int) {
+				t.Helper()
+				if err := f.admin.QueryRow("SELECT count(*) FROM stego_schema.migrations").Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			refusedLater := func(what string, names ...string) {
+				t.Helper()
+				before := rows()
+				logs, err := start()
+				if !errors.Is(err, ErrMigrationLedger) || StartStage(err) != "service.start.migration" {
+					t.Fatalf("%s: New gave %v at the stage %q, want ErrMigrationLedger at service.start.migration:\n%s", what, err, StartStage(err), logs)
+				}
+				var fault startFault
+				if !errors.As(err, &fault) || fault.FaultClass() != MigrationLaterFault || fault.FaultObject() != "migration_ledger" ||
+					fault.CauseClass() != MigrationCauseLater || fault.FaultRemedy() == "" {
+					t.Errorf("%s: the refusal gives the failure record %v, want the fault %s, the ledger, a remedy and the cause %s", what, err, MigrationLaterFault, MigrationCauseLater)
+				} else if strings.Contains(fault.FaultRemedy(), names[0]) {
+					t.Errorf("%s: the remedy of the failure record names a migration: %q", what, fault.FaultRemedy())
+				}
+				for _, text := range []string{err.Error(), logs} {
+					for _, want := range append([]string{LedgerTable, "later release", "Deploy that release or a later one"}, names...) {
+						if !strings.Contains(text, want) {
+							t.Errorf("%s: the refusal does not say %q:\n%s", what, want, text)
+						}
+					}
+					for _, hidden := range []string{digest, "s3cret", rolePassword} {
+						if strings.Contains(text, hidden) {
+							t.Errorf("%s: the refusal shows %q, a value of the ledger that is not a migration name:\n%s", what, hidden, text)
+						}
+					}
+				}
+				if !strings.Contains(logs, `"migration":"`+names[0]+`"`) || !strings.Contains(logs, `"stage":"service.start.migration"`) {
+					t.Errorf("%s: the log line does not name the migration %s and the stage:\n%s", what, names[0], logs)
+				}
+				if after := rows(); after != before {
+					t.Errorf("%s: the refused start changed the ledger from %d to %d rows", what, before, after)
+				}
+			}
+
+			// A ledger with no column compatible_with, as a release before the sets wrote it: a row after the last
+			// migration of this release needs an exact match.
+			admin("INSERT INTO stego_schema.migrations (version, digest) VALUES ($1, $2)", expand, digest)
+			refusedLater("a row ahead in a ledger with no column compatible_with", expand, "no compatible_with set")
+
+			// The migration job of the later release adds the column, and records the expand step with an empty set:
+			// this release, the release before the rename, runs on the schema at expand.
+			admin("ALTER TABLE stego_schema.migrations ADD COLUMN compatible_with pg_catalog.text[]")
+			admin("UPDATE stego_schema.migrations SET compatible_with = '{}' WHERE version = $1", expand)
+			if logs, err := start(); err != nil {
+				t.Fatalf("New of the release before the rename on the schema at expand gave %v:\n%s", err, logs)
+			}
+			// A row ahead with no set fails the start.
+			admin("UPDATE stego_schema.migrations SET compatible_with = NULL WHERE version = $1", expand)
+			refusedLater("a row ahead with no compatible_with set", expand, "no compatible_with set")
+			admin("UPDATE stego_schema.migrations SET compatible_with = '{}' WHERE version = $1", expand)
+
+			// The contract step of the later release: this release does not hold the expand step that its set names,
+			// so a rollback to it fails the start, though the expand row before it passes.
+			admin("INSERT INTO stego_schema.migrations (version, digest, compatible_with) VALUES ($1, $2, $3)", contract, digest, "{"+expand+"}")
+			refusedLater("the rollback after the contract step", contract, expand)
+
+			// The release of the rename at expand holds the expand step, so it runs after the contract step.
+			declared.Release = expand
+			declared.Migrations = map[string]string{"001_initial": "d", "002_release": "d", expand: digest}
+			if logs, err := start(); err != nil {
+				t.Fatalf("New of the release at expand after the contract step gave %v:\n%s", err, logs)
+			}
+			declared.Release = "002_release"
+			declared.Migrations = map[string]string{"001_initial": "d", "002_release": "d"}
+
+			// A set that names a migration this release does not hold, and one whose name is not a migration name,
+			// which the refusal does not show.
+			admin("DELETE FROM stego_schema.migrations WHERE version = $1", contract)
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, "{002_release,003_later_only}")
+			refusedLater("a set that names a migration of no release of this code", expand, "003_later_only")
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, `{"x s3cret"}`)
+			refusedLater("a set that names a value that is not a migration name", expand, "not a migration name")
+
+			// A set within this release passes.
+			admin("UPDATE stego_schema.migrations SET compatible_with = $2 WHERE version = $1", expand, "{001_initial,002_release}")
+			if logs, err := start(); err != nil {
+				t.Fatalf("New with a row ahead whose set names migrations of this release gave %v:\n%s", err, logs)
+			}
+		})
 	})
 }
 
