@@ -628,17 +628,26 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 	return nil
 }
 
+// buildGoVersion is the Go release of the build: that of the builder image of the generated Containerfile
+// (delivery.BuilderImage) and of appbuild.GoVersion, which a test holds equal to it (security review sec-103, D1).
+const buildGoVersion = "go1.26.11"
+
 // buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0, GOAMD64=v1, an
-// empty GOEXPERIMENT and no extra build tag, with the pinned Go 1.26.11. Its tool and release tags are fixed here:
+// empty GOEXPERIMENT and no extra build tag, with Go buildGoVersion. Its tool and release tags are fixed here:
 // build.Default takes them from the environment of the stego process and the Go that built stego, which can differ
-// from the build (security review sec-101, W1).
+// from the build (security review sec-101, W1). The tool tags are those of buildGoVersion; a test compares them
+// with go list of that Go.
 var buildTarget = func() build.Context {
 	target := build.Default
 	target.GOOS, target.GOARCH, target.CgoEnabled, target.BuildTags = "linux", "amd64", false, nil
 	target.ToolTags = []string{"goexperiment.regabiwrappers", "goexperiment.regabiargs", "goexperiment.dwarf5",
 		"goexperiment.greenteagc", "goexperiment.randomizedheapbase64", "amd64.v1"}
+	var latest int
+	if _, err := fmt.Sscanf(buildGoVersion, "go1.%d.", &latest); err != nil || latest < 1 {
+		panic("the Go release " + buildGoVersion + " of the build has no minor version")
+	}
 	target.ReleaseTags = nil
-	for minor := 1; minor <= 26; minor++ {
+	for minor := 1; minor <= latest; minor++ {
 		target.ReleaseTags = append(target.ReleaseTags, fmt.Sprintf("go1.%d", minor))
 	}
 	return target

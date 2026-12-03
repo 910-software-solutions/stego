@@ -369,6 +369,8 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		}
 		g1 := leftOut("tool.go", "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/out/probes\"\n")
 		g2 := leftOut("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/out/probes\"\n")
+		// sec-103 D2: the same for a file that imports C, which the build of CGO_ENABLED=0 leaves out.
+		g3 := leftOut("cgo.go", "package tick\n\nimport \"C\"\n\nimport _ \"example.com/svc/out/probes\"\n")
 		// sec-99 Q1: the project's own module that go.mod replaces with a folder of the project at another path; the
 		// fill's import is found in that folder, as the build finds it.
 		q1libs := with(changed(t, changed(t, k4, "fills/tick/tick.go", "example.com/svc/domain/order", "example.com/svc/shared/order"),
@@ -415,6 +417,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			{"K4 the same beside a fill import that the project does not hold and a file that does not parse (sec-99 P2)", k4skip, changed(t, k4skip, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-101 I5 func init of a generated package that only a go:build ignore file imports", g1, changed(t, g1, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-101 I5 func init of a generated package that only a _windows.go file imports", g2, changed(t, g2, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"sec-103 D2 func init of a generated package that only a file that imports C imports", g3, changed(t, g3, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-99 Q1 func init of a generated package that a package of the project's own module in ./libs/shared imports", q1libs, changed(t, q1libs, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-101 X1 the same with a replace of the required version only", q1x1, changed(t, q1x1, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"K6 N5 an embedded file of a package that the wiring imports with the blank name", k6n5, changed(t, k6n5, "out/internal/stegoruntime/extra/x.sql", "CREATE TABLE x", "DROP TABLE orders; CREATE TABLE x")},
