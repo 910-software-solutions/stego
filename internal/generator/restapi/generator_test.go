@@ -3342,8 +3342,8 @@ func TestGenerate_ValidationMiddleware_Generated(t *testing.T) {
 			if f.Path == "internal/api/validation.go" {
 				foundValidation = true
 				content := string(f.Bytes())
-				if !strings.Contains(content, "//go:embed openapi.json") {
-					t.Error("validation.go missing //go:embed openapi.json")
+				if !strings.Contains(content, "//go:embed validation.json") {
+					t.Error("validation.go missing //go:embed validation.json")
 				}
 				if !strings.Contains(content, "NewValidationMiddleware") {
 					t.Error("validation.go missing NewValidationMiddleware function")

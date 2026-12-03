@@ -279,7 +279,11 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating validation middleware: %w", err)
 			}
-			files = append(files, validationFile)
+			document, err := validationDocument(openapiFile.Content)
+			if err != nil {
+				return nil, nil, fmt.Errorf("generating the document of the validation middleware: %w", err)
+			}
+			files = append(files, validationFile, gen.File{Path: path.Join(ctx.OutputNamespace, "validation.json"), Content: document})
 
 			// Add validation middleware constructor and wiring.
 			validationIdx := len(wiring.Constructors)
@@ -914,35 +918,61 @@ func generateValidation(ns string) (gen.File, error) {
 	fmt.Fprintf(&buf, "\n")
 	fmt.Fprintf(&buf, "\t\"github.com/getkin/kin-openapi/openapi3\"\n")
 	fmt.Fprintf(&buf, "\t\"github.com/getkin/kin-openapi/openapi3filter\"\n")
+	fmt.Fprintf(&buf, "\t\"github.com/getkin/kin-openapi/routers\"\n")
 	fmt.Fprintf(&buf, "\tlegacyrouter \"github.com/getkin/kin-openapi/routers/legacy\"\n")
 	fmt.Fprintf(&buf, "\n")
 	fmt.Fprintf(&buf, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
 	fmt.Fprintf(&buf, ")\n\n")
 
-	// Embedded OpenAPI spec.
-	fmt.Fprintf(&buf, "//go:embed openapi.json\n")
+	// The document of the middleware, validation.json: openapi.json with only what the middleware reads
+	// (validationDocument).
+	fmt.Fprintf(&buf, "//go:embed validation.json\n")
 	fmt.Fprintf(&buf, "var openAPISpec []byte\n\n")
 
-	// NewValidationMiddleware constructor.
-	fmt.Fprintf(&buf, "// NewValidationMiddleware creates HTTP middleware that validates request bodies\n")
-	fmt.Fprintf(&buf, "// against the embedded OpenAPI specification using kin-openapi.\n")
-	fmt.Fprintf(&buf, "func NewValidationMiddleware() func(http.Handler) http.Handler {\n")
+	// The load of the document is work of the CPU only: NewValidationMiddleware starts it in a goroutine, so it runs
+	// while the start of the service waits on the network. The middleware that it gives, which main calls when it
+	// builds the handler before it listens, waits for the load and panics on a document that does not load, validate
+	// or route, with the text of the panic of the load at the call before. So the process never listens with a
+	// broken document.
+	fmt.Fprintf(&buf, "// validationRouter is the router of the embedded document, or the text of the panic of a document that does not load.\n")
+	fmt.Fprintf(&buf, "type validationRouter struct {\n\trouter  routers.Router\n\tfailure string\n}\n\n")
+	fmt.Fprintf(&buf, "// loadValidationRouter loads, validates and routes the embedded document.\n")
+	fmt.Fprintf(&buf, "func loadValidationRouter() validationRouter {\n")
 	fmt.Fprintf(&buf, "\tloader := openapi3.NewLoader()\n")
 	fmt.Fprintf(&buf, "\tdoc, err := loader.LoadFromData(openAPISpec)\n")
 	fmt.Fprintf(&buf, "\tif err != nil {\n")
-	fmt.Fprintf(&buf, "\t\tpanic(fmt.Sprintf(\"openapi validation: failed to load spec: %%v\", err))\n")
+	fmt.Fprintf(&buf, "\t\treturn validationRouter{failure: fmt.Sprintf(\"openapi validation: failed to load spec: %%v\", err)}\n")
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\t// Clear servers to avoid validation errors from missing server URLs.\n")
 	fmt.Fprintf(&buf, "\tdoc.Servers = nil\n")
 	fmt.Fprintf(&buf, "\tif err := doc.Validate(context.Background()); err != nil {\n")
-	fmt.Fprintf(&buf, "\t\tpanic(fmt.Sprintf(\"openapi validation: spec validation failed: %%v\", err))\n")
-	fmt.Fprintf(&buf, "\t}\n\n")
+	fmt.Fprintf(&buf, "\t\treturn validationRouter{failure: fmt.Sprintf(\"openapi validation: spec validation failed: %%v\", err)}\n")
+	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "\trouter, err := legacyrouter.NewRouter(doc)\n")
 	fmt.Fprintf(&buf, "\tif err != nil {\n")
-	fmt.Fprintf(&buf, "\t\tpanic(fmt.Sprintf(\"openapi validation: failed to create router: %%v\", err))\n")
-	fmt.Fprintf(&buf, "\t}\n\n")
-
+	fmt.Fprintf(&buf, "\t\treturn validationRouter{failure: fmt.Sprintf(\"openapi validation: failed to create router: %%v\", err)}\n")
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "\treturn validationRouter{router: router}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+	fmt.Fprintf(&buf, "// NewValidationMiddleware creates HTTP middleware that validates request bodies\n")
+	fmt.Fprintf(&buf, "// against the embedded OpenAPI specification using kin-openapi. It starts the load\n")
+	fmt.Fprintf(&buf, "// of the document in a goroutine; the middleware that it gives waits for the load\n")
+	fmt.Fprintf(&buf, "// when it wraps a handler, and panics when the document does not load.\n")
+	fmt.Fprintf(&buf, "func NewValidationMiddleware() func(http.Handler) http.Handler {\n")
+	fmt.Fprintf(&buf, "\tloaded := make(chan validationRouter, 1)\n")
+	fmt.Fprintf(&buf, "\tgo func() { loaded <- loadValidationRouter() }()\n")
 	fmt.Fprintf(&buf, "\treturn func(next http.Handler) http.Handler {\n")
+	fmt.Fprintf(&buf, "\t\tresult := <-loaded\n")
+	fmt.Fprintf(&buf, "\t\tloaded <- result\n")
+	fmt.Fprintf(&buf, "\t\tif result.failure != \"\" {\n")
+	fmt.Fprintf(&buf, "\t\t\tpanic(result.failure)\n")
+	fmt.Fprintf(&buf, "\t\t}\n")
+	fmt.Fprintf(&buf, "\t\treturn validationHandler(result.router, next)\n")
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+	fmt.Fprintf(&buf, "// validationHandler validates the request bodies of next against the routes of router.\n")
+	fmt.Fprintf(&buf, "func validationHandler(router routers.Router, next http.Handler) http.Handler {\n")
+	fmt.Fprintf(&buf, "\t{\n")
 	fmt.Fprintf(&buf, "\t\treturn http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n")
 	fmt.Fprintf(&buf, "\t\t\t// Only validate methods that carry request bodies.\n")
 	fmt.Fprintf(&buf, "\t\t\tif r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {\n")

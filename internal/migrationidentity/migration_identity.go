@@ -62,6 +62,8 @@ const (
 // the runtime library no field is left out: a later runtime library may read a field that these lists drop.
 var partsClassifiedFor = map[string]string{
 	"v0.223.0": "h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=",
+	// v0.224.0 (PR #100) changes service.New only: service.Migrate, Parts and WorkerParts are those of v0.223.0.
+	"v0.224.0": "h1:o++bB4MSWoENySIdoZXqcwa6P8UupNW5z5baUc7W648=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

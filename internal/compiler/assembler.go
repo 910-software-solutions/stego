@@ -221,8 +221,13 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	if modeSelection != "" && !fallible {
 		return gen.File{}, fmt.Errorf("the mode selection needs a service that can fail")
 	}
+	// The start of main, the end of the stage process.init of the start (startStagesSource).
+	mainStart := ""
+	if hasRoutes {
+		mainStart = "\tstegoMainStarted = time.Now()\n"
+	}
 	if fallible {
-		buf.WriteString("func main() {\n\tstegoRefuseEnvironment()\n")
+		buf.WriteString("func main() {\n" + mainStart + "\tstegoRefuseEnvironment()\n")
 		writeMigrationJob(&buf, migration, migrationStage)
 		buf.WriteString("\tif err := run(); err != nil {\n\t\tstegoReportFailure(os.Stderr, err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc run() (stegoErr error) {\n\tstegoStage := \"startup\"\n")
 		if modeSelection != "" {
@@ -238,7 +243,7 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		buf.WriteString("} } }()\n")
 		writeModeSelection(&buf, modeSelection)
 	} else {
-		buf.WriteString("func main() {\n\tstegoRefuseEnvironment()\n")
+		buf.WriteString("func main() {\n" + mainStart + "\tstegoRefuseEnvironment()\n")
 	}
 
 	if hasRoutes || hasTasks {
@@ -303,6 +308,8 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	if hasRoutes {
 		buf.WriteString(httpLifecycleSource)
 		buf.WriteString(httpTLSSource)
+		// The stages of the start, which main logs when the server listens.
+		buf.WriteString(startStagesSource)
 	}
 
 	if hasTasks {
@@ -634,7 +641,8 @@ func collectAllSlotVarNames(bindings []types.SlotDeclaration, hasSlots bool) map
 // variable disambiguation must reserve all of these to prevent collisions.
 func assemblerInternalVars(hasDB, hasRoutes, hasDiscovery, hasTasks bool) map[string]bool {
 	vars := make(map[string]bool)
-	for _, name := range []string{"stegoStage", "stegoErr", "stegoServiceFailure", "stegoServiceName", "stegoReportFailure"} {
+	for _, name := range []string{"stegoStage", "stegoErr", "stegoServiceFailure", "stegoServiceName", "stegoReportFailure",
+		"stegoMainStarted", "stegoStartMark", "stegoStartMarks", "stegoStartStage", "stegoLogStartStages", "stegoProcessAge"} {
 		vars[name] = true
 	}
 	if hasDB {
@@ -1137,6 +1145,9 @@ func writeConstructors(buf *bytes.Buffer, input AssemblerInput, slotVarsByCollec
 		if cw.Wiring.ConstructorReturnsError[entry.ConstructorIndex] {
 			// The stage names the component, so a refused start tells which component refused it (ST-GEN-INV16).
 			fmt.Fprintf(buf, "\tstegoStage = %q\n", componentStage(entry.WiringIndex, cw.Name, "constructor", entry.ConstructorIndex))
+			if hasRoutes {
+				buf.WriteString("\tstegoStartStage(stegoStage)\n")
+			}
 			fmt.Fprintf(buf, "\t%s, err := %s\n", varName, expr)
 			if stage := cw.Wiring.ConstructorStages[entry.ConstructorIndex]; stage != "" {
 				// The constructor's package names the stage of a refused start, with no error text (ST-SUP-RP14-LC05).
@@ -1149,6 +1160,10 @@ func writeConstructors(buf *bytes.Buffer, input AssemblerInput, slotVarsByCollec
 				buf.WriteString("\tif err != nil {\n\t\treturn err\n\t}\n")
 			}
 		} else {
+			if hasRoutes {
+				// A constructor that cannot fail sets no stage of the failure record, but its time is a stage.
+				fmt.Fprintf(buf, "\tstegoStartStage(%q)\n", componentStage(entry.WiringIndex, cw.Name, "constructor", entry.ConstructorIndex))
+			}
 			fmt.Fprintf(buf, "\t%s := %s\n", varName, expr)
 		}
 
@@ -1471,6 +1486,9 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 		}
 	}
 
+	// The handler: the middleware that wraps the routes, which may wait for work that a constructor started, such
+	// as the load of the document of the validation middleware.
+	buf.WriteString("\tstegoStartStage(\"http.handler\")\n")
 	buf.WriteString("\tport := os.Getenv(\"PORT\")\n")
 	buf.WriteString("\tif port == \"\" {\n")
 	buf.WriteString("\t\tport = \"8080\"\n")
@@ -1510,13 +1528,15 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 		fmt.Fprintf(buf, "\ttopMux.Handle(\"/\", %s)\n", handlerExpr)
 		handlerExpr = "topMux"
 	}
-	buf.WriteString("\tstegoStage = \"http.configure\"\n")
+	buf.WriteString("\tstegoStage = \"http.configure\"\n\tstegoStartStage(stegoStage)\n")
 	buf.WriteString("\thttpTLS, err := stegoHTTPTransport()\n\tif err != nil { return err }\n")
-	buf.WriteString("\tstegoStage = \"http.listen\"\n")
+	buf.WriteString("\tstegoStage = \"http.listen\"\n\tstegoStartStage(stegoStage)\n")
 	buf.WriteString("\tlistener, err := net.Listen(\"tcp\", addr)\n\tif err != nil { return err }\n")
 	buf.WriteString("\tif httpTLS != nil { listener = tls.NewListener(listener, httpTLS) }\n")
 	// The line of the listener has an event name of its own (otel.GeneratedEvent; walkthrough 25, L-1).
 	buf.WriteString("\tslog.InfoContext(ctx, \"the server listens\", \"event.name\", \"service.listening\", \"server\", \"http\", \"address\", listener.Addr().String())\n")
+	// The duration of each stage of the start, once the server listens (startStagesSource).
+	buf.WriteString("\tstegoLogStartStages(ctx)\n")
 	if hasBackgroundTasks(input) {
 		buf.WriteString("\tdefer listener.Close()\n")
 		writeBackgroundStart(buf, input, wiringRenames, handlerExpr)

@@ -72,10 +72,13 @@ func (h *SlogHandler) SetIdentity(service, instance string) {
 // generatedEvents are the event names that a line of log/slog of code outside the runtime may name, each with the
 // generated packages that write it: the line of the HTTP server of main (main) and of the gRPC server of the generated
 // transport (a package path that ends in /transport) that listens, service.listening, and the line of the audit sink
-// of the generated runtime wiring (/internal/stegoruntime), service.audit_sink.selected. A line of another package,
+// of the generated runtime wiring (/internal/stegoruntime), service.audit_sink.selected, and the lines of the stages
+// of the start that main logs when its HTTP server listens, service.start.stage and service.start.completed. A line of another package,
 // such as of a fill, cannot name them (security review of PR #496, L2).
 var generatedEvents = map[string][]string{
 	"service.listening":           {"main", "/transport"},
+	"service.start.stage":         {"main"},
+	"service.start.completed":     {"main"},
 	"service.audit_sink.selected": {"/internal/stegoruntime"},
 }
 

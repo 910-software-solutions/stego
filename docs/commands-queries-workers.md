@@ -1874,6 +1874,31 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.224.0
+
+Runtime v0.224.0 holds each change of runtime v0.223.0 too.
+
+- `service.New` runs the steps that wait on the network at the same time
+  where they do not depend on each other. The key set (`STEGO_AUTHN_KEYS_URL`,
+  the discovery document of the issuer and its key document, or a file) loads
+  from the start, beside the steps of the database. After the schema check,
+  the audit pool, the pool of the charges and the connection to SpiceDB with
+  its health check open together. The schema check still runs before any of
+  them (ST-SUP-RP14-LC06). `New` takes the result of each step at its place in
+  the order of the steps, so a refused start gives the same error, stage and
+  fault class as before: the error of the first step in that order that
+  failed. A step that `New` does not take is stopped through its context, and
+  what it opened is closed.
+- `service.New` logs one line `service.start.stage` for each stage of the
+  start, with `stage`, `duration_ms` and `start_ms`, and one line
+  `service.start.runtime` with its duration. The stages are named by the
+  constants `service.Stage*`; the loads of the key set are the stages
+  `runtime.authn.discovery` and `runtime.authn.key_document`
+  (`authn.KeySource.Timed`, `authn.LoadDiscovery`, `authn.LoadKeyDocument`).
+- `otel.GeneratedEvent` holds the events `service.start.stage` and
+  `service.start.completed`, which the package main of a generated service
+  writes after `service.listening` (archetypes 3.312.0 / 1.312.0).
+
 ### Release notes for runtime v0.223.0
 
 Runtime v0.223.0 holds each change of runtime v0.222.0 too.
