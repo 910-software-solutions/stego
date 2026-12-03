@@ -1874,6 +1874,12 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.226.0
+
+Runtime v0.226.0 holds each change of runtime v0.225.0 too. It changes only
+the differential test of the schema check (security review sec-102, C1 and
+C2): a test fix, with no change to the code that a service runs.
+
 ### Release notes for runtime v0.225.0
 
 Runtime v0.225.0 holds each change of runtime v0.224.0 too.
