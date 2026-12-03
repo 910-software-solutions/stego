@@ -18,18 +18,20 @@ import (
 
 // ContractRuntimeImports gives the packages of the runtime library that the command slot contract out/commands
 // imports for the declared entities and commands: the audit package when an entity that a command writes has a pii
-// or secret field (model.usesAudit), the authz package when a command writes relations (model.hasRelations), and the
+// or secret field, or one that a command only reads has a pii field (model.usesAudit), the authz package when a command writes relations (model.hasRelations), and the
 // command runtime. A fill of the command slot may import them (ST-EXT-INV05, ST-EXT-UC01-R03), so the fill check
 // admits them also before out/commands is generated, and admits no package that the contract does not import.
 func ContractRuntimeImports(entities []types.Entity, commands []types.Command) []string {
-	var writes []string
+	var writes, reads []string
 	relations := false
 	for _, c := range commands {
 		writes = append(writes, c.Writes...)
+		reads = append(reads, c.Reads...)
 		relations = relations || len(c.RelationshipsWritten) > 0
 	}
 	var out []string
-	if WritesSensitive(entities, writes) {
+	// The view of an entity that a command only reads holds its pii fields and no secret field (ST-SUP-RC32-OC31).
+	if WritesSensitive(entities, writes) || ReadsPII(entities, reads) {
 		out = append(out, "github.com/910-software-solutions/stego/registry/runtime/audit")
 	}
 	if relations {
@@ -74,8 +76,9 @@ func WritesSensitive(entities []types.Entity, names []string) bool {
 	return false
 }
 
-// ReadsPII tells whether one of the entities named in names has a pii field, which the view of a worker that reads it
-// holds, so that its read-only declaration imports the audit package (ST-SUP-RC35-OC19).
+// ReadsPII tells whether one of the entities named in names has a pii field, which the view of a worker or a command
+// that reads it holds, so that its read-only declaration imports the audit package (ST-SUP-RC35-OC19,
+// ST-SUP-RC32-OC31).
 func ReadsPII(entities []types.Entity, names []string) bool {
 	for _, e := range entities {
 		if !slices.Contains(names, e.Name) {
@@ -786,7 +789,8 @@ func renderUnique(w *writer, e *entity) {
 	w.f("\tUnique: map[string]string{\n%s\t},\n", strings.Join(lines, ""))
 }
 
-// view gives the plan of the read-only declaration of e that a worker that reads it gets (ST-SUP-RC35-OC19): the
+// view gives the plan of the read-only declaration of e that a worker or a command that reads it gets
+// (ST-SUP-RC35-OC19, ST-SUP-RC32-OC31): the
 // fields of e except the secret ones, under the Go name <Entity>View, and no write part.
 func (e *entity) view() *entity {
 	v := &entity{decl: e.decl, goName: e.goName + "View", table: e.table, resourceType: e.resourceType, read: e.read,
@@ -824,16 +828,21 @@ func ViewColumns(e types.Entity, tenantKey string) []string {
 }
 
 // renderView writes the read-only value, its loaded type, its read-only declaration and its Reader accessor of an
-// entity that a worker reads (ST-SUP-RC35-OC19, ST-SUP-RP10-LC53): its Select reads no secret column.
-func renderView(w *writer, e *entity, tenantKey string) {
-	w.f("// %s is a row of the entity %s as a worker that reads it gets it: it holds no secret field (ST-SUP-RC35-OC19).\ntype %s struct {\n\tID string\n", e.goName, e.decl.Name, e.goName)
+// entity that a worker or a command reads (ST-SUP-RC35-OC19, ST-SUP-RC32-OC31, ST-SUP-RP10-LC53): its Select reads no
+// secret column. owner is worker or command, which the comments name; the code is the same for both.
+func renderView(w *writer, e *entity, tenantKey, owner string) {
+	outcome := "ST-SUP-RC35-OC19"
+	if owner != "worker" {
+		outcome = "ST-SUP-RC32-OC31"
+	}
+	w.f("// %s is a row of the entity %s as a %s that reads it gets it: it holds no secret field (%s).\ntype %s struct {\n\tID string\n", e.goName, e.decl.Name, owner, outcome, e.goName)
 	for _, f := range e.fields {
 		w.f("\t%s %s\n", f.goName, f.goType)
 	}
 	w.f("}\n\n")
-	w.f("// Loaded%s is a loaded value of %s: only a read through a worker handle makes one.\ntype Loaded%s = command.Loaded[%s]\n\n", e.goName, e.goName, e.goName, e.goName)
+	w.f("// Loaded%s is a loaded value of %s: only a read through a %s handle makes one.\ntype Loaded%s = command.Loaded[%s]\n\n", e.goName, e.goName, owner, e.goName, e.goName)
 	selectRow, _, _, _, _, _ := e.statements(tenantKey)
-	w.f("// %sEntity is the read-only declaration of %s for a worker that reads it (ST-SUP-RP10-LC53).\n", e.goName, e.decl.Name)
+	w.f("// %sEntity is the read-only declaration of %s for a %s that reads it (ST-SUP-RP10-LC53).\n", e.goName, e.decl.Name, owner)
 	w.f("var %sEntity = command.Must(command.NewEntity(command.EntitySpec[%s]{\n\tName: %q,\n\tReadOnly: true,\n", e.goName, e.goName, e.decl.Name)
 	if e.resourceType != "" {
 		w.f("\tResourceType: %q,\n\tReadPermission: %q,\n", e.resourceType, e.read)
@@ -885,7 +894,7 @@ func renderView(w *writer, e *entity, tenantKey string) {
 		w.f("\t},\n")
 	}
 	w.f("}))\n\n")
-	w.f("// %sReader gives the read-only repository of %s of a worker handle; the handle refuses an entity that its worker\n// does not declare it reads (ST-SUP-RP10-LC53).\n", e.decl.Name, e.decl.Name)
+	w.f("// %sReader gives the read-only repository of %s of a %s handle; the handle refuses an entity that its %s\n// does not declare it reads (ST-SUP-RP10-LC53).\n", e.decl.Name, e.decl.Name, owner, owner)
 	w.f("func %sReader[P any](h *command.Handle[P]) (*command.Reader[%s], error) {\n\treturn command.ReadRepo(h, %sEntity)\n}\n\n", e.decl.Name, e.goName, e.goName)
 }
 

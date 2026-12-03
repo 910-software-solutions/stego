@@ -101,6 +101,28 @@ func TestCommandWrites(t *testing.T) {
 			t.Errorf("the fault does not point at Gadget: %+v", faults[0])
 		}
 	})
+	// The declaration with a second entity Tag, which a command may only read (decision ST-SUP-Q257 (a)).
+	withReads := func(writes, reads string) string {
+		service := strings.Replace(td02, "collections:", "  - name: Tag\n    fields:\n      - {name: label, type: string}\ncollections:", 1)
+		return service + "commands:\n" + command("reserve-and-charge", "writes: "+writes, "reads: "+reads, "fill: reserve-and-charge", "route: POST /reservations")
+	}
+	t.Run("ST-DECL-INV38-T A command that writes Todo and reads Tag, or reads nothing, is accepted", func(t *testing.T) {
+		wantNoFault(t, compositionFaults(t, withReads("[Todo]", "[Tag]"), facts))
+		wantNoFault(t, compositionFaults(t, withReads("[Todo]", "[]"), facts))
+	})
+	for name, c := range map[string]struct{ writes, reads, found, path, part string }{
+		"names one entity in both writes and reads": {"[Todo, Tag]", "[Tag]", "Tag", "commands[0].reads[0]", "both writes and reads"},
+		"reads an undeclared entity":                {"[Todo]", "[Tag, Gadget]", "Gadget", "commands[0].reads[1]", "does not declare"},
+		"reads one entity twice":                    {"[Todo]", "[Tag, Tag]", "Tag", "commands[0].reads[1]", "twice"},
+	} {
+		t.Run("ST-DECL-INV38-T A command that "+name+" is refused", func(t *testing.T) {
+			faults := compositionFaults(t, withReads(c.writes, c.reads), facts, "command-reads")
+			wantFault(t, faults, `"reserve-and-charge"`, `"`+c.found+`"`, c.part)
+			if faults[0].Found != c.found || faults[0].Path != c.path {
+				t.Errorf("the fault does not point at %s: %+v", c.path, faults[0])
+			}
+		})
+	}
 }
 
 func TestCommandFill(t *testing.T) {

@@ -332,6 +332,11 @@ type CommandSpec[P any] struct {
 	Name string
 	// Writes are the entities that the command declares it writes (ST-SUP-RP10-LC02).
 	Writes []Declared
+	// Reads are the read-only declarations of the entities that the command declares it only reads (EntitySpec
+	// ReadOnly), which its fill reaches through ReadRepo only, with Get and List and no lock (ST-SUP-RP10-LC53,
+	// decision ST-SUP-Q257 (a)). Each row is decided with the entity's read or list permission as the caller, as a
+	// query decides it (ST-SUP-RP10-LC13). No entity is in both Writes and Reads.
+	Reads []Declared
 	// Destinations are the outbox destinations of its effects (ST-SUP-RP10-LC07).
 	Destinations []Destination
 	// Relations are the relations whose tuples its fill may write (ST-SUP-RP06-LC10).
@@ -355,7 +360,7 @@ type CommandSpec[P any] struct {
 	// Lists are the lists of the command's declaration, which the generator emits in the command contract from the
 	// entity of the release (ST-SUP-RC32-OC16), and the generated upsert key of a collection. The command's handle
 	// takes only these lists, so its fill gives no SQL text (ST-SUP-RP10-LC38). Each is a list of an entity in
-	// Writes.
+	// Writes, or a list with no lock of an entity in Reads.
 	Lists []AnyList
 	// Resets are the counters, as <entity>.<field>, whose count of wrong attempts the fill may set to 0 with
 	// ResetAttempts: the declared step-up reset of a command (ST-DECL-INV104, decision ST-SUP-Q205 (c)). Each is of an
@@ -392,8 +397,10 @@ type Resource struct {
 
 // Command is one checked command declaration.
 type Command[P any] struct {
-	spec         CommandSpec[P]
-	writes       map[Declared]bool
+	spec   CommandSpec[P]
+	writes map[Declared]bool
+	// reads are the read-only entities that the command declares it reads (ST-SUP-RP10-LC53).
+	reads        map[Declared]bool
 	destinations map[string]Destination
 	// bound are the relations that the authorization handle is bound with: the fill's own and those that the
 	// runtime writes for the references of the written entities (ST-SUP-RP10-LC05); own are the fill's own.
@@ -421,6 +428,10 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 	if err != nil {
 		return nil, err
 	}
+	reads, err := checkReads(spec.Name, spec.Writes, spec.Reads)
+	if err != nil {
+		return nil, err
+	}
 	destinations, err := checkDestinations(spec.Name, spec.Destinations)
 	if err != nil {
 		return nil, err
@@ -432,7 +443,7 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 	if err != nil {
 		return nil, err
 	}
-	lists, err := checkLists(spec.Name, spec.Lists, writes)
+	lists, err := checkLists(spec.Name, spec.Lists, writes, reads)
 	if err != nil {
 		return nil, err
 	}
@@ -449,8 +460,9 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 		return nil, err
 	}
 	spec.Witnesses = nil
+	spec.Reads = slices.Clone(spec.Reads)
 	bound, own := boundRelations(spec.Relations, spec.Writes)
-	return &Command[P]{spec: spec, writes: writes, destinations: destinations, bound: bound, own: own,
+	return &Command[P]{spec: spec, writes: writes, reads: reads, destinations: destinations, bound: bound, own: own,
 		changeEvents: changeEvents, lists: lists, resets: resets, witnesses: witnesses}, nil
 }
 
@@ -706,6 +718,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		}
 	}()
 	s := newState(ctx, rt, tx, req.Tenant, req.Principal, modeCommand, cmd.spec.Name, cmd.writes, cmd.destinations)
+	s.reads = cmd.reads
 	s.request = req
 	s.witnesses = cmd.witnesses
 	s.charges = paid

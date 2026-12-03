@@ -286,7 +286,7 @@ type EntitySpec[T any] struct {
 	// Sealed is true when the entity has a readable secret field, which Values gives as SealAt and Scan reads into
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
-	// ReadOnly marks the read-only declaration of an entity that a worker reads (ST-SUP-RP10-LC53, decision
+	// ReadOnly marks the read-only declaration of an entity that a worker or a command reads (ST-SUP-RP10-LC53, decision
 	// ST-SUP-Q186 (a)): it has only Select, Scan, Clone and ValidID, its value holds no secret field, and only ReadRepo
 	// reaches it, with Get and List.
 	ReadOnly bool
@@ -1732,7 +1732,7 @@ type state struct {
 	// (ST-SUP-RP10-LC05); empty for a command without one and for a worker.
 	commandPermission string
 	writes            map[Declared]bool
-	// reads are the read-only entities that a worker declares it reads (ST-SUP-RP10-LC53).
+	// reads are the read-only entities that a worker or a command declares it reads (ST-SUP-RP10-LC53).
 	reads map[Declared]bool
 	// attempts are the counts that the call resets when it commits, by row, and chargeFailed is set when a charge of a
 	// check of a counted value did not commit (ST-SUP-RP10-LC54).
@@ -2045,14 +2045,16 @@ func Repo[T, P any](h *Handle[P], e *Entity[T]) (*Repository[T], error) {
 	return &Repository[T]{st: h.st, entity: e}, nil
 }
 
-// Reader is the read-only repository of an entity that a worker reads (ST-SUP-RP10-LC53, decision ST-SUP-Q186 (a)):
-// it reads with no lock, and has no create, update, delete or locked read. Its value type holds no secret field.
+// Reader is the read-only repository of an entity that a worker or a command reads (ST-SUP-RP10-LC53, decisions
+// ST-SUP-Q186 (a) and ST-SUP-Q257 (a)): it reads with no lock, and has no create, update, delete or locked read. Its
+// value type holds no secret field. A command decides each row with the entity's read or list permission, as a query
+// does (ST-SUP-RP10-LC13), and never its own permission, which only a locked read and a write decide.
 type Reader[T any] struct {
 	r *Repository[T]
 }
 
 // ReadRepo returns the read-only repository of e in h. It refuses, with an error that names the entity and with no
-// statement, an entity that the handle's worker does not declare it reads.
+// statement, an entity that the handle's worker or command does not declare it reads.
 func ReadRepo[T, P any](h *Handle[P], e *Entity[T]) (*Reader[T], error) {
 	if h == nil || h.st == nil {
 		return nil, ErrClosed
@@ -2072,7 +2074,7 @@ func ReadRepo[T, P any](h *Handle[P], e *Entity[T]) (*Reader[T], error) {
 }
 
 // Get reads the row of id with no lock, as Repository.Get does: a row that the tenant does not hold or that the
-// worker may not read is not found, and a read of an entity with a pii field is audited.
+// worker or the caller of the command may not read is not found, and a read of an entity with a pii field is audited.
 func (r *Reader[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	if r == nil || r.r == nil {
 		return nil, ErrClosed

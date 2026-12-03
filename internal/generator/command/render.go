@@ -20,9 +20,15 @@ func (m *model) probeType(c *command) string {
 	return "probes." + c.goName + "Probe"
 }
 
+// withViews gives the entities that a command writes and the read-only declarations of those that a command only
+// reads (ST-SUP-RC32-OC31).
+func (m *model) withViews() []*entity {
+	return append(append([]*entity(nil), m.entities...), m.views...)
+}
+
 // usesTime tells whether an entity field is a timestamp or has a counter, whose window is a time.Duration.
 func (m *model) usesTime() bool {
-	for _, e := range m.entities {
+	for _, e := range m.withViews() {
 		for _, f := range e.fields {
 			if strings.Contains(f.goType, "time.Time") || f.unlockAfter > 0 {
 				return true
@@ -33,7 +39,7 @@ func (m *model) usesTime() bool {
 }
 
 func (m *model) usesBytes() bool {
-	for _, e := range m.entities {
+	for _, e := range m.withViews() {
 		for _, f := range e.fields {
 			if f.slice {
 				return true
@@ -68,7 +74,7 @@ func (m *model) usesSealed() bool {
 }
 
 func (m *model) usesAudit() bool {
-	for _, e := range m.entities {
+	for _, e := range m.withViews() {
 		for _, f := range e.fields {
 			if f.sensitivity == "pii" || f.sensitivity == "secret" {
 				return true
@@ -119,6 +125,9 @@ func renderContract(m *model) []byte {
 	for _, e := range m.entities {
 		renderEntity(w, e, m.tenantKey)
 	}
+	for _, v := range m.views {
+		renderView(w, v, m.tenantKey, "command")
+	}
 	for _, c := range m.commands {
 		if c.service != "" {
 			renderServiceLevelHandle(w, m, c)
@@ -141,7 +150,7 @@ func renderContract(m *model) []byte {
 		}
 		names := make([]string, len(c.lists))
 		for i, l := range c.lists {
-			RenderList(&w.Buffer, l.goName, l.decl.Name, "the command "+c.decl.Name, l.decl.Entity, l.plan)
+			RenderList(&w.Buffer, l.goName, l.decl.Name, "the command "+c.decl.Name, l.entity, l.plan)
 			names[i] = l.goName
 		}
 		RenderDeclaredLists(&w.Buffer, c.goName, "the command "+c.decl.Name, names)
@@ -173,6 +182,12 @@ func renderServiceLevelHandle(w *writer, m *model, c *command) {
 		w.f("// Get%s reads the row of %s with the ID id, which the read permission of the entity decides.\n", e.goName, e.decl.Name)
 		w.f("func (h *%sHandle) Get%s(ctx context.Context, id string) (Loaded%s, error) {\n", c.goName, e.goName, e.goName)
 		w.f("\tr, err := %sRepository(h.h)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn r.Get(ctx, id)\n}\n\n", e.goName)
+	}
+	// An entity that the command only reads offers the read of its view alone (ST-SUP-RC32-OC31).
+	for _, v := range c.reads {
+		w.f("// Get%s reads the row of %s with the ID id as a read-only value with no secret field, which the read\n// permission of the entity decides; the command does not write %s (ST-SUP-RC32-OC31).\n", v.goName, v.decl.Name, v.decl.Name)
+		w.f("func (h *%sHandle) Get%s(ctx context.Context, id string) (Loaded%s, error) {\n", c.goName, v.goName, v.goName)
+		w.f("\tr, err := %sReader(h.h)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn r.Get(ctx, id)\n}\n\n", v.decl.Name)
 	}
 }
 
@@ -287,7 +302,7 @@ func EntityFileWithViews(pkg string, names, views []string, entities []types.Ent
 		renderEntity(w, e, tenantKey)
 	}
 	for _, e := range viewPlans {
-		renderView(w, e, tenantKey)
+		renderView(w, e, tenantKey, "worker")
 	}
 	source, err := format.Source(w.Bytes())
 	if err != nil {
@@ -394,6 +409,18 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 		w.f("commands.%sEntity", e.goName)
 	}
 	w.f("},\n")
+	if len(c.reads) > 0 {
+		// The command reads these entities through ReadRepo only, with no secret field (ST-SUP-RP10-LC53,
+		// ST-SUP-RC32-OC31).
+		w.f("\tReads: []command.Declared{")
+		for i, v := range c.reads {
+			if i > 0 {
+				w.f(", ")
+			}
+			w.f("commands.%sEntity", v.goName)
+		}
+		w.f("},\n")
+	}
 	// With kafka-producer, the handle stages the change event of each write (ST-SUP-RC32-OC14).
 	written := make([]string, len(c.writes))
 	for i, e := range c.writes {
