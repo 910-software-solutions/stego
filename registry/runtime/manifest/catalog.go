@@ -206,9 +206,22 @@ var functionParts = []catalogPart{
 // catalogSQL is the statement of readCatalog: the reads of catalogParts and functionParts, each row with its kind,
 // its relation, its place among the rows of that relation, and its values as text, in that order.
 var catalogSQL = func() string {
+	statement, err := catalogStatement(append(append([]catalogPart{}, catalogParts...), functionParts...))
+	if err != nil {
+		panic(err)
+	}
+	return statement
+}()
+
+// catalogStatement joins the reads of parts into the statement of readCatalog. It refuses a read of more values than
+// a row holds (catalogWidth), whose values past it the statement would drop (security review sec-102, B3).
+func catalogStatement(parts []catalogPart) (string, error) {
 	var b strings.Builder
 	b.WriteString(catalogWith)
-	for i, p := range append(append([]catalogPart{}, catalogParts...), functionParts...) {
+	for i, p := range parts {
+		if len(p.columns) > catalogWidth {
+			return "", fmt.Errorf("manifest: the read of kind %d has %d values, more than the %d of a row of the catalog", p.kind, len(p.columns), catalogWidth)
+		}
 		if i > 0 {
 			b.WriteString("\nUNION ALL\n")
 		}
@@ -227,8 +240,8 @@ var catalogSQL = func() string {
 		b.WriteString("\n" + p.from)
 	}
 	b.WriteString("\nORDER BY 1, 2, 3")
-	return b.String()
-}()
+	return b.String(), nil
+}
 
 // catalogRow is one row of readCatalog: its values, with NULL as not valid.
 type catalogRow []sql.NullString

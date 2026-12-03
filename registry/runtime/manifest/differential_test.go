@@ -29,7 +29,7 @@ func sameCheck(t *testing.T, name string, db Beginner, m Manifest, job *Job) ([]
 	gotIs, oldIs := errors.As(got, &gotMismatch), errors.As(old, &oldMismatch)
 	switch {
 	case gotIs && oldIs:
-		if !slices.Equal(gotMismatch.Faults, oldMismatch.Faults) {
+		if !slices.Equal(gotMismatch.Faults, grantOptionsSorted(oldMismatch.Faults)) {
 			t.Errorf("%s: the batched reads give the faults\n%q\nand the per-table reads\n%q", name, gotMismatch.Faults, oldMismatch.Faults)
 		}
 		if !slices.Equal(gotMismatch.Blocking, oldMismatch.Blocking) {
@@ -43,6 +43,47 @@ func sameCheck(t *testing.T, name string, db Beginner, m Manifest, job *Job) ([]
 	default:
 		t.Errorf("%s: the batched reads give %v, and the per-table reads %v", name, got, old)
 		return nil, got
+	}
+}
+
+// grantOptionsSorted gives faults with each run of faults of privileges with the grant option of one table or schema
+// sorted: the reads of one table at a time gave them in the order of the rows of the catalog, which is no fixed
+// order, and the batched reads sort them (security review sec-102, B2). Every other fault keeps its place.
+func grantOptionsSorted(faults []string) []string {
+	sorted := slices.Clone(faults)
+	const marker, suffix = ": the privilege ", " is granted with the grant option"
+	for i := 0; i < len(sorted); {
+		prefix, _, ok := strings.Cut(sorted[i], marker)
+		if !ok || !strings.HasSuffix(sorted[i], suffix) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(sorted) && strings.HasPrefix(sorted[j], prefix+marker) && strings.HasSuffix(sorted[j], suffix) {
+			j++
+		}
+		slices.Sort(sorted[i:j])
+		i = j
+	}
+	return sorted
+}
+
+// sameInvalid checks that Validate refuses m, and that Check and CheckCatalog refuse it with that error both ways.
+func sameInvalid(t *testing.T, name string, admin, reader *sql.DB, role string, m Manifest) {
+	t.Helper()
+	want := m.Validate()
+	if want == nil {
+		t.Fatalf("%s: Validate accepts the manifest", name)
+	}
+	ctx := context.Background()
+	for _, c := range []struct {
+		db  Beginner
+		job *Job
+	}{{reader, nil}, {admin, &Job{RuntimeRole: role}}} {
+		got, old := check(ctx, c.db, m, c.job), legacyCheck(ctx, c.db, m, c.job)
+		if got == nil || old == nil || got.Error() != want.Error() || old.Error() != want.Error() {
+			t.Errorf("%s: the batched reads give %v and the per-table reads %v, want the refusal of Validate %v", name, got, old, want)
+		}
 	}
 }
 
@@ -182,10 +223,12 @@ CREATE TRIGGER synth_log_all_mark BEFORE TRUNCATE ON public.synth_log_all FOR EA
 
 // mutation is one change of the database or of the manifest of synthetic: statement, with %role% for the runtime role,
 // changes the database, and manifest, when it is not nil, the manifest. clean tells that Check accepts the change.
+// any tells that the change has no expectation beyond the same outcome both ways, and invalid that the manifest is
+// refused by Validate, both ways with the same error.
 type mutation struct {
-	name, statement string
-	manifest        func(*Manifest)
-	clean           bool
+	name, statement     string
+	manifest            func(*Manifest)
+	clean, any, invalid bool
 }
 
 // mutations are the changes of the differential test: each object that Check reads, missing, extra or other.
@@ -297,6 +340,106 @@ var mutations = []mutation{
 	{name: "no owner in the manifest", statement: "SELECT 1", manifest: func(m *Manifest) { m.Owner, m.Schemas = "", nil }, clean: true},
 	{name: "a table of the manifest in another schema", statement: "SELECT 1", manifest: func(m *Manifest) { m.Tables[5].Schema = "elsewhere" }},
 	{name: "a lower-case copy of an index step", statement: "ALTER TABLE public.s01 ADD COLUMN name_lower text COLLATE \"C\" GENERATED ALWAYS AS (lower((name)::text)) STORED", clean: true},
+	// The changes of the security review sec-102, aimed at a false pass of the batched reads: the same name in
+	// another schema, quoted and mixed-case names, swaps, partitions, overloads and moved functions, the search path,
+	// NULLs, the order of the faults, and names of more than 63 bytes, which Validate refuses (X28, X29).
+	// same name, other schema
+	{name: "X01 a drifted table of the same name in another schema", statement: `CREATE SCHEMA other; CREATE TABLE other.s03 (x int, tenant_id text);
+CREATE INDEX s03_x ON other.s03 (x) WHERE x > 0; CREATE POLICY stego_tenant ON other.s03 USING (true); GRANT ALL ON other.s03 TO PUBLIC;
+CREATE TRIGGER s03_reject_row AFTER INSERT ON other.s03 FOR EACH ROW EXECUTE FUNCTION public.synth_reject();
+CREATE TABLE other.leak (x int, tenant_id text); CREATE RULE r AS ON INSERT TO other.s03 DO ALSO INSERT INTO other.leak VALUES (NEW.*);
+ALTER TABLE other.s03 ADD CONSTRAINT s03_name_check CHECK (x > 1); COMMENT ON COLUMN other.s03.x IS 'stego relax varchar(255)'`, clean: true},
+	{name: "X02 RLS off on a table, a clean copy of the same name in another schema", statement: `CREATE SCHEMA other; CREATE TABLE other.s03 (LIKE public.s03 INCLUDING ALL);
+ALTER TABLE other.s03 ENABLE ROW LEVEL SECURITY; ALTER TABLE other.s03 FORCE ROW LEVEL SECURITY;
+CREATE POLICY stego_tenant ON other.s03 USING ("tenant_id" = pg_catalog.current_setting('app.tenant', true)) WITH CHECK ("tenant_id" = pg_catalog.current_setting('app.tenant', true));
+ALTER TABLE public.s03 DISABLE ROW LEVEL SECURITY`},
+	{name: "X03 the table of the manifest in another schema, the drifted one in public", statement: `CREATE SCHEMA other; ALTER TABLE public.s05 SET SCHEMA other;
+CREATE TABLE public.s05 (LIKE other.s05 INCLUDING ALL)`, manifest: func(m *Manifest) {}},
+	// quoting and case
+	{name: "X04 a quoted mixed-case schema and name, clean", statement: `CREATE SCHEMA "Odd Schema"; ALTER TABLE public.s03 SET SCHEMA "Odd Schema";
+ALTER TABLE "Odd Schema".s03 RENAME TO "S03""x"; GRANT USAGE ON SCHEMA "Odd Schema" TO %role%`, manifest: oddName(nil), clean: true},
+	{name: "X05 a quoted mixed-case table with RLS off", statement: `CREATE SCHEMA "Odd Schema"; ALTER TABLE public.s03 SET SCHEMA "Odd Schema";
+ALTER TABLE "Odd Schema".s03 RENAME TO "S03""x"; ALTER TABLE "Odd Schema"."S03""x" NO FORCE ROW LEVEL SECURITY; GRANT USAGE ON SCHEMA "Odd Schema" TO %role%`, manifest: oddName(nil)},
+	{name: "X06 a quoted mixed-case table, a lower-case lookalike clean, the real one with an extra policy", statement: `CREATE SCHEMA "Odd Schema"; CREATE SCHEMA "odd schema"; ALTER TABLE public.s03 SET SCHEMA "Odd Schema";
+ALTER TABLE "Odd Schema".s03 RENAME TO "S03""x"; CREATE TABLE "odd schema"."s03""x" (LIKE "Odd Schema"."S03""x" INCLUDING ALL);
+CREATE POLICY open_door ON "Odd Schema"."S03""x" USING (true); GRANT USAGE ON SCHEMA "Odd Schema", "odd schema" TO %role%`, manifest: oddName(nil)},
+	{name: "X07 the upper-case lookalike in place of a dropped table", statement: `CREATE TABLE public."S05" (LIKE public.s05 INCLUDING ALL); DROP TABLE public.s05 CASCADE`},
+	{name: "X08 a table of a name with a dot and a quote", statement: `ALTER TABLE public.s03 RENAME TO "s.0""3"; ALTER TABLE public."s.0""3" DISABLE ROW LEVEL SECURITY`,
+		manifest: func(m *Manifest) {
+			m.Tables[3].Name = `s.0"3`
+			m.Tables[4].Constraints[2].Definition = `FOREIGN KEY (tenant_id, parent_id) REFERENCES public."s.0""3"(tenant_id, id)`
+		}},
+	// swaps
+	{name: "X09 two tables swapped by name", statement: `ALTER TABLE public.s07 RENAME TO tmp; ALTER TABLE public.s08 RENAME TO s07; ALTER TABLE public.tmp RENAME TO s08`},
+	{name: "X10 two tables swapped with every object renamed, one with RLS off", statement: `ALTER TABLE public.s13 DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.s12 RENAME TO tmp; ALTER TABLE public.s13 RENAME TO s12; ALTER TABLE public.tmp RENAME TO s13;
+ALTER TABLE public.s12 RENAME CONSTRAINT s13_pkey TO x_pkey; ALTER TABLE public.s13 RENAME CONSTRAINT s12_pkey TO s13_pkey; ALTER TABLE public.s12 RENAME CONSTRAINT x_pkey TO s12_pkey;
+ALTER TABLE public.s12 RENAME CONSTRAINT s13_name_check TO x_c; ALTER TABLE public.s13 RENAME CONSTRAINT s12_name_check TO s13_name_check; ALTER TABLE public.s12 RENAME CONSTRAINT x_c TO s12_name_check;
+ALTER TABLE public.s12 RENAME CONSTRAINT s13_parent_id_fkey TO x_f; ALTER TABLE public.s13 RENAME CONSTRAINT s12_parent_id_fkey TO s13_parent_id_fkey; ALTER TABLE public.s12 RENAME CONSTRAINT x_f TO s12_parent_id_fkey;
+ALTER INDEX public.s13_name_key RENAME TO x_k; ALTER INDEX public.s12_name_key RENAME TO s13_name_key; ALTER INDEX public.x_k RENAME TO s12_name_key;
+ALTER INDEX public.s13_name_search RENAME TO x_s; ALTER INDEX public.s12_name_search RENAME TO s13_name_search; ALTER INDEX public.x_s RENAME TO s12_name_search;
+ALTER TRIGGER s13_reject_row ON public.s12 RENAME TO x_t; ALTER TRIGGER s12_reject_row ON public.s13 RENAME TO s13_reject_row; ALTER TRIGGER x_t ON public.s12 RENAME TO s12_reject_row`},
+	// partitions
+	{name: "X11 a partition detached", statement: `ALTER TABLE public.synth_log DETACH PARTITION public.synth_log_a`, any: true},
+	{name: "X12 a partition with a rule attached", statement: `CREATE TABLE public.leak (LIKE public.synth_log); CREATE TABLE public.p_b (LIKE public.synth_log);
+CREATE TRIGGER p_b_mark BEFORE TRUNCATE ON public.p_b FOR EACH STATEMENT EXECUTE FUNCTION public.synth_reject();
+CREATE RULE l AS ON INSERT TO public.p_b DO ALSO INSERT INTO public.leak VALUES (NEW.*); ALTER TABLE public.synth_log ATTACH PARTITION public.p_b FOR VALUES IN ('b')`},
+	{name: "X13 a partition of the name of a table of the manifest in another schema, with a rule", statement: `CREATE SCHEMA other; CREATE TABLE public.leak (LIKE public.synth_log);
+CREATE TABLE other.s03 PARTITION OF public.synth_log FOR VALUES IN ('z'); CREATE TRIGGER s03_mark BEFORE TRUNCATE ON other.s03 FOR EACH STATEMENT EXECUTE FUNCTION public.synth_reject();
+CREATE RULE l AS ON INSERT TO other.s03 DO ALSO INSERT INTO public.leak VALUES (NEW.*)`},
+	{name: "X14 a clean partition of the name of a table of the manifest, a rule on that table", statement: `CREATE SCHEMA other; CREATE TABLE public.leak (LIKE public.s03);
+CREATE TABLE other.s03 PARTITION OF public.synth_log FOR VALUES IN ('z'); CREATE TRIGGER s03_mark BEFORE TRUNCATE ON other.s03 FOR EACH STATEMENT EXECUTE FUNCTION public.synth_reject();
+CREATE RULE l AS ON INSERT TO public.s03 DO ALSO INSERT INTO public.leak VALUES (NEW.*)`},
+	{name: "X15 a partition of the manifest table that is also a table of the manifest", statement: `CREATE TABLE public.leak (LIKE public.synth_log); CREATE RULE l AS ON INSERT TO public.synth_log_a DO ALSO INSERT INTO public.leak VALUES (NEW.*)`,
+		manifest: func(m *Manifest) {
+			m.Tables = append(m.Tables, Table{Schema: "public", Name: "synth_log_a", Columns: m.Tables[14].Columns,
+				Constraints: m.Tables[14].Constraints, Indexes: []Index{{Name: "synth_log_a_pkey", Columns: []string{"tenant_id", "seq"}}}})
+		}},
+	// functions
+	{name: "X16 an overload in another schema on the search path", statement: `CREATE SCHEMA other; CREATE FUNCTION other.synth_count(integer) RETURNS integer LANGUAGE sql AS 'SELECT 2';
+ALTER ROLE %role% SET search_path = other, public`},
+	{name: "X17 an overload of other args in the same schema", statement: `CREATE FUNCTION public.synth_count(text) RETURNS integer LANGUAGE sql AS 'SELECT 2'`},
+	{name: "X18 a function of the manifest by args, the one in the database of other args", statement: `DROP FUNCTION public.synth_count(integer);
+CREATE FUNCTION public.synth_count(bigint) RETURNS integer LANGUAGE sql AS 'SELECT 1'; REVOKE ALL ON FUNCTION public.synth_count(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.synth_count(bigint) TO %role%`},
+	{name: "X19 a function with arguments of the name of a trigger function", statement: `CREATE FUNCTION public.synth_reject(text) RETURNS integer LANGUAGE sql AS 'SELECT 1'`},
+	{name: "X30 a trigger on a function of the same name and body in another schema", statement: `CREATE SCHEMA other; CREATE FUNCTION other.synth_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+DROP TRIGGER s12_reject_row ON public.s12; CREATE TRIGGER s12_reject_row BEFORE DELETE ON public.s12 FOR EACH ROW EXECUTE FUNCTION other.synth_reject()`},
+	{name: "X31 a trigger function of the manifest moved to another schema and a lookalike in its place", statement: `CREATE SCHEMA other; ALTER FUNCTION public.synth_reject() SET SCHEMA other;
+CREATE FUNCTION public.synth_reject() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$`},
+	{name: "X32 a function of the manifest moved away, an overload of other args in its place", statement: `CREATE SCHEMA other; ALTER FUNCTION public.synth_maintain() SET SCHEMA other;
+CREATE FUNCTION public.synth_maintain(integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ BEGIN RETURN 1; END $$`},
+	{name: "X20 a shadow of a function in a quoted schema with a comma on the path", statement: `CREATE SCHEMA "Sh,ad"; CREATE FUNCTION "Sh,ad".synth_maintain() RETURNS int LANGUAGE sql AS 'SELECT 1';
+CREATE TABLE "Sh,ad".s01 (x int); ALTER ROLE %role% SET search_path = "Sh,ad", public`},
+	{name: "X21 a shadow table in $user", statement: `CREATE TABLE public.zz (x int); DO $$ BEGIN EXECUTE format('CREATE SCHEMA %I', current_user); END $$`, any: true},
+	// NULLs and ordering
+	{name: "X22 a policy with no USING and a policy with no WITH CHECK", statement: `CREATE POLICY ins ON public.s08 FOR INSERT WITH CHECK (true); CREATE POLICY sel ON public.s09 FOR SELECT USING (true)`},
+	{name: "X23 a function of the manifest with no settings", statement: `ALTER FUNCTION public.synth_maintain() RESET ALL`},
+	{name: "X24 a comment set to NULL and a comment of a relax form on a key column", statement: `COMMENT ON COLUMN public.s01.note IS NULL; COMMENT ON COLUMN public.s01.id IS 'stego relax uuid'`, clean: true},
+	{name: "X25 referring foreign keys of names in other cases and schemas", statement: `CREATE SCHEMA "Zeta"; CREATE SCHEMA alpha;
+CREATE TABLE "Zeta"."B" (tenant_id text, id uuid, CONSTRAINT "B_fk" FOREIGN KEY (tenant_id, id) REFERENCES public.s10 (tenant_id, id) ON DELETE CASCADE);
+CREATE TABLE alpha.a (tenant_id text, id uuid, CONSTRAINT a_fk FOREIGN KEY (tenant_id, id) REFERENCES public.s10 (tenant_id, id) ON UPDATE SET NULL);
+CREATE TABLE "Zeta".b (tenant_id text, id uuid, CONSTRAINT "_fk" FOREIGN KEY (tenant_id, id) REFERENCES public.s10 (tenant_id, id) ON DELETE SET DEFAULT)`},
+	{name: "X26 partitions and rules of names in other cases", statement: `CREATE TABLE public.leak (LIKE public.synth_log);
+CREATE TABLE public."B_part" PARTITION OF public.synth_log FOR VALUES IN ('B'); CREATE TABLE public.a_part PARTITION OF public.synth_log FOR VALUES IN ('a2');
+CREATE TABLE public."_part" PARTITION OF public.synth_log FOR VALUES IN ('_');
+CREATE RULE "Zr" AS ON INSERT TO public.s02 DO ALSO INSERT INTO public.leak (tenant_id) VALUES (NEW.tenant_id);
+CREATE RULE ar AS ON UPDATE TO public.s02 DO ALSO INSERT INTO public.leak (tenant_id) VALUES (NEW.tenant_id);
+CREATE RULE "_r" AS ON DELETE TO public.s02 DO ALSO INSERT INTO public.leak (tenant_id) VALUES (OLD.tenant_id)`},
+	{name: "X27 extra grants with the grant option to several roles", statement: `DO $$ BEGIN CREATE ROLE "Zrole" NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE arole NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+GRANT SELECT ON public.s09 TO "Zrole" WITH GRANT OPTION; GRANT SELECT ON public.s09 TO arole WITH GRANT OPTION; GRANT UPDATE (note) ON public.s09 TO arole WITH GRANT OPTION;
+GRANT DELETE ON public.s09 TO %role% WITH GRANT OPTION`},
+	// long names
+	{name: "X28 a shadow of a function of a long multibyte name on the search path", statement: `CREATE FUNCTION public."` + long40 + `"() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+REVOKE ALL ON FUNCTION public."` + long40 + `"() FROM PUBLIC; GRANT EXECUTE ON FUNCTION public."` + long40 + `"() TO %role%;
+CREATE SCHEMA shadow; CREATE FUNCTION shadow."` + long40 + `"() RETURNS integer LANGUAGE sql AS 'SELECT 2';
+ALTER ROLE %role% SET search_path = shadow, public`,
+		manifest: func(m *Manifest) {
+			m.Functions = append(m.Functions, Function{Name: "public." + long40, Language: "sql", Source: "SELECT 1", Returns: "integer", Execute: []string{m.Confined[0]}})
+		}, invalid: true},
+	{name: "X29 a table of a long multibyte name", statement: `ALTER TABLE public.s13 RENAME TO "` + long40 + `"`,
+		manifest: func(m *Manifest) { m.Tables[13].Name = long40 }, invalid: true},
 	{name: "a relaxed column", statement: "ALTER TABLE public.s01 ALTER COLUMN name TYPE character varying(300); COMMENT ON COLUMN public.s01.name IS 'stego relax varchar(255)'"},
 }
 
@@ -309,6 +452,14 @@ func TestBatchedCatalogReads(t *testing.T) {
 		var role string
 		if err := reader.QueryRow("SELECT current_user").Scan(&role); err != nil {
 			t.Fatal(err)
+		}
+		// A read of more values than a row of the catalog holds is refused when the statement is made (sec-102, B3).
+		if _, err := catalogStatement(append(slices.Clone(catalogParts), functionParts...)); err != nil {
+			t.Fatalf("the reads of the catalog do not fit a row: %v", err)
+		}
+		wide := catalogPart{kind: rowTrigger, rel: "0", columns: make([]string, catalogWidth+1), from: "FROM t"}
+		if _, err := catalogStatement([]catalogPart{wide}); err == nil {
+			t.Errorf("catalogStatement takes a read of %d values, more than the %d of a row", catalogWidth+1, catalogWidth)
 		}
 		statements, _ := synthetic(14, role)
 		// Each case runs on a copy of a template database that holds the tables, so each starts from the same state.
@@ -373,8 +524,12 @@ func TestBatchedCatalogReads(t *testing.T) {
 				if change.manifest != nil {
 					change.manifest(&m)
 				}
+				if change.invalid {
+					sameInvalid(t, change.name, a, r, role, m)
+					return
+				}
 				faults := sameChecks(t, change.name, a, r, role, m)
-				if change.clean != (len(faults) == 0) {
+				if !change.any && change.clean != (len(faults) == 0) {
 					t.Errorf("%s: Check gives the faults %q", change.name, faults)
 				}
 			})
@@ -449,6 +604,20 @@ func counted(t *testing.T, admin *sql.DB, name, role string, owner bool) (*sql.D
 	config.Tracer = counter
 	return stdlib.OpenDB(*config), counter
 }
+
+// oddName moves s03 of the manifest to "Odd Schema"."S03""x".
+func oddName(more func(*Manifest)) func(*Manifest) {
+	return func(m *Manifest) {
+		m.Tables[3].Schema, m.Tables[3].Name = "Odd Schema", `S03"x`
+		m.Tables[4].Constraints[2].Definition = `FOREIGN KEY (tenant_id, parent_id) REFERENCES "Odd Schema"."S03""x"(tenant_id, id)`
+		if more != nil {
+			more(m)
+		}
+	}
+}
+
+// long40 is a name of 40 characters and 78 bytes: 38 é and 2 e.
+const long40 = "ééééééééééééééééééééééééééééééééééééééee"
 
 // open opens the database name of the server of admin as its superuser and as role, the role of database.
 func open(t *testing.T, admin *sql.DB, name, role string) (*sql.DB, *sql.DB) {

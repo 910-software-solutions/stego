@@ -307,9 +307,17 @@ func Join(manifests ...Manifest) Manifest {
 	return joined
 }
 
-// name is the grammar of a name of the catalog in the manifest: what PostgreSQL keeps of a name, with no control
-// character.
-var name = regexp.MustCompile(`^[^\x00-\x1f]{1,63}$`)
+// name is the grammar of a name of the catalog in the manifest: what PostgreSQL keeps of a name, 1 to 63 bytes
+// (NAMEDATALEN 64, so a name of 63 characters of more than one byte each is too long), with no control character. A
+// longer name would be cut by PostgreSQL, and refused by the name[] parameters of Check (security review sec-102,
+// B1), so Validate refuses it with the same message on both paths.
+var name = catalogName{regexp.MustCompile(`^[^\x00-\x1f]+$`)}
+
+// catalogName is a name grammar whose length is counted in bytes.
+type catalogName struct{ grammar *regexp.Regexp }
+
+// MatchString tells that s is a name of 1 to 63 bytes of the grammar.
+func (n catalogName) MatchString(s string) bool { return len(s) <= 63 && n.grammar.MatchString(s) }
 
 // Validate refuses a manifest with a missing or long name, a table named twice, an object named twice in its
 // table, an unknown constraint kind, policy command, trigger timing or event, a foreign key with no table, or an
@@ -1350,13 +1358,20 @@ func sortedJoin(names []string) string {
 // column, which are objects of the catalog.
 func checkGrants(rows []catalogRow, grants []Grant) []string {
 	got := map[string]bool{}
-	var faults []string
+	var grantable []string
 	for _, r := range rows {
 		key := grantKey(r.text(0), r.text(1), r.text(2))
 		if r.flag(3) {
-			faults = append(faults, "the privilege "+key+" is granted with the grant option")
+			grantable = append(grantable, key)
 		}
 		got[key] = true
+	}
+	// The privileges with the grant option are sorted, as the others are below: the rows of the catalog come in no
+	// fixed order (security review sec-102, B2).
+	slices.Sort(grantable)
+	var faults []string
+	for _, key := range grantable {
+		faults = append(faults, "the privilege "+key+" is granted with the grant option")
 	}
 	want := map[string]bool{}
 	for _, g := range grants {
