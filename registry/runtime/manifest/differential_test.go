@@ -46,15 +46,16 @@ func sameCheck(t *testing.T, name string, db Beginner, m Manifest, job *Job) ([]
 	}
 }
 
-// grantOptionsSorted gives faults with each run of faults of privileges with the grant option of one table or schema
-// sorted: the reads of one table at a time gave them in the order of the rows of the catalog, which is no fixed
-// order, and the batched reads sort them (security review sec-102, B2). Every other fault keeps its place.
+// grantOptionsSorted gives faults with each run of faults of privileges with the grant option of one table or
+// partition sorted: the reads of one table at a time gave them in the order of the rows of the catalog, which is no
+// fixed order, and the batched reads sort them (security review sec-102, B2). Every other fault keeps its place. The
+// faults of a schema are not sorted: checkSchema gives them in the order of the ACL in both codes (sec-102, C1).
 func grantOptionsSorted(faults []string) []string {
 	sorted := slices.Clone(faults)
 	const marker, suffix = ": the privilege ", " is granted with the grant option"
 	for i := 0; i < len(sorted); {
 		prefix, _, ok := strings.Cut(sorted[i], marker)
-		if !ok || !strings.HasSuffix(sorted[i], suffix) {
+		if !ok || !strings.HasSuffix(sorted[i], suffix) || !(strings.HasPrefix(prefix, "table ") || strings.HasPrefix(prefix, "partition ")) {
 			i++
 			continue
 		}
@@ -430,6 +431,16 @@ CREATE RULE "_r" AS ON DELETE TO public.s02 DO ALSO INSERT INTO public.leak (ten
 DO $$ BEGIN CREATE ROLE arole NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 GRANT SELECT ON public.s09 TO "Zrole" WITH GRANT OPTION; GRANT SELECT ON public.s09 TO arole WITH GRANT OPTION; GRANT UPDATE (note) ON public.s09 TO arole WITH GRANT OPTION;
 GRANT DELETE ON public.s09 TO %role% WITH GRANT OPTION`},
+	// The grant option of a schema in the order of the ACL, not sorted (sec-102, C1); the grant option of a table in an
+	// ACL order that is not sorted: the rows of the catalog come in no fixed order, so the 21 privileges of three
+	// roles make a check that does not sort them fail on each run but by a chance of 1 in 21! (sec-102, C2).
+	{name: "C1 grants of a schema with the grant option, in an ACL order that is not sorted", statement: `DO $$ BEGIN CREATE ROLE "Zrole" NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE arole NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+GRANT USAGE ON SCHEMA stego_steps TO arole WITH GRANT OPTION; GRANT USAGE ON SCHEMA stego_steps TO "Zrole" WITH GRANT OPTION`},
+	{name: "C2 grants of all privileges of a table with the grant option to three roles, in an ACL order that is not sorted", statement: `DO $$ BEGIN CREATE ROLE "Zrole" NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE arole NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE brole NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+GRANT ALL ON public.s08 TO arole WITH GRANT OPTION; GRANT ALL ON public.s08 TO "Zrole" WITH GRANT OPTION; GRANT ALL ON public.s08 TO brole WITH GRANT OPTION`},
 	// long names
 	{name: "X28 a shadow of a function of a long multibyte name on the search path", statement: `CREATE FUNCTION public."` + long40 + `"() RETURNS integer LANGUAGE sql AS 'SELECT 1';
 REVOKE ALL ON FUNCTION public."` + long40 + `"() FROM PUBLIC; GRANT EXECUTE ON FUNCTION public."` + long40 + `"() TO %role%;
@@ -543,6 +554,10 @@ func TestBatchedCatalogReads(t *testing.T) {
 				var names []string
 				for _, i := range random.Perm(len(mutations))[:5] {
 					change := mutations[i]
+					if change.invalid {
+						// A manifest that Validate refuses is checked alone above.
+						continue
+					}
 					t.Logf("change: %s", change.name)
 					if _, err := a.Exec(bounded + strings.ReplaceAll(change.statement, "%role%", role)); err != nil {
 						continue

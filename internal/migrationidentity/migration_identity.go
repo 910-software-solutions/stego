@@ -595,6 +595,9 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 			if err != nil {
 				continue
 			}
+			// The build of buildTarget has CGO_ENABLED=0, so it leaves out a file that imports C (security review
+			// sec-101, I4). Its imports are read all the same: this only adds packages.
+			compiled = compiled && !importsC(file)
 			for _, spec := range file.Imports {
 				importPath, err := strconv.Unquote(spec.Path.Value)
 				if err != nil {
@@ -622,13 +625,31 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 	return nil
 }
 
-// buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0 and no extra build
-// tag.
+// buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0, GOAMD64=v1, an
+// empty GOEXPERIMENT and no extra build tag, with the pinned Go 1.26.11. Its tool and release tags are fixed here:
+// build.Default takes them from the environment of the stego process and the Go that built stego, which can differ
+// from the build (security review sec-101, W1).
 var buildTarget = func() build.Context {
 	target := build.Default
 	target.GOOS, target.GOARCH, target.CgoEnabled, target.BuildTags = "linux", "amd64", false, nil
+	target.ToolTags = []string{"goexperiment.regabiwrappers", "goexperiment.regabiargs", "goexperiment.dwarf5",
+		"goexperiment.greenteagc", "goexperiment.randomizedheapbase64", "amd64.v1"}
+	target.ReleaseTags = nil
+	for minor := 1; minor <= 26; minor++ {
+		target.ReleaseTags = append(target.ReleaseTags, fmt.Sprintf("go1.%d", minor))
+	}
 	return target
 }()
+
+// importsC tells whether file imports the package C (cgo).
+func importsC(file *ast.File) bool {
+	for _, spec := range file.Imports {
+		if importPath, err := strconv.Unquote(spec.Path.Value); err == nil && importPath == "C" {
+			return true
+		}
+	}
+	return false
+}
 
 // compiled tells whether the build of buildTarget compiles the Go file name of the folder dir of the project, by its
 // name and its build constraints (go/build MatchFile).
