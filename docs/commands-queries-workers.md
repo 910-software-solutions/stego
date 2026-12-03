@@ -1897,7 +1897,7 @@ Runtime v0.224.0 holds each change of runtime v0.223.0 too.
   (`authn.KeySource.Timed`, `authn.LoadDiscovery`, `authn.LoadKeyDocument`).
 - `otel.GeneratedEvent` holds the events `service.start.stage` and
   `service.start.completed`, which the package main of a generated service
-  writes after `service.listening` (archetypes 3.311.0 / 1.311.0).
+  writes after `service.listening` (archetypes 3.312.0 / 1.312.0).
 
 ### Release notes for runtime v0.223.0
 
