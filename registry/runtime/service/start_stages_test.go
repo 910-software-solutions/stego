@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net"
+	"net/url"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,12 +25,14 @@ import (
 // SERVING only when ready gives a value within its wait.
 type heldHealth struct {
 	healthpb.UnimplementedHealthServer
+	calls   atomic.Int32
 	arrived chan struct{}
 	ready   <-chan struct{}
 	wait    time.Duration
 }
 
 func (h *heldHealth) Check(ctx context.Context, _ *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+	h.calls.Add(1)
 	select {
 	case h.arrived <- struct{}{}:
 	default:
@@ -210,6 +217,213 @@ func TestStartTimes(t *testing.T) {
 		_, err = New(context.Background(), up, parts(nil, nil))
 		if stage := StartStage(err); stage != "service.start.authn.keys" {
 			t.Fatalf("New with a refused key URL gave %v at the stage %q, want service.start.authn.keys", err, stage)
+		}
+	})
+}
+
+// countingProxy is a TCP proxy to the PostgreSQL server of a connection string: it counts the connections that it
+// accepts and passes the first allow of them (all when allow is 0); it closes each later one at once.
+type countingProxy struct {
+	accepted atomic.Int32
+	addr     string
+}
+
+// startCountingProxy starts a proxy to the host of dsn and gives the connection string through it.
+func startCountingProxy(t *testing.T, dsn string, allow int32) (*countingProxy, string) {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := u.Host
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &countingProxy{addr: listener.Addr().String()}
+	var wg sync.WaitGroup
+	t.Cleanup(func() { _ = listener.Close(); wg.Wait() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if n := p.accepted.Add(1); allow > 0 && n > allow {
+				_ = conn.Close()
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				upstream, err := net.Dial("tcp", target)
+				if err != nil {
+					_ = conn.Close()
+					return
+				}
+				go func() { _, _ = io.Copy(upstream, conn); _ = upstream.Close() }()
+				_, _ = io.Copy(conn, upstream)
+				_ = conn.Close()
+			}()
+		}
+	}()
+	u.Host = p.addr
+	return p, u.String()
+}
+
+// runtimeSessions gives the count of the sessions of the role in the database of the fixture.
+func runtimeSessions(t *testing.T, f *fixture) int {
+	t.Helper()
+	var n int
+	if err := f.admin.QueryRow(`SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename = $1`, f.runtime).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestStartOrder proves that the steps of New that run at the same time keep the order of the start: none of them
+// opens before the schema check passed, a refusal names the first step in the order that failed, and a refused start
+// leaves no session and no goroutine (security review sec-100, S1 to S3).
+func TestStartOrder(t *testing.T) {
+	endpoint, key := startSpiceDB(t)
+	f := newFixture(t)
+	spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
+	if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+		t.Fatal(err)
+	}
+	signing := authntest.NewKey(t, "k1")
+	settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
+		KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
+		CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
+	capture := func(start func()) string {
+		var logs bytes.Buffer
+		before := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+		defer slog.SetDefault(before)
+		start()
+		return logs.String()
+	}
+
+	t.Run("ST-SUP-RP14-LC06-T05 A start that the schema check refuses opens no audit pool, no pool of the charges and no SpiceDB connection", func(t *testing.T) {
+		// Parts that give no manifest of the audit record fail the check. The main pool opens one connection, which
+		// each step before the check uses in turn; a pool that opened before the check would open another.
+		proxy, dsn := startCountingProxy(t, f.runtimeURL(), 0)
+		health := &heldHealth{arrived: make(chan struct{}, 1), ready: make(chan struct{}), wait: time.Second}
+		refused := settings
+		refused.DatabaseURL = dsn
+		refused.SpiceDB.Endpoint = startHeldHealth(t, health)
+		broken := parts(nil, nil)
+		broken.Workers.AnchorPeriod = 0
+		var err error
+		logs := capture(func() { _, err = New(context.Background(), refused, broken) })
+		if err == nil || !strings.Contains(err.Error(), "the manifest of the audit record") {
+			t.Fatalf("New with parts that give no manifest gave %v, want the refusal of the schema check", err)
+		}
+		stages, _ := stageLines(t, logs)
+		for _, after := range []string{StageAuditPool, StageChargesPool, StageSpiceDB, StageSchemaManifest} {
+			if _, ok := stages[after]; ok {
+				t.Errorf("a start that the schema check refused logged the stage %s", after)
+			}
+		}
+		if _, ok := stages[StageMainPool]; !ok {
+			t.Errorf("the start logged no stage of the main pool: %v", stages)
+		}
+		if n := proxy.accepted.Load(); n != 1 {
+			t.Errorf("a start that the schema check refused opened %d connections to the database, want the one of the main pool", n)
+		}
+		if n := health.calls.Load(); n != 0 {
+			t.Errorf("a start that the schema check refused checked SpiceDB %d times", n)
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC02-T05 A start whose audit pool fails while SpiceDB is down gives the database fault and leaves no session and no goroutine", func(t *testing.T) {
+		// The proxy passes only the connection of the main pool, so the audit pool and the pool of the charges fail
+		// after the schema check passed; SpiceDB is on a closed port. The audit pool comes first in the order of New.
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closed := listener.Addr().String()
+		_ = listener.Close()
+		_, dsn := startCountingProxy(t, f.runtimeURL(), 1)
+		down := settings
+		down.DatabaseURL = dsn
+		down.SpiceDB.Endpoint = closed
+		for deadline := time.Now().Add(5 * time.Second); runtimeSessions(t, f) != 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		}
+		goroutines := runtime.NumGoroutine()
+		logs := capture(func() { _, err = New(context.Background(), down, parts(nil, nil)) })
+		if stage := StartStage(err); stage != "service.start.database" {
+			t.Fatalf("New with the audit pool refused and SpiceDB down gave %v at the stage %q, want service.start.database", err, stage)
+		}
+		stages, _ := stageLines(t, logs)
+		if _, ok := stages[StageSchemaManifest]; !ok {
+			t.Fatalf("the start did not pass the schema check on the one connection of the proxy: %v", stages)
+		}
+		// What New opened is closed when it returns: no session of the runtime role stays, and no goroutine of a
+		// step outlives it (a closed pool or connection ends its goroutines within a moment).
+		for deadline := time.Now().Add(2 * time.Second); runtimeSessions(t, f) != 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		}
+		if n := runtimeSessions(t, f); n != 0 {
+			t.Errorf("a refused start left %d sessions of the runtime role", n)
+		}
+		for deadline := time.Now().Add(2 * time.Second); runtime.NumGoroutine() > goroutines && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		}
+		if n := runtime.NumGoroutine(); n > goroutines {
+			t.Errorf("a refused start left %d goroutines, %d before it", n, goroutines)
+		}
+	})
+}
+
+// TestStepAbandon proves that a step that New does not take is waited for and that what it opened is released, also
+// when the step does not end with its context.
+func TestStepAbandon(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC02-T06 Abandon ends the context of a step, waits for it and releases what it opened, once", func(t *testing.T) {
+		stages := newStartStages()
+		release := make(chan struct{})
+		cancelled := make(chan struct{})
+		var freed atomic.Int32
+		value := new(int)
+		st := runStep(context.Background(), stages, "test", func(ctx context.Context) (*int, error) {
+			<-ctx.Done()
+			close(cancelled)
+			<-release // the step ignores its context for a while, as a connect can
+			return value, nil
+		}, func(v *int) {
+			if v == value {
+				freed.Add(1)
+			}
+		})
+		done := make(chan struct{})
+		go func() { st.abandon(); close(done) }()
+		select {
+		case <-cancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("abandon did not end the context of the step")
+		}
+		select {
+		case <-done:
+			t.Fatal("abandon returned before the step ended")
+		case <-time.After(100 * time.Millisecond):
+		}
+		close(release)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("abandon did not return after the step ended")
+		}
+		st.abandon()
+		if freed.Load() != 1 {
+			t.Fatalf("abandon released the value of the step %d times, want once", freed.Load())
+		}
+		// A step that New took is not released.
+		taken := runStep(context.Background(), stages, "taken", func(context.Context) (*int, error) { return value, nil }, func(*int) { freed.Add(1) })
+		if v, err := taken.take(context.Background()); v != value || err != nil {
+			t.Fatal("take did not give the value of the step")
+		}
+		taken.abandon()
+		if freed.Load() != 1 {
+			t.Fatal("abandon released the value of a step that New took")
 		}
 	})
 }

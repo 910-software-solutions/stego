@@ -106,7 +106,11 @@ SpiceDB run together after the schema check. So their durations overlap: read
 `stego.start_ms` with `stego.duration_ms`. The stage of main that holds a
 component, such as `component.stego-runtime.constructor[0]`, holds each stage
 of the runtime. The stage `http.handler` holds the wait for the document of the
-validation middleware, which loads in the background from its constructor.
+validation middleware, which loads in the background from its constructor. `stego apply` refuses a document of the
+middleware that does not load, validate or route. A document that still does
+not load at the start, such as a changed binary, stops the process when main
+builds the handler: after the service runtime started and reported its
+release, and before the server listens.
 
 A failed migration Job ends with the failure record of the process, which
 names the step in `stego.stage`. A start line with no end line names the

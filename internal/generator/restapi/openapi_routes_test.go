@@ -442,11 +442,16 @@ func TestValidationDocument(t *testing.T) {
 	g := &Generator{}
 	ctx := basicContext()
 	ctx.Conventions.RequestValidation = "openapi-schema"
+	// A patch too, whose body the middleware checks (security review sec-100, G10).
+	ctx.Collections[0].Operations = append(ctx.Collections[0].Operations, types.OpPatch)
 	files, _, err := g.Generate(onRuntime(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	full := []byte(findFileContent(t, files, "internal/api/openapi.json"))
+	if !strings.Contains(string(full), `"patch"`) {
+		t.Fatal("the fixture has no patch operation")
+	}
 	reduced := []byte(findFileContent(t, files, "internal/api/validation.json"))
 
 	t.Run("ST-SUP-RC20-OC21-T06 The middleware's document routes each request as openapi.json does and keeps each body that it checks", func(t *testing.T) {
@@ -536,6 +541,21 @@ func TestValidationDocument(t *testing.T) {
 		}
 		if len(reduced) >= len(full) {
 			t.Errorf("the document of the middleware has %d bytes, openapi.json %d", len(reduced), len(full))
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC21-T08 The generation refuses a document of the middleware that does not load, validate or route", func(t *testing.T) {
+		for name, spec := range map[string]string{
+			"no version of the info":      `{"openapi":"3.0.3","info":{"title":"x"},"paths":{}}`,
+			"an undefined path parameter": `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{"/a/{id}":{"post":{"responses":{"default":{"description":"d"}}}}}}`,
+			"a reference to no component": `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{"/a":{"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Missing"}}}},"responses":{"default":{"description":"d"}}}}}}`,
+		} {
+			if _, err := validationDocument([]byte(spec)); err == nil || !strings.Contains(err.Error(), "the document of the validation middleware") {
+				t.Errorf("%s: validationDocument gave %v, want the refusal of the document", name, err)
+			}
+		}
+		if _, err := validationDocument(full); err != nil {
+			t.Fatalf("the document of the fixture is refused: %v", err)
 		}
 	})
 

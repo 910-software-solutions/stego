@@ -1237,6 +1237,7 @@ func TestValidationEveryField(t *testing.T) {
 	p.write("out/api/required_member_test.go", []byte(strings.ReplaceAll(requiredMemberCheck, "\\x60", "`")))
 	p.write("out/api/unknown_member_test.go", []byte(strings.ReplaceAll(unknownMemberCheck, "\\x60", "`")))
 	p.write("out/api/null_member_test.go", []byte(strings.ReplaceAll(nullMemberCheck, "\\x60", "`")))
+	p.write("out/api/broken_document_test.go", []byte(brokenDocumentCheck))
 	t.Run("ST-SUP-RC20-OC05-T04 A body with two bad members gets a validation problem with one entry for each", func(t *testing.T) {
 		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestEveryField$", "./out/api"); err != nil {
 			t.Fatalf("the check of every field failed: %v\n%s", err, output)
@@ -1252,12 +1253,53 @@ func TestValidationEveryField(t *testing.T) {
 			t.Fatalf("the check of a null member failed: %v\n%s", err, output)
 		}
 	})
+	t.Run("ST-SUP-RC20-OC21-T09 The middleware of a document that does not load, validate or route panics when main wraps the handler, each time, with the text of the load", func(t *testing.T) {
+		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestBrokenDocument$", "./out/api"); err != nil {
+			t.Fatalf("the check of a broken document failed: %v\n%s", err, output)
+		}
+	})
 	t.Run("ST-SUP-RC20-OC55-T06 The request check names an unknown member of a create, an update, an upsert and a patch in the field of its entry", func(t *testing.T) {
 		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestUnknownMember$", "./out/api"); err != nil {
 			t.Fatalf("the check of an unknown member failed: %v\n%s", err, output)
 		}
 	})
 }
+
+// brokenDocumentCheck is a test of the generated validation.go: with a document that does not load, validate or
+// route, the middleware panics when it wraps a handler, again at a second wrap, with the text of the load at the call
+// before the load moved to a goroutine (security review sec-100, S4 and mutant G9).
+const brokenDocumentCheck = `package api
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func TestBrokenDocument(t *testing.T) {
+	saved := openAPISpec
+	defer func() { openAPISpec = saved }()
+	for _, c := range []struct{ doc, want string }{
+		{"{", "openapi validation: failed to load spec: "},
+		{` + "`" + `{"openapi":"3.0.3","info":{"title":"x"},"paths":{}}` + "`" + `, "openapi validation: spec validation failed: "},
+		{` + "`" + `{"openapi":"3.0.3","info":{"title":"x","version":"1"},"paths":{"/a/{id}":{"post":{"responses":{"default":{"description":"d"}}}}}}` + "`" + `, "openapi validation: spec validation failed: "},
+	} {
+		openAPISpec = []byte(c.doc)
+		wrap := NewValidationMiddleware()
+		for round := 0; round < 2; round++ {
+			func() {
+				defer func() {
+					text, _ := recover().(string)
+					if !strings.HasPrefix(text, c.want) {
+						t.Errorf("document %.40q, wrap %d: panic %q, want the prefix %q", c.doc, round, text, c.want)
+					}
+				}()
+				wrap(http.NotFoundHandler())
+			}()
+		}
+	}
+}
+`
 
 // validationCapCheck is a test of the generated validation.go: a failure of many members lists at most
 // MaxValidationErrors of them, and then one entry that counts the rest.

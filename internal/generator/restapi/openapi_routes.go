@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,6 +13,8 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/types"
+	"github.com/getkin/kin-openapi/openapi3"
+	legacyrouter "github.com/getkin/kin-openapi/routers/legacy"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -524,7 +527,32 @@ func validationDocument(spec []byte) ([]byte, error) {
 			delete(components, kind)
 		}
 	}
-	return json.Marshal(doc)
+	document, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkValidationDocument(document); err != nil {
+		return nil, err
+	}
+	return document, nil
+}
+
+// checkValidationDocument loads, validates and routes the document of the validation middleware as the middleware
+// does at the start of the service, so a document that would make the service panic before it listens fails the
+// generation instead (security review sec-100, S4).
+func checkValidationDocument(document []byte) error {
+	doc, err := openapi3.NewLoader().LoadFromData(document)
+	if err != nil {
+		return fmt.Errorf("the document of the validation middleware does not load: %w", err)
+	}
+	doc.Servers = nil
+	if err := doc.Validate(context.Background()); err != nil {
+		return fmt.Errorf("the document of the validation middleware is not valid: %w", err)
+	}
+	if _, err := legacyrouter.NewRouter(doc); err != nil {
+		return fmt.Errorf("the document of the validation middleware does not route: %w", err)
+	}
+	return nil
 }
 
 // validationParameters gives the parameters of an operation that the document of the middleware keeps: each parameter
