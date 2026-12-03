@@ -18,34 +18,60 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
 	legacyrouter "github.com/getkin/kin-openapi/routers/legacy"
 
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 )
 
-//go:embed openapi.json
+//go:embed validation.json
 var openAPISpec []byte
 
-// NewValidationMiddleware creates HTTP middleware that validates request bodies
-// against the embedded OpenAPI specification using kin-openapi.
-func NewValidationMiddleware() func(http.Handler) http.Handler {
+// validationRouter is the router of the embedded document, or the text of the panic of a document that does not load.
+type validationRouter struct {
+	router  routers.Router
+	failure string
+}
+
+// loadValidationRouter loads, validates and routes the embedded document.
+func loadValidationRouter() validationRouter {
 	loader := openapi3.NewLoader()
 	doc, err := loader.LoadFromData(openAPISpec)
 	if err != nil {
-		panic(fmt.Sprintf("openapi validation: failed to load spec: %v", err))
+		return validationRouter{failure: fmt.Sprintf("openapi validation: failed to load spec: %v", err)}
 	}
 	// Clear servers to avoid validation errors from missing server URLs.
 	doc.Servers = nil
 	if err := doc.Validate(context.Background()); err != nil {
-		panic(fmt.Sprintf("openapi validation: spec validation failed: %v", err))
+		return validationRouter{failure: fmt.Sprintf("openapi validation: spec validation failed: %v", err)}
 	}
-
 	router, err := legacyrouter.NewRouter(doc)
 	if err != nil {
-		panic(fmt.Sprintf("openapi validation: failed to create router: %v", err))
+		return validationRouter{failure: fmt.Sprintf("openapi validation: failed to create router: %v", err)}
 	}
+	return validationRouter{router: router}
+}
 
+// NewValidationMiddleware creates HTTP middleware that validates request bodies
+// against the embedded OpenAPI specification using kin-openapi. It starts the load
+// of the document in a goroutine; the middleware that it gives waits for the load
+// when it wraps a handler, and panics when the document does not load.
+func NewValidationMiddleware() func(http.Handler) http.Handler {
+	loaded := make(chan validationRouter, 1)
+	go func() { loaded <- loadValidationRouter() }()
 	return func(next http.Handler) http.Handler {
+		result := <-loaded
+		loaded <- result
+		if result.failure != "" {
+			panic(result.failure)
+		}
+		return validationHandler(result.router, next)
+	}
+}
+
+// validationHandler validates the request bodies of next against the routes of router.
+func validationHandler(router routers.Router, next http.Handler) http.Handler {
+	{
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Only validate methods that carry request bodies.
 			if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {

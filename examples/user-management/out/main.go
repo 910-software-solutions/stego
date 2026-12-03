@@ -97,21 +97,27 @@ func run() (stegoErr error) {
 		checkdependencies.New(),
 	)
 
+	stegoStartStage("component.rest-api.constructor[6]")
 	validationMiddleware := api.NewValidationMiddleware()
+	stegoStartStage("component.rest-api.constructor[7]")
 	cORSMiddleware := api.NewCORSMiddleware()
+	stegoStartStage("component.rest-api.constructor[8]")
 	discoveryHandler := api.NewDiscoveryHandler()
 	stegoStage = "component.otel-tracing.constructor[0]"
+	stegoStartStage(stegoStage)
 	tracingRuntime, err := tracing.NewTracingRuntime(nil)
 	if err != nil {
 		return err
 	}
 	defer tracingRuntime.Close()
 	stegoStage = "component.health-check.constructor[0]"
+	stegoStartStage(stegoStage)
 	monitor, err := health.NewMonitor(ctx)
 	if err != nil {
 		return err
 	}
 	stegoStage = "component.stego-runtime.constructor[0]"
+	stegoStartStage(stegoStage)
 	service, err := stegoruntime.NewService(tracingRuntime, ctx)
 	if err != nil {
 		if stage := stegoruntime.StartStage(err); stage != "" {
@@ -120,11 +126,17 @@ func run() (stegoErr error) {
 		return err
 	}
 	defer service.Close()
+	stegoStartStage("component.rest-api.constructor[0]")
 	organizationsHandler := api.NewOrganizationsHandler(service.CollectionRuntime(), beforeCreateOrganizationsChain, beforeDeleteOrganizationsGate)
+	stegoStartStage("component.rest-api.constructor[1]")
 	orgUsersHandler := api.NewOrgUsersHandler(service.CollectionRuntime(), beforeCreateOrgUsersGate, afterCreateOrgUsersFanOut, onEntityChangedOrgUsersFanOut)
+	stegoStartStage("component.rest-api.constructor[2]")
 	allUsersHandler := api.NewAllUsersHandler(service.CollectionRuntime())
+	stegoStartStage("component.rest-api.constructor[3]")
 	orgSettingsHandler := api.NewOrgSettingsHandler(service.CollectionRuntime())
+	stegoStartStage("component.rest-api.constructor[4]")
 	userActivityHandler := api.NewUserActivityHandler(service.CollectionRuntime())
+	stegoStartStage("component.rest-api.constructor[5]")
 	orgActivityHandler := api.NewOrgActivityHandler(service.CollectionRuntime())
 
 	mux := http.NewServeMux()
@@ -152,6 +164,7 @@ func run() (stegoErr error) {
 	mux.Handle("POST /api/user-mgmt/v1/stego/outbox/{destination}/parked/{action}", service.Routes())
 	mux.Handle("GET /authz/revocations/{id}", service.Routes())
 
+	stegoStartStage("http.handler")
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -166,11 +179,13 @@ func run() (stegoErr error) {
 	topMux.Handle("GET /readyz/modes", service.Readiness())
 	topMux.Handle("/", tracingRuntime.Handler(cORSMiddleware(service.Middleware(mux, tracingRuntime.Route(validationMiddleware(mux))))))
 	stegoStage = "http.configure"
+	stegoStartStage(stegoStage)
 	httpTLS, err := stegoHTTPTransport()
 	if err != nil {
 		return err
 	}
 	stegoStage = "http.listen"
+	stegoStartStage(stegoStage)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -179,6 +194,7 @@ func run() (stegoErr error) {
 		listener = tls.NewListener(listener, httpTLS)
 	}
 	slog.InfoContext(ctx, "the server listens", "event.name", "service.listening", "server", "http", "address", listener.Addr().String())
+	stegoLogStartStages(ctx)
 	defer listener.Close()
 	stegoStage = "service.run"
 	return stegoRunTasks(ctx, []stegoTask{
@@ -703,6 +719,105 @@ func stegoHTTPReadTLSFile(name string, private bool) ([]byte, error) {
 		return nil, invalid
 	}
 	return data, nil
+}
+
+// stegoMainStarted is the time at which main began: the variables of the package main are set after the init of each
+// package that it imports.
+var stegoMainStarted = time.Now()
+
+// stegoStartMark is a stage of the start and the time at which it began.
+type stegoStartMark struct {
+	name string
+	at   time.Time
+}
+
+// stegoStartMarks are the stages of the start that main began, in order.
+var stegoStartMarks []stegoStartMark
+
+// stegoStartStage marks the start of the stage name.
+func stegoStartStage(name string) {
+	stegoStartMarks = append(stegoStartMarks, stegoStartMark{name: name, at: time.Now()})
+}
+
+// stegoLogStartStages logs the duration of each stage of the start and the time to the listener.
+func stegoLogStartStages(ctx context.Context) {
+	now := time.Now()
+	ms := func(d time.Duration) float64 { return float64(d.Microseconds()/100) / 10 }
+	total := now.Sub(stegoMainStarted)
+	// /proc counts in hundredths of a second, so the age can be up to 10ms short of the time since main began.
+	if age, ok := stegoProcessAge(); ok {
+		slog.InfoContext(ctx, "a stage of the start completed", "event.name", "service.start.stage", "stage", "process.init", "duration_ms", ms(max(age-total, 0)))
+		total = max(age, total)
+	}
+	began, name := stegoMainStarted, "startup"
+	for _, mark := range stegoStartMarks {
+		slog.InfoContext(ctx, "a stage of the start completed", "event.name", "service.start.stage", "stage", name, "duration_ms", ms(mark.at.Sub(began)))
+		began, name = mark.at, mark.name
+	}
+	slog.InfoContext(ctx, "a stage of the start completed", "event.name", "service.start.stage", "stage", name, "duration_ms", ms(now.Sub(began)))
+	slog.InfoContext(ctx, "the start completed", "event.name", "service.start.completed", "duration_ms", ms(total))
+}
+
+// stegoProcessAge gives the time since the start of the process, from its start time in /proc/self/stat and the
+// uptime of /proc/uptime, both in hundredths of a second; it gives false where /proc does not give them.
+func stegoProcessAge() (time.Duration, bool) {
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		return 0, false
+	}
+	uptime, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, false
+	}
+	// The fields after the name of the command, which is in parentheses and can hold a space, start at field 3 of
+	// proc(5): the start time, field 22, is the one of index 19, in clock ticks of 1/100 s.
+	end := -1
+	for i := len(stat) - 1; i >= 0; i-- {
+		if stat[i] == ')' {
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		return 0, false
+	}
+	field, start, digits := 0, int64(0), false
+	for _, c := range stat[end+1:] {
+		if c == ' ' {
+			if digits {
+				field++
+				digits = false
+			}
+			continue
+		}
+		if field == 19 {
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			start = start*10 + int64(c-'0')
+		}
+		digits = true
+		if field > 19 {
+			break
+		}
+	}
+	// The uptime in seconds with two decimals, such as 1023.45.
+	var up int64
+	seen := false
+	for _, c := range uptime {
+		if c == '.' {
+			continue
+		}
+		if c < '0' || c > '9' {
+			break
+		}
+		up = up*10 + int64(c-'0')
+		seen = true
+	}
+	if !seen || start == 0 || up < start {
+		return 0, false
+	}
+	return time.Duration(up-start) * 10 * time.Millisecond, true
 }
 
 type stegoTaskFailure struct {
