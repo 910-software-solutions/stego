@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 // MigrationIdentityForm names the form of the migration identity. The digest holds it, so a change of the form
@@ -263,19 +264,21 @@ func moduleSum(sums, modulePath, version string) string {
 // dependencies adds a part for each module of runtimeDependencies that go.mod requires: the selected version, its
 // go.sum hash, and its replacement; for a runtime library that the lists were not checked against, which may
 // require other modules, a part for each module that go.mod requires but the project's own modules (a module whose
-// path is under the module path of the project, such as a domain module that go.mod replaces with ./domain: the
-// runtime library cannot require it, and its code is hand-written). It refuses a module of a part that go.mod
+// path is under the module path of the project and that go.mod replaces with a folder of the project, such as a
+// domain module replaced with ./domain: the runtime library cannot require it, and its code is hand-written; a
+// module path alone does not make a module the project's own, sec-99 Q2). It refuses a module of a part that go.mod
 // replaces with a folder, which has no fixed identity.
 func (b *identityBuilder) dependencies() error {
 	file, sums, err := readModule(b.project)
 	if err != nil {
 		return err
 	}
+	b.modFile = file
 	for _, r := range file.Require {
 		if r.Mod.Path == RuntimeModule || (b.classified && !slices.Contains(runtimeDependencies, r.Mod.Path)) {
 			continue
 		}
-		if strings.HasPrefix(r.Mod.Path, b.module+"/") && !slices.Contains(runtimeDependencies, r.Mod.Path) {
+		if _, own := projectFolder(file, r.Mod); own && strings.HasPrefix(r.Mod.Path, b.module+"/") && !slices.Contains(runtimeDependencies, r.Mod.Path) {
 			continue
 		}
 		text := r.Mod.Version + " " + moduleSum(sums, r.Mod.Path, r.Mod.Version)
@@ -293,6 +296,33 @@ func (b *identityBuilder) dependencies() error {
 	return nil
 }
 
+// projectFolder gives the folder of the project, as a path of the project, with which go.mod replaces the module
+// mod, and false when go.mod does not replace it with a folder or the folder is not in the project (an absolute
+// path, a path out of the project, or a path with a backslash or a colon, which another system reads in another
+// way).
+func projectFolder(file *modfile.File, mod module.Version) (string, bool) {
+	folder := ""
+	for _, rep := range file.Replace {
+		if rep.Old.Path == mod.Path && (rep.Old.Version == "" || rep.Old.Version == mod.Version) {
+			folder = ""
+			if rep.New.Version == "" {
+				folder = rep.New.Path
+			}
+			if rep.Old.Version != "" {
+				break
+			}
+		}
+	}
+	if folder == "" || path.IsAbs(folder) || strings.ContainsAny(folder, "\\:") {
+		return "", false
+	}
+	folder = path.Clean(folder)
+	if folder == ".." || strings.HasPrefix(folder, "../") {
+		return "", false
+	}
+	return folder, true
+}
+
 // identityBuilder collects the parts of one identity.
 type identityBuilder struct {
 	project fs.FS
@@ -308,6 +338,8 @@ type identityBuilder struct {
 	initDone  map[string]bool
 	// handDone are the folders of the hand-written packages of the module whose imports were read.
 	handDone map[string]bool
+	// modFile is go.mod of the project.
+	modFile *modfile.File
 	// classified holds when the runtime library is one whose Parts fields partsNotRead was checked against.
 	classified bool
 }
@@ -325,8 +357,8 @@ type goPackage struct {
 	// imports are the folders of the generated packages that a file of the package imports, and dotted those that a
 	// file imports with the dot name, whose names the declarations use with no package name.
 	imports, dotted []string
-	// handWritten are the folders of the packages of the module out of the generated output (fills, domain
-	// packages) that a file of the package imports.
+	// handWritten are the import paths of the packages under the module path out of the generated output (fills,
+	// domain packages) that a file of the package imports.
 	handWritten []string
 	// hidden are the constructs of the package whose code or input no declaration shows: //go:embed and
 	// //go:linkname directives, an import of C, and non-Go sources; embeds holds when a file embeds files.
@@ -474,26 +506,56 @@ func (b *identityBuilder) handWrittenOf(file *ast.File) []string {
 		if _, ok := b.generatedDir(importPath); ok {
 			continue
 		}
-		if importPath == b.module {
-			dirs = append(dirs, ".")
-		} else if rest, ok := strings.CutPrefix(importPath, b.module+"/"); ok {
-			dirs = append(dirs, rest)
+		if importPath == b.module || strings.HasPrefix(importPath, b.module+"/") {
+			dirs = append(dirs, importPath)
 		}
 	}
 	return dirs
+}
+
+// handWrittenDir gives the folder, in the project, of the hand-written package of the import path importPath under
+// the module path (sec-99 Q1). A package of a module that go.mod requires, whose path is longer than the module path
+// and holds the import path, is of that module, as the build finds it: in the folder of the project with which go.mod
+// replaces that module; a module that go.mod does not replace with a folder of the project (a released version, or
+// a folder out of the project) is refused, because the build compiles its code, which the identity does not read,
+// and a generated package that it imports runs in the mode migrate. Else the package is of the main module, in its
+// folder of the project.
+func (b *identityBuilder) handWrittenDir(importPath string) (string, error) {
+	var owner *modfile.Require
+	for _, r := range b.modFile.Require {
+		if len(r.Mod.Path) > len(b.module) && (importPath == r.Mod.Path || strings.HasPrefix(importPath, r.Mod.Path+"/")) &&
+			(owner == nil || len(r.Mod.Path) > len(owner.Mod.Path)) {
+			owner = r
+		}
+	}
+	if owner == nil {
+		if importPath == b.module {
+			return ".", nil
+		}
+		return strings.TrimPrefix(importPath, b.module+"/"), nil
+	}
+	folder, ok := projectFolder(b.modFile, owner.Mod)
+	if !ok {
+		return "", fmt.Errorf("the hand-written package %s, which the migration identity follows, is of the module %s, which go.mod requires and does not replace with a folder of the project: the build compiles its code, which the identity does not read; move the package into the project, or replace the module with a folder of the project", importPath, owner.Mod.Path)
+	}
+	return path.Join(folder, strings.TrimPrefix(strings.TrimPrefix(importPath, owner.Mod.Path), "/")), nil
 }
 
 // handWrittenImports reads the import lines of the hand-written packages of the folders dirs, and of each
 // hand-written package that they import, directly or not, and queues each generated package that one of them
 // imports for its initialization: Go runs it at the start of every mode, the mode migrate included. The code of a
 // hand-written package is not a part. The build constraints of a file are not read, so a file that the build
-// leaves out only adds packages. A folder that the project does not hold (a package of another module under the
-// module path, a file that the build leaves out) and a file whose imports do not parse are skipped: the build
-// compiles neither, so no code of theirs runs. A file that is not a regular file is refused.
-func (b *identityBuilder) handWrittenImports(dirs []string) error {
-	for len(dirs) > 0 {
-		dir := dirs[0]
-		dirs = dirs[1:]
+// leaves out only adds packages. imports are import paths, each found in its folder by handWrittenDir, which refuses
+// a package of a module out of the project. A folder of the project that is not there (an import of a file that
+// the build leaves out) and a file whose imports do not parse are skipped: no code of theirs runs, because the build
+// leaves out the file, or else stops with an error. A file that is not a regular file is refused.
+func (b *identityBuilder) handWrittenImports(imports []string) error {
+	for len(imports) > 0 {
+		dir, err := b.handWrittenDir(imports[0])
+		if err != nil {
+			return err
+		}
+		imports = imports[1:]
 		if b.handDone[dir] {
 			continue
 		}
@@ -535,7 +597,7 @@ func (b *identityBuilder) handWrittenImports(dirs []string) error {
 				}
 				b.initQueue = append(b.initQueue, generated)
 			}
-			dirs = append(dirs, b.handWrittenOf(file)...)
+			imports = append(imports, b.handWrittenOf(file)...)
 		}
 	}
 	return nil

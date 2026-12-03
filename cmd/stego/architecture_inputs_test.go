@@ -19,6 +19,16 @@ import (
 const otherComponentNotes = "# notes\n\nThe service talks to the PaymentsGateway over gRPC and stores its notes in MongoNotesStore.\n" +
 	"A LegacyLedger component reads every change.\n"
 
+// scopedDeclaration is the declaration of ST-GEN-TD03 with a second entity Page, which refers to its note, and the
+// pages as a collection scoped by their note, so the model has a scoped collection, whose ancestors name a
+// scope_source (security review sec-96, G2). An added entity needs no schema step.
+var scopedDeclaration = strings.Replace(smallServiceDeclaration, "collections:\n",
+	"  - name: Page\n    resource_type: page\n    permissions: {create: public, read: view, list: view}\n"+
+		"    public_reasons: {create: a new page is decided on view of its note through the reference note_id}\n"+
+		"    references:\n      note_id: {relation: note, permission: view}\n"+
+		"    fields: [{name: text, type: string}, {name: note_id, type: ref, to: Note}]\n"+
+		"collections:\n  note-pages: {entity: Page, scope: {note_id: Note}, operations: [create, read, list]}\n", 1)
+
 // TestArchitectureFromTheRunsInputsAlone proves ST-GEN-INV11 through the stego binary: the architecture view and
 // model are derived again with hand-written notes in the service folder, an empty home folder and no network, and
 // their bytes do not change; each element of the model names exactly one source of the run.
@@ -26,6 +36,15 @@ func TestArchitectureFromTheRunsInputsAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-GEN-INV11-T The architecture view is the same with or without hand-written notes, network or home folder", func(t *testing.T) {
 		s := newSmallService(t)
+		// The model has a scoped collection, so a scope_source is checked too (security review sec-96, G2).
+		s.write(t, "service.yaml", scopedDeclaration)
+		schema := s.read(t, runtimeSchemaPath)
+		const page = "definition page {\n\trelation owner: user\n"
+		if !strings.Contains(schema, page) {
+			t.Fatalf("the schema has no definition of page:\n%s", schema)
+		}
+		s.write(t, runtimeSchemaPath, strings.Replace(schema, page, "definition page {\n\trelation note: note\n\trelation owner: user\n", 1))
+		s.must(t, "apply")
 		first := map[string]string{}
 		for _, name := range architectureFiles {
 			first[name] = s.read(t, name)
@@ -77,6 +96,9 @@ func TestArchitectureFromTheRunsInputsAlone(t *testing.T) {
 		kinds := map[string]int{}
 		for _, fault := range modelSourceFaults(model, declared, parts, specificationIDs(t), kinds) {
 			t.Error(fault)
+		}
+		if kinds["key scope_source"] == 0 {
+			t.Errorf("the model of the scoped collection names no scope_source, so the check of it proves nothing: %v", kinds)
 		}
 		for _, kind := range []string{"declaration", "registry", "default", "rule"} {
 			if kinds[kind] == 0 {
@@ -135,7 +157,7 @@ func specificationIDs(t *testing.T) map[string]bool {
 
 // modelSourceFaults walks the model and names each source that is not exactly one source of the run: a declaration
 // path that the declaration holds, a registry part of the run at its version, the wiring, or a default rule or fixed
-// rule of STEGO that is a record of the specification. It counts the sources of each kind in kinds.
+// rule of STEGO that is a record of the specification. It counts the sources of each kind in kinds, and those of each key as "key <key>".
 func modelSourceFaults(node, declared any, parts *registry.Registry, ids map[string]bool, kinds map[string]int) []string {
 	var faults []string
 	switch value := node.(type) {
@@ -145,7 +167,9 @@ func modelSourceFaults(node, declared any, parts *registry.Registry, ids map[str
 		}
 	case map[string]any:
 		for key, item := range value {
-			if source, isSource := item.(map[string]any); key == "source" && isSource {
+			// A source is the value of the key source or of a key <name>_source, such as scope_source.
+			if source, isSource := item.(map[string]any); isSource && (key == "source" || strings.HasSuffix(key, "_source")) {
+				kinds["key "+key]++
 				faults = append(faults, sourceFault(source, declared, parts, ids, kinds)...)
 				continue
 			}

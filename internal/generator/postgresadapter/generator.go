@@ -1202,9 +1202,13 @@ const ledgerLockKey = "1937007983,1935894637"
 // stays (decision on finding F9); when that drop fails, it tries again
 // (dropAfterFailure). The build waits for each transaction older than its
 // snapshots, so it runs with no lock timeout and under the statement timeout
-// of m; the drops run under the lock timeout of a step. It writes the ledger
-// row only after the build succeeds and the index has the definition of m
-// (indexBuilt).
+// of m; the drops of an invalid index run under the lock timeout of a step.
+// The drop of the lookup index of the duplicate count after the build (the
+// Then of m) runs as the build does, with no lock timeout and under the
+// statement timeout of m: DROP INDEX CONCURRENTLY blocks no read and no
+// write, and it waits for each transaction that uses the table. It writes the
+// ledger row only after the build succeeds and the index has the definition of
+// m (indexBuilt).
 func applyIndex(ctx context.Context, db Database, ordered []Migration, m Migration) error {
 	conn, release, err := sessionOf(ctx, db)
 	if err != nil {

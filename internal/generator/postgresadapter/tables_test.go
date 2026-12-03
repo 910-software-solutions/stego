@@ -849,3 +849,41 @@ func TestTables(t *testing.T) {
 		}
 	})
 }
+
+// TestDuplicateIndexNameIsFree checks the generation side of ST-SUP-RC01-OC35-T01 that needs no PostgreSQL server.
+func TestDuplicateIndexNameIsFree(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC35-T01 Generation refuses a unique change whose lookup index name is taken", func(t *testing.T) {
+		// The name of the lookup index is free (security review of PR #98, delta, N1): generation refuses the unique
+		// change when <invariant>_dups is the name of a declared invariant or of a table, at the expand step, and at
+		// the contract step when a step between adds such a table.
+		area := types.Entity{Name: "Area", Fields: []types.Field{{Name: "code", Type: types.FieldTypeString}}}
+		dups := types.Entity{Name: "SiteNameEuDup", Fields: []types.Field{{Name: "label", Type: types.FieldTypeString}}}
+		clashes := map[string]gen.Context{}
+		ctx := invariantExpand("invdups", "invdupstenancy")
+		ctx.Entities = append(ctx.Entities, area)
+		ctx.Invariants = append(ctx.Invariants, types.DeclaredInvariant{Name: "site_name_eu_dups", Kind: "unique", On: "Area", By: []string{"code"}})
+		clashes["a declared invariant"] = ctx
+		ctx = invariantExpand("invdups", "invdupstenancy")
+		ctx.Entities = append(ctx.Entities, dups)
+		clashes["a table"] = ctx
+		ctx = invariantContract("invdups", "invdupstenancy")
+		ctx.Entities = append(ctx.Entities, dups)
+		ctx.SchemaChanges = append(ctx.SchemaChanges, types.SchemaChange{ID: "add-dups", Kind: "add", Entity: dups.Name})
+		ctx.SchemaHistory = []types.SchemaStep{ctx.SchemaHistory[0], {Change: "add-dups", Phase: "expand"}, ctx.SchemaHistory[1]}
+		clashes["a table that a step before the contract step adds"] = ctx
+		for name, ctx := range clashes {
+			_, _, err := new(postgresadapter.Generator).Generate(ctx)
+			if err == nil || !strings.Contains(err.Error(), "the lookup index of the duplicate count of the invariant site_name_eu is site_name_eu_dups") {
+				t.Errorf("with the name site_name_eu_dups of %s, generation gives %v; want a refusal that names the lookup index", name, err)
+			}
+		}
+		// The same table added after the contract step, when the lookup index is gone, is no refusal.
+		ctx = invariantContract("invdups", "invdupstenancy")
+		ctx.Entities = append(ctx.Entities, dups)
+		ctx.SchemaChanges = append(ctx.SchemaChanges, types.SchemaChange{ID: "add-dups", Kind: "add", Entity: dups.Name})
+		ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "add-dups", Phase: "expand"})
+		if _, _, err := new(postgresadapter.Generator).Generate(ctx); err != nil {
+			t.Errorf("a table site_name_eu_dups added after the contract step: %v", err)
+		}
+	})
+}
