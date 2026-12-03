@@ -2,11 +2,13 @@ package migrationidentity
 
 import (
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +17,14 @@ import (
 
 	"golang.org/x/mod/modfile"
 )
+
+// BuildGoVersion is the Go release of the build, for the external test of ST-DLV-DS03-T04 in build_target_test.go.
+const BuildGoVersion = buildGoVersion
+
+// BuildTags gives the tool tags and the release tags of the build, for that test.
+func BuildTags() (toolTags, releaseTags []string) {
+	return buildTarget.ToolTags, buildTarget.ReleaseTags
+}
 
 // identityProject is the test data set of the migration identity: a service project whose generated output has the
 // form of the generated output of STEGO (the main package, the runtime wiring with its Parts literal and Migrate, the
@@ -358,6 +368,17 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"fills/tick/tool.go":     "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/tools/gone\"\n",
 			"domain/order/broken.go": "//go:build ignore\n\npackage order\n\nimport _ example.com/svc/out/gone\n",
 			"domain/order/mock.go":   "//go:build mock\n\npackage order\n\nimport _ \"example.com/svc/out/mocks\"\n"})
+		// sec-101 I5: a generated package that only a file that the build leaves out imports is still followed: a
+		// wrong rule of the build (W1) can then only refuse more.
+		probes := "package probes\n\nimport \"os\"\n\nfunc init() { os.Setenv(\"PGOPTIONS\", \"-c statement_timeout=1\") }\n"
+		leftOut := func(name, text string) map[string]string {
+			return with(changed(t, base, "out/main.go", "\t\"os\"\n", "\t\"os\"\n\n\t_ \"example.com/svc/fills/tick\"\n"),
+				map[string]string{"fills/tick/" + name: text, "out/probes/probes.go": probes})
+		}
+		g1 := leftOut("tool.go", "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/out/probes\"\n")
+		g2 := leftOut("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/out/probes\"\n")
+		// sec-103 D2: the same for a file that imports C, which the build of CGO_ENABLED=0 leaves out.
+		g3 := leftOut("cgo.go", "package tick\n\nimport \"C\"\n\nimport _ \"example.com/svc/out/probes\"\n")
 		// sec-99 Q1: the project's own module that go.mod replaces with a folder of the project at another path; the
 		// fill's import is found in that folder, as the build finds it.
 		q1libs := with(changed(t, changed(t, k4, "fills/tick/tick.go", "example.com/svc/domain/order", "example.com/svc/shared/order"),
@@ -402,6 +423,9 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			{"K3 run reached from a var initializer of main", k3, changed(t, k3, "out/main.go", "func run() { slots.Wire();", "func run() { os.Exit(5); slots.Wire();")},
 			{"K4 func init of a generated package that only a fill imports", k4, changed(t, k4, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"K4 the same beside a fill import that the project does not hold and a file that does not parse (sec-99 P2)", k4skip, changed(t, k4skip, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"sec-101 I5 func init of a generated package that only a go:build ignore file imports", g1, changed(t, g1, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"sec-101 I5 func init of a generated package that only a _windows.go file imports", g2, changed(t, g2, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"sec-103 D2 func init of a generated package that only a file that imports C imports", g3, changed(t, g3, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-99 Q1 func init of a generated package that a package of the project's own module in ./libs/shared imports", q1libs, changed(t, q1libs, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-101 X1 the same with a replace of the required version only", q1x1, changed(t, q1x1, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"K6 N5 an embedded file of a package that the wiring imports with the blank name", k6n5, changed(t, k6n5, "out/internal/stegoruntime/extra/x.sql", "CREATE TABLE x", "DROP TABLE orders; CREATE TABLE x")},
@@ -545,6 +569,8 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"A8t a go:build tools file that imports a package of a released module under the module path":  {excluded("tools.go", "//go:build tools\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
 			"A8w a _windows.go file that imports a package of a released module under the module path":     {excluded("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
 			"A14 a build-ignored file with a broken import line":                                           {fill("broken.go", "//go:build ignore\n\npackage tick\n\nimport _ example.com/svc/fills/gone\n"), true},
+			// The build has CGO_ENABLED=0, so it leaves out a file that imports C (security review sec-101, I4).
+			"I4 a file that imports C and a package of a released module under the module path": {excluded("cgo.go", "package tick\n\nimport \"C\"\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
 		}
 		// A package under the module path that is of another module out of the project is compiled by the build, and
 		// the identity does not read it (sec-99 Q1): refused.
@@ -559,6 +585,11 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"X2 a replace of another version into the project":                                    withShared(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.0.0 => ./shared\n"))),
 			"X3b a replace of the version out of the project before one of every version into it": withShared(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.2.0 => ../shared\n\nreplace example.com/svc/shared => ./shared\n"))),
 			"X5 a released module of a longer path inside a module replaced into the project":     withShared(changed(t, sameModule("\nrequire (\n\texample.com/svc/shared v0.0.0-00010101000000-000000000000\n\texample.com/svc/shared/client v1.0.0\n)\n\nreplace example.com/svc/shared => ./shared\n"), "go.sum", "", "example.com/svc/shared/client v1.0.0 h1:FOO=\n")),
+			// The build compiles these files with the tool and release tags of Go 1.26.11 for linux/amd64, GOAMD64=v1
+			// and an empty GOEXPERIMENT, whatever the environment of stego is (security review sec-101, W1).
+			"W1 S8v a go:build !amd64.v3 file":               excluded("x.go", "//go:build !amd64.v3\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"),
+			"W1 S8a a go:build amd64.v1 file":                excluded("x.go", "//go:build amd64.v1\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"),
+			"W1 S8g a go:build goexperiment.greenteagc file": excluded("x.go", "//go:build goexperiment.greenteagc\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"),
 		} {
 			id, err := ComputeMigrationIdentity(identityFS(files))
 			if err == nil || !strings.Contains(err.Error(), "the hand-written package example.com/svc/shared/client, which the migration identity follows, is of the module example.com/svc/shared") || id.Digest != "" {
@@ -571,6 +602,33 @@ func TestComputeMigrationIdentity(t *testing.T) {
 				t.Errorf("%s: refused (%v), want an identity", name, err)
 			} else if c.same && id.Digest != want.Digest {
 				t.Errorf("%s: the identity changed from %s to %s", name, want.Digest, id.Digest)
+			}
+		}
+
+		// W1: the tags of the build are those of go list -f '{{context.ToolTags}} {{context.ReleaseTags}}' with the
+		// pinned Go and the environment of the Containerfile.
+		wantTool := "goexperiment.regabiwrappers goexperiment.regabiargs goexperiment.dwarf5 goexperiment.greenteagc goexperiment.randomizedheapbase64 amd64.v1"
+		wantRelease := "go1.1 go1.2 go1.3 go1.4 go1.5 go1.6 go1.7 go1.8 go1.9 go1.10 go1.11 go1.12 go1.13 go1.14 go1.15 go1.16 go1.17 go1.18 go1.19 go1.20 go1.21 go1.22 go1.23 go1.24 go1.25 go1.26"
+		if got := strings.Join(buildTarget.ToolTags, " "); got != wantTool {
+			t.Errorf("the tool tags of the build are %s, want %s", got, wantTool)
+		}
+		if got := strings.Join(buildTarget.ReleaseTags, " "); got != wantRelease {
+			t.Errorf("the release tags of the build are %s, want %s", got, wantRelease)
+		}
+		// W1: the same cases with an environment of stego whose tool tags are not those of the build. The tool tags of
+		// go/build are read when the process starts, so the test binary runs this test again in a new process.
+		if env := os.Getenv("STEGO_TEST_IDENTITY_TOOL_ENV"); env != "" {
+			if slices.Equal(build.Default.ToolTags, buildTarget.ToolTags) {
+				t.Fatalf("with %s the tool tags of the process are those of the build: %v", env, build.Default.ToolTags)
+			}
+			return
+		}
+		for _, env := range []string{"GOAMD64=v3", "GOARCH=arm64", "GOEXPERIMENT=nogreenteagc"} {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestComputeMigrationIdentity$/^ST-DLV-DS03-T04_", "-test.count=1", "-test.v")
+			cmd.Env = append(os.Environ(), "STEGO_TEST_IDENTITY_TOOL_ENV="+env, env)
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "--- PASS: TestComputeMigrationIdentity/ST-DLV-DS03-T04_") {
+				t.Errorf("with %s in the environment of stego: %v\n%s", env, err, out)
 			}
 		}
 	})

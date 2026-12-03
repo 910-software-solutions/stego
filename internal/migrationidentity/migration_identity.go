@@ -67,6 +67,9 @@ var partsClassifiedFor = map[string]string{
 	// v0.225.0 (ST-SUP-Q254) changes how manifest.Check and CheckCatalog read the catalog, not what they check:
 	// service.Migrate, Parts and WorkerParts are those of v0.224.0.
 	"v0.225.0": "h1:GLSorvgj78s1xj87WIrtdYh4rbqRbTjHZXYTmD4dzTA=",
+	// v0.226.0 changes only a test file of the manifest package (security review sec-102, C1 and C2): service.Migrate,
+	// Parts and WorkerParts are those of v0.225.0.
+	"v0.226.0": "h1:66a44VCzyC9ZjXNbttx3kcx99kMD4FipyYqiIISi114=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
@@ -595,6 +598,9 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 			if err != nil {
 				continue
 			}
+			// The build of buildTarget has CGO_ENABLED=0, so it leaves out a file that imports C (security review
+			// sec-101, I4). Its imports are read all the same: this only adds packages.
+			compiled = compiled && !importsC(file)
 			for _, spec := range file.Imports {
 				importPath, err := strconv.Unquote(spec.Path.Value)
 				if err != nil {
@@ -622,13 +628,40 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 	return nil
 }
 
-// buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0 and no extra build
-// tag.
+// buildGoVersion is the Go release of the build: that of the builder image of the generated Containerfile
+// (delivery.BuilderImage) and of appbuild.GoVersion, which a test holds equal to it (security review sec-103, D1).
+const buildGoVersion = "go1.26.11"
+
+// buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0, GOAMD64=v1, an
+// empty GOEXPERIMENT and no extra build tag, with Go buildGoVersion. Its tool and release tags are fixed here:
+// build.Default takes them from the environment of the stego process and the Go that built stego, which can differ
+// from the build (security review sec-101, W1). The tool tags are those of buildGoVersion; a test compares them
+// with go list of that Go.
 var buildTarget = func() build.Context {
 	target := build.Default
 	target.GOOS, target.GOARCH, target.CgoEnabled, target.BuildTags = "linux", "amd64", false, nil
+	target.ToolTags = []string{"goexperiment.regabiwrappers", "goexperiment.regabiargs", "goexperiment.dwarf5",
+		"goexperiment.greenteagc", "goexperiment.randomizedheapbase64", "amd64.v1"}
+	var latest int
+	if _, err := fmt.Sscanf(buildGoVersion, "go1.%d.", &latest); err != nil || latest < 1 {
+		panic("the Go release " + buildGoVersion + " of the build has no minor version")
+	}
+	target.ReleaseTags = nil
+	for minor := 1; minor <= latest; minor++ {
+		target.ReleaseTags = append(target.ReleaseTags, fmt.Sprintf("go1.%d", minor))
+	}
 	return target
 }()
+
+// importsC tells whether file imports the package C (cgo).
+func importsC(file *ast.File) bool {
+	for _, spec := range file.Imports {
+		if importPath, err := strconv.Unquote(spec.Path.Value); err == nil && importPath == "C" {
+			return true
+		}
+	}
+	return false
+}
 
 // compiled tells whether the build of buildTarget compiles the Go file name of the folder dir of the project, by its
 // name and its build constraints (go/build MatchFile).
