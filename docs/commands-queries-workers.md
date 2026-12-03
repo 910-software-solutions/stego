@@ -1932,6 +1932,12 @@ Runtime v0.227.0 holds each change of runtime v0.226.0 too.
   neither writes nor reads. See [An entity that a command only
   reads](#an-entity-that-a-command-only-reads).
 
+### Release notes for runtime v0.226.0
+
+Runtime v0.226.0 holds each change of runtime v0.225.0 too. It changes only
+the differential test of the schema check (security review sec-102, C1 and
+C2): a test fix, with no change to the code that a service runs.
+
 ### Release notes for runtime v0.225.0
 
 Runtime v0.225.0 holds each change of runtime v0.224.0 too.

@@ -57,8 +57,10 @@ keeps code out of what runs at the start.
   folder out of the project) is refused when a file that the build compiles imports it: the build compiles its
   code, which the identity does not read, and a generated package that it imports (`out/probes` and the other
   packages out of `out/internal`) runs in the mode `migrate`. The build is that of the generated Containerfile:
-  linux/amd64, `CGO_ENABLED=0`, no extra build tag (`go/build` MatchFile). The same import in a file that this
-  build leaves out (`//go:build ignore`, `tools`, `_windows.go`) is not refused. A folder of the main module that the project does not
+  linux/amd64, `CGO_ENABLED=0`, no extra build tag (`go/build` MatchFile), with the tool and release tags of the
+  pinned Go 1.26.11 with `GOAMD64=v1` and an empty `GOEXPERIMENT` (such as `amd64.v1`, `goexperiment.greenteagc`
+  and `go1.1` to `go1.26`), whatever the environment of stego is. The same import in a file that this build leaves
+  out (`//go:build ignore`, `tools`, `_windows.go`, a file that imports `C`) is not refused. A folder of the main module that the project does not
   hold (an import of a file that the build leaves out) and a file whose imports do not parse are skipped: no code of
   theirs runs, because the build leaves out the file, or else stops with an error. A hand-written Go file that is
   not a regular file is refused. Hand-written code of a third-party module (not under the module path) is not
