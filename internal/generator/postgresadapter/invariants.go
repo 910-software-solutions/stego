@@ -517,6 +517,9 @@ func uniqueExpandSQL(ctx gen.Context, tables []tableModel, change types.SchemaCh
 	if !ok {
 		return "", stepIndex{}, fmt.Errorf("the unique change names the entity %s, whose table is not there", change.Entity)
 	}
+	if err := duplicateIndexFree(ctx, tables, model); err != nil {
+		return "", stepIndex{}, err
+	}
 	return backfillsTable + ";\n" + backfillFunctions +
 		fmt.Sprintf("INSERT INTO stego_schema.backfills (change_id) VALUES (%s) ON CONFLICT (change_id) DO NOTHING;\n", sqlString(change.ID)), duplicateIndex(table, model), nil
 }
@@ -524,6 +527,53 @@ func uniqueExpandSQL(ctx gen.Context, tables []tableModel, change types.SchemaCh
 // duplicateIndexName gives the name of the lookup index of the duplicate count of the unique invariant invariant:
 // <invariant>_dups, cut as sqlName cuts a name.
 func duplicateIndexName(invariant string) string { return sqlName(invariant, "dups") }
+
+// duplicateIndexFree refuses the unique change of the invariant model when the name of the lookup index of its
+// duplicate count (duplicateIndexName) is the name of a declared invariant, or of a table, an index or a constraint
+// that the generated schema of tables holds (security review of PR #98, N1). With such a name, the expand step finds
+// an index of that name: it fails on each run when the definition is not the same, and takes the index when it is,
+// and then the contract step drops it.
+func duplicateIndexFree(ctx gen.Context, tables []tableModel, model invariantModel) error {
+	name := duplicateIndexName(model.name)
+	for _, invariant := range ctx.Invariants {
+		if invariant.Name == name {
+			return fmt.Errorf("the lookup index of the duplicate count of the invariant %s is %s, which is the name of the declared invariant %s; give one of the two invariants another name", model.name, name, invariant.Name)
+		}
+	}
+	key := tenantColumn(ctx)
+	for _, table := range tables {
+		if slices.Contains(schemaNames(table, key), name) {
+			return fmt.Errorf("the lookup index of the duplicate count of the invariant %s is %s, which is a name that the table %s or its indexes or constraints have; give the invariant another name", model.name, name, table.name)
+		}
+	}
+	return nil
+}
+
+// schemaNames gives the name of the table and the names of its indexes and constraints, as the migrations and the
+// schema manifest give them; key is the tenant column. The index or trigger of an invariant has the name of the
+// invariant, which duplicateIndexFree checks over every declared invariant, emitted or not.
+func schemaNames(table tableModel, key string) []string {
+	names := []string{table.name, primaryName(table.name)}
+	if table.owned {
+		names = append(names, TenantKeyName(table.name, key))
+	}
+	for _, check := range table.checks {
+		names = append(names, check.name)
+	}
+	for _, fk := range table.foreign {
+		names = append(names, fk.name)
+	}
+	for _, columns := range table.unique {
+		names = append(names, uniqueName(table.name, columns))
+	}
+	for _, column := range table.search {
+		names = append(names, searchName(table.name, column))
+	}
+	for _, column := range table.prefix {
+		names = append(names, prefixName(table.name, column))
+	}
+	return names
+}
 
 // duplicateIndex gives the lookup index that the expand step of a unique change of the invariant model builds on its
 // table (security review of PR #98, M1): a plain index of the tenant column and the columns of the key, with no
@@ -560,6 +610,9 @@ func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types
 		return nil, stepIndex{}, fmt.Errorf("the contract step of the unique change does not add the index of the invariant %s to the table %s", change.Field, name)
 	}
 	model := next.invariants[at]
+	if err := duplicateIndexFree(ctx, append(append([]tableModel{}, before...), after...), model); err != nil {
+		return nil, stepIndex{}, err
+	}
 	key := append(append([]string{}, next.lead...), model.columns...)
 	out := &contractStep{change: change.ID, table: "public." + sqlIdentifier(name), schema: "public", tableName: name, unique: true,
 		key: strings.Join(quoted(key), ", "), where: model.where}

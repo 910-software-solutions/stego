@@ -998,7 +998,71 @@ func TestArchitectureValidation(t *testing.T) {
 				t.Fatalf("%s: got %v, want a fault that names %s", tc.name, err, tc.want)
 			}
 		}
+		// The rule check walks every element of the model (security review sec-96, G1): a rule and a default of free
+		// text are refused at each distinct place of a source in the model, a scope_source of a scoped collection and
+		// the deepest elements included.
+		access, err := os.ReadFile(filepath.Join("testdata", "architecture", "access.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if places := freeTextSources(t, data); len(places) == 0 {
+			t.Fatal("the derived fixture holds no source")
+		}
+		if places := freeTextSources(t, access); !slices.ContainsFunc(places, func(p string) bool { return strings.HasSuffix(p, ".scope_source") }) {
+			t.Fatalf("testdata/architecture/access.json holds the sources at %v, with no scope_source", places)
+		}
 	})
+}
+
+// freeTextSources sets the source at each distinct place of the model (a key "source" or "<name>_source", with the
+// position in each list left out) to a rule and to a default of free text, one at a time, and fails the test when
+// ValidateArchitecture does not refuse it with the fault of a source. It gives the places.
+func freeTextSources(t *testing.T, model []byte) []string {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(model))
+	decoder.UseNumber()
+	var root any
+	if err := decoder.Decode(&root); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var places []string
+	var walk func(node any, at string)
+	walk = func(node any, at string) {
+		switch value := node.(type) {
+		case []any:
+			for _, item := range value {
+				walk(item, at+"[]")
+			}
+		case map[string]any:
+			for _, key := range slices.Sorted(maps.Keys(value)) {
+				place := at + "." + key
+				source, isSource := value[key].(map[string]any)
+				if !isSource || (key != "source" && !strings.HasSuffix(key, "_source")) {
+					walk(value[key], place)
+					continue
+				}
+				if seen[place] {
+					continue
+				}
+				seen[place] = true
+				places = append(places, place)
+				for _, kind := range []string{"rule", "default"} {
+					value[key] = map[string]any{kind: "a hand-written note"}
+					edited, err := json.Marshal(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := ValidateArchitecture(edited); err == nil || !strings.Contains(err.Error(), "the "+kind+" of a source") {
+						t.Errorf("a %s of free text at %s: got %v, want the fault of a source", kind, place, err)
+					}
+				}
+				value[key] = source
+			}
+		}
+	}
+	walk(root, "")
+	return places
 }
 
 // sourceOf reads the source of an element of the decoded model.

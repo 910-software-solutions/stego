@@ -881,13 +881,16 @@ func validateSchemaChangeCount(service *types.ServiceDeclaration) []ValidationEr
 
 // schemaChangeSettings gives the phase of each schema change, which is the phase of its last step, so that the
 // author sees which changes are open at expand and which are finished at contract. A change with no step has no
-// phase.
+// phase. The value is held by the phase of that step in schema_history (From), not by the schema change.
 func schemaChangeSettings(service *types.ServiceDeclaration) []Setting {
-	phases := schemaPhases(service.SchemaHistory)
+	last := map[string]int{}
+	for j, step := range service.SchemaHistory {
+		last[step.Change] = j
+	}
 	var settings []Setting
 	for i, change := range service.SchemaChanges {
-		if steps := phases[change.ID]; len(steps) > 0 {
-			settings = append(settings, Setting{Path: schemaChangePath(i) + ".phase", Value: steps[len(steps)-1]})
+		if j, stepped := last[change.ID]; stepped {
+			settings = append(settings, Setting{Path: schemaChangePath(i) + ".phase", Value: service.SchemaHistory[j].Phase, From: schemaStepPath(j) + ".phase"})
 		}
 	}
 	return settings

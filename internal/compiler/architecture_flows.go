@@ -642,6 +642,11 @@ func (d *deriver) trust() {
 	settings := map[string]ArchSetting{}
 	for _, s := range declaration.ResolvedSettings(svc) {
 		setting := ArchSetting{ID: "setting:" + s.Path, Path: s.Path, Value: settingValue(s.Value), Default: s.Default, Source: ArchSource{Declaration: s.Path}}
+		if s.From != "" {
+			// The declaration holds the value at another path, such as the phase of a schema change in the last
+			// step of the change in schema_history (ST-GEN-INV11).
+			setting.Source = ArchSource{Declaration: s.From}
+		}
 		if s.Default {
 			setting.Source = ArchSource{Default: defaultRule(s.Path)}
 		}
