@@ -198,8 +198,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: 589277322a8046fb1a19560b013ba960aacff6553c88a714c99f71c2f5f2dfe0
-        architecture/index.html: a016e9c2013e08d45e328a30c4ec6075745d858a76742c193646ceea315e0c11
+        architecture/architecture.json: fd0b9f5c9be2770b30ad866546386981a263368352f02ada763eba1f9ec94718
+        architecture/index.html: 634d941201d6765d20378fba513bc241cb9b3f508080563bc47158a03ac5e1b7
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: 964a099741713997cdf52f08ee08ea3e016bf830f76362812ae0292bbf68b943
@@ -230,4 +230,4 @@ last_applied:
             version: v0.224.0
             sum: h1:o++bB4MSWoENySIdoZXqcwa6P8UupNW5z5baUc7W648=
         imports_runtime: true
-record_sha256: aadb7a31a3ebd8ffbd2e00f1639d7cc78c2870d71809f0667fd1a9d9b95adce5
+record_sha256: 9040abc3b4811957c5efa09ecc356559639a860964e999322dc3bfca171733ed

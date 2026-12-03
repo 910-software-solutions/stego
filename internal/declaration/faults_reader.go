@@ -21,6 +21,9 @@ type Setting struct {
 	Path    string `json:"path"`
 	Value   any    `json:"value"`
 	Default bool   `json:"default"`
+	// From is the path of the declaration that holds the value, when it is not Path: the phase of a schema change
+	// is the phase of its last step in schema_history (ST-GEN-INV11).
+	From string `json:"-"`
 }
 
 // ResolvedSettings gives each setting of the bound settings of the declaration, with every value that the

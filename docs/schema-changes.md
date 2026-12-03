@@ -347,6 +347,14 @@ lookup index, so a batch costs about the same on a large tenant as on a small
 one (about 40 ms for 1000 rows of a tenant of 500 000 rows, against about
 0.8 s with no index), and a batch slower than 1 s halves the next one.
 
+The name `<invariant>_dups` is reserved for the lookup index. Generation
+refuses the unique change when that name is the name of a declared invariant,
+or of a table, an index or a constraint of the generated schema. Do not give
+a hand-made index or a table that the declaration does not hold this name: the
+expand step fails on each run when the index of that name has another
+definition, and takes it when the definition is the same, and the contract
+step then drops it.
+
 The contract step checks, before it changes anything, that the backfill is
 complete and that no duplicate group is left in the tenants of the tenant
 list. While one is left it refuses with the fault class
@@ -356,7 +364,12 @@ count(*) > 1`, correct or remove them, and run the migration job again. The
 count reads the rows of each listed tenant under the long statement timeout of
 1 h. Then its index migration builds the unique index of the invariant, named
 by the invariant, `CONCURRENTLY`, and drops the lookup index `CONCURRENTLY`
-before it writes its ledger row, so the table keeps the unique index alone. A
+before it writes its ledger row, so the table keeps the unique index alone.
+This drop runs as the build does: with no lock timeout (`lock_timeout` 0) and
+under the statement timeout of the index migration, not under the lock timeout
+of a step. It blocks no read and no write, but it waits for each transaction
+that uses the table; when it stops, the job writes no ledger row and the next
+run drops the index again. A
 duplicate written in between stops that migration as for a unique step: the
 invalid index is dropped at once, no index and no ledger row of the index
 migration stay, and the job builds it once the duplicate is gone. When the
@@ -370,6 +383,14 @@ first step of the unique change (declare it after the contract step), and the
 schema check of the release of the expand step does not know the new index, so
 its pods that restart after the contract step log a schema manifest fault
 (an alert, not a refusal) until the release of the contract step replaces them.
+
+Only the contract step drops the lookup index. When the change is never
+contracted (the release of the contract step is never declared, or the
+service goes back to the release before the expand step, and the ledger keeps
+the rows of the expand step), the lookup index stays. It refuses no write and
+the schema check accepts it, but each write of the table also writes it. To
+remove it, drop it by hand, outside a transaction:
+`DROP INDEX CONCURRENTLY IF EXISTS public."<invariant>_dups";`
 
 ## Index steps
 

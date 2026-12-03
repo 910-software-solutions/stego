@@ -7171,7 +7171,7 @@
       "value": "expand",
       "default": false,
       "source": {
-        "declaration": "schema_changes[0].phase"
+        "declaration": "schema_history[0].phase"
       }
     },
     {
