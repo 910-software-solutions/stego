@@ -96,29 +96,16 @@ func parseRelax(comment string) (relaxForm, bool) {
 	return form, true
 }
 
-// relaxedColumns reads the columns of the table rel whose comment is a relaxed form, that are no column of its
-// primary key and none of the fixed columns, with their forms.
-func relaxedColumns(ctx context.Context, tx *sql.Tx, rel uint32) (map[string]relaxForm, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.col_description(a.attrelid, a.attnum) FROM pg_catalog.pg_attribute a
-  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
-    AND pg_catalog.starts_with(pg_catalog.col_description(a.attrelid, a.attnum), $2)
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY (i.indkey))`,
-		rel, RelaxMarker+" ")
-	if err != nil {
-		return nil, err
-	}
+// relaxedColumns gives the columns of a table, from its rows of readCatalog (rowRelax), whose comment is a relaxed
+// form, that are no column of its primary key and none of the fixed columns, with their forms.
+func relaxedColumns(rows []catalogRow) map[string]relaxForm {
 	relaxed := map[string]relaxForm{}
-	for rows.Next() {
-		var n, comment string
-		if err := rows.Scan(&n, &comment); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if form, ok := parseRelax(comment); ok && !fixedColumns[n] {
-			relaxed[n] = form
+	for _, r := range rows {
+		if form, ok := parseRelax(r.text(1)); ok && !fixedColumns[r.text(0)] {
+			relaxed[r.text(0)] = form
 		}
 	}
-	return relaxed, closed(rows)
+	return relaxed
 }
 
 // varcharType reads the length of the type character varying(n).

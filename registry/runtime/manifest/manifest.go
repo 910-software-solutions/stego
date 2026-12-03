@@ -672,17 +672,18 @@ func check(ctx context.Context, db Beginner, m Manifest, job *Job) (err error) {
 			faults = append(faults, "the session runs with session_replication_role "+replication+", which skips the triggers")
 		}
 	}
+	// The catalog of every table and function of the manifest, in one statement (ST-SUP-Q254).
+	signatures, names := catalogFunctions(m)
+	cat, err := readCatalog(ctx, tx, m, signatures, names)
+	if err != nil {
+		return fmt.Errorf("manifest: read the catalog of the tables and functions: %w", err)
+	}
 	tables, entities, shared := map[uint32]bool{}, map[uint32]bool{}, map[uint32]bool{}
 	for _, t := range m.Tables {
-		var oid sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT pg_catalog.to_regclass(pg_catalog.quote_ident($1) || '.' || pg_catalog.quote_ident($2))::pg_catalog.oid`,
-			t.Schema, t.Name).Scan(&oid); err != nil {
-			return fmt.Errorf("manifest: read the catalog of the table %s.%s: %w", t.Schema, t.Name, err)
-		}
-		if oid.Valid {
-			tables[uint32(oid.Int64)] = true
-			entities[uint32(oid.Int64)] = t.Entity
-			shared[uint32(oid.Int64)] = t.Entity && !t.RowSecurity
+		if oid, ok := cat.regclass[tableKey(t.Schema, t.Name)]; ok {
+			tables[oid] = true
+			entities[oid] = t.Entity
+			shared[oid] = t.Entity && !t.RowSecurity
 		}
 	}
 	steps := &stepState{owner: m.Owner, entities: entities, shared: shared, accepted: map[uint32]bool{}}
@@ -698,23 +699,16 @@ func check(ctx context.Context, db Beginner, m Manifest, job *Job) (err error) {
 		}
 	}
 	for _, t := range m.Tables {
-		found, err := checkTable(ctx, tx, t, m.Owner, steps)
+		found, err := checkTable(ctx, tx, cat, t, m.Owner, steps)
 		if err != nil {
 			return fmt.Errorf("manifest: read the catalog of the table %s.%s: %w", t.Schema, t.Name, err)
 		}
 		faults = append(faults, found...)
 	}
-	for _, f := range m.Functions {
-		found, err := checkFunction(ctx, tx, f, m.Owner)
-		if err != nil {
-			return fmt.Errorf("manifest: read the catalog of the function %s: %w", f.Name, err)
-		}
-		faults = append(faults, found...)
+	for i, f := range m.Functions {
+		faults = append(faults, checkFunction(cat.of(rowFunction, uint32(i+1)), f, m.Owner)...)
 	}
-	named, err := namedFunctions(ctx, tx, m)
-	if err != nil {
-		return fmt.Errorf("manifest: read the catalog of the functions: %w", err)
-	}
+	named := namedFunctions(cat, signatures)
 	for _, sc := range m.Schemas {
 		found, err := checkSchema(ctx, tx, sc, m.Owner, named, steps.accepted)
 		if err != nil {
@@ -722,11 +716,7 @@ func check(ctx context.Context, db Beginner, m Manifest, job *Job) (err error) {
 		}
 		faults = append(faults, found...)
 	}
-	found, err := checkNames(ctx, tx, m, named)
-	if err != nil {
-		return fmt.Errorf("manifest: read the catalog of the functions: %w", err)
-	}
-	faults = append(faults, found...)
+	faults = append(faults, checkNames(cat, names, named)...)
 	for _, role := range m.Confined {
 		found, err := checkConfined(ctx, tx, role, m.Owner, named, tables)
 		if err != nil {
@@ -741,38 +731,18 @@ func check(ctx context.Context, db Beginner, m Manifest, job *Job) (err error) {
 }
 
 // namedFunctions gives the oids of the functions of the manifest that the database holds, the functions of
-// Manifest.Functions by their signature and the trigger functions by their name and no argument, each with the role
-// that the manifest names as its owner, or "" when it names none.
-func namedFunctions(ctx context.Context, tx *sql.Tx, m Manifest) (map[uint32]string, error) {
-	signatures := map[string]string{}
-	for _, f := range m.Functions {
-		signatures[f.Name+"("+f.Args+")"] = f.Owner
-	}
-	for _, t := range m.Tables {
-		for _, tr := range slices.Concat(t.Triggers, t.PartitionTriggers, t.OptionalTriggers) {
-			signatures[tr.Function.Name+"()"] = tr.Function.Owner
-		}
-	}
+// Manifest.Functions by their signature and the trigger functions by their name and no argument (catalogFunctions),
+// each with the role that the manifest names as its owner, or "" when it names none.
+func namedFunctions(cat *catalog, signatures []signature) map[uint32]string {
 	named := map[uint32]string{}
-	for signature, owner := range signatures {
-		var oid sql.NullInt64
-		// A function of no argument is found by its schema and name in the catalog, which needs no USAGE on its
-		// schema, as a trigger function in the held schema of the sync functions has none.
-		query, args := `SELECT pg_catalog.to_regprocedure($1)::pg_catalog.oid`, []any{signature}
-		if function, ok := strings.CutSuffix(signature, "()"); ok {
-			schema, fn, _ := strings.Cut(function, ".")
-			query = `SELECT (SELECT p.oid FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = $1 AND p.proname = $2 AND p.pronargs = 0)`
-			args = []any{schema, fn}
-		}
-		if err := tx.QueryRowContext(ctx, query, args...).Scan(&oid); err != nil {
-			return nil, err
-		}
-		if oid.Valid {
-			named[uint32(oid.Int64)] = owner
+	for i, s := range signatures {
+		for _, r := range cat.of(rowNamed, uint32(i+1)) {
+			if !r.null(0) {
+				named[r.oid(0)] = s.owner
+			}
 		}
 	}
-	return named, nil
+	return named
 }
 
 // checkSearchPath gives a fault for each relation that has the name of a table of the manifest in a schema of the
@@ -806,36 +776,52 @@ func checkSearchPath(ctx context.Context, tx *sql.Tx, m Manifest, path []string,
 		schema, fn, _ := strings.Cut(f.Name, ".")
 		objects = append(objects, object{"function", schema, fn})
 	}
+	// The relations and functions of the names of the objects in the schemas of the path, in one statement (ST-SUP-Q254),
+	// each name by kind with its schemas in order; then for each object those in the schemas of the path before its own.
+	var relations, functions []string
 	for _, o := range objects {
 		// A function of the manifest is called with its schema (ST-STD-TXN-R19), so only a function earlier on the
 		// path than its own schema, when that schema is on it, could stand in for a call with no schema.
+		if o.kind == "function" && !slices.Contains(path, o.schema) || len(earlier(o.schema)) == 0 {
+			continue
+		}
+		if o.kind == "function" {
+			functions = append(functions, o.name)
+		} else {
+			relations = append(relations, o.name)
+		}
+	}
+	if len(relations)+len(functions) == 0 {
+		return faults, nil
+	}
+	found := map[string][]string{}
+	rows, err := tx.QueryContext(ctx, `SELECT 'relation', c.relname, n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relname = ANY ($1::pg_catalog.name[]) AND n.nspname = ANY ($3::text[])
+  UNION ALL SELECT DISTINCT 'function', p.proname, n.nspname FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE p.proname = ANY ($2::pg_catalog.name[]) AND n.nspname = ANY ($3::text[]) ORDER BY 1, 2, 3`, relations, functions, path)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var kind, name, schema string
+		if err := rows.Scan(&kind, &name, &schema); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		found[kind+"\x1f"+name] = append(found[kind+"\x1f"+name], schema)
+	}
+	if err := closed(rows); err != nil {
+		return nil, err
+	}
+	for _, o := range objects {
 		if o.kind == "function" && !slices.Contains(path, o.schema) {
 			continue
 		}
 		before := earlier(o.schema)
-		if len(before) == 0 {
-			continue
-		}
-		query := `SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  WHERE c.relname = $1 AND n.nspname = ANY ($2::text[]) AND n.nspname <> $3 ORDER BY 1`
-		if o.kind == "function" {
-			query = `SELECT DISTINCT n.nspname FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-  WHERE p.proname = $1 AND n.nspname = ANY ($2::text[]) AND n.nspname <> $3 ORDER BY 1`
-		}
-		rows, err := tx.QueryContext(ctx, query, o.name, before, o.schema)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var schema string
-			if err := rows.Scan(&schema); err != nil {
-				rows.Close()
-				return nil, err
+		for _, schema := range found[o.kind+"\x1f"+o.name] {
+			if schema != o.schema && slices.Contains(before, schema) {
+				faults = append(faults, fmt.Sprintf("the %s %s.%s comes before %s.%s on the search path of the session", o.kind, schema, o.name, o.schema, o.name))
 			}
-			faults = append(faults, fmt.Sprintf("the %s %s.%s comes before %s.%s on the search path of the session", o.kind, schema, o.name, o.schema, o.name))
-		}
-		if err := closed(rows); err != nil {
-			return nil, err
 		}
 	}
 	return faults, nil
@@ -953,55 +939,18 @@ func searchPath(value, role string) []string {
 
 // checkNames gives a fault for each function that has the schema and the name of a function of the manifest and that
 // is not one of the manifest, such as an overload with other argument types, which a call with untyped arguments
-// could run in its place. A function in a held schema is the fault of that schema.
-func checkNames(ctx context.Context, tx *sql.Tx, m Manifest, named map[uint32]string) ([]string, error) {
-	held := map[string]bool{}
-	for _, sc := range m.Schemas {
-		if !sc.Shared {
-			held[sc.Name] = true
-		}
-	}
-	seen := map[string]bool{}
-	var names []string
-	add := func(f string) {
-		if schema, _, _ := strings.Cut(f, "."); !held[schema] && !seen[f] {
-			seen[f] = true
-			names = append(names, f)
-		}
-	}
-	for _, f := range m.Functions {
-		add(f.Name)
-	}
-	for _, t := range m.Tables {
-		for _, tr := range slices.Concat(t.Triggers, t.PartitionTriggers, t.OptionalTriggers) {
-			add(tr.Function.Name)
-		}
-	}
-	slices.Sort(names)
+// could run in its place. A function in a held schema is the fault of that schema. names are the functions of the
+// manifest in no held schema, sorted (catalogFunctions).
+func checkNames(cat *catalog, names []string, named map[uint32]string) []string {
 	var faults []string
-	for _, f := range names {
-		schema, fn, _ := strings.Cut(f, ".")
-		rows, err := tx.QueryContext(ctx, `SELECT p.oid, p.oid::pg_catalog.regprocedure::text FROM pg_catalog.pg_proc p
-  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = $2 ORDER BY 2`, schema, fn)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var oid uint32
-			var signature string
-			if err := rows.Scan(&oid, &signature); err != nil {
-				rows.Close()
-				return nil, err
+	for i := range names {
+		for _, r := range cat.of(rowSameName, uint32(i+1)) {
+			if _, ok := named[r.oid(0)]; !ok {
+				faults = append(faults, "function "+r.text(1)+" has the name of a function of the manifest, and is not one of it")
 			}
-			if _, ok := named[oid]; !ok {
-				faults = append(faults, "function "+signature+" has the name of a function of the manifest, and is not one of it")
-			}
-		}
-		if err := closed(rows); err != nil {
-			return nil, err
 		}
 	}
-	return faults, nil
+	return faults
 }
 
 // checkSchema gives the faults of one schema that the runtime holds whole: missing, of another owner, a privilege
@@ -1242,7 +1191,7 @@ func checkConfined(ctx context.Context, tx *sql.Tx, role, owner string, named ma
 	return faults, closed(rows)
 }
 
-// checkDefaults gives the faults of the defaults of the columns of the table oid against columns: a generated
+// checkDefaults gives the faults of the defaults of the columns of a table, its rows of readCatalog (rowDefault), against columns: a generated
 // column; a default of a column that the manifest states none for, listed or not, but for the case of entity below; a
 // default that is not the one of the manifest; and a default that the manifest states and the column lacks. A default
 // is the one of the manifest when its text is the same, or when both are literals of built-in types (literal) and the column's
@@ -1257,7 +1206,7 @@ func checkConfined(ctx context.Context, tx *sql.Tx, role, owner string, named ma
 // checkTable refuses an unlisted column of any table whose type is no built-in base type of pg_catalog, such as a
 // domain with a CHECK that calls a function (decision of the orchestrator under the owner's delegation, 2026-11-13).
 // A listed column keeps the default of the manifest.
-func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column, entity bool, relaxed map[string]string, copies map[string]bool) ([]string, error) {
+func checkDefaults(ctx context.Context, tx *sql.Tx, rows []catalogRow, columns []Column, entity bool, relaxed map[string]string, copies map[string]bool) ([]string, error) {
 	want := map[string]string{}
 	listed := map[string]bool{}
 	generated := map[string]string{}
@@ -1268,23 +1217,8 @@ func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column
 	}
 	type stored struct{ name, expr, typ, generated string }
 	var defaults []stored
-	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.pg_get_expr(d.adbin, d.adrelid), pg_catalog.format_type(a.atttypid, a.atttypmod),
-  a.attgenerated::text
-  FROM pg_catalog.pg_attrdef d JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
-  WHERE d.adrelid = $1 AND NOT a.attisdropped ORDER BY a.attnum`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var d stored
-		if err := rows.Scan(&d.name, &d.expr, &d.typ, &d.generated); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		defaults = append(defaults, d)
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range rows {
+		defaults = append(defaults, stored{name: r.text(0), expr: r.text(1), typ: r.text(2), generated: r.text(3)})
 	}
 	var faults []string
 	got := map[string]bool{}
@@ -1350,64 +1284,39 @@ func checkDefaults(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column
 // identityMax is the maximum of the sequence of an identity of each integer type.
 var identityMax = map[string]int64{"smallint": 32767, "integer": 2147483647, "bigint": 9223372036854775807}
 
-// checkIdentities gives the faults of the identity columns of the table oid against columns: an identity on a column
+// checkIdentities gives the faults of the identity columns of a table, its rows of readCatalog (rowIdentity), against columns: an identity on a column
 // that the manifest states none for, listed or not, another kind of identity, a stated identity that is missing, and
 // an identity whose sequence does not count up by 1 from 1 to the maximum of its type with a cache of 1 and no cycle.
 // A column of the manifest that a serial sequence fills (a default of nextval) needs the same checks of its
 // sequence; no manifest states one yet. A RESTART is not seen here, as the role of the check cannot read the
 // sequence: the migration job checks it (ST-SUP-RP14-LC03).
-func checkIdentities(ctx context.Context, tx *sql.Tx, oid uint32, columns []Column) ([]string, error) {
+func checkIdentities(rows []catalogRow, columns []Column) []string {
 	want := map[string]string{}
 	for _, c := range columns {
 		want[c.Name] = c.Identity
 	}
-	type identity struct{ name, kind, typ string }
-	var identities []identity
-	rows, err := tx.QueryContext(ctx, `SELECT a.attname, a.attidentity::text, pg_catalog.format_type(a.atttypid, a.atttypmod)
-  FROM pg_catalog.pg_attribute a WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attidentity <> '' ORDER BY a.attnum`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var i identity
-		if err := rows.Scan(&i.name, &i.kind, &i.typ); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		identities = append(identities, i)
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
-	}
 	var faults []string
 	got := map[string]bool{}
-	for _, i := range identities {
-		got[i.name] = true
+	for _, r := range rows {
+		name, kind, typ := r.text(0), r.text(1), r.text(2)
+		got[name] = true
 		switch {
-		case want[i.name] == "":
-			faults = append(faults, "column "+i.name+" is an identity that the manifest does not state")
+		case want[name] == "":
+			faults = append(faults, "column "+name+" is an identity that the manifest does not state")
 			continue
-		case want[i.name] != i.kind:
-			faults = append(faults, "column "+i.name+" is another identity than the manifest states")
-			continue
-		}
-		var increment, minimum, maximum, cache int64
-		var cycle bool
-		var seqType string
-		err := tx.QueryRowContext(ctx, `SELECT s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle, pg_catalog.format_type(s.seqtypid, NULL)
-  FROM pg_catalog.pg_sequence s WHERE s.seqrelid = pg_catalog.pg_get_serial_sequence(($1::pg_catalog.oid)::pg_catalog.regclass::text, $2)::pg_catalog.regclass`,
-			oid, i.name).Scan(&increment, &minimum, &maximum, &cache, &cycle, &seqType)
-		if errors.Is(err, sql.ErrNoRows) {
-			faults = append(faults, "column "+i.name+" is an identity with no sequence")
+		case want[name] != kind:
+			faults = append(faults, "column "+name+" is another identity than the manifest states")
 			continue
 		}
-		if err != nil {
-			return nil, err
+		if !r.flag(3) {
+			faults = append(faults, "column "+name+" is an identity with no sequence")
+			continue
 		}
+		increment, minimum, maximum, cache, cycle, seqType := r.number(4), r.number(5), r.number(6), r.number(7), r.flag(8), r.text(9)
 		// A cache above 1 gives each session a block of its own, so a later insert of another session can take a smaller
 		// value than an earlier one.
-		if top, ok := identityMax[i.typ]; !ok || increment != 1 || minimum != 1 || maximum != top || cache != 1 || cycle || seqType != i.typ {
-			faults = append(faults, "column "+i.name+" is an identity whose sequence does not count up by 1 from 1 to the maximum of its type with a cache of 1 and no cycle")
+		if top, ok := identityMax[typ]; !ok || increment != 1 || minimum != 1 || maximum != top || cache != 1 || cycle || seqType != typ {
+			faults = append(faults, "column "+name+" is an identity whose sequence does not count up by 1 from 1 to the maximum of its type with a cache of 1 and no cycle")
 		}
 	}
 	for _, c := range columns {
@@ -1415,7 +1324,7 @@ func checkIdentities(ctx context.Context, tx *sql.Tx, oid uint32, columns []Colu
 			faults = append(faults, "column "+c.Name+" is no identity, and the manifest states one")
 		}
 	}
-	return faults, nil
+	return faults
 }
 
 // literalPair tells that both defaults are literals of built-in types.
@@ -1435,37 +1344,19 @@ func sortedJoin(names []string) string {
 	return strings.Join(sorted, "\x1f")
 }
 
-// checkGrants gives the faults of the privileges of the table oid and its columns against grants: each privilege
+// checkGrants gives the faults of the privileges of a table and its columns, its rows of readCatalog (rowGrant), against grants: each privilege
 // that a role other than the owner holds, PUBLIC as grantee 0, and that grants does not name, each one with the grant
 // option, and each privilege of grants that the table does not give. Each fault names the role, the privilege and the
 // column, which are objects of the catalog.
-func checkGrants(ctx context.Context, tx *sql.Tx, oid uint32, grants []Grant) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END, a.privilege_type, '', a.is_grantable
-  FROM pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) a WHERE c.oid = $1 AND c.relacl IS NOT NULL AND a.grantee <> c.relowner
-  UNION ALL
-  SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END, a.privilege_type, t.attname, a.is_grantable
-  FROM pg_catalog.pg_attribute t JOIN pg_catalog.pg_class c ON c.oid = t.attrelid, pg_catalog.aclexplode(t.attacl) a
-  WHERE t.attrelid = $1 AND t.attacl IS NOT NULL AND NOT t.attisdropped AND a.grantee <> c.relowner`, oid)
-	if err != nil {
-		return nil, err
-	}
+func checkGrants(rows []catalogRow, grants []Grant) []string {
 	got := map[string]bool{}
 	var faults []string
-	for rows.Next() {
-		var role, privilege, column string
-		var grantable bool
-		if err := rows.Scan(&role, &privilege, &column, &grantable); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		key := grantKey(role, privilege, column)
-		if grantable {
+	for _, r := range rows {
+		key := grantKey(r.text(0), r.text(1), r.text(2))
+		if r.flag(3) {
 			faults = append(faults, "the privilege "+key+" is granted with the grant option")
 		}
 		got[key] = true
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
 	}
 	want := map[string]bool{}
 	for _, g := range grants {
@@ -1497,7 +1388,7 @@ func checkGrants(ctx context.Context, tx *sql.Tx, oid uint32, grants []Grant) ([
 	for _, key := range missing {
 		faults = append(faults, "the privilege "+key+" of the manifest is not granted")
 	}
-	return faults, nil
+	return faults
 }
 
 // grantKey names one privilege of a role, such as SELECT to runtime or INSERT (payload) to worker.
@@ -1509,80 +1400,47 @@ func grantKey(role, privilege, column string) string {
 }
 
 // checkFunction gives the faults of one function of the manifest that takes no argument: missing, or with another
-// language, source, SECURITY DEFINER, settings or owner. Its fault names the function only.
-func checkFunction(ctx context.Context, tx *sql.Tx, f Function, wantOwner string) ([]string, error) {
-	schema, fn, _ := strings.Cut(f.Name, ".")
-	var language, source, config, owner, grantees, volatility, result string
-	var definer, strict bool
-	// A function with arguments is found by its signature, and one with none by its name and no argument.
-	where := `n.nspname = $1 AND p.proname = $2 AND p.pronargs = 0`
-	args := []any{schema, fn}
-	if f.Args != "" {
-		where = `p.oid = pg_catalog.to_regprocedure($1)`
-		args = []any{f.Name + "(" + f.Args + ")"}
+// language, source, SECURITY DEFINER, settings or owner. Its fault names the function only. rows are its row of
+// readCatalog (rowFunction), or none when the catalog does not hold it.
+func checkFunction(rows []catalogRow, f Function, wantOwner string) []string {
+	if len(rows) == 0 {
+		return []string{"function " + f.Name + " is missing"}
 	}
-	// The grantees of EXECUTE other than the owner, by name, PUBLIC for grantee 0, each marked when it holds the grant
-	// option, which would let it give EXECUTE on; a function with no ACL has the default one, which gives EXECUTE to
-	// PUBLIC.
-	err := tx.QueryRowContext(ctx, `SELECT l.lanname, p.prosrc, COALESCE(pg_catalog.array_to_string(p.proconfig, chr(31)), ''), p.prosecdef,
-  pg_catalog.pg_get_userbyid(p.proowner),
-  COALESCE((SELECT pg_catalog.string_agg(CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(a.grantee) END ||
-      CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END, chr(31))
-    FROM pg_catalog.aclexplode(COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
-    WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner), ''),
-  p.proisstrict, p.provolatile::text, pg_catalog.pg_get_function_result(p.oid)
-  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-  WHERE `+where, args...).Scan(&language, &source, &config, &definer, &owner, &grantees, &strict, &volatility, &result)
-	if errors.Is(err, sql.ErrNoRows) {
-		return []string{"function " + f.Name + " is missing"}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
+	r := rows[0]
+	language, source, config, definer, owner, grantees := r.text(0), r.text(1), r.text(2), r.flag(3), r.text(4), r.text(5)
+	strict, volatility, result := r.flag(6), r.text(7), r.text(8)
 	wantVolatility := f.Volatility
 	if wantVolatility == "" {
 		wantVolatility = "v"
 	}
 	switch {
 	case language != f.Language || source != f.Source || definer != f.SecurityDefiner || config != strings.Join(f.Config, "\x1f"):
-		return []string{"function " + f.Name + " is not the function of the manifest"}, nil
+		return []string{"function " + f.Name + " is not the function of the manifest"}
 	case strict != f.Strict || volatility != wantVolatility || result != f.Returns:
-		return []string{"function " + f.Name + " has another strictness, volatility or result than the manifest"}, nil
+		return []string{"function " + f.Name + " has another strictness, volatility or result than the manifest"}
 	case f.Owner != "" && owner != f.Owner, f.Owner == "" && wantOwner != "" && owner != wantOwner:
-		return []string{"function " + f.Name + " has another owner"}, nil
+		return []string{"function " + f.Name + " has another owner"}
 	}
 	// The grantees are sorted here, byte by byte, and not by the collation of the database.
 	if sortedJoin(strings.Split(grantees, "\x1f")) != sortedJoin(f.Execute) {
-		return []string{"function " + f.Name + " may be run by roles that the manifest does not name"}, nil
+		return []string{"function " + f.Name + " may be run by roles that the manifest does not name"}
 	}
-	return nil, nil
+	return nil
 }
 
 // checkTable gives the faults of one table.
-func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, steps *stepState) ([]string, error) {
+// The catalog of the table is that of readCatalog (cat); tx reads the step forms of objects that the manifest does
+// not name, and the values of literal defaults.
+func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwner string, steps *stepState) ([]string, error) {
 	id := t.Schema + "." + t.Name
-	var (
-		oid                    uint32
-		owner                  uint32
-		ownerName, kind        string
-		rowSecurity, forceRows bool
-		partition              bool
-		child, parent          bool
-	)
-	err := tx.QueryRowContext(ctx, `SELECT c.oid, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), c.relkind::text, c.relrowsecurity,
-  c.relforcerowsecurity, c.relispartition,
-  EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid),
-  EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)
-  FROM pg_catalog.pg_class c
-  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p')`,
-		t.Schema, t.Name).Scan(&oid, &owner, &ownerName, &kind, &rowSecurity, &forceRows, &partition, &child, &parent)
-	if errors.Is(err, sql.ErrNoRows) {
+	table, ok := cat.table(t.Schema, t.Name)
+	if !ok {
 		steps.block("table " + id + " is missing")
 		return []string{"table " + id + " is missing"}, nil
 	}
-	if err != nil {
-		return nil, err
-	}
+	oid, ownerName, kind := table.oid, table.ownerName, table.kind
+	rowSecurity, forceRows, partition, child, parent := table.rowSecurity, table.forceRows, table.partition, table.child, table.parent
+	var err error
 	var faults []string
 	fault := func(format string, args ...any) {
 		faults = append(faults, "table "+id+": "+fmt.Sprintf(format, args...))
@@ -1611,13 +1469,8 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 	// relaxed holds the columns that the relax step of a later release marked (ST-SUP-RP15-LC04).
 	var relaxed *relaxState
 	if t.Entity && plainTable {
-		if stepCols, err = stepColumns(ctx, tx, oid); err != nil {
-			return nil, err
-		}
-		marked, err := relaxedColumns(ctx, tx, oid)
-		if err != nil {
-			return nil, err
-		}
+		stepCols = stepColumns(cat.of(rowColumn, oid))
+		marked := relaxedColumns(cat.of(rowRelax, oid))
 		if len(marked) > 0 {
 			relaxed = &relaxState{table: t.Name, columns: marked, named: map[string]Constraint{}}
 			for _, c := range t.Constraints {
@@ -1633,26 +1486,8 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 		builtin        bool
 	}
 	columns := map[string]column{}
-	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull,
-  a.attcollation IN (0, 100, 950), COALESCE(cn.nspname || '.' || co.collname, ''), `+builtinTypeSQL+`
-  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
-  LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation
-  LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
-  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		var c column
-		if err := rows.Scan(&n, &c.typ, &c.notNull, &c.plainCollation, &c.collation, &c.builtin); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		columns[n] = c
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range cat.of(rowColumn, oid) {
+		columns[r.text(0)] = column{typ: r.text(1), notNull: r.flag(2), plainCollation: r.flag(3), collation: r.text(4), builtin: r.flag(5)}
 	}
 	for _, want := range t.Columns {
 		got, ok := columns[want.Name]
@@ -1701,43 +1536,23 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 		for n, c := range columns {
 			facts[n] = copyFacts{typ: c.typ, collation: c.collation, notNull: c.notNull}
 		}
-		if copies, err = acceptCopies(ctx, tx, t, oid, facts); err != nil {
-			return nil, err
-		}
+		copies = acceptCopies(cat.of(rowCopy, oid), t, facts)
 	}
-	found, err := checkDefaults(ctx, tx, oid, t.Columns, t.Entity, relaxed.defaults(), copies)
+	found, err := checkDefaults(ctx, tx, cat.of(rowDefault, oid), t.Columns, t.Entity, relaxed.defaults(), copies)
 	if err != nil {
 		return nil, err
 	}
 	for _, f := range found {
 		fault("%s", f)
 	}
-	found, err = checkIdentities(ctx, tx, oid, t.Columns)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range found {
+	for _, f := range checkIdentities(cat.of(rowIdentity, oid), t.Columns) {
 		fault("%s", f)
 	}
 
 	type constraint = constraintRow
 	constraints := map[string]constraint{}
-	rows, err = tx.QueryContext(ctx, `SELECT c.conname, c.contype::text, pg_catalog.pg_get_constraintdef(c.oid), c.convalidated
-  FROM pg_catalog.pg_constraint c WHERE c.conrelid = $1`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		var c constraint
-		if err := rows.Scan(&n, &c.kind, &c.definition, &c.validated); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		constraints[n] = c
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range cat.of(rowConstraint, oid) {
+		constraints[r.text(0)] = constraint{kind: r.text(1), definition: r.text(2), validated: r.flag(3)}
 	}
 	// completes are the CHECKs that the manifest does not name and that are not the CHECK of a later add step, by
 	// name with their definitions; each is a fault unless it is the completeness CHECK of the accepted sync trigger.
@@ -1798,23 +1613,8 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 	}
 	// A foreign key of another table that refers to this one with an action that writes deletes or changes its rows
 	// with the rights of its owner, past row-level security.
-	rows, err = tx.QueryContext(ctx, `SELECT rn.nspname || '.' || r.relname || '.' || c.conname FROM pg_catalog.pg_constraint c
-  JOIN pg_catalog.pg_class r ON r.oid = c.conrelid JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
-  WHERE c.contype = 'f' AND c.confrelid = $1 AND c.conrelid <> $1
-    AND (c.confdeltype NOT IN ('a', 'r') OR c.confupdtype NOT IN ('a', 'r')) ORDER BY 1`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		fault("the foreign key %s refers to the table with an action that writes", n)
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range cat.of(rowReferring, oid) {
+		fault("the foreign key %s refers to the table with an action that writes", r.text(0))
 	}
 	for _, want := range t.Constraints {
 		got, ok := constraints[want.Name]
@@ -1848,49 +1648,15 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 		expressions, plainKeys, primary           bool
 	}
 	indexes := map[string]*index{}
-	rows, err = tx.QueryContext(ctx, `SELECT ic.relname, i.indisunique, i.indisvalid, i.indisready, i.indimmediate, i.indisprimary,
-  NOT i.indnullsnotdistinct, i.indexprs IS NOT NULL, COALESCE(pg_catalog.pg_get_expr(i.indpred, i.indrelid), ''),
-  NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(i.indclass::pg_catalog.oid[]) WITH ORDINALITY AS k(opclass, o)
-    JOIN pg_catalog.pg_opclass oc ON oc.oid = k.opclass WHERE k.o <= i.indnkeyatts AND NOT oc.opcdefault)
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(i.indcollation::pg_catalog.oid[]) WITH ORDINALITY AS k(coll, o)
-    WHERE k.o <= i.indnkeyatts AND k.coll NOT IN (0, 100, 950))
-  FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid = $1`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		i := &index{}
-		if err := rows.Scan(&n, &i.unique, &i.valid, &i.ready, &i.immediate, &i.primary, &i.distinct, &i.expressions, &i.predicate, &i.plainKeys); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		indexes[n] = i
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range cat.of(rowIndex, oid) {
+		indexes[r.text(0)] = &index{unique: r.flag(1), valid: r.flag(2), ready: r.flag(3), immediate: r.flag(4), primary: r.flag(5),
+			distinct: r.flag(6), expressions: r.flag(7), predicate: r.text(8), plainKeys: r.flag(9)}
 	}
 	// The key columns of each index, one row each in order, so no name of a column can stand for two.
-	rows, err = tx.QueryContext(ctx, `SELECT ic.relname, COALESCE(a.attname, '')
-  FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
-  CROSS JOIN LATERAL pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(n, o)
-  LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.n AND k.n > 0
-  WHERE i.indrelid = $1 AND k.o <= i.indnkeyatts ORDER BY ic.relname, k.o`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n, column string
-		if err := rows.Scan(&n, &column); err != nil {
-			rows.Close()
-			return nil, err
+	for _, r := range cat.of(rowIndexKey, oid) {
+		if i := indexes[r.text(0)]; i != nil {
+			i.columns = append(i.columns, r.text(1))
 		}
-		if i := indexes[n]; i != nil {
-			i.columns = append(i.columns, column)
-		}
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
 	}
 	for _, want := range t.Indexes {
 		got, ok := indexes[want.Name]
@@ -1966,27 +1732,11 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 		permissive, public               bool
 	}
 	policies := map[string]policy{}
-	rows, err = tx.QueryContext(ctx, `SELECT polname, polcmd::text, polpermissive, polroles = '{0}'::pg_catalog.oid[],
-  COALESCE(pg_catalog.pg_get_expr(polqual, polrelid), ''), COALESCE(pg_catalog.pg_get_expr(polwithcheck, polrelid), ''),
-  COALESCE((SELECT pg_catalog.string_agg(CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_catalog.pg_get_userbyid(r) END, chr(31))
-    FROM pg_catalog.unnest(polroles) AS r), '')
-  FROM pg_catalog.pg_policy WHERE polrelid = $1`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		var p policy
-		if err := rows.Scan(&n, &p.command, &p.permissive, &p.public, &p.using, &p.withCheck, &p.roles); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	for _, r := range cat.of(rowPolicy, oid) {
+		p := policy{command: r.text(1), permissive: r.flag(2), public: r.flag(3), using: r.text(4), withCheck: r.text(5)}
 		// polroles keeps the order of the statement, so the names are sorted here, byte by byte as sortedJoin sorts.
-		p.roles = sortedJoin(strings.Split(p.roles, "\x1f"))
-		policies[n] = p
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+		p.roles = sortedJoin(strings.Split(r.text(6), "\x1f"))
+		policies[r.text(0)] = p
 	}
 	named := map[string]bool{}
 	for _, want := range t.Policies {
@@ -2024,19 +1774,12 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 	}
 
 	if t.CheckGrants {
-		found, err := checkGrants(ctx, tx, oid, t.Grants)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range found {
+		for _, f := range checkGrants(cat.of(rowGrant, oid), t.Grants) {
 			fault("%s", f)
 		}
 	}
 
-	triggers, err := readTriggers(ctx, tx, oid, owner)
-	if err != nil {
-		return nil, err
-	}
+	triggers := readTriggers(cat.of(rowTrigger, oid))
 	namedTriggers := map[string]bool{}
 	namedRows := map[uint32]string{}
 	// An optional trigger may be missing; when the table has a trigger of its name, it is the trigger of the manifest.
@@ -2147,27 +1890,11 @@ func checkTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string, step
 	}
 
 	// A rule rewrites each statement on the table, and can copy or drop its rows, so a table of the manifest has none.
-	rows, err = tx.QueryContext(ctx, `SELECT rulename FROM pg_catalog.pg_rewrite WHERE ev_class = $1 ORDER BY rulename`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		fault("rule %s is a rule that the manifest does not allow", n)
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range cat.of(rowRule, oid) {
+		fault("rule %s is a rule that the manifest does not allow", r.text(0))
 	}
 	if t.Partitioned {
-		found, err := checkPartitions(ctx, tx, t, oid, ownerName, namedRows, t.RowSecurity || t.CheckGrants)
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range found {
+		for _, f := range checkPartitions(cat, t, oid, ownerName, namedRows, t.RowSecurity || t.CheckGrants) {
 			fault("%s", f)
 		}
 	}
@@ -2183,32 +1910,16 @@ type catalogTrigger struct {
 	plain, securityDefiner, fits, ownerSame bool
 }
 
-// readTriggers reads the triggers of the table rel that are not internal, by name, with their functions; ownerSame
-// tells that the function belongs to owner.
-func readTriggers(ctx context.Context, tx *sql.Tx, rel, owner uint32) (map[string]catalogTrigger, error) {
+// readTriggers gives the triggers of a table or a partition that are not internal, by name, with their functions,
+// from its rows of readCatalog (rowTrigger); ownerSame tells that the function belongs to the owner of the table.
+func readTriggers(rows []catalogRow) map[string]catalogTrigger {
 	triggers := map[string]catalogTrigger{}
-	rows, err := tx.QueryContext(ctx, `SELECT t.tgname, t.oid, t.tgparentid, t.tgtype, t.tgenabled::text, pn.nspname || '.' || p.proname, l.lanname,
-  p.prosrc, COALESCE(pg_catalog.array_to_string(p.proconfig, chr(31)), ''), p.prosecdef,
-  t.tgqual IS NULL AND pg_catalog.cardinality(t.tgattr::pg_catalog.int2[]) = 0 AND t.tgnargs = 0,
-  p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype AND p.pronargs = 0 AND p.provolatile = 'v' AND NOT p.proretset,
-  p.proowner = $2, pg_catalog.pg_get_userbyid(p.proowner)
-  FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-  JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-  WHERE t.tgrelid = $1 AND NOT t.tgisinternal`, rel, owner)
-	if err != nil {
-		return nil, err
+	for _, r := range rows {
+		triggers[r.text(0)] = catalogTrigger{oid: r.oid(1), parent: r.oid(2), tgtype: r.small(3), enabled: r.text(4), function: r.text(5),
+			language: r.text(6), source: r.text(7), config: r.text(8), securityDefiner: r.flag(9), plain: r.flag(10), fits: r.flag(11),
+			ownerSame: r.flag(12), functionOwner: r.text(13)}
 	}
-	for rows.Next() {
-		var n string
-		var tr catalogTrigger
-		if err := rows.Scan(&n, &tr.oid, &tr.parent, &tr.tgtype, &tr.enabled, &tr.function, &tr.language, &tr.source, &tr.config,
-			&tr.securityDefiner, &tr.plain, &tr.fits, &tr.ownerSame, &tr.functionOwner); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		triggers[n] = tr
-	}
-	return triggers, closed(rows)
+	return triggers
 }
 
 // triggerFault gives what is wrong with the trigger got against want, such as "is disabled", or "".
@@ -2237,34 +1948,18 @@ func triggerFault(want Trigger, got catalogTrigger) string {
 // than its owner, since a partition has no row-level security of its own; and it has a clone of each row trigger of
 // the manifest. With strict, it has no check, exclusion or foreign key constraint of its own, and no unique index or
 // index with an expression or a predicate that is not a partition of an index of the table.
-// namedRows are the row triggers of the manifest on the table, by oid.
-func checkPartitions(ctx context.Context, tx *sql.Tx, t Table, parent uint32, owner string, namedRows map[uint32]string, strict bool) ([]string, error) {
+// namedRows are the row triggers of the manifest on the table, by oid. The partitions are the rows of readCatalog of
+// the table (rowPartition), and their rules, constraints, indexes and triggers those of each partition (cat).
+func checkPartitions(cat *catalog, t Table, parent uint32, owner string, namedRows map[uint32]string, strict bool) []string {
 	type partition struct {
-		oid, relowner         uint32
+		oid                   uint32
 		name, kind, ownerName string
 		isPartition, granted  bool
 	}
 	var partitions []partition
-	rows, err := tx.QueryContext(ctx, `SELECT c.oid, n.nspname || '.' || c.relname, c.relkind::text, c.relowner,
-  pg_catalog.pg_get_userbyid(c.relowner), c.relispartition,
-  EXISTS (SELECT 1 FROM pg_catalog.aclexplode(c.relacl) a WHERE a.grantee <> c.relowner)
-  OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute att CROSS JOIN LATERAL pg_catalog.aclexplode(att.attacl) a
-    WHERE att.attrelid = c.oid AND a.grantee <> c.relowner)
-  FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
-  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE i.inhparent = $1 ORDER BY 2`, parent)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var p partition
-		if err := rows.Scan(&p.oid, &p.name, &p.kind, &p.relowner, &p.ownerName, &p.isPartition, &p.granted); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		partitions = append(partitions, p)
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
+	for _, r := range cat.of(rowPartition, parent) {
+		partitions = append(partitions, partition{oid: r.oid(0), name: r.text(1), kind: r.text(2), ownerName: r.text(4), isPartition: r.flag(5),
+			granted: r.flag(6)})
 	}
 	var faults []string
 	for _, p := range partitions {
@@ -2282,11 +1977,7 @@ func checkPartitions(ctx context.Context, tx *sql.Tx, t Table, parent uint32, ow
 		if p.granted {
 			fault("the partition grants a privilege on it or on a column to another role than its owner")
 		}
-		var rules int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_rewrite WHERE ev_class = $1`, p.oid).Scan(&rules); err != nil {
-			return nil, err
-		}
-		if rules > 0 {
+		if len(cat.of(rowRule, p.oid)) > 0 {
 			fault("the partition has a rule")
 		}
 		// A row that the table routes to the partition meets the check, exclusion and foreign key constraints and the
@@ -2294,34 +1985,11 @@ func checkPartitions(ctx context.Context, tx *sql.Tx, t Table, parent uint32, ow
 		// with strict (row-level security or checked grants) the partition holds no such constraint of its own, and no
 		// unique index or index with an expression or a predicate that is not a partition of an index of the table.
 		if strict {
-			var own []string
-			rows, err := tx.QueryContext(ctx, `SELECT c.conname FROM pg_catalog.pg_constraint c
-  WHERE c.conrelid = $1 AND c.contype IN ('c', 'x', 'f') AND c.conislocal
-  UNION ALL SELECT ic.relname FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
-  WHERE i.indrelid = $1 AND (i.indexprs IS NOT NULL OR i.indpred IS NOT NULL OR i.indisunique)
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhrelid = i.indexrelid) ORDER BY 1`, p.oid)
-			if err != nil {
-				return nil, err
-			}
-			for rows.Next() {
-				var n string
-				if err := rows.Scan(&n); err != nil {
-					rows.Close()
-					return nil, err
-				}
-				own = append(own, n)
-			}
-			if err := closed(rows); err != nil {
-				return nil, err
-			}
-			for _, n := range own {
-				fault("%s is a check, exclusion or foreign key constraint, a unique index or an index with an expression or a predicate of the partition alone", n)
+			for _, r := range cat.of(rowOwn, p.oid) {
+				fault("%s is a check, exclusion or foreign key constraint, a unique index or an index with an expression or a predicate of the partition alone", r.text(0))
 			}
 		}
-		triggers, err := readTriggers(ctx, tx, p.oid, p.relowner)
-		if err != nil {
-			return nil, err
-		}
+		triggers := readTriggers(cat.of(rowTrigger, p.oid))
 		_, relname, _ := strings.Cut(p.name, ".")
 		own := map[string]Trigger{}
 		for _, want := range t.PartitionTriggers {
@@ -2365,7 +2033,7 @@ func checkPartitions(ctx context.Context, tx *sql.Tx, t Table, parent uint32, ow
 			fault("trigger %s is missing", n)
 		}
 	}
-	return faults, nil
+	return faults
 }
 
 // closed closes rows and gives the error of the iteration.
