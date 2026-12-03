@@ -177,6 +177,23 @@ type KeySource struct {
 	KeyID string
 	// Tracer records one span for each key load. Nil: no telemetry.
 	Tracer trace.Tracer
+	// Timed, when it is not nil, gets the duration of each load of NewKeySet that passed: LoadDiscovery for the
+	// discovery document of the Issuer and LoadKeyDocument for the first key document of the URL, the File or the
+	// jwks_uri of the Issuer. The start of a service logs each as a stage of its own.
+	Timed func(load string, took time.Duration)
+}
+
+// The loads of NewKeySet that KeySource.Timed names.
+const (
+	LoadDiscovery   = "discovery"
+	LoadKeyDocument = "key_document"
+)
+
+// timed gives the duration since began to the Timed function of the source, when it has one.
+func (k KeySource) timed(load string, began time.Time) {
+	if k.Timed != nil {
+		k.Timed(load, time.Since(began))
+	}
 }
 
 // publicKey is one verification key and the one algorithm that it verifies: RS256 for an RSA key and ES256 for a
@@ -298,20 +315,24 @@ func newKeySet(ctx context.Context, source KeySource, options keyOptions) (*KeyS
 		if source.Issuer != "" {
 			// The discovery document names the key document once, at start (ST-SUP-RP13-LC21).
 			s.source = "discovery"
+			began := time.Now()
 			if target, err = s.discover(ctx, client, source.Issuer); err != nil {
 				s.Stop()
 				return nil, err
 			}
+			source.timed(LoadDiscovery, began)
 		}
 		s.load = func(ctx context.Context) ([]byte, time.Duration, error) { return fetch(ctx, client, target) }
 	}
 	s.mu.Lock()
 	s.attempted = s.now()
 	s.mu.Unlock()
+	began := time.Now()
 	if err := s.refresh(ctx, true); err != nil {
 		s.Stop()
 		return nil, err
 	}
+	source.timed(LoadKeyDocument, began)
 	return s, nil
 }
 

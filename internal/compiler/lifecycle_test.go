@@ -25,6 +25,9 @@ var httpLifecycleTests []byte
 //go:embed testdata/http_tls_test.go
 var httpTLSTests []byte
 
+//go:embed testdata/start_stages_test.go
+var startStagesTests []byte
+
 func TestGeneratedHTTPLifecycle(t *testing.T) {
 	t.Parallel()
 	files, err := Assemble(AssemblerInput{
@@ -65,7 +68,11 @@ func TestGeneratedHTTPLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "tls_test.go"), httpTLSTests, 0644); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "./...")
+	if err := os.WriteFile(filepath.Join(project, "stages_test.go"), startStagesTests, 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The stage lines run in their own subtest below, so that its record holds their outcome.
+	command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-skip", "^TestStartStageLines$", "./...")
 	command.Dir = project
 	command.Env = localtest.GoEnv()
 	if output, err := command.CombinedOutput(); err != nil {
@@ -98,6 +105,26 @@ func TestGeneratedHTTPLifecycle(t *testing.T) {
 		output, err := command.CombinedOutput()
 		if err != nil || !strings.Contains(string(output), "--- PASS: TestFailureRecordRemedy/ST-SUP-RC02-OC57-T03") {
 			t.Fatalf("generated failure record: %v\n%s", err, output)
+		}
+	})
+	t.Run("ST-SUP-RP03-LC16-T14 The emitted main logs the duration of each stage of the start once the server listens", func(t *testing.T) {
+		main := ""
+		for _, file := range files {
+			if file.Path == "main.go" {
+				main = string(file.Bytes())
+			}
+		}
+		listening := strings.Index(main, `"service.listening"`)
+		if listening < 0 || !strings.Contains(main[listening:], "stegoLogStartStages(ctx)") ||
+			!strings.Contains(main, "stegoStartStage(stegoStage)") || !strings.Contains(main, `stegoStartStage("http.handler")`) {
+			t.Fatal("the emitted main does not mark the stages of its start and log them after the listener line")
+		}
+		command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^TestStartStageLines$", "-v", "./...")
+		command.Dir = project
+		command.Env = localtest.GoEnv()
+		output, err := command.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "--- PASS: TestStartStageLines") {
+			t.Fatalf("generated stage lines: %v\n%s", err, output)
 		}
 	})
 	if os.Getenv("STEGO_CROSS_COMPILE") == "1" {

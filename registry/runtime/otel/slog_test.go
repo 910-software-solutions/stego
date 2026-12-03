@@ -189,6 +189,15 @@ func TestSlogHandler(t *testing.T) {
 }
 
 func TestGeneratedEventSource(t *testing.T) {
+	t.Run("ST-SUP-RP03-LC16-T13 The lines of the stages of the start are generated events of main only", func(t *testing.T) {
+		for _, event := range []string{"service.start.stage", "service.start.completed"} {
+			if !GeneratedEvent(event) || !generatedSource("main.stegoLogStartStages", event) ||
+				generatedSource("github.com/example/service/out/internal/stegoruntime.NewService", event) ||
+				generatedSource("github.com/example/service/fills/main.Run", event) {
+				t.Errorf("the event %s is not a generated event of the package main alone", event)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP03-LC16-T09 A generated event is named only from its generated package, and a line holds each key once", func(t *testing.T) {
 		for _, c := range []struct {
 			function, event string

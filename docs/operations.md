@@ -83,6 +83,9 @@ the keys under `attributes`:
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
+| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`); main writes one for each of its stages after `service.listening` (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.311.0 / 1.311.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
+| `service.start.runtime` | The service runtime started | `stego.duration_ms` | INFO |
+| `service.start.completed` | The HTTP server of main listens | `stego.duration_ms`, the time from the start of the process to the listener | INFO |
 | `migrate.job.started` | The migration Job starts | none | INFO |
 | `migrate.step.started` | A step of the migration Job starts | `stego.step` | INFO |
 | `migrate.step.completed` | A step of the migration Job ends | `stego.step`, `stego.outcome` (`ok` or `failed`), `stego.duration_seconds`, `stego.cause` for a failed step that has a fixed class | INFO for `ok`, ERROR for `failed` |
@@ -94,6 +97,16 @@ before made. The outbox dispatches the message again, and a later run
 commits, so the line is a WARN and not an alert. A run that waits past the
 bound of the wait (10 attempts or 5 minutes) has another cause, such as
 `fill_error`, and is an ERROR, as is each run whose message is parked.
+
+The lines `service.start.stage` tell where the start of a pod spends its
+time. The stages of the runtime that wait on the network run at the same time:
+the key set (`runtime.authn` and its loads) runs beside the steps of the
+database from the start, and the audit pool, the pool of the charges and
+SpiceDB run together after the schema check. So their durations overlap: read
+`stego.start_ms` with `stego.duration_ms`. The stage of main that holds a
+component, such as `component.stego-runtime.constructor[0]`, holds each stage
+of the runtime. The stage `http.handler` holds the wait for the document of the
+validation middleware, which loads in the background from its constructor.
 
 A failed migration Job ends with the failure record of the process, which
 names the step in `stego.stage`. A start line with no end line names the

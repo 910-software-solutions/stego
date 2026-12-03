@@ -142,3 +142,45 @@ func TestDiscovery(t *testing.T) {
 		})
 	})
 }
+
+func TestLoadTimes(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC21-T02 The key set gives the duration of the discovery document and of the key document, each once and in order", func(t *testing.T) {
+		server := authntest.NewServer(t)
+		server.Publish(authntest.NewKey(t, "r1"))
+		server.Delay(30 * time.Millisecond)
+		type load struct {
+			name string
+			took time.Duration
+		}
+		var loads []load
+		timed := func(name string, took time.Duration) { loads = append(loads, load{name, took}) }
+		set, err := newKeySet(context.Background(), KeySource{Issuer: server.Issuer(issuerPath), Timed: timed},
+			keyOptions{now: time.Now, roots: rootsOf(server)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.Stop()
+		if len(loads) != 2 || loads[0].name != LoadDiscovery || loads[1].name != LoadKeyDocument ||
+			loads[0].took < 30*time.Millisecond || loads[1].took < 30*time.Millisecond {
+			t.Fatalf("the key set of an issuer gave the loads %v, want the discovery document then the key document, each of at least 30ms", loads)
+		}
+		loads = nil
+		set, err = newKeySet(context.Background(), KeySource{URL: server.URL(), Timed: timed}, keyOptions{now: time.Now, roots: rootsOf(server)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.Stop()
+		if len(loads) != 1 || loads[0].name != LoadKeyDocument {
+			t.Fatalf("the key set of a key URL gave the loads %v, want the key document only", loads)
+		}
+		// A load that fails gives no duration.
+		loads = nil
+		server.Fail(http.StatusInternalServerError)
+		if _, err := newKeySet(context.Background(), KeySource{URL: server.URL(), Timed: timed}, keyOptions{now: time.Now, roots: rootsOf(server)}); err == nil {
+			t.Fatal("a key URL that fails gave a key set")
+		}
+		if len(loads) != 0 {
+			t.Fatalf("a load that failed gave the loads %v", loads)
+		}
+	})
+}

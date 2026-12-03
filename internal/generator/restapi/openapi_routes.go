@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -440,4 +441,109 @@ func keyRefusals(base string) string {
 	}
 	return "Bad request: the body or a path parameter is not valid; problem " + base + "idempotency-key-missing: the Idempotency-Key header is absent; problem " +
 		base + "idempotency-key-invalid: the header is not one structured string of 1 to 255 characters"
+}
+
+// validationDocument is validation.json, the OpenAPI document that the validation middleware loads at the start of
+// the service, from openapi.json (spec): the same paths and methods, so the router of the middleware matches each
+// request to the same operation, with only what the middleware reads. An operation whose body the middleware checks,
+// a POST, PUT or PATCH with a request body and no command marker, keeps its request body; any other operation, which
+// the middleware passes, keeps none. Each operation keeps its marker and the parameters that the middleware or the
+// document needs (validationParameters), and has one default
+// response in place of its responses, which the middleware does not read. The components keep only what the kept
+// parts name, transitively, and every security scheme. The load of the full document at each start took seconds on
+// one CPU for a large service, nearly all of it in the decoding of the responses and of the operations that the
+// middleware passes.
+func validationDocument(spec []byte) ([]byte, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(spec, &doc); err != nil {
+		return nil, fmt.Errorf("reading openapi.json: %w", err)
+	}
+	paths, _ := doc["paths"].(map[string]any)
+	stub := func() map[string]any {
+		return map[string]any{"default": map[string]any{"description": "not read by the validation middleware"}}
+	}
+	for _, value := range paths {
+		item, ok := value.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("reading openapi.json: a path item is not an object")
+		}
+		for method, value := range item {
+			op, ok := value.(map[string]any)
+			if !ok || !slices.Contains([]string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}, method) {
+				continue
+			}
+			kept := map[string]any{"responses": stub()}
+			if marker, ok := op[commandMarker]; ok {
+				kept[commandMarker] = marker
+			}
+			if parameters := validationParameters(op["parameters"]); len(parameters) > 0 {
+				kept["parameters"] = parameters
+			}
+			if _, body := op["requestBody"]; body && op[commandMarker] != true && (method == "post" || method == "put" || method == "patch") {
+				kept["requestBody"] = op["requestBody"]
+			}
+			item[method] = kept
+		}
+	}
+	// The components that the kept paths name, and those that the named components name in turn.
+	components, _ := doc["components"].(map[string]any)
+	used := map[string]bool{}
+	var visit func(v any)
+	visit = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if ref, ok := v["$ref"].(string); ok && strings.HasPrefix(ref, "#/components/") && !used[ref] {
+				used[ref] = true
+				kind, name, _ := strings.Cut(strings.TrimPrefix(ref, "#/components/"), "/")
+				if group, ok := components[kind].(map[string]any); ok {
+					visit(group[name])
+				}
+			}
+			for _, inner := range v {
+				visit(inner)
+			}
+		case []any:
+			for _, inner := range v {
+				visit(inner)
+			}
+		}
+	}
+	visit(doc["paths"])
+	for kind, value := range components {
+		group, ok := value.(map[string]any)
+		// The security schemes stay: the security requirements of the document name them, not by $ref.
+		if !ok || kind == "securitySchemes" {
+			continue
+		}
+		for name := range group {
+			if !used["#/components/"+kind+"/"+name] {
+				delete(group, name)
+			}
+		}
+		if len(group) == 0 {
+			delete(components, kind)
+		}
+	}
+	return json.Marshal(doc)
+}
+
+// validationParameters gives the parameters of an operation that the document of the middleware keeps: each parameter
+// of the path, which the document must define, the header Idempotency-Key, which the middleware reads, and each
+// parameter by reference, whose place the reference does not show. The middleware reads no other parameter.
+func validationParameters(value any) []any {
+	list, _ := value.([]any)
+	var kept []any
+	for _, item := range list {
+		parameter, ok := item.(map[string]any)
+		if !ok {
+			kept = append(kept, item)
+			continue
+		}
+		in, _ := parameter["in"].(string)
+		name, _ := parameter["name"].(string)
+		if _, ref := parameter["$ref"]; ref || in == "path" || (in == "header" && strings.EqualFold(name, "Idempotency-Key")) {
+			kept = append(kept, item)
+		}
+	}
+	return kept
 }

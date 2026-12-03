@@ -237,15 +237,30 @@ func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
 // connects to SpiceDB with the preshared key and checks that it answers, starts the telemetry and the probes, and
 // gives the verifier, the authorization runtime, the audit writer, the outbox queue and the command and query
 // runtimes. It refuses settings or parts that lack a part, and closes what it opened when a step fails.
+//
+// The steps that wait on the network run at the same time where they do not depend on each other: the key set loads
+// from the start, beside the steps of the database, and after the check of the schema manifest the audit pool, the
+// pool of the charges and the connection to SpiceDB with its check open together. New takes the result of each at
+// its place in the order above, so a refused start gives the error of the first step in that order that failed, as
+// when the steps ran one after the other; a step that New does not take is stopped through its context, and what it
+// opened is closed. New logs the duration of each stage on a line service.start.stage (StartStageEvent): a stage
+// that New runs when it ends, a step that runs beside others when New takes its result, and each load of the key set
+// when it ends; and the duration of New on a line service.start.runtime (StartTotalEvent).
 func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err := p.check(); err != nil {
 		return nil, err
 	}
 	svc := &Service{parts: p}
 	identifyLog(p.Service, "")
+	stages := newStartStages()
+	var running []abandoner
 	defer func() {
-		// What a failed step left open is closed.
+		// What a failed step left open is closed: first what the steps that run at the same time opened and New did
+		// not take, then what New holds.
 		if err != nil {
+			for _, r := range running {
+				r.abandon()
+			}
 			_ = svc.Close()
 		}
 	}()
@@ -253,37 +268,66 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, &databaseError{err: err, settings: true}
 	}
+	// The key set loads at the same time as the steps of the database, as a key URL or a discovery document is a
+	// fetch over the network that does not depend on them; New takes it at its place below.
+	keys := keySource(s)
+	keys.Timed = stages.timed(ctx)
+	keysLoad := runStep(ctx, stages, StageKeySet, func(ctx context.Context) (*authn.KeySet, error) { return authn.NewKeySet(ctx, keys) },
+		func(keys *authn.KeySet) { keys.Stop() })
+	running = append(running, keysLoad)
+	stage := stages.begin(StageMainPool)
 	if svc.pool, err = tenant.Open(ctx, pools); err != nil {
 		return nil, &databaseError{err: err}
 	}
+	stages.end(ctx, stage)
 	// A database whose migration ledger does not hold the last migration of this release has not had the migration
 	// Job of the release: the process stops, and starts again until the Job is done (ST-SUP-RP14-LC07). The check
 	// runs before the release report, so a process that stops never reports its release.
 	if p.Release != "" {
+		stage := stages.begin(StageMigrationLedger)
 		if err := checkRelease(ctx, svc.pool, p.Service, p.Release, p.Migrations, p.EarlierMigrations); err != nil {
 			return nil, err
 		}
+		stages.end(ctx, stage)
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
 	// alerts (decision on finding F8, owner, 2026-11-13).
 	if p.Release != "" {
+		stage := stages.begin(StageReleaseReport)
 		if svc.beat, err = lease.StartBeat(ctx, svc.pool, p.Release, s.ServiceVersion); err != nil {
 			return nil, err
 		}
+		stages.end(ctx, stage)
 	}
+	stage = stages.begin(StageSchemaManifest)
 	classes, blocking, err := checkSchema(ctx, svc.pool, p)
 	if err != nil {
 		return nil, err
 	}
+	stages.end(ctx, stage)
 	svc.blocked = blockedReason(blocking)
-	if svc.auditDB, err = tenant.Open(ctx, pools); err != nil {
-		return nil, &databaseError{err: err}
-	}
+	// The check of the schema manifest passed: the steps that wait on the network now run at the same time
+	// (ST-SUP-RP14-LC06 keeps them after the check). Each result is taken below at the place of its step.
 	// The charges of checks of counted values take a small pool of their own, so a full main pool never makes a
 	// check wait for a second main connection (security review of PR #451, L2).
 	charges := pools
 	charges.Pool = tenant.PoolBounds{MaxOpen: chargeConnections, MaxIdle: 1, MaxLifetime: pools.Pool.MaxLifetime, MaxIdleTime: pools.Pool.MaxIdleTime}
-	if svc.chargeDB, err = tenant.Open(ctx, charges); err != nil {
+	closePool := func(db *sql.DB) { _ = db.Close() }
+	auditOpen := runStep(ctx, stages, StageAuditPool, func(ctx context.Context) (*sql.DB, error) { return tenant.Open(ctx, pools) }, closePool)
+	chargesOpen := runStep(ctx, stages, StageChargesPool, func(ctx context.Context) (*sql.DB, error) { return tenant.Open(ctx, charges) }, closePool)
+	spiceReach := runStep(ctx, stages, StageSpiceDB, func(ctx context.Context) (*grpc.ClientConn, error) {
+		conn, err := DialSpiceDB(s.SpiceDB)
+		if err != nil {
+			return nil, &spiceDBError{err: err, settings: true}
+		}
+		// The connection is given with the error of the check too, so Close closes it.
+		return conn, reach(ctx, conn)
+	}, func(conn *grpc.ClientConn) { _ = conn.Close() })
+	running = append(running, auditOpen, chargesOpen, spiceReach)
+	if svc.auditDB, err = auditOpen.take(ctx); err != nil {
+		return nil, &databaseError{err: err}
+	}
+	if svc.chargeDB, err = chargesOpen.take(ctx); err != nil {
 		return nil, &databaseError{err: err}
 	}
 	if svc.queue, err = p.NewQueue(svc.pool); err != nil {
@@ -296,10 +340,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.writer, err = audit.NewWriter(auditQueue, nil); err != nil {
 		return nil, err
 	}
-	if svc.spice, err = DialSpiceDB(s.SpiceDB); err != nil {
-		return nil, &spiceDBError{err: err, settings: true}
-	}
-	if err := reach(ctx, svc.spice); err != nil {
+	if svc.spice, err = spiceReach.take(ctx); err != nil {
 		return nil, err
 	}
 	if svc.provider, err = authz.NewSpiceDB(svc.spice); err != nil {
@@ -330,7 +371,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	for _, class := range classes {
 		svc.probes.SchemaMismatch(ctx, class)
 	}
-	if svc.keys, err = authn.NewKeySet(ctx, keySource(s)); err != nil {
+	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
 	svc.issuer = s.Issuer
@@ -430,6 +471,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.parked, err = newParked(svc); err != nil {
 		return nil, err
 	}
+	stages.total(ctx)
 	return svc, nil
 }
 

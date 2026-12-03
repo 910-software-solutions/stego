@@ -2,12 +2,15 @@ package restapi
 
 import (
 	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/types"
 	"github.com/getkin/kin-openapi/openapi3"
+	legacyrouter "github.com/getkin/kin-openapi/routers/legacy"
 )
 
 // routesProto holds the messages of the command close-todo: a path member, an int64, an enum, a list, a map and a
@@ -433,4 +436,161 @@ func TestRouteDocumentSecretMembers(t *testing.T) {
 			t.Error("the request member reason, which is not debug_redact, is marked a secret")
 		}
 	})
+}
+
+func TestValidationDocument(t *testing.T) {
+	g := &Generator{}
+	ctx := basicContext()
+	ctx.Conventions.RequestValidation = "openapi-schema"
+	files, _, err := g.Generate(onRuntime(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := []byte(findFileContent(t, files, "internal/api/openapi.json"))
+	reduced := []byte(findFileContent(t, files, "internal/api/validation.json"))
+
+	t.Run("ST-SUP-RC20-OC21-T06 The middleware's document routes each request as openapi.json does and keeps each body that it checks", func(t *testing.T) {
+		// An unused component and an unused response must go; a command operation keeps only its marker.
+		var doc map[string]any
+		if err := json.Unmarshal(full, &doc); err != nil {
+			t.Fatal(err)
+		}
+		components, _ := doc["components"].(map[string]any)
+		schemas, _ := components["schemas"].(map[string]any)
+		if schemas == nil {
+			schemas = map[string]any{}
+			components["schemas"] = schemas
+		}
+		schemas["Unused"] = map[string]any{"type": "object"}
+		paths := doc["paths"].(map[string]any)
+		paths["/marked/{id}"] = map[string]any{"post": map[string]any{commandMarker: true, "parameters": []any{map[string]any{"name": "id", "in": "path", "required": true,
+			"schema": map[string]any{"type": "string"}}}, "requestBody": map[string]any{"content": map[string]any{
+			"application/json": map[string]any{"schema": map[string]any{"type": "object"}}}}, "responses": map[string]any{"200": map[string]any{"description": "ok"}}}}
+		extended, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reducedExtended, err := validationDocument(extended)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pair := range [][2][]byte{{full, reduced}, {extended, reducedExtended}} {
+			before, after := loadDocument(t, pair[0]), loadDocument(t, pair[1])
+			if len(after.Paths.Map()) != len(before.Paths.Map()) {
+				t.Fatalf("the document of the middleware has %d paths, openapi.json %d", len(after.Paths.Map()), len(before.Paths.Map()))
+			}
+			for path, item := range before.Paths.Map() {
+				kept := after.Paths.Value(path)
+				if kept == nil {
+					t.Fatalf("the document of the middleware has no path %s", path)
+				}
+				for method, op := range item.Operations() {
+					keptOp := kept.GetOperation(method)
+					if keptOp == nil {
+						t.Fatalf("the document of the middleware has no %s %s", method, path)
+					}
+					if keptOp.Extensions[commandMarker] != op.Extensions[commandMarker] {
+						t.Errorf("%s %s: the marker %v, want %v", method, path, keptOp.Extensions[commandMarker], op.Extensions[commandMarker])
+					}
+					checked := op.RequestBody != nil && op.Extensions[commandMarker] != true && (method == "POST" || method == "PUT" || method == "PATCH")
+					if checked {
+						want, _ := json.Marshal(op.RequestBody.Value)
+						got, _ := json.Marshal(keptOp.RequestBody)
+						if keptOp.RequestBody == nil || string(want) != string(mustJSON(t, keptOp.RequestBody.Value)) {
+							t.Errorf("%s %s: the request body %s, want %s", method, path, got, want)
+						}
+					} else if keptOp.RequestBody != nil {
+						t.Errorf("%s %s: the middleware does not check it, but its document keeps its body", method, path)
+					}
+					var wantParameters openapi3.Parameters
+					for _, parameter := range op.Parameters {
+						if parameter.Value.In == "path" || (parameter.Value.In == "header" && parameter.Value.Name == "Idempotency-Key") {
+							wantParameters = append(wantParameters, parameter)
+						}
+					}
+					if string(mustJSON(t, wantParameters)) != string(mustJSON(t, keptOp.Parameters)) {
+						t.Errorf("%s %s: the parameters %s, want those of the path and Idempotency-Key %s", method, path, mustJSON(t, keptOp.Parameters), mustJSON(t, wantParameters))
+					}
+					if header := op.Parameters.GetByInAndName(openapi3.ParameterInHeader, "Idempotency-Key"); header != nil &&
+						keptOp.Parameters.GetByInAndName(openapi3.ParameterInHeader, "Idempotency-Key") == nil {
+						t.Errorf("%s %s: the document of the middleware drops the header Idempotency-Key", method, path)
+					}
+					if keptOp.Responses.Len() != 1 || keptOp.Responses.Default() == nil {
+						t.Errorf("%s %s: the document keeps responses that the middleware does not read", method, path)
+					}
+				}
+			}
+			if after.Components != nil && after.Components.Schemas["Unused"] != nil {
+				t.Error("the document of the middleware keeps a component that nothing names")
+			}
+			// Each request goes to the same route on both documents.
+			for path, item := range before.Paths.Map() {
+				for method := range item.Operations() {
+					url := strings.NewReplacer("{", "", "}", "").Replace(path)
+					a, b := findRoute(t, pair[0], method, url), findRoute(t, pair[1], method, url)
+					if a != b {
+						t.Errorf("%s %s routes to %s on openapi.json and to %s on the document of the middleware", method, url, a, b)
+					}
+				}
+			}
+		}
+		if len(reduced) >= len(full) {
+			t.Errorf("the document of the middleware has %d bytes, openapi.json %d", len(reduced), len(full))
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC21-T07 The middleware loads its document in a goroutine and panics before main listens when it does not load", func(t *testing.T) {
+		source := findFileContent(t, files, "internal/api/validation.go")
+		for _, want := range []string{"//go:embed validation.json", "go func() { loaded <- loadValidationRouter() }()",
+			"result := <-loaded", "panic(result.failure)", "return validationHandler(result.router, next)"} {
+			if !strings.Contains(source, want) {
+				t.Errorf("validation.go does not hold %q", want)
+			}
+		}
+		start := strings.Index(source, "func NewValidationMiddleware()")
+		wait := strings.Index(source, "result := <-loaded")
+		returned := strings.Index(source[start:], "return func(next http.Handler) http.Handler {")
+		if start < 0 || returned < 0 || wait < start+returned {
+			t.Error("NewValidationMiddleware waits for the load before it gives the middleware")
+		}
+	})
+}
+
+// loadDocument loads and validates an OpenAPI document as the middleware does.
+func loadDocument(t *testing.T, data []byte) *openapi3.T {
+	t.Helper()
+	doc, err := openapi3.NewLoader().LoadFromData(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Servers = nil
+	if err := doc.Validate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// findRoute gives the path and method of the route that the legacy router of the document finds for the request,
+// or the error.
+func findRoute(t *testing.T, data []byte, method, url string) string {
+	t.Helper()
+	router, err := legacyrouter.NewRouter(loadDocument(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(method, url, nil)
+	route, _, err := router.FindRoute(request)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return route.Method + " " + route.Path
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
