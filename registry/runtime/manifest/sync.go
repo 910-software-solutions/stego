@@ -362,26 +362,13 @@ type tableColumn struct {
 	notNull, hasDefault, derived, builtin bool
 }
 
-// stepColumns reads the columns of the table rel.
-func stepColumns(ctx context.Context, tx *sql.Tx, rel uint32) (map[string]tableColumn, error) {
+// stepColumns gives the columns of a table from its rows of readCatalog (rowColumn).
+func stepColumns(rows []catalogRow) map[string]tableColumn {
 	columns := map[string]tableColumn{}
-	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef,
-  a.attgenerated <> '' OR a.attidentity <> '', `+builtinTypeSQL+`
-  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
-  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped`, rel)
-	if err != nil {
-		return nil, err
+	for _, r := range rows {
+		columns[r.text(0)] = tableColumn{typ: r.text(1), notNull: r.flag(2), hasDefault: r.flag(6), derived: r.flag(7), builtin: r.flag(5)}
 	}
-	for rows.Next() {
-		var n string
-		var c tableColumn
-		if err := rows.Scan(&n, &c.typ, &c.notNull, &c.hasDefault, &c.derived, &c.builtin); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		columns[n] = c
-	}
-	return columns, closed(rows)
+	return columns
 }
 
 // stepKey is one primary key or unique index of a table, as the step rules read it: its name, its key columns in
@@ -722,7 +709,7 @@ type copyFacts struct {
 	notNull        bool
 }
 
-// acceptCopies gives the generated columns of the entity table t (oid) that the manifest does not list and that are
+// acceptCopies gives the generated columns of the entity table t, from its rows of readCatalog (rowCopy), that the manifest does not list and that are
 // the lower-case copy of a later index step in its exact form (ST-SUP-RC01-OC55; decision on the security review
 // sec-73, M2): the column LowerColumn(source) of the type text with the C collation, nullable, stored, generated
 // ALWAYS AS lower(source), or lower((source)::text) for a source of the type character varying, as pg_get_expr gives
@@ -732,29 +719,16 @@ type copyFacts struct {
 // and its index, of the tenant column and the copy, is a plain index that the release before accepts as any other
 // index that is not unique, so the release before the index step starts on the database after it, and a generated
 // column of any other expression stays a fault.
-func acceptCopies(ctx context.Context, tx *sql.Tx, t Table, oid uint32, columns map[string]copyFacts) (map[string]bool, error) {
+func acceptCopies(rows []catalogRow, t Table, columns map[string]copyFacts) map[string]bool {
 	listed := map[string]bool{}
 	for _, c := range t.Columns {
 		listed[c.Name] = true
 	}
 	type candidate struct{ name, source, got, want string }
 	var candidates []candidate
-	rows, err := tx.QueryContext(ctx, `SELECT a.attname, pg_catalog.pg_get_expr(d.adbin, d.adrelid),
-  pg_catalog.quote_ident(s.attname), s.attname
-  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-  JOIN pg_catalog.pg_attribute s ON s.attrelid = a.attrelid AND s.attnum > 0 AND NOT s.attisdropped AND s.attnum <> a.attnum
-  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = 's'
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND s.attnum = ANY (i.indkey))`, oid)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var c candidate
-		var quoted string
-		if err := rows.Scan(&c.name, &c.got, &quoted, &c.source); err != nil {
-			rows.Close()
-			return nil, err
-		}
+	for _, r := range rows {
+		c := candidate{name: r.text(0), got: r.text(1), source: r.text(3)}
+		quoted := r.text(2)
 		if listed[c.name] || c.name != LowerColumn(c.source) {
 			continue
 		}
@@ -763,9 +737,6 @@ func acceptCopies(ctx context.Context, tx *sql.Tx, t Table, oid uint32, columns 
 			c.want = "lower((" + quoted + ")::text)"
 		}
 		candidates = append(candidates, c)
-	}
-	if err := closed(rows); err != nil {
-		return nil, err
 	}
 	accepted := map[string]bool{}
 	for _, c := range candidates {
@@ -777,7 +748,7 @@ func acceptCopies(ctx context.Context, tx *sql.Tx, t Table, oid uint32, columns 
 		}
 		accepted[c.name] = true
 	}
-	return accepted, nil
+	return accepted
 }
 
 // LowerColumn gives the name that the generator gives the lower-case copy of a column, which the index of a prefix

@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -98,13 +99,30 @@ func database(t *testing.T) (*sql.DB, *sql.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = admin.Exec("DROP OWNED BY " + role + "; DROP ROLE IF EXISTS " + role) })
-	u.User = url.UserPassword(role, "manifest-reader")
-	reader, err := sql.Open("pgx", u.String())
+	testDSN.Store(strings.TrimPrefix(u.Path, "/"), dsn)
+	reader, err := sql.Open("pgx", readerURL(t, dsn, role))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reader.Close() })
+	// The state that the test leaves is read both ways, the reads of ST-SUP-Q254 and those before it, before the
+	// role and the database are dropped (cleanups run last first).
+	t.Cleanup(func() { differential(t, admin, reader, role) })
 	return admin, reader
+}
+
+// testDSN holds the superuser URL of each test database by its name.
+var testDSN sync.Map
+
+// readerURL gives the URL dsn with the login of role, the reader of database.
+func readerURL(t *testing.T, dsn, role string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, "manifest-reader")
+	return u.String()
 }
 
 func TestCheck(t *testing.T) {

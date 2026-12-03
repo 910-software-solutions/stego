@@ -1874,6 +1874,21 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.225.0
+
+Runtime v0.225.0 holds each change of runtime v0.224.0 too.
+
+- The schema check (`manifest.Check`, at the start of `service.New`, and
+  `manifest.CheckCatalog` of the migration job) reads the catalog of all the
+  tables, partitions and functions of the manifest in one statement, and the
+  relations and functions that the search path could put before them in one
+  more, in its one read-only transaction on one connection. Before, it read
+  about 17 statements for each table, one after the other. The faults, their
+  order, the faults that block, and the sync functions that it accepts do not
+  change (decision ST-SUP-Q254). A check of 40 tables makes 17 statements in
+  place of 734; the stage `runtime.schema_manifest` of user-management takes
+  about a third of its time at 0.2 ms to the database, and less at more.
+
 ### Release notes for runtime v0.224.0
 
 Runtime v0.224.0 holds each change of runtime v0.223.0 too.
