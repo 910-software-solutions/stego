@@ -66,7 +66,7 @@ var partsClassifiedFor = map[string]string{
 	"v0.224.0": "h1:o++bB4MSWoENySIdoZXqcwa6P8UupNW5z5baUc7W648=",
 	// v0.225.0 (ST-SUP-Q254) changes how manifest.Check and CheckCatalog read the catalog, not what they check:
 	// service.Migrate, Parts and WorkerParts are those of v0.224.0.
-	"v0.225.0": "h1:ZsbpkBZOvHn06yjMYjyE5r3MSD6RJnffVVFQKRbUCGo=",
+	"v0.225.0": "h1:GLSorvgj78s1xj87WIrtdYh4rbqRbTjHZXYTmD4dzTA=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
