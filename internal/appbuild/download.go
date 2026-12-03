@@ -83,7 +83,7 @@ const RuntimeModule = "github.com/910-software-solutions/stego/registry/runtime"
 // zip hash fixes it. A test holds this table equal to the archetypes'
 // pins; a moved pin changes it in the same change (ST-BLD-UC02-R05).
 var runtimePins = map[string]string{
-	"v0.226.0": "h1:66a44VCzyC9ZjXNbttx3kcx99kMD4FipyYqiIISi114=",
+	"v0.227.0": "h1:JnUkijm6p+wqxhpt1/SWRkEax3tPAMtMLcJtqfLc28M=",
 }
 
 // RuntimePins gives a copy of the runtime pins that this binary trusts, by
