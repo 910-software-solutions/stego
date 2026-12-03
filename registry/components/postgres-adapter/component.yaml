@@ -103,11 +103,7 @@ name: postgres-adapter
 # the lookup index after the unique index is built; a build that meets duplicates of a tenant that the tenant list
 # does not hold says so (security review of PR #98). No runtime change: the runtime library already writes and
 # reports the duplicate groups of a backfill.
-# Version 6.43.0 refuses a unique change of a declared invariant when the name of its lookup index, <invariant>_dups,
-# is the name of a declared invariant or of a table, an index or a constraint of the generated schema at its expand or
-# contract step, and the comment of applyIndex in migrate.go says that the drop of the lookup index runs with no lock
-# timeout (security review of PR #98, delta, N1 and I-a). No runtime change.
-version: 6.43.0
+version: 6.42.0
 stage: ga
 output_namespace: internal/storage
 

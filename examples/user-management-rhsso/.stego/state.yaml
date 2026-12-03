@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: a5073217c4b4c68e24d9d171b4c0cf11bd3ed4af77abf762d4ef7a8db786a0d6
+    registry_content_sha256: 4e73fd5f0f2c8d9a6d29dd7e78905248be8239bc6530d6e0233656e10eb35154
     components:
         audit-log:
             version: 1.2.0
@@ -65,8 +65,8 @@ last_applied:
             version: 2.1.0
             sha: b29b2848da2274c2486d5cf6f9440b36e6d6b030a7b6936c786c6d92e2cbd779
         postgres-adapter:
-            version: 6.43.0
-            sha: 1f86e6c93072ebc04b722ec250b9f183d6826c56ab7132ca435353aa2c4a38a1
+            version: 6.42.0
+            sha: a61d049b618a81649c945911f747df2b349758f93e69bf71d952558ebba0b1c7
         query:
             version: 1.11.0
             sha: daa866123b5af334ef52e850fa6ad10b59739a1d8685a328ebf8e7942f789fc8
@@ -146,7 +146,7 @@ last_applied:
         internal/outbox/outbox.go: 44c456e439649d2507ee29860bff906e4a9c1f6db2faa91a60b64a6923623eaa
         internal/stegoruntime/runtime.go: 99db7b192d262e203553311ea1b977326feada6a92ee3f5d81e88ef77ad53828
         internal/storage/database.go: df45ec90240f44f96ef2365fdbc3b1b5d3f06fdc2d91dcf7352263effc8c5fee
-        internal/storage/migrate.go: b902700ee685522e1d8e4e10722ff0f872364581d5066992ad45b9a14e63938b
+        internal/storage/migrate.go: 7ea4e98c5c4516a249797c1fd37a1cd2f470f749587ca93ea350b4809e8028c1
         internal/storage/migrations/001_initial.sql: ab78775163028811859a9a67ca89769c43529c4a72451340e6551134668393f9
         internal/storage/migrations/step_0001_organization-description-relax_expand.sql: 7927ef57399a576dbfb97723ca030cc397b386b7abd4e28bfd9bb8ccf640890a
         internal/storage/runtime_access.go: 67aaf52025dcf413338a19d26035cd0d72582f00ede50d1d8b10d6bd0894b485
@@ -197,8 +197,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: e4cd9d1459a12034079ecb97c069dafe185f2e8adc05a568429694edd4de6391
-        architecture/index.html: 48a8bb9396c41e3803fea969e433c9ebfb0c57497134482894e24aa1b20ed880
+        architecture/architecture.json: 2be6edc866b8d1188d44dcc16d4c11c5c57ed710edb8eff5473c66b23782e4ba
+        architecture/index.html: 2a5493a271f41e647d99e4d24b71737cd72d9dc6683abc44079453d12faacb4c
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: b472e6f3eed29d29ba2589ec382368437e54705bd16cac0fae9ee53be2603877
@@ -229,4 +229,4 @@ last_applied:
             version: v0.223.0
             sum: h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=
         imports_runtime: true
-record_sha256: 80eb5249c35d77029f912f2022b922c4418192dc90b1f98fdb10e48a006f659b
+record_sha256: 988c060c963c22bcef83655a738ad7190a1b2f99f727bb4f930fbba79331fdc5

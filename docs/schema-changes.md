@@ -364,7 +364,12 @@ count(*) > 1`, correct or remove them, and run the migration job again. The
 count reads the rows of each listed tenant under the long statement timeout of
 1 h. Then its index migration builds the unique index of the invariant, named
 by the invariant, `CONCURRENTLY`, and drops the lookup index `CONCURRENTLY`
-before it writes its ledger row, so the table keeps the unique index alone. A
+before it writes its ledger row, so the table keeps the unique index alone.
+This drop runs as the build does: with no lock timeout (`lock_timeout` 0) and
+under the statement timeout of the index migration, not under the lock timeout
+of a step. It blocks no read and no write, but it waits for each transaction
+that uses the table; when it stops, the job writes no ledger row and the next
+run drops the index again. A
 duplicate written in between stops that migration as for a unique step: the
 invalid index is dropped at once, no index and no ledger row of the index
 migration stay, and the job builds it once the duplicate is gone. When the
