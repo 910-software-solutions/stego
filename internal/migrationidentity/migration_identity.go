@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -536,7 +538,7 @@ func (b *identityBuilder) handWrittenDir(importPath string) (string, error) {
 	}
 	folder, ok := projectFolder(b.modFile, owner.Mod)
 	if !ok {
-		return "", fmt.Errorf("the hand-written package %s, which the migration identity follows, is of the module %s, which go.mod requires and does not replace with a folder of the project: the build compiles its code, which the identity does not read; move the package into the project, or replace the module with a folder of the project", importPath, owner.Mod.Path)
+		return "", fmt.Errorf("the hand-written package %s, which the migration identity follows, is of the module %s, which go.mod requires and does not replace with a folder of the project: a file that the build compiles (linux/amd64, CGO_ENABLED=0) imports it, so the build compiles its code, which the identity does not read; move the package into the project, or replace the module with a folder of the project", importPath, owner.Mod.Path)
 	}
 	return path.Join(folder, strings.TrimPrefix(strings.TrimPrefix(importPath, owner.Mod.Path), "/")), nil
 }
@@ -544,11 +546,12 @@ func (b *identityBuilder) handWrittenDir(importPath string) (string, error) {
 // handWrittenImports reads the import lines of the hand-written packages of the folders dirs, and of each
 // hand-written package that they import, directly or not, and queues each generated package that one of them
 // imports for its initialization: Go runs it at the start of every mode, the mode migrate included. The code of a
-// hand-written package is not a part. The build constraints of a file are not read, so a file that the build
-// leaves out only adds packages. imports are import paths, each found in its folder by handWrittenDir, which refuses
-// a package of a module out of the project. A folder of the project that is not there (an import of a file that
-// the build leaves out) and a file whose imports do not parse are skipped: no code of theirs runs, because the build
-// leaves out the file, or else stops with an error. A file that is not a regular file is refused.
+// hand-written package is not a part. A file that the build leaves out (compiled) only adds packages: its imports
+// are read too, but its import of a package that handWrittenDir refuses is skipped. imports are import paths, each
+// found in its folder by handWrittenDir, which refuses a package of a module out of the project. A folder of the
+// project that is not there (an import of a file that the build leaves out) and a file whose imports or build
+// constraints do not parse are skipped: no code of theirs runs, because the build leaves out the file, or else stops
+// with an error. A file that is not a regular file is refused.
 func (b *identityBuilder) handWrittenImports(imports []string) error {
 	for len(imports) > 0 {
 		dir, err := b.handWrittenDir(imports[0])
@@ -583,6 +586,10 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 			if err != nil {
 				continue
 			}
+			compiled, err := b.compiled(dir, entry.Name())
+			if err != nil {
+				continue
+			}
 			for _, spec := range file.Imports {
 				importPath, err := strconv.Unquote(spec.Path.Value)
 				if err != nil {
@@ -597,10 +604,34 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 				}
 				b.initQueue = append(b.initQueue, generated)
 			}
-			imports = append(imports, b.handWrittenOf(file)...)
+			for _, imported := range b.handWrittenOf(file) {
+				// A file that the build leaves out only adds packages: an import of it that handWrittenDir refuses is
+				// skipped (security review sec-101, V2).
+				if _, err := b.handWrittenDir(imported); err != nil && !compiled {
+					continue
+				}
+				imports = append(imports, imported)
+			}
 		}
 	}
 	return nil
+}
+
+// buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0 and no extra build
+// tag.
+var buildTarget = func() build.Context {
+	target := build.Default
+	target.GOOS, target.GOARCH, target.CgoEnabled, target.BuildTags = "linux", "amd64", false, nil
+	return target
+}()
+
+// compiled tells whether the build of buildTarget compiles the Go file name of the folder dir of the project, by its
+// name and its build constraints (go/build MatchFile).
+func (b *identityBuilder) compiled(dir, name string) (bool, error) {
+	target := buildTarget
+	target.JoinPath = path.Join
+	target.OpenFile = func(name string) (io.ReadCloser, error) { return b.project.Open(name) }
+	return target.MatchFile(dir, name)
 }
 
 // packageName reads the package clause of the first Go file of dir.

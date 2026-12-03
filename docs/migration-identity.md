@@ -48,13 +48,17 @@ keeps code out of what runs at the start.
   change of an exported var of the runtime library, of `slog`'s default logger, of `http.DefaultTransport` or of a
   `database/sql` driver. A fill that does so needs a run of the job on each change.
   The import lines of hand-written packages are read: a generated package that a fill imports (directly or through
-  a domain package) has its `func init` and var initializers in the identity. Build constraints are not read (a
-  file that the build leaves out only adds packages). A hand-written package is found as the build finds it: a
-  package of a module that `go.mod` requires under the module path is in the folder of the project with which
-  `go.mod` replaces that module (such as `./domain`). A package of such a module that `go.mod` does not replace with
-  a folder of the project (a released version, a folder out of the project) is refused: the build compiles its
+  a domain package) has its `func init` and var initializers in the identity. A file that the build leaves out
+  only adds packages: its imports are read too. A hand-written package is found as the build finds it: a package
+  of a module that `go.mod` requires under the module path (the longest module path that holds the import path) is
+  in the folder of the project with which `go.mod` replaces that module (such as `./domain`; a replace of the
+  required version wins over a replace of every version, and a replace of another version does not apply). A
+  package of such a module that `go.mod` does not replace with a folder of the project (a released version, a
+  folder out of the project) is refused when a file that the build compiles imports it: the build compiles its
   code, which the identity does not read, and a generated package that it imports (`out/probes` and the other
-  packages out of `out/internal`) runs in the mode `migrate`. A folder of the main module that the project does not
+  packages out of `out/internal`) runs in the mode `migrate`. The build is that of the generated Containerfile:
+  linux/amd64, `CGO_ENABLED=0`, no extra build tag (`go/build` MatchFile). The same import in a file that this
+  build leaves out (`//go:build ignore`, `tools`, `_windows.go`) is not refused. A folder of the main module that the project does not
   hold (an import of a file that the build leaves out) and a file whose imports do not parse are skipped: no code of
   theirs runs, because the build leaves out the file, or else stops with an error. A hand-written Go file that is
   not a regular file is refused. Hand-written code of a third-party module (not under the module path) is not

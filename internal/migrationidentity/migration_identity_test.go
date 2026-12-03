@@ -366,6 +366,8 @@ func TestComputeMigrationIdentity(t *testing.T) {
 				"libs/shared/go.mod":          "module example.com/svc/shared\n\ngo 1.26.11\n",
 				"libs/shared/order/probes.go": "package order\n\nimport _ \"example.com/svc/out/probes\"\n"})
 		delete(q1libs, "domain/order/probes.go")
+		// sec-101 X1: the same with a replace of the required version only.
+		q1x1 := changed(t, q1libs, "go.mod", "replace example.com/svc/shared => ./libs/shared", "replace example.com/svc/shared v0.0.0-00010101000000-000000000000 => ./libs/shared")
 		// K6 (N5): a package that the wiring imports with the blank name and that embeds a file (added whole).
 		k6n5 := with(base, map[string]string{
 			"out/internal/stegoruntime/sub.go":         "package stegoruntime\n\nimport _ \"example.com/svc/out/internal/stegoruntime/extra\"\n",
@@ -401,6 +403,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			{"K4 func init of a generated package that only a fill imports", k4, changed(t, k4, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"K4 the same beside a fill import that the project does not hold and a file that does not parse (sec-99 P2)", k4skip, changed(t, k4skip, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"sec-99 Q1 func init of a generated package that a package of the project's own module in ./libs/shared imports", q1libs, changed(t, q1libs, "out/probes/probes.go", "timeout=1", "timeout=2")},
+			{"sec-101 X1 the same with a replace of the required version only", q1x1, changed(t, q1x1, "out/probes/probes.go", "timeout=1", "timeout=2")},
 			{"K6 N5 an embedded file of a package that the wiring imports with the blank name", k6n5, changed(t, k6n5, "out/internal/stegoruntime/extra/x.sql", "CREATE TABLE x", "DROP TABLE orders; CREATE TABLE x")},
 			{"K6 a var of the wiring whose value is a receive", receive, changed(t, receive, "out/internal/stegoruntime/ready.go", "<-ready", "<-other")},
 		}
@@ -511,6 +514,23 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		sameModule := func(text string) map[string]string {
 			return changed(t, fill("x.go", "package tick\n\nimport _ \"example.com/svc/shared/client\"\n"), "go.mod", "", text)
 		}
+		with := func(files map[string]string, extra map[string]string) map[string]string {
+			out := maps.Clone(files)
+			maps.Copy(out, extra)
+			return out
+		}
+		released := func(files map[string]string) map[string]string {
+			return changed(t, files, "go.sum", "", "example.com/svc/shared v1.2.0 h1:FOO=\n")
+		}
+		// withShared adds the module example.com/svc/shared in ./shared, so a wrong rule would read it there.
+		withShared := func(files map[string]string) map[string]string {
+			return with(files, map[string]string{"shared/go.mod": "module example.com/svc/shared\n\ngo 1.26.11\n", "shared/client/client.go": "package client\n"})
+		}
+		// A file that the build leaves out, and that imports a package of a released module under the module path,
+		// adds no code to the build (security review sec-101, V2).
+		excluded := func(name, text string) map[string]string {
+			return released(changed(t, fill(name, text), "go.mod", "", "\nrequire example.com/svc/shared v1.2.0\n"))
+		}
 		accepted := map[string]struct {
 			files map[string]string
 			same  bool
@@ -519,7 +539,12 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"A3 a go:build ignore tool file that imports a missing package of the module": {fill("tool.go", "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/tools/gone\"\n"), true},
 			"A4 a go:build mock file that imports a missing out/mocks":                    {fill("mock.go", "//go:build mock\n\npackage tick\n\nimport _ \"example.com/svc/out/mocks\"\n"), true},
 			"A4b a _windows.go file that imports a missing package":                       {fill("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/fills/win\"\n"), true},
-			"A14 a build-ignored file with a broken import line":                          {fill("broken.go", "//go:build ignore\n\npackage tick\n\nimport _ example.com/svc/fills/gone\n"), true},
+			"X1 a replace of the required version into the project": {with(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.2.0 => ./libs/shared\n")),
+				map[string]string{"libs/shared/go.mod": "module example.com/svc/shared\n\ngo 1.26.11\n", "libs/shared/client/client.go": "package client\n"}), true},
+			"A8i a go:build ignore file that imports a package of a released module under the module path": {excluded("tool.go", "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
+			"A8t a go:build tools file that imports a package of a released module under the module path":  {excluded("tools.go", "//go:build tools\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
+			"A8w a _windows.go file that imports a package of a released module under the module path":     {excluded("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
+			"A14 a build-ignored file with a broken import line":                                           {fill("broken.go", "//go:build ignore\n\npackage tick\n\nimport _ example.com/svc/fills/gone\n"), true},
 		}
 		// A package under the module path that is of another module out of the project is compiled by the build, and
 		// the identity does not read it (sec-99 Q1): refused.
@@ -528,6 +553,12 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"A7b the same with an absolute folder":                                     sameModule("\nrequire example.com/svc/shared v0.0.0-00010101000000-000000000000\n\nreplace example.com/svc/shared => /src/shared\n"),
 			"A7c the same replaced with a released module":                             sameModule("\nrequire example.com/svc/shared v0.0.0-00010101000000-000000000000\n\nreplace example.com/svc/shared => example.org/shared v1.0.0\n"),
 			"A8 a released module under the module path of the project":                changed(t, sameModule("\nrequire example.com/svc/shared v1.2.0\n"), "go.sum", "", "example.com/svc/shared v1.2.0 h1:FOO=\n"),
+			// The rules of go.mod that the build follows (security review sec-101, V1): a replace of another version
+			// does not apply (X2), a replace of the required version wins over one of every version in either order
+			// (X3b), and the longest module path that holds the import path is its module (X5).
+			"X2 a replace of another version into the project":                                    withShared(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.0.0 => ./shared\n"))),
+			"X3b a replace of the version out of the project before one of every version into it": withShared(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.2.0 => ../shared\n\nreplace example.com/svc/shared => ./shared\n"))),
+			"X5 a released module of a longer path inside a module replaced into the project":     withShared(changed(t, sameModule("\nrequire (\n\texample.com/svc/shared v0.0.0-00010101000000-000000000000\n\texample.com/svc/shared/client v1.0.0\n)\n\nreplace example.com/svc/shared => ./shared\n"), "go.sum", "", "example.com/svc/shared/client v1.0.0 h1:FOO=\n")),
 		} {
 			id, err := ComputeMigrationIdentity(identityFS(files))
 			if err == nil || !strings.Contains(err.Error(), "the hand-written package example.com/svc/shared/client, which the migration identity follows, is of the module example.com/svc/shared") || id.Digest != "" {
