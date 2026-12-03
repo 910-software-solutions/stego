@@ -8,13 +8,12 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/appbuild"
-	"github.com/910-software-solutions/stego/internal/compiler"
 	"github.com/910-software-solutions/stego/internal/delivery"
 	"github.com/910-software-solutions/stego/internal/migrationidentity"
 )
 
-// An external test package: the packages of the build (appbuild, delivery, compiler) are not imported by the
-// migration identity.
+// An external test package: the migration identity does not import the packages of the build (appbuild,
+// delivery).
 func TestBuildTargetIsTheBuild(t *testing.T) {
 	t.Run("ST-DLV-DS03-T04 The tags of the build are those of the Go of the builder image", func(t *testing.T) {
 		// One Go release for the build: a change of the builder that leaves the identity's tags as they were
@@ -25,6 +24,14 @@ func TestBuildTargetIsTheBuild(t *testing.T) {
 		}
 		if image := "golang:" + strings.TrimPrefix(version, "go") + "-"; !strings.Contains(delivery.BuilderImage, image) {
 			t.Errorf("delivery.BuilderImage %s is not of %s, the Go of the build tags of the migration identity", delivery.BuilderImage, version)
+		}
+		// The settings of the build that the tags hold: those of the application build, with which the
+		// Containerfile of delivery builds.
+		settings := appbuild.BuildEnvironment()
+		for key, value := range map[string]string{"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0", "GOAMD64": "v1", "GOEXPERIMENT": ""} {
+			if got, ok := settings[key]; !ok || got != value {
+				t.Errorf("the build sets %s=%q (set: %v), and the migration identity reads the tags of %s=%q", key, got, ok, key, value)
+			}
 		}
 		toolTags, releaseTags := migrationidentity.BuildTags()
 		want := fmt.Sprint(toolTags) + " " + fmt.Sprint(releaseTags)
@@ -41,7 +48,7 @@ func TestBuildTargetIsTheBuild(t *testing.T) {
 		}
 		list := exec.Command(goTool, "list", "-f", "{{context.ToolTags}} {{context.ReleaseTags}}", "unsafe")
 		list.Env = os.Environ()
-		for key, value := range compiler.TargetBuildSettings() {
+		for key, value := range settings {
 			list.Env = append(list.Env, key+"="+value)
 		}
 		out, err = list.CombinedOutput()

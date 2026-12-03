@@ -18,6 +18,14 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
+// BuildGoVersion is the Go release of the build, for the external test of ST-DLV-DS03-T04 in build_target_test.go.
+const BuildGoVersion = buildGoVersion
+
+// BuildTags gives the tool tags and the release tags of the build, for that test.
+func BuildTags() (toolTags, releaseTags []string) {
+	return buildTarget.ToolTags, buildTarget.ReleaseTags
+}
+
 // identityProject is the test data set of the migration identity: a service project whose generated output has the
 // form of the generated output of STEGO (the main package, the runtime wiring with its Parts literal and Migrate, the
 // storage package with its ledger, migrations and release, the authorization package with its SpiceDB schema, the
