@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -206,6 +207,125 @@ func TestCommandReads(t *testing.T) {
 		}
 		if after := wallets(); after != before {
 			t.Fatalf("the wallets changed from %s to %s", before, after)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC53-T02 A command stages no effect for a value that it only reads", func(t *testing.T) {
+		e.decision.taken()
+		var staged error
+		if err := run(func(ctx context.Context, h *Handle[testProbe]) error {
+			r, err := ReadRepo(h, view)
+			if err != nil {
+				return err
+			}
+			w1, err := r.Get(ctx, "w1")
+			if err != nil {
+				return err
+			}
+			staged = h.Effects().Stage(ctx, "billing", "noted", w1, json.RawMessage(`{"n":1}`))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if staged == nil || !strings.Contains(staged.Error(), "only reads") || !strings.Contains(staged.Error(), "Wallet") {
+			t.Fatalf("Stage of a read wallet gave %v, want a refusal that names Wallet and that the command only reads it", staged)
+		}
+		for _, c := range e.decision.taken() {
+			if c.Resource == "wallet:w1" && c.Action != "view" {
+				t.Fatalf("the refused effect decided %s on wallet:w1", c.Action)
+			}
+		}
+		if n := e.outboxRows("t1", "billing"); n != 0 {
+			t.Fatalf("the refused effect left %d outbox rows", n)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC53-T02 A list of a child entity that a command only reads decides the read permission of the parent as the caller", func(t *testing.T) {
+		// Order o6: the caller may view it and may not reserve it. The read-only child declares the reference
+		// permission reserve, which a write of the child decides; a command that only reads the child decides view, the
+		// read permission of Order, on the parent row (security review sec-104, E1).
+		e.exec(`INSERT INTO orders (tenant_id, id, status, authz_token) VALUES ('t1', 'o6', 'open', 't6')`,
+			`INSERT INTO reservations (tenant_id, id, order_id, sku) VALUES ('t1', 'r6a', 'o6', 'a'), ('t1', 'r6b', 'o6', 'b')`)
+		e.decision.setAllow(func(subject, action, resource string) bool {
+			if subject != "user:u-7" {
+				return false
+			}
+			switch {
+			case action == "reserve":
+				return resource == "order:o5"
+			case action == "view":
+				return resource == "order:o6"
+			}
+			return false
+		})
+		orderView, err := NewEntity(EntitySpec[order]{Name: "Order", ResourceType: "order", ReadPermission: "view", ListPermission: "view", ReadOnly: true,
+			Select: `SELECT id, status, version, authz_token FROM orders WHERE tenant_id = $1 AND id = $2`,
+			Scan: func(row Scanner) (order, Meta, error) {
+				var v order
+				var m Meta
+				err := row.Scan(&v.ID, &v.Status, &m.Version, &m.Token)
+				m.ID = v.ID
+				return v, m, err
+			},
+			Clone: func(v order) order { return v }, ValidID: func(id string) bool { return id != "" }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		childView, err := NewEntity(EntitySpec[reservation]{Name: "ReservationUnderOrder", ReadOnly: true,
+			Select: `SELECT id, order_id, sku, version, authz_token FROM reservations WHERE tenant_id = $1 AND id = $2`,
+			Scan: func(row Scanner) (reservation, Meta, error) {
+				var v reservation
+				var m Meta
+				err := row.Scan(&v.ID, &v.OrderID, &v.SKU, &m.Version, &m.Token)
+				m.ID = v.ID
+				return v, m, err
+			},
+			Clone: func(v reservation) reservation { return v }, ValidID: func(id string) bool { return id != "" },
+			Parent: []Reference[reservation]{{Entity: "Order", ResourceType: "order", Permission: "reserve", ID: func(v reservation) string { return v.OrderID }}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ofParent, err := NewList(childView, ListSpec{Name: "of-parent",
+			Read:   "SELECT id, order_id, sku, version, authz_token FROM reservations WHERE tenant_id = $1 AND order_id = $3 ORDER BY id LIMIT $2",
+			Values: DeclaredValues(ListValue{Parent: "Order"})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := e.command("list-children", func(s *CommandSpec[testProbe]) {
+			s.Permission, s.Resource = "reserve", orderResource()
+			s.Reads = []Declared{orderView, childView}
+			s.Lists = []AnyList{ofParent}
+		}, e.reservationE)
+		var listed []string
+		var decided []string
+		req := e.request("t1", u7(t), "k-reads-child", `{}`)
+		req.Resource = "o5"
+		_, err = e.run(child, req, func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			orders, err := ReadRepo(h, orderView)
+			if err != nil {
+				return ok, err
+			}
+			o6, err := orders.Get(ctx, "o6")
+			if err != nil {
+				return ok, err
+			}
+			children, err := ReadRepo(h, childView)
+			if err != nil {
+				return ok, err
+			}
+			e.decision.taken()
+			rows, err := children.List(ctx, ofParent.With(o6), 10)
+			for _, c := range e.decision.taken() {
+				decided = append(decided, c.Action+"@"+c.Resource)
+			}
+			for _, r := range rows {
+				listed = append(listed, r.ID())
+			}
+			return ok, err
+		})
+		if err != nil {
+			t.Fatalf("the list of the children of o6 gave %v (decisions %v), want the rows: the caller may view o6", err, decided)
+		}
+		if strings.Join(listed, ",") != "r6a,r6b" || strings.Join(decided, ",") != "view@order:o6" {
+			t.Fatalf("the list gave %v with the decisions %v; want r6a,r6b and only view@order:o6", listed, decided)
 		}
 	})
 	t.Run("ST-SUP-RP10-LC53-T02 A command that mixes reads and writes is refused", func(t *testing.T) {

@@ -763,6 +763,10 @@ func (e *Entity[T]) eventData(value T) *eventData {
 // readOnly tells whether the entity is the read-only declaration of an entity that a worker reads.
 func (e *Entity[T]) readOnly() bool { return e.spec.ReadOnly }
 
+// readPermission is the read permission of the entity, which a list of a read-only child of a command decides on its
+// parent row (decideParentRead).
+func (e *Entity[T]) readPermission() string { return e.spec.ReadPermission }
+
 // resourceType is the audit resource type of the entity.
 func (e *Entity[T]) auditType() string {
 	if e.spec.ResourceType != "" {
@@ -2452,12 +2456,41 @@ func (r *Repository[T]) decideListParent(ctx context.Context, l *List[T], parent
 		return s.breakWith(internalf("the list %s of %s takes a loaded row of %s that this handle read", l.spec.Name, e.spec.Name, parent))
 	}
 	for _, ref := range e.spec.Parent {
-		if ref.Entity == parent {
-			return s.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id,
-				permission: ref.Permission, relation: ref.Relation}, pr)
+		if ref.Entity != parent {
+			continue
 		}
+		if s.mode == modeCommand && e.spec.ReadOnly {
+			// A command that only reads the child reads its rows as the caller may read the parent: the read
+			// permission of the parent entity, never the permission of the command or of the reference, which a
+			// write decides (ST-SUP-RP10-LC13, ST-SUP-RP10-LC53; security review sec-104, E1).
+			return s.decideParentRead(ctx, l.spec.Name, e.spec.Name, pr)
+		}
+		return s.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id,
+			permission: ref.Permission, relation: ref.Relation}, pr)
 	}
 	return s.breakWith(internalf("the list %s of %s takes a parent row of %s, which the entity does not refer to", l.spec.Name, e.spec.Name, parent))
+}
+
+// decideParentRead decides, for a list of a read-only child entity of a command, the read permission of the parent
+// entity on the loaded parent row p as the caller. A parent with no resource type takes no decision, as for a
+// reference (decideReference); a parent with one and no read permission is an internal error, which a generated
+// declaration never gives (newReadOnly and NewEntity refuse it). A deny is not found.
+func (s *state) decideParentRead(ctx context.Context, list, entity string, p rowRef) error {
+	if p.resourceType == "" {
+		return nil
+	}
+	reader, _ := p.entityRef.(interface{ readPermission() string })
+	if reader == nil || reader.readPermission() == "" {
+		return s.breakWith(internalf("the list %s of %s takes a parent row of %s, which has no read permission", list, entity, p.entity))
+	}
+	ok, err := s.evaluate(ctx, s.az, reader.readPermission(), p.resourceType, p.id, p.token, nil)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrNotFound, p.entity)
+	}
+	return nil
 }
 
 // validKey checks a key parameter with the key check of the kind of key of the entity whose key it holds, or else

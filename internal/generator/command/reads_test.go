@@ -16,7 +16,8 @@ import (
 // readsDeclaration is the test declaration with reserve-and-charge reading Order and Charge, which it writes no more,
 // and writing Reservation and Hold, whose rows go under an Order: a read-only value of Order is the parent of a Hold
 // (ST-SUP-RP10-LC53). The relation order#holder goes, because the command writes no entity of the type order. The
-// list open-orders reads Order, an entity of its reads (decision ST-SUP-Q257 (a)).
+// list open-orders reads Order, an entity of its reads (decision ST-SUP-Q257 (a)). Charge has a readable and a
+// compare-only secret.
 func readsDeclaration(t testing.TB) *types.ServiceDeclaration {
 	t.Helper()
 	svc := declaration(t)
@@ -25,6 +26,17 @@ func readsDeclaration(t testing.TB) *types.ServiceDeclaration {
 	c.Reads = []string{"Order", "Charge"}
 	c.RelationshipsWritten = nil
 	c.Lists = append(c.Lists, types.WorkerList{Name: "open-orders", Entity: "Order", Filter: []types.ListTerm{{Field: "sku", Op: types.ListEquals, Param: "sku"}}})
+	// Charge also holds a readable secret api_key and a compare-only secret pin, which its view leaves out
+	// (security review sec-104, E3).
+	var secrets []types.Field
+	if err := yaml.Unmarshal([]byte("- {name: api_key, type: string, sensitivity: secret}\n- {name: pin, type: string, sensitivity: secret, compare_only: true}\n"), &secrets); err != nil {
+		t.Fatal(err)
+	}
+	for i := range svc.Entities {
+		if svc.Entities[i].Name == "Charge" {
+			svc.Entities[i].Fields = append(svc.Entities[i].Fields, secrets...)
+		}
+	}
 	return svc
 }
 
@@ -57,6 +69,22 @@ func TestCommandReads(t *testing.T) {
 			if strings.Contains(contract, absent) {
 				t.Errorf("the contract holds %s, a write part of an entity that the command only reads:\n%s", absent, contract)
 			}
+		}
+		// No secret of Charge is in its view type, its Select or its Scan (ST-SUP-RC32-OC31; security review sec-104, E3).
+		chargeView, _, _ := strings.Cut(contract[strings.Index(contract, "type ChargeView struct"):], "}")
+		chargeEntity, _, _ := strings.Cut(contract[strings.Index(contract, "var ChargeViewEntity"):], "}))")
+		selectRow := chargeEntity[strings.Index(chargeEntity, "Select:"):]
+		selectRow, _, _ = strings.Cut(selectRow, "\n")
+		scan := chargeEntity[strings.Index(chargeEntity, "Scan:"):]
+		for name, part := range map[string]string{"the view type": chargeView, "the Select": selectRow, "the Scan": scan} {
+			for _, secret := range []string{"api_key", "ApiKey", "APIKey", "pin", "Pin", "sealed.", "Sealed", "Compared"} {
+				if strings.Contains(part, secret) {
+					t.Errorf("%s of ChargeView holds %s, a part of a secret field:\n%s", name, secret, part)
+				}
+			}
+		}
+		if !strings.Contains(selectRow, "card_last4") || !strings.Contains(scan, "&v.CardLast4") {
+			t.Errorf("the Select or the Scan of ChargeView does not read card_last4:\n%s\n%s", selectRow, scan)
 		}
 		list := contract[strings.Index(contract, "var ReserveAndChargeOpenOrders"):]
 		list, _, _ = strings.Cut(list, "}))")

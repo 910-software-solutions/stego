@@ -278,6 +278,12 @@ func (f *Effects) Stage(ctx context.Context, destination, effect string, entity 
 	if r.st != s {
 		return s.breakWith(internalf("an effect of %s names a loaded value of another transaction", s.action))
 	}
+	// A command that only reads an entity stages no effect for its rows: an effect is for a row that the command may
+	// act on, and a read-only value is decided with the read permission only (ST-SUP-RP10-LC53; security review
+	// sec-104, E2). A worker keeps its effects for a value that it reads, which its own permission decided.
+	if ro, _ := r.entityRef.(interface{ readOnly() bool }); s.mode == modeCommand && ro != nil && ro.readOnly() {
+		return fmt.Errorf("command: an effect of %s names a value of %s, which the command only reads; an effect is for a row that the command writes or locks", s.action, r.entity)
+	}
 	// An effect is for a row the command or the worker may act on (ST-SUP-RP10-LC05): a command decides its
 	// permission on an entity with a resource type; a child entity, which has a Parent and no resource type, takes
 	// the decision of its parent, whose loaded value parent must give, as a write of it does; and any other entity in

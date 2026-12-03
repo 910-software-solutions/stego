@@ -750,7 +750,11 @@ if err != nil {
   `Warehouse`, and the runtime refuses it for `place-order` before any
   statement.
 - A declared list of the command may name an entity of `reads`, with no
-  `lock`. Its function gives `commands.WarehouseView` rows.
+  `lock`. Its function gives `commands.WarehouseView` rows. A list of a child
+  entity in `reads` decides the read permission of the parent entity on the
+  parent row, as the caller, not the permission of the reference.
+- The fill cannot stage an effect for a value of an entity in `reads`:
+  `Stage` refuses it. Stage the effect for a row that the command writes.
 - A loaded value of the reader can be the parent of a create, such as a new
   row under the warehouse.
 - An entity that a command only reads does not make the command a guard of a
@@ -1929,7 +1933,9 @@ Runtime v0.227.0 holds each change of runtime v0.226.0 too.
   `command.CommandSpec.Reads`, which the generated code fills; `NewCommand`
   refuses an entity of `Reads` that is not read-only, a read-only entity in
   `Writes`, one entity in both, and a list of an entity that the command
-  neither writes nor reads. See [An entity that a command only
+  neither writes nor reads. A list of a read-only child decides the read
+  permission of the parent as the caller, and `Effects().Stage` refuses a
+  value that the command only reads. See [An entity that a command only
   reads](#an-entity-that-a-command-only-reads).
 
 ### Release notes for runtime v0.226.0
