@@ -18,6 +18,8 @@ func TestStartStageLines(t *testing.T) {
 }
 
 func checkStartStageLines(t *testing.T) {
+	// main sets the time at which it began as its first statement.
+	stegoMainStarted = time.Now()
 	stegoStartMarks = nil
 	stegoStartStage("component.api.constructor[0]")
 	time.Sleep(20 * time.Millisecond)

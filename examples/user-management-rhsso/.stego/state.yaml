@@ -158,7 +158,7 @@ last_applied:
         internal/tenancy/migrations/roles.sql: 97d9f345a8bd6feff7c0e64d64d6bac390ebb4b10a3c051e5cf9da7cf4f1c955
         internal/tenancy/migrations/row_security.sql: caccad6f4187109df25ad4a8ee109608014161ef8c2dd5ef91ba2e503bd78c84
         internal/tenancy/row_security.go: 3352d8663205aca8ac0fd38ceea6fd67a5e21cfa1e149536434b65eb8e41107c
-        main.go: 203a023d28e3b1488d48eb380af0b8f657036e206b6b1fea06818e0280e0d326
+        main.go: b8879710f5602a976fc483554aec47ebb5e433d91d8d240e87e96cd05aaf6773
         probes/observations.json: 3219f8292bdb4a47a2882aa87528a231132ea9219db88c094ea0051559fad046
         probes/probes.go: 414006e5676083d05ec27f2be4c691f9527797a22d736d7bdc5539a673863fc1
         slots/after_create.go: 03242bcad46578176c9ac819f42390080ebebb94f72c480316f09740289ad80f
@@ -230,4 +230,4 @@ last_applied:
             version: v0.224.0
             sum: h1:o++bB4MSWoENySIdoZXqcwa6P8UupNW5z5baUc7W648=
         imports_runtime: true
-record_sha256: 9040abc3b4811957c5efa09ecc356559639a860964e999322dc3bfca171733ed
+record_sha256: e01f81af210be7c7c65270c326d2365e78532ee1cf781b28584cfa36b0eef996

@@ -116,7 +116,8 @@ func TestGeneratedHTTPLifecycle(t *testing.T) {
 		}
 		listening := strings.Index(main, `"service.listening"`)
 		if listening < 0 || !strings.Contains(main[listening:], "stegoLogStartStages(ctx)") ||
-			!strings.Contains(main, "stegoStartStage(stegoStage)") || !strings.Contains(main, `stegoStartStage("http.handler")`) {
+			!strings.Contains(main, "stegoStartStage(stegoStage)") || !strings.Contains(main, `stegoStartStage("http.handler")`) ||
+			!strings.Contains(main, "func main() {\n\tstegoMainStarted = time.Now()\n") {
 			t.Fatal("the emitted main does not mark the stages of its start and log them after the listener line")
 		}
 		command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^TestStartStageLines$", "-v", "./...")

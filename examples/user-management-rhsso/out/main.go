@@ -38,6 +38,7 @@ import (
 )
 
 func main() {
+	stegoMainStarted = time.Now()
 	stegoRefuseEnvironment()
 	if len(os.Args) == 2 && os.Args[1] == "migrate" {
 		if err := stegoruntime.Migrate(context.Background()); err != nil {
@@ -701,9 +702,9 @@ func stegoHTTPReadTLSFile(name string, private bool) ([]byte, error) {
 	return data, nil
 }
 
-// stegoMainStarted is the time at which main began: the variables of the package main are set after the init of each
-// package that it imports.
-var stegoMainStarted = time.Now()
+// stegoMainStarted is the time at which main began, which main sets as its first statement, after the init of each
+// package that it imports; no package-level var calls a function (ST-GEN-INV14).
+var stegoMainStarted time.Time
 
 // stegoStartMark is a stage of the start and the time at which it began.
 type stegoStartMark struct {

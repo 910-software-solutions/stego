@@ -221,8 +221,13 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 	if modeSelection != "" && !fallible {
 		return gen.File{}, fmt.Errorf("the mode selection needs a service that can fail")
 	}
+	// The start of main, the end of the stage process.init of the start (startStagesSource).
+	mainStart := ""
+	if hasRoutes {
+		mainStart = "\tstegoMainStarted = time.Now()\n"
+	}
 	if fallible {
-		buf.WriteString("func main() {\n\tstegoRefuseEnvironment()\n")
+		buf.WriteString("func main() {\n" + mainStart + "\tstegoRefuseEnvironment()\n")
 		writeMigrationJob(&buf, migration, migrationStage)
 		buf.WriteString("\tif err := run(); err != nil {\n\t\tstegoReportFailure(os.Stderr, err)\n\t\tos.Exit(1)\n\t}\n}\n\nfunc run() (stegoErr error) {\n\tstegoStage := \"startup\"\n")
 		if modeSelection != "" {
@@ -238,7 +243,7 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		buf.WriteString("} } }()\n")
 		writeModeSelection(&buf, modeSelection)
 	} else {
-		buf.WriteString("func main() {\n\tstegoRefuseEnvironment()\n")
+		buf.WriteString("func main() {\n" + mainStart + "\tstegoRefuseEnvironment()\n")
 	}
 
 	if hasRoutes || hasTasks {
