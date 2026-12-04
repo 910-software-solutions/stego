@@ -1,0 +1,59 @@
+# STEGO's CI image: the tools that the checks of sdlc.yaml need, for the Kubernetes Job in which Conveyor runs them
+# (checks_run_in: cluster, decision 13). .github/workflows/ci-image.yml builds it and, on a push to main, publishes
+# it to ghcr.io/910-software-solutions/stego-ci by digest. sdlc.yaml pins that digest in cluster.image.
+#
+# Every input is pinned: the base image by digest, the Go SDK by scripts/prepare-compiler-toolchain.py (the official
+# go1.26.11 archive, checked by size, sha256 and file inventory before extraction, as the build tests need), Node.js
+# by its release checksum, and govulncheck by version through the Go checksum database. The Debian packages come from
+# the base image's release.
+#
+# The image holds no source of STEGO and no credential. The checks' setup step builds Lathe at proof-run.yml's
+# LATHE_REF and runs the npm installs on the tree being checked.
+
+# debian:trixie-20261123-slim
+FROM docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+ARG NODE_VERSION=24.18.1
+ARG NODE_SHA256=d6c664df3f3f61458e8c277585571328522d705166723a7c7823a9253a4d15a0
+ARG GOVULNCHECK_VERSION=v1.4.0
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    PATH=/opt/go/bin:/opt/node/bin:/usr/local/bin:/usr/bin:/bin \
+    GOTOOLCHAIN=local \
+    GOFLAGS=-modcacherw \
+    STEGO_TEST_PINNED_GO=/opt/go/bin/go \
+    HOME=/home/ci
+
+# git for the work item check and the module and Lathe checkouts; gcc and libc6-dev for go test -race (cgo); python3
+# with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bash ca-certificates curl git gcc libc6-dev make python3 python3-yaml xz-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py /opt/stego-ci/
+RUN python3 -B /opt/stego-ci/prepare-compiler-toolchain.py --download --output /opt/go-sdk \
+ && mv /opt/go-sdk/go /opt/go \
+ && rm -rf /opt/go-sdk /opt/stego-ci \
+ && chmod -R a+rX /opt/go \
+ && /opt/go/bin/go version
+
+RUN curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      --output /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+ && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum --check --strict \
+ && mkdir /opt/node \
+ && tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \
+ && rm /tmp/node.tar.xz \
+ && node --version
+
+RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+      go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" \
+ && rm -rf /tmp/gopath /tmp/gocache \
+ && govulncheck -version
+
+# An unprivileged user; the Job may also run as any other uid, so HOME is writable by all.
+RUN useradd --uid 10001 --home-dir /home/ci --create-home --shell /bin/bash ci \
+ && chmod 1777 /home/ci
+USER 10001
+WORKDIR /home/ci

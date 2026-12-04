@@ -1,0 +1,150 @@
+name: CI image
+
+# STEGO's CI image (ci/Containerfile): the tools that the checks of sdlc.yaml need, for the Kubernetes Job in which
+# Conveyor runs them (checks_run_in: cluster). The build job builds the image and checks its tools on a ready pull
+# request and on a push to main; it can only read the repository. Only on a push to main does the publish job get
+# packages: write: it pushes the image that the build job built to ghcr.io/910-software-solutions/stego-ci, tagged
+# lock-<hash>, and writes the digest to the job summary, so that a later commit pins it in sdlc.yaml's cluster.image
+# (pinned by digest only, conveyor#38). The hash is over the files that make the image and the dependency locks of the
+# checks, so a change to any of them gives a new tag. The image is not a check of a change: no job here gates.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ci-image.yml'
+      - 'ci/**'
+      - 'scripts/prepare-compiler-toolchain.py'
+      - 'scripts/check-compiler-artifact.py'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/assure/go.sum'
+      - 'cmd/assure/go.sum'
+      - 'registry/runtime/go.sum'
+      - 'package-lock.json'
+      - 'internal/generator/typescriptsdk/testdata/package-lock.json'
+      - 'internal/generator/browsertelemetry/testdata/package-lock.json'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/ci-image.yml'
+      - 'ci/**'
+      - 'scripts/prepare-compiler-toolchain.py'
+      - 'scripts/check-compiler-artifact.py'
+      - 'go.mod'
+      - 'go.sum'
+      - 'internal/assure/go.sum'
+      - 'cmd/assure/go.sum'
+      - 'registry/runtime/go.sum'
+      - 'package-lock.json'
+      - 'internal/generator/typescriptsdk/testdata/package-lock.json'
+      - 'internal/generator/browsertelemetry/testdata/package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  # A push to main has a group of its own run, so no newer run cancels a publication. A pull request shares its group
+  # by its number, so a newer push to it cancels its older run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/910-software-solutions/stego-ci
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.hash.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Hash the inputs of the image
+        id: hash
+        run: |
+          set -euo pipefail
+          hash="$(sha256sum ci/Containerfile scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py \
+            go.mod go.sum internal/assure/go.sum cmd/assure/go.sum registry/runtime/go.sum package-lock.json \
+            internal/generator/typescriptsdk/testdata/package-lock.json \
+            internal/generator/browsertelemetry/testdata/package-lock.json | sha256sum | cut -c1-16)"
+          echo "tag=lock-$hash" >> "$GITHUB_OUTPUT"
+      - name: Build the image
+        env:
+          TAG: ${{ steps.hash.outputs.tag }}
+        run: |
+          docker build --pull --no-cache --file ci/Containerfile \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$IMAGE:$TAG" .
+      - name: Check the tools in the image
+        env:
+          TAG: ${{ steps.hash.outputs.tag }}
+        run: |
+          docker run --rm --network=none --user 12345 "$IMAGE:$TAG" bash -euo pipefail -c '
+            go version | grep -F "go1.26.11 linux/amd64"
+            test "$STEGO_TEST_PINNED_GO" = /opt/go/bin/go
+            node --version | grep -x v24.18.1
+            npm --version
+            python3 -c "import yaml"
+            git --version
+            gcc --version
+            govulncheck -version
+            touch "$HOME/writable"'
+      - name: Save the image for the publish job
+        env:
+          TAG: ${{ steps.hash.outputs.tag }}
+        run: docker save "$IMAGE:$TAG" | gzip > "$RUNNER_TEMP/stego-ci.tar.gz"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stego-ci-image
+          path: ${{ runner.temp }}/stego-ci.tar.gz
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stego-ci-image
+          path: ${{ runner.temp }}/image
+      - name: Push the image and name its digest
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker load --input "$RUNNER_TEMP/image/stego-ci.tar.gz"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$TAG"
+          reference="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:$TAG" | grep -m1 "^$IMAGE@sha256:")"
+          docker logout ghcr.io
+          if ! printf '%s' "$reference" | grep -Eqx "$IMAGE@sha256:[0-9a-f]{64}"; then
+            echo "::error::The pushed image has no digest of $IMAGE"
+            exit 1
+          fi
+          {
+            echo "## STEGO CI image"
+            echo
+            echo "Tag: \`$IMAGE:$TAG\`"
+            echo
+            echo "Pin in sdlc.yaml's cluster.image:"
+            echo
+            echo "\`\`\`"
+            echo "$reference"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=STEGO CI image::$reference"
