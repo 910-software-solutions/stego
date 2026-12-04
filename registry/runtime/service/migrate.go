@@ -82,6 +82,11 @@ const (
 	StepReleaseIdentity     = "release_identity"
 )
 
+// StepAuthorizationIndex is the step that builds the lookup index of the pending revocations, CONCURRENTLY and
+// outside a transaction, so it blocks no write (authz.BuildPendingIndex; ST-SUP-RP06-LC27, security review sec-106,
+// L1).
+const StepAuthorizationIndex = "authorization_index"
+
 // BackfillTimeout is the longest time that the backfill step of the migration job runs when Migration gives none.
 // A job that it stops resumes from the checkpoint on its next run.
 const BackfillTimeout = time.Hour
@@ -548,6 +553,14 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 			if err := step(StepOutboxSequence, func() error { return checkOutboxSequence(ctx, conn, m.OwnerRole, m.OutboxRelayRole) }); err != nil {
 				return err
 			}
+		}
+	}
+	// The lookup index of the pending revocations, built CONCURRENTLY on the job's connection, which holds no open
+	// transaction and acts as the owner role here, so the build blocks no revocation that the running release
+	// inserts (ST-SUP-RP06-LC27, security review sec-106, L1).
+	if m.Parts.AuthzSchema != "" {
+		if err := step(StepAuthorizationIndex, func() error { return authz.BuildPendingIndex(ctx, conn, m.Parts.AuthzSchema) }); err != nil {
+			return err
 		}
 	}
 	if err := step(StepAuditPartitions, func() error { return maintainAudit(ctx, conn, m.OwnerRole) }); err != nil {

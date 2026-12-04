@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,6 +99,104 @@ func TestWaitForOwn(t *testing.T) {
 		}
 		if _, err := idle.ownPending(ctx, t1, alice); err == nil {
 			t.Fatal("the closed database of the test gave no error")
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC27-T02 BuildPendingIndex builds the index with no block of a write, builds again an invalid index or one of another definition, and a run after a failed build builds it again", func(t *testing.T) {
+		ctx := context.Background()
+		env := newPG(t)
+		const index = "authz.authz_revocations_pending"
+		oid := func() string {
+			return env.scalar(t, "SELECT coalesce((SELECT indexrelid::text FROM pg_index WHERE indexrelid = to_regclass('"+index+"')), '')")
+		}
+		valid := func() string {
+			return env.scalar(t, "SELECT coalesce((SELECT indisvalid::text FROM pg_index WHERE indexrelid = to_regclass('"+index+"')), 'missing')")
+		}
+		build := func(ctx context.Context) error {
+			conn, err := env.admin.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			return BuildPendingIndex(ctx, conn, env.schema)
+		}
+		// newPG built it: a second run changes nothing.
+		before := oid()
+		if err := build(ctx); err != nil || oid() != before || valid() != "true" {
+			t.Fatalf("a run on the built index gave %v and the index %s (%s), want no change of %s", err, oid(), valid(), before)
+		}
+		// An index that a stopped build left invalid, and the index of another definition, are built again.
+		if _, err := env.admin.ExecContext(ctx, "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass('"+index+"')"); err != nil {
+			t.Fatal(err)
+		}
+		if err := build(ctx); err != nil || valid() != "true" || oid() == before {
+			t.Fatalf("a run on an invalid index gave %v and the index %s (%s), want a new valid index", err, oid(), valid())
+		}
+		if _, err := env.admin.ExecContext(ctx, "DROP INDEX "+index+"; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL"); err != nil {
+			t.Fatal(err)
+		}
+		if err := build(ctx); err != nil || valid() != "true" ||
+			!strings.HasSuffix(env.scalar(t, "SELECT pg_get_indexdef(to_regclass('"+index+"'))"), pendingIndexTail) {
+			t.Fatalf("a run on an index of another definition gave %v, want the index of the definition", err)
+		}
+		// While a write transaction is open, the build waits for it and blocks no other write (sec-106, L1).
+		if _, err := env.admin.ExecContext(ctx, "DROP INDEX "+index); err != nil {
+			t.Fatal(err)
+		}
+		open, err := env.admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := open.ExecContext(ctx, "INSERT INTO authz.authz_revocations (id, tenant_id, principal, tuple_count) VALUES ($1, 't1', 'user:y', 1)", uuid.New()); err != nil {
+			t.Fatal(err)
+		}
+		built := make(chan error, 1)
+		go func() { built <- build(ctx) }()
+		time.Sleep(300 * time.Millisecond)
+		other, err := env.admin.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := other.ExecContext(ctx, "SET lock_timeout = '1s'"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := other.ExecContext(ctx, "INSERT INTO authz.authz_revocations (id, tenant_id, principal, tuple_count) VALUES ($1, 't1', 'user:z', 1)", uuid.New()); err != nil {
+			t.Fatalf("a write during the build gave %v, want no block", err)
+		}
+		_ = other.Close()
+		if err := open.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-built; err != nil || valid() != "true" {
+			t.Fatalf("the build beside a write gave %v and the index %s, want a valid index", err, valid())
+		}
+		// A build that fails, here as its call ends while it waits for an open write, leaves no valid index; it drops
+		// the invalid index when its connection still serves, and else the next run drops and builds it.
+		if _, err := env.admin.ExecContext(ctx, "DROP INDEX "+index); err != nil {
+			t.Fatal(err)
+		}
+		open, err = env.admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := open.ExecContext(ctx, "INSERT INTO authz.authz_revocations (id, tenant_id, principal, tuple_count) VALUES ($1, 't1', 'user:w', 1)", uuid.New()); err != nil {
+			t.Fatal(err)
+		}
+		short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		go func() { built <- build(short) }()
+		time.Sleep(time.Second)
+		if err := open.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-built; err == nil {
+			t.Fatal("a build whose call ended gave no error")
+		}
+		if got := valid(); got == "true" {
+			t.Fatalf("the failed build left a valid index")
+		}
+		if err := build(ctx); err != nil || valid() != "true" {
+			t.Fatalf("the run after the failed build gave %v and the index %s, want a valid index", err, valid())
 		}
 	})
 }

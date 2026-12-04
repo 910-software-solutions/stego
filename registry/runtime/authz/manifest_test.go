@@ -80,11 +80,15 @@ func TestManifest(t *testing.T) {
 				"index authz_revocation_tuples_revocation does not have the columns (revocation_id) of the manifest"},
 			// The lookup index of the pending revocations of a principal (ST-SUP-RP06-LC27, decision ST-SUP-Q256 (a)).
 			{"a dropped index of the pending revocations", "DROP INDEX authz.authz_revocations_pending",
-				"CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL",
+				"CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal, created_at DESC) WHERE completed_at IS NULL AND parked = 0 AND discarded = 0",
 				"index authz_revocations_pending is missing"},
-			{"an index of the pending revocations with no predicate", "DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal)",
-				"DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL",
+			{"an index of the pending revocations with the old predicate", "DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal, created_at DESC) WHERE completed_at IS NULL",
+				"DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal, created_at DESC) WHERE completed_at IS NULL AND parked = 0 AND discarded = 0",
 				"index authz_revocations_pending does not have the predicate of the manifest"},
+			// The index of the first push of PR #106, with no created_at (security review sec-106, L2).
+			{"an index of the pending revocations with no created_at", "DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL AND parked = 0 AND discarded = 0",
+				"DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal, created_at DESC) WHERE completed_at IS NULL AND parked = 0 AND discarded = 0",
+				"index authz_revocations_pending does not have the columns (tenant_id, principal, created_at) of the manifest"},
 		} {
 			if _, err := e.admin.ExecContext(ctx, c.change); err != nil {
 				t.Fatalf("%s: %v", c.name, err)

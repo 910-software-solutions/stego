@@ -1553,8 +1553,7 @@ CREATE TABLE IF NOT EXISTS {{schema}}.authz_revocations (
 GRANT SELECT ON {{schema}}.authz_revocations TO {{runtime_role}}, {{outbox_relay}};
 GRANT INSERT (id, tenant_id, principal, tuple_count) ON {{schema}}.authz_revocations TO {{runtime_role}};
 GRANT UPDATE (tuple_count, done, parked, discarded, token, completed_at) ON {{schema}}.authz_revocations TO {{outbox_relay}};
-` + catalogfirst.Unless(catalogfirst.Exists("{{schema_quoted_text}} || '.authz_revocations_pending'"),
-	"CREATE INDEX IF NOT EXISTS authz_revocations_pending ON {{schema}}.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL;") + `
+
 CREATE TABLE IF NOT EXISTS {{schema}}.authz_revocation_tuples (
 	message_id uuid PRIMARY KEY,
 	revocation_id uuid NOT NULL REFERENCES {{schema}}.authz_revocations (id),
@@ -1737,6 +1736,70 @@ func Migration(schema, runtimeRole, relayRole, outboxRelayRole string, hookRoles
 		"{{hook_array}}", "ARRAY["+strings.Join(hooks, ", ")+"]", "{{hook_grants}}", grants.String()).Replace(migrationText), nil
 }
 
+// PendingIndex is the lookup index of the pending revocations of a principal on authz_revocations, which
+// WaitForOwn reads (ST-SUP-RP06-LC27, decision ST-SUP-Q256 (a)). BuildPendingIndex builds it, apart from Migration.
+const PendingIndex = "authz_revocations_pending"
+
+// pendingIndexPredicate is the predicate of PendingIndex as pg_get_expr gives it.
+const pendingIndexPredicate = "((completed_at IS NULL) AND (parked = 0) AND (discarded = 0))"
+
+// pendingIndexTail is the definition of PendingIndex after its table, as pg_get_indexdef gives it.
+const pendingIndexTail = " USING btree (tenant_id, principal, created_at DESC) WHERE " + pendingIndexPredicate
+
+// BuildPendingIndex builds PendingIndex on the table authz_revocations of schema, on conn, with CREATE INDEX
+// CONCURRENTLY, so the build blocks no write, such as the revocation that each write command inserts (security
+// review sec-106, L1). conn must hold no open transaction and act as the owner of the table, as the migration job
+// does after Migration. It reads the catalog first: a valid index of the definition is no change, and the call then
+// takes no lock. An index of that name that is not valid, which a build that failed or stopped part way left, or
+// that has another definition, is dropped with DROP INDEX CONCURRENTLY and built again. When the build fails, it
+// tries to drop the invalid index that the build left, and gives the error of the build; an invalid index that
+// stays, such as when the end of ctx closed conn, is dropped and built again by the next run.
+func BuildPendingIndex(ctx context.Context, conn *sql.Conn, schema string) error {
+	quoted, err := quoteName("schema", schema)
+	if err != nil {
+		return err
+	}
+	index, table := quoted+"."+PendingIndex, quoted+".authz_revocations"
+	state := func() (exists, done bool, err error) {
+		var valid bool
+		var definition string
+		err = conn.QueryRowContext(ctx, "SELECT i.indisvalid, pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_catalog.pg_index AS i"+
+			" WHERE i.indexrelid = pg_catalog.to_regclass($1) AND i.indrelid = pg_catalog.to_regclass($2)", index, table).Scan(&valid, &definition)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, false, nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+		return true, valid && strings.HasSuffix(definition, pendingIndexTail), nil
+	}
+	exists, done, err := state()
+	switch {
+	case err != nil:
+		return err
+	case done:
+		return nil
+	case exists:
+		if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+index); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "CREATE INDEX CONCURRENTLY IF NOT EXISTS "+PendingIndex+" ON "+table+
+		" (tenant_id, principal, created_at DESC) WHERE completed_at IS NULL AND parked = 0 AND discarded = 0"); err != nil {
+		if _, dropErr := conn.ExecContext(context.WithoutCancel(ctx), "DROP INDEX CONCURRENTLY IF EXISTS "+index); dropErr != nil {
+			return errors.Join(err, dropErr)
+		}
+		return err
+	}
+	if _, done, err = state(); err != nil {
+		return err
+	}
+	if !done {
+		return fmt.Errorf("authz: the index %s does not have its definition after its build", PendingIndex)
+	}
+	return nil
+}
+
 // Manifest gives what the code of the revocation floor and the revocation records needs of the database that
 // Migration makes in schema for the same roles (ST-SUP-RP06-LC23, ST-SUP-RP15-LC01): the tables authz_floor,
 // authz_revocations and authz_revocation_tuples with their columns, checks, keys and foreign key, row-level security
@@ -1807,10 +1870,10 @@ func Manifest(schema, runtimeRole, relayRole, outboxRelayRole string, hookRoles 
 			check("authz_revocations", "tuple_count", "CHECK ((tuple_count >= 1))"), check("authz_revocations", "done", "CHECK ((done >= 0))"),
 			check("authz_revocations", "parked", "CHECK ((parked >= 0))"), check("authz_revocations", "discarded", "CHECK ((discarded >= 0))"),
 			check("authz_revocations", "token", token)},
-		// The lookup index of the pending revocations of a principal, which WaitForOwn reads (ST-SUP-RP06-LC27,
-		// decision ST-SUP-Q256 (a)).
+		// The lookup index of the pending revocations of a principal, which WaitForOwn reads and BuildPendingIndex
+		// builds (ST-SUP-RP06-LC27, decision ST-SUP-Q256 (a)).
 		Indexes: []manifest.Index{{Name: "authz_revocations_pkey", Columns: []string{"id"}},
-			{Name: "authz_revocations_pending", Columns: []string{"tenant_id", "principal"}, Predicate: "(completed_at IS NULL)", Lookup: true}},
+			{Name: PendingIndex, Columns: []string{"tenant_id", "principal", "created_at"}, Predicate: pendingIndexPredicate, Lookup: true}},
 		RowSecurity: true, Policies: tenantPolicy("authz_revocations"),
 		CheckGrants: true, Grants: []manifest.Grant{
 			{Role: runtimeRole, Privileges: []string{"SELECT"}}, {Role: outboxRelayRole, Privileges: []string{"SELECT"}},

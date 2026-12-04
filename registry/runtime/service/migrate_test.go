@@ -115,7 +115,7 @@ func TestMigrate(t *testing.T) {
 		f := newFixture(t)
 		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
 		want := []string{StepOwnerRole, StepJobLock, StepLedgerCheck, StepAuthorizationSchema, StepTables, StepTenantKeys, StepTenantKeysValidate, StepOutboxQueue, StepOutboxSequence, StepAuditTables, StepAuditSink,
-			StepIdempotencyKeys, StepAuthorizationTables, StepRuntimeGrants, StepAuditPartitions, StepReleaseReports, StepSchemaAgain, StepSchemaServed, StepManifestBefore, StepBackfill, StepManifest, StepReleaseIdentity}
+			StepIdempotencyKeys, StepAuthorizationTables, StepRuntimeGrants, StepAuthorizationIndex, StepAuditPartitions, StepReleaseReports, StepSchemaAgain, StepSchemaServed, StepManifestBefore, StepBackfill, StepManifest, StepReleaseIdentity}
 		run := func(m Migration) (*steps, error) {
 			s := &steps{backends: map[int]bool{}}
 			stepped = s.record(t)

@@ -1943,6 +1943,12 @@ How the wait of `waits_for_own_writes` works:
   deadline of the request leaves. A revocation that is still pending at the
   end of the wait does not fail the command: the command then decides as it
   does with no wait. A caller with no pending write does not wait.
+- A request that also sends `Authz-Revocation-After` waits for that
+  revocation first, and then for its own writes. Each wait can take up to the
+  wait cap, so the request can wait up to twice the wait cap (20 seconds).
+  With a deadline, the first wait takes at most half of the time that is
+  left, and the second at most half of the rest: at most three quarters of
+  the deadline in all.
 - It holds no database connection while it waits, and it uses the waiter
   limits. Over a limit with a write still pending, the command does not run
   and answers 503 `revocation_pending` with `Retry-After: 1` and
@@ -1959,8 +1965,10 @@ How the wait of `waits_for_own_writes` works:
 It does not cover a row that another user created: that user's writes are
 not the caller's own. For such a row, give the second user the location of
 the create (way 1). The migration job of runtime v0.229.0 adds the index
-`authz_revocations_pending` on `authz_revocations (tenant_id, principal)`
-for the pending rows, which the read of the wait uses.
+`authz_revocations_pending` on `authz_revocations (tenant_id, principal,
+created_at DESC)` of the pending rows, which the read of the wait uses. Its
+step `authorization_index` builds it with `CREATE INDEX CONCURRENTLY`, so the
+build blocks no write.
 
 ### Waiter limits and the answer `revocation_pending`
 
@@ -2020,10 +2028,14 @@ Runtime v0.229.0 holds each change of runtime v0.228.0 and v0.227.0 too.
   `command.CommandSpec.WaitsForOwnWrites`, which the generated code fills, and
   new method `authz.Runtime.WaitForOwn` (ST-SUP-RP06-LC27). A command that
   does not declare it does not change.
-- The authorization migration adds the lookup index `authz_revocations_pending`
-  on `authz_revocations (tenant_id, principal) WHERE completed_at IS NULL`,
-  and its manifest names it (ST-SUP-RP06-LC23). The migration job makes it
-  once; a run with nothing to change takes no lock for it. See [See your own
+- The migration job adds the lookup index `authz_revocations_pending` on
+  `authz_revocations (tenant_id, principal, created_at DESC) WHERE
+  completed_at IS NULL AND parked = 0 AND discarded = 0`, and the manifest of
+  the authorization tables names it (ST-SUP-RP06-LC23). Its new step
+  `authorization_index` builds it with `CREATE INDEX CONCURRENTLY`, outside a
+  transaction, so the build blocks no write (`authz.BuildPendingIndex`). A
+  run with a valid index of that definition changes nothing; an index that a
+  failed build left invalid is dropped and built again by the next run. See [See your own
   earlier writes in a later
   command](#see-your-own-earlier-writes-in-a-later-command).
 

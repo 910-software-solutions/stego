@@ -10,6 +10,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 )
 
@@ -159,5 +161,120 @@ func TestAwaitOwnWrites(t *testing.T) {
 			t.Fatalf("an amend of u-8 answered %d %s, want 404", answer.Code, answer.Body)
 		}
 		<-hold
+	})
+
+	t.Run("ST-SUP-RP10-LC60-T04 A command that waits for its own writes holds no connection of the pool while it waits", func(t *testing.T) {
+		// The pool of the runtime has one connection, and no relay runs: the wait polls the pending write until the
+		// cap of 2 s, and a query of the pool during the wait gets the connection.
+		r := newRevocationEnv(t, 2*time.Second, 0)
+		h, _ := r.ownServe()
+		r.placed("u-7@t1", "ow6")
+		r.pool.SetMaxOpenConns(1)
+		t.Cleanup(func() { r.pool.SetMaxOpenConns(0) })
+		answers := make(chan int, 1)
+		go func() { answers <- r.amendHTTP(r.identity["u-7@t1"], h, "ow6").Code }()
+		time.Sleep(500 * time.Millisecond)
+		select {
+		case code := <-answers:
+			t.Fatalf("the amend answered %d before its wait of 2s ended", code)
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		var one int
+		if err := r.pool.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+			t.Fatalf("a query of the one-connection pool during the wait gave %v, want the connection", err)
+		}
+		if code := <-answers; code != http.StatusNotFound {
+			t.Fatalf("the amend after the wait answered %d, want 404", code)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC60-T05 A command whose read of the caller's pending writes fails does not run", func(t *testing.T) {
+		r := newRevocationEnv(t, 2*time.Second, 0)
+		ran := false
+		amend := r.command("amend", func(s *CommandSpec[testProbe]) {
+			s.Permission, s.Resource = "amend", &Resource{Type: "service", Service: "orders"}
+			s.WaitsForOwnWrites = true
+		}, r.orders)
+		spec := ServeSpec[*structpb.Struct, *structpb.Struct, testProbe]{
+			Command: amend, ResourceType: "service", SubjectType: "user", Status: http.StatusOK,
+			NewRequest:  func() *structpb.Struct { return &structpb.Struct{} },
+			NewResponse: func() *structpb.Struct { return &structpb.Struct{} },
+			Resource:    func(*structpb.Struct) string { return "" },
+			Fill: func(context.Context, *structpb.Struct, *Handle[testProbe]) (*structpb.Struct, error) {
+				ran = true
+				return structpb.NewStruct(map[string]any{"done": true})
+			},
+		}
+		h, err := Serve(r.rt, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rpc, err := ServeRPC(r.rt, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The command is allowed on the service with no wait; then the runtime role may no longer read the
+		// revocation records, so the read of the pending writes fails.
+		if answer := r.amendHTTP(r.identity["u-7@t1"], h, "ow7"); answer.Code != http.StatusOK || !ran {
+			t.Fatalf("the amend before the change answered %d (ran %v), want 200", answer.Code, ran)
+		}
+		ran = false
+		before := r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend'`)
+		if _, err := r.admin.ExecContext(r.ctx, "REVOKE SELECT ON authz.authz_revocations FROM "+r.roles[0]); err != nil {
+			t.Fatal(err)
+		}
+		answer := r.amendHTTP(r.identity["u-7@t1"], h, "ow7")
+		if answer.Code != http.StatusInternalServerError && answer.Code != http.StatusServiceUnavailable {
+			t.Fatalf("an amend whose read of the pending writes failed answered %d %s, want 500 or 503", answer.Code, answer.Body)
+		}
+		ctx, _ := r.rpcCall(r.identity["u-7@t1"])
+		if _, err := rpc(ctx, mustStruct(t, map[string]any{"order_id": "ow7"})); status.Code(err) != codes.Internal && status.Code(err) != codes.Unavailable {
+			t.Fatalf("a gRPC amend whose read of the pending writes failed gave %v, want Internal or Unavailable", err)
+		}
+		if ran || r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend'`) != before {
+			t.Fatalf("the amend ran (%v) or wrote an audit row after its read of the pending writes failed", ran)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC60-T06 A caller with the same subject from another issuer does not wait for the writes of the first", func(t *testing.T) {
+		r := newRevocationEnv(t, 2*time.Second, 0)
+		h, _ := r.ownServe()
+		r.placed("u-7@t1", "ow8")
+		// u-7 of t1, verified by a second issuer: the same sub and tenant claims, another principal.
+		key := authntest.NewKey(t, "k2")
+		set, err := authn.ParseKeys(authntest.Document(key.JWK()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifier, err := authn.New(authn.Settings{Issuer: "https://other.example", Audience: "orders", ProblemCode: "ORDERS",
+			Keys: set, TenantClaim: "tenant"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(verifier.Stop)
+		claims := authntest.Claims("https://other.example", "orders", "u-7", time.Now())
+		claims["tenant"] = "t1"
+		other, err := verifier.Authenticate(context.Background(), "Bearer "+authntest.Mint(t, authntest.Header("k2"), claims, key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := BindIdentity(other, "user"); err != nil || b.Tenant.ID() != "t1" ||
+			b.Principal.Subject().String() == r.bound("u-7@t1").Principal.Subject().String() {
+			t.Fatalf("the identity of the second issuer binds %v %v, want tenant t1 and another principal", b.Principal.Subject(), err)
+		}
+		start := time.Now()
+		if answer := r.amendHTTP(other, h, "ow8"); answer.Code != http.StatusNotFound {
+			t.Fatalf("an amend of u-7 of the second issuer answered %d %s, want 404", answer.Code, answer.Body)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("the amend of u-7 of the second issuer took %v: it waited for the write of u-7 of the first issuer", took)
+		}
+		// The first issuer's u-7 waits for its own write.
+		start = time.Now()
+		if answer := r.amendHTTP(r.identity["u-7@t1"], h, "ow8"); answer.Code != http.StatusNotFound || time.Since(start) < 1800*time.Millisecond {
+			t.Fatalf("the amend of u-7 of the first issuer answered %d after %v, want 404 after a wait of 2s", answer.Code, time.Since(start))
+		}
 	})
 }
