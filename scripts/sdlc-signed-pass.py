@@ -24,10 +24,11 @@ checks the signature offline. Security amendments A1 to A3 of the contract (4 De
 - A2: only the public keys of the pinned file count (--pinned: .github/sdlc-signers.json, read from the base of the
   change, never from the change). An entry counts only when its signer is one of the two named here (gateway and
   conveyor-batch), its key id is openbao:transit/sdlc-<signer>:v<n>, its algorithm is ed25519, its key is an
-  ed25519 public key, and it says revoked: false. A revoked key is refused for every attestation, whatever its
-  finished_at, since a leaked key can backdate. Cockpit's signers list (--signers) is a cross-check only: a pinned
-  key that Cockpit lists with another public key, or as revoked, is refused too; a key Cockpit lists that is not
-  pinned is named and never counts. Any other entry is ignored and named.
+  ed25519 public key, it is no placeholder, and it says revoked: false. A revoked key is refused for every
+  attestation, whatever its finished_at, since a leaked key can backdate. Cockpit's signers list (--signers) is a
+  cross-check only, as in the shared verifier: it can refuse a pinned key (not listed, not revoked: false, or listed
+  with another public key), and a key it lists that is not pinned is named and never counts. Any other entry is
+  ignored and named. The pinned file has the shared verifier's format (pinned-signers.json).
 - A3: the signer must match where the checks ran: the checks_run_in of the settings at the verified tree (cluster:
   conveyor-batch, workspace: gateway) and the checks_run_in of the statement, which must agree.
 
@@ -42,7 +43,7 @@ An attestation is a signed pass of the tree when:
   checks_run_in is the settings', and the signer is the one of that checks_run_in (A3); its scope is batch, or local
   with one work item and no batch;
 - its outcome is pass, its settings_digest is sha256:<sha256 of the settings file's bytes>, every check of the
-  settings file has a result pass in it and no check failed, it names the agent that ran it, and every work item it
+  settings file has a result pass in it, or is optional and listed under skipped, none is both, no check failed, it names the agent that ran it, and every work item it
   names is a full work item id.
 
 verify prints the pass it found and exits 0, or prints one line per attestation saying why it is no pass and exits
@@ -157,7 +158,7 @@ def read_json(path, what):
 
 
 def settings_of(path):
-    """The settings' digest, the ids of their checks and their checks_run_in."""
+    """The settings' digest, the ids of their checks with whether each is optional, and their checks_run_in."""
     try:
         data = Path(path).read_bytes()
         settings = yaml.safe_load(data)
@@ -168,7 +169,10 @@ def settings_of(path):
         raise Unusable(f"settings {path} have no checks with ids")
     if settings.get("checks_run_in") not in SIGNER_OF:
         raise Unusable(f"settings {path} have no checks_run_in of {', '.join(SIGNER_OF)}")
-    return "sha256:" + hashlib.sha256(data).hexdigest(), [str(c["id"]) for c in checks], settings["checks_run_in"]
+    if not all(isinstance(c.get("optional", False), bool) for c in checks):
+        raise Unusable(f"settings {path} have an optional that is not true or false")
+    return ("sha256:" + hashlib.sha256(data).hexdigest(), {str(c["id"]): c.get("optional", False) for c in checks},
+            settings["checks_run_in"])
 
 
 def when(text):
@@ -202,6 +206,10 @@ def keys_of(document, what="pinned"):
         if entry.get("alg") != "ed25519" or raw is None:
             ignored.append(f"key {keyid} is not an ed25519 key")
             continue
+        if entry.get("placeholder") is not False and "placeholder" in entry or "PLACEHOLDER" in str(
+                entry.get("public_key_pem")):
+            ignored.append(f"key {keyid} is a placeholder, so nothing it signs counts")
+            continue
         if not isinstance(entry.get("revoked"), bool):
             ignored.append(f"key {keyid} does not say whether it is revoked")
             continue
@@ -228,14 +236,19 @@ def cross_checked(keys, revoked, document):
     if not isinstance(entries, list):
         raise Unusable("Cockpit's signers list has no list of signers")
     keys, revoked, notes = dict(keys), set(revoked), []
+    listed = {entry.get("keyid") for entry in entries if isinstance(entry, dict)}
+    for keyid in [k for k in keys if k not in listed]:
+        notes.append(f"Cockpit does not list pinned key {keyid}; it is refused")
+        revoked.add(keyid)
+        del keys[keyid]
     for entry in entries:
         keyid = entry.get("keyid") if isinstance(entry, dict) else None
         if not isinstance(keyid, str):
             continue
         if keyid not in keys and keyid not in revoked:
             notes.append(f"Cockpit lists key {keyid}, which is not pinned; it does not count")
-        elif keyid in keys and entry.get("revoked") is True:
-            notes.append(f"Cockpit lists pinned key {keyid} as revoked; it is refused")
+        elif keyid in keys and entry.get("revoked") is not False:
+            notes.append(f"Cockpit lists pinned key {keyid} as revoked, or does not say it is not; it is refused")
             revoked.add(keyid)
             del keys[keyid]
         elif keyid in keys and ed25519_key(entry.get("public_key_pem")) != keys[keyid]["der"][len(ED25519_PREFIX):]:
@@ -325,7 +338,7 @@ def statement_fault(statement, key, repo, tree, digest, check_ids, run_in):
         return f"it is for repository {statement.get('repo')}, not {repo}"
     if statement.get("tree") != tree:
         return f"it is for tree {statement.get('tree')}, not {tree}"
-    if statement.get("signer") != key["signer"]:
+    if statement.get("signer") not in (key["signer"], "sdlc-" + key["signer"]):
         return f"its statement names signer {statement.get('signer')}, but key {key['keyid']} signed it"
     finished = when(statement.get("finished_at"))
     if finished is None or finished < key["from"] or key["to"] is not None and finished >= key["to"]:
@@ -358,7 +371,13 @@ def statement_fault(statement, key, repo, tree, digest, check_ids, run_in):
     failed = [str(c.get("id")) for c in checks if c.get("result") != "pass"]
     if failed:
         return f"checks {', '.join(failed)} did not pass"
-    missing = [i for i in check_ids if i not in {c.get("id") for c in checks}]
+    skipped = statement.get("skipped") or []
+    if not isinstance(skipped, list) or not all(isinstance(c, dict) for c in skipped):
+        return "its skipped checks are not a list"
+    passed, skipped = {c.get("id") for c in checks}, {c.get("id") for c in skipped}
+    if passed & skipped:
+        return f"checks {', '.join(sorted(map(str, passed & skipped)))} are both passed and skipped"
+    missing = [i for i, optional in check_ids.items() if i not in passed and not (optional and i in skipped)]
     if missing:
         return f"checks {', '.join(missing)} of the settings have no result"
     return None
@@ -413,7 +432,7 @@ def main(argv, environ=None):
     verifying.add_argument("--settings", required=True)
     verifying.add_argument("--report")
     verifying.add_argument("--pinned", required=True, help="the pinned public keys, read from the base")
-    verifying.add_argument("--signers", help="Cockpit's signers list, a cross-check only")
+    verifying.add_argument("--signers", required=True, help="Cockpit's signers list, a cross-check only")
     for command in (fetching, verifying):
         command.add_argument("--repo", required=True)
         command.add_argument("--tree", required=True)

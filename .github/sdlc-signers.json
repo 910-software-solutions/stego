@@ -1,4 +1,25 @@
 {
-  "about": "Pinned public keys of the work item lifecycle's signers (Cockpit's attestation contract, security amendment A2). Only these keys verify a signed pass; Cockpit's GET /v1/sdlc/signers is a cross-check only. Entry: {signer: gateway|conveyor-batch, keyid: openbao:transit/sdlc-<signer>:v<n>, alg: ed25519, public_key_pem, valid_from, valid_to, revoked: true|false}. A change here is a safety-valve change; empty until John creates the transit key sdlc-conveyor-batch.",
-  "signers": []
+  "comment": "The only keys the signed-pass check trusts (attestation.md A2). PLACEHOLDERS: the OpenBao transit keys sdlc-gateway and sdlc-conveyor-batch do not exist yet. Until a founder-reviewed change puts the real public keys here and sets placeholder to false, no attestation can pass. Changing this file is a safety-valve change.",
+  "signers": [
+    {
+      "keyid": "openbao:transit/sdlc-gateway:v1",
+      "signer": "gateway",
+      "alg": "ed25519",
+      "placeholder": true,
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nPLACEHOLDER-sdlc-gateway-v1\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-04T00:00:00Z",
+      "valid_to": null,
+      "revoked": false
+    },
+    {
+      "keyid": "openbao:transit/sdlc-conveyor-batch:v1",
+      "signer": "conveyor-batch",
+      "alg": "ed25519",
+      "placeholder": true,
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nPLACEHOLDER-sdlc-conveyor-batch-v1\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-04T00:00:00Z",
+      "valid_to": null,
+      "revoked": false
+    }
+  ]
 }

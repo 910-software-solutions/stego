@@ -165,6 +165,31 @@ class GoodPass(unittest.TestCase):
                 self.assertTrue(fixture.verify()["signed_pass"])
 
 
+class OptionalAndSpelling(unittest.TestCase):
+    def test_optional_check_listed_as_skipped_and_sdlc_signer_spelling(self):
+        with self.subTest("ST-ASR-UC02-R10-T01 a verified signed pass of the exact tree is accepted: an optional"
+                          " check listed as skipped, the signer spelled sdlc-conveyor-batch"):
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Fixture(folder)
+                fixture.settings.write_text(SETTINGS + "  - id: design\n    run: make design\n    optional: true\n")
+                fixture.digest = "sha256:" + hashlib.sha256(fixture.settings.read_bytes()).hexdigest()
+                keyid = fixture.key("conveyor-batch")
+                fixture.attest(keyid, name="both", skipped=[{"id": "design", "reason": "needs docker"}],
+                               checks=[{"id": "build", "result": "pass"}, {"id": "unit", "result": "pass"},
+                                       {"id": "design", "result": "pass"}])
+                fixture.attest(keyid, name="required-skipped", skipped=[{"id": "unit", "reason": "x"}],
+                               checks=[{"id": "build", "result": "pass"}])
+                fixture.attest(keyid, name="skipped", signer="sdlc-conveyor-batch",
+                               skipped=[{"id": "design", "reason": "needs docker"}])
+                verdict = fixture.verify()
+                self.assertTrue(verdict["signed_pass"], verdict)
+                self.assertEqual(verdict["attestation"]["id"], "skipped")
+                fixture.attestations = fixture.attestations[:2]
+                self.assertEqual(fixture.verify()["problems"], [
+                    "attestation both is no signed pass: checks design are both passed and skipped",
+                    "attestation required-skipped is no signed pass: checks unit, design of the settings have no result"])
+
+
 class BadSignature(unittest.TestCase):
     def test_bad_or_unknown_signature_is_refused(self):
         with self.subTest("ST-ASR-UC02-R10-T02 a bad signature or a key that is not pinned is refused"):
@@ -314,6 +339,7 @@ class MissingAttestation(unittest.TestCase):
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = signedpass.main(["verify", "--repo", REPO, "--tree", TREE, "--settings",
                                             str(fixture.settings), "--pinned", str(fixture.folder / "signers.json"),
+                                            "--signers", str(fixture.folder / "cockpit.json"),
                                             "--attestations", str(fixture.folder / "attestations.json")])
                 self.assertEqual(code, 2)
                 self.assertIn("cannot be read", err.getvalue())
@@ -530,13 +556,39 @@ class PinnedKeys(unittest.TestCase):
                               " not count", verdict["ignored_keys"])
                 self.assertIn("Cockpit lists pinned key openbao:transit/sdlc-conveyor-batch:v2 with another public"
                               " key; it is refused", verdict["ignored_keys"])
-                self.assertIn("Cockpit lists pinned key openbao:transit/sdlc-conveyor-batch:v3 as revoked; it is"
-                              " refused", verdict["ignored_keys"])
+                self.assertIn("Cockpit lists pinned key openbao:transit/sdlc-conveyor-batch:v3 as revoked, or does not"
+                              " say it is not; it is refused", verdict["ignored_keys"])
                 self.assertIn("key openbao:transit/sdlc-conveyor-batch:v5 does not say whether it is revoked",
                               verdict["ignored_keys"])
                 fixture.attestations = []
                 fixture.attest(pinned)
                 self.assertTrue(fixture.verify()["signed_pass"])
+
+
+class PlaceholderAndUnlisted(unittest.TestCase):
+    def test_placeholder_and_key_cockpit_does_not_list_are_refused(self):
+        with self.subTest("ST-ASR-UC02-R10-T09 only pinned keys count, and Cockpit's signers list is a cross-check"
+                          " only: a placeholder, a key Cockpit does not list, Cockpit's entry without revoked"):
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Fixture(folder)
+                first = fixture.key("conveyor-batch", 1)
+                second = fixture.key("conveyor-batch", 2)
+                third = fixture.key("conveyor-batch", 3)
+                fixture.signers[0]["placeholder"] = True
+                fixture.cockpit = [dict(fixture.signers[0]), dict(fixture.signers[2])]
+                del fixture.cockpit[1]["revoked"]
+                fixture.attest(first, name="placeholder")
+                fixture.attest(second, name="unlisted")
+                fixture.attest(third, name="no-revoked")
+                verdict = fixture.verify()
+                self.assertFalse(verdict["signed_pass"])
+                self.assertIn(f"key {first} is a placeholder, so nothing it signs counts", verdict["ignored_keys"])
+                self.assertIn(f"Cockpit does not list pinned key {second}; it is refused", verdict["ignored_keys"])
+                self.assertIn(f"Cockpit lists pinned key {third} as revoked, or does not say it is not; it is"
+                              " refused", verdict["ignored_keys"])
+                self.assertEqual(len(verdict["problems"]), 3)
+            pinned = json.loads((ROOT / ".github/sdlc-signers.json").read_text(encoding="utf-8"))
+            self.assertEqual(signedpass.keys_of(pinned)[0], {})
 
 
 class RevokedKey(unittest.TestCase):

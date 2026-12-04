@@ -239,7 +239,8 @@ class Workflow(unittest.TestCase):
             self.assertIn("scripts/sdlc-signed-pass.py verify", run)
             self.assertIn("scripts/sdlc-nightly.py compare", run)
             settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text(encoding="utf-8"))
-            self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml"})
+            self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml", "job": "compare"})
+            self.assertEqual(jobs["compare"]["name"], "compare")
 
 
 if __name__ == "__main__":
