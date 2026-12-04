@@ -1921,9 +1921,11 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
-### Release notes for runtime v0.228.0
+### Release notes for runtime v0.231.0
 
-Runtime v0.228.0 holds each change of runtime v0.227.0 too. It fixes the
+Runtime v0.231.0 holds each change of runtime v0.227.0 too. Runtime v0.228.0
+was tagged from a head whose CI failed (a test import cycle) and v0.231.0
+replaces it: use v0.231.0, not v0.228.0. It fixes the
 production outage of 2026-12-04, in which a stalled database took all the
 connections of the runtime role.
 
