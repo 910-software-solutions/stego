@@ -22,8 +22,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/go/bin:/opt/node/bin:/usr/local/bin:/usr/bin:/bin \
     GOTOOLCHAIN=local \
     GOFLAGS=-modcacherw \
-    STEGO_TEST_PINNED_GO=/opt/go/bin/go \
-    HOME=/home/ci
+    STEGO_TEST_PINNED_GO=/opt/go/bin/go
 
 # git for the work item check and the module and Lathe checkouts; gcc and libc6-dev for go test -race (cgo); python3
 # with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads.
@@ -33,11 +32,14 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py /opt/stego-ci/
+# The build steps run as root with HOME=/root. Each go command writes its telemetry under XDG_CONFIG_HOME, so the steps
+# point that at a folder under /tmp and remove it: no build leftover stays in the image (run 47370705001).
 RUN python3 -B /opt/stego-ci/prepare-compiler-toolchain.py --download --output /opt/go-sdk \
  && mv /opt/go-sdk/go /opt/go \
  && rm -rf /opt/go-sdk /opt/stego-ci \
  && chmod -R a+rX /opt/go \
- && /opt/go/bin/go version
+ && XDG_CONFIG_HOME=/tmp/build-config /opt/go/bin/go version \
+ && rm -rf /tmp/build-config
 
 RUN curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
       --output /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
@@ -47,18 +49,21 @@ RUN curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
  && rm /tmp/node.tar.xz \
  && node --version
 
-RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
+RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache XDG_CONFIG_HOME=/tmp/build-config \
       go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" \
- && rm -rf /tmp/gopath /tmp/gocache \
- && govulncheck -version
+ && XDG_CONFIG_HOME=/tmp/build-config govulncheck -version \
+ && rm -rf /tmp/gopath /tmp/gocache /tmp/build-config
 
 # An unprivileged user; the Job may also run as any other uid, so HOME is writable by all. The base image's useradd is
 # in /usr/sbin, which this image's PATH leaves out (run 47365194508: "useradd: not found"); the entries are written
 # directly instead, with no dependency on the shadow tools.
+# HOME is set only here, so no earlier step wrote into it; anything that did is removed all the same.
 RUN echo 'ci:x:10001:10001:STEGO CI:/home/ci:/bin/bash' >> /etc/passwd \
  && echo 'ci:x:10001:' >> /etc/group \
- && mkdir -m 1777 /home/ci \
- && chown 10001:10001 /home/ci \
+ && mkdir -p /home/ci \
+ && find /home/ci -mindepth 1 -delete \
+ && chown -R 10001:10001 /home/ci \
  && chmod 1777 /home/ci
+ENV HOME=/home/ci
 USER 10001
 WORKDIR /home/ci
