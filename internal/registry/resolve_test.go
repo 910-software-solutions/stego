@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
-	"slices"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
