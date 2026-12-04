@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/cancel"
 )
 
 // Each running process of a release reports itself in the database, so that the contract step of a schema change
@@ -124,7 +126,26 @@ type Beat struct {
 	// first reads the catalog, and calls the function only when it is there, so a database where no step has made
 	// it logs no error in PostgreSQL (walkthrough 3, item 5).
 	made bool
+	// call is the last call of the reports on the database, or nil: a report or the Stop starts no call while it has
+	// not returned, so the reports hold at most one connection of the pool (the ERP outage of 2026-12-04, a stalled
+	// report took a new connection at each interval until the role had none left).
+	call *beatCall
 }
+
+// beatCall is one call of the reports on one connection of the pool: done closes when the connection is back in the
+// pool, after the database answered; limit closes when the call passed its time limit, and from then the call asks
+// the server to cancel its statement, again each interval, until the server answers.
+type beatCall struct {
+	done, limit chan struct{}
+	made        bool
+	err         error
+}
+
+// errInFlight is the error of a report or a Stop while the last call of the reports has not returned.
+var errInFlight = errors.New("lease: the last call of the release reports has not returned")
+
+// errCallLimit is the error of a call that passed its time limit; the call goes on until the server answers.
+var errCallLimit = errors.New("lease: the call of the release reports passed its time limit")
 
 // beatMade reads the catalog for the two functions of the release reports by their exact signatures, so an overload
 // of either name neither stops nor starts the reports (security review of PR #354, L1). It reads pg_proc and
@@ -136,16 +157,14 @@ const beatMade = `SELECT pg_catalog.count(DISTINCT p.proname) OPERATOR(pg_catalo
   (p.proname OPERATOR(pg_catalog.=) 'release_beat' AND p.proargtypes::pg_catalog.text OPERATOR(pg_catalog.=) '25 25 25 23')
   OR (p.proname OPERATOR(pg_catalog.=) 'release_stop' AND p.proargtypes::pg_catalog.text OPERATOR(pg_catalog.=) '25'))`
 
-// ready reports whether the functions of the reports are there. It reads the catalog only until it has seen them
-// once, because no step removes them.
-func (b *Beat) ready(ctx context.Context) (bool, error) {
-	if b.made {
+// ready reports on conn whether the functions of the reports are there. It reads the catalog only until it has seen
+// them once (made), because no step removes them.
+func ready(ctx context.Context, conn *sql.Conn, made bool) (bool, error) {
+	if made {
 		return true, nil
 	}
-	if err := b.db.QueryRowContext(ctx, beatMade).Scan(&b.made); err != nil {
-		return false, err
-	}
-	return b.made, nil
+	err := conn.QueryRowContext(ctx, beatMade).Scan(&made)
+	return made, err
 }
 
 // StartBeat reports the process as the release release, with the label version (STEGO_SERVICE_VERSION), on db, the
@@ -155,6 +174,11 @@ func (b *Beat) ready(ctx context.Context) (bool, error) {
 // report never stops the process, and the first one does when the catalog shows the function and its call fails, so
 // the process restarts and serves no write unreported (security re-review of PR #443, N2). On a database where no step has made the function the report reads only the catalog, so
 // PostgreSQL logs no error, and logs at the debug level only; once the catalog shows the function, it calls it. The label keeps its printable ASCII characters, at most 64.
+// Each call of the reports runs on one connection of the pool and is never left while the server has not answered:
+// at its time limit of one interval the call asks the server to cancel its statement, again each interval, and keeps
+// its connection until the server answers; a report that is due while the last call has not returned starts no call
+// and counts as failed. So the reports hold at most one connection of the pool, also while the database stalls
+// (ST-SUP-RP09-LC14, the ERP outage of 2026-12-04).
 func StartBeat(ctx context.Context, db *sql.DB, release, version string) (*Beat, error) {
 	return startBeat(ctx, db, release, version, ReleaseEvery)
 }
@@ -189,20 +213,174 @@ func label(version string) string {
 	return b.String()
 }
 
+// returned tells whether the last call of the reports has returned, or there was none.
+func (b *Beat) returned() bool {
+	if b.call == nil {
+		return true
+	}
+	select {
+	case <-b.call.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseCancels is how many intervals after its limit a call that the server has not answered sends cancel
+// requests before it closes its socket: ReleaseWindow less one, so the reports stall at most one window on a
+// connection that is dead, as a half-open one after a failover, and leave at most one backend behind each
+// ReleaseWindow intervals while the database stalls (security review sec-108, M1).
+const releaseCancels = ReleaseWindow - 1
+
+// do runs run as one call of the reports, on one connection of the pool, and waits for it at most limit. The call
+// gets the catalog state made and gives it back. At the limit do returns errCallLimit, and the call asks the server
+// to cancel its statement, again each interval, and keeps the connection until the server answers, so no backend of
+// the call is left behind a closed connection; when the server has not answered releaseCancels intervals after the
+// limit, the call closes its socket, or stops its wait for a connection, and ends. While the last call has not
+// returned, do starts no call and gives errInFlight. The caller is the one goroutine of the reports at a time: the
+// start, then run, then Stop.
+func (b *Beat) do(parent context.Context, limit time.Duration, run func(ctx context.Context, conn *sql.Conn, made bool) (bool, error)) (bool, error) {
+	if !b.returned() {
+		return b.made, errInFlight
+	}
+	c := &beatCall{done: make(chan struct{}), limit: make(chan struct{})}
+	b.call = c
+	go b.calling(context.WithoutCancel(parent), c, b.made, run)
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-c.done:
+		return c.made, c.err
+	case <-timer.C:
+		close(c.limit)
+		return b.made, errCallLimit
+	}
+}
+
+// callSession is the session of a call as its watch (watchCall) sees it: the cancel request and the close of its
+// socket once the call has its connection, and whether the watch gave the call up.
+type callSession struct {
+	mu          sync.Mutex
+	cancel      func(ctx context.Context) error
+	closeSocket func() error
+	abandoned   bool
+}
+
+// set gives the session its connection's functions, and false when the watch gave the call up already.
+func (s *callSession) set(cancel func(ctx context.Context) error, closeSocket func() error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel, s.closeSocket = cancel, closeSocket
+	return !s.abandoned
+}
+
+// calling is the goroutine of the call c: it takes one connection of the pool and runs run, with a context that ends
+// only when the call is given up, and gives the connection back when the server answered. Its watch (watchCall) sends
+// the cancel requests after the limit and gives the call up after releaseCancels more intervals. The goroutine waits
+// for the watch before it gives the connection back, and the pool closes the connection of a call that passed its
+// limit, so no cancel request of the call reaches a later statement on that backend (security review sec-108, L1).
+func (b *Beat) calling(ctx context.Context, c *beatCall, made bool, run func(ctx context.Context, conn *sql.Conn, made bool) (bool, error)) {
+	defer close(c.done)
+	c.made = made
+	// The wait for a connection ends only when the call is given up: the pool checks an idle connection with a ping
+	// before it gives it, and a ping left at a limit closes that connection and leaves its backend behind, as a call
+	// would.
+	take, giveUp := context.WithCancel(ctx)
+	defer giveUp()
+	session := &callSession{}
+	returned, watched := make(chan struct{}), make(chan bool, 1)
+	go func() { watched <- b.watchCall(c, session, returned, giveUp) }()
+	conn, err := b.db.Conn(take)
+	if err != nil {
+		close(returned)
+		<-watched
+		c.err = err
+		return
+	}
+	defer conn.Close()
+	if !session.set(cancel.Canceler(conn)) {
+		close(returned)
+		<-watched
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		c.err = errCallLimit
+		return
+	}
+	c.made, c.err = run(ctx, conn, made)
+	close(returned)
+	sent := <-watched
+	select {
+	case <-c.limit:
+		sent = true
+	default:
+	}
+	if sent {
+		// A cancel request of this call can still reach its backend and would cancel a later statement there: the
+		// pool closes the connection, whose backend has answered and so ends.
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+}
+
+// watchCall watches the call c until it returned: once the call passed its limit it sends the server a cancel
+// request through the session, again each interval; when the server has not answered releaseCancels intervals after
+// the limit, it stops the wait for a connection (giveUp) and closes the socket of the session, which ends the call
+// with an error. It reports whether it sent a cancel request or closed the socket. A cancel request opens no session,
+// so it counts against no connection limit; one that arrives between two statements of the call cancels nothing, and
+// the next one cancels the later statement.
+func (b *Beat) watchCall(c *beatCall, session *callSession, returned <-chan struct{}, giveUp context.CancelFunc) bool {
+	select {
+	case <-returned:
+		return false
+	case <-c.limit:
+	}
+	sent := false
+	ticker := time.NewTicker(b.every)
+	defer ticker.Stop()
+	for n := 0; ; n++ {
+		if n >= releaseCancels {
+			session.mu.Lock()
+			session.abandoned = true
+			closeSocket := session.closeSocket
+			session.mu.Unlock()
+			giveUp()
+			if closeSocket != nil {
+				_ = closeSocket()
+			}
+			return true
+		}
+		session.mu.Lock()
+		cancel := session.cancel
+		session.mu.Unlock()
+		if cancel != nil {
+			ctx, done := context.WithTimeout(context.Background(), b.every)
+			_ = cancel(ctx)
+			done()
+			sent = true
+		}
+		select {
+		case <-returned:
+			return sent
+		case <-ticker.C:
+		}
+	}
+}
+
 // beat writes one report under a time limit of one interval. It gives the error of a report that failed while the
 // catalog shows the function, and nil when no step has made the function yet.
 func (b *Beat) beat(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), b.every)
-	defer cancel()
-	made, err := b.ready(ctx)
+	made, err := b.do(parent, b.every, func(ctx context.Context, conn *sql.Conn, made bool) (bool, error) {
+		made, err := ready(ctx, conn, made)
+		if err != nil || !made {
+			return made, err
+		}
+		_, err = conn.ExecContext(ctx, "SELECT stego_schema.release_beat($1, $2, $3, $4)", b.holder, b.release, b.version, int(b.every/time.Millisecond))
+		return made, err
+	})
+	b.made = made
 	if err == nil && !made {
 		// No step has made the function yet: the database has had no rename at expand, and no contract step reads
 		// the reports. The report is a quiet no-op until a step makes it.
 		slog.Debug("lease: the release report has no function yet", otel.SlogEventKey, "lease.release_report.pending", "release", b.release)
 		return nil
-	}
-	if err == nil {
-		_, err = b.db.ExecContext(ctx, "SELECT stego_schema.release_beat($1, $2, $3, $4)", b.holder, b.release, b.version, int(b.every/time.Millisecond))
 	}
 	var state interface{ SQLState() string }
 	switch {
@@ -241,22 +419,34 @@ func (b *Beat) run() {
 func (b *Beat) Holder() string { return b.holder }
 
 // Stop ends the reports and deletes the report of the process, so that a contract step need not wait for the
-// report to age. It runs once; a second call does nothing.
+// report to age. It runs once; a second call does nothing. It waits at most one interval for the last call of the
+// reports to return, and then deletes the report under the same rules as a report, so it too holds at most one
+// connection; when that call has not returned, it deletes nothing and gives an error, and the report ages.
 func (b *Beat) Stop(ctx context.Context) error {
 	var err error
 	b.once.Do(func() {
 		close(b.stop)
 		<-b.done
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.every)
-		defer cancel()
-		made, stopErr := b.ready(ctx)
-		if stopErr == nil && !made {
-			// With no function there is no report to delete.
-			return
+		limit := time.NewTimer(b.every)
+		defer limit.Stop()
+		if b.call != nil {
+			select {
+			case <-b.call.done:
+			case <-limit.C:
+				err = errors.New("lease: the delete of the release report failed")
+				return
+			}
 		}
-		if stopErr == nil {
-			_, stopErr = b.db.ExecContext(ctx, "SELECT stego_schema.release_stop($1)", b.holder)
-		}
+		made, stopErr := b.do(ctx, b.every, func(ctx context.Context, conn *sql.Conn, made bool) (bool, error) {
+			made, err := ready(ctx, conn, made)
+			if err != nil || !made {
+				// With no function there is no report to delete.
+				return made, err
+			}
+			_, err = conn.ExecContext(ctx, "SELECT stego_schema.release_stop($1)", b.holder)
+			return made, err
+		})
+		b.made = made
 		if stopErr != nil {
 			err = errors.New("lease: the delete of the release report failed")
 		}

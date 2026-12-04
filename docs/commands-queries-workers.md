@@ -131,6 +131,7 @@ commands:
         entity: StockItem
         filter:
           - {field: warehouse_id, op: equals, param: warehouse_id}
+    waits_for_own_writes: true
   - name: grant-clerk
     writes: [Warehouse]
     resource_type: warehouse
@@ -420,6 +421,7 @@ commands:
 | `relationships_written` | The SpiceDB relations that the fill can write, as `resource_type#relation`. Optional. |
 | `retry_on_conflict` | How many times the runtime runs the fill again after a write conflict: 0 to 3. The default is 0. |
 | `lock_timeout` | How long a statement waits for a row lock: from `100ms` to `10s`. The default is `2s`. |
+| `waits_for_own_writes` | `true` makes the command wait, before its decision, until the relay wrote the relationships of the caller's own earlier writes. The default is `false`. See [See your own earlier writes in a later command](#see-your-own-earlier-writes-in-a-later-command). Optional. |
 
 ### The route and the resource member
 
@@ -756,7 +758,7 @@ if err != nil {
 - A `Get` of a child entity, which has no resource type of its own, decides
   the read permission of each parent entity with a resource type on the row
   that the child refers to, as the caller, whether the command reads or
-  writes the child (from runtime v0.230.0). A child row whose parent the
+  writes the child (from runtime v0.236.0). A child row whose parent the
   caller may not read is not found, and a missing child row takes the same
   decision. A parent whose read is `public` takes no decision. A locked read
   of a child decides on its loaded parent rows as before, not the read
@@ -1892,6 +1894,108 @@ is true in the same tenant only. Give the location only to users who may know
 when the create completed.
 This is the recommendation (a) of the open question ST-SUP-Q206.
 
+### See your own earlier writes in a later command
+
+Until the relay writes the relationships of a new row to SpiceDB, often for
+less than one second, the row has no viewers. A command, a query and a
+worker then decide the row as denied, also for the user who created it:
+
+- A list leaves the row out, and tells nothing about it.
+- A read, a `Get` in a fill, or a command on the row gives 404 `not_found`.
+
+This is on purpose. SpiceDB holds no relationship of the row yet, so no
+consistency option can show it, and a pending relationship can also take
+access away. Thus a row is never shown before its relationships exist. Only
+a consuming worker is told: it gets the retryable outcome `relations_pending`
+(ST-SUP-RP10-LC17). A command is not told, and it does not answer 503 for a
+hidden row (decision ST-SUP-Q256).
+
+This can surprise a flow of two commands. For example, the first move of a
+lead creates a hand-off activity, and the next move lists the open activities
+of the lead to close them. Inside the relay lag, the list does not hold the
+new activity.
+
+You have two ways to see the row:
+
+1. **The client sends the revocation.** Each write answers
+   `Authz-Revocation: pending` and `Authz-Revocation-Location`. Send that
+   location in `Authz-Revocation-After` of the next request, with
+   `Prefer: wait=N` if needed. The request waits for the revocation before it
+   decides (see [Write a child at once after its
+   parent](#write-a-child-at-once-after-its-parent)). This works for any
+   user of the tenant who has the location (see [Act at once on a row that
+   another user created](#act-at-once-on-a-row-that-another-user-created)).
+2. **The command waits for the caller's own writes.** From runtime v0.235.0
+   (command 1.35.0), declare `waits_for_own_writes: true` on the command, as
+   `place-order` of the example service does. Its list `stock-of-warehouse`
+   then holds each stock item that the same clerk created just before:
+
+   <!-- excerpt -->
+   ```yaml
+     - name: place-order
+       writes: [Order, StockItem]
+       reads: [Warehouse]
+       resource_type: order
+       permission: edit
+       resource_member: order_id
+       fill: place-order
+       route: POST /orders/{order_id}/place
+       effects:
+         - {name: fulfill, destination: fulfillment}
+       refusals:
+         - {name: short_stock, code: stock.short, status: 409}
+         - {name: not_draft, code: order.not_draft, status: 409}
+       lists:
+         - name: stock-of-warehouse
+           entity: StockItem
+           filter:
+             - {field: warehouse_id, op: equals, param: warehouse_id}
+       waits_for_own_writes: true
+   ```
+
+   Before the decision, the command reads the revocations of the caller's own
+   writes in its tenant that are still pending, and waits for them, as if the
+   request had sent each of them in `Authz-Revocation-After`. It needs no
+   header, so a browser page or a script gets the guarantee with no change.
+   After the wait, the command sees each row that the same caller created.
+
+How the wait of `waits_for_own_writes` works:
+
+- It waits only for revocations that the same caller (principal) made in the
+  same tenant, made within the wait cap (10 seconds) before the request, that
+  are not complete, and that have no parked and no discarded tuple. It waits
+  for at most 16 of them, the newest first.
+- It waits at most the wait cap in all, and at most half the time that the
+  deadline of the request leaves. A revocation that is still pending at the
+  end of the wait does not fail the command: the command then decides as it
+  does with no wait. A caller with no pending write does not wait.
+- A request that also sends `Authz-Revocation-After` waits for that
+  revocation first, and then for its own writes. Each wait can take up to the
+  wait cap, so the request can wait up to twice the wait cap (20 seconds).
+  With a deadline, the first wait takes at most half of the time that is
+  left, and the second at most half of the rest: at most three quarters of
+  the deadline in all.
+- It holds no database connection while it waits, and it uses the waiter
+  limits. Over a limit with a write still pending, the command does not run
+  and answers 503 `revocation_pending` with `Retry-After: 1` and
+  `Authz-Revocation: pending`, or `Unavailable` over gRPC (see [Waiter limits
+  and the answer `revocation_pending`](#waiter-limits-and-the-answer-revocation_pending)).
+- It sends no `Authz-Revocation` from the wait: that header names the
+  revocation of the command's own write.
+- It gives the command only time. Each decision after the wait is the
+  caller's own, so the command reads nothing that the caller may not read.
+  A pending write that takes access away is waited for too.
+- It costs time only while the caller has pending writes: up to the relay
+  lag, usually less than one second.
+
+It does not cover a row that another user created: that user's writes are
+not the caller's own. For such a row, give the second user the location of
+the create (way 1). The migration job of runtime v0.235.0 adds the index
+`authz_revocations_pending` on `authz_revocations (tenant_id, principal,
+created_at DESC)` of the pending rows, which the read of the wait uses. Its
+step `authorization_index` builds it with `CREATE INDEX CONCURRENTLY`, so the
+build blocks no write.
+
 ### Waiter limits and the answer `revocation_pending`
 
 A request that sends `Authz-Revocation-After` waits in the service, and the
@@ -1938,9 +2042,9 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
-### Release notes for runtime v0.230.0
+### Release notes for runtime v0.236.0
 
-Runtime v0.230.0 holds each change of runtime v0.227.0 too.
+Runtime v0.236.0 holds each change of runtime v0.235.0 too.
 
 - Behaviour change: a command's `Get` (no lock) of a row of a child entity
   decides the read permission of each parent entity with a resource type on
@@ -1964,6 +2068,59 @@ Runtime v0.230.0 holds each change of runtime v0.227.0 too.
 - The start's refusal of a ledger row with another digest names the migration
   and no digest, as the refusal of a migration of a later release does
   (security review sec-95).
+
+### Release notes for runtime v0.235.0
+
+Runtime v0.235.0 holds each change of runtime v0.234.0 too.
+
+- A command can declare `waits_for_own_writes: true` (command 1.35.0). Then
+  `Serve` and `ServeRPC` wait, before the decision, for the pending
+  revocations of the caller's own writes in its tenant, so the command sees
+  each row that the caller wrote in an earlier command (ST-SUP-RP10-LC60,
+  ST-SUP-RC32-OC32, decision ST-SUP-Q256 (a)). New field
+  `command.CommandSpec.WaitsForOwnWrites`, which the generated code fills, and
+  new method `authz.Runtime.WaitForOwn` (ST-SUP-RP06-LC27). A command that
+  does not declare it does not change.
+- The migration job adds the lookup index `authz_revocations_pending` on
+  `authz_revocations (tenant_id, principal, created_at DESC) WHERE
+  completed_at IS NULL AND parked = 0 AND discarded = 0`, and the manifest of
+  the authorization tables names it (ST-SUP-RP06-LC23). Its new step
+  `authorization_index` builds it with `CREATE INDEX CONCURRENTLY`, outside a
+  transaction, so the build blocks no write (`authz.BuildPendingIndex`). A
+  run with a valid index of that definition changes nothing; an index that a
+  failed build left invalid is dropped and built again by the next run. See [See your own
+  earlier writes in a later
+  command](#see-your-own-earlier-writes-in-a-later-command).
+
+### Release notes for runtime v0.234.0
+
+Runtime v0.234.0 holds each change of runtime v0.227.0 too. Runtime v0.228.0
+and v0.231.0 were tagged from heads whose CI failed (a test import cycle, then
+an API check) and v0.234.0 replaces both: use v0.234.0. It fixes the
+production outage of 2026-12-04, in which a stalled database took all the
+connections of the runtime role.
+
+- The release report of a process (`lease.StartBeat`, ST-SUP-RP09-LC14) holds
+  at most one connection of the pool. A report that the database does not
+  answer within one interval (10 s) sends the server a cancel request, again
+  each interval, and keeps its connection until the server answers; then the
+  pool closes that connection. When the server has not answered two intervals
+  after that limit, as on a half-open connection after a failover, the report
+  closes the socket and the next report opens a new connection, so a stall
+  leaves at most one backend behind each 30 s. A report that is due while the
+  last one has not returned is skipped and counts as failed
+  (`lease.release_report.failed`). The release reports have no server-side time
+  limit: the cancel requests of the client and the lock timeout of 1 s of
+  `release_beat` bound them, and `release_beat` is the same SQL as before.
+  Before, the report left its call at 10 s and the next report opened a new
+  connection, so a stall of the database took one connection of each process
+  every 10 s until the role had none left (SQLSTATE 53300).
+- A periodic job of the controller (`lease.Periodic`, ST-SUP-RP09-LC13) whose
+  run failed runs again after 5 s, a wait that doubles with each failed run in
+  a row, at most its interval (`lease.DefaultFailRetry`, new field
+  `PeriodicConfig.FailRetry`). A failed run still makes the controller not
+  ready until a run succeeds, but that is now seconds after the cause ends, not
+  one interval later (decision ST-SUP-Q258 (a)).
 
 ### Release notes for runtime v0.227.0
 

@@ -73,11 +73,24 @@ var partsClassifiedFor = map[string]string{
 	// v0.227.0 (ST-SUP-Q257) changes only the command package (CommandSpec.Reads): service.Migrate, Parts and
 	// WorkerParts are those of v0.226.0.
 	"v0.227.0": "h1:UrRjHadzZ6lqUzTbHM86ynGc9AtOxjdQ2AVGyrBmLGw=",
-	// v0.230.0 (follow-up run 20) changes the command package (the read of a child decides the read permission of its
-	// parent), the refusal text of checkDigests in New, and adds the refusal of a database whose server encoding is not
-	// UTF8 to manifest.Check and CheckCatalog, which reads no field of Parts: service.Migrate reads the fields of Parts
-	// that it read in v0.227.0.
-	"v0.230.0": "h1:CCKs48cEeKl8qBBYlGqMrnH/pPJo/6a0GaPjS5Y3ioY=",
+	// v0.228.0 (production hotfix of 2026-12-04) changes only the lease package (Beat, Periodic) and adds the package pgconn/cancel: service.Migrate,
+	// Parts and WorkerParts are those of v0.227.0.
+	"v0.228.0": "h1:pzEo9H698mjq5vjJtcjQJGWPuJKVYlJ8/86daNwmWWU=",
+	// v0.231.0 is v0.228.0 with the cancel request in the leaf package pgconn/cancel (CI of PR #108): service.Migrate,
+	// Parts and WorkerParts are those of v0.227.0.
+	"v0.231.0": "h1:0tN/w/dMCQqGThwsCRUN9TwfLos14Ow6wnRzfANJTP4=",
+	// v0.234.0 is v0.231.0 with pgconn.Canceler back as a forwarder to pgconn/cancel (CI of PR #108): service.Migrate,
+	// Parts and WorkerParts are those of v0.227.0.
+	"v0.234.0": "h1:8hPl50tBgIfDjk3br3nZWZtGFrmBSEOAua2D3T9km1g=",
+	// v0.235.0 (ST-SUP-Q256) is v0.234.0 with CommandSpec.WaitsForOwnWrites, authz WaitForOwn and BuildPendingIndex, and
+	// the step authorization_index of service.Migrate, which reads AuthzSchema, a field that the job already reads:
+	// Parts and WorkerParts are those of v0.234.0, and no field of partsNotRead or workerPartsNotRead is read.
+	"v0.235.0": "h1:mjKnrcBHl+C1J6xrygt7wPh5cVfFleRYe65GOmXcq8o=",
+	// v0.236.0 (follow-up run 20) is v0.235.0 with a change of the command package (the read of a child decides the
+	// read permission of its parent), the refusal text of checkDigests in New, and the refusal of a database whose server
+	// encoding is not UTF8 in manifest.Check and CheckCatalog, which reads no field of Parts: Parts and WorkerParts are
+	// those of v0.235.0.
+	"v0.236.0": "h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
