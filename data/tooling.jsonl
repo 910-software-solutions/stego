@@ -6,6 +6,10 @@
 {"id":"ST-ASR-TOOL06","title":"vulnerability-scan.yml","domain_id":"ST-ASR","file":".github/workflows/vulnerability-scan.yml"}
 {"id":"ST-ASR-TOOL07","title":"check-workflow-triggers.py","domain_id":"ST-ASR","file":"scripts/check-workflow-triggers.py"}
 {"id":"ST-ASR-TOOL08","title":"check-work-item-ids.py","domain_id":"ST-ASR","file":"scripts/check-work-item-ids.py"}
+{"id":"ST-ASR-TOOL09","title":"sdlc-signed-pass.py","domain_id":"ST-ASR","file":"scripts/sdlc-signed-pass.py"}
+{"id":"ST-ASR-TOOL10","title":"sdlc-nightly.py","domain_id":"ST-ASR","file":"scripts/sdlc-nightly.py"}
+{"id":"ST-ASR-TOOL11","title":"sdlc-signed-pass.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-signed-pass.yml"}
+{"id":"ST-ASR-TOOL12","title":"sdlc-nightly.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-nightly.yml"}
 {"id":"ST-BLD-TOOL01","title":"application-images.py","domain_id":"ST-BLD","file":"scripts/application-images.py"}
 {"id":"ST-BLD-TOOL02","title":"capture-image-ca.py","domain_id":"ST-BLD","file":"scripts/capture-image-ca.py"}
 {"id":"ST-BLD-TOOL03","title":"check-application-build.py","domain_id":"ST-BLD","file":"scripts/check-application-build.py"}

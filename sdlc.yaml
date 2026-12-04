@@ -5,7 +5,9 @@
 # Validate: sdlc-verify settings sdlc.yaml, or
 #   pipx run check-jsonschema --schemafile https://cockpit.jsksell.com/v1/sdlc/settings.schema.json sdlc.yaml
 #
-# No CI job reads this file yet. CI keeps every job until the signed-pass check exists (a later change).
+# CI: .github/workflows/sdlc-signed-pass.yml (job signed-pass) checks that a pull request's head tree has a signed
+# pass of these checks; .github/workflows/sdlc-nightly.yml runs them in full on main once a night and fails on drift.
+# The other CI jobs stay until signed-pass is the required check and Conveyor merges.
 schema: sdlc.settings/1
 repo: 910-software-solutions/stego
 project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
@@ -151,6 +153,8 @@ checks:
       done
     env: {GOWORK: 'off'}
     timeout: 20m
+nightly:
+  workflow: .github/workflows/sdlc-nightly.yml
 cluster:
   # STEGO has no CI image yet: this is the name it will have (an open question for the CI change).
   image: ghcr.io/910-software-solutions/stego-ci:{lockfile-hash}

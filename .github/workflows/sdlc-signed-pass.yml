@@ -1,0 +1,74 @@
+name: sdlc signed pass
+
+# CI's one required check under the work item lifecycle (ST-ASR-UC02-R10; decision 9): the pull request's head tree
+# has a signed local pass, and every commit of the change names its work item. The local checks of sdlc.yaml do not
+# run here: Conveyor's check Job ran them on this exact tree and signed the result with its machine key
+# (checks_run_in: cluster, decision 13). End-to-end workflows stay as they are and are never required.
+#
+# The job runs no code of the change. It checks out the base of the pull request, whose scripts it runs, and the
+# head of the change, which it only reads (its tree, its sdlc.yaml and its commits). It fetches the attestations of
+# the head's tree from Cockpit with the job's GitHub OIDC token (audience cockpit-sdlc), so no secret is used, and
+# verifies them offline against Cockpit's public signer keys, as Cockpit's attestation contract (draft 1) says.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  COCKPIT: https://cockpit.jsksell.com
+
+jobs:
+  signed-pass:
+    name: signed-pass
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REPO: ${{ github.repository }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Check out the base, whose scripts run
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Check out the change, which is only read
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: change
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the attestations of the head's tree
+        working-directory: change
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "TREE=$tree" >> "$GITHUB_ENV"
+          if [ ! -f ../trusted/scripts/sdlc-signed-pass.py ]; then
+            echo "::error::The base has no scripts/sdlc-signed-pass.py: the check runs from the base only."
+            exit 1
+          fi
+          python3 -B ../trusted/scripts/sdlc-signed-pass.py fetch --cockpit "$COCKPIT" --repo "$REPO" \
+            --tree "$tree" --signers "$RUNNER_TEMP/signers.json" --attestations "$RUNNER_TEMP/attestations.json"
+      - name: Verify the signed pass offline
+        working-directory: change
+        run: |
+          python3 -B ../trusted/scripts/sdlc-signed-pass.py verify --repo "$REPO" --tree "$TREE" \
+            --settings sdlc.yaml --signers "$RUNNER_TEMP/signers.json" --attestations "$RUNNER_TEMP/attestations.json"
+      - name: Check that every commit names its work item
+        if: success() || failure()
+        working-directory: change
+        run: python3 -B ../trusted/scripts/check-work-item-ids.py --repo . --base "$BASE" --head "$HEAD" --branch "$HEAD_REF"
