@@ -15,7 +15,8 @@ reviewer: stego-reviewer
 go_live: release
 merge: squash
 # Decision 13: Conveyor's Job in namespace 910 runs the checks and signs with its machine key. STEGO's suite
-# overloads the shared gateway.
+# overloads the shared gateway. cluster (the Job's image, pinned by digest, and its PostgreSQL service) follows when
+# STEGO's CI image is published; until then the schema's rule that cluster mode names a cluster is not met.
 checks_run_in: cluster
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
 # checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
@@ -35,6 +36,12 @@ setup: |
 # matrix, with the same patterns, so a part's result compares with CI's. A test that needs PostgreSQL gets the
 # checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.
 checks:
+  # Cockpit's commit contract: every commit of base..HEAD names its work item (merges of main are exempt). The id in
+  # the subject passes until Conveyor's squash trailer is live; then set WORK_ITEM_SUBJECT to refuse.
+  - id: work-item-ids
+    run: python3 -B scripts/check-work-item-ids.py --base "$SDLC_BASE"
+    env: {WORK_ITEM_SUBJECT: accept}
+    timeout: 2m
   - id: build
     run: |
       go build -mod=readonly ./...
@@ -125,6 +132,30 @@ checks:
     env: *go-test
     needs: [postgres]
     timeout: 35m
+  # The suites that need only PostgreSQL, from e2e: the checker's database stands in for the workflow's service
+  # container. checks.yml/postgres-provisioning and postgres-recovery.yml: the provisioning lifecycle of the generated
+  # client on a dedicated server (the go-test parts do not set STEGO_REQUIRE_PROVISIONING_POSTGRES, so they skip it),
+  # and the managed browser schema. The version tests of the lifecycle need three more servers (15, 16, 19) and stay
+  # in e2e (postgres-versions).
+  - id: postgres-provisioning
+    run: |
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -race -count=1 -mod=readonly -timeout=8m ./internal/generator/postgresclient
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" GOMAXPROCS=2 go test -race -count=1 -p=2 -mod=readonly -timeout=4m -run '^TestGenerated(ManagedBrowserSchema|BrowserStartup)$' ./internal/generator/browserbackend
+    env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
+    needs: [postgres]
+    timeout: 15m
+  # database-access.yml.
+  - id: database-access
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=5m -run '^Test(DatabaseAccessDeclaration|DatabaseAccessStartup|GeneratedDatabaseAccess)$' ./internal/compiler
+    env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
+    needs: [postgres]
+    timeout: 10m
+  # outbox-claims.yml.
+  - id: outbox-claims
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=5m -run '^TestGeneratedOutbox$' ./internal/generator/outbox
+    env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_BENCH_OUTBOX: '0'}
+    needs: [postgres]
+    timeout: 10m
   # runtime-library.yml: the runtime library's own module.
   - id: go-test-runtime
     run: go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m ./...
@@ -151,32 +182,33 @@ checks:
       done
     env: {GOWORK: 'off'}
     timeout: 20m
-cluster:
-  # STEGO has no CI image yet: this is the name it will have (an open question for the CI change).
-  image: ghcr.io/910-software-solutions/stego-ci:{lockfile-hash}
-  cpu: "6"
-  memory: 12Gi
-  services: [postgres]
-#
-# End-to-end. The format has one e2e workflow and job; STEGO's end-to-end jobs are spread over the workflows below,
-# which stay as they are and stay non-required (decision 9) until the CI change gathers them into one workflow.
-# Each needs containers beyond the one PostgreSQL server, a registry, signing, a cluster or a browser:
-#   checks.yml/postgres-provisioning         four PostgreSQL servers (15, 16, 18, 19) as service containers
-#   checks.yml/keycloak-provider             a real Keycloak container started with docker
-#   browser-logout.yml/browser               headless Chrome against a PostgreSQL service container
-#   browser-styles.yml/browser               headless Chrome; the script refuses to run outside CI
-#   postgres-recovery.yml/postgres-recovery  several PostgreSQL versions as service containers
-#   database-access.yml/database-access      a PostgreSQL service container with the REQUIRE flags set
-#   outbox-claims.yml/claims                 a PostgreSQL service container
-#   application-build.yml/application        container engine image build, private TLS registry fixture
-#   application-build.yml/hypershell-api     the same for the Hypershell consumer (a second repository)
-#   application-image.yml/trust-store        docker pull of the pinned Go SDK image from Docker Hub
-#   compiler-install.yml/install             downloads a published compiler release from GitHub Releases
-#
-# Release, publish and sign workflows: not checks of a change; they stay.
-#   proof-run.yml/attest, gate, gate-release, attest-release, publish-release, qualify-release
-#   compiler-artifact.yml/linux-amd64, provenance
-#   application-build.yml/provenance
-#   application-images.yml, application-target.yml (reusable: build and sign images)
-#   consumer-images.yml/images
-#   vulnerability-scan.yml/scan (scheduled, main only)
+# End-to-end: each needs more than one PostgreSQL server, a container engine, a registry, a release store or a
+# browser. None gates (decision 9); the workflows stay as they are until the CI change.
+e2e:
+  - id: keycloak-provider
+    workflow: .github/workflows/checks.yml
+    job: keycloak-provider
+  - id: postgres-versions
+    workflow: .github/workflows/checks.yml
+    job: postgres-provisioning
+  - id: postgres-recovery-versions
+    workflow: .github/workflows/postgres-recovery.yml
+    job: postgres-recovery
+  - id: browser-logout
+    workflow: .github/workflows/browser-logout.yml
+    job: browser
+  - id: browser-styles
+    workflow: .github/workflows/browser-styles.yml
+    job: browser
+  - id: application-build
+    workflow: .github/workflows/application-build.yml
+    job: application
+  - id: hypershell-api-build
+    workflow: .github/workflows/application-build.yml
+    job: hypershell-api
+  - id: image-trust-store
+    workflow: .github/workflows/application-image.yml
+    job: trust-store
+  - id: compiler-install
+    workflow: .github/workflows/compiler-install.yml
+    job: install
