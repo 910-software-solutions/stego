@@ -134,19 +134,22 @@ class Accepted(unittest.TestCase):
                 self.assertEqual(repository.problems(), [])
 
     def test_branch_name_is_checked_when_given(self):
-        with self.subTest("ST-ASR-UC02-R09-T03 a branch is wi/<work item id> or a batch branch"):
+        with self.subTest("ST-ASR-UC02-R09-T03 a branch is wi/<work item id> or a Conveyor batch branch"):
             with tempfile.TemporaryDirectory() as folder:
                 repository = Repository(folder)
                 repository.commit(f"start\n\nWork-Item: {ID}")
                 self.assertEqual(repository.problems(f"wi/{ID}"), [])
-                self.assertEqual(repository.problems("batch/stego-2026-12-04-07"), [])
-                for branch in ["feat/the-check", f"wi/{ID}-slug", "wi/01a23f60", f"feature/wi/{ID}", "batch/"]:
+                self.assertEqual(repository.problems("conveyor-build/batch-7"), [])
+                self.assertEqual(repository.problems("conveyor/batch-12"), [])
+                for branch in ["feat/the-check", f"wi/{ID}-slug", "wi/01a23f60", f"feature/wi/{ID}",
+                               "batch/stego-2026-12-04-07", "conveyor/batch-", "conveyor/batch-7x",
+                               "conveyor-build/batch-x", "conveyor/other-7"]:
                     self.assertEqual(repository.problems(branch),
-                                     [f"branch {branch} is not wi/<work item id> or batch/<batch id>"])
+                                     [f"branch {branch} is not wi/<work item id> or a Conveyor batch branch"])
 
     def test_unknown_revision_exits_two(self):
-        with self.subTest("ST-ASR-UC02-R09-T03 a branch is wi/<work item id> or a batch branch: a revision that"
-                          " is not one exits 2"):
+        with self.subTest("ST-ASR-UC02-R09-T03 a branch is wi/<work item id> or a Conveyor batch branch: a revision"
+                          " that is not one exits 2"):
             with tempfile.TemporaryDirectory() as folder:
                 Repository(folder)
                 for base in ["no-such-ref", "--output=x", ""]:

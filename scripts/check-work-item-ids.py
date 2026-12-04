@@ -12,7 +12,8 @@ repository:
   old id); a short prefix is no id;
 - a commit names its work item with a Work-Item trailer in its trailer block (the last paragraph), one line per
   work item: "Work-Item: <id>". Readers match the key in any case, as git interpret-trailers does;
-- a work item's branch is wi/<id>; a batch branch of Conveyor is batch/<batch id>;
+- a work item's branch is wi/<id>; Conveyor's batch branches are conveyor-build/batch-<n> and
+  conveyor/batch-<n>;
 - until Conveyor's squash trailer is live, a commit also passes when its subject holds the full id; after that the
   trailer is required (contract section "Transition and merge commits");
 - a merge commit that brings main into a work branch is exempt: it has two or more parents and a parent other than
@@ -24,7 +25,7 @@ has at least one Work-Item trailer and each Work-Item trailer's value is one id,
 has no Work-Item trailer and its subject holds an id with no letter, digit or - just before or after it. --subject
 takes its default from the variable WORK_ITEM_SUBJECT (accept when it is not set): sdlc.yaml sets it in the check's
 env, so the subject form is switched off there. --main names main's tip (the base by default: sdlc_check's SDLC_BASE
-is main's tip the branch is on). With --branch, the branch name must be wi/<id> or batch/<batch id>.
+is main's tip the branch is on). With --branch, the branch name must be wi/<id> or a batch branch.
 
 The check runs no code of the commits and changes nothing. It prints one line per problem and exits 1 when there is
 any, 0 when there is none, and 2 when it was called wrongly or cannot read the commits.
@@ -40,7 +41,7 @@ TRAILER = "Work-Item"
 ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 IN_SUBJECT = re.compile(r"(?<![0-9A-Za-z-])" + ID.pattern + r"(?![0-9A-Za-z-])")
 SUBJECT_MODES = ("accept", "refuse")
-BRANCH = re.compile(r"wi/" + ID.pattern + r"|batch/[A-Za-z0-9][A-Za-z0-9._-]*")
+BRANCH = re.compile(r"wi/" + ID.pattern + r"|conveyor-build/batch-[0-9]+|conveyor/batch-[0-9]+")
 
 
 class Unusable(Exception):
@@ -103,7 +104,7 @@ def check(repo, base, head, branch=None, main=None, subject_mode="accept"):
     main = revision(repo, base if main is None else main)
     problems = []
     if branch is not None and not BRANCH.fullmatch(branch):
-        problems.append(f"branch {branch} is not wi/<work item id> or batch/<batch id>")
+        problems.append(f"branch {branch} is not wi/<work item id> or a Conveyor batch branch")
     for commit, parents, subject, values in commits(repo, base, head):
         if len(parents) > 1 and any(reachable(repo, parent, main) for parent in parents[1:]):
             continue
@@ -126,7 +127,8 @@ def main(argv):
     parser.add_argument("--main", help="main's tip, for merges of main into the branch (the base by default)")
     parser.add_argument("--subject", choices=SUBJECT_MODES, default=os.environ.get("WORK_ITEM_SUBJECT") or "accept",
                         help="accept or refuse the id in the subject (WORK_ITEM_SUBJECT, else accept)")
-    parser.add_argument("--branch", help="also check that this branch name is wi/<work item id> or batch/<id>")
+    parser.add_argument("--branch",
+                        help="also check that this branch name is wi/<work item id> or a Conveyor batch branch")
     parser.add_argument("--repo", default=".", help="the repository folder (the current folder by default)")
     arguments = parser.parse_args(argv)
     try:
