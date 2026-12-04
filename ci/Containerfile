@@ -52,8 +52,13 @@ RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache \
  && rm -rf /tmp/gopath /tmp/gocache \
  && govulncheck -version
 
-# An unprivileged user; the Job may also run as any other uid, so HOME is writable by all.
-RUN useradd --uid 10001 --home-dir /home/ci --create-home --shell /bin/bash ci \
+# An unprivileged user; the Job may also run as any other uid, so HOME is writable by all. The base image's useradd is
+# in /usr/sbin, which this image's PATH leaves out (run 47365194508: "useradd: not found"); the entries are written
+# directly instead, with no dependency on the shadow tools.
+RUN echo 'ci:x:10001:10001:STEGO CI:/home/ci:/bin/bash' >> /etc/passwd \
+ && echo 'ci:x:10001:' >> /etc/group \
+ && mkdir -m 1777 /home/ci \
+ && chown 10001:10001 /home/ci \
  && chmod 1777 /home/ci
 USER 10001
 WORKDIR /home/ci
