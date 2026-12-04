@@ -14,10 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 )
 
 // Each running process of a release reports itself in the database, so that the contract step of a schema change
@@ -266,15 +264,8 @@ func (b *Beat) calling(ctx context.Context, c *beatCall, made bool, run func(ctx
 		return
 	}
 	defer conn.Close()
-	var server *pgconn.PgConn
-	_ = conn.Raw(func(driverConn any) error {
-		if pgxConn, ok := driverConn.(interface{ Conn() *pgx.Conn }); ok {
-			server = pgxConn.Conn().PgConn()
-		}
-		return nil
-	})
 	returned := make(chan struct{})
-	go b.cancelAfterLimit(c, server, returned)
+	go b.cancelAfterLimit(c, pgconn.Canceler(conn), returned)
 	c.made, c.err = run(ctx, conn, made)
 	close(returned)
 	select {
@@ -286,24 +277,25 @@ func (b *Beat) calling(ctx context.Context, c *beatCall, made bool, run func(ctx
 	}
 }
 
-// cancelAfterLimit sends the server a cancel request for server once the call c passed its limit, and again each
-// interval, until the call returned. A cancel request opens no session, so it counts against no connection limit;
-// one that arrives between two statements of the call cancels nothing, and the next one cancels the later statement.
-func (b *Beat) cancelAfterLimit(c *beatCall, server *pgconn.PgConn, returned <-chan struct{}) {
+// cancelAfterLimit sends the server a cancel request through cancel (pgconn.Canceler) once the call c passed its
+// limit, and again each interval, until the call returned. A cancel request opens no session, so it counts against no
+// connection limit; one that arrives between two statements of the call cancels nothing, and the next one cancels the
+// later statement.
+func (b *Beat) cancelAfterLimit(c *beatCall, cancel func(ctx context.Context) error, returned <-chan struct{}) {
 	select {
 	case <-returned:
 		return
 	case <-c.limit:
 	}
-	if server == nil {
+	if cancel == nil {
 		return
 	}
 	ticker := time.NewTicker(b.every)
 	defer ticker.Stop()
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), b.every)
-		_ = server.CancelRequest(ctx)
-		cancel()
+		ctx, done := context.WithTimeout(context.Background(), b.every)
+		_ = cancel(ctx)
+		done()
 		select {
 		case <-returned:
 			return
