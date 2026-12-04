@@ -10,6 +10,12 @@ import (
 	"time"
 )
 
+// DefaultFailRetry is the first wait before a periodic job whose run failed runs again: the wait doubles with each
+// failed run in a row and is at most the job's interval, so the health signal of the job comes back soon after its
+// cause ends and not one interval later (decision ST-SUP-Q258 (a); the ERP outage of 2026-12-04 kept a worker not
+// ready for an hour after the database came back).
+const DefaultFailRetry = 5 * time.Second
+
 // PeriodicName is the name of the periodic job component, which the generated code registers for the controller
 // mode: modes.Component{Name: lease.PeriodicName, Run: periodic.Run}.
 const PeriodicName = "periodic-jobs"
@@ -50,6 +56,9 @@ type PeriodicConfig struct {
 	// Retry is the wait before the next try after a due run found no lease held: the lease's retry period, zero
 	// for DefaultRetry, so a job runs soon after the controller acquires the lease.
 	Retry time.Duration
+	// FailRetry is the first wait before a job whose run failed runs again, zero for DefaultFailRetry; it doubles
+	// with each failed run in a row, up to the job's interval.
+	FailRetry time.Duration
 }
 
 // Periodic is the periodic job component of the controller mode.
@@ -58,6 +67,7 @@ type Periodic struct {
 	jobs  []Job
 	clock Clock
 	retry time.Duration
+	fail  time.Duration
 
 	mu    sync.Mutex
 	stats map[string]*JobStats
@@ -80,6 +90,13 @@ func NewPeriodic(cfg PeriodicConfig) (*Periodic, error) {
 	if p.retry < 0 {
 		return nil, errors.New("lease: the retry period of the periodic jobs is negative")
 	}
+	p.fail = cfg.FailRetry
+	if p.fail == 0 {
+		p.fail = DefaultFailRetry
+	}
+	if p.fail < 0 {
+		return nil, errors.New("lease: the retry of a failed periodic job is negative")
+	}
 	for _, j := range p.jobs {
 		switch {
 		case j.Name == "" || j.Run == nil:
@@ -99,7 +116,9 @@ func NewPeriodic(cfg PeriodicConfig) (*Periodic, error) {
 // stopped; its context ends when that lease stops, or when the lease's expiry passes on the lease's clock, read
 // again after each renew, so no run outlives the lease and a renewed lease keeps its run. A job that is due while no lease is held is skipped, counted, and tried again after the retry period, so
 // it runs soon after the lease is acquired. A run that fails, or panics, is counted, makes Health report the job,
-// and does not stop later runs. It is the run function of the controller mode's component PeriodicName, and it
+// and does not stop later runs: the job runs again after FailRetry, a wait that doubles with each failed run in a row,
+// or at its interval when that comes first, so its health comes back soon after the cause of the failure ends
+// (decision ST-SUP-Q258 (a)); after a run that succeeds the job runs at its interval again. It is the run function of the controller mode's component PeriodicName, and it
 // returns only when ctx ends.
 func (p *Periodic) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
@@ -107,11 +126,18 @@ func (p *Periodic) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func(j Job) {
 			defer wg.Done()
+			failed := 0
 			for {
 				start := p.clock.Now()
 				wait := p.retry
-				if p.runOnce(ctx, j) {
+				if ran, err := p.runOnce(ctx, j); ran {
 					wait = max(j.Interval-p.clock.Now().Sub(start), 0)
+					if err != nil {
+						failed++
+						wait = min(wait, p.failWait(failed, j.Interval))
+					} else {
+						failed = 0
+					}
 				}
 				select {
 				case <-ctx.Done():
@@ -125,15 +151,25 @@ func (p *Periodic) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// runOnce runs j once when the lease is held, counts the outcome, and reports whether it ran.
-func (p *Periodic) runOnce(ctx context.Context, j Job) bool {
+// failWait is the wait after the failed-th failed run in a row of a job of interval: FailRetry, doubled for each
+// failed run before it in the row; it stops doubling at the interval, which Run takes when it comes first.
+func (p *Periodic) failWait(failed int, interval time.Duration) time.Duration {
+	wait := p.fail
+	for i := 1; i < failed && wait < interval; i++ {
+		wait *= 2
+	}
+	return wait
+}
+
+// runOnce runs j once when the lease is held, counts the outcome, and reports whether it ran and the error of the run.
+func (p *Periodic) runOnce(ctx context.Context, j Job) (bool, error) {
 	if ctx.Err() != nil {
-		return false
+		return false, nil
 	}
 	held := p.lease()
 	if held == nil || held.Err() != nil {
 		p.count(j.Name, func(s *JobStats) { s.Skipped++ })
-		return false
+		return false, nil
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	stop := make(chan struct{})
@@ -148,7 +184,7 @@ func (p *Periodic) runOnce(ctx context.Context, j Job) bool {
 			s.Failures++
 		}
 	})
-	return true
+	return true, err
 }
 
 // watch calls cancel when h stops or when its expiry passes on the lease's process clock, until stop closes. It
@@ -199,7 +235,8 @@ func (p *Periodic) Stats(name string) (JobStats, bool) {
 	return *s, true
 }
 
-// Health is the health signal of the jobs: false, with the names of the jobs, while the last run of any job failed;
+// Health is the health signal of the jobs: false, with the names of the jobs, while the last run of any job failed,
+// which a failed job runs again soon to clear (DefaultFailRetry);
 // else true, with the reason of each degraded job (Job.Degraded), or the empty text.
 func (p *Periodic) Health() (bool, string) {
 	p.mu.Lock()
