@@ -252,10 +252,63 @@ func TestChildReadPermission(t *testing.T) {
 				t.Errorf("the contract does not hold %s:\n%s", want, contract)
 			}
 		}
-		// A parent whose read is public is read with no decision, so its children name no read permission.
+		// A parent whose read is public is read with no decision: its children name ReadPublic and no read permission.
 		public := children(types.PermissionPublic, []string{"Reservation"})
-		if strings.Contains(public, "ReadPermission: \"public\"") || !strings.Contains(public, `ID: func(v Reservation) string { return v.OrderID }}`) {
-			t.Errorf("the contract of a child of an entity with a public read does not hold the reference with no read permission:\n%s", public)
+		if strings.Contains(public, "ReadPermission: \"public\"") || !strings.Contains(public, `ID: func(v Reservation) string { return v.OrderID }, ReadPublic: true}`) {
+			t.Errorf("the contract of a child of an entity with a public read does not hold the reference with ReadPublic and no read permission:\n%s", public)
+		}
+		if strings.Contains(contract, "ReadPublic") {
+			t.Errorf("the contract of the children of an entity with the read view names ReadPublic:\n%s", contract)
+		}
+	})
+	t.Run("ST-SUP-RC32-OC31-T06 A command that writes or reads a child of an entity with no declared read, or a child of a child, is refused", func(t *testing.T) {
+		// Security review sec-105: an undeclared read of the parent is not public (L1), and a child whose references
+		// reach a resource type only through another child has no parent that the runtime can decide (M1).
+		for _, c := range []struct {
+			name, want string
+			edit       func(*types.ServiceDeclaration)
+		}{
+			{"a written child of Order with no read", "refers to Order (field order_id), which has the resource type order and no permissions.read", func(svc *types.ServiceDeclaration) {
+				svc.Commands[0].Writes = []string{"Reservation"}
+				svc.Commands[0].Reads = nil
+			}},
+			{"a read child of Order with no read", "refers to Order (field order_id), which has the resource type order and no permissions.read", func(svc *types.ServiceDeclaration) {
+				svc.Commands[0].Writes = []string{"Hold"}
+				svc.Commands[0].Reads = []string{"Charge"}
+			}},
+			{"a written child of a child", "refers only to entities with none (reservation_id to Reservation)", func(svc *types.ServiceDeclaration) {
+				svc.Commands[0].Writes = []string{"Charge"}
+				svc.Commands[0].Reads = nil
+			}},
+			{"a read child of a child", "refers only to entities with none (reservation_id to Reservation)", func(svc *types.ServiceDeclaration) {
+				svc.Commands[0].Writes = []string{"Hold"}
+				svc.Commands[0].Reads = []string{"Charge"}
+			}},
+		} {
+			svc := declaration(t)
+			grandchild := strings.Contains(c.name, "child of a child")
+			for i := range svc.Entities {
+				switch svc.Entities[i].Name {
+				case "Order":
+					if !grandchild {
+						delete(svc.Entities[i].Permissions, types.OpRead)
+					}
+				case "Reservation":
+					svc.Entities[i].Fields[0] = types.Field{Name: "order_id", Type: types.FieldTypeRef, To: "Order"}
+				case "Charge":
+					if grandchild {
+						svc.Entities[i].Fields[0] = types.Field{Name: "reservation_id", Type: types.FieldTypeRef, To: "Reservation"}
+					} else {
+						svc.Entities[i].Fields[0] = types.Field{Name: "order_id", Type: types.FieldTypeRef, To: "Order"}
+					}
+				}
+			}
+			svc.Commands[0].Lists, svc.Commands[0].RelationshipsWritten = nil, nil
+			c.edit(svc)
+			_, _, err := new(Generator).Generate(commandContext(t, svc, commandSlot))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s gave %v, want a refusal that says %q", c.name, err, c.want)
+			}
 		}
 	})
 }

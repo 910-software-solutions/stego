@@ -754,11 +754,22 @@ if err != nil {
   entity in `reads` decides the read permission of the parent entity on the
   parent row, as the caller, not the permission of the reference.
 - A `Get` of a child entity, which has no resource type of its own, decides
-  the read permission of the parent entity on the row that the child refers
-  to, as the caller, whether the command reads or writes the child (from
-  runtime v0.230.0). A child row whose parent the caller may not read is not
-  found, and a missing child row takes the same decision. A locked read of a
-  child decides on its loaded parent rows as before.
+  the read permission of each parent entity with a resource type on the row
+  that the child refers to, as the caller, whether the command reads or
+  writes the child (from runtime v0.230.0). A child row whose parent the
+  caller may not read is not found, and a missing child row takes the same
+  decision. A parent whose read is `public` takes no decision. A locked read
+  of a child decides on its loaded parent rows as before, not the read
+  permission.
+- A child with two parents that have a resource type, such as a line under
+  an order and a catalog item, needs the read of both: a user who can read
+  only the order does not see the line.
+- `stego apply` refuses a command that writes or reads a child of an entity
+  with a resource type and no `permissions.read`: declare the read, or
+  `public`. It also refuses a command that writes or reads a child of a
+  child, an entity with no resource type whose references reach a resource
+  type only through another child: give it a reference to the entity with
+  the resource type, or a resource type of its own (security review sec-105).
 - The fill cannot stage an effect for a value of an entity in `reads`:
   `Stage` refuses it. Stage the effect for a row that the command writes.
 - A loaded value of the reader can be the parent of a create, such as a new
@@ -1931,12 +1942,20 @@ ST-SUP-Q238).
 
 Runtime v0.230.0 holds each change of runtime v0.227.0 too.
 
-- A command's `Get` of a row of a child entity decides the read permission of
-  the parent entity on the row that the child refers to, as the caller (security
-  review sec-104, I1; ST-SUP-RP10-LC13). Before, it decided only the tenant. New
-  field `command.Reference.ReadPermission`, which the generated code fills for
-  the reference of a child entity to an entity with a resource type and a read
-  permission that is not `public`. A worker does not decide it.
+- Behaviour change: a command's `Get` (no lock) of a row of a child entity
+  decides the read permission of each parent entity with a resource type on
+  the row that the child refers to, as the caller (security review sec-104,
+  I1; ST-SUP-RP10-LC13). Before, it decided only the tenant. A child row
+  needs the read of every such parent: a line under an order and a catalog
+  item is not found for a user who can read only the order. A caller who
+  holds the command's or the reference's permission on the parent but not
+  its read now gets not found, and each such read makes one more call to the
+  authorization provider. New fields `command.Reference.ReadPermission` and
+  `ReadPublic`, which the generated code fills for the reference of a child
+  entity to an entity with a resource type; a command's read of a child
+  whose reference has neither is an internal error. A worker does not
+  decide it. The command generator refuses a child of an entity with no
+  declared read, and a child of a child (security review sec-105, L1, M1).
 - The schema check of the start (`manifest.Check`) and of the migration Job
   (`manifest.CheckCatalog`) refuse a database whose server encoding is not
   UTF8, such as SQL_ASCII, with `manifest.ErrEncoding` (erp-demo#133). Before,

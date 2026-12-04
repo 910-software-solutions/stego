@@ -342,9 +342,11 @@ type Reference[T any] struct {
 	// ReadPermission is the read permission of the referenced entity, such as view, for a reference of a child entity
 	// (no resource type of its own) to an entity with a resource type. A command decides it as the caller on the
 	// referenced row when it reads a row of the child with no lock, as a read of the referenced row decides it
-	// (ST-SUP-RP10-LC13; security review sec-104, I1). Empty decides nothing, as for a referenced entity whose read is
-	// public.
+	// (ST-SUP-RP10-LC13; security review sec-104, I1). ReadPublic marks a referenced entity whose read is public: such
+	// a read decides nothing. A command's read of a child whose reference to an entity with a resource type has
+	// neither is an internal error, never a read with no decision (security review sec-105, L1).
 	ReadPermission string
+	ReadPublic     bool
 	// Relation is the relation of the entity's resource type that names the referenced row, such as customer, in
 	// the service's own schema: the runtime writes the tuple <resource type>:<row>#<Relation>@<referenced type>:<ID>
 	// when the row is created or the reference moves, and deletes the old one on a move. Empty writes none. It
@@ -377,8 +379,9 @@ type Referrer struct {
 // relation.
 type reference struct {
 	entity, resourceType, id, permission, relation string
-	// readPermission is the ReadPermission of the declared reference.
+	// readPermission and readPublic are the ReadPermission and ReadPublic of the declared reference.
 	readPermission string
+	readPublic     bool
 	// field, within and key are the Field, Within and Key of the declared reference (ST-SUP-RP10-LC37).
 	field, within, key string
 }
@@ -389,7 +392,7 @@ func (e *Entity[T]) references(value T) []reference {
 	for _, r := range e.spec.Parent {
 		if id := r.ID(value); id != "" {
 			refs = append(refs, reference{entity: r.Entity, resourceType: r.ResourceType, id: id, permission: r.Permission,
-				relation: r.Relation, readPermission: r.ReadPermission, field: r.Field, within: r.Within, key: r.Key})
+				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key})
 		}
 	}
 	return refs
@@ -2203,8 +2206,10 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 // (ST-SUP-RP10-LC13, ST-SUP-RC20-OC24; security review sec-104, I1). A worker decides nothing here: its own
 // permission is on the rows of the resource types it works on (ST-SUP-RP10-LC17). A row that does not exist (value
 // nil) is decided as one that refers to the ID id with each reference, so a missing row and a denied one take the
-// same decisions and give the same answer. A reference to an entity with no resource type, or with no read
-// permission, decides nothing. A deny is not found, naming the child entity.
+// same decisions and give the same answer. A reference to an entity with no resource type, or to one whose read is
+// public (Reference.ReadPublic), decides nothing; a reference to an entity with a resource type and neither a read
+// permission nor ReadPublic is an internal error, as for the parent of a list (decideParentRead; security review
+// sec-105, L1). A deny is not found, naming the child entity.
 func (r *Repository[T]) decideChildRead(ctx context.Context, value *T, id string) error {
 	s, e := r.st, r.entity
 	if s.mode != modeCommand || !r.isChild() {
@@ -2215,12 +2220,16 @@ func (r *Repository[T]) decideChildRead(ctx context.Context, value *T, id string
 		refs = e.references(*value)
 	} else {
 		for _, ref := range e.spec.Parent {
-			refs = append(refs, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: id, readPermission: ref.ReadPermission})
+			refs = append(refs, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: id, readPermission: ref.ReadPermission,
+				readPublic: ref.ReadPublic})
 		}
 	}
 	for _, ref := range refs {
-		if ref.resourceType == "" || ref.readPermission == "" {
+		if ref.resourceType == "" || (ref.readPublic && ref.readPermission == "") {
 			continue
+		}
+		if ref.readPermission == "" {
+			return s.breakWith(internalf("the read of %s needs the read permission of %s, which its reference does not give", e.spec.Name, ref.entity))
 		}
 		ok, err := s.evaluate(ctx, s.az, ref.readPermission, ref.resourceType, ref.id, "", nil)
 		if err != nil {

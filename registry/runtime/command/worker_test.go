@@ -699,7 +699,7 @@ func TestConsumers(t *testing.T) {
 		s.Interval = 0
 		s.Stagers = map[string]string{"reserve-and-charge": "reserve"}
 		s.Lists = []AnyList{pendingOrders}
-	}, e.orders, e.chargeE, e.reservationE)
+	}, e.orders, e.chargeE, e.reservationE, e.underOrder)
 	// The tenant list of the consumers: every tenant is active but the ones a subtest retires.
 	retired := &retiredTenants{}
 	e.rt.cfg.Tenants = retired
@@ -739,6 +739,31 @@ func TestConsumers(t *testing.T) {
 	derive := func(message uuid.UUID) string {
 		return idempotency.Derive("t1", "service_account:apply-partner-replies", lp(message.String(), "c1"), "billing", "charge-requested")
 	}
+
+	t.Run("ST-SUP-RP10-LC13-T07 A consumer's read of a row of a child entity decides no read permission of the parent", func(t *testing.T) {
+		// The read permission of a child's parent is a command's decision (ST-SUP-RP10-LC13); a consumer decides its
+		// own and the stager's permission on the rows it works on (ST-SUP-RP10-LC17; security review sec-105, T4).
+		e.exec(`INSERT INTO reservations (tenant_id, id, order_id, sku) VALUES ('t1', 'r-lc13', 'o-1', 'a')`)
+		var got string
+		var decided []string
+		var readErr error
+		cases.Store("lc13-child", func(ctx context.Context, _ map[string]string, h *Handle[testProbe]) error {
+			e.decision.taken()
+			row, err := repo(t, h, e.underOrder).Get(ctx, "r-lc13")
+			for _, c := range e.decision.taken() {
+				decided = append(decided, c.Action+"@"+c.Resource)
+			}
+			if readErr = err; err == nil {
+				got = row.Value().OrderID
+			}
+			return nil
+		})
+		m := e.stage("t1", "o-3", map[string]string{"case": "lc13-child"})
+		e.waitState(t, m, "done")
+		if readErr != nil || got != "o-1" || len(decided) != 0 {
+			t.Fatalf("the consumer's read of r-lc13 gave %q, %v with the decisions %v; want the row under o-1 and no decision", got, readErr, decided)
+		}
+	})
 
 	t.Run("ST-SUP-RP10-LC19-T01 A message delivered twice runs the consumer fill once", func(t *testing.T) {
 		calls.Store(0)
@@ -1657,6 +1682,7 @@ func TestConsumers(t *testing.T) {
 			t.Fatalf("the consumer sent the outcomes %v, want one not_granted", got)
 		}
 	})
+
 }
 
 // userV2 is a row of users in the release that adds the column seen_at.
