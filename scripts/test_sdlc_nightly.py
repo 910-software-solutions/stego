@@ -107,6 +107,9 @@ class RunsAsTheSettingsSay(unittest.TestCase):
                 ids = ["pass", "fail", "slow", "database", "nested", "piped"]
                 self.assertEqual((code, json.loads(out)), (0, ids))
                 self.assertEqual(output.read_text(), f"checks={json.dumps(ids)}\n")
+                code, out, _ = call("checks", "--settings", str(repository.settings), "--exclude", "fail",
+                                    "--exclude", "slow")
+                self.assertEqual((code, json.loads(out)), (0, [i for i in ids if i not in ("fail", "slow")]))
                 code, _, err = call("run", "--settings", str(repository.settings), "--check", "none", "--output",
                                     str(repository.folder / "x.json"))
                 self.assertEqual(code, 2)
@@ -168,21 +171,24 @@ class Drift(unittest.TestCase):
 
 
 class NoSignedPass(unittest.TestCase):
-    def test_tree_that_merged_without_a_signed_pass_fails(self):
-        with self.subTest("ST-ASR-UC02-R11-T03 main's tree with no signed pass fails the nightly run, whatever the"
-                          " full run gave"):
+    def test_tree_without_a_signed_pass_warns_in_the_comparison(self):
+        with self.subTest("ST-ASR-UC02-R11-T03 every first-parent commit on main in the nightly's window needs a"
+                          " valid signed pass: main's tree alone without one warns in the comparison, which the"
+                          " first-parent check fails"):
             for results, full in [({"build": "pass", "unit": "pass"}, "passed"),
                                   ({"build": "fail", "unit": "pass"}, "failed (build)")]:
                 with tempfile.TemporaryDirectory() as folder:
                     code, out, summary = Compare(folder, results, False).call()
-                    self.assertEqual(code, 1)
-                    self.assertIn(f"::error::Main's tree {TREE} (commit {COMMIT}) merged with no signed pass; the"
+                    self.assertEqual(code, 0)
+                    self.assertNotIn("::error::", out)
+                    self.assertIn(f"::warning::Main's tree {TREE} (commit {COMMIT}) has no signed pass; the"
                                   f" full run {full}", out)
                     self.assertIn(f"- Signed pass: none: no attestation of tree {TREE}", summary)
+                    self.assertIn("- Warning: Main's tree", summary)
 
     def test_unreadable_verdict_exits_two(self):
-        with self.subTest("ST-ASR-UC02-R11-T03 main's tree with no signed pass fails the nightly run, whatever the"
-                          " full run gave: no verdict exits 2"):
+        with self.subTest("ST-ASR-UC02-R11-T03 every first-parent commit on main in the nightly's window needs a"
+                          " valid signed pass: no verdict exits 2"):
             with tempfile.TemporaryDirectory() as folder:
                 compare = Compare(folder, {"build": "pass", "unit": "pass"}, True)
                 (compare.folder / "signed.json").write_text("{}")
@@ -205,6 +211,19 @@ class NoDrift(unittest.TestCase):
                 self.assertIn("| build | pass |  |", summary)
 
 
+    def test_an_excluded_check_is_not_compared(self):
+        with self.subTest("ST-ASR-UC02-R11-T04 a full run that passes on a tree with a signed pass passes, with a"
+                          " summary: a check of a change left out by --exclude"):
+            with tempfile.TemporaryDirectory() as folder:
+                compare = Compare(folder, {"build": "pass"}, True)
+                code, out, summary = compare.call()
+                self.assertEqual(code, 1)
+                code, out, _ = call("compare", "--settings", str(compare.settings), "--results",
+                                    str(compare.folder / "results"), "--signed", str(compare.folder / "signed.json"),
+                                    "--commit", COMMIT, "--exclude", "unit")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("| unit |", out)
+
 PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 
 
@@ -215,6 +234,7 @@ class Workflow(unittest.TestCase):
             text = (ROOT / ".github/workflows/sdlc-nightly.yml").read_text(encoding="utf-8")
             workflow = yaml.safe_load(text)
             self.assertEqual(set(workflow[True]), {"schedule", "workflow_dispatch"})
+            self.assertEqual(list(workflow[True]["workflow_dispatch"]["inputs"]), ["since_sha"])
             self.assertEqual(len(workflow[True]["schedule"]), 1)
             self.assertRegex(workflow[True]["schedule"][0]["cron"], r"^[0-9]+ [0-9]+ \* \* \*$")
             self.assertEqual(workflow["permissions"], {"contents": "read"})
@@ -225,7 +245,16 @@ class Workflow(unittest.TestCase):
             self.assertEqual(jobs["check"]["strategy"]["matrix"]["check"], "${{ fromJSON(needs.plan.outputs.checks) }}")
             self.assertFalse(jobs["check"]["strategy"]["fail-fast"])
             self.assertEqual(jobs["check"]["permissions"], {"contents": "read"})
-            self.assertEqual(jobs["compare"]["permissions"], {"contents": "read", "id-token": "write"})
+            self.assertEqual(jobs["compare"]["permissions"], {"contents": "read", "actions": "read", "id-token": "write"})
+            steps = {step.get("name"): step for step in jobs["compare"]["steps"]}
+            since = steps["Find the window's start (the last successful nightly's main commit)"]
+            self.assertIn("actions/workflows/sdlc-nightly.yml/runs?branch=main&status=success&per_page=1", since["run"])
+            self.assertEqual(since["env"]["INPUT_SINCE_SHA"], "${{ inputs.since_sha }}")
+            first = steps["Every first-parent commit in the window has a valid signed pass"]
+            self.assertEqual(first["env"]["SDLC_SINCE_SHA"], "${{ steps.since.outputs.sha }}")
+            self.assertEqual(first["env"]["SDLC_PINNED_SIGNERS_FILE"], ".github/sdlc-signers.json")
+            self.assertEqual(first["run"], "python3 -I scripts/sdlc-signed-pass.py drift")
+            self.assertEqual(jobs["compare"]["steps"][0]["with"]["fetch-depth"], 0)
             self.assertEqual(jobs["compare"]["if"], "always() && needs.plan.result == 'success'")
             for job in jobs.values():
                 for step in job["steps"]:
@@ -236,7 +265,7 @@ class Workflow(unittest.TestCase):
                             self.assertEqual(step["with"]["persist-credentials"], False)
             run = "\n".join(str(step.get("run", "")) for job in jobs.values() for step in job["steps"])
             self.assertIn("scripts/sdlc-nightly.py run --settings sdlc.yaml --setup", run)
-            self.assertIn("scripts/sdlc-signed-pass.py verify", run)
+            self.assertIn("scripts/sdlc-signed-pass.py verdict --report", run)
             self.assertIn("scripts/sdlc-nightly.py compare", run)
             settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text(encoding="utf-8"))
             self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml", "job": "compare"})

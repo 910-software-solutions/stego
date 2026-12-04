@@ -13,7 +13,8 @@ with the signed pass of main's tree. Its workflow fails on drift, and Conveyor, 
 GitHub feed, tells John (decision 11). No secret is used and nothing is posted.
 
 checks prints the ids of the settings' checks as one JSON list (and writes checks=<list> to the GitHub output file),
-so the workflow runs each check as a job of its own.
+so the workflow runs each check as a job of its own. --exclude leaves out a check of a change (the work item ids of
+its commits and branch), which main's commit has no change for; compare takes the same --exclude.
 
 run runs the settings' setup first when asked, then the one check, as Cockpit's settings format says: its run with
 bash -euo pipefail -c from the repository root (or its cwd), its env on top of the job's, and its timeout (15m by
@@ -123,9 +124,9 @@ def run(settings_file, check_id, output, setup, environ):
     return 0 if result["result"] == "pass" else 1
 
 
-def compare(settings_file, results, signed_file, commit):
+def compare(settings_file, results, signed_file, commit, excluded=()):
     """The full run's results by check, the signed pass verdict, the problems and the summary lines."""
-    ids = [str(c["id"]) for c in settings_of(settings_file)["checks"]]
+    ids = [str(c["id"]) for c in settings_of(settings_file)["checks"] if str(c["id"]) not in excluded]
     found = {}
     for path in sorted(Path(results).rglob("*.json")):
         try:
@@ -180,6 +181,8 @@ def main(argv, environ=None):
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("checks")
     listing.add_argument("--github-output")
+    listing.add_argument("--exclude", action="append", default=[],
+                         help="a check of a change, such as its work item ids, that main has no change for")
     running = commands.add_parser("run")
     running.add_argument("--check", required=True)
     running.add_argument("--output", required=True)
@@ -189,12 +192,14 @@ def main(argv, environ=None):
     comparing.add_argument("--signed", required=True)
     comparing.add_argument("--commit", required=True)
     comparing.add_argument("--summary")
+    comparing.add_argument("--exclude", action="append", default=[])
     for command in (listing, running, comparing):
         command.add_argument("--settings", required=True)
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "checks":
-            ids = json.dumps([str(c["id"]) for c in settings_of(arguments.settings)["checks"]])
+            ids = json.dumps([str(c["id"]) for c in settings_of(arguments.settings)["checks"]
+                              if str(c["id"]) not in arguments.exclude])
             print(ids)
             if arguments.github_output:
                 with open(arguments.github_output, "a", encoding="utf-8") as output:
@@ -202,7 +207,8 @@ def main(argv, environ=None):
             return 0
         if arguments.command == "run":
             return run(arguments.settings, arguments.check, arguments.output, arguments.setup, environ)
-        problems, warnings, summary = compare(arguments.settings, arguments.results, arguments.signed, arguments.commit)
+        problems, warnings, summary = compare(arguments.settings, arguments.results, arguments.signed, arguments.commit,
+                                              arguments.exclude)
     except Unusable as error:
         print(f"::error::{error}", file=sys.stderr)
         return 2
