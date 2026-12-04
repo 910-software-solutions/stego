@@ -77,7 +77,7 @@ var partsClassifiedFor = map[string]string{
 	// parent), the refusal text of checkDigests in New, and adds the refusal of a database whose server encoding is not
 	// UTF8 to manifest.Check and CheckCatalog, which reads no field of Parts: service.Migrate reads the fields of Parts
 	// that it read in v0.227.0.
-	"v0.230.0": "h1:rkNIKUw3rXIDVGoJayNLhnt9chMBO1BJnJkyh7XF0/k=",
+	"v0.230.0": "h1:CCKs48cEeKl8qBBYlGqMrnH/pPJo/6a0GaPjS5Y3ioY=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
