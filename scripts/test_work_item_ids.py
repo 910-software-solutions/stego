@@ -311,6 +311,31 @@ class Merges(unittest.TestCase):
                 problems = workitems.check(repository.folder, main, "HEAD", main=main)
                 self.assertEqual([line.split()[1] for line in problems], [marked[:12]])
 
+    def test_branch_attributes_do_not_make_a_conflict_clean(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: not one that only the"
+                          " branch's own merge=union attribute made clean"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                (repository.folder / "f").write_text("base\n")
+                repository.git("add", "f")
+                repository.git("commit", "-q", "--no-verify", "-m", f"add f\n\nWork-Item: {ID}")
+                repository.git("checkout", "-q", "-b", "wi")
+                (repository.folder / ".gitattributes").write_text("f merge=union\n")
+                (repository.folder / "f").write_text("work\n")
+                repository.git("add", ".gitattributes", "f")
+                repository.git("commit", "-q", "--no-verify", "-m", f"work\n\nWork-Item: {ID}")
+                repository.git("checkout", "-q", "main")
+                (repository.folder / "f").write_text("main\n")
+                repository.git("commit", "-q", "--no-verify", "-am", "main")
+                main = repository.git("rev-parse", "HEAD").strip()
+                repository.git("checkout", "-q", "wi")
+                repository.git("merge", "-q", "--no-edit", "main")
+                merge = repository.git("rev-parse", "HEAD").strip()
+                self.assertIn("work", (repository.folder / "f").read_text())
+                self.assertIn("main", (repository.folder / "f").read_text())
+                problems = workitems.check(repository.folder, main, "HEAD", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [merge[:12]])
+
     def test_octopus_merge_is_not_exempt(self):
         with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: never one of three or"
                           " more parents"):
