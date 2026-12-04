@@ -533,8 +533,8 @@ var ErrMigrationChanged = errors.New("the ledger holds another body of a migrati
 // checkDigests reads, as the runtime role, the ledger row of each migration of digests and refuses a row whose
 // digest is not the digest of this release (ST-SUP-RP14-LC13), and a migration of digests that has no row, as the
 // migration Job of this release writes a row for each (ErrMigrationPending; security review of PR 448, I1). A row of
-// a name that digests does not give, such as a step of a later release, passes. The refusal names the migration and
-// the digests, no part of a body, and the remedy, on a log line of the level error and in its error; New writes
+// a name that digests does not give, such as a step of a later release, passes. The refusal names the migration, no
+// digest and no part of a body, and the remedy, on a log line of the level error and in its error; New writes
 // nothing before it. A row that holds an earlier digest of its migration (earlier) passes.
 func checkDigests(ctx context.Context, db *sql.DB, release string, digests map[string]string, earlier map[string][]string) error {
 	if len(digests) == 0 {
@@ -555,9 +555,10 @@ func checkDigests(ctx context.Context, db *sql.DB, release string, digests map[s
 		want, ok := digests[name]
 		seen[name] = ok
 		if ok && digest != want && !slices.Contains(earlier[name], digest) {
-			text := fmt.Sprintf("the migration ledger %s holds the digest %q for the migration %s, and this release gives the digest %q for its body. "+
+			// The text names the migration only, no digest of the ledger or of the release, as checkAhead does (sec-95).
+			text := fmt.Sprintf("the migration ledger %s holds another digest for the migration %s than this release gives for its body. "+
 				"The body of an applied migration never changes, so a change comes as a new schema step: deploy the release that applied it, "+
-				"or a release that keeps its body and brings the change in a new schema step; nothing repairs the digest", LedgerTable, digest, name, want)
+				"or a release that keeps its body and brings the change in a new schema step; nothing repairs the digest", LedgerTable, name)
 			slog.ErrorContext(ctx, "service: "+text, otel.SlogEventKey, "service.start.migration_refused", "migration", name, "ledger", LedgerTable, "stage", "service.start.migration")
 			return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationChanged, text), cause: MigrationCauseDigest}
 		}

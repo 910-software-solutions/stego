@@ -54,6 +54,10 @@ type Command struct {
 	// by the create of that row, where the schema proves it (ST-DECL-INV108, ST-SUP-RP10-LC59). False when it is not
 	// given.
 	CreatesWithChildren bool `yaml:"creates_with_children,omitempty"`
+	// WaitsForOwnWrites opts the command in to a wait, before its decision, for the pending revocations of the
+	// caller's own earlier writes in its tenant, so it sees each row that the caller wrote before the relay wrote its
+	// relationships (ST-DECL-EN18, decision ST-SUP-Q256 (a)). False when it is not given.
+	WaitsForOwnWrites bool `yaml:"waits_for_own_writes,omitempty"`
 }
 
 // Effect is one effect that a command or a worker may stage: the outbox destination and the effect name, which is

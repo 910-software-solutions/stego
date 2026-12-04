@@ -156,6 +156,13 @@ type reference struct {
 	within string
 	// required is true for a reference that the declaration requires (ST-DECL-INV108).
 	required bool
+	// read is the read permission of the referenced entity for a reference of a child entity (no resource type of
+	// its own), which a command decides on the referenced row when it reads a child row (ST-SUP-RP10-LC13; security
+	// review sec-104, I1), or empty: a reference of an entity with a resource type, or a referenced entity whose read
+	// is public (readPublic) or not declared. A command refuses a child of an entity with a resource type and no
+	// declared read (childReads); the runtime refuses a reference with neither (security review sec-105, L1).
+	read       string
+	readPublic bool
 }
 
 // entityField is one declared field of an entity.
@@ -260,6 +267,43 @@ func withinHeld(e types.Entity, byName map[string]types.Entity, name string) (he
 		}
 	}
 	return held, referenced
+}
+
+// childReads checks, for a command that writes or reads the entity e, that the runtime can decide the read of each
+// of its rows (ST-SUP-RP10-LC13): an entity with no resource type that refers to another entity with no resource type
+// and to none with one is a child of a child, whose parent with a resource type the runtime cannot reach, so a read
+// would decide only the tenant (security review sec-105, M1); and a child of an entity with a resource type needs the
+// read of that entity declared, or public (security review sec-105, L1).
+func childReads(e types.Entity, byName map[string]types.Entity) error {
+	if e.ResourceType != "" {
+		return nil
+	}
+	var typed, untyped []string
+	for _, f := range e.Fields {
+		if f.Type != types.FieldTypeRef {
+			continue
+		}
+		to, ok := byName[f.To]
+		if !ok {
+			continue
+		}
+		if to.ResourceType == "" {
+			untyped = append(untyped, f.Name+" to "+to.Name)
+			continue
+		}
+		typed = append(typed, to.Name)
+		if to.Permissions[types.OpRead] == "" {
+			return fmt.Errorf("the entity has no resource type and refers to %s (field %s), which has the resource type %s and no permissions.read; "+
+				"a command decides the read of %s on each row of the child that it reads (ST-SUP-RP10-LC13), so declare permissions.read of %s, "+
+				"or public", to.Name, f.Name, to.ResourceType, to.Name, to.Name)
+		}
+	}
+	if len(typed) == 0 && len(untyped) > 0 {
+		return fmt.Errorf("the entity has no resource type and refers only to entities with none (%s): a command cannot reach the entity with a "+
+			"resource type above it to decide the read of its rows (ST-SUP-RP10-LC13), so give it a reference to that entity, or a resource type "+
+			"of its own", strings.Join(untyped, ", "))
+	}
+	return nil
 }
 
 // planEntity checks one entity that a command writes and builds its repository declaration; relations are the
@@ -390,8 +434,16 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 		if p.resourceType == "" {
 			relation = ""
 		}
+		read, public := "", false
+		if p.resourceType == "" && to.ResourceType != "" {
+			read = to.Permissions[types.OpRead]
+			if read == types.PermissionPublic {
+				read, public = "", true
+			}
+		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
-			relation: relation, permission: declared.Permission, within: declared.WithinField(), required: !f.decl.Optional})
+			relation: relation, permission: declared.Permission, within: declared.WithinField(), required: !f.decl.Optional, read: read,
+			readPublic: public})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		other := byName[name]
@@ -889,7 +941,14 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 			if r.field.pointer {
 				id = fmt.Sprintf("func(v %s) string {\n\t\tif v.%s == nil {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn *v.%s\n\t}", e.goName, r.field.goName, r.field.goName)
 			}
-			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s},\n", r.entity, r.resourceType, id)
+			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s", r.entity, r.resourceType, id)
+			if r.read != "" {
+				w.f(", ReadPermission: %q", r.read)
+			}
+			if r.readPublic {
+				w.f(", ReadPublic: true")
+			}
+			w.f("},\n")
 		}
 		w.f("\t},\n")
 	}
@@ -1069,6 +1128,13 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s", r.entity, r.resourceType, id)
 			if r.permission != "" {
 				w.f(", Permission: %q", r.permission)
+			}
+			if r.read != "" {
+				// A command decides it when it reads a row of the child with no lock (ST-SUP-RP10-LC13).
+				w.f(", ReadPermission: %q", r.read)
+			}
+			if r.readPublic {
+				w.f(", ReadPublic: true")
 			}
 			if r.relation != "" {
 				w.f(", Relation: %q", r.relation)
