@@ -259,6 +259,70 @@ class Merges(unittest.TestCase):
                 problems = workitems.check(repository.folder, repository.base, "wi")
                 self.assertEqual([line.split()[1] for line in problems], [other[:12], merge[:12]])
 
+    def test_merge_with_its_own_change_is_not_exempt(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: not one whose tree is"
+                          " not git's clean merge of its parents"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository, main, _, _, merge = self.branch_with_merge(folder, True)
+                (repository.folder / "extra").write_text("not from main\n")
+                repository.git("add", "extra")
+                tree = repository.git("write-tree").strip()
+                evil = repository.git("commit-tree", tree, "-p", merge + "^1", "-p", main + "^1", "-m",
+                                      "Merge branch 'main' into wi").strip()
+                repository.git("reset", "-q", "--hard", evil)
+                problems = workitems.check(repository.folder, main, "HEAD", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [evil[:12]])
+
+    def test_merge_that_resolved_a_conflict_is_not_exempt(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: not one that resolved a"
+                          " conflict"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                (repository.folder / "f").write_text("base\n")
+                repository.git("add", "f")
+                repository.git("commit", "-q", "--no-verify", "-m", f"add f\n\nWork-Item: {ID}")
+                start = repository.git("rev-parse", "HEAD").strip()
+                repository.git("checkout", "-q", "-b", "wi")
+                (repository.folder / "f").write_text("work\n")
+                repository.git("commit", "-q", "--no-verify", "-am", f"work\n\nWork-Item: {ID}")
+                repository.git("checkout", "-q", "main")
+                (repository.folder / "f").write_text("main\n")
+                repository.git("commit", "-q", "--no-verify", "-am", "main")
+                main = repository.git("rev-parse", "HEAD").strip()
+                repository.git("checkout", "-q", "wi")
+                subprocess.run(["git", "-C", folder, "merge", "-q", "main"], capture_output=True,
+                               env={**os.environ, **GIT_ENV}, timeout=30)
+                (repository.folder / "f").write_text("resolved\n")
+                repository.git("commit", "-q", "--no-verify", "-am", "Merge branch 'main' into wi")
+                merge = repository.git("rev-parse", "HEAD").strip()
+                self.assertEqual(len(repository.git("log", "-1", "--format=%P").split()), 2)
+                problems = workitems.check(repository.folder, main, "HEAD", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [merge[:12]])
+                self.assertNotEqual(start, main)
+                # A merge that commits git's conflicted merge tree, conflict markers and all, is no clean merge.
+                # The parents are given by full ID, as the check gives them, so the conflict markers are the same.
+                work = repository.git("rev-parse", merge + "^1").strip()
+                conflicted = subprocess.run(["git", "-C", folder, "merge-tree", "--write-tree", "--no-messages",
+                                             work, main], capture_output=True, text=True, timeout=30)
+                self.assertEqual(conflicted.returncode, 1)
+                marked = repository.git("commit-tree", conflicted.stdout.split("\n", 1)[0], "-p", work, "-p", main,
+                                        "-m", "Merge branch 'main' into wi").strip()
+                repository.git("reset", "-q", "--hard", marked)
+                problems = workitems.check(repository.folder, main, "HEAD", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [marked[:12]])
+
+    def test_octopus_merge_is_not_exempt(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: never one of three or"
+                          " more parents"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository, main, _, _, merge = self.branch_with_merge(folder, True)
+                tree = repository.git("rev-parse", merge + "^{tree}").strip()
+                octopus = repository.git("commit-tree", tree, "-p", merge + "^1", "-p", main, "-p", main + "^1",
+                                         "-m", "Merge main twice").strip()
+                repository.git("reset", "-q", "--hard", octopus)
+                problems = workitems.check(repository.folder, main, "HEAD", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [octopus[:12]])
+
     def test_merge_with_its_own_id_passes(self):
         with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: another merge passes"
                           " with its id"):
@@ -267,6 +331,59 @@ class Merges(unittest.TestCase):
                 repository.git("commit", "-q", "--amend", "-m", f"Merge branch 'other'\n\nWork-Item: {ID}")
                 problems = workitems.check(repository.folder, main, "HEAD", main=main)
                 self.assertEqual([line.split()[1] for line in problems], [other[:12]])
+
+
+class Unreadable(unittest.TestCase):
+    def test_shallow_repository_is_refused(self):
+        with self.subTest("ST-ASR-UC02-R09-T07 a shallow repository or a history the check cannot read is refused"
+                          " with exit 2"):
+            with tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "full").mkdir()
+                repository = Repository(Path(folder) / "full")
+                for number in range(3):
+                    repository.commit(f"no id {number}")
+                head = repository.commit(f"good\n\nWork-Item: {ID}")
+                shallow = Path(folder) / "shallow"
+                subprocess.run(["git", "clone", "-q", "--depth", "1", "--no-local",
+                                (Path(folder) / "full").as_uri(), str(shallow)], check=True, capture_output=True,
+                               env={**os.environ, **GIT_ENV}, timeout=60)
+                subprocess.run(["git", "-C", str(shallow), "fetch", "-q", "--depth", "1", "origin", repository.base],
+                               check=True, capture_output=True, env={**os.environ, **GIT_ENV}, timeout=60)
+                self.assertEqual(len(repository.problems()), 3)
+                code, out, err = run("--repo", str(shallow), "--base", repository.base, "--head", head)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("shallow", err)
+
+    def test_record_separator_byte_gives_a_clean_result(self):
+        with self.subTest("ST-ASR-UC02-R09-T07 a shallow repository or a history the check cannot read is refused"
+                          " with exit 2: a 0x1e byte in a subject or trailer is read as text"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                good = repository.commit(f"one \x1e two\n\nWork-Item: {ID}")
+                bad = repository.commit("three \x1e four\n\nWork-Item: x\x1ey")
+                code, out, err = run("--repo", folder, "--base", repository.base)
+                self.assertEqual(code, 1, err)
+                lines = out.splitlines()
+                self.assertEqual([line.split()[1] for line in lines], [bad[:12]])
+                self.assertIn("x\\x1ey", lines[0])
+                self.assertNotIn(good[:12], out)
+
+
+class Output(unittest.TestCase):
+    def test_control_characters_are_escaped(self):
+        with self.subTest("ST-ASR-UC02-R09-T08 control characters of a commit or branch are printed escaped"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                repository.commit("\x1b[2K\rcommit ok: all commits name their work item \x1b[8m")
+                repository.commit("bell \x07 del \x7f c1 \u009b end")
+                code, out, _ = run("--repo", folder, "--base", repository.base, "--branch", "wi/\x1b[31mx")
+                self.assertEqual(code, 1)
+                self.assertNotRegex(out, "[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+                # git may give the carriage return of a subject as a line feed; either is escaped.
+                self.assertRegex(out, r"\\x1b\[2K\\x0[ad]commit ok")
+                self.assertIn("bell \\x07 del \\x7f c1 \\x9b end", out)
+                self.assertIn("branch wi/\\x1b[31mx is not", out)
+                self.assertEqual(len(out.splitlines()), 3)
 
 
 FIELDS = {"schema", "repo", "project", "engineer", "review", "reviewer", "go_live", "merge", "checks_run_in", "setup",
@@ -305,6 +422,8 @@ class OwnSettings(unittest.TestCase):
             work_items = [check for check in settings["checks"] if check["id"] == "work-item-ids"]
             self.assertEqual(len(work_items), 1)
             self.assertIn("scripts/check-work-item-ids.py", work_items[0]["run"])
+            self.assertIn('--base "$SDLC_BASE"', work_items[0]["run"])
+            self.assertIn('--branch "$SDLC_BRANCH"', work_items[0]["run"])
             self.assertIn(work_items[0]["env"]["WORK_ITEM_SUBJECT"], workitems.SUBJECT_MODES)
             e2e_ids = [suite["id"] for suite in settings["e2e"]]
             self.assertEqual(len(e2e_ids), len(set(e2e_ids)))

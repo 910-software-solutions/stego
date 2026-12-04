@@ -36,10 +36,12 @@ setup: |
 # matrix, with the same patterns, so a part's result compares with CI's. A test that needs PostgreSQL gets the
 # checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.
 checks:
-  # Cockpit's commit contract: every commit of base..HEAD names its work item (merges of main are exempt). The id in
-  # the subject passes until Conveyor's squash trailer is live; then set WORK_ITEM_SUBJECT to refuse.
+  # Cockpit's commit contract: every commit of base..HEAD names its work item (clean merges of main are exempt) and
+  # the branch (SDLC_BRANCH) is wi/<id> or Conveyor's batch branch. The id in the subject passes until Conveyor's
+  # squash trailer is live; then set WORK_ITEM_SUBJECT to refuse. It needs the whole history of base..HEAD (it refuses
+  # a shallow clone). A fast local hint: the gate is Cockpit, Conveyor or review.
   - id: work-item-ids
-    run: python3 -B scripts/check-work-item-ids.py --base "$SDLC_BASE"
+    run: python3 -B scripts/check-work-item-ids.py --base "$SDLC_BASE" --branch "$SDLC_BRANCH"
     env: {WORK_ITEM_SUBJECT: accept}
     timeout: 2m
   - id: build
