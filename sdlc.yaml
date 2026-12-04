@@ -5,6 +5,8 @@
 # Validate: sdlc-verify settings sdlc.yaml, or
 #   pipx run check-jsonschema --schemafile https://cockpit.jsksell.com/v1/sdlc/settings.schema.json sdlc.yaml
 #
+# sdlc.yaml is a safety-valve path (Dale, 4 Dec): any change to it, deleting it included, needs an independent review,
+# through .github/CODEOWNERS and Conveyor's backstop.
 # No CI job reads this file yet. CI keeps every job until the signed-pass check exists (a later change).
 schema: sdlc.settings/1
 repo: 910-software-solutions/stego
