@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
-	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/cancel"
 )
 
 // Each running process of a release reports itself in the database, so that the contract step of a schema change
@@ -298,7 +298,7 @@ func (b *Beat) calling(ctx context.Context, c *beatCall, made bool, run func(ctx
 		return
 	}
 	defer conn.Close()
-	if !session.set(pgconn.Canceler(conn)) {
+	if !session.set(cancel.Canceler(conn)) {
 		close(returned)
 		<-watched
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })

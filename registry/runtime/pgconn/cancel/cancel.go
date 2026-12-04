@@ -1,4 +1,9 @@
-package pgconn
+// Package cancel is a leaf package of the connector package of the runtime library (ST-STD-RUNTIME-R06): it gives
+// the cancel request and the close of the socket of a pooled pgx session, and imports no other package of the
+// runtime, so the lease package can use it with no import cycle through pgconn and outbox (CI of PR #108).
+//
+// It is a library, not a framework (ST-STD-RUNTIME-R01).
+package cancel
 
 import (
 	"context"

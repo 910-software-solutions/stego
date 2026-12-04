@@ -1,6 +1,6 @@
 // Package pgconn is the connector package of the runtime library: the one package of the module that imports a
 // database driver (ST-STD-RUNTIME-R06). It holds the Listener adapter of the outbox's live event source
-// (ST-SUP-RP01-LC20) and Canceler, the cancel request of a pooled session of the release reports (ST-SUP-RP09-LC14).
+// (ST-SUP-RP01-LC20); its leaf package cancel gives the cancel request of a pooled session of the release reports (ST-SUP-RP09-LC14).
 //
 // It is a library, not a framework (ST-STD-RUNTIME-R01): generated code calls its functions and types, and the
 // package calls back into no generated code and owns no main loop.
