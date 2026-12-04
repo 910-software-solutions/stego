@@ -41,14 +41,14 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: 2cdfee121438c29964afd4588edb85028218c1fa42e1f7bef30aada4b8178cde
+    registry_content_sha256: 67039bb2a1e441e8ee45eb5a1ba4c442c18f33b3ff4df0b7fe8582ce406da066
     components:
         audit-log:
             version: 1.2.0
             sha: 39bb7d80ebafdd90d980dd5316a791f587ae889f7d956d0a132ff5daf4b8ca55
         command:
-            version: 1.35.0
-            sha: d55aee11c378b043d5a5e57ba8ab6f52dad1b7730d21b0be88f8c05f6a77269b
+            version: 1.36.0
+            sha: 25138f9115744b4701210be4fb5fcdc2b597f79880b76f858ab3a63301328397
         domain-probe:
             version: 1.1.0
             sha: 1d240b2607ef15fbbb370d4507dffabcdbfde34303daa0d31ebbcb5bae16928b
@@ -198,8 +198,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: 7d8377618b59f79e443aaa70cb9f829a96c6235c9393909b92a40d24b4381f75
-        architecture/index.html: 70c682d5fbd37ed37f3d6071217a0251e3cf57965247586cad4201419f63ec12
+        architecture/architecture.json: a041b49b66dd846c654dc8ae6a9c02c4ad46a9d0787c3ed16e1e3fa0999eff4f
+        architecture/index.html: e644712286bb236b9f7e7ca48cb69c16ab15a2c088161167167a611c44572f37
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: d403473b736de8f779008fdfe5d1b564ac684eb944b920464877d9aaedacdf31
@@ -230,4 +230,4 @@ last_applied:
             version: v0.230.0
             sum: h1:rkNIKUw3rXIDVGoJayNLhnt9chMBO1BJnJkyh7XF0/k=
         imports_runtime: true
-record_sha256: f3d570eff94563711cd066ca33cdfb11f56a9d91747994b841e118916c0efb49
+record_sha256: 648684188d9cfa507b820bd978f39bb659ae965a6fb64e5e9223a0d37c2fd789

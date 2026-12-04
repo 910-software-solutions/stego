@@ -3,7 +3,7 @@
 # worker role of a consuming worker only SELECT on its table (ST-SUP-RC35-OC19, decision ST-SUP-Q186 (a)).
 # Version 0.7.0 gives a worker that declares creates_with_children the witnesses that checking proved, which the runtime
 # freezes when it binds the handle (ST-DECL-INV108, ST-SUP-RP10-LC59, decision ST-SUP-Q221 (b)).
-# Version 0.8.0 names the read permission of the parent in the reference of a child entity, as command 1.35.0 does
+# Version 0.8.0 names the read permission of the parent in the reference of a child entity, as command 1.36.0 does
 # (command.EntityFile); a worker does not decide it, so a worker runs as before.
 # The worker capability (ST-SUP-RC35): for each declared worker, its slot contract and one runner bound to its one
 # fill. A declared worker selects it (ST-GEN-INV37); while it is not ga, the declaration carries an experimental

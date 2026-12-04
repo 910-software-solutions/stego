@@ -63,13 +63,13 @@
 # <Entity>Reader, with Get and List only; the CommandSpec Reads; the lists of such an entity over its view, with no
 # lock; and, for a command on the service-level resource, Get<Entity>View on its handle (ST-SUP-RC32-OC31, decision
 # ST-SUP-Q257 (a)). A command with no reads generates the same code as before.
-# Version 1.35.0 names, in the reference of a child entity (no resource type of its own) to an entity with a resource
+# Version 1.36.0 names, in the reference of a child entity (no resource type of its own) to an entity with a resource
 # type, the read permission of that entity (ReadPermission), which the runtime decides as the caller when a command
 # reads a row of the child with no lock (ST-SUP-RP10-LC13, ST-SUP-RC32-OC31-T05; security review sec-104, I1). Only
 # the code of a child entity changes.
 kind: component
 name: command
-version: 1.35.0
+version: 1.36.0
 stage: ga
 output_namespace: commands
 

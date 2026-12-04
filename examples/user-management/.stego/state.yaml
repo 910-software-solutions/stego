@@ -41,14 +41,14 @@ last_applied:
     service_name: user-management
     service_hash: 3b74bac2eb47f2c92dffad1e4bfabb14df7e01eb05f8ad77a13cb32750b5d2fb
     registry_sha: env-override
-    registry_content_sha256: 2cdfee121438c29964afd4588edb85028218c1fa42e1f7bef30aada4b8178cde
+    registry_content_sha256: 67039bb2a1e441e8ee45eb5a1ba4c442c18f33b3ff4df0b7fe8582ce406da066
     components:
         audit-log:
             version: 1.2.0
             sha: 39bb7d80ebafdd90d980dd5316a791f587ae889f7d956d0a132ff5daf4b8ca55
         command:
-            version: 1.35.0
-            sha: d55aee11c378b043d5a5e57ba8ab6f52dad1b7730d21b0be88f8c05f6a77269b
+            version: 1.36.0
+            sha: 25138f9115744b4701210be4fb5fcdc2b597f79880b76f858ab3a63301328397
         domain-probe:
             version: 1.1.0
             sha: 1d240b2607ef15fbbb370d4507dffabcdbfde34303daa0d31ebbcb5bae16928b
@@ -213,8 +213,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: 5eb703c6d7e5a286443c2e4bc00ff064da3ce34955f06cbc7327372c80410f77
-        architecture/index.html: f2f91eef2fdef29d8a6c2d100906cefea8b55feae920db84ddda46dbebe816b8
+        architecture/architecture.json: 70ffed6602fbfbad91c60b8325d1bdc578278e037ea89ca4869a50800e662826
+        architecture/index.html: 51a22df8a0024f688eed5e3061874e0d289f5ca93ba593ffce7b18b155b1738f
         deploy/base/deployment.yaml: 4c02284480b1642e8b09aa9eee8b7206d3d80f9583bc470dc3da98ae908b3d05
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: 5662cc6b6f4bfb29fc57d305987d06e566856ded55b6d02a32251393f3376c0c
@@ -245,4 +245,4 @@ last_applied:
             version: v0.230.0
             sum: h1:rkNIKUw3rXIDVGoJayNLhnt9chMBO1BJnJkyh7XF0/k=
         imports_runtime: true
-record_sha256: c9e4a32531b250ad092d575ab8f9bfed6a4951996211191ca954da1270fe53c4
+record_sha256: 58094a481d0dc9e96956fe1454a3e409f95828e253ff8b0db81f63e094fcfb95
