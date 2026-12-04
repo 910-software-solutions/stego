@@ -131,6 +131,7 @@ commands:
         entity: StockItem
         filter:
           - {field: warehouse_id, op: equals, param: warehouse_id}
+    waits_for_own_writes: true
   - name: grant-clerk
     writes: [Warehouse]
     resource_type: warehouse
@@ -1908,22 +1909,30 @@ You have two ways to see the row:
    user of the tenant who has the location (see [Act at once on a row that
    another user created](#act-at-once-on-a-row-that-another-user-created)).
 2. **The command waits for the caller's own writes.** From runtime v0.235.0
-   (command 1.35.0), declare `waits_for_own_writes: true` on the command:
+   (command 1.35.0), declare `waits_for_own_writes: true` on the command, as
+   `place-order` of the example service does. Its list `stock-of-warehouse`
+   then holds each stock item that the same clerk created just before:
 
+   <!-- excerpt -->
    ```yaml
-   commands:
-     - name: move-lead
-       writes: [Lead, Activity]
-       resource_type: lead
-       permission: act_as_sales
-       resource_member: lead_id
-       fill: move-lead
-       route: POST /leads/{lead_id}/move
+     - name: place-order
+       writes: [Order, StockItem]
+       reads: [Warehouse]
+       resource_type: order
+       permission: edit
+       resource_member: order_id
+       fill: place-order
+       route: POST /orders/{order_id}/place
+       effects:
+         - {name: fulfill, destination: fulfillment}
+       refusals:
+         - {name: short_stock, code: stock.short, status: 409}
+         - {name: not_draft, code: order.not_draft, status: 409}
        lists:
-         - name: open-activities-of-lead
-           entity: Activity
+         - name: stock-of-warehouse
+           entity: StockItem
            filter:
-             - {field: lead_id, op: equals, param: lead_id}
+             - {field: warehouse_id, op: equals, param: warehouse_id}
        waits_for_own_writes: true
    ```
 
