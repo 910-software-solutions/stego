@@ -391,6 +391,9 @@ func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, plann
 		if !ok {
 			return nil, fmt.Errorf("command: the command %s writes the entity %s, which the declaration does not declare", decl.Name, name)
 		}
+		if err := childReads(e, byName); err != nil {
+			return nil, fmt.Errorf("command: the command %s writes %s: %w", decl.Name, name, err)
+		}
 		p := planned[name]
 		if p == nil {
 			var err error
@@ -410,6 +413,9 @@ func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, plann
 			return nil, fmt.Errorf("command: the command %s reads the entity %s, which the declaration does not declare (ST-DECL-INV38)", decl.Name, name)
 		case slices.Contains(decl.Writes, name) || slices.Index(decl.Reads, name) != i:
 			return nil, fmt.Errorf("command: the command %s names the entity %s in both writes and reads, or twice in reads (ST-DECL-INV38)", decl.Name, name)
+		}
+		if err := childReads(e, byName); err != nil {
+			return nil, fmt.Errorf("command: the command %s reads %s: %w", decl.Name, name, err)
 		}
 		v := viewed[name]
 		if v == nil {

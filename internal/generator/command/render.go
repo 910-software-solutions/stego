@@ -490,6 +490,11 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 	if len(c.witnesses) > 0 {
 		w.f("%s", WitnessesSpec(c.witnesses))
 	}
+	if c.decl.WaitsForOwnWrites {
+		// Serve and ServeRPC wait for the caller's own pending writes before the decision (ST-SUP-RC32-OC32,
+		// ST-SUP-RP10-LC60, decision ST-SUP-Q256 (a)).
+		w.f("\tWaitsForOwnWrites: true,\n")
+	}
 	w.f("\tRetryOnConflict: %d,\n", c.retry)
 	if c.lock != "" {
 		w.f("\tLockTimeout: %s,\n", c.lock)
