@@ -115,6 +115,39 @@ func (rt *Runtime) awaitRevocation(ctx context.Context, t tenant.Tenant, p authz
 	return allowed, own, ctx.Err()
 }
 
+// awaitOwnWrites is the wait of Serve and ServeRPC of a command that declares waits_for_own_writes
+// (ST-SUP-RP10-LC60, decision ST-SUP-Q256 (a)): before Run decides the permission, it waits through authz
+// WaitForOwn for the pending revocations of the own writes of principal p in tenant t, as if the request had named
+// each of them in Authz-Revocation-After, at most the wait cap and at most half of the time that the deadline of
+// the request leaves. It reads only the revocations of p in t and gives the command nothing but time; a revocation
+// still pending at the end of the wait is no error, and the command then decides as it does with no wait. A command
+// that does not declare it waits for nothing and reads nothing. A wait over a waiter limit whose one read found a
+// revocation still pending gives ErrRevocationPending: the command does not run (decision ST-SUP-Q238 (b)).
+func (rt *Runtime) awaitOwnWrites(ctx context.Context, waits bool, t tenant.Tenant, p authz.Principal) error {
+	if !waits {
+		return nil
+	}
+	wait := time.Duration(math.MaxInt64)
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = time.Until(deadline) / 2
+	}
+	if err := rt.cfg.Authz.WaitForOwn(ctx, t, p, wait); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+// awaitOwnWritesOn is awaitOwnWrites that, for ErrRevocationPending, also sets on w Authz-Revocation: pending, as
+// AwaitRevocationOn does for the caller's own revocation; the handler answers 503 with the code
+// ErrorCodeRevocationPending, whose problem sets Retry-After: 1.
+func (rt *Runtime) awaitOwnWritesOn(w http.ResponseWriter, r *http.Request, waits bool, t tenant.Tenant, p authz.Principal) error {
+	err := rt.awaitOwnWrites(r.Context(), waits, t, p)
+	if errors.Is(err, ErrRevocationPending) {
+		w.Header().Set(authz.RevocationHeader, string(authz.RevocationPending))
+	}
+	return err
+}
+
 // ErrRevocationPending is the error of AwaitRevocation, AwaitRevocationOn and AwaitRevocationRPC for a call over a
 // waiter limit whose revocation was still pending at its one read: the command did not run, and the handler answers
 // 503 with the code ErrorCodeRevocationPending and Retry-After: 1, or Unavailable over gRPC (decision ST-SUP-Q238

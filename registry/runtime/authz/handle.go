@@ -1077,6 +1077,90 @@ func (r *Runtime) WaitInTenant(ctx context.Context, t tenant.Tenant, p Principal
 	return r.waitFor(ctx, t, p, id, wait, true)
 }
 
+// OwnWritesMax is the most pending revocations of the caller that one call of WaitForOwn waits for: the newest ones
+// (ST-SUP-RP06-LC27).
+const OwnWritesMax = 16
+
+// WaitForOwn waits for the pending revocations of the own writes of principal p in tenant t, as if the request had
+// named each of them in Authz-Revocation-After (ST-SUP-RP06-LC27, decision ST-SUP-Q256 (a)). It reads, in a short
+// read-only transaction of its own, the revocations that p made in t that are not complete, have no parked and no
+// discarded tuple, and were made within the wait cap before now, at most OwnWritesMax of them, the newest first.
+// Then it waits for each one through WaitFor, with the waiter limits of t and p, all of them together at most wait
+// and at most the wait cap, and it holds no transaction and no pooled connection while it waits. It reads only
+// the revocations of p in t, which Status already gives to p (ST-SUP-RP06-LC15), and it gives nothing but time: it
+// tells the caller nothing of the revocations, so a caller with no pending write answers as one whose writes are
+// complete. A revocation that is still pending at the end of the wait is no error. A wait over a waiter limit whose
+// one read found the revocation still pending gives ErrRevocationPending (decision ST-SUP-Q238 (b)). A wait that
+// is not positive waits for nothing and reads nothing.
+func (r *Runtime) WaitForOwn(ctx context.Context, t tenant.Tenant, p Principal, wait time.Duration) error {
+	if wait <= 0 {
+		return nil
+	}
+	if p.IsZero() {
+		return errors.New("authz: no principal")
+	}
+	ids, err := r.ownPending(ctx, t, p)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	allowed := min(wait, r.waitCap)
+	waitCtx, cancel := r.waitClock.WithTimeout(ctx, allowed)
+	defer cancel()
+	for _, id := range ids {
+		status, _, err := r.WaitFor(waitCtx, t, p, id, allowed)
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case waitCtx.Err() != nil:
+			// The wait of all of them ended: the command decides as it does with no wait.
+			return nil
+		case errors.Is(err, ErrRevocationNotFound):
+			// The retention removed it since the read: it is pending no more.
+			continue
+		case err != nil:
+			return err
+		case status.OverLimit && status.State == RevocationPending:
+			return ErrRevocationPending
+		}
+	}
+	return nil
+}
+
+// ownPending reads the identities of the pending revocations of WaitForOwn: those of principal p in tenant t that
+// are not complete, have no parked and no discarded tuple and were made within the wait cap before now, at most
+// OwnWritesMax, the newest first. The partial index authz_revocations_pending serves the read.
+func (r *Runtime) ownPending(ctx context.Context, t tenant.Tenant, p Principal) ([]uuid.UUID, error) {
+	tx, err := tenant.Begin(ctx, r.db, t, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM "+r.schema+".authz_revocations WHERE tenant_id = $1 AND principal = $2"+
+		" AND completed_at IS NULL AND parked = 0 AND discarded = 0 AND created_at > $3 ORDER BY created_at DESC LIMIT $4",
+		t.ID(), p.subject.String(), r.clock.Now().Add(-r.waitCap), OwnWritesMax)
+	if err != nil {
+		_ = tx.Rollback()
+		return nil, fixed("authz: the pending revocations cannot be read", err)
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return nil, fixed("authz: the pending revocations cannot be read", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = tx.Rollback()
+		return nil, fixed("authz: the pending revocations cannot be read", err)
+	}
+	if err := tenant.Commit(ctx, tx, t); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // waitFor is WaitFor for the principal p alone, or WaitInTenant for any principal of tenant t when anyPrincipal is
 // true. The calls of one principal of t for one revocation share one wait: the first call takes the places of the
 // waiter limits and starts the one poll of the wait, and each later call joins it, takes no place and makes no read
@@ -1469,7 +1553,8 @@ CREATE TABLE IF NOT EXISTS {{schema}}.authz_revocations (
 GRANT SELECT ON {{schema}}.authz_revocations TO {{runtime_role}}, {{outbox_relay}};
 GRANT INSERT (id, tenant_id, principal, tuple_count) ON {{schema}}.authz_revocations TO {{runtime_role}};
 GRANT UPDATE (tuple_count, done, parked, discarded, token, completed_at) ON {{schema}}.authz_revocations TO {{outbox_relay}};
-
+` + catalogfirst.Unless(catalogfirst.Exists("{{schema_quoted_text}} || '.authz_revocations_pending'"),
+	"CREATE INDEX IF NOT EXISTS authz_revocations_pending ON {{schema}}.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL;") + `
 CREATE TABLE IF NOT EXISTS {{schema}}.authz_revocation_tuples (
 	message_id uuid PRIMARY KEY,
 	revocation_id uuid NOT NULL REFERENCES {{schema}}.authz_revocations (id),
@@ -1722,7 +1807,10 @@ func Manifest(schema, runtimeRole, relayRole, outboxRelayRole string, hookRoles 
 			check("authz_revocations", "tuple_count", "CHECK ((tuple_count >= 1))"), check("authz_revocations", "done", "CHECK ((done >= 0))"),
 			check("authz_revocations", "parked", "CHECK ((parked >= 0))"), check("authz_revocations", "discarded", "CHECK ((discarded >= 0))"),
 			check("authz_revocations", "token", token)},
-		Indexes:     []manifest.Index{{Name: "authz_revocations_pkey", Columns: []string{"id"}}},
+		// The lookup index of the pending revocations of a principal, which WaitForOwn reads (ST-SUP-RP06-LC27,
+		// decision ST-SUP-Q256 (a)).
+		Indexes: []manifest.Index{{Name: "authz_revocations_pkey", Columns: []string{"id"}},
+			{Name: "authz_revocations_pending", Columns: []string{"tenant_id", "principal"}, Predicate: "(completed_at IS NULL)", Lookup: true}},
 		RowSecurity: true, Policies: tenantPolicy("authz_revocations"),
 		CheckGrants: true, Grants: []manifest.Grant{
 			{Role: runtimeRole, Privileges: []string{"SELECT"}}, {Role: outboxRelayRole, Privileges: []string{"SELECT"}},

@@ -370,6 +370,11 @@ type CommandSpec[P any] struct {
 	// entities of Resets, and so may check their fields: ResetAttempts refuses a caller who holds one of them on the
 	// row (security review of PR #489, second review, M2b).
 	ResetGuards []string
+	// WaitsForOwnWrites is the declared waits_for_own_writes of the command (ST-DECL-EN18): Serve and ServeRPC wait,
+	// before Run decides the permission, for the pending revocations of the caller's own writes in its tenant, so
+	// the command sees each row that the caller wrote in an earlier command (ST-SUP-RP10-LC60, decision ST-SUP-Q256
+	// (a)).
+	WaitsForOwnWrites bool
 	// CreatesWithChildren is the declared creates_with_children of the command (ST-DECL-INV108), and Witnesses the
 	// witnesses of each decision of each reference among its written entities that checking proved: a reference of a
 	// new row to a row that a Create of the same attempt wrote is decided by the record of that create when one of

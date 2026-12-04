@@ -78,6 +78,13 @@ func TestManifest(t *testing.T) {
 			{"a lookup index on other columns", "DROP INDEX authz.authz_revocation_tuples_revocation; CREATE INDEX authz_revocation_tuples_revocation ON authz.authz_revocation_tuples (tenant_id)",
 				"DROP INDEX authz.authz_revocation_tuples_revocation; CREATE INDEX authz_revocation_tuples_revocation ON authz.authz_revocation_tuples (revocation_id)",
 				"index authz_revocation_tuples_revocation does not have the columns (revocation_id) of the manifest"},
+			// The lookup index of the pending revocations of a principal (ST-SUP-RP06-LC27, decision ST-SUP-Q256 (a)).
+			{"a dropped index of the pending revocations", "DROP INDEX authz.authz_revocations_pending",
+				"CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL",
+				"index authz_revocations_pending is missing"},
+			{"an index of the pending revocations with no predicate", "DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal)",
+				"DROP INDEX authz.authz_revocations_pending; CREATE INDEX authz_revocations_pending ON authz.authz_revocations (tenant_id, principal) WHERE completed_at IS NULL",
+				"index authz_revocations_pending does not have the predicate of the manifest"},
 		} {
 			if _, err := e.admin.ExecContext(ctx, c.change); err != nil {
 				t.Fatalf("%s: %v", c.name, err)

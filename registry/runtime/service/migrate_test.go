@@ -1580,6 +1580,7 @@ func TestMigrateLocks(t *testing.T) {
 			"DROP INDEX stego_outbox.messages_done",
 			"DROP INDEX public.idempotency_keys_expires_at",
 			"DROP INDEX public.authz_revocation_tuples_revocation",
+			"DROP INDEX public.authz_revocations_pending",
 			"DROP TRIGGER audit_retention_checkpoints_reject_statement ON public.audit_retention_checkpoints",
 			"ALTER TABLE public.audit_anchor_boundaries DISABLE TRIGGER audit_anchor_boundaries_guard",
 			"DROP TRIGGER authz_revocation_tuple_check ON public.authz_revocation_tuples",

@@ -420,6 +420,7 @@ commands:
 | `relationships_written` | The SpiceDB relations that the fill can write, as `resource_type#relation`. Optional. |
 | `retry_on_conflict` | How many times the runtime runs the fill again after a write conflict: 0 to 3. The default is 0. |
 | `lock_timeout` | How long a statement waits for a row lock: from `100ms` to `10s`. The default is `2s`. |
+| `waits_for_own_writes` | `true` makes the command wait, before its decision, until the relay wrote the relationships of the caller's own earlier writes. The default is `false`. See [See your own earlier writes in a later command](#see-your-own-earlier-writes-in-a-later-command). Optional. |
 
 ### The route and the resource member
 
@@ -1875,6 +1876,92 @@ is true in the same tenant only. Give the location only to users who may know
 when the create completed.
 This is the recommendation (a) of the open question ST-SUP-Q206.
 
+### See your own earlier writes in a later command
+
+Until the relay writes the relationships of a new row to SpiceDB, often for
+less than one second, the row has no viewers. A command, a query and a
+worker then decide the row as denied, also for the user who created it:
+
+- A list leaves the row out, and tells nothing about it.
+- A read, a `Get` in a fill, or a command on the row gives 404 `not_found`.
+
+This is on purpose. SpiceDB holds no relationship of the row yet, so no
+consistency option can show it, and a pending relationship can also take
+access away. Thus a row is never shown before its relationships exist. Only
+a consuming worker is told: it gets the retryable outcome `relations_pending`
+(ST-SUP-RP10-LC17). A command is not told, and it does not answer 503 for a
+hidden row (decision ST-SUP-Q256).
+
+This can surprise a flow of two commands. For example, the first move of a
+lead creates a hand-off activity, and the next move lists the open activities
+of the lead to close them. Inside the relay lag, the list does not hold the
+new activity.
+
+You have two ways to see the row:
+
+1. **The client sends the revocation.** Each write answers
+   `Authz-Revocation: pending` and `Authz-Revocation-Location`. Send that
+   location in `Authz-Revocation-After` of the next request, with
+   `Prefer: wait=N` if needed. The request waits for the revocation before it
+   decides (see [Write a child at once after its
+   parent](#write-a-child-at-once-after-its-parent)). This works for any
+   user of the tenant who has the location (see [Act at once on a row that
+   another user created](#act-at-once-on-a-row-that-another-user-created)).
+2. **The command waits for the caller's own writes.** From runtime v0.229.0
+   (command 1.35.0), declare `waits_for_own_writes: true` on the command:
+
+   ```yaml
+   commands:
+     - name: move-lead
+       writes: [Lead, Activity]
+       resource_type: lead
+       permission: act_as_sales
+       resource_member: lead_id
+       fill: move-lead
+       route: POST /leads/{lead_id}/move
+       lists:
+         - name: open-activities-of-lead
+           entity: Activity
+           filter:
+             - {field: lead_id, op: equals, param: lead_id}
+       waits_for_own_writes: true
+   ```
+
+   Before the decision, the command reads the revocations of the caller's own
+   writes in its tenant that are still pending, and waits for them, as if the
+   request had sent each of them in `Authz-Revocation-After`. It needs no
+   header, so a browser page or a script gets the guarantee with no change.
+   After the wait, the command sees each row that the same caller created.
+
+How the wait of `waits_for_own_writes` works:
+
+- It waits only for revocations that the same caller (principal) made in the
+  same tenant, made within the wait cap (10 seconds) before the request, that
+  are not complete, and that have no parked and no discarded tuple. It waits
+  for at most 16 of them, the newest first.
+- It waits at most the wait cap in all, and at most half the time that the
+  deadline of the request leaves. A revocation that is still pending at the
+  end of the wait does not fail the command: the command then decides as it
+  does with no wait. A caller with no pending write does not wait.
+- It holds no database connection while it waits, and it uses the waiter
+  limits. Over a limit with a write still pending, the command does not run
+  and answers 503 `revocation_pending` with `Retry-After: 1` and
+  `Authz-Revocation: pending`, or `Unavailable` over gRPC (see [Waiter limits
+  and the answer `revocation_pending`](#waiter-limits-and-the-answer-revocation_pending)).
+- It sends no `Authz-Revocation` from the wait: that header names the
+  revocation of the command's own write.
+- It gives the command only time. Each decision after the wait is the
+  caller's own, so the command reads nothing that the caller may not read.
+  A pending write that takes access away is waited for too.
+- It costs time only while the caller has pending writes: up to the relay
+  lag, usually less than one second.
+
+It does not cover a row that another user created: that user's writes are
+not the caller's own. For such a row, give the second user the location of
+the create (way 1). The migration job of runtime v0.229.0 adds the index
+`authz_revocations_pending` on `authz_revocations (tenant_id, principal)`
+for the pending rows, which the read of the wait uses.
+
 ### Waiter limits and the answer `revocation_pending`
 
 A request that sends `Authz-Revocation-After` waits in the service, and the
@@ -1920,6 +2007,25 @@ its retry time. A 503 with another code, such as `unavailable`, is a database
 or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
+
+### Release notes for runtime v0.229.0
+
+Runtime v0.229.0 holds each change of runtime v0.228.0 and v0.227.0 too.
+
+- A command can declare `waits_for_own_writes: true` (command 1.35.0). Then
+  `Serve` and `ServeRPC` wait, before the decision, for the pending
+  revocations of the caller's own writes in its tenant, so the command sees
+  each row that the caller wrote in an earlier command (ST-SUP-RP10-LC60,
+  ST-SUP-RC32-OC32, decision ST-SUP-Q256 (a)). New field
+  `command.CommandSpec.WaitsForOwnWrites`, which the generated code fills, and
+  new method `authz.Runtime.WaitForOwn` (ST-SUP-RP06-LC27). A command that
+  does not declare it does not change.
+- The authorization migration adds the lookup index `authz_revocations_pending`
+  on `authz_revocations (tenant_id, principal) WHERE completed_at IS NULL`,
+  and its manifest names it (ST-SUP-RP06-LC23). The migration job makes it
+  once; a run with nothing to change takes no lock for it. See [See your own
+  earlier writes in a later
+  command](#see-your-own-earlier-writes-in-a-later-command).
 
 ### Release notes for runtime v0.227.0
 
