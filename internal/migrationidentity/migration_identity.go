@@ -73,6 +73,10 @@ var partsClassifiedFor = map[string]string{
 	// v0.227.0 (ST-SUP-Q257) changes only the command package (CommandSpec.Reads): service.Migrate, Parts and
 	// WorkerParts are those of v0.226.0.
 	"v0.227.0": "h1:UrRjHadzZ6lqUzTbHM86ynGc9AtOxjdQ2AVGyrBmLGw=",
+	// v0.229.0 (ST-SUP-Q256) changes the command package (CommandSpec.WaitsForOwnWrites), the authz package
+	// (WaitForOwn) and the text of the authz migration (the index authz_revocations_pending), not which fields of
+	// Parts and WorkerParts service.Migrate reads: service.Migrate, Parts and WorkerParts are those of v0.227.0.
+	"v0.229.0": "h1:KQLVvSX3TpCcxEa+yPFO84w4h6i+74Ug8abjwQ+b1MQ=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
