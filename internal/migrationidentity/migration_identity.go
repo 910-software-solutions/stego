@@ -70,6 +70,9 @@ var partsClassifiedFor = map[string]string{
 	// v0.226.0 changes only a test file of the manifest package (security review sec-102, C1 and C2): service.Migrate,
 	// Parts and WorkerParts are those of v0.225.0.
 	"v0.226.0": "h1:66a44VCzyC9ZjXNbttx3kcx99kMD4FipyYqiIISi114=",
+	// v0.227.0 (ST-SUP-Q257) changes only the command package (CommandSpec.Reads): service.Migrate, Parts and
+	// WorkerParts are those of v0.226.0.
+	"v0.227.0": "h1:UrRjHadzZ6lqUzTbHM86ynGc9AtOxjdQ2AVGyrBmLGw=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,12 +32,27 @@ func validateCommandNames(commands []types.Command) []ValidationError {
 	return faults
 }
 
-// validateCommandWrites checks that each command names at least one entity it writes, and only entities that the
-// declaration declares (ST-DECL-INV38).
+// validateCommandWrites checks that each command names at least one entity it writes, only entities that the
+// declaration declares in its writes and its reads, and no entity in both lists (ST-DECL-INV38, decision ST-SUP-Q257
+// (a)). Reads may be empty.
 func validateCommandWrites(commands []types.Command, entities []types.Entity) []ValidationError {
 	var faults []ValidationError
 	for i, command := range commands {
-		faults = append(faults, entityFaults("command", command.Name, commandPath(i), "writes", command.Writes, entities)...)
+		path := commandPath(i)
+		faults = append(faults, entityFaults("command", command.Name, path, "writes", command.Writes, entities)...)
+		if len(command.Reads) > 0 {
+			faults = append(faults, entityFaults("command", command.Name, path, "reads", command.Reads, entities)...)
+		}
+		for j, name := range command.Reads {
+			if contains(command.Writes, name) {
+				faults = append(faults, ValidationError{Category: "command", Rule: "command-reads", Path: fmt.Sprintf("%s.reads[%d]", path, j), Found: name,
+					Message: fmt.Sprintf("command %q names the entity %q in both writes and reads; a command that writes an entity reads it through its repository, so name it in one list only (ST-DECL-INV38)", command.Name, name)})
+			}
+			if slices.Index(command.Reads, name) != j {
+				faults = append(faults, ValidationError{Category: "command", Rule: "command-reads", Path: fmt.Sprintf("%s.reads[%d]", path, j), Found: name,
+					Message: fmt.Sprintf("command %q names the entity %q twice in reads; name it once (ST-DECL-INV38)", command.Name, name)})
+			}
+		}
 	}
 	return faults
 }

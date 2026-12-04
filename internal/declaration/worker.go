@@ -400,7 +400,7 @@ var listOperators = []string{types.ListEquals, types.ListNotEquals, types.ListLe
 	types.ListGreaterThan, types.ListGreaterThanOrEquals, types.ListIsSet}
 
 // validateWorkerLists checks each declared list of each worker and each command (ST-DECL-INV94): a list name in
-// lower kebab case that is unique in its worker or command, an entity that it writes, a filter of one to eight
+// lower kebab case that is unique in its worker or command, an entity that it writes or reads, a filter of one to eight
 // terms, each a declared field of that entity with a known operator and a value that is a constant of the field type,
 // the time of the run or a parameter whose name is in lower snake case and unique in the list, and lock only for an
 // entity that declares Lock at most (ST-DECL-INV81). Each fault names the worker or command, the list and the term.
@@ -410,13 +410,14 @@ func validateWorkerLists(workers []types.Worker, commands []types.Command, entit
 		faults = append(faults, validateLists("worker", worker.Name, workerPath(i), worker.Writes, worker.Reads, worker.Lists, entities)...)
 	}
 	for i, command := range commands {
-		faults = append(faults, validateLists("command", command.Name, commandPath(i), command.Writes, nil, command.Lists, entities)...)
+		faults = append(faults, validateLists("command", command.Name, commandPath(i), command.Writes, command.Reads, command.Lists, entities)...)
 	}
 	return faults
 }
 
 // validateLists checks the lists of one worker or command, of the kind worker or command: a list reads an entity
-// that it writes, or that a worker reads, and locks only an entity that it writes (ST-DECL-INV94).
+// that it writes or reads, and locks only an entity that it writes (ST-DECL-INV94, decisions ST-SUP-Q186 (a) and
+// ST-SUP-Q257 (a)).
 func validateLists(kind, name, at string, writes, reads []string, lists []types.WorkerList, entities []types.Entity) []ValidationError {
 	byName := map[string]types.Entity{}
 	for _, e := range entities {
@@ -440,11 +441,11 @@ func validateLists(kind, name, at string, writes, reads []string, lists []types.
 		entity, declared := byName[list.Entity]
 		read := contains(reads, list.Entity)
 		if !declared || (!contains(writes, list.Entity) && !read) {
-			fault(".entity", list.Entity, "the list reads the entity "+strconv.Quote(list.Entity)+", which the "+kind+" does not write; name an entity of its writes")
+			fault(".entity", list.Entity, "the list reads the entity "+strconv.Quote(list.Entity)+", which the "+kind+" does not write or read; name an entity of its writes or its reads")
 			continue
 		}
 		if read && list.Lock {
-			fault(".lock", "true", "the list locks rows of "+entity.Name+", which the worker only reads; a read-only entity has no locked list (ST-DECL-INV94)")
+			fault(".lock", "true", "the list locks rows of "+entity.Name+", which the "+kind+" only reads; a read-only entity has no locked list (ST-DECL-INV94)")
 		}
 		if _, ok := LockAtMost(entity); list.Lock && !ok {
 			fault(".lock", "true", "the list locks rows of "+entity.Name+", which declares no Lock at most; declare lock_at_most on the entity (ST-DECL-INV81)")

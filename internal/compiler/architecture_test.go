@@ -641,10 +641,10 @@ func TestArchitectureAncestorRefusals(t *testing.T) {
 			}
 			sets := [][]string{names}
 			for _, c := range svc.Commands {
-				sets = append(sets, c.Writes)
+				sets = append(sets, c.Writes, c.Reads)
 			}
 			for _, w := range svc.Workers {
-				sets = append(sets, w.Writes)
+				sets = append(sets, w.Writes, w.Reads)
 			}
 			return sets
 		}
@@ -707,6 +707,10 @@ func TestArchitectureAncestorRefusals(t *testing.T) {
 				extra(in, types.PermissionPublic)
 				in.Service.Commands[0].Writes = []string{"Log"}
 			}, parts("entities[3] (Log)", "the read permission public", "commands[0] (archive) writes it")},
+			{"an entity that a command only reads with no read", func(in *ArchitectureInput) {
+				extra(in, "")
+				in.Service.Commands[0].Reads = []string{"Log"}
+			}, parts("entities[3] (Log)", "no read permission", "commands[0] (archive) reads it")},
 			{"an entity that a worker writes with no read", func(in *ArchitectureInput) {
 				extra(in, "")
 				in.Service.Workers = []types.Worker{{Name: "sweeper", Writes: []string{"Log"}, ResourceType: "log", Permission: "view"}}

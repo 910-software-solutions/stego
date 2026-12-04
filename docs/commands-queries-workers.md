@@ -115,6 +115,7 @@ collections:
 commands:
   - name: place-order
     writes: [Order, StockItem]
+    reads: [Warehouse]
     resource_type: order
     permission: edit
     resource_member: order_id
@@ -391,6 +392,7 @@ the debug output of C++ and Java, also hide a member with this mark.
 commands:
   - name: place-order
     writes: [Order, StockItem]
+    reads: [Warehouse]
     resource_type: order
     permission: edit
     resource_member: order_id
@@ -407,7 +409,8 @@ commands:
 |---|---|
 | `name` | The name, in lower case with hyphens. It is unique among the commands, queries and workers. |
 | `writes` | The entities that the fill can read and write. The fill cannot reach other entities. |
-| `resource_type` | The SpiceDB type of the row on which the runtime decides the permission. One entity in `writes` has this type. |
+| `reads` | The entities that the fill can only read. An entity is in `writes` or in `reads`, never in both. Optional. |
+| `resource_type` | The SpiceDB type of the row on which the runtime decides the permission. One entity has this type. |
 | `permission` | The permission that the caller must have on that row. |
 | `resource_member` | The field of the request message that holds the ID of that row. |
 | `route` | `POST` and a path under `base_path`. |
@@ -712,9 +715,53 @@ func New() commands.PlaceOrderFill {
 ```
 
 The handle gives a repository for each entity in `writes`, such as
-`commands.OrderRepository(h)`. It gives no database, no network client and no
-other entity. [The developer reference of fills](fills.md) gives each method of
-a repository and the decision that it makes.
+`commands.OrderRepository(h)`, and a read-only repository for each entity in
+`reads`. It gives no database, no network client and no other entity. [The
+developer reference of fills](fills.md) gives each method of a repository and
+the decision that it makes.
+
+### An entity that a command only reads
+
+`place-order` reads the warehouse of its order and does not change it, so it
+names `Warehouse` in `reads` and not in `writes` (decision ST-SUP-Q257). The
+contract gives the fill `commands.WarehouseReader(h)`, a `command.Reader` with
+only `Get` and `List`, and values `commands.WarehouseView` with no secret
+field:
+
+```go
+warehouses, err := commands.WarehouseReader(h)
+if err != nil {
+	return nil, err
+}
+warehouse, err := warehouses.Get(ctx, order.Value().WarehouseID)
+if err != nil {
+	return nil, err
+}
+```
+
+- The runtime decides each row with the read permission of the entity, and a
+  list with its list permission, as the caller, as a query does. It does not
+  decide the permission of the command on these rows. A row that the caller
+  may not read is not found.
+- The reader has no create, update, delete, locked read or locked list, and
+  its value has no secret field, so a fill cannot change the entity or reveal
+  a secret of it. A fill that calls a write on it does not compile.
+  `commands.WarehouseRepository` exists only when another command writes
+  `Warehouse`, and the runtime refuses it for `place-order` before any
+  statement.
+- A declared list of the command may name an entity of `reads`, with no
+  `lock`. Its function gives `commands.WarehouseView` rows. A list of a child
+  entity in `reads` decides the read permission of the parent entity on the
+  parent row, as the caller, not the permission of the reference.
+- The fill cannot stage an effect for a value of an entity in `reads`:
+  `Stage` refuses it. Stage the effect for a row that the command writes.
+- A loaded value of the reader can be the parent of a create, such as a new
+  row under the warehouse.
+- An entity that a command only reads does not make the command a guard of a
+  reset of attempts of that entity (ST-DECL-INV104).
+- Move an entity from `writes` to `reads` when the command does not change
+  it. The fill then calls `<Entity>Reader` in place of `<Entity>Repository`
+  and the `<Entity>View` type in place of `<Entity>`, and you sign it again.
 
 ### The lists of a command
 
@@ -1873,6 +1920,23 @@ its retry time. A 503 with another code, such as `unavailable`, is a database
 or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
+
+### Release notes for runtime v0.227.0
+
+Runtime v0.227.0 holds each change of runtime v0.226.0 too.
+
+- A command can declare `reads: [Entity]`, as a worker can. Its fill gets a
+  read-only repository `<Entity>Reader` with `Get` and `List` only, and values
+  `<Entity>View` with no secret field. Each row is decided with the read or
+  list permission of the entity as the caller (ST-SUP-RP10-LC53,
+  ST-SUP-RC32-OC31, decision ST-SUP-Q257 (a)). New field
+  `command.CommandSpec.Reads`, which the generated code fills; `NewCommand`
+  refuses an entity of `Reads` that is not read-only, a read-only entity in
+  `Writes`, one entity in both, and a list of an entity that the command
+  neither writes nor reads. A list of a read-only child decides the read
+  permission of the parent as the caller, and `Effects().Stage` refuses a
+  value that the command only reads. See [An entity that a command only
+  reads](#an-entity-that-a-command-only-reads).
 
 ### Release notes for runtime v0.226.0
 

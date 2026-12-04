@@ -361,6 +361,18 @@ func TestWorkerLists(t *testing.T) {
 			wantFault(t, workerFaults(t, commandLists(c.lists), "command-list", "worker-list"), `command "place-orders"`, `list "`, c.names)
 		})
 	}
+	// A command that writes Todo and only reads Order lists Order with no lock (decision ST-SUP-Q257 (a)).
+	readingCommand := func(lists string) string {
+		return listOrders("- {name: open-orders, entity: Order, filter: [{field: status, op: equals, value: open}]}") +
+			"commands:\n" + command("review-orders", "writes: [Todo]", "reads: [Order]", "fill: place", "route: POST /orders/{orderId}/review", "lists:\n      "+lists)
+	}
+	t.Run("ST-DECL-INV94-T A command list of an entity that the command reads is accepted", func(t *testing.T) {
+		wantNoFault(t, workerFaults(t, readingCommand("- {name: of-status, entity: Order, filter: [{field: status, op: equals, param: status}]}"), "command-list", "worker-list"))
+	})
+	t.Run("ST-DECL-INV94-T A locked command list of an entity that the command reads is refused", func(t *testing.T) {
+		wantFault(t, workerFaults(t, readingCommand("- {name: due, entity: Order, lock: true, filter: [{field: due_at, op: less_than, now: true}]}"), "command-list", "worker-list"),
+			`command "review-orders"`, `"due"`, "the command only reads")
+	})
 	readOrders := func(list string) string {
 		return strings.Replace(strings.Replace(listOrders(list), "writes: [Order]", "writes: []\n    reads: [Order]", 1), "scan-orders", "report-orders", 1)
 	}

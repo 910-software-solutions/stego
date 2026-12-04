@@ -521,7 +521,8 @@ func (d *deriver) ancestorChecks(subject string, chain []types.ScopeLevel, entit
 // derivation builds no model of a declaration that does not generate (security review of PR #383, L2, and of PR #384):
 //   - the command runtime (command.planEntity) refuses an entity with a resource type and a public read or no read
 //     permission: the entity of each collection and each entity with a resource type that a ref field of one names
-//     (the rest-api data path), and each entity that a command or a worker writes, also with no bound authorization;
+//     (the rest-api data path), and each entity that a command or a worker writes or reads, also with no bound
+//     authorization;
 //   - the query runtime (query.ViewFile, on the same rest-api data path) refuses such an entity also with a public or
 //     no list permission.
 //
@@ -567,6 +568,11 @@ func (d *deriver) plannedReads() error {
 	for i, c := range svc.Commands {
 		for _, name := range c.Writes {
 			uses = append(uses, use{name, fmt.Sprintf("commands[%d] (%s) writes it", i, c.Name), false})
+		}
+		// A command plans the read-only declaration of each entity that it only reads, which the command runtime
+		// decides with the entity's read permission (decision ST-SUP-Q257 (a)).
+		for _, name := range c.Reads {
+			uses = append(uses, use{name, fmt.Sprintf("commands[%d] (%s) reads it", i, c.Name), false})
 		}
 	}
 	for i, w := range svc.Workers {

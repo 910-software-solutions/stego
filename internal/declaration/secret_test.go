@@ -359,6 +359,11 @@ func TestResetsAttemptsWriters(t *testing.T) {
 	}
 	// create is a command on the service-level resource, which reads Todo only with no lock.
 	create := command("create-todo", "writes: [Todo]", "fill: create-todo", "route: POST /todos", "resource_type: service", "permission: create_todo")
+	// payReads is a command of another resource type that only reads Todo: it decides no permission of its own on a
+	// row of Todo and gets no counted field of it, so it is no reset guard (decision ST-SUP-Q257 (a)).
+	service = change(t, service, "collections:\n", "  - name: Payment\n    fields:\n      - {name: amount, type: int64}\ncollections:\n")
+	payReads := command("pay", "writes: [Payment]", "reads: [Todo]", "fill: pay", "route: POST /folders/{folderId}/payments",
+		"resource_type: folder", "resource_member: folderId", "permission: pay")
 	schema = change(t, schema, "\tpermission edit = owner\n", "\tpermission edit = owner\n\trelation support: user\n\trelation parent: folder\n\tpermission unlock_pin = support\n%d")
 	schema = change(t, schema, "definition folder {\n\trelation viewer: user\n", "definition folder {\n\trelation viewer: user\n\tpermission pay = viewer\n\tpermission unlock_pin = viewer\n")
 	schema = change(t, schema, "\tpermission retire = operator\n", "\tpermission retire = operator\n\tpermission create_todo = operator\n")
@@ -376,6 +381,7 @@ func TestResetsAttemptsWriters(t *testing.T) {
 	for name, c := range map[string]struct{ commands, document string }{
 		"a command of another resource type whose permission the schema defines on the entity apart from the reset": {pay("pay"), "\tpermission pay = parent->viewer\n"},
 		"a command on the service-level resource": {create, ""},
+		"a command of another resource type that only reads the entity, whose permission the schema does not define on it": {payReads, ""},
 	} {
 		t.Run("ST-DECL-INV104-T A reset beside "+name+" is accepted", func(t *testing.T) {
 			if got := faults(t, c.commands, c.document); len(got) != 0 {

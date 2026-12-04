@@ -7,13 +7,17 @@ import (
 )
 
 // Command is one business command that the service's own code carries out in one transaction (ST-DECL-EN18): its
-// name, the entities it writes, the permission it needs, the one fill that carries it out, the effects it may stage,
+// name, the entities it writes and those it only reads, the permission it needs, the one fill that carries it out, the effects it may stage,
 // the route and the refusals it may answer with.
 type Command struct {
 	// Name is the command's name, unique in the declaration, such as reserve-and-charge.
 	Name string `yaml:"name"`
 	// Writes names the entities that the command handle may read and write.
 	Writes []string `yaml:"writes"`
+	// Reads names the entities that the command handle may only read, through a read-only repository whose values hold
+	// no secret field, as a worker reads them (ST-DECL-EN18 Reads, decision ST-SUP-Q257 (a)). No entity is in both
+	// Writes and Reads.
+	Reads []string `yaml:"reads,omitempty"`
 	// ResourceType is the type in the authorization schema that the command acts on.
 	ResourceType string `yaml:"resource_type,omitempty"`
 	// Permission is the permission the caller needs on the resource before the fill runs.

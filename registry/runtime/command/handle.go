@@ -286,7 +286,7 @@ type EntitySpec[T any] struct {
 	// Sealed is true when the entity has a readable secret field, which Values gives as SealAt and Scan reads into
 	// OpenAt: a runtime with no key ring refuses the entity (ST-SUP-RP10-LC44).
 	Sealed bool
-	// ReadOnly marks the read-only declaration of an entity that a worker reads (ST-SUP-RP10-LC53, decision
+	// ReadOnly marks the read-only declaration of an entity that a worker or a command reads (ST-SUP-RP10-LC53, decision
 	// ST-SUP-Q186 (a)): it has only Select, Scan, Clone and ValidID, its value holds no secret field, and only ReadRepo
 	// reaches it, with Get and List.
 	ReadOnly bool
@@ -762,6 +762,10 @@ func (e *Entity[T]) eventData(value T) *eventData {
 
 // readOnly tells whether the entity is the read-only declaration of an entity that a worker reads.
 func (e *Entity[T]) readOnly() bool { return e.spec.ReadOnly }
+
+// readPermission is the read permission of the entity, which a list of a read-only child of a command decides on its
+// parent row (decideParentRead).
+func (e *Entity[T]) readPermission() string { return e.spec.ReadPermission }
 
 // resourceType is the audit resource type of the entity.
 func (e *Entity[T]) auditType() string {
@@ -1732,7 +1736,7 @@ type state struct {
 	// (ST-SUP-RP10-LC05); empty for a command without one and for a worker.
 	commandPermission string
 	writes            map[Declared]bool
-	// reads are the read-only entities that a worker declares it reads (ST-SUP-RP10-LC53).
+	// reads are the read-only entities that a worker or a command declares it reads (ST-SUP-RP10-LC53).
 	reads map[Declared]bool
 	// attempts are the counts that the call resets when it commits, by row, and chargeFailed is set when a charge of a
 	// check of a counted value did not commit (ST-SUP-RP10-LC54).
@@ -2045,14 +2049,16 @@ func Repo[T, P any](h *Handle[P], e *Entity[T]) (*Repository[T], error) {
 	return &Repository[T]{st: h.st, entity: e}, nil
 }
 
-// Reader is the read-only repository of an entity that a worker reads (ST-SUP-RP10-LC53, decision ST-SUP-Q186 (a)):
-// it reads with no lock, and has no create, update, delete or locked read. Its value type holds no secret field.
+// Reader is the read-only repository of an entity that a worker or a command reads (ST-SUP-RP10-LC53, decisions
+// ST-SUP-Q186 (a) and ST-SUP-Q257 (a)): it reads with no lock, and has no create, update, delete or locked read. Its
+// value type holds no secret field. A command decides each row with the entity's read or list permission, as a query
+// does (ST-SUP-RP10-LC13), and never its own permission, which only a locked read and a write decide.
 type Reader[T any] struct {
 	r *Repository[T]
 }
 
 // ReadRepo returns the read-only repository of e in h. It refuses, with an error that names the entity and with no
-// statement, an entity that the handle's worker does not declare it reads.
+// statement, an entity that the handle's worker or command does not declare it reads.
 func ReadRepo[T, P any](h *Handle[P], e *Entity[T]) (*Reader[T], error) {
 	if h == nil || h.st == nil {
 		return nil, ErrClosed
@@ -2072,7 +2078,7 @@ func ReadRepo[T, P any](h *Handle[P], e *Entity[T]) (*Reader[T], error) {
 }
 
 // Get reads the row of id with no lock, as Repository.Get does: a row that the tenant does not hold or that the
-// worker may not read is not found, and a read of an entity with a pii field is audited.
+// worker or the caller of the command may not read is not found, and a read of an entity with a pii field is audited.
 func (r *Reader[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	if r == nil || r.r == nil {
 		return nil, ErrClosed
@@ -2450,12 +2456,41 @@ func (r *Repository[T]) decideListParent(ctx context.Context, l *List[T], parent
 		return s.breakWith(internalf("the list %s of %s takes a loaded row of %s that this handle read", l.spec.Name, e.spec.Name, parent))
 	}
 	for _, ref := range e.spec.Parent {
-		if ref.Entity == parent {
-			return s.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id,
-				permission: ref.Permission, relation: ref.Relation}, pr)
+		if ref.Entity != parent {
+			continue
 		}
+		if s.mode == modeCommand && e.spec.ReadOnly {
+			// A command that only reads the child reads its rows as the caller may read the parent: the read
+			// permission of the parent entity, never the permission of the command or of the reference, which a
+			// write decides (ST-SUP-RP10-LC13, ST-SUP-RP10-LC53; security review sec-104, E1).
+			return s.decideParentRead(ctx, l.spec.Name, e.spec.Name, pr)
+		}
+		return s.decideReference(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: pr.id,
+			permission: ref.Permission, relation: ref.Relation}, pr)
 	}
 	return s.breakWith(internalf("the list %s of %s takes a parent row of %s, which the entity does not refer to", l.spec.Name, e.spec.Name, parent))
+}
+
+// decideParentRead decides, for a list of a read-only child entity of a command, the read permission of the parent
+// entity on the loaded parent row p as the caller. A parent with no resource type takes no decision, as for a
+// reference (decideReference); a parent with one and no read permission is an internal error, which a generated
+// declaration never gives (newReadOnly and NewEntity refuse it). A deny is not found.
+func (s *state) decideParentRead(ctx context.Context, list, entity string, p rowRef) error {
+	if p.resourceType == "" {
+		return nil
+	}
+	reader, _ := p.entityRef.(interface{ readPermission() string })
+	if reader == nil || reader.readPermission() == "" {
+		return s.breakWith(internalf("the list %s of %s takes a parent row of %s, which has no read permission", list, entity, p.entity))
+	}
+	ok, err := s.evaluate(ctx, s.az, reader.readPermission(), p.resourceType, p.id, p.token, nil)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrNotFound, p.entity)
+	}
+	return nil
 }
 
 // validKey checks a key parameter with the key check of the kind of key of the entity whose key it holds, or else

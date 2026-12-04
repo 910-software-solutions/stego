@@ -879,9 +879,11 @@ value.
 
 A command fill and a worker fill get a repository for each entity in
 `writes`, such as `commands.WalletRepository(h)` or
-`workers.DailyTotalRepository(h)`. A worker fill gets a reader for each entity
-in `reads`, such as `workers.WalletReader(h)`, with only `Get` and `List`,
-and values with no secret field.
+`workers.DailyTotalRepository(h)`. A command fill and a worker fill get a
+reader for each entity in `reads`, such as `commands.WalletReader(h)` or
+`workers.WalletReader(h)`, with only `Get` and `List`, and values with no
+secret field. A command decides each row of a reader with the read or list
+permission of the entity as the caller (decision ST-SUP-Q257).
 
 Two kinds of entity have repositories of different forms:
 

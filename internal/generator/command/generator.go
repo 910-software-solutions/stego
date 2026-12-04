@@ -131,8 +131,11 @@ type model struct {
 	basePath    string
 	messages    *messages
 	entities    []*entity // the entities that a command writes, in declaration order
-	commands    []*command
-	names       map[string]string
+	// views are the read-only declarations of the entities that a command reads, in declaration order
+	// (ST-SUP-RC32-OC31, decision ST-SUP-Q257 (a)).
+	views    []*entity
+	commands []*command
+	names    map[string]string
 	// destinations are the declared outbox destinations by name, with their delivery (ST-SUP-RC32-OC12).
 	destinations map[string]delivery
 }
@@ -162,9 +165,11 @@ func declaredDeliveries(destinations []gen.Destination) (map[string]delivery, er
 
 // command is one checked command.
 type command struct {
-	decl      types.Command
-	goName    string
-	writes    []*entity
+	decl   types.Command
+	goName string
+	writes []*entity
+	// reads are the read-only declarations (views) of the entities that the command only reads (ST-SUP-RC32-OC31).
+	reads     []*entity
 	resource  *resource
 	request   *message
 	response  *message
@@ -211,6 +216,9 @@ type commandList struct {
 	decl   types.WorkerList
 	goName string // the exported name in the contract, such as PlaceOrderOfOrder
 	plan   ListPlan
+	// entity is the Go name of the entity declaration that the list reads: the entity, or its view for an entity that
+	// the command reads (ST-SUP-RC32-OC31).
+	entity string
 }
 
 // relationHelper is the pair of typed helpers of one relation that a command declares in relationships_written: the
@@ -295,9 +303,9 @@ func plan(ctx gen.Context) (*model, error) {
 	for _, e := range ctx.Entities {
 		byName[e.Name] = e
 	}
-	planned := map[string]*entity{}
+	planned, viewed := map[string]*entity{}, map[string]*entity{}
 	for _, c := range ctx.Commands {
-		cmd, err := m.planCommand(c, byName, planned)
+		cmd, err := m.planCommand(c, byName, planned, viewed)
 		if err != nil {
 			return nil, err
 		}
@@ -307,6 +315,9 @@ func plan(ctx gen.Context) (*model, error) {
 	for _, e := range ctx.Entities {
 		if p := planned[e.Name]; p != nil {
 			m.entities = append(m.entities, p)
+		}
+		if v := viewed[e.Name]; v != nil {
+			m.views = append(m.views, v)
 		}
 	}
 	if err := m.checkChangeEvents(); err != nil {
@@ -351,7 +362,7 @@ func (m *model) checkChangeEvents() error {
 }
 
 // planCommand checks one command.
-func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, planned map[string]*entity) (*command, error) {
+func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, planned, viewed map[string]*entity) (*command, error) {
 	decl := c.Command
 	if !operationName.MatchString(decl.Name) {
 		return nil, fmt.Errorf("command: the command name %q is not a lower-case name of letters, digits and hyphens", decl.Name)
@@ -389,6 +400,27 @@ func (m *model) planCommand(c gen.Command, byName map[string]types.Entity, plann
 			planned[name] = p
 		}
 		cmd.writes = append(cmd.writes, p)
+	}
+	// An entity that the command only reads gets a read-only declaration with no secret field and no write, as one
+	// that a worker reads (ST-SUP-RC32-OC31, ST-SUP-RP10-LC53, decision ST-SUP-Q257 (a)).
+	for i, name := range decl.Reads {
+		e, ok := byName[name]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("command: the command %s reads the entity %s, which the declaration does not declare (ST-DECL-INV38)", decl.Name, name)
+		case slices.Contains(decl.Writes, name) || slices.Index(decl.Reads, name) != i:
+			return nil, fmt.Errorf("command: the command %s names the entity %s in both writes and reads, or twice in reads (ST-DECL-INV38)", decl.Name, name)
+		}
+		v := viewed[name]
+		if v == nil {
+			p, err := planEntity(e, byName, m.tenantKey, m.relations)
+			if err != nil {
+				return nil, fmt.Errorf("command: the command %s reads %s: %w", decl.Name, name, err)
+			}
+			v = p.view()
+			viewed[name] = v
+		}
+		cmd.reads = append(cmd.reads, v)
 	}
 	if err := m.planRoute(cmd); err != nil {
 		return nil, err
@@ -555,20 +587,33 @@ func (m *model) planLists(cmd *command, byName map[string]types.Entity) error {
 			return fmt.Errorf("command: the command %s declares the list %q, whose name is not a lower-case name or is given twice", cmd.decl.Name, list.Name)
 		}
 		seen[list.Name] = true
-		if !slices.Contains(cmd.decl.Writes, list.Entity) {
-			return fmt.Errorf("command: the list %s of the command %s reads %s, which the command does not write (ST-DECL-INV94)", list.Name, cmd.decl.Name, list.Entity)
+		read := slices.Contains(cmd.decl.Reads, list.Entity)
+		if !slices.Contains(cmd.decl.Writes, list.Entity) && !read {
+			return fmt.Errorf("command: the list %s of the command %s reads %s, which the command does not write or read (ST-DECL-INV94)", list.Name, cmd.decl.Name, list.Entity)
+		}
+		if read && list.Lock {
+			return fmt.Errorf("command: the list %s of the command %s locks rows of %s, which the command only reads; a read-only entity has no locked list (ST-DECL-INV94)", list.Name, cmd.decl.Name, list.Entity)
 		}
 		if _, ok := authzschema.LockAtMost(byName[list.Entity]); list.Lock && !ok {
 			return fmt.Errorf("command: the list %s of the command %s locks rows of %s, which declares no Lock at most (ST-DECL-INV81)", list.Name, cmd.decl.Name, list.Entity)
 		}
-		plan, err := ListStatements(list, m.ctx.Entities, m.tenantKey)
+		var plan ListPlan
+		var err error
+		entity := list.Entity
+		if read {
+			// A list over an entity that the command reads returns its view, with no secret column (ST-SUP-RC32-OC31).
+			plan, err = ViewListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads)
+			entity += "View"
+		} else {
+			plan, err = ListStatements(list, m.ctx.Entities, m.tenantKey)
+		}
 		if err != nil {
 			return fmt.Errorf("command: the command %s: %w", cmd.decl.Name, err)
 		}
-		if err := plan.CheckChild("command: the command "+cmd.decl.Name, list.Name, list.Entity, cmd.decl.Writes); err != nil {
+		if err := plan.CheckChild("command: the command "+cmd.decl.Name, list.Name, list.Entity, append(append([]string(nil), cmd.decl.Writes...), cmd.decl.Reads...)); err != nil {
 			return err
 		}
-		cmd.lists = append(cmd.lists, &commandList{decl: list, goName: cmd.goName + mixedCase(list.Name), plan: plan})
+		cmd.lists = append(cmd.lists, &commandList{decl: list, goName: cmd.goName + mixedCase(list.Name), plan: plan, entity: entity})
 	}
 	return nil
 }
@@ -729,6 +774,12 @@ func (m *model) takeNames() error {
 	}
 	for _, e := range m.entities {
 		if err := take("the entity "+e.decl.Name, e.goName, e.goName+"Entity", e.goName+"Repository", "Loaded"+e.goName); err != nil {
+			return err
+		}
+	}
+	for _, v := range m.views {
+		// renderView names the type <Entity>View, its declaration <Entity>ViewEntity and its accessor <Entity>Reader.
+		if err := take("the view of the entity "+v.decl.Name, v.goName, v.goName+"Entity", v.decl.Name+"Reader", "Loaded"+v.goName); err != nil {
 			return err
 		}
 	}

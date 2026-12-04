@@ -133,8 +133,9 @@ func NewWorker[P any](spec WorkerSpec[P]) (*Worker[P], error) {
 		changeEvents: changeEvents, lists: lists, witnesses: witnesses}, nil
 }
 
-// checkReads gives the read-only entities that the worker owner reads, and refuses a nil entity, an entity of reads
-// that is not read-only, a read-only entity in writes, and an entity name in both (ST-SUP-RP10-LC53).
+// checkReads gives the read-only entities that the worker or the command owner reads, and refuses a nil entity, an
+// entity of reads that is not read-only, a read-only entity in writes, and an entity name in both (ST-SUP-RP10-LC53,
+// decisions ST-SUP-Q186 (a) and ST-SUP-Q257 (a)).
 func checkReads(owner string, writes, declared []Declared) (map[Declared]bool, error) {
 	written := map[string]bool{}
 	for _, e := range writes {
