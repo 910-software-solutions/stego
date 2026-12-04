@@ -1,0 +1,182 @@
+# sdlc settings of STEGO: the work item lifecycle (Cockpit page 01a22cf5 version 98, "Every repo's engineer").
+# Format: Cockpit's sdlc.settings/1, draft 1 (sdlc-settings.schema.md and sdlc-settings.schema.json, Cockpit Engineer,
+# 3 Dec 2026). Commit trailer and branch: Cockpit's commit contract, draft 1 (4 Dec 2026); these are fixed and not
+# set here. scripts/check-work-item-ids.py checks the commits of a change against that contract.
+# Validate: sdlc-verify settings sdlc.yaml, or
+#   pipx run check-jsonschema --schemafile https://cockpit.jsksell.com/v1/sdlc/settings.schema.json sdlc.yaml
+#
+# No CI job reads this file yet. CI keeps every job until the signed-pass check exists (a later change).
+schema: sdlc.settings/1
+repo: 910-software-solutions/stego
+project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
+engineer: stego-engineer
+review: required
+reviewer: stego-reviewer
+go_live: release
+merge: squash
+# Decision 13: Conveyor's Job in namespace 910 runs the checks and signs with its machine key. STEGO's suite
+# overloads the shared gateway.
+checks_run_in: cluster
+# Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
+# checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
+# Go SDK that stego build accepts (the script checks its digests).
+setup: |
+  ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)"
+  test -n "$ref"
+  rm -rf ../lathe
+  git clone --quiet --filter=blob:none https://github.com/Jared4Robertson/lathe ../lathe
+  git -C ../lathe checkout --quiet --detach "$ref"
+  (cd ../lathe/lathe && npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/tsc -p tsconfig.build.json && chmod +x dist/bin/lathe.js)
+  npm ci --ignore-scripts --no-audit --no-fund
+  npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
+  npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
+  python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
+# Lint and typecheck first, then every test but end-to-end. The go test checks are the parts of proof-run.yml's tests
+# matrix, with the same patterns, so a part's result compares with CI's. A test that needs PostgreSQL gets the
+# checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.
+checks:
+  - id: build
+    run: |
+      go build -mod=readonly ./...
+      for module in internal/assure cmd/assure registry/runtime; do go build -C "$module" -mod=readonly ./...; done
+    env: {GOWORK: 'off'}
+    timeout: 15m
+  - id: vet
+    run: |
+      go vet -mod=readonly ./...
+      for module in internal/assure cmd/assure registry/runtime; do go vet -C "$module" -mod=readonly ./...; done
+    env: {GOWORK: 'off'}
+    timeout: 20m
+  - id: gofmt
+    # testdata holds sources that tests compare or copy as they are.
+    run: test -z "$(gofmt -l cmd internal registry scripts | grep -v '/testdata/' || true)"
+    timeout: 5m
+  - id: modules
+    run: |
+      go mod verify
+      for module in internal/assure cmd/assure registry/runtime; do (cd "$module" && go mod verify); done
+    env: {GOWORK: 'off'}
+    timeout: 10m
+  - id: vulnerabilities
+    run: |
+      go run golang.org/x/vuln/cmd/govulncheck@v1.4.0 ./...
+      for module in internal/assure cmd/assure registry/runtime; do
+        (cd "$module" && go run golang.org/x/vuln/cmd/govulncheck@v1.4.0 ./...)
+      done
+    env: {GOWORK: 'off'}
+    timeout: 15m
+  - id: lathe-check
+    run: ./node_modules/.bin/lathe check
+    timeout: 10m
+  - id: workflow-triggers
+    run: python3 -B scripts/check-workflow-triggers.py
+    timeout: 2m
+  - id: python-tests
+    run: |
+      python3 -B scripts/run-python-tests.py --output ../python-tests.json
+      python3 -B -c 'import json, sys; bad = [t["test"] for t in json.load(open(sys.argv[1]))["tests"] if t["result"] == "failed"]; print("\n".join(bad)); sys.exit(1 if bad else 0)' ../python-tests.json
+    timeout: 10m
+  - id: go-test-stego-build
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(Build|Image|Policy|Dependencies)' ./cmd/stego
+    env: &go-test {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-stego-scaffold
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(SchemaEvolution|ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^Test(Build|Image|Policy|Dependencies)|^Test(SchemaEvolution|ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-compiler-runtime
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-compiler
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-generators
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m ./internal/generator/browserbackend ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/keycloakprovider ./internal/generator/oidcauth ./internal/generator/kubernetesclient
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-rest
+    run: |
+      prefix=github.com/910-software-solutions/stego
+      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
+        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
+        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient")"
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  # The assure, assure-local-a and assure-local-b parts together: every test of Assuring's two modules.
+  - id: go-test-assure
+    run: |
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m ./...
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C cmd/assure -race -count=1 -mod=readonly -timeout=11m ./...
+    env: *go-test
+    needs: [postgres]
+    timeout: 35m
+  # runtime-library.yml: the runtime library's own module.
+  - id: go-test-runtime
+    run: go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m ./...
+    env: {GOWORK: 'off'}
+    timeout: 15m
+  # checks.yml's examples job: generate each example, check it is unchanged, and run its tests.
+  - id: examples
+    run: |
+      go build -mod=readonly -trimpath -buildvcs=true -o ../stego-bin ./cmd/stego
+      for project in user-management user-management-rhsso; do
+        (
+          cd "examples/$project"
+          export STEGO_REGISTRY="$PWD/../../registry"
+          ../../../stego-bin validate --strict
+          ../../../stego-bin apply --strict
+          ../../../stego-bin deps
+          ../../../stego-bin apply --strict
+          ../../../stego-bin drift
+          git diff --exit-code -- out go.mod go.sum fills service.yaml .stego/config.yaml
+          test -z "$(git ls-files --others --exclude-standard -- out)"
+          go mod verify
+          go test -race -count=1 -mod=readonly -timeout=3m ./...
+        )
+      done
+    env: {GOWORK: 'off'}
+    timeout: 20m
+cluster:
+  # STEGO has no CI image yet: this is the name it will have (an open question for the CI change).
+  image: ghcr.io/910-software-solutions/stego-ci:{lockfile-hash}
+  cpu: "6"
+  memory: 12Gi
+  services: [postgres]
+#
+# End-to-end. The format has one e2e workflow and job; STEGO's end-to-end jobs are spread over the workflows below,
+# which stay as they are and stay non-required (decision 9) until the CI change gathers them into one workflow.
+# Each needs containers beyond the one PostgreSQL server, a registry, signing, a cluster or a browser:
+#   checks.yml/postgres-provisioning         four PostgreSQL servers (15, 16, 18, 19) as service containers
+#   checks.yml/keycloak-provider             a real Keycloak container started with docker
+#   browser-logout.yml/browser               headless Chrome against a PostgreSQL service container
+#   browser-styles.yml/browser               headless Chrome; the script refuses to run outside CI
+#   postgres-recovery.yml/postgres-recovery  several PostgreSQL versions as service containers
+#   database-access.yml/database-access      a PostgreSQL service container with the REQUIRE flags set
+#   outbox-claims.yml/claims                 a PostgreSQL service container
+#   application-build.yml/application        container engine image build, private TLS registry fixture
+#   application-build.yml/hypershell-api     the same for the Hypershell consumer (a second repository)
+#   application-image.yml/trust-store        docker pull of the pinned Go SDK image from Docker Hub
+#   compiler-install.yml/install             downloads a published compiler release from GitHub Releases
+#
+# Release, publish and sign workflows: not checks of a change; they stay.
+#   proof-run.yml/attest, gate, gate-release, attest-release, publish-release, qualify-release
+#   compiler-artifact.yml/linux-amd64, provenance
+#   application-build.yml/provenance
+#   application-images.yml, application-target.yml (reusable: build and sign images)
+#   consumer-images.yml/images
+#   vulnerability-scan.yml/scan (scheduled, main only)
