@@ -156,6 +156,11 @@ type reference struct {
 	within string
 	// required is true for a reference that the declaration requires (ST-DECL-INV108).
 	required bool
+	// read is the read permission of the referenced entity for a reference of a child entity (no resource type of
+	// its own), which a command decides on the referenced row when it reads a child row (ST-SUP-RP10-LC13; security
+	// review sec-104, I1), or empty: a reference of an entity with a resource type, or a referenced entity whose read
+	// is public or not declared.
+	read string
 }
 
 // entityField is one declared field of an entity.
@@ -390,8 +395,12 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 		if p.resourceType == "" {
 			relation = ""
 		}
+		read := ""
+		if p.resourceType == "" && to.ResourceType != "" && to.Permissions[types.OpRead] != types.PermissionPublic {
+			read = to.Permissions[types.OpRead]
+		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
-			relation: relation, permission: declared.Permission, within: declared.WithinField(), required: !f.decl.Optional})
+			relation: relation, permission: declared.Permission, within: declared.WithinField(), required: !f.decl.Optional, read: read})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		other := byName[name]
@@ -889,7 +898,11 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 			if r.field.pointer {
 				id = fmt.Sprintf("func(v %s) string {\n\t\tif v.%s == nil {\n\t\t\treturn \"\"\n\t\t}\n\t\treturn *v.%s\n\t}", e.goName, r.field.goName, r.field.goName)
 			}
-			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s},\n", r.entity, r.resourceType, id)
+			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s", r.entity, r.resourceType, id)
+			if r.read != "" {
+				w.f(", ReadPermission: %q", r.read)
+			}
+			w.f("},\n")
 		}
 		w.f("\t},\n")
 	}
@@ -1069,6 +1082,10 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 			w.f("\t\t{Entity: %q, ResourceType: %q, ID: %s", r.entity, r.resourceType, id)
 			if r.permission != "" {
 				w.f(", Permission: %q", r.permission)
+			}
+			if r.read != "" {
+				// A command decides it when it reads a row of the child with no lock (ST-SUP-RP10-LC13).
+				w.f(", ReadPermission: %q", r.read)
 			}
 			if r.relation != "" {
 				w.f(", Relation: %q", r.relation)

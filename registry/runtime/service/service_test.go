@@ -851,9 +851,16 @@ CREATE TABLE IF NOT EXISTS stego_schema.migrations (version text PRIMARY KEY, di
 				t.Fatalf("New with another digest of 001_initial gave %v at the stage %q, want ErrMigrationChanged at service.start.migration", err, StartStage(err))
 			}
 			for _, text := range []string{err.Error(), logs} {
-				for _, want := range []string{"001_initial", "holds the digest", "e3b0c4", "never changes", "new schema step", "nothing repairs the digest"} {
+				for _, want := range []string{"001_initial", "holds another digest", "never changes", "new schema step", "nothing repairs the digest"} {
 					if !strings.Contains(text, want) {
 						t.Errorf("the refusal does not say %q:\n%s", want, text)
+					}
+				}
+				// The refusal names no digest, of the release or of the ledger row (d), as the refusal of checkAhead
+				// names none (sec-95 note).
+				for _, digest := range []string{"e3b0c4", `digest "d"`, `digest \"d\"`} {
+					if strings.Contains(text, digest) {
+						t.Errorf("the refusal holds the digest %s:\n%s", digest, text)
 					}
 				}
 				if strings.Contains(text, body) || strings.Contains(text, rolePassword) {

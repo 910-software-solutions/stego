@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -122,6 +123,78 @@ func TestWorkerReads(t *testing.T) {
 		})
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("the read of the denied wallet gave %v, want not found", err)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC53-T01 A worker decides its own permission on the parent of a list of a read-only child, reads a child row with no read of the parent, and stages an effect for a read value", func(t *testing.T) {
+		// What a command does here differs (security review sec-104, E1, E2 and I1); a worker keeps its own permission
+		// on the rows it works on (ST-SUP-RP10-LC17), and may stage an effect of a value that it only reads (sec-104 F2).
+		e.exec(`INSERT INTO orders (tenant_id, id, status, authz_token) VALUES ('t1', 'o6', 'open', 't6')`,
+			`INSERT INTO reservations (tenant_id, id, order_id, sku) VALUES ('t1', 'r6a', 'o6', 'a')`)
+		orderView, err := NewEntity(readOrderViewSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		childView, err := NewEntity(readChildViewSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ofParent, err := NewList(childView, readChildList())
+		if err != nil {
+			t.Fatal(err)
+		}
+		children := e.worker("read-children", "sync", func(s *WorkerSpec[testProbe]) {
+			s.Reads = []Declared{orderView, childView}
+			s.Lists = []AnyList{ofParent}
+		}, e.reservationE)
+		decisions := func() string {
+			var out []string
+			for _, c := range e.decision.taken() {
+				out = append(out, c.Action+"@"+c.Resource)
+			}
+			return strings.Join(out, ",")
+		}
+		var listed, listDecided, getDecided string
+		var staged error
+		err = RunWorker(e.ctx, e.rt, children, tick, mustTenant(t, "t1"), nil, tickFill(func(ctx context.Context, h *Handle[testProbe]) error {
+			orders, err := ReadRepo(h, orderView)
+			if err != nil {
+				return err
+			}
+			rows, err := ReadRepo(h, childView)
+			if err != nil {
+				return err
+			}
+			o6, err := orders.Get(ctx, "o6")
+			if err != nil {
+				return err
+			}
+			e.decision.taken()
+			list, err := rows.List(ctx, ofParent.With(o6), 10)
+			if err != nil {
+				return err
+			}
+			listDecided = decisions()
+			for _, r := range list {
+				listed += r.ID()
+			}
+			if _, err := rows.Get(ctx, "r6a"); err != nil {
+				return err
+			}
+			getDecided = decisions()
+			staged = h.Effects().Stage(ctx, "billing", "noted", o6, json.RawMessage(`{"n":1}`))
+			return nil
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if listed != "r6a" || listDecided != "sync@order:o6" {
+			t.Fatalf("the worker listed %q with the decisions %q; want r6a and only its own permission sync@order:o6", listed, listDecided)
+		}
+		if getDecided != "" {
+			t.Fatalf("the worker's read of the child r6a decided %q; want no decision", getDecided)
+		}
+		if staged != nil {
+			t.Fatalf("the worker's Stage of the read order o6 gave %v; want it staged", staged)
 		}
 	})
 	t.Run("ST-SUP-RP10-LC53-T01 A repository of a read-only entity, and a reader of another entity, are refused with no statement", func(t *testing.T) {

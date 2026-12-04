@@ -753,6 +753,12 @@ if err != nil {
   `lock`. Its function gives `commands.WarehouseView` rows. A list of a child
   entity in `reads` decides the read permission of the parent entity on the
   parent row, as the caller, not the permission of the reference.
+- A `Get` of a child entity, which has no resource type of its own, decides
+  the read permission of the parent entity on the row that the child refers
+  to, as the caller, whether the command reads or writes the child (from
+  runtime v0.229.0). A child row whose parent the caller may not read is not
+  found, and a missing child row takes the same decision. A locked read of a
+  child decides on its loaded parent rows as before.
 - The fill cannot stage an effect for a value of an entity in `reads`:
   `Stage` refuses it. Stage the effect for a row that the command writes.
 - A loaded value of the reader can be the parent of a create, such as a new
@@ -1920,6 +1926,25 @@ its retry time. A 503 with another code, such as `unavailable`, is a database
 or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
+
+### Release notes for runtime v0.229.0
+
+Runtime v0.229.0 holds each change of runtime v0.227.0 too.
+
+- A command's `Get` of a row of a child entity decides the read permission of
+  the parent entity on the row that the child refers to, as the caller (security
+  review sec-104, I1; ST-SUP-RP10-LC13). Before, it decided only the tenant. New
+  field `command.Reference.ReadPermission`, which the generated code fills for
+  the reference of a child entity to an entity with a resource type and a read
+  permission that is not `public`. A worker does not decide it.
+- The schema check of the start (`manifest.Check`) and of the migration Job
+  (`manifest.CheckCatalog`) refuse a database whose server encoding is not
+  UTF8, such as SQL_ASCII, with `manifest.ErrEncoding` (erp-demo#133). Before,
+  such a database started, and a prefix search (`^=`) answered 500. Make the
+  database again with `ENCODING 'UTF8'`.
+- The start's refusal of a ledger row with another digest names the migration
+  and no digest, as the refusal of a migration of a later release does
+  (security review sec-95).
 
 ### Release notes for runtime v0.227.0
 

@@ -5,6 +5,7 @@ import (
 	"go/token"
 	gotypes "go/types"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -215,6 +216,46 @@ func TestCommandReads(t *testing.T) {
 		sort.Strings(names)
 		if got, want := strings.Join(names, " "), "CreateOrder Effects GetCustomerView GetOrder Principal Probe Tenant"; got != want {
 			t.Errorf("the handle of place-order has the methods %s, want %s", got, want)
+		}
+	})
+}
+
+func TestChildReadPermission(t *testing.T) {
+	t.Run("ST-SUP-RC32-OC31-T05 The reference of a child entity names the read permission of its parent, in the written entity and in its view, and no other reference does", func(t *testing.T) {
+		// Reservation, which the command writes, and Charge, which it only reads, become children of Order: no resource
+		// type and a reference to Order, whose read permission is view (ST-SUP-RP10-LC13; security review sec-104, I1).
+		children := func(read string, writes []string) string {
+			svc := declaration(t)
+			for i := range svc.Entities {
+				switch svc.Entities[i].Name {
+				case "Order":
+					svc.Entities[i].Permissions[types.OpRead] = read
+				case "Reservation", "Charge":
+					svc.Entities[i].Fields[0] = types.Field{Name: "order_id", Type: types.FieldTypeRef, To: "Order"}
+				}
+			}
+			c := &svc.Commands[0]
+			c.Writes, c.Reads, c.Lists = writes, []string{"Charge"}, nil
+			if !slices.Contains(writes, "Hold") {
+				c.RelationshipsWritten = nil
+			}
+			return strings.Join(strings.Fields(string(generated(t, commandContext(t, svc, commandSlot))["commands/commands.go"])), " ")
+		}
+		contract := children("view", []string{"Reservation", "Order", "Hold"})
+		for _, want := range []string{
+			`{Entity: "Order", ResourceType: "order", ID: func(v Reservation) string { return v.OrderID }, ReadPermission: "view"}`,
+			`{Entity: "Order", ResourceType: "order", ID: func(v ChargeView) string { return v.OrderID }, ReadPermission: "view"}`,
+			// Hold has a resource type of its own: its reads decide its own read permission, not the one of Order.
+			`{Entity: "Order", ResourceType: "order", ID: func(v Hold) string { return v.OrderID }, Permission: "reserve", Relation: "order"}`,
+		} {
+			if !strings.Contains(contract, want) {
+				t.Errorf("the contract does not hold %s:\n%s", want, contract)
+			}
+		}
+		// A parent whose read is public is read with no decision, so its children name no read permission.
+		public := children(types.PermissionPublic, []string{"Reservation"})
+		if strings.Contains(public, "ReadPermission: \"public\"") || !strings.Contains(public, `ID: func(v Reservation) string { return v.OrderID }}`) {
+			t.Errorf("the contract of a child of an entity with a public read does not hold the reference with no read permission:\n%s", public)
 		}
 	})
 }
