@@ -45,8 +45,8 @@ class Repository:
         self.git("commit", "-q", "--allow-empty", "--no-verify", "-m", message)
         return self.git("rev-parse", "HEAD").strip()
 
-    def problems(self, branch=None):
-        return workitems.check(self.folder, self.base, "HEAD", branch)
+    def problems(self, branch=None, main=None, subject="accept"):
+        return workitems.check(self.folder, self.base, "HEAD", branch, main, subject)
 
 
 def run(*arguments):
@@ -86,7 +86,6 @@ class Refused(unittest.TestCase):
             with tempfile.TemporaryDirectory() as folder:
                 repository = Repository(folder)
                 messages = [
-                    f"{ID}: the id in the subject only",
                     f"body\n\nThe body names {ID} in a sentence.",
                     f"space key\n\nWork item: {ID}",
                     f"other key\n\nWork-Items: {ID}",
@@ -98,8 +97,9 @@ class Refused(unittest.TestCase):
                 ]
                 for message in messages:
                     repository.commit(message)
-                problems = repository.problems()
+                problems = repository.problems(subject="refuse")
                 self.assertEqual(len(problems), len(messages), problems)
+                self.assertEqual(len(repository.problems()), len(messages), problems)
 
     def test_one_bad_trailer_beside_a_good_one_is_refused(self):
         with self.subTest("ST-ASR-UC02-R09-T01 a commit of a change that names no work item is refused: one bad"
@@ -153,12 +153,124 @@ class Accepted(unittest.TestCase):
                     code, out, err = run("--repo", folder, "--base=" + base)
                     self.assertEqual((code, out), (2, ""))
                     self.assertTrue(err)
+                code, out, err = run("--repo", folder, "--base=HEAD", "--main=no-such-ref")
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err)
+
+
+class Subject(unittest.TestCase):
+    def test_full_id_in_subject_passes_until_switched_off(self):
+        with self.subTest("ST-ASR-UC02-R09-T05 the full id in the subject passes until the subject form is switched"
+                          " off"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                first = repository.commit(f"{ID}: the id at the start")
+                second = repository.commit(f"fix(check): the id in parentheses ({ID})")
+                self.assertEqual(repository.problems(), [])
+                refused = repository.problems(subject="refuse")
+                self.assertEqual([line.split()[1] for line in refused], [first[:12], second[:12]])
+                code, out, _ = run("--repo", folder, "--base", repository.base, "--subject", "refuse")
+                self.assertEqual(code, 1)
+                self.assertEqual(len(out.splitlines()), 2)
+
+    def test_switch_comes_from_the_environment(self):
+        with self.subTest("ST-ASR-UC02-R09-T05 the full id in the subject passes until the subject form is switched"
+                          " off: WORK_ITEM_SUBJECT"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                repository.commit(f"{ID} in the subject")
+                for value, expected in [(None, 0), ("", 0), ("accept", 0), ("refuse", 1), ("off", 2)]:
+                    saved = os.environ.pop("WORK_ITEM_SUBJECT", None)
+                    try:
+                        if value is not None:
+                            os.environ["WORK_ITEM_SUBJECT"] = value
+                        code, _, _ = run("--repo", folder, "--base", repository.base)
+                    finally:
+                        os.environ.pop("WORK_ITEM_SUBJECT", None)
+                        if saved is not None:
+                            os.environ["WORK_ITEM_SUBJECT"] = saved
+                    self.assertEqual(code, expected, value)
+
+    def test_partial_or_changed_id_in_subject_is_refused(self):
+        with self.subTest("ST-ASR-UC02-R09-T05 the full id in the subject passes until the subject form is switched"
+                          " off: only a full id that stands alone"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                subjects = [f"short {ID[:8]}", f"upper {ID.upper()}", f"longer {ID}0", f"joined x{ID}",
+                            f"suffix {ID}-2", f"body only\n\nThe body names {ID}."]
+                for subject in subjects:
+                    repository.commit(subject)
+                self.assertEqual(len(repository.problems()), len(subjects))
+
+    def test_bad_trailer_fails_even_with_id_in_subject(self):
+        with self.subTest("ST-ASR-UC02-R09-T05 the full id in the subject passes until the subject form is switched"
+                          " off: a bad trailer still fails"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                repository.commit(f"{ID} in the subject\n\nWork-Item: WI-3")
+                self.assertEqual(len(repository.problems()), 1)
+
+
+class Merges(unittest.TestCase):
+    def branch_with_merge(self, folder, merged_into_main):
+        """A work branch from base with one commit, then a merge of a second line of commits into it. When
+        merged_into_main, the second line is main's; else it is another branch that main does not have."""
+        repository = Repository(folder)
+        repository.git("checkout", "-q", "-b", "wi")
+        work = repository.commit(f"work\n\nWork-Item: {ID}")
+        repository.git("checkout", "-q", "-b", "other", repository.base)
+        other = repository.commit("a commit of main or of another branch, with no id")
+        main = repository.git("rev-parse", "HEAD").strip() if merged_into_main else repository.base
+        repository.git("checkout", "-q", "wi")
+        repository.git("merge", "-q", "--no-ff", "--no-edit", "other")
+        merge = repository.git("rev-parse", "HEAD").strip()
+        return repository, main, work, other, merge
+
+    def test_merge_of_main_is_exempt(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository, main, _, _, _ = self.branch_with_merge(folder, True)
+                problems = workitems.check(repository.folder, main, "wi", main=main)
+                self.assertEqual(problems, [])
+                code, out, _ = run("--repo", folder, "--base", main)
+                self.assertEqual((code, out), (0, ""))
+
+    def test_merge_of_another_branch_is_not_exempt(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: not a merge of another"
+                          " branch, nor its commits"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository, main, _, other, merge = self.branch_with_merge(folder, False)
+                problems = workitems.check(repository.folder, main, "wi", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [other[:12], merge[:12]])
+
+    def test_first_parent_on_main_does_not_exempt(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: not when only its"
+                          " first parent is on main"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                repository.git("checkout", "-q", "-b", "other")
+                other = repository.commit("a commit of another branch, with no id")
+                repository.git("checkout", "-q", "-b", "wi", repository.base)
+                repository.git("merge", "-q", "--no-ff", "--no-edit", "other")
+                merge = repository.git("rev-parse", "HEAD").strip()
+                problems = workitems.check(repository.folder, repository.base, "wi")
+                self.assertEqual([line.split()[1] for line in problems], [other[:12], merge[:12]])
+
+    def test_merge_with_its_own_id_passes(self):
+        with self.subTest("ST-ASR-UC02-R09-T06 a merge of main into a work branch is exempt: another merge passes"
+                          " with its id"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository, main, _, other, merge = self.branch_with_merge(folder, False)
+                repository.git("commit", "-q", "--amend", "-m", f"Merge branch 'other'\n\nWork-Item: {ID}")
+                problems = workitems.check(repository.folder, main, "HEAD", main=main)
+                self.assertEqual([line.split()[1] for line in problems], [other[:12]])
 
 
 FIELDS = {"schema", "repo", "project", "engineer", "review", "reviewer", "go_live", "merge", "checks_run_in", "setup",
-          "checks", "inputs", "e2e", "nightly", "cluster"}
+          "checks", "inputs", "e2e", "nightly", "cluster", "batch"}
 REQUIRED = {"schema", "repo", "project", "engineer", "review", "go_live", "checks_run_in", "checks"}
-CHECK_FIELDS = {"id", "run", "cwd", "env", "timeout", "needs"}
+CHECK_FIELDS = {"id", "run", "cwd", "env", "timeout", "needs", "optional"}
+E2E_FIELDS = {"id", "run", "workflow", "job", "runs"}
 
 
 class OwnSettings(unittest.TestCase):
@@ -174,7 +286,9 @@ class OwnSettings(unittest.TestCase):
             self.assertTrue(settings["reviewer"])
             self.assertEqual(settings["go_live"], "release")
             self.assertEqual(settings["checks_run_in"], "cluster")
-            self.assertLessEqual({"image"}, set(settings["cluster"]))
+            if "cluster" in settings:
+                self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
+                self.assertEqual(settings["cluster"]["services"], ["postgres"])
             ids = [check["id"] for check in settings["checks"]]
             self.assertEqual(len(ids), len(set(ids)))
             for check in settings["checks"]:
@@ -185,6 +299,21 @@ class OwnSettings(unittest.TestCase):
                 self.assertRegex(check.get("timeout", "15m"), r"^[0-9]+(s|m|h)$")
                 self.assertLessEqual(set(check.get("needs", [])), {"postgres"})
                 self.assertTrue(all(isinstance(value, str) for value in check.get("env", {}).values()))
+            work_items = [check for check in settings["checks"] if check["id"] == "work-item-ids"]
+            self.assertEqual(len(work_items), 1)
+            self.assertIn("scripts/check-work-item-ids.py", work_items[0]["run"])
+            self.assertIn(work_items[0]["env"]["WORK_ITEM_SUBJECT"], workitems.SUBJECT_MODES)
+            e2e_ids = [suite["id"] for suite in settings["e2e"]]
+            self.assertEqual(len(e2e_ids), len(set(e2e_ids)))
+            workflows = ROOT / ".github" / "workflows"
+            for suite in settings["e2e"]:
+                self.assertLessEqual(set(suite), E2E_FIELDS, suite["id"])
+                self.assertRegex(suite["id"], r"^[a-z0-9][a-z0-9-]*$")
+                self.assertTrue((ROOT / suite["workflow"]).parent == workflows and (ROOT / suite["workflow"]).is_file(),
+                                suite["id"])
+                jobs = yaml.safe_load((ROOT / suite["workflow"]).read_text(encoding="utf-8"))["jobs"]
+                self.assertIn(suite["job"], jobs, suite["id"])
+                self.assertLessEqual(set(suite.get("runs", [])), {"nightly", "release", "manual"})
 
 
 if __name__ == "__main__":
