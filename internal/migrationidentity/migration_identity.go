@@ -82,6 +82,10 @@ var partsClassifiedFor = map[string]string{
 	// v0.234.0 is v0.231.0 with pgconn.Canceler back as a forwarder to pgconn/cancel (CI of PR #108): service.Migrate,
 	// Parts and WorkerParts are those of v0.227.0.
 	"v0.234.0": "h1:8hPl50tBgIfDjk3br3nZWZtGFrmBSEOAua2D3T9km1g=",
+	// v0.235.0 (ST-SUP-Q256) is v0.234.0 with CommandSpec.WaitsForOwnWrites, authz WaitForOwn and BuildPendingIndex, and
+	// the step authorization_index of service.Migrate, which reads AuthzSchema, a field that the job already reads:
+	// Parts and WorkerParts are those of v0.234.0, and no field of partsNotRead or workerPartsNotRead is read.
+	"v0.235.0": "h1:mjKnrcBHl+C1J6xrygt7wPh5cVfFleRYe65GOmXcq8o=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
