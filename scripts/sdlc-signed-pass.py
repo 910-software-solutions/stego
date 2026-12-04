@@ -3,8 +3,8 @@
 
 Usage:
   sdlc-signed-pass.py fetch --cockpit <url> --repo <owner/name> --tree <tree> --signers <file> --attestations <file>
-  sdlc-signed-pass.py verify --repo <owner/name> --tree <tree> --settings <sdlc.yaml> --signers <file>
-                             --attestations <file> [--report <file>]
+  sdlc-signed-pass.py verify --repo <owner/name> --tree <tree> --settings <sdlc.yaml> --pinned <file>
+                             [--signers <file>] --attestations <file> [--report <file>]
 
 The work item lifecycle (Cockpit page "Software Development Work Item Lifecycle", version 98) moves every check of a
 change but end-to-end out of CI: the checks run once, on the exact tree, and their result is signed. CI's one
@@ -19,20 +19,28 @@ The token is sent only to Cockpit and never printed. The Cockpit address is http
 for a local stand-in.
 
 verify trusts nothing that Cockpit says about an attestation: it reads every fact from the signed statement and
-checks the signature offline, with the public keys of the signers file. A signer counts only when its name is one of
-the two pinned here (gateway and conveyor-batch), its key id is openbao:transit/sdlc-<signer>:v<n>, its algorithm is
-ed25519 and its key is an ed25519 public key; any other entry of the signers file is ignored and named. An
-attestation is a signed pass of the tree when:
+checks the signature offline. Security amendments A1 to A3 of the contract (4 Dec 2026) are binding:
 
-- its envelope has the payload type of the statement and a signature, under a key id of a counted signer, that
+- A2: only the public keys of the pinned file count (--pinned: .github/sdlc-signers.json, read from the base of the
+  change, never from the change). An entry counts only when its signer is one of the two named here (gateway and
+  conveyor-batch), its key id is openbao:transit/sdlc-<signer>:v<n>, its algorithm is ed25519, its key is an
+  ed25519 public key, and it says revoked: false. A revoked key is refused for every attestation, whatever its
+  finished_at, since a leaked key can backdate. Cockpit's signers list (--signers) is a cross-check only: a pinned
+  key that Cockpit lists with another public key, or as revoked, is refused too; a key Cockpit lists that is not
+  pinned is named and never counts. Any other entry is ignored and named.
+- A3: the signer must match where the checks ran: the checks_run_in of the settings at the verified tree (cluster:
+  conveyor-batch, workspace: gateway) and the checks_run_in of the statement, which must agree.
+
+An attestation is a signed pass of the tree when:
+
+- its envelope has the payload type of the statement and a signature, under a key id of a counted pinned key, that
   openssl verifies over the DSSE pre-authentication encoding of the payload's exact bytes; a signature under any other
   key id is not counted;
 - the statement was signed while the key was valid (valid_from <= finished_at, and finished_at < valid_to when the
   key has one);
-- the statement is sdlc.attestation/1 for this repository and this tree, its signer is the key's signer, and that
-  signer is the one that may sign the scope: conveyor-batch for a batch (Check batch locally runs in Conveyor's Job,
-  decision 5), and for a local pass the signer of the settings' checks_run_in (cluster: conveyor-batch, workspace:
-  gateway; decision 13); a local pass names one work item and no batch;
+- the statement is sdlc.attestation/1 for this repository and this tree, its signer is the key's signer, its
+  checks_run_in is the settings', and the signer is the one of that checks_run_in (A3); its scope is batch, or local
+  with one work item and no batch;
 - its outcome is pass, its settings_digest is sha256:<sha256 of the settings file's bytes>, every check of the
   settings file has a result pass in it and no check failed, it names the agent that ran it, and every work item it
   names is a full work item id.
@@ -65,7 +73,6 @@ SCHEMA = "sdlc.attestation/1"
 AUDIENCE = "cockpit-sdlc"
 SIGNERS = ("gateway", "conveyor-batch")
 SIGNER_OF = {"cluster": "conveyor-batch", "workspace": "gateway"}
-BATCH_SIGNER = "conveyor-batch"
 # The DER prefix of an ed25519 SubjectPublicKeyInfo (RFC 8410): the key is the 32 bytes after it.
 ED25519_PREFIX = bytes.fromhex("302a300506032b6570032100")
 TREE = re.compile(r"[0-9a-f]{40}")
@@ -174,12 +181,12 @@ def when(text):
     return moment if moment.tzinfo else None
 
 
-def keys_of(document):
-    """The counted keys by key id, and one line for each entry of the signers file that does not count."""
-    keys, ignored = {}, []
+def keys_of(document, what="pinned"):
+    """The counted keys by key id, the revoked key ids, and one line for each entry that does not count."""
+    keys, revoked, ignored = {}, set(), []
     entries = document.get("signers") if isinstance(document, dict) else None
     if not isinstance(entries, list):
-        raise Unusable("the signers file has no list of signers")
+        raise Unusable(f"the {what} signers file has no list of signers")
     for entry in entries:
         if not isinstance(entry, dict):
             ignored.append("a signers entry that is not an object")
@@ -195,6 +202,12 @@ def keys_of(document):
         if entry.get("alg") != "ed25519" or raw is None:
             ignored.append(f"key {keyid} is not an ed25519 key")
             continue
+        if not isinstance(entry.get("revoked"), bool):
+            ignored.append(f"key {keyid} does not say whether it is revoked")
+            continue
+        if entry["revoked"]:
+            revoked.add(keyid)
+            continue
         start, end = when(entry.get("valid_from")), entry.get("valid_to")
         if start is None or end is not None and when(end) is None:
             ignored.append(f"key {keyid} has no valid_from or a valid_to that is no time")
@@ -204,7 +217,32 @@ def keys_of(document):
             keys[keyid] = None
             continue
         keys[keyid] = {"signer": signer, "der": ED25519_PREFIX + raw, "from": start, "to": when(end)}
-    return {k: v for k, v in keys.items() if v is not None}, ignored
+    return {k: v for k, v in keys.items() if v is not None and k not in revoked}, revoked, ignored
+
+
+def cross_checked(keys, revoked, document):
+    """The pinned keys that Cockpit's signers list does not contradict (A2), with a line for each it does."""
+    if document is None:
+        return keys, revoked, []
+    entries = document.get("signers") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise Unusable("Cockpit's signers list has no list of signers")
+    keys, revoked, notes = dict(keys), set(revoked), []
+    for entry in entries:
+        keyid = entry.get("keyid") if isinstance(entry, dict) else None
+        if not isinstance(keyid, str):
+            continue
+        if keyid not in keys and keyid not in revoked:
+            notes.append(f"Cockpit lists key {keyid}, which is not pinned; it does not count")
+        elif keyid in keys and entry.get("revoked") is True:
+            notes.append(f"Cockpit lists pinned key {keyid} as revoked; it is refused")
+            revoked.add(keyid)
+            del keys[keyid]
+        elif keyid in keys and ed25519_key(entry.get("public_key_pem")) != keys[keyid]["der"][len(ED25519_PREFIX):]:
+            notes.append(f"Cockpit lists pinned key {keyid} with another public key; it is refused")
+            revoked.add(keyid)
+            del keys[keyid]
+    return keys, revoked, notes
 
 
 def ed25519_key(pem):
@@ -250,7 +288,7 @@ def decode(text):
         return None
 
 
-def signed_by(envelope, keys, folder):
+def signed_by(envelope, keys, revoked, folder):
     """The statement's bytes and the key that verifiably signed them, or a reason why there is none."""
     if not isinstance(envelope, dict) or envelope.get("payloadType") != PAYLOAD_TYPE:
         return None, None, f"its envelope is not of type {PAYLOAD_TYPE}"
@@ -262,6 +300,9 @@ def signed_by(envelope, keys, folder):
     for entry in signatures:
         keyid = entry.get("keyid") if isinstance(entry, dict) else None
         key = keys.get(keyid) if isinstance(keyid, str) else None
+        if keyid in revoked:
+            reasons.append(f"key {keyid} is revoked")
+            continue
         if key is None:
             reasons.append(f"key {keyid} is not a key of a pinned signer")
             continue
@@ -289,16 +330,15 @@ def statement_fault(statement, key, repo, tree, digest, check_ids, run_in):
     finished = when(statement.get("finished_at"))
     if finished is None or finished < key["from"] or key["to"] is not None and finished >= key["to"]:
         return f"it finished at {statement.get('finished_at')}, outside the validity of key {key['keyid']}"
+    if statement.get("checks_run_in") != run_in:
+        return f"its statement says checks_run_in {statement.get('checks_run_in')}, but the settings say {run_in}"
+    if key["signer"] != SIGNER_OF[run_in]:
+        return f"checks run in the {run_in} are signed by {SIGNER_OF[run_in]}, not {key['signer']}"
     scope, items = statement.get("scope"), statement.get("work_items")
-    if scope == "batch":
-        if key["signer"] != BATCH_SIGNER:
-            return f"a batch pass is signed by {BATCH_SIGNER}, not {key['signer']}"
-    elif scope == "local":
-        if key["signer"] != SIGNER_OF[run_in]:
-            return f"a local pass of checks run in the {run_in} is signed by {SIGNER_OF[run_in]}, not {key['signer']}"
+    if scope == "local":
         if statement.get("batch") is not None or not isinstance(items, list) or len(items) != 1:
             return "a local pass names one work item and no batch"
-    else:
+    elif scope != "batch":
         return f"its scope {scope} is not batch or local"
     if not isinstance(items, list) or not items or not all(isinstance(i, str) and WORK_ITEM.fullmatch(i)
                                                             for i in items):
@@ -324,12 +364,15 @@ def statement_fault(statement, key, repo, tree, digest, check_ids, run_in):
     return None
 
 
-def verify(repo, tree, settings, signers_file, attestations_file):
+def verify(repo, tree, settings, pinned_file, signers_file, attestations_file):
     """The verdict: the signed pass found, or none with every reason."""
     if not REPO.fullmatch(repo) or not TREE.fullmatch(tree):
         raise Unusable(f"{repo} {tree} is not a repository and a tree")
     digest, check_ids, run_in = settings_of(settings)
-    keys, ignored = keys_of(read_json(signers_file, "signers"))
+    keys, revoked, ignored = keys_of(read_json(pinned_file, "pinned signers"))
+    cockpit = read_json(signers_file, "Cockpit's signers") if signers_file else None
+    keys, revoked, notes = cross_checked(keys, revoked, cockpit)
+    ignored += notes
     answer = read_json(attestations_file, "attestations")
     listed = answer.get("attestations") if isinstance(answer, dict) else None
     if not isinstance(listed, list):
@@ -341,7 +384,8 @@ def verify(repo, tree, settings, signers_file, attestations_file):
     with tempfile.TemporaryDirectory(prefix="sdlc-verify-") as folder:
         for number, item in enumerate(listed, 1):
             name = item.get("id") if isinstance(item, dict) and isinstance(item.get("id"), str) else f"#{number}"
-            payload, key, reason = signed_by(item.get("envelope") if isinstance(item, dict) else None, keys, folder)
+            payload, key, reason = signed_by(item.get("envelope") if isinstance(item, dict) else None, keys, revoked,
+                                             folder)
             if reason is None:
                 try:
                     statement = json.loads(payload)
@@ -368,18 +412,20 @@ def main(argv, environ=None):
     verifying = commands.add_parser("verify", help="verify the attestations of a tree offline")
     verifying.add_argument("--settings", required=True)
     verifying.add_argument("--report")
+    verifying.add_argument("--pinned", required=True, help="the pinned public keys, read from the base")
+    verifying.add_argument("--signers", help="Cockpit's signers list, a cross-check only")
     for command in (fetching, verifying):
         command.add_argument("--repo", required=True)
         command.add_argument("--tree", required=True)
-        command.add_argument("--signers", required=True)
         command.add_argument("--attestations", required=True)
+    fetching.add_argument("--signers", required=True)
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "fetch":
             fetch(arguments.cockpit, arguments.repo, arguments.tree, arguments.signers, arguments.attestations,
                   environ)
             return 0
-        verdict = verify(arguments.repo, arguments.tree, arguments.settings, arguments.signers,
+        verdict = verify(arguments.repo, arguments.tree, arguments.settings, arguments.pinned, arguments.signers,
                          arguments.attestations)
         if arguments.report:
             Path(arguments.report).write_text(json.dumps(verdict, indent=2) + "\n", encoding="utf-8")

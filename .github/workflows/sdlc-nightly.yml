@@ -113,6 +113,7 @@ jobs:
         with:
           pattern: sdlc-result-*
           path: ${{ runner.temp }}/results
+      # main is the trusted branch: its own scripts and pinned keys (.github/sdlc-signers.json) verify its tree.
       - name: Fetch and verify the signed pass of main's tree
         run: |
           tree="$(git rev-parse 'HEAD^{tree}')"
@@ -120,7 +121,7 @@ jobs:
             --signers "$RUNNER_TEMP/signers.json" --attestations "$RUNNER_TEMP/attestations.json"
           code=0
           python3 -B scripts/sdlc-signed-pass.py verify --repo "$REPO" --tree "$tree" --settings sdlc.yaml \
-            --signers "$RUNNER_TEMP/signers.json" --attestations "$RUNNER_TEMP/attestations.json" \
+            --pinned .github/sdlc-signers.json --signers "$RUNNER_TEMP/signers.json" --attestations "$RUNNER_TEMP/attestations.json" \
             --report "$RUNNER_TEMP/signed.json" || code=$?
           test "$code" -le 1
       - name: Compare the full run with the signed pass

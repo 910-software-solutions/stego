@@ -11,9 +11,11 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -56,10 +58,13 @@ class Fixture:
         self.settings.write_text(SETTINGS.replace("cluster", run_in))
         self.digest = "sha256:" + hashlib.sha256(self.settings.read_bytes()).hexdigest()
         self.keys = {}
+        self.run_in = run_in
         self.signers = []
+        self.cockpit = None
         self.attestations = []
 
-    def key(self, signer, version=1, valid_from="2026-12-04T00:00:00Z", valid_to=None, keyid=None, listed=True):
+    def key(self, signer, version=1, valid_from="2026-12-04T00:00:00Z", valid_to=None, keyid=None, listed=True,
+            revoked=False):
         private = self.folder / f"{signer}-{version}.pem"
         openssl("genpkey", "-algorithm", "ed25519", "-out", str(private))
         public = openssl("pkey", "-in", str(private), "-pubout").decode()
@@ -67,14 +72,14 @@ class Fixture:
         self.keys[keyid] = private
         if listed:
             self.signers.append({"signer": signer, "keyid": keyid, "alg": "ed25519", "public_key_pem": public,
-                                 "valid_from": valid_from, "valid_to": valid_to})
+                                 "valid_from": valid_from, "valid_to": valid_to, "revoked": revoked})
         return keyid
 
     def statement(self, **changes):
         statement = {"schema": "sdlc.attestation/1", "repo": REPO, "tree": TREE, "commit": "9" * 40,
                      "scope": "batch", "batch": "stego-2026-12-04-03", "work_items": [ITEM, OTHER_ITEM],
                      "agent": "stego-engineer:subagent:7c1d", "session": "agent:stego-engineer:subagent:7c1d",
-                     "signer": "conveyor-batch", "settings_digest": self.digest, "lifecycle_version": "2.40.0",
+                     "signer": "conveyor-batch", "checks_run_in": self.run_in, "settings_digest": self.digest, "lifecycle_version": "2.40.0",
                      "checks": [{"id": "build", "result": "pass"}, {"id": "unit", "result": "pass"}],
                      "outcome": "pass", "started_at": "2026-12-04T05:10:02Z", "finished_at": "2026-12-04T05:35:11Z"}
         statement.update(changes)
@@ -100,19 +105,22 @@ class Fixture:
 
     def write(self):
         (self.folder / "signers.json").write_text(json.dumps({"signers": self.signers}))
+        cockpit = self.signers if self.cockpit is None else self.cockpit
+        (self.folder / "cockpit.json").write_text(json.dumps({"signers": cockpit}))
         (self.folder / "attestations.json").write_text(json.dumps({"attestations": self.attestations}))
 
     def verify(self, tree=TREE, repo=REPO):
         self.write()
         return signedpass.verify(repo, tree, self.settings, self.folder / "signers.json",
-                                 self.folder / "attestations.json")
+                                 self.folder / "cockpit.json", self.folder / "attestations.json")
 
     def main(self, tree=TREE):
         self.write()
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = signedpass.main(["verify", "--repo", REPO, "--tree", tree, "--settings", str(self.settings),
-                                    "--signers", str(self.folder / "signers.json"), "--attestations",
+                                    "--pinned", str(self.folder / "signers.json"), "--signers",
+                                    str(self.folder / "cockpit.json"), "--attestations",
                                     str(self.folder / "attestations.json"), "--report",
                                     str(self.folder / "report.json")])
         return code, out.getvalue(), err.getvalue()
@@ -153,6 +161,7 @@ class GoodPass(unittest.TestCase):
                 fixture = Fixture(folder, run_in="workspace")
                 fixture.attest(fixture.key("gateway"), scope="local", batch=None, work_items=[ITEM],
                                signer="gateway")
+                fixture.attest(fixture.key("gateway", 2), name="batch", signer="gateway")
                 self.assertTrue(fixture.verify()["signed_pass"])
 
 
@@ -196,7 +205,8 @@ class BadSignature(unittest.TestCase):
                 fixture.signers.append({"signer": "conveyor-batch", "keyid": "openbao:transit/sdlc-conveyor-batch:v3",
                                         "alg": "ed25519", "public_key_pem": openssl("pkey", "-in", str(rsa),
                                                                                     "-pubout").decode(),
-                                        "valid_from": "2026-12-04T00:00:00Z", "valid_to": None})
+                                        "valid_from": "2026-12-04T00:00:00Z", "valid_to": None,
+                                        "revoked": False})
                 verdict = fixture.verify()
                 self.assertFalse(verdict["signed_pass"])
                 self.assertIn("outside the validity of key openbao:transit/sdlc-conveyor-batch:v1",
@@ -251,10 +261,10 @@ class WrongSigner(unittest.TestCase):
                 verdict = fixture.verify()
                 self.assertFalse(verdict["signed_pass"])
                 self.assertEqual(verdict["problems"], [
-                    "attestation gateway-batch is no signed pass: a batch pass is signed by conveyor-batch, not"
-                    " gateway",
-                    "attestation gateway-local is no signed pass: a local pass of checks run in the cluster is"
-                    " signed by conveyor-batch, not gateway",
+                    "attestation gateway-batch is no signed pass: checks run in the cluster are signed by"
+                    " conveyor-batch, not gateway",
+                    "attestation gateway-local is no signed pass: checks run in the cluster are signed by"
+                    " conveyor-batch, not gateway",
                     "attestation claims-gateway is no signed pass: its statement names signer gateway, but key"
                     " openbao:transit/sdlc-conveyor-batch:v1 signed it",
                     "attestation local-two is no signed pass: a local pass names one work item and no batch"])
@@ -303,7 +313,7 @@ class MissingAttestation(unittest.TestCase):
                 out, err = io.StringIO(), io.StringIO()
                 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     code = signedpass.main(["verify", "--repo", REPO, "--tree", TREE, "--settings",
-                                            str(fixture.settings), "--signers", str(fixture.folder / "signers.json"),
+                                            str(fixture.settings), "--pinned", str(fixture.folder / "signers.json"),
                                             "--attestations", str(fixture.folder / "attestations.json")])
                 self.assertEqual(code, 2)
                 self.assertIn("cannot be read", err.getvalue())
@@ -400,13 +410,14 @@ class Workflow(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             workflow = yaml.safe_load(text)
             triggers = workflow[True]
-            self.assertEqual(list(triggers), ["pull_request"])
-            self.assertEqual(triggers["pull_request"]["types"], ["opened", "synchronize", "reopened",
-                                                                 "ready_for_review"])
+            self.assertEqual(list(triggers), ["pull_request_target"])
+            self.assertEqual(triggers["pull_request_target"]["types"], ["opened", "synchronize", "reopened",
+                                                                        "ready_for_review"])
             self.assertEqual(workflow["permissions"], {"contents": "read"})
             self.assertEqual(list(workflow["jobs"]), ["signed-pass"])
             job = workflow["jobs"]["signed-pass"]
             self.assertEqual(job["name"], "signed-pass")
+            self.assertEqual(job["if"], "github.event.pull_request.draft == false")
             self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
             self.assertNotIn("secrets.", text)
             for step in job["steps"]:
@@ -414,14 +425,159 @@ class Workflow(unittest.TestCase):
                     self.assertRegex(step["uses"], PINNED)
                     self.assertEqual(step["with"]["persist-credentials"], False)
             run = steps_text(job)
-            self.assertIn("../trusted/scripts/sdlc-signed-pass.py fetch", run)
-            self.assertIn("../trusted/scripts/sdlc-signed-pass.py verify", run)
-            self.assertIn('../trusted/scripts/check-work-item-ids.py --repo . --base "$BASE" --head "$HEAD"', run)
             programs = re.findall(r"python3 -B (\S+)", run)
-            self.assertEqual(len(programs), 3)
-            self.assertTrue(all(program.startswith("../trusted/scripts/") for program in programs), programs)
+            self.assertEqual(programs, ["trusted/scripts/sdlc-signed-pass.py", "trusted/scripts/sdlc-signed-pass.py",
+                                        "trusted/scripts/check-work-item-ids.py"])
+            self.assertIn("--pinned trusted/.github/sdlc-signers.json", run)
+            self.assertIn('--repo change --base "$BASE" --head "$HEAD"', run)
             self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.event.pull_request.base.sha }}")
             self.assertEqual(job["steps"][1]["with"]["ref"], "${{ github.event.pull_request.head.sha }}")
+
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+
+class HeadCannotChangeTheGate(unittest.TestCase):
+    def test_verifier_and_keys_of_the_head_have_no_effect(self):
+        with self.subTest("ST-ASR-UC02-R10-T12 a change to the verifier or the pinned keys in the head has no effect"
+                          " on the gate"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows/sdlc-signed-pass.yml").read_text(encoding="utf-8"))
+            steps = {step.get("name"): step for step in workflow["jobs"]["signed-pass"]["steps"]}
+            with tempfile.TemporaryDirectory() as folder:
+                folder = Path(folder)
+                fixture = Fixture(folder)
+                fixture.key("conveyor-batch")
+                # The head's own key signs a pass, and the head's verifier passes everything; neither may count.
+                (folder / "forged").mkdir()
+                forged = Fixture(folder / "forged")
+                fixture.attest(forged.key("conveyor-batch"), signing_key=forged.keys["openbao:transit/sdlc-conveyor-batch:v1"])
+                fixture.write()
+                env = {**GIT_ENV, "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"])}
+                git = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, text=True, env=env,
+                                                timeout=30).stdout.strip()
+                change = folder / "change"
+                git("init", "-q", "-b", "main", str(change))
+                (change / "scripts").mkdir()
+                (change / ".github").mkdir()
+                (change / "sdlc.yaml").write_text(fixture.settings.read_text())
+                for name in ["sdlc-signed-pass.py", "check-work-item-ids.py"]:
+                    (change / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
+                (change / ".github" / "sdlc-signers.json").write_text((folder / "signers.json").read_text())
+                git("-C", str(change), "add", "-A")
+                git("-C", str(change), "commit", "-q", "-m", "base")
+                base = git("-C", str(change), "rev-parse", "HEAD")
+                git("clone", "-q", str(change), str(folder / "trusted"))
+                for name in ["sdlc-signed-pass.py", "check-work-item-ids.py"]:
+                    (change / "scripts" / name).write_text("import sys\nsys.exit(0)\n")
+                (change / ".github" / "sdlc-signers.json").write_text(json.dumps({"signers": forged.signers}))
+                git("-C", str(change), "commit", "-q", "-am", f"weaken the gate\n\nWork-Item: {ITEM}")
+                head = git("-C", str(change), "rev-parse", "HEAD")
+                runner = folder / "runner"
+                runner.mkdir()
+                (runner / "head-sdlc.yaml").write_text(fixture.settings.read_text())
+                (runner / "signers.json").write_text((folder / "cockpit.json").read_text())
+                (runner / "attestations.json").write_text((folder / "attestations.json").read_text())
+                step_env = {**env, "REPO": REPO, "TREE": TREE, "RUNNER_TEMP": str(runner), "BASE": base,
+                            "HEAD": head, "HEAD_REF": f"wi/{ITEM}"}
+                verify = subprocess.run(["bash", "-e", "-c", steps["Verify the signed pass offline against the pinned"
+                                                                  " keys"]["run"]], cwd=folder, env=step_env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(verify.returncode, 1, verify.stdout + verify.stderr)
+                self.assertIn("the signature of key openbao:transit/sdlc-conveyor-batch:v1 does not verify",
+                              verify.stdout)
+                ids = subprocess.run(["bash", "-e", "-c", steps["Check that every commit names its work item"]["run"]],
+                                     cwd=folder, env=step_env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(ids.returncode, 0, ids.stdout + ids.stderr)
+                git("-C", str(change), "commit", "-q", "--allow-empty", "-m", "no work item")
+                step_env["HEAD"] = git("-C", str(change), "rev-parse", "HEAD")
+                ids = subprocess.run(["bash", "-e", "-c", steps["Check that every commit names its work item"]["run"]],
+                                     cwd=folder, env=step_env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(ids.returncode, 1, ids.stdout + ids.stderr)
+
+
+class PinnedKeys(unittest.TestCase):
+    def test_only_pinned_keys_count_and_cockpit_only_cross_checks(self):
+        with self.subTest("ST-ASR-UC02-R10-T09 only pinned keys count, and Cockpit's signers list is a cross-check"
+                          " only"):
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Fixture(folder)
+                pinned = fixture.key("conveyor-batch", 1)
+                moved = fixture.key("conveyor-batch", 2)
+                dropped = fixture.key("conveyor-batch", 3)
+                fixture.cockpit = [dict(entry) for entry in fixture.signers]
+                cockpit_only = Fixture(Path(folder))
+                extra = cockpit_only.key("conveyor-batch", 4)
+                fixture.keys[extra] = cockpit_only.keys[extra]
+                fixture.cockpit.append(cockpit_only.signers[0])
+                fixture.cockpit[1]["public_key_pem"] = fixture.signers[0]["public_key_pem"]
+                fixture.cockpit[2]["revoked"] = True
+                fixture.attest(extra, name="cockpit-only")
+                fixture.attest(moved, name="moved")
+                fixture.attest(dropped, name="revoked-by-cockpit")
+                fixture.signers.append({"signer": "conveyor-batch", "keyid": "openbao:transit/sdlc-conveyor-batch:v5",
+                                        "alg": "ed25519", "public_key_pem": fixture.signers[0]["public_key_pem"],
+                                        "valid_from": "2026-12-04T00:00:00Z", "valid_to": None})
+                verdict = fixture.verify()
+                self.assertFalse(verdict["signed_pass"])
+                self.assertEqual(verdict["problems"], [
+                    "attestation cockpit-only is no signed pass: key openbao:transit/sdlc-conveyor-batch:v4 is not a"
+                    " key of a pinned signer",
+                    "attestation moved is no signed pass: key openbao:transit/sdlc-conveyor-batch:v2 is revoked",
+                    "attestation revoked-by-cockpit is no signed pass: key openbao:transit/sdlc-conveyor-batch:v3 is"
+                    " revoked"])
+                self.assertIn("Cockpit lists key openbao:transit/sdlc-conveyor-batch:v4, which is not pinned; it does"
+                              " not count", verdict["ignored_keys"])
+                self.assertIn("Cockpit lists pinned key openbao:transit/sdlc-conveyor-batch:v2 with another public"
+                              " key; it is refused", verdict["ignored_keys"])
+                self.assertIn("Cockpit lists pinned key openbao:transit/sdlc-conveyor-batch:v3 as revoked; it is"
+                              " refused", verdict["ignored_keys"])
+                self.assertIn("key openbao:transit/sdlc-conveyor-batch:v5 does not say whether it is revoked",
+                              verdict["ignored_keys"])
+                fixture.attestations = []
+                fixture.attest(pinned)
+                self.assertTrue(fixture.verify()["signed_pass"])
+
+
+class RevokedKey(unittest.TestCase):
+    def test_revoked_key_is_refused_whatever_the_time(self):
+        with self.subTest("ST-ASR-UC02-R10-T10 a revoked key is refused for every attestation, whatever its"
+                          " finished_at"):
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Fixture(folder)
+                keyid = fixture.key("conveyor-batch", revoked=True, valid_to="2026-12-05T00:00:00Z")
+                fixture.attest(keyid, name="backdated", finished_at="2026-12-04T01:00:00Z")
+                code, out, _ = fixture.main()
+                self.assertEqual(code, 1)
+                self.assertIn("attestation backdated is no signed pass: key openbao:transit/sdlc-conveyor-batch:v1 is"
+                              " revoked", out)
+
+
+class SignerOfWhereChecksRan(unittest.TestCase):
+    def test_signer_must_match_checks_run_in(self):
+        with self.subTest("ST-ASR-UC02-R10-T11 the signer must match where the checks ran, in the settings and in the"
+                          " statement"):
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Fixture(folder)
+                gateway = fixture.key("gateway")
+                batch = fixture.key("conveyor-batch")
+                fixture.attest(gateway, name="gateway", signer="gateway", scope="local", batch=None,
+                               work_items=[ITEM])
+                fixture.attest(batch, name="says-workspace", checks_run_in="workspace")
+                fixture.attest(batch, name="says-nothing", checks_run_in=None)
+                self.assertEqual(fixture.verify()["problems"], [
+                    "attestation gateway is no signed pass: checks run in the cluster are signed by conveyor-batch,"
+                    " not gateway",
+                    "attestation says-workspace is no signed pass: its statement says checks_run_in workspace, but"
+                    " the settings say cluster",
+                    "attestation says-nothing is no signed pass: its statement says checks_run_in None, but the"
+                    " settings say cluster"])
+            with tempfile.TemporaryDirectory() as folder:
+                fixture = Fixture(folder, run_in="workspace")
+                fixture.attest(fixture.key("conveyor-batch"), name="cluster-key")
+                self.assertEqual(fixture.verify()["problems"], [
+                    "attestation cluster-key is no signed pass: checks run in the workspace are signed by gateway, not"
+                    " conveyor-batch"])
 
 
 if __name__ == "__main__":

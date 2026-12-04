@@ -349,5 +349,54 @@ class Guard(unittest.TestCase):
             self.assertEqual(problems(text), [UNGUARDED])
 
 
+TARGET = f"""name: gate
+on:
+  pull_request_target:
+    {TYPES}
+jobs:
+  signed-pass:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    steps:
+      - run: true
+"""
+
+
+def problems_as(name, text):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / name
+        path.write_text(text)
+        return triggers.check(path)
+
+
+class PullRequestTarget(unittest.TestCase):
+    """Security amendment A1: only the signed-pass gate may run on pull_request_target, so it runs the base's verifier."""
+
+    def test_signed_pass_gate_may_use_pull_request_target(self):
+        with self.subTest("ST-ASR-UC02-R08-T07 pull_request_target is allowed only for the signed-pass gate, alone, on"
+                          " ready pull requests: the gate passes"):
+            self.assertEqual(problems_as("sdlc-signed-pass.yml", TARGET), [])
+
+    def test_other_files_and_loose_forms_are_refused(self):
+        with self.subTest("ST-ASR-UC02-R08-T07 pull_request_target is allowed only for the signed-pass gate, alone, on"
+                          " ready pull requests: other files, other triggers, types and guards are refused"):
+            self.assertEqual(problems_as("other.yml", TARGET), [
+                "other.yml: trigger pull_request_target is not allowed (allowed: push, pull_request, workflow_dispatch,"
+                " schedule, workflow_call)"])
+            name = "sdlc-signed-pass.yml"
+            mixed = TARGET.replace("on:\n", "on:\n  workflow_dispatch:\n")
+            self.assertEqual(problems_as(name, mixed), [f"{name}: pull_request_target must be the only trigger"])
+            loose = TARGET.replace(TYPES, "types: [opened, synchronize]")
+            self.assertEqual(problems_as(name, loose), [
+                f"{name}: pull_request_target needs types: [opened, synchronize, reopened, ready_for_review]"])
+            want = [f"{name}: job signed-pass runs on a draft pull request: its if:"
+                    " needs github.event.pull_request.draft == false"]
+            for condition in [GUARD, "always()", "github.event.pull_request.draft == false || true"]:
+                text = TARGET.replace("if: github.event.pull_request.draft == false", f"if: {condition}")
+                self.assertEqual(problems_as(name, text), want, condition)
+            self.assertEqual(problems_as(name, TARGET.replace("    if: github.event.pull_request.draft == false\n", "")),
+                             want)
+
+
 if __name__ == "__main__":
     unittest.main()

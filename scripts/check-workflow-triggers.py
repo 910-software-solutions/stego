@@ -21,6 +21,11 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   skipped job and its if: has no success(), always(), cancelled() or failure() (in any case) that would run it after
   a skipped need. An if: is an expression, or one ${{ }} that is the whole value, with no white space around it;
   string literals do not count as parentheses, operators or }};
+- pull_request_target is allowed only in the files of PULL_REQUEST_TARGET, the signed-pass gate of the work item
+  lifecycle (security amendment A1 of Cockpit's attestation contract, 4 Dec 2026: the gate must run the base's
+  verifier, never the change's, until an org ruleset runs a shared one), as the file's only trigger, with the four
+  types, and with each job's if: exactly github.event.pull_request.draft == false (the event_name guard above lets
+  every pull_request_target run through, drafts too);
 - a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
   branch starts nothing; branches-ignore is a problem;
 - a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
@@ -41,6 +46,9 @@ import yaml
 TRIGGERS = ("push", "pull_request", "workflow_dispatch", "schedule", "workflow_call")
 TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
+# Security amendment A1 (Cockpit's attestation contract, 4 Dec 2026): the files that may run on pull_request_target.
+PULL_REQUEST_TARGET = ("sdlc-signed-pass.yml",)
+TARGET_GUARD = "github.event.pull_request.draft == false"
 NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
 STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(", re.IGNORECASE)
 CORE_TAGS = {"tag:yaml.org,2002:" + name for name in ("str", "int", "bool", "null", "float", "seq", "map")}
@@ -214,6 +222,24 @@ def triggers_of(on):
     return None
 
 
+def target_problems(path, workflow, triggers):
+    """The problems of a signed-pass gate on pull_request_target (A1)."""
+    problems = []
+    if list(triggers) != ["pull_request_target"]:
+        problems.append(f"{path.name}: pull_request_target must be the only trigger")
+    target = triggers["pull_request_target"]
+    if (target.get("types") if isinstance(target, dict) else None) != TYPES:
+        problems.append(f"{path.name}: pull_request_target needs types: [{', '.join(TYPES)}]")
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return problems + [f"{path.name}: no jobs: block"]
+    for job, body in jobs.items():
+        condition = body.get("if") if isinstance(body, dict) else None
+        if not isinstance(condition, str) or expression(condition) != TARGET_GUARD:
+            problems.append(f"{path.name}: job {job} runs on a draft pull request: its if: needs {TARGET_GUARD}")
+    return problems
+
+
 def check(path):
     try:
         workflow = load(path.read_text())
@@ -224,7 +250,9 @@ def check(path):
         return [f"{path.name}: no on: block"]
     problems = []
     for event in triggers:
-        if event not in TRIGGERS:
+        if event == "pull_request_target" and path.name in PULL_REQUEST_TARGET:
+            problems.extend(target_problems(path, workflow, triggers))
+        elif event not in TRIGGERS:
             problems.append(f"{path.name}: trigger {event} is not allowed (allowed: {', '.join(TRIGGERS)})")
     pull = triggers.get("pull_request", False)
     push = triggers.get("push", False)
