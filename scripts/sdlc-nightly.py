@@ -21,11 +21,12 @@ default) as a fail. A check that needs postgres needs DATABASE_URL set by the jo
 ({"id", "result": "pass"|"fail", "exit_code", "timed_out", "duration_ms", "detail"}) and exits 0 on a pass and 1 on a
 fail. A setup that fails is a fail of the check, and the check does not run.
 
-compare reads every result in the folder and the verdict of sdlc-signed-pass.py verify --report for main's tree. The
-full run passes when every check of the settings has a result pass. It exits 1, with the reason as an error line and
-in the summary, on drift (the full run failed although the tree has a signed pass) and on a tree with no signed pass
-(a tree that merged without one). It exits 0 when the full run passed and the tree has a signed pass, and 2 when it
-was called wrongly or cannot read its files.
+compare reads every result in the folder and the verdict of sdlc-signed-pass.py verdict --report for main's tree.
+The full run passes when every check of the settings has a result pass. It exits 1, with the reason as an error line
+and in the summary, on drift (the full run failed although the tree has a signed pass). A tree with no signed pass
+is a warning line, as in Cockpit's nightly (contract update 4): the nightly's first-parent check (sdlc-signed-pass.py
+drift) fails for every commit in its window that merged without one. compare exits 0 when there is no drift, and 2
+when it was called wrongly or cannot read its files.
 """
 
 import argparse
@@ -149,13 +150,14 @@ def compare(settings_file, results, signed_file, commit):
         rows.append(f"| {check_id} | {state} | {detail} |")
     tree = signed["tree"]
     full = "passed" if not failed else f"failed ({', '.join(failed)})"
-    problems = []
+    problems, warnings = [], []
     if signed["signed_pass"] and failed:
         a = signed.get("attestation") or {}
         problems.append(f"Drift on main: the full run of tree {tree} (commit {commit}) {full}, but attestation"
                         f" {a.get('id')} signed by {a.get('signer')} for {a.get('agent')} says it passed")
     if not signed["signed_pass"]:
-        problems.append(f"Main's tree {tree} (commit {commit}) merged with no signed pass; the full run {full}")
+        warnings.append(f"Main's tree {tree} (commit {commit}) has no signed pass; the full run {full}. The"
+                        " first-parent check fails for each commit that merged without one")
     if signed["signed_pass"]:
         a = signed.get("attestation") or {}
         pass_line = (f"attestation {a.get('id')}, {a.get('scope')} signed by {a.get('signer')} for {a.get('agent')},"
@@ -166,9 +168,10 @@ def compare(settings_file, results, signed_file, commit):
                f"- Commit `{commit}`, tree `{tree}`",
                f"- Full run: {full}",
                f"- Signed pass: {pass_line}",
-               f"- Verdict: {'**' + problems[0] + '**' if problems else 'no drift'}", "",
+               f"- Verdict: {'**' + problems[0] + '**' if problems else 'no drift'}",
+               *[f"- Warning: {warning}" for warning in warnings], "",
                "| Check | Full run | Detail |", "|---|---|---|", *rows]
-    return problems, summary
+    return problems, warnings, summary
 
 
 def main(argv, environ=None):
@@ -199,7 +202,7 @@ def main(argv, environ=None):
             return 0
         if arguments.command == "run":
             return run(arguments.settings, arguments.check, arguments.output, arguments.setup, environ)
-        problems, summary = compare(arguments.settings, arguments.results, arguments.signed, arguments.commit)
+        problems, warnings, summary = compare(arguments.settings, arguments.results, arguments.signed, arguments.commit)
     except Unusable as error:
         print(f"::error::{error}", file=sys.stderr)
         return 2
@@ -207,6 +210,8 @@ def main(argv, environ=None):
     if arguments.summary:
         with open(arguments.summary, "a", encoding="utf-8") as output:
             output.write("\n".join(summary) + "\n")
+    for warning in warnings:
+        print(f"::warning::{warning}")
     for problem in problems:
         print(f"::error::{problem}")
     return 1 if problems else 0

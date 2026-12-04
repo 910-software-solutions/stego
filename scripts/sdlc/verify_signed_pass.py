@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""The signed-pass verifier (sdlc-contracts/attestation.md, amendments A1-A3).
+
+It answers one question: does this commit's tree have a signed item or batch pass?
+
+Rules it keeps:
+- A1: it never reads the checked-out directory. The tree id and sdlc.yaml come
+  from GitHub's API for the commit sha in the event. The caller runs this file
+  from a protected ref (the base branch, or the org's shared workflow), never
+  from the commit being gated.
+- A2: only the pinned keys are trusted (signers.pinned.json: keyid -> public
+  key). An empty pinned list is refused: nothing passes until keys are pinned. Cockpit's /v1/sdlc/signers is a
+  cross-check: it can refuse a key (revoked, another public key, not listed)
+  and can never add one. A revoked key is refused whatever finished_at says.
+- A3, by scope: an item-scope pass (scope item; the retired name local is refused) must
+  say the checks_run_in that sdlc.yaml says at that tree, and be signed by
+  that place's key (workspace: sdlc-gateway, cluster: sdlc-conveyor-batch).
+  A batch-scope pass is always cluster + sdlc-conveyor-batch, whatever
+  sdlc.yaml says; that pairing is accepted for batch scope only.
+- Batch push (attestation.md, 4:50 AM ET 4 Dec): on a push to conveyor/batch-*,
+  only a batch-scope pass counts, and its last listed commit must be the
+  pushed sha. A pass for the same tree from another batch or an item is refused.
+It fails closed: anything unreadable, missing or unreachable is "no pass".
+Standard library and the openssl command only.
+"""
+import base64
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+PAYLOAD_TYPE = "application/vnd.910.sdlc.attestation+json"
+# Signer ids are exactly attestation.md's table: gateway and conveyor-batch.
+# sdlc-gateway and sdlc-conveyor-batch are OpenBao key names, never signer ids;
+# a statement (or Cockpit's signer list) using any other spelling is refused.
+SCOPES = ("item", "batch")
+KEY_FOR = {"workspace": "sdlc-gateway", "cluster": "sdlc-conveyor-batch"}
+SIGNER_FOR = {"sdlc-gateway": "gateway", "sdlc-conveyor-batch": "conveyor-batch"}
+KEYID = re.compile(r"^openbao:transit/(sdlc-gateway|sdlc-conveyor-batch):v[0-9]+$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
+BATCH_REF = re.compile(r"^refs/heads/conveyor/batch-[A-Za-z0-9._-]+$")
+
+
+def batch_fields_ok(st):
+    """Batch fields (attestation.md, 4:20 AM ET 4 Dec): a batch-scope statement signs `base` (the main
+    commit the batch was built on) and `commits` (the commits main fast-forwards to, oldest first)."""
+    if st.get("scope") != "batch":
+        return True
+    commits = st.get("commits")
+    return (isinstance(st.get("base"), str) and bool(SHA.match(st["base"])) and isinstance(commits, list)
+            and bool(commits) and all(isinstance(c, str) and SHA.match(c) for c in commits)
+            and len(set(commits)) == len(commits) and st["base"] not in commits)
+
+
+class Refused(Exception):
+    """The inputs can't be judged; the answer is no pass."""
+
+
+def ts(value):
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def pae(payload_type, body):
+    return b"DSSEv1 %d %s %d %s" % (len(payload_type), payload_type.encode(), len(body), body)
+
+
+def pem_key(pem):
+    """The key's DER bytes, so two PEMs compare whatever their line breaks."""
+    return base64.b64decode("".join(l for l in pem.strip().splitlines() if not l.startswith("-----")))
+
+
+def signature_ok(pem, message, sig):
+    with tempfile.TemporaryDirectory() as d:
+        for name, data in (("k.pem", pem.encode()), ("m", message), ("s", sig)):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+        return subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", f"{d}/k.pem", "-rawin", "-in", f"{d}/m",
+             "-sigfile", f"{d}/s"], capture_output=True).returncode == 0
+
+
+EMPTY_PINS = ("no signer keys are pinned yet: signers.pinned.json is empty, because the OpenBao transit keys "
+              "sdlc-gateway and sdlc-conveyor-batch do not exist yet. Until their public keys are pinned, no signed "
+              "pass can be verified")
+ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
+
+
+def read_pinned(text):
+    """The pinned file's JSON. A keyid written twice is refused, not silently replaced."""
+    def pairs(items):
+        d = dict(items)
+        if len(d) != len(items):
+            raise Refused("the pinned key list names a key twice")
+        return d
+    try:
+        return json.loads(text, object_pairs_hook=pairs)
+    except ValueError:
+        raise Refused("the pinned key list is not JSON")
+
+
+def load_pinned(doc):
+    """keyid -> entry, from {"keys": {keyid: PEM | {public_key_pem, valid_from, valid_to, revoked}}}.
+
+    An empty list is refused with its own message: nothing can pass until keys are pinned.
+    """
+    entries = doc.get("keys") if isinstance(doc, dict) else None
+    if not isinstance(entries, dict):
+        raise Refused("the pinned key list is unreadable")
+    if not entries:
+        raise Refused(EMPTY_PINS)
+    keys = {}
+    for keyid, k in entries.items():
+        if isinstance(k, str):
+            k = {"public_key_pem": k}
+        m = KEYID.match(keyid)
+        if not m or not isinstance(k, dict) or not isinstance(k.get("public_key_pem"), str):
+            raise Refused(f"pinned key {keyid!r} is malformed")
+        try:
+            der = pem_key(k["public_key_pem"])
+        except ValueError:
+            der = b""
+        if len(der) != 44 or not der.startswith(ED25519_SPKI):
+            raise Refused(f"pinned key {keyid} is not an ed25519 public key")
+        if k.get("revoked", False) not in (True, False):
+            raise Refused(f"pinned key {keyid}: revoked must be true or false")
+        try:
+            for field in ("valid_from", "valid_to"):
+                if k.get(field) is not None:
+                    ts(k[field])
+        except (ValueError, AttributeError, TypeError):
+            raise Refused(f"pinned key {keyid} has an unreadable validity window")
+        keys[keyid] = {"public_key_pem": k["public_key_pem"], "valid_from": k.get("valid_from"),
+                       "valid_to": k.get("valid_to"), "revoked": k.get("revoked", False) is True, "key": m.group(1)}
+    return keys
+
+
+def settings(text):
+    """checks_run_in and {check id: optional} from sdlc.yaml's bytes.
+
+    A reader for the plain block style the schema's examples use, not a YAML
+    parser: anything it can't read is refused. Ids under e2e are not checks.
+    """
+    runs_in, checks, in_checks, current = None, {}, False, None
+    for raw in text.splitlines():
+        line = raw.split(" #")[0].rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace() and not line.startswith("-"):
+            in_checks = False
+            m = re.match(r"^checks_run_in:\s*['\"]?([a-z]+)['\"]?$", line)
+            if m:
+                if runs_in:
+                    raise Refused("sdlc.yaml names checks_run_in twice")
+                runs_in = m.group(1)
+            elif re.match(r"^checks:", line):
+                if line != "checks:" or checks:
+                    raise Refused("sdlc.yaml's checks must be one plain block list")
+                in_checks = True
+            continue
+        if not in_checks:
+            continue
+        m = re.match(r"^(\s*)-\s+(.*)$", line)
+        indent = len(m.group(1)) if m else None
+        if m and (current is None or indent == current["indent"]):
+            current = {"indent": indent, "id": None}
+            line = " " * (indent + 2) + m.group(2)
+        if current is None:
+            raise Refused("sdlc.yaml's checks must be one plain block list")
+        if len(line) - len(line.lstrip()) != current["indent"] + 2:
+            continue  # nested under a check's own key (env, a block scalar)
+        m = re.match(r"^\s+id:\s*['\"]?([a-z0-9-]+)['\"]?$", line)
+        if m:
+            if current["id"] or m.group(1) in checks:
+                raise Refused("sdlc.yaml repeats a check id")
+            current["id"] = m.group(1)
+            checks[current["id"]] = False
+        m = re.match(r"^\s+optional:\s*(\S+)$", line)
+        if m:
+            if not current["id"] or m.group(1) not in ("true", "false"):
+                raise Refused("sdlc.yaml: optional must follow its check's id and be true or false")
+            checks[current["id"]] = m.group(1) == "true"
+    if runs_in not in KEY_FOR:
+        raise Refused("sdlc.yaml has no checks_run_in of workspace or cluster")
+    if not checks:
+        raise Refused("sdlc.yaml lists no checks")
+    return runs_in, checks
+
+
+def decide(repo, tree, settings_bytes, pinned_doc, cockpit_signers, attestations, pushed=None):
+    """(passed, lines). Only the envelopes are trusted, never Cockpit's summary fields.
+    pushed: the sha of a push to conveyor/batch-* (batch push check), else None."""
+    ok, lines, _ = verified_statement(repo, tree, settings_bytes, pinned_doc, cockpit_signers, attestations, pushed)
+    return ok, lines
+
+
+def verified_statement(repo, tree, settings_bytes, pinned_doc, cockpit_signers, attestations, pushed=None):
+    """(passed, lines, statement): decide, plus the first statement that passed (or None)."""
+    good, why = verified_statements(repo, tree, settings_bytes, pinned_doc, cockpit_signers, attestations, pushed)
+    if good:
+        return True, [good[0][0]], good[0][1]
+    return False, why, None
+
+
+def verified_statements(repo, tree, settings_bytes, pinned_doc, cockpit_signers, attestations, pushed=None):
+    """([(line, statement)] for every statement that passed, [why each other one didn't]).
+    pushed: on a push to conveyor/batch-*, the pushed sha; only a batch pass whose last listed commit is that
+    sha counts (batch push check). None for a pull request and for the nightly."""
+    pinned, why, good = load_pinned(pinned_doc), [], []
+    runs_in, checks = settings(settings_bytes.decode("utf-8"))
+    digest = "sha256:" + hashlib.sha256(settings_bytes).hexdigest()
+    listed = {k.get("keyid"): k for k in cockpit_signers.get("signers", [])}
+
+    def key_refusal(keyid):
+        k = pinned.get(keyid)
+        if not k:
+            return f"{keyid} is not a pinned key"
+        if k["revoked"]:
+            return f"{keyid} is revoked in the pinned list"
+        c = listed.get(keyid)
+        if not c:
+            return f"{keyid} is not in Cockpit's signer list"
+        if c.get("revoked") is not False:
+            return f"{keyid} is revoked in Cockpit's signer list"
+        if c.get("signer") != SIGNER_FOR[k["key"]]:
+            return f"Cockpit lists {keyid} for signer {c.get('signer')!r}, not {SIGNER_FOR[k['key']]!r}"
+        try:
+            same = pem_key(c["public_key_pem"]) == pem_key(k["public_key_pem"])
+        except (KeyError, ValueError):
+            same = False
+        if not same:
+            return f"Cockpit lists another public key for {keyid}"
+        return None
+
+    for a in attestations.get("attestations", []):
+        try:
+            env = a["envelope"]
+            if env["payloadType"] != PAYLOAD_TYPE:
+                why.append("another payload type")
+                continue
+            body = base64.b64decode(env["payload"], validate=True)
+            st = json.loads(body)
+            for s in env["signatures"]:
+                keyid = s["keyid"]
+                refusal = key_refusal(keyid)
+                if refusal:
+                    why.append(refusal)
+                    continue
+                k = pinned[keyid]
+                if not signature_ok(k["public_key_pem"], pae(PAYLOAD_TYPE, body), base64.b64decode(s["sig"], validate=True)):
+                    why.append(f"bad signature for {keyid}")
+                    continue
+                at = ts(st["finished_at"])
+                if (k["valid_from"] and at < ts(k["valid_from"])) or (k["valid_to"] and at > ts(k["valid_to"])):
+                    why.append(f"{keyid} was not current at {st['finished_at']}")
+                    continue
+                # A3 by scope (contract update #12): a batch is always checked in Conveyor's Job, so a
+                # batch-scope pass is cluster + sdlc-conveyor-batch whatever sdlc.yaml says; an item-scope
+                # pass follows sdlc.yaml's checks_run_in at the verified tree.
+                place = "cluster" if st["scope"] == "batch" else runs_in
+                passed = {c["id"] for c in st["checks"] if c["result"] == "pass"}
+                skipped = {c["id"] for c in st.get("skipped", [])}
+                missing = sorted(i for i, optional in checks.items()
+                                 if i not in passed and not (optional and i in skipped))
+                facts = [
+                    (st["schema"] == "sdlc.attestation/1", "another schema"),
+                    (st["repo"] == repo, "another repo"),
+                    (st["tree"] == tree, "another tree"),
+                    (st["outcome"] == "pass", "not a pass"),
+                    (st["scope"] in SCOPES, "another scope"),
+                    (st["signer"] == SIGNER_FOR[k["key"]], "signer and key differ"),
+                    (st.get("checks_run_in") == place,
+                     f"statement says checks ran in {st.get('checks_run_in')!r}; a {st['scope']}-scope pass "
+                     f"for this repo needs {place!r}"),
+                    (k["key"] == KEY_FOR[place], f"{keyid} does not sign {st['scope']}-scope checks run in the {place}"),
+                    (st["settings_digest"] == digest, "made under other sdlc.yaml settings"),
+                    (not missing, "missing checks: " + ", ".join(missing)),
+                    (not (passed & skipped), "a check is both passed and skipped"),
+                    (isinstance(st.get("agent"), str) and bool(st["agent"]), "names no agent"),
+                    (isinstance(st.get("work_items"), list) and bool(st["work_items"]), "names no work item"),
+                    (batch_fields_ok(st), "a batch-scope pass needs base and commits (commit shas, oldest first)"),
+                ]
+                if pushed is not None:
+                    commits = st.get("commits")
+                    facts.append((st["scope"] == "batch" and isinstance(commits, list) and bool(commits)
+                                  and commits[-1] == pushed,
+                                  f"a push to a batch branch needs a batch pass whose last listed commit is {pushed}"))
+                bad = [msg for ok, msg in facts if not ok]
+                if bad:
+                    why.append("; ".join(bad))
+                    continue
+                good.append((f"Signed pass: {keyid} for {st['agent']}, work items "
+                             f"{', '.join(map(str, st['work_items']))}, tree {tree}", st))
+                break  # one good signature is enough for this envelope
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            why.append(f"unreadable attestation ({type(e).__name__})")
+    return good, why
+
+
+def fetch(url, headers=None, timeout=20):
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def cockpit_url():
+    """SDLC_COCKPIT is required: no default, so this file names no host."""
+    url = os.environ.get("SDLC_COCKPIT", "")
+    if not url:
+        print("::error::SDLC_COCKPIT is not set")
+        sys.exit(2)
+    return url
+
+
+def main():
+    cockpit = cockpit_url()
+    repo = os.environ["SDLC_REPO"]
+    sha = os.environ["SDLC_SHA"]
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise Refused("the event names no commit sha or repository")
+    if os.environ.get("SDLC_PINNED_SIGNERS"):
+        pinned_doc = read_pinned(os.environ["SDLC_PINNED_SIGNERS"])
+    else:
+        with open(os.environ["SDLC_PINNED_SIGNERS_FILE"]) as f:
+            pinned_doc = read_pinned(f.read())
+    push_ref = os.environ.get("SDLC_PUSH_REF", "")
+    if push_ref and not BATCH_REF.match(push_ref):
+        raise Refused(f"a push to {push_ref} is not a batch branch (conveyor/batch-*)")
+    pushed = sha if push_ref else None
+    load_pinned(pinned_doc)  # an empty or malformed list ends here, before any request is made
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    gh = {"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"], "X-GitHub-Api-Version": "2022-11-28"}
+    # The tree and the settings come from GitHub for the event's sha, never from a checkout.
+    tree = json.loads(fetch(f"{api}/repos/{repo}/git/commits/{sha}", dict(gh, Accept="application/vnd.github+json")))["tree"]["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise Refused("GitHub returned no tree id")
+    settings_bytes = fetch(f"{api}/repos/{repo}/contents/sdlc.yaml?ref={sha}", dict(gh, Accept="application/vnd.github.raw+json"))
+    oidc = json.loads(fetch(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=cockpit-sdlc",
+                            {"Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}))["value"]
+    signers = json.loads(fetch(f"{cockpit}/v1/sdlc/signers"))
+    query = urllib.parse.urlencode({"repo": repo, "tree": tree, "outcome": "pass"})
+    atts = json.loads(fetch(f"{cockpit}/v1/sdlc/attestations?{query}", {"Authorization": "Bearer " + oidc}))
+    ok, lines = decide(repo, tree, settings_bytes, pinned_doc, signers, atts, pushed)
+    if ok:
+        print(lines[0])
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                f.write(lines[0] + "\n")
+        return 0
+    for w in lines[:10]:
+        print(f"::notice::Not counted: {w}")
+    print(f"::error::No valid signed pass for tree {tree}. Run sdlc_check on this exact tree (Check batch locally for a batch).")
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refused as e:
+        print(f"::error::No signed pass: {e}.")
+    except Exception as e:  # network, JSON, a missing variable: fail closed, without a traceback that could echo a token
+        print(f"::error::No signed pass: could not verify ({type(e).__name__}).")
+    sys.exit(1)

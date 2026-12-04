@@ -22,10 +22,12 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   a skipped need. An if: is an expression, or one ${{ }} that is the whole value, with no white space around it;
   string literals do not count as parentheses, operators or }};
 - pull_request_target is allowed only in the files of PULL_REQUEST_TARGET, the signed-pass gate of the work item
-  lifecycle (security amendment A1 of Cockpit's attestation contract, 4 Dec 2026: the gate must run the base's
+  lifecycle (security amendment A1 of Cockpit's attestation contract, 4 Dec 2026: the gate must run a protected
   verifier, never the change's, until an org ruleset runs a shared one), as the file's only trigger, with the four
-  types, and with each job's if: exactly github.event.pull_request.draft == false (the event_name guard above lets
-  every pull_request_target run through, drafts too);
+  types and edited (a change of the pull request's base runs the gate again; security review sec-109, M1). A job of
+  that file is never skipped: it has no if:, since GitHub counts a skipped job as a passing check (sec-109, L4), and
+  its first step is the draft step, if: exactly github.event.pull_request.draft, whose run ends with exit 1, so a
+  draft's run fails;
 - a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
   branch starts nothing; branches-ignore is a problem;
 - a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
@@ -48,7 +50,8 @@ TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
 # Security amendment A1 (Cockpit's attestation contract, 4 Dec 2026): the files that may run on pull_request_target.
 PULL_REQUEST_TARGET = ("sdlc-signed-pass.yml",)
-TARGET_GUARD = "github.event.pull_request.draft == false"
+TARGET_TYPES = TYPES + ["edited"]
+TARGET_DRAFT = "github.event.pull_request.draft"
 NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
 STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(", re.IGNORECASE)
 CORE_TAGS = {"tag:yaml.org,2002:" + name for name in ("str", "int", "bool", "null", "float", "seq", "map")}
@@ -223,20 +226,27 @@ def triggers_of(on):
 
 
 def target_problems(path, workflow, triggers):
-    """The problems of a signed-pass gate on pull_request_target (A1)."""
+    """The problems of a signed-pass gate on pull_request_target (A1, sec-109 M1 and L4)."""
     problems = []
     if list(triggers) != ["pull_request_target"]:
         problems.append(f"{path.name}: pull_request_target must be the only trigger")
     target = triggers["pull_request_target"]
-    if (target.get("types") if isinstance(target, dict) else None) != TYPES:
-        problems.append(f"{path.name}: pull_request_target needs types: [{', '.join(TYPES)}]")
+    if (target.get("types") if isinstance(target, dict) else None) != TARGET_TYPES:
+        problems.append(f"{path.name}: pull_request_target needs types: [{', '.join(TARGET_TYPES)}]")
     jobs = workflow.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         return problems + [f"{path.name}: no jobs: block"]
     for job, body in jobs.items():
-        condition = body.get("if") if isinstance(body, dict) else None
-        if not isinstance(condition, str) or expression(condition) != TARGET_GUARD:
-            problems.append(f"{path.name}: job {job} runs on a draft pull request: its if: needs {TARGET_GUARD}")
+        body = body if isinstance(body, dict) else {}
+        if "if" in body:
+            problems.append(f"{path.name}: job {job} has an if:, and a skipped job counts as a passing check")
+        steps = body.get("steps")
+        first = steps[0] if isinstance(steps, list) and steps and isinstance(steps[0], dict) else {}
+        condition, run = first.get("if"), first.get("run")
+        if not (isinstance(condition, str) and expression(condition) == TARGET_DRAFT and isinstance(run, str)
+                and run.strip().splitlines()[-1:] == ["exit 1"]):
+            problems.append(f"{path.name}: job {job} must fail a draft: its first step needs if: {TARGET_DRAFT}"
+                            " and a run that ends with exit 1")
     return problems
 
 
