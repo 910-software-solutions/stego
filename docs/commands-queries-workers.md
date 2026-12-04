@@ -1907,7 +1907,7 @@ You have two ways to see the row:
    parent](#write-a-child-at-once-after-its-parent)). This works for any
    user of the tenant who has the location (see [Act at once on a row that
    another user created](#act-at-once-on-a-row-that-another-user-created)).
-2. **The command waits for the caller's own writes.** From runtime v0.229.0
+2. **The command waits for the caller's own writes.** From runtime v0.235.0
    (command 1.35.0), declare `waits_for_own_writes: true` on the command:
 
    ```yaml
@@ -1964,7 +1964,7 @@ How the wait of `waits_for_own_writes` works:
 
 It does not cover a row that another user created: that user's writes are
 not the caller's own. For such a row, give the second user the location of
-the create (way 1). The migration job of runtime v0.229.0 adds the index
+the create (way 1). The migration job of runtime v0.235.0 adds the index
 `authz_revocations_pending` on `authz_revocations (tenant_id, principal,
 created_at DESC)` of the pending rows, which the read of the wait uses. Its
 step `authorization_index` builds it with `CREATE INDEX CONCURRENTLY`, so the
@@ -2016,9 +2016,9 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
-### Release notes for runtime v0.229.0
+### Release notes for runtime v0.235.0
 
-Runtime v0.229.0 holds each change of runtime v0.228.0 and v0.227.0 too.
+Runtime v0.235.0 holds each change of runtime v0.234.0 too.
 
 - A command can declare `waits_for_own_writes: true` (command 1.35.0). Then
   `Serve` and `ServeRPC` wait, before the decision, for the pending
@@ -2038,6 +2038,36 @@ Runtime v0.229.0 holds each change of runtime v0.228.0 and v0.227.0 too.
   failed build left invalid is dropped and built again by the next run. See [See your own
   earlier writes in a later
   command](#see-your-own-earlier-writes-in-a-later-command).
+
+### Release notes for runtime v0.234.0
+
+Runtime v0.234.0 holds each change of runtime v0.227.0 too. Runtime v0.228.0
+and v0.231.0 were tagged from heads whose CI failed (a test import cycle, then
+an API check) and v0.234.0 replaces both: use v0.234.0. It fixes the
+production outage of 2026-12-04, in which a stalled database took all the
+connections of the runtime role.
+
+- The release report of a process (`lease.StartBeat`, ST-SUP-RP09-LC14) holds
+  at most one connection of the pool. A report that the database does not
+  answer within one interval (10 s) sends the server a cancel request, again
+  each interval, and keeps its connection until the server answers; then the
+  pool closes that connection. When the server has not answered two intervals
+  after that limit, as on a half-open connection after a failover, the report
+  closes the socket and the next report opens a new connection, so a stall
+  leaves at most one backend behind each 30 s. A report that is due while the
+  last one has not returned is skipped and counts as failed
+  (`lease.release_report.failed`). The release reports have no server-side time
+  limit: the cancel requests of the client and the lock timeout of 1 s of
+  `release_beat` bound them, and `release_beat` is the same SQL as before.
+  Before, the report left its call at 10 s and the next report opened a new
+  connection, so a stall of the database took one connection of each process
+  every 10 s until the role had none left (SQLSTATE 53300).
+- A periodic job of the controller (`lease.Periodic`, ST-SUP-RP09-LC13) whose
+  run failed runs again after 5 s, a wait that doubles with each failed run in
+  a row, at most its interval (`lease.DefaultFailRetry`, new field
+  `PeriodicConfig.FailRetry`). A failed run still makes the controller not
+  ready until a run succeeds, but that is now seconds after the cause ends, not
+  one interval later (decision ST-SUP-Q258 (a)).
 
 ### Release notes for runtime v0.227.0
 

@@ -3,7 +3,12 @@ package lease
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -422,5 +427,528 @@ func TestReleaseFirstBeat(t *testing.T) {
 			t.Fatalf("a start whose first report works gives %v", err)
 		}
 		beat.Stop(ctx)
+	})
+}
+
+// stallProxy forwards the TCP connections of a pool to PostgreSQL. While it stalls it forwards no byte in either
+// direction and holds each new connection, as a database that does not answer and acts on no cancel request (the
+// ERP outage of 2026-12-04: the cancels of the abandoned calls were acted on only when the stall ended). It counts
+// the sessions that connect, each connection whose first message is not a CancelRequest, and the cancel requests.
+type stallProxy struct {
+	addr, target string
+	mu           sync.Mutex
+	resume       chan struct{}
+	sessions     int
+	cancels      int
+}
+
+func newStallProxy(t *testing.T, target string) *stallProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &stallProxy{addr: ln.Addr().String(), target: target}
+	var open sync.WaitGroup
+	conns := make(chan net.Conn, 256)
+	t.Cleanup(func() {
+		p.unstall()
+		_ = ln.Close()
+		close(conns)
+		for c := range conns {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			open.Add(1)
+			go func() {
+				defer open.Done()
+				p.serve(c, conns)
+			}()
+		}
+	}()
+	return p
+}
+
+// gate waits while the proxy stalls.
+func (p *stallProxy) gate() {
+	p.mu.Lock()
+	resume := p.resume
+	p.mu.Unlock()
+	if resume != nil {
+		<-resume
+	}
+}
+
+func (p *stallProxy) stall() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.resume == nil {
+		p.resume = make(chan struct{})
+	}
+}
+
+func (p *stallProxy) unstall() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.resume != nil {
+		close(p.resume)
+		p.resume = nil
+	}
+}
+
+func (p *stallProxy) counts() (sessions, cancels int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sessions, p.cancels
+}
+
+func (p *stallProxy) serve(c net.Conn, conns chan<- net.Conn) {
+	defer func() { recover() }() // a send on conns after the cleanup closed it
+	conns <- c
+	head := make([]byte, 8)
+	if _, err := io.ReadFull(c, head); err != nil {
+		_ = c.Close()
+		return
+	}
+	p.mu.Lock()
+	if binary.BigEndian.Uint32(head[4:]) == 80877102 {
+		p.cancels++
+	} else {
+		p.sessions++
+	}
+	p.mu.Unlock()
+	p.gate()
+	up, err := net.Dial("tcp", p.target)
+	if err != nil {
+		_ = c.Close()
+		return
+	}
+	conns <- up
+	if _, err := up.Write(head); err != nil {
+		_ = c.Close()
+		_ = up.Close()
+		return
+	}
+	pipe := func(dst, src net.Conn) {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := src.Read(buf)
+			if n > 0 {
+				p.gate()
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		_ = dst.Close()
+		_ = src.Close()
+	}
+	go pipe(up, c)
+	pipe(c, up)
+}
+
+func TestReleaseStall(t *testing.T) {
+	t.Run("ST-SUP-RP09-LC14-T05 A report that the database does not answer holds one connection at a time, and the reports go on after the stall", func(t *testing.T) {
+		ctx := context.Background()
+		d := openDatabase(t)
+		role := "lease_stall_rt"
+		d.exec(t, "DROP ROLE IF EXISTS "+role)
+		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-stall'")
+		t.Cleanup(func() {
+			_, _ = d.other.Exec("DROP OWNED BY " + role)
+			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+		})
+		text, err := Releases(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.exec(t, text)
+		config := mustConfig(t, d.dsn)
+		proxy := newStallProxy(t, net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))))
+		host, port, _ := net.SplitHostPort(proxy.addr)
+		portNumber, _ := strconv.Atoi(port)
+		config.Host, config.Port, config.Fallbacks = host, uint16(portNumber), nil
+		config.User, config.Password = role, "lease-stall"
+		pool := stdlib.OpenDB(*config)
+		t.Cleanup(func() { _ = pool.Close() })
+		beat, err := startBeat(ctx, pool, "step_0002_x_expand", "v2", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = beat.Stop(ctx) })
+		time.Sleep(1500 * time.Millisecond)
+		backends := func() []int64 {
+			t.Helper()
+			var pids []int64
+			rows, err := d.other.QueryContext(ctx, "SELECT pid FROM pg_catalog.pg_stat_activity WHERE usename = $1", role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var pid int64
+				if err := rows.Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				pids = append(pids, pid)
+			}
+			return pids
+		}
+		stalled := backends()
+		before, _ := proxy.counts()
+		// The database stalls for 4.5 intervals: each report that is due finds the last call in flight.
+		proxy.stall()
+		time.Sleep(4500 * time.Millisecond)
+		during, _ := proxy.counts()
+		proxy.unstall()
+		resumed := time.Now()
+		// The call in flight keeps its one connection for its limit and releaseCancels intervals more, 3 intervals,
+		// then closes its socket; the next call opens one connection.
+		if opened := during - before; opened > 1 {
+			t.Errorf("while the database stalled for 4.5 intervals the reports opened %d connections, want at most one: the call in flight keeps its connection for 3 intervals", opened)
+		}
+		// After the stall the reports go on: a report later than the end of the stall comes within 4 intervals.
+		deadline := time.Now().Add(4 * time.Second)
+		for {
+			r, ok := readRelease(t, d, beat.Holder())
+			if ok && r.seen.After(resumed) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no report came within 4 s after the stall; the last is %+v (there %v)", r, ok)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		// The connection of the call that passed its limit is closed, not used again, so a cancel request of that call
+		// that arrives late cancels no later statement.
+		for _, pid := range backends() {
+			for _, old := range stalled {
+				if pid == old {
+					t.Errorf("the backend %d of the call that passed its limit still serves the reports after the stall", pid)
+				}
+			}
+		}
+		// A stall of 2.2 intervals: the call due in it passes its limit and sends a cancel request, and the server
+		// answers before the call gives up its socket. The pool closes that connection all the same, so the cancel
+		// request cannot reach a later statement on its backend. The pool keeps one idle connection, so the backends
+		// of the role are that of the call.
+		pool.SetMaxIdleConns(1)
+		time.Sleep(1500 * time.Millisecond)
+		answered := backends()
+		if len(answered) != 1 {
+			t.Fatalf("before the short stall the role has the backends %v, want one", answered)
+		}
+		proxy.stall()
+		time.Sleep(2200 * time.Millisecond)
+		proxy.unstall()
+		resumed = time.Now()
+		deadline = time.Now().Add(4 * time.Second)
+		for {
+			r, ok := readRelease(t, d, beat.Holder())
+			if ok && r.seen.After(resumed) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no report came within 4 s after the short stall; the last is %+v (there %v)", r, ok)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		// The report may be the answer of that call itself, which closes its connection once its watch ended.
+		for gone := time.Now().Add(2 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			left := slices.ContainsFunc(backends(), func(pid int64) bool { return slices.Contains(answered, pid) })
+			if !left {
+				break
+			}
+			if time.Now().After(gone) {
+				t.Errorf("the backend %v of the call that passed its limit and was answered still serves the reports 2 s after the short stall", answered)
+				break
+			}
+		}
+		// The pool keeps no idle connection, so each call opens one: a stall now catches a call while it opens its
+		// connection, and the wait for that connection holds it too, for 3 intervals.
+		pool.SetMaxIdleConns(0)
+		time.Sleep(1500 * time.Millisecond)
+		before, _ = proxy.counts()
+		proxy.stall()
+		time.Sleep(3500 * time.Millisecond)
+		during, _ = proxy.counts()
+		proxy.unstall()
+		if opened := during - before; opened > 2 {
+			t.Errorf("while the database stalled for 3.5 intervals, with no idle connection, the reports opened %d connections, want at most the one of the call in flight and one after it", opened)
+		}
+		resumed = time.Now()
+		deadline = time.Now().Add(4 * time.Second)
+		for {
+			r, ok := readRelease(t, d, beat.Holder())
+			if ok && r.seen.After(resumed) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no report came within 4 s after the second stall; the last is %+v (there %v)", r, ok)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err := beat.Stop(ctx); err != nil {
+			t.Fatalf("Stop after the stall: %v", err)
+		}
+		if _, ok := readRelease(t, d, beat.Holder()); ok {
+			t.Error("the report is there after Stop")
+		}
+	})
+	t.Run("ST-SUP-RP09-LC14-T06 A call of the reports that waits past its time limit is cancelled in the server, and no statement of the reports runs longer", func(t *testing.T) {
+		ctx := context.Background()
+		d := openDatabase(t)
+		role := "lease_cancel_rt"
+		d.exec(t, "DROP ROLE IF EXISTS "+role)
+		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-cancel'")
+		t.Cleanup(func() {
+			_, _ = d.other.Exec("DROP OWNED BY " + role)
+			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+		})
+		config := mustConfig(t, d.dsn)
+		config.User, config.Password = role, "lease-cancel"
+		pool := stdlib.OpenDB(*config)
+		t.Cleanup(func() { _ = pool.Close() })
+		// No step has made the functions, so each report reads the catalog; a session of the owner that holds
+		// pg_proc makes that read wait, with no lock timeout, until the session ends.
+		beat, err := startBeat(ctx, pool, "step_0002_x_expand", "v2", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = beat.Stop(ctx) })
+		monitor := mustConfig(t, d.dsn)
+		monitor.Database = "postgres"
+		watch := stdlib.OpenDB(*monitor)
+		t.Cleanup(func() { _ = watch.Close() })
+		hold, err := d.other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hold.ExecContext(ctx, "LOCK TABLE pg_catalog.pg_proc IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		var longest time.Duration
+		most := 0
+		for end := time.Now().Add(4500 * time.Millisecond); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			var n int
+			var age float64
+			if err := watch.QueryRowContext(ctx, `SELECT pg_catalog.count(*), COALESCE(pg_catalog.max(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp() - query_start)), 0)::float8
+ FROM pg_catalog.pg_stat_activity WHERE usename = $1 AND state = 'active'`, role).Scan(&n, &age); err != nil {
+				t.Fatal(err)
+			}
+			longest = max(longest, time.Duration(age*float64(time.Second)))
+			most = max(most, n)
+		}
+		_ = hold.Rollback()
+		if longest > 2500*time.Millisecond {
+			t.Errorf("a statement of the reports ran %v while the catalog was held; want it cancelled at the time limit of 1 s", longest)
+		}
+		if most > 1 {
+			t.Errorf("%d sessions of the reports were active at once, want at most one", most)
+		}
+		if longest == 0 {
+			t.Error("no statement of the reports waited for the held catalog; the test proves nothing")
+		}
+	})
+}
+
+// holeProxy forwards the TCP connections of a pool to PostgreSQL. Its cut makes each connection open at that time drop
+// every byte in both directions and never close, as a peer that is gone with no reset (a half-open connection after a
+// failover, or a proxy that keeps the socket), while new connections work (security review sec-108, M1).
+type holeProxy struct {
+	addr string
+	mu   sync.Mutex
+	open []*holeConn
+	// deadNew makes each new connection dead from its start, and accepted counts the connections.
+	deadNew  bool
+	accepted int
+}
+
+type holeConn struct {
+	mu   sync.Mutex
+	dead bool
+}
+
+func (h *holeConn) isDead() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.dead
+}
+
+func newHoleProxy(t *testing.T, target string) *holeProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &holeProxy{addr: ln.Addr().String()}
+	var conns []net.Conn
+	var connsMu sync.Mutex
+	t.Cleanup(func() {
+		_ = ln.Close()
+		connsMu.Lock()
+		defer connsMu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			connsMu.Lock()
+			conns = append(conns, c, up)
+			connsMu.Unlock()
+			p.mu.Lock()
+			hc := &holeConn{dead: p.deadNew}
+			p.open = append(p.open, hc)
+			p.accepted++
+			p.mu.Unlock()
+			pipe := func(dst, src net.Conn) {
+				buf := make([]byte, 32*1024)
+				for {
+					n, err := src.Read(buf)
+					if n > 0 && !hc.isDead() {
+						if _, werr := dst.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						if !hc.isDead() {
+							_ = dst.Close()
+						}
+						return
+					}
+				}
+			}
+			go pipe(up, c)
+			go pipe(c, up)
+		}
+	}()
+	return p
+}
+
+// cutAll makes the open connections and each new one dead.
+func (p *holeProxy) cutAll() {
+	p.mu.Lock()
+	p.deadNew = true
+	p.mu.Unlock()
+	p.cut()
+}
+
+func (p *holeProxy) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted
+}
+
+func (p *holeProxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.open {
+		c.mu.Lock()
+		c.dead = true
+		c.mu.Unlock()
+	}
+}
+
+func TestReleaseHalfOpen(t *testing.T) {
+	t.Run("ST-SUP-RP09-LC14-T07 A report on a connection that the server never answers gives it up after its limit and two intervals, and the reports go on", func(t *testing.T) {
+		ctx := context.Background()
+		d := openDatabase(t)
+		role := "lease_hole_rt"
+		d.exec(t, "DROP ROLE IF EXISTS "+role)
+		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-hole'")
+		t.Cleanup(func() {
+			_, _ = d.other.Exec("DROP OWNED BY " + role)
+			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+		})
+		text, err := Releases(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.exec(t, text)
+		config := mustConfig(t, d.dsn)
+		proxy := newHoleProxy(t, net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port))))
+		host, port, _ := net.SplitHostPort(proxy.addr)
+		portNumber, _ := strconv.Atoi(port)
+		config.Host, config.Port, config.Fallbacks = host, uint16(portNumber), nil
+		config.User, config.Password = role, "lease-hole"
+		pool := stdlib.OpenDB(*config)
+		t.Cleanup(func() { _ = pool.Close() })
+		beat, err := startBeat(ctx, pool, "step_0002_x_expand", "v2", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = beat.Stop(ctx) })
+		time.Sleep(1500 * time.Millisecond)
+		// The connection of the pool goes dead with no reset; new connections work. The call due next waits its
+		// limit and two intervals of cancel requests, closes its socket, and the call after it reports on a new
+		// connection: within 6 intervals, less than the 8 of the review.
+		cut := time.Now()
+		proxy.cut()
+		deadline := cut.Add(6 * time.Second)
+		for {
+			r, ok := readRelease(t, d, beat.Holder())
+			if ok && r.seen.After(cut) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no report came within 6 intervals after the connection went dead; the last is %+v (there %v)", r, ok)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err := beat.Stop(ctx); err != nil {
+			t.Fatalf("Stop after the reports went on: %v", err)
+		}
+		if _, ok := readRelease(t, d, beat.Holder()); ok {
+			t.Error("the report is there after Stop")
+		}
+		// Then every connection is dead, also each new one, and the pool keeps no idle connection: a call that
+		// waits for its new connection gives the wait up too, after its limit and two intervals, and the next call
+		// tries a new connection, so the reports find the database again when it comes back.
+		again, err := startBeat(ctx, pool, "step_0002_x_expand", "v2", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = again.Stop(ctx) })
+		pool.SetMaxIdleConns(0)
+		proxy.cutAll()
+		before := proxy.count()
+		time.Sleep(7500 * time.Millisecond)
+		if tried := proxy.count() - before; tried < 2 {
+			t.Errorf("in 7.5 intervals with every connection dead the reports tried %d connections, want at least 2: a wait for a connection is given up after 3 intervals", tried)
+		}
+	})
+	t.Run("ST-SUP-RP09-LC14-T08 The watch of a call that returned at its limit tells whether it sent a cancel request, so the connection of that call is not used again", func(t *testing.T) {
+		b := &Beat{every: time.Millisecond}
+		for range 200 {
+			c := &beatCall{done: make(chan struct{}), limit: make(chan struct{})}
+			returned := make(chan struct{})
+			// The call returned at its limit: the watch may take either, and sends a cancel request only after the limit.
+			close(c.limit)
+			close(returned)
+			sent := 0
+			session := &callSession{cancel: func(context.Context) error { sent++; return nil }}
+			if got := b.watchCall(c, session, returned, func() {}); got != (sent > 0) {
+				t.Fatalf("the watch sent %d cancel requests and reports %v", sent, got)
+			}
+		}
 	})
 }

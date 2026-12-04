@@ -140,6 +140,91 @@ func TestPeriodic(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP09-LC13-T04 A failed run runs again after a short wait that doubles, at most the interval, and the health comes back with the next run that succeeds", func(t *testing.T) {
+		d := openDatabase(t)
+		ctx := context.Background()
+		if err := Declare(ctx, d.db, "stego.controller"); err != nil {
+			t.Fatal(err)
+		}
+		held := acquire(t, newClient(t, d.db, "stego.controller", "controller-a", Settings{}))
+		// An hourly job fails twice in a row, succeeds, fails once more and succeeds; a job of 7 s fails at each run.
+		clock := newFakeClock()
+		var runs, shortRuns atomic.Int64
+		p, err := NewPeriodic(PeriodicConfig{Lease: func() *Held { return held }, Clock: clock,
+			Jobs: []Job{{Name: "audit-anchor", Interval: time.Hour, Run: func(context.Context, *Held) error {
+				if n := runs.Add(1); n <= 2 || n == 4 {
+					return errors.New("the database is down")
+				}
+				return nil
+			}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() { _ = p.Run(runCtx) }()
+		clock.waitWaiters(t, 1)
+		step := func(d time.Duration, want int64, what string) {
+			t.Helper()
+			clock.Advance(d)
+			time.Sleep(20 * time.Millisecond)
+			clock.waitWaiters(t, 1)
+			if n := runs.Load(); n != want {
+				t.Fatalf("%s: %d runs, want %d", what, n, want)
+			}
+		}
+		if ok, _ := p.Health(); ok || runs.Load() != 1 {
+			t.Fatalf("after the failed first run the health is %v with %d runs, want not healthy and 1 run", ok, runs.Load())
+		}
+		step(DefaultFailRetry-time.Millisecond, 1, "1 ms before the first retry")
+		step(time.Millisecond, 2, "at the first retry, 5 s after the failed run")
+		step(2*DefaultFailRetry-time.Millisecond, 2, "1 ms before the second retry")
+		step(time.Millisecond, 3, "at the second retry, 10 s after the second failed run")
+		if ok, why := p.Health(); !ok {
+			t.Fatalf("after the run that succeeded the health is not healthy: %s", why)
+		}
+		step(time.Hour-time.Millisecond, 3, "1 ms before the interval after the run that succeeded")
+		step(time.Millisecond, 4, "one interval after the run that succeeded")
+		// A run that succeeds ends the row: the next failed run waits 5 s again, not 20 s.
+		step(DefaultFailRetry-time.Millisecond, 4, "1 ms before the retry of a new row of failures")
+		step(time.Millisecond, 5, "at the retry of a new row of failures, 5 s after its failed run")
+		if s, _ := p.Stats("audit-anchor"); s.Runs != 5 || s.Failures != 3 || s.LastFailed {
+			t.Fatalf("the counts are %+v, want 5 runs and 3 failures", s)
+		}
+		cancel()
+
+		// The wait doubles up to the interval: 5 s, then 7 s, and 7 s again.
+		short := newFakeClock()
+		q, err := NewPeriodic(PeriodicConfig{Lease: func() *Held { return held }, Clock: short,
+			Jobs: []Job{{Name: "worker-tuples", Interval: 7 * time.Second, Run: func(context.Context, *Held) error {
+				shortRuns.Add(1)
+				return errors.New("fenced")
+			}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shortCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		go func() { _ = q.Run(shortCtx) }()
+		short.waitWaiters(t, 1)
+		for i, wait := range []time.Duration{5 * time.Second, 7 * time.Second, 7 * time.Second} {
+			short.Advance(wait - time.Millisecond)
+			time.Sleep(20 * time.Millisecond)
+			if n := shortRuns.Load(); n != int64(i+1) {
+				t.Fatalf("%d runs 1 ms before wait %v, want %d", n, wait, i+1)
+			}
+			short.Advance(time.Millisecond)
+			short.waitWaiters(t, 1)
+			if n := shortRuns.Load(); n != int64(i+2) {
+				t.Fatalf("%d runs after wait %v, want %d", n, wait, i+2)
+			}
+		}
+		if _, err := NewPeriodic(PeriodicConfig{Lease: func() *Held { return held }, FailRetry: -time.Second,
+			Jobs: []Job{{Name: "x", Interval: time.Second, Run: func(context.Context, *Held) error { return nil }}}}); err == nil {
+			t.Fatal("a negative retry of a failed job was accepted")
+		}
+	})
+
 	t.Run("ST-SUP-RP09-LC13-T02 A run follows the renewed expiry of the lease", func(t *testing.T) {
 		d := openDatabase(t)
 		ctx := context.Background()
