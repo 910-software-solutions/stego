@@ -7,6 +7,9 @@
 /cmd/assure/ @elsell @AustinRedenbaugh @Jared4Robertson
 /scripts/run-python-tests.py @elsell @AustinRedenbaugh @Jared4Robertson
 **/SIGNERS @elsell @AustinRedenbaugh @Jared4Robertson
+# sdlc.yaml is always a safety-valve path, and so is the vendored verifier with its pinned signers (Dale, 4 Dec).
+/sdlc.yaml @elsell @AustinRedenbaugh @Jared4Robertson
+/scripts/sdlc/ @elsell @AustinRedenbaugh @Jared4Robertson
 # The list of known code-standard faults may only shrink, and a test holds that (ST-STD-CODE). A change that fixes a
 # fault removes its line, so this file needs no owner review. A later line wins, and a pattern with no owner leaves
 # the file with no owner.

@@ -5,6 +5,8 @@
 # Validate: sdlc-verify settings sdlc.yaml, or
 #   pipx run check-jsonschema --schemafile https://cockpit.jsksell.com/v1/sdlc/settings.schema.json sdlc.yaml
 #
+# sdlc.yaml is a safety-valve path (Dale, 4 Dec): any change to it, deleting it included, needs an independent review,
+# through .github/CODEOWNERS and Conveyor's backstop.
 # CI: .github/workflows/sdlc-signed-pass.yml (job signed-pass) checks that a pull request's head tree has a signed
 # pass of these checks; .github/workflows/sdlc-nightly.yml runs them in full on main once a night and fails on drift.
 # The other CI jobs stay until signed-pass is the required check and Conveyor merges.
