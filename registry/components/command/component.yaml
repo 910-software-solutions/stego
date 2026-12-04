@@ -63,9 +63,18 @@
 # <Entity>Reader, with Get and List only; the CommandSpec Reads; the lists of such an entity over its view, with no
 # lock; and, for a command on the service-level resource, Get<Entity>View on its handle (ST-SUP-RC32-OC31, decision
 # ST-SUP-Q257 (a)). A command with no reads generates the same code as before.
+# Version 1.35.0 gives a command that declares waits_for_own_writes: true the CommandSpec WaitsForOwnWrites, so Serve and
+# ServeRPC wait for the caller's own pending writes before the decision (ST-SUP-RC32-OC32, ST-SUP-RP10-LC60, decision
+# ST-SUP-Q256 (a)). A command that does not declare it generates the same code as before.
+# Version 1.36.0 names, in the reference of a child entity (no resource type of its own) to an entity with a resource
+# type, the read permission of that entity (ReadPermission), which the runtime decides as the caller when a command
+# reads a row of the child with no lock, or ReadPublic for an entity whose read is public (ST-SUP-RP10-LC13,
+# ST-SUP-RC32-OC31-T05; security review sec-104, I1). It refuses a command that writes or reads a child of an entity
+# with no declared read, or a child of a child (ST-SUP-RC32-OC31-T06; security review sec-105, L1, M1). Only the code
+# of a child entity changes.
 kind: component
 name: command
-version: 1.34.0
+version: 1.36.0
 stage: ga
 output_namespace: commands
 

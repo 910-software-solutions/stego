@@ -238,72 +238,45 @@ func TestCommandReads(t *testing.T) {
 			t.Fatalf("the refused effect left %d outbox rows", n)
 		}
 	})
-	t.Run("ST-SUP-RP10-LC53-T02 A list of a child entity that a command only reads decides the read permission of the parent as the caller", func(t *testing.T) {
-		// Order o6: the caller may view it and may not reserve it. The read-only child declares the reference
-		// permission reserve, which a write of the child decides; a command that only reads the child decides view, the
-		// read permission of Order, on the parent row (security review sec-104, E1).
-		e.exec(`INSERT INTO orders (tenant_id, id, status, authz_token) VALUES ('t1', 'o6', 'open', 't6')`,
-			`INSERT INTO reservations (tenant_id, id, order_id, sku) VALUES ('t1', 'r6a', 'o6', 'a'), ('t1', 'r6b', 'o6', 'b')`)
-		e.decision.setAllow(func(subject, action, resource string) bool {
-			if subject != "user:u-7" {
-				return false
-			}
-			switch {
-			case action == "reserve":
-				return resource == "order:o5"
-			case action == "view":
-				return resource == "order:o6"
-			}
+	// Orders o6 and o7 with read-only children: the caller may view o6 and may not reserve it, and may view o7 only
+	// while viewO7 is set, so a fill can load o7 and then lose its view of it.
+	e.exec(`INSERT INTO orders (tenant_id, id, status, authz_token) VALUES ('t1', 'o6', 'open', 't6'), ('t1', 'o7', 'open', 't7')`,
+		`INSERT INTO reservations (tenant_id, id, order_id, sku) VALUES ('t1', 'r6a', 'o6', 'a'), ('t1', 'r6b', 'o6', 'b'), ('t1', 'r7a', 'o7', 'c')`)
+	viewO7 := false
+	allowChildren := func(subject, action, resource string) bool {
+		if subject != "user:u-7" {
 			return false
-		})
-		orderView, err := NewEntity(EntitySpec[order]{Name: "Order", ResourceType: "order", ReadPermission: "view", ListPermission: "view", ReadOnly: true,
-			Select: `SELECT id, status, version, authz_token FROM orders WHERE tenant_id = $1 AND id = $2`,
-			Scan: func(row Scanner) (order, Meta, error) {
-				var v order
-				var m Meta
-				err := row.Scan(&v.ID, &v.Status, &m.Version, &m.Token)
-				m.ID = v.ID
-				return v, m, err
-			},
-			Clone: func(v order) order { return v }, ValidID: func(id string) bool { return id != "" }})
-		if err != nil {
-			t.Fatal(err)
 		}
-		childView, err := NewEntity(EntitySpec[reservation]{Name: "ReservationUnderOrder", ReadOnly: true,
-			Select: `SELECT id, order_id, sku, version, authz_token FROM reservations WHERE tenant_id = $1 AND id = $2`,
-			Scan: func(row Scanner) (reservation, Meta, error) {
-				var v reservation
-				var m Meta
-				err := row.Scan(&v.ID, &v.OrderID, &v.SKU, &m.Version, &m.Token)
-				m.ID = v.ID
-				return v, m, err
-			},
-			Clone: func(v reservation) reservation { return v }, ValidID: func(id string) bool { return id != "" },
-			Parent: []Reference[reservation]{{Entity: "Order", ResourceType: "order", Permission: "reserve", ID: func(v reservation) string { return v.OrderID }}}})
-		if err != nil {
-			t.Fatal(err)
+		switch {
+		case action == "reserve":
+			return resource == "order:o5"
+		case action == "view":
+			return resource == "order:o6" || (viewO7 && resource == "order:o7")
 		}
-		ofParent, err := NewList(childView, ListSpec{Name: "of-parent",
-			Read:   "SELECT id, order_id, sku, version, authz_token FROM reservations WHERE tenant_id = $1 AND order_id = $3 ORDER BY id LIMIT $2",
-			Values: DeclaredValues(ListValue{Parent: "Order"})})
-		if err != nil {
-			t.Fatal(err)
-		}
-		child := e.command("list-children", func(s *CommandSpec[testProbe]) {
-			s.Permission, s.Resource = "reserve", orderResource()
-			s.Reads = []Declared{orderView, childView}
-			s.Lists = []AnyList{ofParent}
-		}, e.reservationE)
-		var listed []string
-		var decided []string
-		req := e.request("t1", u7(t), "k-reads-child", `{}`)
+		return false
+	}
+	orderView, err := NewEntity(readOrderViewSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	childView, err := NewEntity(readChildViewSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofParent, err := NewList(childView, readChildList())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := e.command("list-children", func(s *CommandSpec[testProbe]) {
+		s.Permission, s.Resource = "reserve", orderResource()
+		s.Reads = []Declared{orderView, childView}
+		s.Lists = []AnyList{ofParent}
+	}, e.reservationE)
+	runChild := func(key string, fill func(ctx context.Context, orders *Reader[order], children *Reader[reservation]) error) error {
+		req := e.request("t1", u7(t), key, `{}`)
 		req.Resource = "o5"
-		_, err = e.run(child, req, func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+		_, err := e.run(child, req, func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
 			orders, err := ReadRepo(h, orderView)
-			if err != nil {
-				return ok, err
-			}
-			o6, err := orders.Get(ctx, "o6")
 			if err != nil {
 				return ok, err
 			}
@@ -311,21 +284,97 @@ func TestCommandReads(t *testing.T) {
 			if err != nil {
 				return ok, err
 			}
+			return ok, fill(ctx, orders, children)
+		})
+		return err
+	}
+	decisions := func() string {
+		var out []string
+		for _, c := range e.decision.taken() {
+			out = append(out, c.Action+"@"+c.Resource)
+		}
+		return strings.Join(out, ",")
+	}
+	t.Run("ST-SUP-RP10-LC53-T02 A list of a child entity that a command only reads decides the read permission of the parent as the caller", func(t *testing.T) {
+		// The read-only child declares the reference permission reserve, which a write of the child decides; a
+		// command that only reads the child decides view, the read permission of Order, on the parent row (security
+		// review sec-104, E1).
+		e.decision.setAllow(allowChildren)
+		var listed []string
+		var decided, deniedDecided string
+		var denied error
+		var deniedRows int
+		err := runChild("k-reads-child", func(ctx context.Context, orders *Reader[order], children *Reader[reservation]) error {
+			o6, err := orders.Get(ctx, "o6")
+			if err != nil {
+				return err
+			}
+			viewO7 = true
+			o7, err := orders.Get(ctx, "o7")
+			viewO7 = false
+			if err != nil {
+				return err
+			}
 			e.decision.taken()
 			rows, err := children.List(ctx, ofParent.With(o6), 10)
-			for _, c := range e.decision.taken() {
-				decided = append(decided, c.Action+"@"+c.Resource)
-			}
+			decided = decisions()
 			for _, r := range rows {
 				listed = append(listed, r.ID())
 			}
-			return ok, err
+			if err != nil {
+				return err
+			}
+			// A parent that the caller may not view, here o7 after the fill loaded it, gives not found and no row
+			// (security review sec-104, F1).
+			rows, denied = children.List(ctx, ofParent.With(o7), 10)
+			deniedDecided, deniedRows = decisions(), len(rows)
+			return nil
 		})
 		if err != nil {
 			t.Fatalf("the list of the children of o6 gave %v (decisions %v), want the rows: the caller may view o6", err, decided)
 		}
-		if strings.Join(listed, ",") != "r6a,r6b" || strings.Join(decided, ",") != "view@order:o6" {
+		if strings.Join(listed, ",") != "r6a,r6b" || decided != "view@order:o6" {
 			t.Fatalf("the list gave %v with the decisions %v; want r6a,r6b and only view@order:o6", listed, decided)
+		}
+		if !errors.Is(denied, ErrNotFound) || deniedRows != 0 || deniedDecided != "view@order:o7" {
+			t.Fatalf("the list of the children of o7, which the caller may not view, gave %v and %d rows with the decisions %v; want not found, no row and only view@order:o7",
+				denied, deniedRows, deniedDecided)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC13-T03 A command reads a row of a child entity only when the caller may read its parent, and a missing row takes the same decision", func(t *testing.T) {
+		// Before sec-104 I1, the read of a child row decided only the tenant: r7a under o7, which the caller may
+		// neither view nor reserve, was read with no decision.
+		e.decision.setAllow(allowChildren)
+		type answer struct {
+			value     string
+			err       error
+			decisions string
+		}
+		got := map[string]answer{}
+		err := runChild("k-reads-child-get", func(ctx context.Context, _ *Reader[order], children *Reader[reservation]) error {
+			e.decision.taken()
+			for _, id := range []string{"r6a", "r7a", "r404"} {
+				row, err := children.Get(ctx, id)
+				a := answer{err: err, decisions: decisions()}
+				if err == nil {
+					a.value = row.Value().OrderID + "/" + row.Value().SKU
+				}
+				got[id] = a
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a := got["r6a"]; a.err != nil || a.value != "o6/a" || a.decisions != "view@order:o6" {
+			t.Fatalf("the read of r6a under o6 gave %+v; want the row and only view@order:o6", a)
+		}
+		denied, missing := got["r7a"], got["r404"]
+		if !errors.Is(denied.err, ErrNotFound) || denied.value != "" || denied.decisions != "view@order:o7" {
+			t.Fatalf("the read of r7a under o7, which the caller may not view, gave %+v; want not found after only view@order:o7", denied)
+		}
+		if !errors.Is(missing.err, ErrNotFound) || missing.err.Error() != denied.err.Error() || strings.Count(missing.decisions, "@") != 1 {
+			t.Fatalf("the read of the missing r404 gave %+v; want the answer of the denied r7a (%v) after one decision", missing, denied.err)
 		}
 	})
 	t.Run("ST-SUP-RP10-LC53-T02 A command that mixes reads and writes is refused", func(t *testing.T) {
@@ -342,4 +391,43 @@ func TestCommandReads(t *testing.T) {
 			}
 		}
 	})
+}
+
+// readOrderViewSpec is the read-only declaration of Order in the tests of reads, with the read permission view.
+func readOrderViewSpec() EntitySpec[order] {
+	return EntitySpec[order]{Name: "Order", ResourceType: "order", ReadPermission: "view", ListPermission: "view", ReadOnly: true,
+		Select: `SELECT id, status, version, authz_token FROM orders WHERE tenant_id = $1 AND id = $2`,
+		Scan: func(row Scanner) (order, Meta, error) {
+			var v order
+			var m Meta
+			err := row.Scan(&v.ID, &v.Status, &m.Version, &m.Token)
+			m.ID = v.ID
+			return v, m, err
+		},
+		Clone: func(v order) order { return v }, ValidID: func(id string) bool { return id != "" }}
+}
+
+// readChildViewSpec is the read-only declaration of a child of Order in the tests of reads: the reference declares
+// the permission reserve, which a write decides, and the read permission view of Order, which a read decides
+// (ST-SUP-RP10-LC13).
+func readChildViewSpec() EntitySpec[reservation] {
+	return EntitySpec[reservation]{Name: "ReservationUnderOrder", ReadOnly: true,
+		Select: `SELECT id, order_id, sku, version, authz_token FROM reservations WHERE tenant_id = $1 AND id = $2`,
+		Scan: func(row Scanner) (reservation, Meta, error) {
+			var v reservation
+			var m Meta
+			err := row.Scan(&v.ID, &v.OrderID, &v.SKU, &m.Version, &m.Token)
+			m.ID = v.ID
+			return v, m, err
+		},
+		Clone: func(v reservation) reservation { return v }, ValidID: func(id string) bool { return id != "" },
+		Parent: []Reference[reservation]{{Entity: "Order", ResourceType: "order", Permission: "reserve", ReadPermission: "view",
+			ID: func(v reservation) string { return v.OrderID }}}}
+}
+
+// readChildList is the list of the children of one Order row in the tests of reads.
+func readChildList() ListSpec {
+	return ListSpec{Name: "of-parent",
+		Read:   "SELECT id, order_id, sku, version, authz_token FROM reservations WHERE tenant_id = $1 AND order_id = $3 ORDER BY id LIMIT $2",
+		Values: DeclaredValues(ListValue{Parent: "Order"})}
 }

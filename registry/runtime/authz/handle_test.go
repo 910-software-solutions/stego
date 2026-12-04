@@ -430,6 +430,15 @@ func newPGClock(t *testing.T, clock *testClock) *pgEnv {
 			t.Fatalf("%.80s: %v", statement, err)
 		}
 	}
+	// The lookup index of the pending revocations, which the migration job builds after Migration.
+	conn, err := admin.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BuildPendingIndex(ctx, conn, schema); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
 	open := func(role string) *sql.DB {
 		u, err := url.Parse(dsn)
 		if err != nil {

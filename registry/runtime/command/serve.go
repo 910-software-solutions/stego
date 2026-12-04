@@ -492,6 +492,14 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			}
 			return
 		}
+		// A command that declares waits_for_own_writes waits for the caller's own pending writes before its decision
+		// (ST-SUP-RP10-LC60, decision ST-SUP-Q256 (a)).
+		if err := rt.awaitOwnWritesOn(w, r, s.Command.spec.WaitsForOwnWrites, b.Tenant, b.Principal); err != nil {
+			if httpStatus, code, ok := awaitAnswer(r.Context(), err); ok {
+				rt.writeProblem(w, httpStatus, "", code)
+			}
+			return
+		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
 			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Retention: s.Retention}
@@ -554,6 +562,11 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 		}
 		// A command after the caller's own write waits for its revocation before its decision (ST-SUP-RP10-LC47).
 		if err := rt.AwaitRevocationRPC(ctx, b.Tenant, b.Principal); err != nil {
+			return none, awaitStatus(ctx, err)
+		}
+		// A command that declares waits_for_own_writes waits for the caller's own pending writes before its decision
+		// (ST-SUP-RP10-LC60, decision ST-SUP-Q256 (a)).
+		if err := rt.awaitOwnWrites(ctx, s.Command.spec.WaitsForOwnWrites, b.Tenant, b.Principal); err != nil {
 			return none, awaitStatus(ctx, err)
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
