@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -302,10 +303,44 @@ def verified_statements(repo, tree, settings_bytes, pinned_doc, cockpit_signers,
     return good, why
 
 
+MAX_BODY = 8 << 20  # 8 MiB: no answer this reads is near it
+TEST_HTTP = "SDLC_TEST_ALLOW_HTTP"  # tests only: refused when GITHUB_ACTIONS=true
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Every 3xx is an error: a token sent to one URL never follows a redirect."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect refused (HTTP {code})", headers, fp)
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def check_url(url):
+    """https only. Plain http only for the tests' stub server: SDLC_TEST_ALLOW_HTTP=1,
+    and never in Actions (GITHUB_ACTIONS=true)."""
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme == "https":
+        return
+    if scheme == "http" and os.environ.get(TEST_HTTP) == "1":
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            raise Refused(f"{TEST_HTTP} is for tests only and is refused in GitHub Actions")
+        return
+    raise Refused(f"only https URLs are fetched, not {scheme or 'a URL without a scheme'}")
+
+
 def fetch(url, headers=None, timeout=20):
-    req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+    """GET url: https only, no redirects, auth headers unredirected, body at most MAX_BODY."""
+    check_url(url)
+    req = urllib.request.Request(url)
+    for k, val in (headers or {}).items():
+        req.add_unredirected_header(k, val)
+    with OPENER.open(req, timeout=timeout) as r:
+        body = r.read(MAX_BODY + 1)
+    if len(body) > MAX_BODY:
+        raise Refused(f"the answer from {urllib.parse.urlsplit(url).netloc} is over {MAX_BODY >> 20} MiB")
+    return body
 
 
 def cockpit_url():
@@ -323,11 +358,9 @@ def main():
     sha = os.environ["SDLC_SHA"]
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise Refused("the event names no commit sha or repository")
-    if os.environ.get("SDLC_PINNED_SIGNERS"):
-        pinned_doc = read_pinned(os.environ["SDLC_PINNED_SIGNERS"])
-    else:
-        with open(os.environ["SDLC_PINNED_SIGNERS_FILE"]) as f:
-            pinned_doc = read_pinned(f.read())
+    # Only the pinned file counts: no environment variable can stand in for it.
+    with open(os.environ["SDLC_PINNED_SIGNERS_FILE"]) as f:
+        pinned_doc = read_pinned(f.read())
     push_ref = os.environ.get("SDLC_PUSH_REF", "")
     if push_ref and not BATCH_REF.match(push_ref):
         raise Refused(f"a push to {push_ref} is not a batch branch (conveyor/batch-*)")

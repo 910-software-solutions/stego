@@ -118,7 +118,7 @@ jobs:
       REPO: ${{ github.repository }}
       COMMIT: ${{ github.sha }}
     steps:
-      # main is the trusted branch: its own scripts and pinned keys (.github/sdlc-signers.json) verify its history.
+      # main is the trusted branch: its own scripts and pinned keys (scripts/sdlc/signers.pinned.json) verify its history.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
@@ -154,16 +154,16 @@ jobs:
         env:
           SDLC_REPO: ${{ github.repository }}
           SDLC_COCKPIT: https://cockpit.jsksell.com
-          SDLC_PINNED_SIGNERS_FILE: .github/sdlc-signers.json
+          SDLC_PINNED_SIGNERS_FILE: scripts/sdlc/signers.pinned.json
           SDLC_SINCE_SHA: ${{ steps.since.outputs.sha }}
           SDLC_REF: ${{ github.sha }}
-        run: python3 -I scripts/sdlc-signed-pass.py drift
+        run: python3 -I scripts/sdlc/first_parent_drift.py
       - name: Compare the full run with the signed pass of main's tree
         if: ${{ !cancelled() }}
         env:
           SDLC_REPO: ${{ github.repository }}
           SDLC_COCKPIT: https://cockpit.jsksell.com
-          SDLC_PINNED_SIGNERS_FILE: .github/sdlc-signers.json
+          SDLC_PINNED_SIGNERS_FILE: scripts/sdlc/signers.pinned.json
         run: |
           mkdir -p "$RUNNER_TEMP/results"
           python3 -I scripts/sdlc-signed-pass.py verdict --report "$RUNNER_TEMP/signed.json"

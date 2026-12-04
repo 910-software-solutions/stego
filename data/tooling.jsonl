@@ -10,9 +10,14 @@
 {"id":"ST-ASR-TOOL10","title":"sdlc-nightly.py","domain_id":"ST-ASR","file":"scripts/sdlc-nightly.py"}
 {"id":"ST-ASR-TOOL11","title":"sdlc-signed-pass.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-signed-pass.yml"}
 {"id":"ST-ASR-TOOL12","title":"sdlc-nightly.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-nightly.yml"}
-{"id":"ST-ASR-TOOL13","title":"sdlc-signers.json","domain_id":"ST-ASR","file":".github/sdlc-signers.json"}
+{"id":"ST-ASR-TOOL13","title":"signers.pinned.json","domain_id":"ST-ASR","file":"scripts/sdlc/signers.pinned.json"}
 {"id":"ST-ASR-TOOL14","title":"verify_signed_pass.py","domain_id":"ST-ASR","file":"scripts/sdlc/verify_signed_pass.py"}
 {"id":"ST-ASR-TOOL15","title":"first_parent_drift.py","domain_id":"ST-ASR","file":"scripts/sdlc/first_parent_drift.py"}
+{"id":"ST-ASR-TOOL16","title":"publish_settings.py","domain_id":"ST-ASR","file":"scripts/sdlc/publish_settings.py"}
+{"id":"ST-ASR-TOOL17","title":"sdlc-pass.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-pass.yml"}
+{"id":"ST-ASR-TOOL18","title":"verify_signed_pass_test.py","domain_id":"ST-ASR","file":"scripts/sdlc/verify_signed_pass_test.py"}
+{"id":"ST-ASR-TOOL19","title":"first_parent_drift_test.py","domain_id":"ST-ASR","file":"scripts/sdlc/first_parent_drift_test.py"}
+{"id":"ST-ASR-TOOL20","title":"publish_settings_test.py","domain_id":"ST-ASR","file":"scripts/sdlc/publish_settings_test.py"}
 {"id":"ST-BLD-TOOL01","title":"application-images.py","domain_id":"ST-BLD","file":"scripts/application-images.py"}
 {"id":"ST-BLD-TOOL02","title":"capture-image-ca.py","domain_id":"ST-BLD","file":"scripts/capture-image-ca.py"}
 {"id":"ST-BLD-TOOL03","title":"check-application-build.py","domain_id":"ST-BLD","file":"scripts/check-application-build.py"}

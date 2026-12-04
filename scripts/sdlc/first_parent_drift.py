@@ -31,7 +31,7 @@ import re
 import subprocess
 import sys
 import time
-import urllib.parse
+import urllib.parse  # every request goes through v.fetch: https only, no redirects, 8 MiB cap
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import verify_signed_pass as v  # noqa: E402

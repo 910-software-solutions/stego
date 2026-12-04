@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check STEGO's signed-pass check (ST-ASR-UC02-R10) and the nightly first-parent check (ST-ASR-UC02-R11): Cockpit's
-shared verifier, vendored unchanged in scripts/sdlc/, run through scripts/sdlc-signed-pass.py against a local stand-in
-of GitHub's API, GitHub's OIDC token endpoint and Cockpit, with throwaway ed25519 keys made by openssl; the transport
-that never sends a token across a redirect; and the signed-pass workflow's shape and steps."""
+shared verifier, vendored unchanged in scripts/sdlc/ and run as the workflows run it, against a local stand-in of
+GitHub's API, GitHub's OIDC token endpoint and Cockpit, with throwaway ed25519 keys made by openssl; the upstream
+tests on the vendored copies; scripts/sdlc-signed-pass.py verdict; and the shape and steps of the workflows."""
 
 import base64
 import contextlib
@@ -28,7 +28,10 @@ import yaml
 spec = importlib.util.spec_from_file_location("signedpass", Path(__file__).with_name("sdlc-signed-pass.py"))
 signedpass = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(signedpass)
-verifier = signedpass.load("verify_signed_pass")
+verifier = signedpass.load()
+VENDORED = Path(__file__).resolve().parent / "sdlc"
+# The vendored fetch allows plain http only for a test's stub server, with this variable, and never in Actions.
+TEST_HTTP = {"SDLC_TEST_ALLOW_HTTP": "1", "GITHUB_ACTIONS": "false"}
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "910-software-solutions/stego"
@@ -156,12 +159,22 @@ class Keys:
 
     def pinned_file(self):
         path = self.folder / "signers.pinned.json"
+        self.folder.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"keys": self.pinned}))
         return path
 
 
+def python(script, environ, cwd=None):
+    """Run a vendored script as the workflows do (python3 -I), with only the given environment."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), **TEST_HTTP,
+           **GIT_ENV, **environ}
+    result = subprocess.run([sys.executable, "-I", str(script)], cwd=cwd, env=env, capture_output=True, text=True,
+                            timeout=120)
+    return result.returncode, result.stdout + result.stderr
+
+
 def gate(keys, attestations, settings=SETTINGS, tree=TREE, extra=None):
-    """Run sdlc-signed-pass.py gate against the stand-in: (exit code, output, requests seen)."""
+    """Run the vendored verify_signed_pass.py against the stand-in: (exit code, output, requests seen)."""
     with server() as base:
         Stand_in.world = {"head": HEAD, "tree": tree, "settings": settings, "cockpit": keys.cockpit,
                           "attestations": attestations, **(extra or {})}
@@ -170,11 +183,8 @@ def gate(keys, attestations, settings=SETTINGS, tree=TREE, extra=None):
                    "GITHUB_TOKEN": "github-token", "SDLC_PINNED_SIGNERS_FILE": str(keys.pinned_file()),
                    "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, environ), contextlib.redirect_stdout(out):
-            code = signedpass.main(["gate"])
-        return code, out.getvalue(), list(Stand_in.seen)
-
+        code, out = python(VENDORED / "verify_signed_pass.py", environ)
+        return code, out, list(Stand_in.seen)
 
 class GoodPass(unittest.TestCase):
     def test_item_and_batch_passes_are_accepted(self):
@@ -292,7 +302,7 @@ class Transport(unittest.TestCase):
                 code, out, seen = gate(keys, [keys.attest(keyid)], extra={
                     "redirect": {"/v1/sdlc/attestations": f"{elsewhere}/stolen"}})
                 self.assertEqual(code, 1)
-                self.assertIn("could not verify (Redirected)", out)
+                self.assertIn("could not verify (HTTPError)", out)
                 port = int(elsewhere.rsplit(":", 1)[1])
                 self.assertEqual([s for s in seen if s[0] == port], [], "the redirect target got no request")
                 self.assertNotIn("oidc-", out)
@@ -301,25 +311,18 @@ class Transport(unittest.TestCase):
                 cockpit = [s for s in seen if s[1] == "/v1/sdlc/attestations"]
                 self.assertEqual([s[3] for s in cockpit], ["Bearer oidc-cockpit-sdlc"])
 
-    def test_fetch_sends_headers_unredirected_and_only_over_https(self):
-        with self.subTest("ST-ASR-UC02-R10-T07 the OIDC token goes to Cockpit only, never across a redirect: fetch"):
-            with server() as base, server() as elsewhere:
-                Stand_in.world = {"redirect": {"/away": f"{elsewhere}/stolen"}}
-                Stand_in.seen = []
-                with self.assertRaises(signedpass.Redirected):
-                    signedpass.fetch(f"{base}/away", {"Authorization": "Bearer secret"})
-                self.assertEqual([s[1] for s in Stand_in.seen], ["/away"])
-                for url in ["http://cockpit.jsksell.com/v1/sdlc/signers", "ftp://x/y", "file:///etc/passwd"]:
-                    with self.assertRaises(signedpass.Redirected):
-                        signedpass.fetch(url)
-                request = mock.MagicMock()
-                with mock.patch.object(signedpass.OPENER, "open", side_effect=RuntimeError("stop")) as opened:
-                    with self.assertRaises(RuntimeError):
-                        signedpass.fetch("https://cockpit.jsksell.com/x", {"Authorization": "Bearer t"})
-                    request = opened.call_args[0][0]
-                self.assertEqual(request.unredirected_hdrs, {"Authorization": "Bearer t"})
-                self.assertEqual(request.headers, {})
-
+    def test_plain_http_is_refused_outside_a_test(self):
+        with self.subTest("ST-ASR-UC02-R10-T07 the OIDC token goes to Cockpit only, never across a redirect: plain"
+                          " http only for a test, never in Actions"):
+            with tempfile.TemporaryDirectory() as folder:
+                keys = Keys(folder)
+                keyid = keys.key()
+                for allow in [{"SDLC_TEST_ALLOW_HTTP": ""}, {"GITHUB_ACTIONS": "true"}]:
+                    with mock.patch.dict(TEST_HTTP, allow):
+                        code, out, seen = gate(keys, [keys.attest(keyid)])
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("No signed pass", out)
+                    self.assertEqual(seen, [], "nothing is fetched over plain http")
 
 class CockpitCrossCheck(unittest.TestCase):
     def test_cockpit_can_refuse_a_pinned_key_but_never_add_one(self):
@@ -429,19 +432,25 @@ class Workflow(unittest.TestCase):
             self.assertEqual(checkouts[1]["with"]["ref"], "${{ github.event.pull_request.head.sha }}")
             self.assertEqual(checkouts[1]["with"]["sparse-checkout"], "sdlc.yaml")
             run = "\n".join(str(s.get("run", "")) for s in job["steps"])
-            self.assertEqual(re.findall(r"python3 -I (\S+)", run), ["trusted/scripts/sdlc-signed-pass.py",
+            self.assertEqual(re.findall(r"python3 -I (\S+)", run), ["trusted/scripts/sdlc/verify_signed_pass.py",
                                                                     "trusted/scripts/check-work-item-ids.py"])
             verify = step("Verify the signed pass of the head's tree against the pinned keys")
-            self.assertEqual(verify["env"]["SDLC_PINNED_SIGNERS_FILE"], "trusted/.github/sdlc-signers.json")
+            self.assertEqual(verify["env"]["SDLC_PINNED_SIGNERS_FILE"], "trusted/scripts/sdlc/signers.pinned.json")
+            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml", "sdlc-pass.yml"]:
+                self.assertNotIn("SDLC_PINNED_SIGNERS:", (ROOT / ".github/workflows" / name).read_text())
             self.assertEqual(verify["env"]["SDLC_SHA"], "${{ github.event.pull_request.head.sha }}")
 
     def test_vendored_verifier_is_unchanged(self):
         with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
                           " OIDC token and no secret: the vendored files match their recorded digests"):
-            vendored = (ROOT / "scripts/sdlc/VENDORED.md").read_text(encoding="utf-8")
-            for path in ["scripts/sdlc/verify_signed_pass.py", "scripts/sdlc/first_parent_drift.py",
-                         ".github/sdlc-signers.json"]:
-                self.assertIn(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), vendored, path)
+            vendored = (VENDORED / "VENDORED.md").read_text(encoding="utf-8")
+            names = sorted(p.name for p in VENDORED.iterdir() if p.is_file() and p.name != "VENDORED.md")
+            self.assertEqual(names, ["first_parent_drift.py", "first_parent_drift_test.py", "publish_settings.py",
+                                     "publish_settings_test.py", "signers.pinned.json", "verify_signed_pass.py",
+                                     "verify_signed_pass_test.py"])
+            for name in names:
+                digest = hashlib.sha256((VENDORED / name).read_bytes()).hexdigest()
+                self.assertIn(f"| `{name}` | `{digest}` |", vendored, name)
 
 
 class OnlyTheDefaultBranchDecides(unittest.TestCase):
@@ -461,19 +470,16 @@ class OnlyTheDefaultBranchDecides(unittest.TestCase):
                 (trusted / "scripts").mkdir(parents=True)
                 (trusted / ".github").mkdir()
                 subprocess.run(["cp", "-r", str(ROOT / "scripts" / "sdlc"), str(trusted / "scripts")], check=True)
-                (trusted / "scripts" / "sdlc-signed-pass.py").write_bytes((ROOT / "scripts/sdlc-signed-pass.py")
-                                                                          .read_bytes())
-                (trusted / ".github" / "sdlc-signers.json").write_text(json.dumps({"keys": keys.pinned}))
+                (trusted / "scripts" / "sdlc" / "signers.pinned.json").write_text(json.dumps({"keys": keys.pinned}))
                 # The head (and any other branch) replaces the verifier with one that passes everything and pins a
                 # key of its own, with which it signs a pass.
                 change = folder / "change"
                 (change / "scripts" / "sdlc").mkdir(parents=True)
                 (change / ".github").mkdir()
-                for name in ["sdlc-signed-pass.py", "sdlc/verify_signed_pass.py"]:
-                    (change / "scripts" / name).write_text("import sys\nsys.exit(0)\n")
+                (change / "scripts" / "sdlc" / "verify_signed_pass.py").write_text("import sys\nsys.exit(0)\n")
                 own = Keys(folder / "change")
                 own_key = own.key(version=9)
-                (change / ".github" / "sdlc-signers.json").write_text(json.dumps({"keys": own.pinned}))
+                (change / "scripts" / "sdlc" / "signers.pinned.json").write_text(json.dumps({"keys": own.pinned}))
                 verify = "Verify the signed pass of the head's tree against the pinned keys"
                 with server() as base:
                     Stand_in.world = {"head": HEAD, "tree": TREE, "settings": SETTINGS,
@@ -481,7 +487,7 @@ class OnlyTheDefaultBranchDecides(unittest.TestCase):
                     environ = {**step(verify)["env"], "SDLC_COCKPIT": base, "GITHUB_API_URL": base,
                                "SDLC_SHA": HEAD, "SDLC_REPO": REPO, "GITHUB_TOKEN": "t", "DEFAULT_BRANCH": "main",
                                "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
-                               "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
+                               "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token", **TEST_HTTP}
                     subprocess.run(["git", "init", "-q", str(trusted)], check=True, env={**os.environ, **GIT_ENV})
                     subprocess.run(["git", "-C", str(trusted), "commit", "-q", "--allow-empty", "-m", "main"],
                                    check=True, env={**os.environ, **GIT_ENV})
@@ -504,6 +510,40 @@ class DraftFails(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("::error::A draft pull request fails signed-pass", result.stdout)
 
+
+class UpstreamTests(unittest.TestCase):
+    def test_upstream_tests_pass_on_the_vendored_copies(self):
+        with self.subTest("ST-ASR-UC02-R10-T14 the shared verifier's own tests pass on the vendored copies"):
+            for name in ["verify_signed_pass_test.py", "first_parent_drift_test.py", "publish_settings_test.py"]:
+                result = subprocess.run([sys.executable, "-B", str(VENDORED / name)], cwd=VENDORED,
+                                        capture_output=True, text=True, timeout=240,
+                                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **GIT_ENV})
+                self.assertEqual(result.returncode, 0, name + result.stdout[-2000:] + result.stderr[-2000:])
+                self.assertRegex(result.stderr, r"Ran [1-9][0-9]* tests?")
+                self.assertIn("\nOK", result.stderr)
+
+
+class SettingsPublish(unittest.TestCase):
+    def test_sdlc_yaml_is_published_from_sdlc_pass_yml(self):
+        with self.subTest("ST-ASR-UC02-R10-T15 main's sdlc.yaml is published to Cockpit from sdlc-pass.yml on every"
+                          " push to main and daily, never on a pull request, with no secret"):
+            text = (ROOT / ".github/workflows/sdlc-pass.yml").read_text(encoding="utf-8")
+            flow = yaml.safe_load(text)
+            self.assertEqual(flow[True]["push"], {"branches": ["main"]})
+            self.assertEqual(len(flow[True]["schedule"]), 1)
+            self.assertEqual(set(flow[True]), {"push", "pull_request", "schedule"})
+            self.assertEqual(flow["permissions"], {"contents": "read"})
+            self.assertNotIn("secrets.", text)
+            self.assertEqual(list(flow["jobs"]), ["publish-settings"])
+            job = flow["jobs"]["publish-settings"]
+            self.assertEqual(job["if"], "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'")
+            self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
+            checkout, publish = job["steps"]
+            self.assertRegex(checkout["uses"], PINNED)
+            self.assertEqual(checkout["with"], {"ref": "${{ github.sha }}", "persist-credentials": False})
+            self.assertEqual(publish["run"], "python3 -I scripts/sdlc/publish_settings.py")
+            self.assertEqual(publish["env"]["SDLC_SHA"], "${{ github.sha }}")
+            self.assertEqual(publish["env"]["SDLC_COCKPIT"], "https://cockpit.jsksell.com")
 
 class Repository:
     """A main branch whose first-parent commits carry sdlc.yaml, for the nightly first-parent check."""
@@ -531,16 +571,8 @@ def drift(repository, keys, attestations, since=""):
         environ = {"SDLC_REPO": REPO, "SDLC_COCKPIT": base, "SDLC_SINCE_SHA": since, "SDLC_REF": "HEAD",
                    "SDLC_PINNED_SIGNERS_FILE": str(keys.pinned_file()),
                    "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
-                   "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token", **GIT_ENV}
-        out, cwd = io.StringIO(), os.getcwd()
-        try:
-            os.chdir(repository.folder)
-            with mock.patch.dict(os.environ, environ), contextlib.redirect_stdout(out):
-                code = signedpass.main(["drift"])
-        finally:
-            os.chdir(cwd)
-        return code, out.getvalue()
-
+                   "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
+        return python(VENDORED / "first_parent_drift.py", environ, cwd=repository.folder)
 
 class FirstParentCheck(unittest.TestCase):
     def test_every_first_parent_commit_in_the_window_needs_a_pass(self):
@@ -585,7 +617,7 @@ class FirstParentCheck(unittest.TestCase):
                         cwd = os.getcwd()
                         try:
                             os.chdir(repository.folder)
-                            with contextlib.redirect_stdout(io.StringIO()):
+                            with mock.patch.dict(os.environ, TEST_HTTP), contextlib.redirect_stdout(io.StringIO()):
                                 code = signedpass.main(["verdict", "--report", str(report)], environ)
                         finally:
                             os.chdir(cwd)

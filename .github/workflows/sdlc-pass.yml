@@ -1,0 +1,49 @@
+name: sdlc settings
+
+# Publish main's sdlc.yaml to Cockpit (Cockpit's contract update 15.1; ST-ASR-UC02-R10). Cockpit reads STEGO's
+# switches (review, go-live, merge style, where checks run) from its copy of sdlc.yaml. It takes that copy only from
+# a job whose OIDC job_workflow_ref is this repository's .github/workflows/sdlc-pass.yml on main, so this file has
+# this name. Its job runs on every push to main and once a day, and never on a pull request: the pull_request
+# trigger is only there because STEGO's trigger check requires one beside a push to main, and its run skips the job.
+#
+# scripts/sdlc/publish_settings.py is Cockpit's shared publisher, vendored unchanged (scripts/sdlc/VENDORED.md). It
+# reads sdlc.yaml at the commit from GitHub's API, never from a checkout, and PUTs it to Cockpit with the job's
+# GitHub OIDC token (audience cockpit-sdlc). It never fails the job: Cockpit unreachable or refusing is a warning,
+# and the daily run retries. No secret is used.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '41 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  publish-settings:
+    name: publish-settings
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: PUT sdlc.yaml to Cockpit
+        env:
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_SHA: ${{ github.sha }}
+          SDLC_COCKPIT: https://cockpit.jsksell.com
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/sdlc/publish_settings.py

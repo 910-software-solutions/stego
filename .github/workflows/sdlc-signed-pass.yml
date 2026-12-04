@@ -12,9 +12,9 @@ name: sdlc signed pass
 # - The gate never runs from the tree it gates (A1). It runs on pull_request_target, and it checks out the default
 #   branch at its current commit for every script and key it uses. A pull request into any other branch fails, so a
 #   writer's branch can't supply the verifier (M1). The type edited reruns the gate when the base changes.
-# - Only the keys pinned in the default branch's .github/sdlc-signers.json count (A2). The verifier is Cockpit's
-#   shared verifier, vendored unchanged in scripts/sdlc/ (L2). scripts/sdlc-signed-pass.py gives it a transport
-#   that never sends the OIDC token across a redirect (L1).
+# - Only the keys pinned in the default branch's scripts/sdlc/signers.pinned.json count (A2). The verifier is
+#   Cockpit's shared verifier, vendored unchanged in scripts/sdlc/ (L2); its fetch is https only, follows no
+#   redirect and sends the OIDC token unredirected (L1).
 # - A draft fails the job instead of skipping it, so a draft's run never leaves a passing signed-pass on its head
 #   (L4).
 # - The head is read, never run: the verifier reads its tree and sdlc.yaml from GitHub's API for the head sha, and
@@ -82,11 +82,11 @@ jobs:
           SDLC_REPO: ${{ github.repository }}
           SDLC_SHA: ${{ github.event.pull_request.head.sha }}
           SDLC_COCKPIT: https://cockpit.jsksell.com
-          SDLC_PINNED_SIGNERS_FILE: trusted/.github/sdlc-signers.json
+          SDLC_PINNED_SIGNERS_FILE: trusted/scripts/sdlc/signers.pinned.json
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           echo "Verifier and keys: $DEFAULT_BRANCH at $(git -C trusted rev-parse HEAD)"
-          python3 -I trusted/scripts/sdlc-signed-pass.py gate
+          python3 -I trusted/scripts/sdlc/verify_signed_pass.py
       - name: Check that every commit names its work item
         if: success() || failure()
         run: python3 -I trusted/scripts/check-work-item-ids.py --repo change --base "$BASE" --head "$HEAD" --branch "$HEAD_REF"

@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -20,6 +21,7 @@ nightly = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nightly)
 
 ROOT = Path(__file__).resolve().parent.parent
+REPO_NAME = "910-software-solutions/stego"
 TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 COMMIT = "9f2c1e0a7d3b5c8e1f4a6b9d0c2e5f7a8b1d3c6e"
 SETTINGS = """schema: sdlc.settings/1
@@ -252,8 +254,8 @@ class Workflow(unittest.TestCase):
             self.assertEqual(since["env"]["INPUT_SINCE_SHA"], "${{ inputs.since_sha }}")
             first = steps["Every first-parent commit in the window has a valid signed pass"]
             self.assertEqual(first["env"]["SDLC_SINCE_SHA"], "${{ steps.since.outputs.sha }}")
-            self.assertEqual(first["env"]["SDLC_PINNED_SIGNERS_FILE"], ".github/sdlc-signers.json")
-            self.assertEqual(first["run"], "python3 -I scripts/sdlc-signed-pass.py drift")
+            self.assertEqual(first["env"]["SDLC_PINNED_SIGNERS_FILE"], "scripts/sdlc/signers.pinned.json")
+            self.assertEqual(first["run"], "python3 -I scripts/sdlc/first_parent_drift.py")
             self.assertEqual(jobs["compare"]["steps"][0]["with"]["fetch-depth"], 0)
             self.assertEqual(jobs["compare"]["if"], "always() && needs.plan.result == 'success'")
             for job in jobs.values():
@@ -271,6 +273,57 @@ class Workflow(unittest.TestCase):
             self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml", "job": "compare"})
             self.assertEqual(jobs["compare"]["name"], "compare")
 
+
+
+FAKE_GH = """#!/bin/sh
+printf '%s\\n' "$@" > "$FAKE_GH_ARGS"
+case "$FAKE_GH_MODE" in
+  sha) echo 1111111111111111111111111111111111111111 ;;
+  none) ;;
+  *) echo '{"message": "Bad Gateway"}'; echo "HTTP 502" >&2; exit 1 ;;
+esac
+"""
+
+
+class WindowStart(unittest.TestCase):
+    def run_step(self, folder, since="", mode="sha"):
+        steps = yaml.safe_load((ROOT / ".github/workflows/sdlc-nightly.yml").read_text(encoding="utf-8"))
+        step = next(s for s in steps["jobs"]["compare"]["steps"]
+                    if s.get("name") == "Find the window's start (the last successful nightly's main commit)")
+        bin_folder = Path(folder) / "bin"
+        bin_folder.mkdir(exist_ok=True)
+        (bin_folder / "gh").write_text(FAKE_GH)
+        (bin_folder / "gh").chmod(0o755)
+        output, args = Path(folder) / "output", Path(folder) / "args"
+        output.write_text("")
+        args.write_text("")
+        env = {"PATH": f"{bin_folder}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output), "REPO": REPO_NAME,
+               "GH_TOKEN": "t", "INPUT_SINCE_SHA": since, "FAKE_GH_MODE": mode, "FAKE_GH_ARGS": str(args)}
+        result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=30)
+        return result.returncode, result.stdout, output.read_text(), args.read_text().split("\n")
+
+    def test_window_starts_at_since_sha_else_the_last_good_nightly_else_seven_days(self):
+        with self.subTest("ST-ASR-UC02-R11-T06 the nightly's window starts at since_sha, else at the last successful"
+                          " nightly's main commit, else seven days back"):
+            with tempfile.TemporaryDirectory() as folder:
+                given = "2" * 40
+                code, out, output, args = self.run_step(folder, since=given, mode="fail")
+                self.assertEqual((code, output), (0, f"sha={given}\n"))
+                self.assertEqual(args, [""], "a given since_sha asks GitHub nothing")
+                code, out, output, args = self.run_step(folder)
+                self.assertEqual((code, output), (0, "sha=" + "1" * 40 + "\n"))
+                self.assertEqual(args[:2], ["api", f"repos/{REPO_NAME}/actions/workflows/sdlc-nightly.yml/runs"
+                                                   "?branch=main&status=success&per_page=1"])
+                self.assertIn(".workflow_runs[0].head_sha // empty", args)
+                for mode, said in [("none", "No previous successful nightly"),
+                                   ("fail", "::warning::Couldn't read the last successful nightly")]:
+                    code, out, output, _ = self.run_step(folder, mode=mode)
+                    self.assertEqual((code, output), (0, "sha=\n"), mode)
+                    self.assertIn(said, out)
+                for bad in ["1234", "G" * 40, "2" * 39, "2" * 41, "$(id)"]:
+                    code, out, output, _ = self.run_step(folder, since=bad)
+                    self.assertEqual((code, output), (2, ""), bad)
+                    self.assertIn("::error::since_sha must be a full commit sha", out)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,145 @@
+import contextlib
+import http.server
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+import urllib.error
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import publish_settings as p  # noqa: E402
+
+ENV = {"SDLC_REPO": "910-software-solutions/cockpit", "SDLC_SHA": "a" * 40, "GITHUB_TOKEN": "gh",
+       "ACTIONS_ID_TOKEN_REQUEST_URL": "https://oidc/x?v=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req",
+       "SDLC_COCKPIT": "https://cockpit.example"}
+
+
+def run(fetch):
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, ENV, clear=True), contextlib.redirect_stdout(out):
+        code = p.main(fetch)
+    return code, out.getvalue()
+
+
+class Publish(unittest.TestCase):
+    def test_puts_the_bytes_with_the_oidc_token(self):
+        calls = []
+
+        def fetch(url, headers=None, data=None, method=None):
+            calls.append((url, headers, data, method))
+            if "/contents/sdlc.yaml?ref=" + "a" * 40 in url:
+                return 200, b"checks_run_in: workspace\n"
+            if url.startswith("https://oidc/"):
+                self.assertIn("&audience=cockpit-sdlc", url)
+                return 200, json.dumps({"value": "jwt"}).encode()
+            return 204, b""
+        code, out = run(fetch)
+        self.assertEqual(code, 0)
+        url, headers, data, method = calls[-1]
+        self.assertEqual(url, "https://cockpit.example/v1/sdlc/repos/910-software-solutions/cockpit/settings")
+        self.assertEqual((method, data, headers["Authorization"]), ("PUT", b"checks_run_in: workspace\n", "Bearer jwt"))
+        self.assertIn("Published", out)
+
+    def test_cockpit_unreachable_warns_and_passes(self):
+        def fetch(url, headers=None, data=None, method=None):
+            if method == "PUT":
+                raise urllib.error.URLError("refused")
+            return 200, b'{"value": "jwt"}' if "oidc" in url else b"x: 1\n"
+        code, out = run(fetch)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Cockpit unreachable", out)
+
+    def test_cockpit_refusal_warns_and_passes(self):
+        def fetch(url, headers=None, data=None, method=None):
+            if method == "PUT":
+                raise urllib.error.HTTPError(url, 403, "no", {}, None)
+            return 200, b'{"value": "jwt"}' if "oidc" in url else b"x: 1\n"
+        code, out = run(fetch)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::Cockpit refused", out)
+
+    def test_no_sdlc_yaml_publishes_nothing(self):
+        def fetch(url, headers=None, data=None, method=None):
+            if "contents" in url:
+                raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+            raise AssertionError("no other request")
+        self.assertEqual(run(fetch)[0], 0)
+
+
+class Fetch(unittest.TestCase):
+    def stub(self, handler):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_port}"
+
+    def test_a_redirect_is_refused(self):
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(302 if self.path == "/from" else 200)
+                if self.path == "/from":
+                    self.send_header("Location", "/to")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        base = self.stub(H)
+        with mock.patch.dict(os.environ, {"SDLC_TEST_ALLOW_HTTP": "1"}, clear=True):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                p.request(base + "/from", {"Authorization": "Bearer secret"})
+        self.assertEqual(e.exception.code, 302)
+        self.assertEqual(seen, [("/from", "Bearer secret")])
+
+    def test_http_is_refused(self):
+        for env in ({}, {"SDLC_TEST_ALLOW_HTTP": "1", "GITHUB_ACTIONS": "true"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True), self.assertRaises(p.Refused):
+                p.request("http://127.0.0.1:9/x", {"Authorization": "Bearer secret"})
+
+    def test_an_oversize_body_is_refused(self):
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                n = p.MAX_BODY + 1
+                self.send_response(200)
+                self.send_header("Content-Length", str(n))
+                self.end_headers()
+                self.wfile.write(b"x" * n)
+
+            def log_message(self, *a):
+                pass
+
+        base = self.stub(H)
+        with mock.patch.dict(os.environ, {"SDLC_TEST_ALLOW_HTTP": "1"}, clear=True), self.assertRaises(p.Refused):
+            p.request(base + "/big")
+
+    def test_a_refused_url_is_a_warning(self):
+        env = {"SDLC_COCKPIT": "https://cockpit.example", "SDLC_REPO": "910-software-solutions/cockpit", "SDLC_SHA": "a" * 40,
+               "GITHUB_TOKEN": "t", "GITHUB_API_URL": "http://api.example"}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+            self.assertEqual(p.main(), 0)
+        self.assertIn("::warning::", out.getvalue())
+
+
+class NoCockpit(unittest.TestCase):
+    """SDLC_COCKPIT has no default: unset or empty, the script says so and exits 2."""
+
+    def test_unset_or_empty_exits_2(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "publish_settings.py")
+        base = {"PATH": os.environ.get("PATH", ""), "SDLC_REPO": "910-software-solutions/cockpit", "SDLC_SHA": "a" * 40}
+        for env in (base, dict(base, SDLC_COCKPIT="")):
+            with self.subTest(set="SDLC_COCKPIT" in env):
+                r = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
+
+
+if __name__ == "__main__":
+    unittest.main()
