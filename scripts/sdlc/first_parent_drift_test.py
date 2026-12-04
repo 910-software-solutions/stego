@@ -275,6 +275,13 @@ class NoCockpit(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
 
+    def test_another_tracker_exits_2(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "first_parent_drift.py")
+        env = {"PATH": os.environ.get("PATH", ""), "SDLC_REPO": t.REPO, "SDLC_COCKPIT": "https://cockpit.example"}
+        r = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not the pinned tracker (its sha256 is not COCKPIT_SHA256)")
+
 
 if __name__ == "__main__":
     unittest.main()

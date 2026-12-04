@@ -18,7 +18,6 @@
 {"id":"ST-ASR-TOOL18","title":"verify_signed_pass_test.py","domain_id":"ST-ASR","file":"scripts/sdlc/verify_signed_pass_test.py"}
 {"id":"ST-ASR-TOOL19","title":"first_parent_drift_test.py","domain_id":"ST-ASR","file":"scripts/sdlc/first_parent_drift_test.py"}
 {"id":"ST-ASR-TOOL20","title":"publish_settings_test.py","domain_id":"ST-ASR","file":"scripts/sdlc/publish_settings_test.py"}
-{"id":"ST-ASR-TOOL21","title":"shared-sdlc-signed-pass.yml","domain_id":"ST-ASR","file":"scripts/sdlc/sdlc-signed-pass.yml"}
 {"id":"ST-BLD-TOOL01","title":"application-images.py","domain_id":"ST-BLD","file":"scripts/application-images.py"}
 {"id":"ST-BLD-TOOL02","title":"capture-image-ca.py","domain_id":"ST-BLD","file":"scripts/capture-image-ca.py"}
 {"id":"ST-BLD-TOOL03","title":"check-application-build.py","domain_id":"ST-BLD","file":"scripts/check-application-build.py"}

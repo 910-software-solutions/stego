@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import http.server
 import io
 import json
@@ -21,9 +22,14 @@ ENV = {"SDLC_REPO": "910-software-solutions/cockpit", "SDLC_SHA": "a" * 40, "GIT
 
 def run(fetch):
     out = io.StringIO()
-    with mock.patch.dict(os.environ, ENV, clear=True), contextlib.redirect_stdout(out):
+    with mock.patch.dict(os.environ, ENV, clear=True), contextlib.redirect_stdout(out), pin_tracker(ENV):
         code = p.main(fetch)
     return code, out.getvalue()
+
+
+def pin_tracker(env):
+    """Pins the test's tracker URL, as COCKPIT_SHA256 pins the real one."""
+    return mock.patch.object(p, "COCKPIT_SHA256", hashlib.sha256(env["SDLC_COCKPIT"].encode()).hexdigest())
 
 
 class Publish(unittest.TestCase):
@@ -124,7 +130,7 @@ class Fetch(unittest.TestCase):
         env = {"SDLC_COCKPIT": "https://cockpit.example", "SDLC_REPO": "910-software-solutions/cockpit", "SDLC_SHA": "a" * 40,
                "GITHUB_TOKEN": "t", "GITHUB_API_URL": "http://api.example"}
         out = io.StringIO()
-        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), pin_tracker(env):
             self.assertEqual(p.main(), 0)
         self.assertIn("::warning::", out.getvalue())
 
@@ -192,6 +198,30 @@ class NoCockpit(unittest.TestCase):
                 r = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
+
+
+class PinnedTracker(unittest.TestCase):
+    """Review dotgithub-4 S1: any SDLC_COCKPIT but the pinned one exits 2 before a token or a request."""
+
+    def test_another_tracker_exits_2_before_any_request(self):
+        calls = []
+        for url in ("https://cockpit.example", "https://cockpit.example/", "http://cockpit.example", "cockpit.example"):
+            with self.subTest(url=url):
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, dict(ENV, SDLC_COCKPIT=url), clear=True), contextlib.redirect_stdout(out), \
+                        mock.patch.object(p, "COCKPIT_SHA256", hashlib.sha256(b"https://cockpit.example.org").hexdigest()), \
+                        self.assertRaises(SystemExit) as e:
+                    p.main(lambda *a, **k: calls.append(a) or (200, b""))
+                self.assertEqual(e.exception.code, 2)
+                self.assertEqual(out.getvalue().strip(), "::error::SDLC_COCKPIT is not the pinned tracker (its sha256 is not COCKPIT_SHA256)")
+        self.assertEqual(calls, [])
+
+    @unittest.skipUnless(os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify_signed_pass.py")),
+                         "verify_signed_pass.py is not next to this test")
+    def test_same_digest_as_the_verifier(self):
+        import verify_signed_pass as v
+        self.assertRegex(p.COCKPIT_SHA256, r"^[0-9a-f]{64}$")
+        self.assertEqual(p.COCKPIT_SHA256, v.COCKPIT_SHA256)
 
 
 if __name__ == "__main__":

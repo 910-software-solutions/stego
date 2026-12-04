@@ -164,11 +164,55 @@ class Keys:
         return path
 
 
+PINNED_COCKPIT = "https://cockpit.jsksell.com"  # the URL whose sha256 the vendored COCKPIT_SHA256 pins
+
+
+def vendored(name):
+    """A vendored module, loaded once; first_parent_drift imports the same verify_signed_pass."""
+    if name == "verify_signed_pass":
+        return verifier
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, VENDORED / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def run_vendored(name, environ, cwd=None):
+    """Run a vendored script's main as its __main__ does, in this process, with only the given environment, and
+    with COCKPIT_SHA256 pinning the test's stand-in tracker (as the upstream tests do), so the stand-in can answer.
+    The pin itself is tested with the scripts run as the workflows run them (python -I), in CockpitAddress."""
+    module = vendored(name)
+    env = {"PATH": "/usr/bin:/bin", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), **TEST_HTTP, **GIT_ENV, **environ}
+    pin = hashlib.sha256(environ.get("SDLC_COCKPIT", "").encode()).hexdigest()
+    prefix = {"verify_signed_pass": "No signed pass", "first_parent_drift": "First-parent check failed"}.get(name, name)
+    out, cwd0 = io.StringIO(), os.getcwd()
+    try:
+        if cwd:
+            os.chdir(cwd)
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(verifier, "COCKPIT_SHA256", pin), \
+                mock.patch.object(module, "COCKPIT_SHA256", pin, create=True), contextlib.redirect_stdout(out):
+            try:
+                code = module.main()
+            except SystemExit as stop:
+                code = stop.code
+            except verifier.Refused as error:
+                print(f"::error::{prefix}: {error}.")
+                code = 1
+            except Exception as error:  # noqa: BLE001 - as the vendored __main__ blocks
+                print(f"::error::{prefix}: could not verify ({type(error).__name__}).")
+                code = 1
+    finally:
+        os.chdir(cwd0)
+    return code, out.getvalue()
+
+
 def python(script, environ, cwd=None):
-    """Run a vendored script as the workflows do (python3 -I), with only the given environment."""
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": os.environ.get("TMPDIR", "/tmp"), **TEST_HTTP,
-           **GIT_ENV, **environ}
-    result = subprocess.run([sys.executable, "-I", str(script)], cwd=cwd, env=env, capture_output=True, text=True,
+    """Run a script as the workflows do (python -I), with only the given environment: no pin is patched."""
+    env = {"PATH": "/usr/bin:/bin", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), **TEST_HTTP, **GIT_ENV, **environ}
+    result = subprocess.run([sys.executable, "-I", str(script), *environ.get("_ARGS", [])], cwd=cwd,
+                            env={k: v for k, v in env.items() if k != "_ARGS"}, capture_output=True, text=True,
                             timeout=120)
     return result.returncode, result.stdout + result.stderr
 
@@ -183,7 +227,7 @@ def gate(keys, attestations, settings=SETTINGS, tree=TREE, extra=None):
                    "GITHUB_TOKEN": "github-token", "SDLC_PINNED_SIGNERS_FILE": str(keys.pinned_file()),
                    "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
-        code, out = python(VENDORED / "verify_signed_pass.py", environ)
+        code, out = run_vendored("verify_signed_pass", environ)
         return code, out, list(Stand_in.seen)
 
 class GoodPass(unittest.TestCase):
@@ -460,9 +504,9 @@ class Workflow(unittest.TestCase):
                           " OIDC token and no secret: the vendored files match their recorded digests"):
             vendored = (VENDORED / "VENDORED.md").read_text(encoding="utf-8")
             names = sorted(p.name for p in VENDORED.iterdir() if p.is_file() and p.name != "VENDORED.md")
-            self.assertEqual(names, ["README.md", "first_parent_drift.py", "first_parent_drift_test.py",
-                                     "publish_settings.py", "publish_settings_test.py", "sdlc-signed-pass.yml",
-                                     "signers.pinned.json", "verify_signed_pass.py", "verify_signed_pass_test.py"])
+            self.assertEqual(names, ["first_parent_drift.py", "first_parent_drift_test.py", "publish_settings.py",
+                                     "publish_settings_test.py", "signers.pinned.json", "verify_signed_pass.py",
+                                     "verify_signed_pass_test.py"])
             for name in names:
                 digest = hashlib.sha256((VENDORED / name).read_bytes()).hexdigest()
                 self.assertIn(f"| `{name}` | `{digest}` |", vendored, name)
@@ -479,40 +523,31 @@ class OnlyTheDefaultBranchDecides(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("goes into evil, not main", result.stdout)
                 self.assertEqual(run_step(guard, folder, {"BASE_REF": "main", "DEFAULT_BRANCH": "main"}).returncode, 0)
-                keys = Keys(folder)
-                keyid = keys.key()
                 trusted = folder / "trusted"
                 (trusted / "scripts").mkdir(parents=True)
-                (trusted / ".github").mkdir()
                 subprocess.run(["cp", "-r", str(ROOT / "scripts" / "sdlc"), str(trusted / "scripts")], check=True)
-                (trusted / "scripts" / "sdlc" / "signers.pinned.json").write_text(json.dumps({"keys": keys.pinned}))
                 # The head (and any other branch) replaces the verifier with one that passes everything and pins a
-                # key of its own, with which it signs a pass.
+                # key of its own. The default branch's pinned list is the vendored one: empty until keys exist.
                 change = folder / "change"
                 (change / "scripts" / "sdlc").mkdir(parents=True)
-                (change / ".github").mkdir()
                 (change / "scripts" / "sdlc" / "verify_signed_pass.py").write_text("import sys\nsys.exit(0)\n")
                 own = Keys(folder / "change")
-                own_key = own.key(version=9)
+                own.key(version=9)
                 (change / "scripts" / "sdlc" / "signers.pinned.json").write_text(json.dumps({"keys": own.pinned}))
+                subprocess.run(["git", "init", "-q", str(trusted)], check=True, env={**os.environ, **GIT_ENV})
+                subprocess.run(["git", "-C", str(trusted), "commit", "-q", "--allow-empty", "-m", "main"],
+                               check=True, env={**os.environ, **GIT_ENV})
                 verify = "Verify the signed pass of the head's tree against the pinned keys"
-                with server() as base:
-                    Stand_in.world = {"head": HEAD, "tree": TREE, "settings": SETTINGS,
-                                      "cockpit": keys.cockpit + own.cockpit, "attestations": [own.attest(own_key)]}
-                    environ = {**step(verify)["env"], "SDLC_COCKPIT": base, "GITHUB_API_URL": base,
-                               "SDLC_SHA": HEAD, "SDLC_REPO": REPO, "GITHUB_TOKEN": "t", "DEFAULT_BRANCH": "main",
-                               "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
-                               "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token", **TEST_HTTP}
-                    subprocess.run(["git", "init", "-q", str(trusted)], check=True, env={**os.environ, **GIT_ENV})
-                    subprocess.run(["git", "-C", str(trusted), "commit", "-q", "--allow-empty", "-m", "main"],
-                                   check=True, env={**os.environ, **GIT_ENV})
-                    result = run_step(verify, folder, environ)
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn(f"{own_key} is not a pinned key", result.stdout)
-                    Stand_in.world["attestations"] = [keys.attest(keyid)]
-                    result = run_step(verify, folder, environ)
-                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
+                # The real tracker's URL, as the repository variable holds it: the pin passes, and the empty
+                # pinned list ends the run before any request (the post-merge check's expected end).
+                environ = {**step(verify)["env"], "SDLC_COCKPIT": PINNED_COCKPIT, "SDLC_SHA": HEAD, "SDLC_REPO": REPO,
+                           "GITHUB_TOKEN": "t", "DEFAULT_BRANCH": "main",
+                           "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.invalid/?a=1",
+                           "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token", "GITHUB_API_URL": "https://api.invalid"}
+                result = run_step(verify, folder, environ)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("::error::No signed pass: no signer keys are pinned yet", result.stdout)
+                self.assertIn("Verifier and keys: main at", result.stdout)
 
 class DraftFails(unittest.TestCase):
     def test_draft_run_fails_instead_of_skipping(self):
@@ -591,16 +626,28 @@ class CockpitAddress(unittest.TestCase):
                            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
                 repository = Repository(Path(folder) / "repo")
                 repository.commit("one")
-                for script in ["verify_signed_pass.py", "first_parent_drift.py", "publish_settings.py"]:
-                    code, out = python(VENDORED / script, environ, cwd=repository.folder)
-                    self.assertEqual(code, 2, script + out)
-                    self.assertIn("::error::SDLC_COCKPIT is not set", out, script)
-                result = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdlc-signed-pass.py"), "verdict",
-                                         "--report", str(Path(folder) / "report.json")], cwd=repository.folder,
-                                        env={"PATH": "/usr/bin:/bin", **GIT_ENV, **environ}, capture_output=True,
-                                        text=True, timeout=60)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertFalse((Path(folder) / "report.json").exists())
+                scripts = [VENDORED / "verify_signed_pass.py", VENDORED / "first_parent_drift.py",
+                           VENDORED / "publish_settings.py", ROOT / "scripts/sdlc-signed-pass.py"]
+                report = Path(folder) / "report.json"
+                verdict_args = ["verdict", "--report", str(report)]
+                with server() as base:
+                    Stand_in.world = {"cockpit": keys.cockpit, "attestations": []}
+                    Stand_in.seen = []
+                    stand_in = {"ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
+                                "GITHUB_API_URL": base}
+                    for cockpit, said in [("", "::error::SDLC_COCKPIT is not set"),
+                                          (PINNED_COCKPIT + "/", "is not the pinned tracker"),
+                                          ("http://cockpit.jsksell.com", "is not the pinned tracker"),
+                                          ("https://cockpit.jsksell.com.evil.example", "is not the pinned tracker"),
+                                          (base, "is not the pinned tracker")]:
+                        for script in scripts:
+                            args = verdict_args if script.name == "sdlc-signed-pass.py" else []
+                            code, out = python(script, {**environ, **stand_in, "SDLC_COCKPIT": cockpit,
+                                                        "_ARGS": args}, cwd=repository.folder)
+                            self.assertEqual(code, 2, f"{script.name} {cockpit!r}: {out}")
+                            self.assertIn(said, out, f"{script.name} {cockpit!r}")
+                    self.assertEqual(Stand_in.seen, [], "no token request and no call before the pin")
+                self.assertFalse(report.exists())
 
 class Repository:
     """A main branch whose first-parent commits carry sdlc.yaml, for the nightly first-parent check."""
@@ -629,7 +676,7 @@ def drift(repository, keys, attestations, since=""):
                    "SDLC_PINNED_SIGNERS_FILE": str(keys.pinned_file()),
                    "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
-        return python(VENDORED / "first_parent_drift.py", environ, cwd=repository.folder)
+        return run_vendored("first_parent_drift", environ, cwd=repository.folder)
 
 class FirstParentCheck(unittest.TestCase):
     def test_every_first_parent_commit_in_the_window_needs_a_pass(self):
@@ -671,11 +718,14 @@ class FirstParentCheck(unittest.TestCase):
                                    "SDLC_PINNED_SIGNERS_FILE": str(keys.pinned_file()),
                                    "ACTIONS_ID_TOKEN_REQUEST_URL": f"{base}/token?api-version=2.0",
                                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
+                        pin = hashlib.sha256(base.encode()).hexdigest()
                         cwd = os.getcwd()
                         try:
                             os.chdir(repository.folder)
-                            with mock.patch.dict(os.environ, TEST_HTTP), contextlib.redirect_stdout(io.StringIO()):
-                                code = signedpass.main(["verdict", "--report", str(report)], environ)
+                            with mock.patch.dict(os.environ, {**TEST_HTTP, **environ}), \
+                                    mock.patch.object(verifier, "COCKPIT_SHA256", pin), \
+                                    contextlib.redirect_stdout(io.StringIO()):
+                                code = signedpass.main(["verdict", "--report", str(report)])
                         finally:
                             os.chdir(cwd)
                     self.assertEqual(code, 0)
@@ -685,7 +735,7 @@ class FirstParentCheck(unittest.TestCase):
                     out = io.StringIO()
                     with mock.patch.dict(os.environ, {**TEST_HTTP, **poisoned}), contextlib.redirect_stdout(out), \
                             self.assertRaises(SystemExit) as stopped:
-                        signedpass.main(["verdict", "--report", str(report)], {})
+                        signedpass.main(["verdict", "--report", str(report)])
                     self.assertEqual(stopped.exception.code, 2, poisoned)
                     self.assertIn("refusing to run", out.getvalue())
 

@@ -9,6 +9,7 @@ takes settings only from that workflow on main (the token's job_workflow_ref).
 It never fails the job: no sdlc.yaml at that commit is a notice; Cockpit
 unreachable or refusing is a ::warning::. Exit 0 always, except bad input.
 """
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,11 @@ AUDIENCE = "cockpit-sdlc"
 
 MAX_BODY = 8 << 20  # 8 MiB
 TEST_HTTP = "SDLC_TEST_ALLOW_HTTP"  # tests only: refused when GITHUB_ACTIONS=true
+# The one tracker these scripts trust, by sha256 of its exact base URL (no trailing slash). The URL comes from
+# the Actions variable SDLC_COCKPIT, so no file names the host, but a gated repo can set a repo-level variable:
+# any other value exits 2 before a token is minted or a request made (review dotgithub-4 S1). Same digest in
+# verify_signed_pass.py and publish_settings.py; to move the tracker, change both, run build.py, move the ruleset.
+COCKPIT_SHA256 = "ca7dcc46606ea4a03a1a117490c6b7ccbb1774ca7ae8f90c1a509d442d0186b4"
 
 
 class Refused(ValueError):
@@ -70,10 +76,13 @@ def settings_url(cockpit, repo):
 
 
 def cockpit_url():
-    """SDLC_COCKPIT is required: no default, so this file names no host."""
+    """SDLC_COCKPIT is required: no default, so this file names no host. It must be the pinned tracker."""
     url = os.environ.get("SDLC_COCKPIT", "")
     if not url:
         print("::error::SDLC_COCKPIT is not set")
+        sys.exit(2)
+    if hashlib.sha256(url.encode()).hexdigest() != COCKPIT_SHA256:
+        print("::error::SDLC_COCKPIT is not the pinned tracker (its sha256 is not COCKPIT_SHA256)")
         sys.exit(2)
     return url
 

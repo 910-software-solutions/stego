@@ -10,9 +10,10 @@ redirect, headers unredirected, at most 8 MiB), whether the tree of HEAD in the 
 of main, which is trusted) has a valid signed pass, and writes the answer as JSON for sdlc-nightly.py compare:
 {"repo", "tree", "signed_pass", "attestation": {"id", "scope", "signer", "agent", "work_items", "finished_at"} or null,
 "problems"}. The pinned keys come only from the file SDLC_PINNED_SIGNERS_FILE names. It needs SDLC_REPO, SDLC_COCKPIT
-and the job's ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN. Like the verifier's own main, it
-first refuses (exit 2) when a variable that finds code, config or trust, or the temp dir, leads into the runners' shared
-/cache mount (the verifier's env_guard). Every failure to verify is "no
+and the job's ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN. Like the verifier's own main, before any
+token request or network call it exits 2 when a variable that finds code, config or trust, or the temp dir, leads into
+the runners' shared /cache mount (the verifier's env_guard), or when SDLC_COCKPIT is unset or is not the pinned
+tracker (the verifier's cockpit_url: its sha256 must be the vendored COCKPIT_SHA256). Every failure to verify is "no
 signed pass" with the reason (exit 0, the verdict is written); it exits 2 when it was called wrongly or cannot write
 the verdict, and never prints a token.
 """
@@ -46,10 +47,13 @@ def git(*arguments):
 def verdict(environ):
     """The signed-pass verdict for the tree of HEAD in the current folder."""
     v = load()
-    v.env_guard()  # as the verifier's own main: exit 2 when a variable or the temp dir leads into /cache
-    cockpit, repo = environ.get("SDLC_COCKPIT", ""), environ.get("SDLC_REPO", "")
-    if not cockpit or not repo:
-        raise v.Refused("SDLC_COCKPIT and SDLC_REPO must be set")
+    # As the verifier's own main, before any token request or network call: exit 2 when a variable or the temp dir
+    # leads into /cache (env_guard), or when SDLC_COCKPIT is unset or is not the pinned tracker (cockpit_url checks
+    # its sha256 against the vendored COCKPIT_SHA256).
+    v.env_guard()
+    cockpit, repo = v.cockpit_url(), environ.get("SDLC_REPO", "")
+    if not repo:
+        raise v.Refused("SDLC_REPO must be set")
     tree = git("rev-parse", "HEAD^{tree}").decode().strip()
     report = {"repo": repo, "tree": tree, "signed_pass": False, "attestation": None, "problems": []}
     try:
@@ -77,8 +81,8 @@ def verdict(environ):
     return report
 
 
-def main(argv, environ=None):
-    environ = os.environ if environ is None else environ
+def main(argv):
+    environ = os.environ
     if len(argv) != 3 or argv[0] != "verdict" or argv[1] != "--report":
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

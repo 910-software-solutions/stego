@@ -320,6 +320,11 @@ class Verify(unittest.TestCase):
         self.assertRaises(v.Refused, v.read_pinned, "{")
 
 
+def pin_tracker(env):
+    """Pins the test's stub tracker URL, as COCKPIT_SHA256 pins the real one."""
+    return mock.patch.object(v, "COCKPIT_SHA256", hashlib.sha256(env["SDLC_COCKPIT"].encode()).hexdigest())
+
+
 class Main(unittest.TestCase):
     """main() against a local stand-in for GitHub's API, the OIDC endpoint and Cockpit."""
 
@@ -356,7 +361,7 @@ class Main(unittest.TestCase):
                "GITHUB_TOKEN": "gh-token", "SDLC_TEST_ALLOW_HTTP": "1",
                "ACTIONS_ID_TOKEN_REQUEST_URL": base + "/oidc?v=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token"}
         out = io.StringIO()
-        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), pin_tracker(env):
             code = v.main()
         return code, out.getvalue(), seen
 
@@ -418,11 +423,36 @@ class Main(unittest.TestCase):
         env = {"SDLC_REPO": REPO, "SDLC_SHA": "9" * 40, "SDLC_COCKPIT": base + "/cockpit", "GITHUB_API_URL": base + "/gh",
                "GITHUB_TOKEN": "gh-token", "SDLC_PINNED_SIGNERS_FILE": REPO_PINS,
                "ACTIONS_ID_TOKEN_REQUEST_URL": base + "/oidc?v=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token"}
-        with mock.patch.dict(os.environ, env, clear=True):
+        with mock.patch.dict(os.environ, env, clear=True), pin_tracker(env):
             with self.assertRaises(v.Refused) as e:
                 v.main()
         self.assertIn("no signer keys are pinned yet", str(e.exception))
         self.assertEqual(seen, [])
+
+    def test_another_tracker_exits_2_before_any_request(self):
+        # Review dotgithub-4 S1: a repo-level SDLC_COCKPIT can't point the verifier, or its token, elsewhere.
+        good = pins()
+        for url in ("{base}/cockpit", "https://cockpit.example", "{base}/cockpit/"):
+            with self.subTest(url=url):
+                base, seen = self.serve(self.routes([envelope(statement())]))
+                out = io.StringIO()
+                env = {"SDLC_PINNED_SIGNERS_FILE": self.pins_file(good), "SDLC_REPO": REPO, "SDLC_SHA": "9" * 40,
+                       "SDLC_COCKPIT": url.format(base=base), "GITHUB_API_URL": base + "/gh", "GITHUB_TOKEN": "gh-token",
+                       "SDLC_TEST_ALLOW_HTTP": "1", "ACTIONS_ID_TOKEN_REQUEST_URL": base + "/oidc?v=1",
+                       "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token"}
+                with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), \
+                        mock.patch.object(v, "COCKPIT_SHA256", hashlib.sha256(b"https://cockpit.example.org").hexdigest()), \
+                        self.assertRaises(SystemExit) as e:
+                    v.main()
+                self.assertEqual(e.exception.code, 2)
+                self.assertEqual(out.getvalue().strip(), "::error::SDLC_COCKPIT is not the pinned tracker (its sha256 is not COCKPIT_SHA256)")
+                self.assertEqual(seen, [])
+
+    def test_the_pinned_tracker_digest(self):
+        self.assertRegex(v.COCKPIT_SHA256, r"^[0-9a-f]{64}$")
+        with mock.patch.dict(os.environ, {"SDLC_COCKPIT": "https://cockpit.example"}), \
+                mock.patch.object(v, "COCKPIT_SHA256", hashlib.sha256(b"https://cockpit.example").hexdigest()):
+            self.assertEqual(v.cockpit_url(), "https://cockpit.example")
 
     def test_only_the_pinned_file_counts(self):
         # An SDLC_PINNED_SIGNERS variable naming good keys can't stand in for an empty file.
@@ -587,8 +617,15 @@ def symlink_into_cache(tmp):
     return link
 
 
+WORKFLOW = os.path.join(HERE, "sdlc-signed-pass.yml")
+# A repo may vendor sdlc/ without the workflow (or with a dangling sdlc-signed-pass.yml symlink):
+# the tests that read it then skip, saying why, instead of failing.
+needs_workflow = unittest.skipUnless(os.path.exists(WORKFLOW), "sdlc-signed-pass.yml is not next to this test "
+                                     "(sdlc/ vendored without the workflow): workflow checks skipped")
+
+
 def workflow():
-    return open(os.path.join(HERE, "sdlc-signed-pass.yml")).read()
+    return open(WORKFLOW).read()
 
 
 def run_steps():
@@ -649,6 +686,7 @@ class Runner(unittest.TestCase):
 
     # 1. What the guard checks
 
+    @needs_workflow
     def test_guards_cover_the_same_variables(self):
         self.assertTrue(REQUIRED_GUARDED <= set(v.GUARDED_VARS), REQUIRED_GUARDED - set(v.GUARDED_VARS))
         for b in run_blocks():
@@ -663,6 +701,7 @@ class Runner(unittest.TestCase):
         src = open(os.path.join(HERE, "verify_signed_pass.py")).read()
         self.assertNotIn('["openssl"', src)
 
+    @needs_workflow
     def test_workflow_guard_runs_first_in_every_job(self):
         steps = run_steps()
         self.assertEqual(len(steps), 2)
@@ -718,6 +757,7 @@ class Runner(unittest.TestCase):
 
     # 3. The temp dir
 
+    @needs_workflow
     def test_workflow_temp_dir_is_runner_temp_checked(self):
         for i, (shell, b) in enumerate(run_steps()):
             script = guard_script(b)
@@ -754,6 +794,7 @@ class Runner(unittest.TestCase):
 
     # 4. Absolute paths
 
+    @needs_workflow
     def test_every_tool_by_absolute_path(self):
         steps = run_steps()
         self.assertEqual(len(steps), 2)
@@ -771,11 +812,51 @@ class Runner(unittest.TestCase):
 
     # 5. Docs: publish-settings can fail (the guard, a missing tool)
 
+    @needs_workflow
     def test_publish_settings_is_not_said_never_to_fail(self):
-        readme = open(os.path.join(HERE, "README.md")).read()
-        for name, text in (("workflow", workflow()), ("README", readme)):
-            self.assertNotRegex(text, r"Never\s+(#\s*)?fails", name)
+        self.assertNotRegex(workflow(), r"Never\s+(#\s*)?fails")
         self.assertIn("guard (exit 2)", workflow())
+
+    @unittest.skipUnless(os.path.exists(os.path.join(HERE, "README.md")), "README.md is not next to this test")
+    def test_readme_does_not_say_publish_settings_never_fails(self):
+        self.assertNotRegex(open(os.path.join(HERE, "README.md")).read(), r"Never\s+(#\s*)?fails")
+
+
+class NoHost(unittest.TestCase):
+    """The shipped files name no host: SDLC_COCKPIT comes from the Actions variable `vars.SDLC_COCKPIT`
+    (org, or repo for a personal account), so a public vendor such as Lathe carries no domain."""
+    # Built from parts so this file doesn't contain it either.
+    HOST = "jsk" + "sell"
+    ENV_LINE = "          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}"
+
+    def shipped(self):
+        """Every file under sdlc/ (this directory) and, when it is there, the repo's .github/."""
+        roots = [HERE] + [d for d in (os.path.join(os.path.dirname(HERE), ".github"),) if os.path.isdir(d)]
+        for root in roots:
+            for dirpath, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if d != "__pycache__"]
+                for f in files:
+                    path = os.path.join(dirpath, f)
+                    if os.path.exists(path):  # a dangling symlink is not shipped content
+                        yield path
+
+    def test_no_shipped_file_names_the_host(self):
+        paths = list(self.shipped())
+        self.assertIn(os.path.join(HERE, "verify_signed_pass.py"), paths)
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertNotIn(self.HOST, open(path, "rb").read().decode("utf-8", "replace").lower())
+
+    @unittest.skipUnless(os.path.exists(os.path.join(HERE, "sdlc-signed-pass.template.yml")),
+                         "sdlc-signed-pass.template.yml is not next to this test (vendored without it)")
+    def test_template_takes_the_url_from_the_actions_variable(self):
+        lines = [l for l in open(os.path.join(HERE, "sdlc-signed-pass.template.yml")).read().splitlines()
+                 if "SDLC_COCKPIT:" in l]
+        self.assertEqual(lines, [self.ENV_LINE] * 2)
+
+    @needs_workflow
+    def test_workflow_takes_the_url_from_the_actions_variable(self):
+        self.assertEqual([l for l in workflow().splitlines() if "SDLC_COCKPIT:" in l], [self.ENV_LINE] * 2)
 
 
 if __name__ == "__main__":
