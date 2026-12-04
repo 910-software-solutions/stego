@@ -418,7 +418,9 @@ func (e *env) entities() {
 	must(err)
 	// The same table as an entity whose rows go under their order, which the generated Parent reads.
 	reservationSpec.Name = "ReservationUnderOrder"
-	reservationSpec.Parent = []Reference[reservation]{{Entity: "Order", ResourceType: "order",
+	// The read permission of Order, which a command decides when it reads a row with no lock (ST-SUP-RP10-LC13), as
+	// the generated Parent names it.
+	reservationSpec.Parent = []Reference[reservation]{{Entity: "Order", ResourceType: "order", ReadPermission: "view",
 		ID: func(v reservation) string { return v.OrderID }}}
 	reservationSpec.LockAtMost = 3
 	e.underOrder, err = NewEntity(reservationSpec)

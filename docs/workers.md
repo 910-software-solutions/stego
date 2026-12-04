@@ -8,6 +8,9 @@ its own relation on the tenant resource. The schema of the service gives the
 type `tenant` one relation `worker_<worker name in snake case>` of the subject
 type `service_account` for each declared worker (ST-SUP-RC35-OC13).
 
+A worker fill can stage an effect for a value of an entity in its `reads`,
+which its own permission decided; a command fill cannot (ST-SUP-RP10-LC53).
+
 ## Who writes the tuples
 
 - Provision writes the tuple of each declared worker in the new tenant.

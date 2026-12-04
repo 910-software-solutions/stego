@@ -592,8 +592,8 @@ const Timeout = 30 * time.Second
 // pg_temp, so no temporary object stands in for a catalog object. It gives a *Mismatch that names each table,
 // column, constraint, index, policy and trigger of the manifest that the database does not hold as the manifest
 // states it, and each rule, extra permissive policy and extra trigger that it does not allow (ST-SUP-RC01-OC12). It reads only the catalog, so the runtime
-// role of the service can run it, and it writes nothing. An invalid manifest, or a catalog it cannot read, is an
-// error too, so the caller fails closed.
+// role of the service can run it, and it writes nothing. An invalid manifest, a database whose server encoding is not
+// UTF8 (ErrEncoding), or a catalog it cannot read, is an error too, so the caller fails closed.
 // Beginner is a database or one connection of it, on which Check opens its transaction: the main pool of the
 // runtime role at the start of a service, or the one connection of the migration job.
 type Beginner interface {
@@ -633,6 +633,27 @@ func CheckCatalog(ctx context.Context, db Beginner, m Manifest, job Job) error {
 	return check(ctx, db, m, &job)
 }
 
+// ErrEncoding is the refusal of a database whose server encoding is not UTF8: STEGO and the services that it generates
+// take text as Unicode, such as the upper bound of a prefix match, pg_catalog.chr(1114111), which a database of the
+// encoding SQL_ASCII refuses with "requested character too large for encoding" (erp-demo#133).
+var ErrEncoding = errors.New("manifest: the database does not have the server encoding UTF8")
+
+// checkEncoding refuses a database whose server encoding is not UTF8 (ErrEncoding), with an error that names the
+// encoding and how to make a UTF8 database. It is a refusal, not a fault of the manifest: no migration and no
+// backfill makes the encoding of a database other.
+func checkEncoding(ctx context.Context, tx *sql.Tx) error {
+	var encoding string
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('server_encoding')").Scan(&encoding); err != nil {
+		return fmt.Errorf("manifest: read the server encoding: %w", err)
+	}
+	if encoding != "UTF8" {
+		return fmt.Errorf("%w: it has the encoding %s. Make the database again with the encoding UTF8, such as "+
+			"CREATE DATABASE <name> ENCODING 'UTF8' TEMPLATE template0, or initdb --encoding=UTF8 for a new server, and run the migration Job on it",
+			ErrEncoding, encoding)
+	}
+	return nil
+}
+
 // check is Check when job is nil, with the checks of its session, and CheckCatalog for job when it is not.
 func check(ctx context.Context, db Beginner, m Manifest, job *Job) (err error) {
 	if db == nil {
@@ -655,6 +676,9 @@ func check(ctx context.Context, db Beginner, m Manifest, job *Job) (err error) {
 	}
 	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog, pg_temp"); err != nil {
 		return fmt.Errorf("manifest: read the catalog: %w", err)
+	}
+	if err := checkEncoding(ctx, tx); err != nil {
+		return err
 	}
 	var faults []string
 	if job != nil && job.RuntimeRole != "" {

@@ -86,6 +86,11 @@ var partsClassifiedFor = map[string]string{
 	// the step authorization_index of service.Migrate, which reads AuthzSchema, a field that the job already reads:
 	// Parts and WorkerParts are those of v0.234.0, and no field of partsNotRead or workerPartsNotRead is read.
 	"v0.235.0": "h1:mjKnrcBHl+C1J6xrygt7wPh5cVfFleRYe65GOmXcq8o=",
+	// v0.236.0 (follow-up run 20) is v0.235.0 with a change of the command package (the read of a child decides the
+	// read permission of its parent), the refusal text of checkDigests in New, and the refusal of a database whose server
+	// encoding is not UTF8 in manifest.Check and CheckCatalog, which reads no field of Parts: Parts and WorkerParts are
+	// those of v0.235.0.
+	"v0.236.0": "h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

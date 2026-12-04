@@ -472,6 +472,11 @@ kubectl rollout status -n <namespace> deployment/<service>
 A database whose ledger holds the migration of the release, but that does not hold the schema manifest, still
 starts, with an alert for each fault. The migration Job refuses such a database.
 
+A database whose server encoding is not UTF8, such as SQL_ASCII, does not start, and the migration Job refuses
+it: the error names the encoding (`manifest.ErrEncoding`, from runtime v0.236.0). STEGO reads and writes text as
+Unicode. Make the database with `CREATE DATABASE <name> ENCODING 'UTF8' TEMPLATE template0`, or the server with
+`initdb --encoding=UTF8`.
+
 ### In local tests
 
 The local tests run the migrate mode directly against the local PostgreSQL stand-in, with no pod, and prove the
