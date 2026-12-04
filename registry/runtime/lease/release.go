@@ -226,11 +226,19 @@ func (b *Beat) returned() bool {
 	}
 }
 
+// releaseCancels is how many intervals after its limit a call that the server has not answered sends cancel
+// requests before it closes its socket: ReleaseWindow less one, so the reports stall at most one window on a
+// connection that is dead, as a half-open one after a failover, and leave at most one backend behind each
+// ReleaseWindow intervals while the database stalls (security review sec-108, M1).
+const releaseCancels = ReleaseWindow - 1
+
 // do runs run as one call of the reports, on one connection of the pool, and waits for it at most limit. The call
 // gets the catalog state made and gives it back. At the limit do returns errCallLimit, and the call asks the server
 // to cancel its statement, again each interval, and keeps the connection until the server answers, so no backend of
-// the call is left behind a closed connection. While the last call has not returned, do starts no call and gives
-// errInFlight. The caller is the one goroutine of the reports at a time: the start, then run, then Stop.
+// the call is left behind a closed connection; when the server has not answered releaseCancels intervals after the
+// limit, the call closes its socket, or stops its wait for a connection, and ends. While the last call has not
+// returned, do starts no call and gives errInFlight. The caller is the one goroutine of the reports at a time: the
+// start, then run, then Stop.
 func (b *Beat) do(parent context.Context, limit time.Duration, run func(ctx context.Context, conn *sql.Conn, made bool) (bool, error)) (bool, error) {
 	if !b.returned() {
 		return b.made, errInFlight
@@ -249,56 +257,108 @@ func (b *Beat) do(parent context.Context, limit time.Duration, run func(ctx cont
 	}
 }
 
-// calling is the goroutine of the call c: it takes one connection of the pool and runs run, both with a context that
-// never ends, and gives the connection back when the server answered; the pool closes the connection of a call that
-// passed its limit. After the limit it sends the server a cancel request for the connection, again each interval, until run
-// returns.
+// callSession is the session of a call as its watch (watchCall) sees it: the cancel request and the close of its
+// socket once the call has its connection, and whether the watch gave the call up.
+type callSession struct {
+	mu          sync.Mutex
+	cancel      func(ctx context.Context) error
+	closeSocket func() error
+	abandoned   bool
+}
+
+// set gives the session its connection's functions, and false when the watch gave the call up already.
+func (s *callSession) set(cancel func(ctx context.Context) error, closeSocket func() error) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel, s.closeSocket = cancel, closeSocket
+	return !s.abandoned
+}
+
+// calling is the goroutine of the call c: it takes one connection of the pool and runs run, with a context that ends
+// only when the call is given up, and gives the connection back when the server answered. Its watch (watchCall) sends
+// the cancel requests after the limit and gives the call up after releaseCancels more intervals. The goroutine waits
+// for the watch before it gives the connection back, and the pool closes the connection of a call that passed its
+// limit, so no cancel request of the call reaches a later statement on that backend (security review sec-108, L1).
 func (b *Beat) calling(ctx context.Context, c *beatCall, made bool, run func(ctx context.Context, conn *sql.Conn, made bool) (bool, error)) {
 	defer close(c.done)
 	c.made = made
-	// The wait for a connection has no limit either: the pool checks an idle connection with a ping before it gives
-	// it, and a ping left at a limit closes that connection and leaves its backend behind, as a call would.
-	conn, err := b.db.Conn(ctx)
+	// The wait for a connection ends only when the call is given up: the pool checks an idle connection with a ping
+	// before it gives it, and a ping left at a limit closes that connection and leaves its backend behind, as a call
+	// would.
+	take, giveUp := context.WithCancel(ctx)
+	defer giveUp()
+	session := &callSession{}
+	returned, watched := make(chan struct{}), make(chan bool, 1)
+	go func() { watched <- b.watchCall(c, session, returned, giveUp) }()
+	conn, err := b.db.Conn(take)
 	if err != nil {
+		close(returned)
+		<-watched
 		c.err = err
 		return
 	}
 	defer conn.Close()
-	returned := make(chan struct{})
-	go b.cancelAfterLimit(c, pgconn.Canceler(conn), returned)
+	if !session.set(pgconn.Canceler(conn)) {
+		close(returned)
+		<-watched
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		c.err = errCallLimit
+		return
+	}
 	c.made, c.err = run(ctx, conn, made)
 	close(returned)
+	sent := <-watched
 	select {
 	case <-c.limit:
+		sent = true
+	default:
+	}
+	if sent {
 		// A cancel request of this call can still reach its backend and would cancel a later statement there: the
 		// pool closes the connection, whose backend has answered and so ends.
 		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-	default:
 	}
 }
 
-// cancelAfterLimit sends the server a cancel request through cancel (pgconn.Canceler) once the call c passed its
-// limit, and again each interval, until the call returned. A cancel request opens no session, so it counts against no
-// connection limit; one that arrives between two statements of the call cancels nothing, and the next one cancels the
-// later statement.
-func (b *Beat) cancelAfterLimit(c *beatCall, cancel func(ctx context.Context) error, returned <-chan struct{}) {
+// watchCall watches the call c until it returned: once the call passed its limit it sends the server a cancel
+// request through the session, again each interval; when the server has not answered releaseCancels intervals after
+// the limit, it stops the wait for a connection (giveUp) and closes the socket of the session, which ends the call
+// with an error. It reports whether it sent a cancel request or closed the socket. A cancel request opens no session,
+// so it counts against no connection limit; one that arrives between two statements of the call cancels nothing, and
+// the next one cancels the later statement.
+func (b *Beat) watchCall(c *beatCall, session *callSession, returned <-chan struct{}, giveUp context.CancelFunc) bool {
 	select {
 	case <-returned:
-		return
+		return false
 	case <-c.limit:
 	}
-	if cancel == nil {
-		return
-	}
+	sent := false
 	ticker := time.NewTicker(b.every)
 	defer ticker.Stop()
-	for {
-		ctx, done := context.WithTimeout(context.Background(), b.every)
-		_ = cancel(ctx)
-		done()
+	for n := 0; ; n++ {
+		if n >= releaseCancels {
+			session.mu.Lock()
+			session.abandoned = true
+			closeSocket := session.closeSocket
+			session.mu.Unlock()
+			giveUp()
+			if closeSocket != nil {
+				_ = closeSocket()
+			}
+			return true
+		}
+		session.mu.Lock()
+		cancel := session.cancel
+		session.mu.Unlock()
+		if cancel != nil {
+			ctx, done := context.WithTimeout(context.Background(), b.every)
+			_ = cancel(ctx)
+			done()
+			sent = true
+		}
 		select {
 		case <-returned:
-			return
+			return sent
 		case <-ticker.C:
 		}
 	}

@@ -1931,8 +1931,14 @@ connections of the runtime role.
   at most one connection of the pool. A report that the database does not
   answer within one interval (10 s) sends the server a cancel request, again
   each interval, and keeps its connection until the server answers; then the
-  pool closes that connection. A report that is due while the last one has not
-  returned is skipped and counts as failed (`lease.release_report.failed`).
+  pool closes that connection. When the server has not answered two intervals
+  after that limit, as on a half-open connection after a failover, the report
+  closes the socket and the next report opens a new connection, so a stall
+  leaves at most one backend behind each 30 s. A report that is due while the
+  last one has not returned is skipped and counts as failed
+  (`lease.release_report.failed`). The release reports have no server-side time
+  limit: the cancel requests of the client and the lock timeout of 1 s of
+  `release_beat` bound them, and `release_beat` is the same SQL as before.
   Before, the report left its call at 10 s and the next report opened a new
   connection, so a stall of the database took one connection of each process
   every 10 s until the role had none left (SQLSTATE 53300).

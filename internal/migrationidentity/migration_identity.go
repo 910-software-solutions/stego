@@ -73,7 +73,7 @@ var partsClassifiedFor = map[string]string{
 	// v0.227.0 (ST-SUP-Q257) changes only the command package (CommandSpec.Reads): service.Migrate, Parts and
 	// WorkerParts are those of v0.226.0.
 	"v0.227.0": "h1:UrRjHadzZ6lqUzTbHM86ynGc9AtOxjdQ2AVGyrBmLGw=",
-	// v0.228.0 (production hotfix of 2026-12-04) changes only the lease package (Beat, Periodic): service.Migrate,
+	// v0.228.0 (production hotfix of 2026-12-04) changes only the lease package (Beat, Periodic) and adds pgconn.Canceler: service.Migrate,
 	// Parts and WorkerParts are those of v0.227.0.
 	"v0.228.0": "h1:Na2IaA71KvwnnfTHC7CmeJlSokugwGyuvV3Ag4FLraU=",
 }
