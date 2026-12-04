@@ -1921,28 +1921,6 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
-### Release notes for runtime v0.228.0
-
-Runtime v0.228.0 holds each change of runtime v0.227.0 too. It fixes the
-production outage of 2026-12-04, in which a stalled database took all the
-connections of the runtime role.
-
-- The release report of a process (`lease.StartBeat`, ST-SUP-RP09-LC14) holds
-  at most one connection of the pool. A report that the database does not
-  answer within one interval (10 s) sends the server a cancel request, again
-  each interval, and keeps its connection until the server answers; then the
-  pool closes that connection. A report that is due while the last one has not
-  returned is skipped and counts as failed (`lease.release_report.failed`).
-  Before, the report left its call at 10 s and the next report opened a new
-  connection, so a stall of the database took one connection of each process
-  every 10 s until the role had none left (SQLSTATE 53300).
-- A periodic job of the controller (`lease.Periodic`, ST-SUP-RP09-LC13) whose
-  run failed runs again after 5 s, a wait that doubles with each failed run in
-  a row, at most its interval (`lease.DefaultFailRetry`, new field
-  `PeriodicConfig.FailRetry`). A failed run still makes the controller not
-  ready until a run succeeds, but that is now seconds after the cause ends, not
-  one interval later (decision ST-SUP-Q258 (a)).
-
 ### Release notes for runtime v0.227.0
 
 Runtime v0.227.0 holds each change of runtime v0.226.0 too.

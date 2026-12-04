@@ -6,7 +6,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: user-management-migrate-7e16f3abc7
+  name: user-management-migrate-d8ae3733e5
 spec:
   template:
     spec:
