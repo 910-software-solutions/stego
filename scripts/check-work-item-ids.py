@@ -18,7 +18,8 @@ repository:
   trailer is required (contract section "Transition and merge commits");
 - a merge commit that brings main into a work branch is exempt only when both hold (tightened 7:00 AM ET, 4 Dec):
   the commit has 2+ parents and a non-first parent is reachable from main; and its tree equals git's own clean merge
-  of its parents (git merge-tree --write-tree <p1> <p2> succeeds and prints the same tree). A merge that resolved
+  of its parents (git merge-tree --write-tree <p1> <p2>, with the attributes of the empty tree, succeeds and prints
+  the same tree). A merge that resolved
   conflicts or carries any extra change is not exempt and needs the id like any other commit. git merge-tree takes
   two parents, so a merge of three or more parents is never exempt. The commits that a merge brings in from a branch
   other than main are in base..head and are checked like the others;
@@ -54,6 +55,7 @@ SUBJECT_MODES = ("accept", "refuse")
 BRANCH = re.compile(r"wi/" + ID.pattern + r"|conveyor-build/batch-[0-9]+|conveyor/batch-[0-9]+")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 FIELDS = 5
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
 class Unusable(Exception):
@@ -65,11 +67,12 @@ def shown(text):
     return CONTROL.sub(lambda match: f"\\x{ord(match.group()):02x}", text)
 
 
-def run(repo, arguments, codes=(0,)):
+def run(repo, arguments, codes=(0,), env=None):
     """The result of git with the arguments, when its exit code is one of codes."""
     try:
         result = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=60)
+                                encoding="utf-8", errors="replace", timeout=60,
+                                env=None if env is None else {**os.environ, **env})
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Unusable(f"git {' '.join(arguments)} failed: {error}") from None
     if result.returncode not in codes:
@@ -94,8 +97,11 @@ def reachable(repo, commit, main):
 
 
 def clean_merge(repo, tree, parents):
-    """Tells if tree is exactly git's own merge of the two parents, with no conflict."""
-    result = run(repo, ["merge-tree", "--write-tree", "--no-messages", parents[0], parents[1]], (0, 1))
+    """Tells if tree is exactly git's own merge of the two parents, with no conflict. git reads the attributes from
+    the empty tree, so the branch's own .gitattributes (merge=union, for one) cannot make a conflicting merge look
+    clean (commit contract, 7:25 AM ET, 4 Dec)."""
+    result = run(repo, ["--attr-source=" + EMPTY_TREE, "merge-tree", "--write-tree", "--no-messages", parents[0],
+                        parents[1]], (0, 1), {"GIT_ATTR_SOURCE": EMPTY_TREE})
     return result.returncode == 0 and result.stdout.split("\n", 1)[0].strip() == tree
 
 
