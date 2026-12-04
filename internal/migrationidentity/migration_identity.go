@@ -79,6 +79,9 @@ var partsClassifiedFor = map[string]string{
 	// v0.231.0 is v0.228.0 with the cancel request in the leaf package pgconn/cancel (CI of PR #108): service.Migrate,
 	// Parts and WorkerParts are those of v0.227.0.
 	"v0.231.0": "h1:0tN/w/dMCQqGThwsCRUN9TwfLos14Ow6wnRzfANJTP4=",
+	// v0.234.0 is v0.231.0 with pgconn.Canceler back as a forwarder to pgconn/cancel (CI of PR #108): service.Migrate,
+	// Parts and WorkerParts are those of v0.227.0.
+	"v0.234.0": "h1:8hPl50tBgIfDjk3br3nZWZtGFrmBSEOAua2D3T9km1g=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
