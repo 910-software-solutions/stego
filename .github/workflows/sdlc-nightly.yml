@@ -29,8 +29,6 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-env:
-  COCKPIT: https://cockpit.jsksell.com
 
 jobs:
   plan:
@@ -48,7 +46,7 @@ jobs:
       - id: checks
         # work-item-ids checks a change's commits and branch; main has no change, and the first-parent check below
         # covers every commit of main.
-        run: python3 -B scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids --github-output "$GITHUB_OUTPUT"
+        run: /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids --github-output "$GITHUB_OUTPUT"
 
   check:
     name: check (${{ matrix.check }})
@@ -95,7 +93,7 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
           DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-        run: python3 -B scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
+        run: /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -153,19 +151,19 @@ jobs:
       - name: Every first-parent commit in the window has a valid signed pass
         env:
           SDLC_REPO: ${{ github.repository }}
-          SDLC_COCKPIT: https://cockpit.jsksell.com
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
           SDLC_PINNED_SIGNERS_FILE: scripts/sdlc/signers.pinned.json
           SDLC_SINCE_SHA: ${{ steps.since.outputs.sha }}
           SDLC_REF: ${{ github.sha }}
-        run: python3 -I scripts/sdlc/first_parent_drift.py
+        run: /usr/bin/python3 -I scripts/sdlc/first_parent_drift.py
       - name: Compare the full run with the signed pass of main's tree
         if: ${{ !cancelled() }}
         env:
           SDLC_REPO: ${{ github.repository }}
-          SDLC_COCKPIT: https://cockpit.jsksell.com
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
           SDLC_PINNED_SIGNERS_FILE: scripts/sdlc/signers.pinned.json
         run: |
           mkdir -p "$RUNNER_TEMP/results"
-          python3 -I scripts/sdlc-signed-pass.py verdict --report "$RUNNER_TEMP/signed.json"
-          python3 -B scripts/sdlc-nightly.py compare --settings sdlc.yaml --exclude work-item-ids --results "$RUNNER_TEMP/results" \
+          /usr/bin/python3 -I scripts/sdlc-signed-pass.py verdict --report "$RUNNER_TEMP/signed.json"
+          /usr/bin/python3 -I scripts/sdlc-nightly.py compare --settings sdlc.yaml --exclude work-item-ids --results "$RUNNER_TEMP/results" \
             --signed "$RUNNER_TEMP/signed.json" --commit "$COMMIT" --summary "$GITHUB_STEP_SUMMARY"

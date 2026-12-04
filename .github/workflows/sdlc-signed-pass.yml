@@ -32,8 +32,6 @@ concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-env:
-  COCKPIT: https://cockpit.jsksell.com
 
 jobs:
   signed-pass:
@@ -81,12 +79,12 @@ jobs:
         env:
           SDLC_REPO: ${{ github.repository }}
           SDLC_SHA: ${{ github.event.pull_request.head.sha }}
-          SDLC_COCKPIT: https://cockpit.jsksell.com
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
           SDLC_PINNED_SIGNERS_FILE: trusted/scripts/sdlc/signers.pinned.json
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           echo "Verifier and keys: $DEFAULT_BRANCH at $(git -C trusted rev-parse HEAD)"
-          python3 -I trusted/scripts/sdlc/verify_signed_pass.py
+          /usr/bin/python3 -I trusted/scripts/sdlc/verify_signed_pass.py
       - name: Check that every commit names its work item
         if: success() || failure()
-        run: python3 -I trusted/scripts/check-work-item-ids.py --repo change --base "$BASE" --head "$HEAD" --branch "$HEAD_REF"
+        run: /usr/bin/python3 -I trusted/scripts/check-work-item-ids.py --repo change --base "$BASE" --head "$HEAD" --branch "$HEAD_REF"

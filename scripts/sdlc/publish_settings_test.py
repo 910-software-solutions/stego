@@ -8,6 +8,7 @@ import sys
 import threading
 import unittest
 import urllib.error
+import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -126,6 +127,58 @@ class Fetch(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out):
             self.assertEqual(p.main(), 0)
         self.assertIn("::warning::", out.getvalue())
+
+    def test_auth_headers_are_unredirected(self):
+        # Redirects are refused, but the header must not be one a redirect could carry:
+        # urllib copies only req.headers to the next request, never unredirected_hdrs.
+        cap = Capture(lambda: EndlessAnswer(self))
+        with mock.patch.object(p, "OPENER", cap), mock.patch.object(p, "MAX_BODY", 16), self.assertRaises(p.Refused):
+            p.request("https://cockpit.example/x", {"Authorization": "Bearer secret"})
+        req = cap.reqs[0]
+        self.assertEqual(req.unredirected_hdrs.get("Authorization"), "Bearer secret")
+        self.assertNotIn("Authorization", req.headers)
+        nxt = urllib.request.HTTPRedirectHandler().redirect_request(req, None, 302, "Found", {}, "https://elsewhere.example/y")
+        self.assertNotIn("Authorization", dict(nxt.header_items()))
+        self.assertNotIn("Bearer secret", repr(nxt.header_items()))
+
+    def test_an_endless_body_is_refused_without_reading_it_all(self):
+        answer = EndlessAnswer(self)
+        with mock.patch.object(p, "OPENER", Capture(lambda: answer)), self.assertRaises(p.Refused) as e:
+            p.request("https://cockpit.example/x")
+        self.assertIn("over 8 MiB", str(e.exception))
+        self.assertLessEqual(answer.given, p.MAX_BODY + 1)
+
+
+class EndlessAnswer:
+    """A 200 whose body never ends: read(n) gives n bytes; an unbounded read() fails the test."""
+
+    status = 200
+
+    def __init__(self, test):
+        self.test, self.given = test, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            self.test.fail("read() without a bound reads the whole answer")
+        self.given += n
+        return b"x" * n
+
+
+class Capture:
+    """An opener that keeps the Request it was given and answers with answer()."""
+
+    def __init__(self, answer):
+        self.answer, self.reqs = answer, []
+
+    def open(self, req, timeout=None):
+        self.reqs.append(req)
+        return self.answer()
 
 
 class NoCockpit(unittest.TestCase):

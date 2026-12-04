@@ -15,6 +15,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -308,6 +309,9 @@ class Verify(unittest.TestCase):
     def test_malformed_pinned_list(self):
         for bad in ({"keys": {"openbao:transit/other:v1": GATEWAY.pem}}, {"keys": {GW: "not a key"}}, {"keys": {GW: 7}},
                     {"keys": {GW: {"public_key_pem": GATEWAY.pem, "revoked": "no"}}},
+                    {"keys": {GW: {"public_key_pem": GATEWAY.pem, "revoked": 1}}},
+                    {"keys": {GW: {"public_key_pem": GATEWAY.pem, "revoked": 0}}},
+                    {"keys": {GW: {"public_key_pem": GATEWAY.pem, "revoke": True}}},
                     {"keys": {GW: {"public_key_pem": GATEWAY.pem, "valid_to": "soon"}}},
                     {"keys": [GATEWAY.pem]}, {"signers": pinned()["signers"]}, []):
             with self.subTest(str(bad)[:40]):
@@ -394,6 +398,16 @@ class Main(unittest.TestCase):
             with self.subTest(ref), self.assertRaises(v.Refused):
                 self.run_main(routes, pins(), SDLC_PUSH_REF=ref)
 
+    def test_unsigned_text_starts_no_workflow_command(self):
+        # A keyid from the unsigned envelope must not inject ::error:: or ::add-mask:: lines.
+        bad = envelope(statement(), keyid="x\n::add-mask::secret\r\n::error::forged")
+        code, out, _ = self.run_main(self.routes([bad]), pins())
+        self.assertEqual(code, 1)
+        self.assertIn("an unknown key id is not pinned", out)
+        self.assertNotIn("forged", out)
+        for line in out.splitlines():
+            self.assertTrue(line.startswith(("::notice::Not counted:", "::error::No valid signed pass")) or "::" not in line, line)
+
     def test_no_attestation(self):
         code, out, _ = self.run_main(self.routes([]), pins())
         self.assertEqual(code, 1)
@@ -477,6 +491,58 @@ class Main(unittest.TestCase):
         del routes["/cockpit/v1/sdlc/signers"]
         self.assertRaises(Exception, self.run_main, routes, pins())
 
+    def test_auth_headers_are_unredirected(self):
+        # Redirects are refused, but the header must not be one a redirect could carry:
+        # urllib copies only req.headers to the next request, never unredirected_hdrs.
+        cap = Capture(lambda: EndlessAnswer(self))
+        with mock.patch.object(v, "OPENER", cap), mock.patch.object(v, "MAX_BODY", 16), self.assertRaises(v.Refused):
+            v.fetch("https://cockpit.example/x", {"Authorization": "Bearer secret"})
+        req = cap.reqs[0]
+        self.assertEqual(req.unredirected_hdrs.get("Authorization"), "Bearer secret")
+        self.assertNotIn("Authorization", req.headers)
+        nxt = urllib.request.HTTPRedirectHandler().redirect_request(req, None, 302, "Found", {}, "https://elsewhere.example/y")
+        self.assertNotIn("Authorization", dict(nxt.header_items()))
+        self.assertNotIn("Bearer secret", repr(nxt.header_items()))
+
+    def test_an_endless_body_is_refused_without_reading_it_all(self):
+        answer = EndlessAnswer(self)
+        with mock.patch.object(v, "OPENER", Capture(lambda: answer)), self.assertRaises(v.Refused) as e:
+            v.fetch("https://cockpit.example/x")
+        self.assertIn("over 8 MiB", str(e.exception))
+        self.assertLessEqual(answer.given, v.MAX_BODY + 1)
+
+
+class EndlessAnswer:
+    """A 200 whose body never ends: read(n) gives n bytes; an unbounded read() fails the test."""
+
+    status = 200
+
+    def __init__(self, test):
+        self.test, self.given = test, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            self.test.fail("read() without a bound reads the whole answer")
+        self.given += n
+        return b"x" * n
+
+
+class Capture:
+    """An opener that keeps the Request it was given and answers with answer()."""
+
+    def __init__(self, answer):
+        self.answer, self.reqs = answer, []
+
+    def open(self, req, timeout=None):
+        self.reqs.append(req)
+        return self.answer()
+
 
 class NoCockpit(unittest.TestCase):
     """SDLC_COCKPIT has no default: unset or empty, the script says so and exits 2."""
@@ -489,6 +555,227 @@ class NoCockpit(unittest.TestCase):
                 r = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Every variable the review asked for (dotgithub-2 S1-S3); both guards must cover at least these.
+REQUIRED_GUARDED = {"PATH", "HOME", "PYTHONPATH", "TMPDIR", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV",
+                    "OPENSSL_CONF", "OPENSSL_MODULES", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+CLEAN = {"PATH": "/usr/bin:/bin", "HOME": "/home/runner"}
+SAMPLE = {"PATH": "/usr/bin:/cache/bin", "PYTHONPATH": "/usr/lib/py:/cache/py", "LD_LIBRARY_PATH": "/usr/lib:/cache/lib",
+          "LD_PRELOAD": "/usr/lib/x.so /cache/x.so"}
+
+
+def poisonings(link):
+    """(env, why) pairs every guard must refuse. `link` is a symlink whose target is under a /cache dir."""
+    out = [({k: SAMPLE.get(k, "/cache/x")}, f"{k} names /cache") for k in sorted(REQUIRED_GUARDED)]
+    out += [({k: SAMPLE.get(k, "/cache/x").replace("/cache/", link + "/")}, f"{k} symlink into /cache")
+            for k in sorted(REQUIRED_GUARDED)]
+    out += [({"PATH": "/usr/bin:/opt/x/cache/bin"}, "substring"), ({"PATH": ""}, "empty PATH"),
+            ({"PATH": "/usr/bin::/bin"}, "empty PATH entry"), ({"PATH": ":/usr/bin"}, "leading empty entry"),
+            ({"PATH": "/usr/bin:"}, "trailing empty entry"), ({"PATH": "/usr/bin:bin"}, "relative PATH entry"),
+            ({"PATH": "/usr/bin:."}, "dot PATH entry"), ({"LD_LIBRARY_PATH": "/usr/lib::/lib"}, "empty LD entry")]
+    return out
+
+
+def symlink_into_cache(tmp):
+    """A symlink whose own name has no /cache, pointing into a directory named cache."""
+    real = os.path.join(tmp, "real", "cache")
+    os.makedirs(os.path.join(real, "bin"))
+    link = os.path.join(tmp, "innocent")
+    os.symlink(real, link)
+    return link
+
+
+def workflow():
+    return open(os.path.join(HERE, "sdlc-signed-pass.yml")).read()
+
+
+def run_steps():
+    """Each job's (shell line, run: block dedented) from the generated workflow."""
+    steps, cur, shell = [], None, None
+    for line in workflow().splitlines():
+        if line.strip().startswith("shell:"):
+            shell = line.split("shell:", 1)[1].strip()
+        elif line.strip() == "run: |":
+            cur = []
+            steps.append((shell, cur))
+            shell = None
+        elif cur is not None:
+            if line and not line.startswith(" " * 10):
+                cur = None
+            else:
+                cur.append(line[10:])
+    return steps
+
+
+def run_blocks():
+    return [b for _, b in run_steps()]
+
+
+def shell_part(block):
+    """The block's shell lines before the first heredoc that is not shell (keys or Python)."""
+    end = next(i for i, l in enumerate(block) if "<<'SDLC_" in l)
+    return block[:end + 1]
+
+
+def guard_script(block):
+    """The block up to where it leaves the guard (the first line that writes or runs anything), plus a probe."""
+    end = next(i for i, l in enumerate(block) if l.startswith(("/usr/bin/cat ", "/usr/bin/python3 ")))
+    head = block[:end]
+    assert head[0] == "set -euo pipefail" and not any("python3" in l for l in head)
+    return "\n".join(head) + '\necho "guard-passed $(pwd -P) $TMPDIR"\n'
+
+
+class Runner(unittest.TestCase):
+    """The shared, writable /cache mount (infra, 4 Dec; review dotgithub-2 S1-S4): no tool is found on
+    PATH, and a guarded variable or temp dir that names /cache or resolves into it stops the job with exit 2."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["/usr/bin/rm", "-rf", self.tmp])
+        self.link = symlink_into_cache(self.tmp)
+        self.runner_temp = os.path.join(self.tmp, "runner-temp")
+        os.mkdir(self.runner_temp)
+
+    def bash(self, shell, script, env):
+        """Run the script the way Actions does: the step's shell line, {0} replaced by the script file."""
+        path = os.path.join(self.tmp, "step.sh")
+        with open(path, "w") as f:
+            f.write(script)
+        argv = shell.split()
+        return subprocess.run([path if a == "{0}" else a for a in argv], env=env, capture_output=True, text=True,
+                              timeout=30, cwd=self.tmp)
+
+    # 1. What the guard checks
+
+    def test_guards_cover_the_same_variables(self):
+        self.assertTrue(REQUIRED_GUARDED <= set(v.GUARDED_VARS), REQUIRED_GUARDED - set(v.GUARDED_VARS))
+        for b in run_blocks():
+            line = next(l for l in b if l.startswith("sdlc_vars="))
+            self.assertEqual(set(line.split("=", 1)[1].strip('"').split()), set(v.GUARDED_VARS))
+
+    def test_openssl_by_absolute_path(self):
+        self.assertEqual(v.OPENSSL, "/usr/bin/openssl")
+        with mock.patch.object(v.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertTrue(v.signature_ok("-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----", b"m", b"s"))
+        self.assertEqual(run.call_args.args[0][0], "/usr/bin/openssl")
+        src = open(os.path.join(HERE, "verify_signed_pass.py")).read()
+        self.assertNotIn('["openssl"', src)
+
+    def test_workflow_guard_runs_first_in_every_job(self):
+        steps = run_steps()
+        self.assertEqual(len(steps), 2)
+        clean = dict(CLEAN, RUNNER_TEMP=self.runner_temp)
+        for i, (shell, b) in enumerate(steps):
+            script = guard_script(b)
+            for env in (clean, dict(clean, PYTHONPATH="", LD_PRELOAD="", TMPDIR="/var/tmp")):
+                r = self.bash(shell, script, env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertRegex(r.stdout.strip(), r"^guard-passed \S+ \S+$")
+            for bad, why in poisonings(self.link):
+                with self.subTest(job=i, why=why, env=bad):
+                    r = self.bash(shell, script, dict(clean, **bad))
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertTrue(r.stdout.startswith("::error::"), r.stdout)
+                    self.assertNotIn("guard-passed", r.stdout)
+
+    def test_verifier_guard_exits_2_before_anything_else(self):
+        script = os.path.join(HERE, "verify_signed_pass.py")
+        # SDLC_COCKPIT is unset too: the guard must answer first.
+        base = dict(CLEAN, SDLC_REPO=REPO, SDLC_SHA="9" * 40, TMPDIR=self.runner_temp)
+        for bad, why in poisonings(self.link):
+            with self.subTest(why=why, env=bad):
+                r = subprocess.run(["/usr/bin/python3", "-I", script], env=dict(base, **bad), capture_output=True,
+                                   text=True, timeout=30, cwd=self.tmp)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertRegex(r.stdout.strip(), r"^::error::[A-Z_]+ .*; refusing to run$")
+        r = subprocess.run(["/usr/bin/python3", "-I", script], env=base, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
+
+    def test_env_guard(self):
+        for bad, why in poisonings(self.link):
+            out = io.StringIO()
+            with self.subTest(why=why, env=bad), mock.patch.dict(os.environ, bad), contextlib.redirect_stdout(out), \
+                    self.assertRaises(SystemExit) as e:
+                v.env_guard()
+            self.assertEqual(e.exception.code, 2)
+        ok = {"PATH": "/usr/bin", "HOME": "/home/runner", "PYTHONPATH": "", "LD_PRELOAD": "", "TMPDIR": self.runner_temp}
+        with mock.patch.dict(os.environ, ok), mock.patch.object(v.tempfile, "tempdir", None):
+            self.assertIsNone(v.env_guard())
+
+    # 2. How it compares paths: realpath, so a symlink is followed (the poisonings above include one per variable)
+
+    def test_env_problem_follows_symlinks_and_refuses_empty_or_relative_entries(self):
+        self.assertIn("resolves into", v.env_problem("PATH", "/usr/bin:" + self.link + "/bin"))
+        self.assertIn("resolves into", v.env_problem("OPENSSL_CONF", self.link + "/openssl.cnf"))
+        self.assertIn("empty entry", v.env_problem("PATH", "/usr/bin::/bin"))
+        self.assertIn("relative", v.env_problem("PATH", "/usr/bin:bin"))
+        self.assertEqual(v.env_problem("PATH", ""), "is empty")
+        self.assertIsNone(v.env_problem("PYTHONPATH", ""))
+        self.assertIsNone(v.env_problem("PATH", "/usr/local/bin:/usr/bin:/bin"))
+        self.assertIsNone(v.env_problem("HOME", "/home/runner/.cache/../x"))
+
+    # 3. The temp dir
+
+    def test_workflow_temp_dir_is_runner_temp_checked(self):
+        for i, (shell, b) in enumerate(run_steps()):
+            script = guard_script(b)
+            # An inherited TMPDIR is never used: the job's temp dir is under RUNNER_TEMP.
+            r = self.bash(shell, script, dict(CLEAN, RUNNER_TEMP=self.runner_temp, TMPDIR="/var/tmp"))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            _, pwd, tmpdir = r.stdout.split()
+            self.assertEqual(tmpdir, self.runner_temp)
+            self.assertEqual(os.path.dirname(pwd), os.path.realpath(self.runner_temp))
+            for env, why in ((dict(CLEAN), "RUNNER_TEMP unset"), (dict(CLEAN, RUNNER_TEMP=""), "RUNNER_TEMP empty"),
+                             (dict(CLEAN, RUNNER_TEMP=self.link), "RUNNER_TEMP symlink into /cache"),
+                             (dict(CLEAN, RUNNER_TEMP="tmp"), "RUNNER_TEMP relative")):
+                with self.subTest(job=i, why=why):
+                    r = self.bash(shell, script, env)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertNotIn("guard-passed", r.stdout)
+            # mktemp is checked once it has run, too.
+            self.assertTrue(any(l.startswith('case "$(pwd -P)" in *"/cache"*)') for l in b))
+            self.assertTrue(any(l == 'export TMPDIR="$RUNNER_TEMP"' for l in b))
+
+    def test_python_temp_dir_outside_cache(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "HOME": "/home/runner"}), \
+                mock.patch.object(v.tempfile, "gettempdir", return_value=self.link), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+            v.env_guard()
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("temp dir", out.getvalue())
+        with mock.patch.object(v.tempfile, "tempdir", self.link + "/bin"), \
+                mock.patch.object(v.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            with self.assertRaises(v.Refused):
+                v.signature_ok("-----BEGIN PUBLIC KEY-----\nAA==\n-----END PUBLIC KEY-----", b"m", b"s")
+        run.assert_not_called()
+
+    # 4. Absolute paths
+
+    def test_every_tool_by_absolute_path(self):
+        steps = run_steps()
+        self.assertEqual(len(steps), 2)
+        for shell, b in steps:
+            self.assertEqual(shell, "/usr/bin/bash --noprofile --norc -euo pipefail {0}")
+            calls = [l for l in b if "python3 -I -" in l]
+            self.assertEqual(len(calls), 1, b[:12])
+            self.assertRegex(calls[0], r"(^|\s)/usr/bin/python3 -I - <<'SDLC_PY'$")
+            for l in (l for l in shell_part(b) if not l.lstrip().startswith("#")):
+                self.assertNotRegex(l, r"(^|[\s;|&(]|\$\()(python3?|openssl|bash|sh|mktemp|cat|realpath|tee|env)\b(?![-=])",
+                                    "a bare tool name is looked up on PATH")
+        keys = [l for l in run_blocks()[0] if "signers.pinned.json <<" in l]
+        self.assertEqual(keys, ["/usr/bin/cat > signers.pinned.json <<'SDLC_KEYS'"])
+        self.assertTrue(all(any(l.startswith("sdlc_dir=$(/usr/bin/mktemp -d)") for l in b) for b in run_blocks()))
+
+    # 5. Docs: publish-settings can fail (the guard, a missing tool)
+
+    def test_publish_settings_is_not_said_never_to_fail(self):
+        readme = open(os.path.join(HERE, "README.md")).read()
+        for name, text in (("workflow", workflow()), ("README", readme)):
+            self.assertNotRegex(text, r"Never\s+(#\s*)?fails", name)
+        self.assertIn("guard (exit 2)", workflow())
 
 
 if __name__ == "__main__":

@@ -22,9 +22,11 @@ on:
 permissions:
   contents: read
 
+# One group for main (security review sec-109, D2): a newer push or the daily run replaces a run still waiting or
+# running, so an older sdlc.yaml can't be published after a newer one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
+  cancel-in-progress: true
 
 jobs:
   publish-settings:
@@ -44,6 +46,6 @@ jobs:
         env:
           SDLC_REPO: ${{ github.repository }}
           SDLC_SHA: ${{ github.sha }}
-          SDLC_COCKPIT: https://cockpit.jsksell.com
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/sdlc/publish_settings.py
+        run: /usr/bin/python3 -I scripts/sdlc/publish_settings.py

@@ -432,7 +432,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(checkouts[1]["with"]["ref"], "${{ github.event.pull_request.head.sha }}")
             self.assertEqual(checkouts[1]["with"]["sparse-checkout"], "sdlc.yaml")
             run = "\n".join(str(s.get("run", "")) for s in job["steps"])
-            self.assertEqual(re.findall(r"python3 -I (\S+)", run), ["trusted/scripts/sdlc/verify_signed_pass.py",
+            self.assertEqual(re.findall(r"/usr/bin/python3 -I (\S+)", run), ["trusted/scripts/sdlc/verify_signed_pass.py",
                                                                     "trusted/scripts/check-work-item-ids.py"])
             verify = step("Verify the signed pass of the head's tree against the pinned keys")
             self.assertEqual(verify["env"]["SDLC_PINNED_SIGNERS_FILE"], "trusted/scripts/sdlc/signers.pinned.json")
@@ -440,14 +440,29 @@ class Workflow(unittest.TestCase):
                 self.assertNotIn("SDLC_PINNED_SIGNERS:", (ROOT / ".github/workflows" / name).read_text())
             self.assertEqual(verify["env"]["SDLC_SHA"], "${{ github.event.pull_request.head.sha }}")
 
+    def test_every_python_step_runs_the_system_python_isolated(self):
+        with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
+                          " OIDC token and no secret: every Python step calls /usr/bin/python3 -I"):
+            calls = 0
+            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml", "sdlc-pass.yml"]:
+                flow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+                for job in flow["jobs"].values():
+                    for each in job["steps"]:
+                        run = str(each.get("run", ""))
+                        for found in re.finditer(r"(\S*)python3?(?:\.[0-9]+)?\b(\s+\S+)?", run):
+                            self.assertEqual((found.group(1), (found.group(2) or "").strip()), ("/usr/bin/", "-I"),
+                                             f"{name}: {run}")
+                            calls += 1
+            self.assertEqual(calls, 8)
+
     def test_vendored_verifier_is_unchanged(self):
         with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
                           " OIDC token and no secret: the vendored files match their recorded digests"):
             vendored = (VENDORED / "VENDORED.md").read_text(encoding="utf-8")
             names = sorted(p.name for p in VENDORED.iterdir() if p.is_file() and p.name != "VENDORED.md")
-            self.assertEqual(names, ["first_parent_drift.py", "first_parent_drift_test.py", "publish_settings.py",
-                                     "publish_settings_test.py", "signers.pinned.json", "verify_signed_pass.py",
-                                     "verify_signed_pass_test.py"])
+            self.assertEqual(names, ["README.md", "first_parent_drift.py", "first_parent_drift_test.py",
+                                     "publish_settings.py", "publish_settings_test.py", "sdlc-signed-pass.yml",
+                                     "signers.pinned.json", "verify_signed_pass.py", "verify_signed_pass_test.py"])
             for name in names:
                 digest = hashlib.sha256((VENDORED / name).read_bytes()).hexdigest()
                 self.assertIn(f"| `{name}` | `{digest}` |", vendored, name)
@@ -541,9 +556,51 @@ class SettingsPublish(unittest.TestCase):
             checkout, publish = job["steps"]
             self.assertRegex(checkout["uses"], PINNED)
             self.assertEqual(checkout["with"], {"ref": "${{ github.sha }}", "persist-credentials": False})
-            self.assertEqual(publish["run"], "python3 -I scripts/sdlc/publish_settings.py")
+            self.assertEqual(publish["run"], "/usr/bin/python3 -I scripts/sdlc/publish_settings.py")
+            self.assertEqual(flow["concurrency"], {
+                "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}',"
+                         " github.event.pull_request.number) || 'main' }}",
+                "cancel-in-progress": True})
             self.assertEqual(publish["env"]["SDLC_SHA"], "${{ github.sha }}")
-            self.assertEqual(publish["env"]["SDLC_COCKPIT"], "https://cockpit.jsksell.com")
+            self.assertEqual(publish["env"]["SDLC_COCKPIT"], "${{ vars.SDLC_COCKPIT }}")
+
+class CockpitAddress(unittest.TestCase):
+    def test_cockpit_address_comes_only_from_the_repository_variable(self):
+        with self.subTest("ST-ASR-UC02-R10-T16 the Cockpit address comes only from the repository variable, through"
+                          " env, and an empty one fails closed"):
+            uses = 0
+            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml", "sdlc-pass.yml"]:
+                text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+                self.assertNotIn("cockpit.jsksell.com", text, name)
+                flow = yaml.safe_load(text)
+                self.assertNotIn("env", flow, name)
+                for job in flow["jobs"].values():
+                    for each in job["steps"]:
+                        self.assertNotIn("vars.", str(each.get("run", "")), name)
+                        self.assertNotIn("COCKPIT", str(each.get("run", "")), name)
+                        if "SDLC_COCKPIT" in each.get("env", {}):
+                            self.assertEqual(each["env"]["SDLC_COCKPIT"], "${{ vars.SDLC_COCKPIT }}", name)
+                            uses += 1
+            self.assertEqual(uses, 4)
+            with tempfile.TemporaryDirectory() as folder:
+                keys = Keys(Path(folder))
+                keys.key()
+                environ = {"SDLC_REPO": REPO, "SDLC_SHA": HEAD, "SDLC_COCKPIT": "", "GITHUB_TOKEN": "t",
+                           "SDLC_PINNED_SIGNERS_FILE": str(keys.pinned_file()), "SDLC_REF": "HEAD",
+                           "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.invalid/?a=1",
+                           "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token"}
+                repository = Repository(Path(folder) / "repo")
+                repository.commit("one")
+                for script in ["verify_signed_pass.py", "first_parent_drift.py", "publish_settings.py"]:
+                    code, out = python(VENDORED / script, environ, cwd=repository.folder)
+                    self.assertEqual(code, 2, script + out)
+                    self.assertIn("::error::SDLC_COCKPIT is not set", out, script)
+                result = subprocess.run([sys.executable, "-I", str(ROOT / "scripts/sdlc-signed-pass.py"), "verdict",
+                                         "--report", str(Path(folder) / "report.json")], cwd=repository.folder,
+                                        env={"PATH": "/usr/bin:/bin", **GIT_ENV, **environ}, capture_output=True,
+                                        text=True, timeout=60)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertFalse((Path(folder) / "report.json").exists())
 
 class Repository:
     """A main branch whose first-parent commits carry sdlc.yaml, for the nightly first-parent check."""
@@ -624,6 +681,13 @@ class FirstParentCheck(unittest.TestCase):
                     self.assertEqual(code, 0)
                     verdict = json.loads(report.read_text())
                     self.assertEqual((verdict["tree"], verdict["signed_pass"]), (tree, signed), verdict)
+                for poisoned in [{"PATH": "relative/bin:/usr/bin:/bin"}, {"LD_PRELOAD": "/cache/evil.so"}]:
+                    out = io.StringIO()
+                    with mock.patch.dict(os.environ, {**TEST_HTTP, **poisoned}), contextlib.redirect_stdout(out), \
+                            self.assertRaises(SystemExit) as stopped:
+                        signedpass.main(["verdict", "--report", str(report)], {})
+                    self.assertEqual(stopped.exception.code, 2, poisoned)
+                    self.assertIn("refusing to run", out.getvalue())
 
 
 if __name__ == "__main__":

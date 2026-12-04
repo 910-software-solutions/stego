@@ -255,7 +255,7 @@ class Workflow(unittest.TestCase):
             first = steps["Every first-parent commit in the window has a valid signed pass"]
             self.assertEqual(first["env"]["SDLC_SINCE_SHA"], "${{ steps.since.outputs.sha }}")
             self.assertEqual(first["env"]["SDLC_PINNED_SIGNERS_FILE"], "scripts/sdlc/signers.pinned.json")
-            self.assertEqual(first["run"], "python3 -I scripts/sdlc/first_parent_drift.py")
+            self.assertEqual(first["run"], "/usr/bin/python3 -I scripts/sdlc/first_parent_drift.py")
             self.assertEqual(jobs["compare"]["steps"][0]["with"]["fetch-depth"], 0)
             self.assertEqual(jobs["compare"]["if"], "always() && needs.plan.result == 'success'")
             for job in jobs.values():

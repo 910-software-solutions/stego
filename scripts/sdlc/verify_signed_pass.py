@@ -21,7 +21,11 @@ Rules it keeps:
   only a batch-scope pass counts, and its last listed commit must be the
   pushed sha. A pass for the same tree from another batch or an item is refused.
 It fails closed: anything unreadable, missing or unreachable is "no pass".
-Standard library and the openssl command only.
+Standard library and /usr/bin/openssl only, by absolute path. The runners mount
+a shared, writable /cache that any PR job can write to, so it exits 2 if a
+variable that finds code, config or trust (GUARDED_VARS) names it or resolves
+into it, if PATH has an empty or relative entry, or if the temp dir resolves
+into it (the workflow checks the same before Python starts).
 """
 import base64
 import datetime
@@ -46,6 +50,46 @@ SIGNER_FOR = {"sdlc-gateway": "gateway", "sdlc-conveyor-batch": "conveyor-batch"
 KEYID = re.compile(r"^openbao:transit/(sdlc-gateway|sdlc-conveyor-batch):v[0-9]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 BATCH_REF = re.compile(r"^refs/heads/conveyor/batch-[A-Za-z0-9._-]+$")
+# Never looked up on PATH: a poisoned PATH could name another openssl that says yes.
+OPENSSL = "/usr/bin/openssl"
+# The 910-homelab-light runners mount a shared, writable /cache (infra, 4 Dec).
+POISONED = "/cache"
+# Variables that decide which code, config, trust store or temp dir is used. The
+# workflow's shell guard checks the same list; keep them equal (a test does).
+GUARDED_VARS = ("PATH", "HOME", "PYTHONPATH", "TMPDIR", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV",
+                "OPENSSL_CONF", "OPENSSL_MODULES", "SSL_CERT_FILE", "SSL_CERT_DIR")
+# Lists of paths, and their separators (ld.so takes spaces or colons in LD_PRELOAD).
+LIST_SEPS = {"PATH": ":", "PYTHONPATH": ":", "LD_LIBRARY_PATH": ":", "LD_PRELOAD": ": "}
+
+
+def poisoned(path):
+    """True if the path names /cache, or resolves (symlinks followed) into it."""
+    return POISONED in path or POISONED in os.path.realpath(path)
+
+
+def env_problem(name, value):
+    """Why the variable's value is refused, or None. An empty value is no paths, except for PATH."""
+    if value == "":
+        return "is empty" if name == "PATH" else None
+    seps = LIST_SEPS.get(name)
+    for entry in (re.split("[" + re.escape(seps) + "]", value) if seps else [value]):
+        if not entry:
+            return "has an empty entry (the current directory)"
+        if not entry.startswith("/"):
+            return f"has a relative path ({entry})"
+        if poisoned(entry):
+            return f"contains or resolves into {POISONED}, a shared writable runner mount"
+    return None
+
+
+def env_guard():
+    """Exit 2 if a guarded variable or the temp dir leads into the shared /cache mount."""
+    bad = [f"{k} {p}" for k in GUARDED_VARS if k in os.environ for p in [env_problem(k, os.environ[k])] if p]
+    if not bad and poisoned(tempfile.gettempdir()):
+        bad = [f"the temp dir {tempfile.gettempdir()} resolves into {POISONED}, a shared writable runner mount"]
+    if bad:
+        print(f"::error::{'; '.join(bad)}; refusing to run")
+        sys.exit(2)
 
 
 def batch_fields_ok(st):
@@ -78,11 +122,13 @@ def pem_key(pem):
 
 def signature_ok(pem, message, sig):
     with tempfile.TemporaryDirectory() as d:
+        if poisoned(d):  # the key, message and signature openssl reads must not be swappable
+            raise Refused(f"the temp dir {d} resolves into {POISONED}")
         for name, data in (("k.pem", pem.encode()), ("m", message), ("s", sig)):
             with open(os.path.join(d, name), "wb") as f:
                 f.write(data)
         return subprocess.run(
-            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", f"{d}/k.pem", "-rawin", "-in", f"{d}/m",
+            [OPENSSL, "pkeyutl", "-verify", "-pubin", "-inkey", f"{d}/k.pem", "-rawin", "-in", f"{d}/m",
              "-sigfile", f"{d}/s"], capture_output=True).returncode == 0
 
 
@@ -128,8 +174,10 @@ def load_pinned(doc):
             der = b""
         if len(der) != 44 or not der.startswith(ED25519_SPKI):
             raise Refused(f"pinned key {keyid} is not an ed25519 public key")
-        if k.get("revoked", False) not in (True, False):
+        if not isinstance(k.get("revoked", False), bool):
             raise Refused(f"pinned key {keyid}: revoked must be true or false")
+        if set(k) - {"public_key_pem", "valid_from", "valid_to", "revoked"}:
+            raise Refused(f"pinned key {keyid} has an unknown field")
         try:
             for field in ("valid_from", "valid_to"):
                 if k.get(field) is not None:
@@ -218,6 +266,8 @@ def verified_statements(repo, tree, settings_bytes, pinned_doc, cockpit_signers,
     listed = {k.get("keyid"): k for k in cockpit_signers.get("signers", [])}
 
     def key_refusal(keyid):
+        if not isinstance(keyid, str) or not KEYID.match(keyid):
+            return "an unknown key id is not pinned"
         k = pinned.get(keyid)
         if not k:
             return f"{keyid} is not a pinned key"
@@ -353,6 +403,7 @@ def cockpit_url():
 
 
 def main():
+    env_guard()
     cockpit = cockpit_url()
     repo = os.environ["SDLC_REPO"]
     sha = os.environ["SDLC_SHA"]
@@ -379,6 +430,8 @@ def main():
     query = urllib.parse.urlencode({"repo": repo, "tree": tree, "outcome": "pass"})
     atts = json.loads(fetch(f"{cockpit}/v1/sdlc/attestations?{query}", {"Authorization": "Bearer " + oidc}))
     ok, lines = decide(repo, tree, settings_bytes, pinned_doc, signers, atts, pushed)
+    # Text from Cockpit or an envelope is unsigned: it must never start a workflow command.
+    lines = [re.sub(r"[\r\n]+", " ", str(x)).replace("::", ": :") for x in lines]
     if ok:
         print(lines[0])
         if os.environ.get("GITHUB_STEP_SUMMARY"):
