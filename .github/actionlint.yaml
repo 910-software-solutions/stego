@@ -1,5 +1,0 @@
-# actionlint's settings. 910-homelab-light is the self-hosted runner label of the homelab runners, the only ones that
-# reach Cockpit (.github/workflows/sdlc-pass.yml runs on it).
-self-hosted-runner:
-  labels:
-    - 910-homelab-light
