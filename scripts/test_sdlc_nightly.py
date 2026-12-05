@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Check that sdlc-nightly.py runs each local check as the settings say, and that its compare fails on drift and on
+a tree that merged with no signed pass, and passes otherwise (ST-ASR-UC02-R11); and that the nightly workflow runs on
+main once a night with no secret."""
+
+import contextlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+
+spec = importlib.util.spec_from_file_location("nightly", Path(__file__).with_name("sdlc-nightly.py"))
+nightly = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(nightly)
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO_NAME = "910-software-solutions/stego"
+TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+COMMIT = "9f2c1e0a7d3b5c8e1f4a6b9d0c2e5f7a8b1d3c6e"
+SETTINGS = """schema: sdlc.settings/1
+checks_run_in: cluster
+setup: echo set > setup.txt
+checks:
+  - id: pass
+    run: test "$(cat setup.txt)" = set && test "$GREETING" = hello && pwd > where.txt
+    env: {GREETING: hello}
+  - id: fail
+    run: exit 3
+  - id: slow
+    run: sleep 30
+    timeout: 1s
+  - id: database
+    run: test -n "$DATABASE_URL"
+    needs: [postgres]
+  - id: nested
+    run: pwd > ../nested.txt
+    cwd: sub
+  - id: piped
+    run: "false | true"
+"""
+
+
+def call(*arguments, environ=None):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = nightly.main(list(arguments), environ)
+    return code, out.getvalue(), err.getvalue()
+
+
+class Repository:
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        (self.folder / "sub").mkdir()
+        self.settings = self.folder / "sdlc.yaml"
+        self.settings.write_text(SETTINGS)
+        self.results = self.folder / "results"
+
+    def run(self, check, setup=False, environ=None):
+        arguments = ["run", "--settings", str(self.settings), "--check", check, "--output",
+                     str(self.results / f"{check}.json")] + (["--setup"] if setup else [])
+        code, out, _ = call(*arguments, environ={"PATH": "/usr/bin:/bin", **(environ or {})})
+        return code, json.loads((self.results / f"{check}.json").read_text()), out
+
+
+class RunsAsTheSettingsSay(unittest.TestCase):
+    def test_each_check_runs_with_its_setup_env_cwd_timeout_and_needs(self):
+        with self.subTest("ST-ASR-UC02-R11-T01 the full run runs each local check as the settings file says"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                code, result, _ = repository.run("pass", setup=True)
+                self.assertEqual((code, result["result"], result["exit_code"]), (0, "pass", 0))
+                self.assertEqual((repository.folder / "where.txt").read_text().strip(),
+                                 str(repository.folder.resolve()))
+                code, result, _ = repository.run("fail")
+                self.assertEqual((code, result["result"], result["exit_code"]), (1, "fail", 3))
+                code, result, _ = repository.run("piped")
+                self.assertEqual((code, result["result"]), (1, "fail"))
+                code, result, _ = repository.run("slow")
+                self.assertEqual((code, result["result"], result["timed_out"]), (1, "fail", True))
+                self.assertLess(result["duration_ms"], 20000)
+                code, result, _ = repository.run("database")
+                self.assertEqual((code, result["result"]), (1, "fail"))
+                self.assertIn("DATABASE_URL is not set", result["detail"])
+                code, result, _ = repository.run("database", environ={"DATABASE_URL": "postgres://x"})
+                self.assertEqual((code, result["result"]), (0, "pass"))
+                code, result, _ = repository.run("nested")
+                self.assertEqual((code, result["result"]), (0, "pass"))
+                self.assertEqual((repository.folder / "nested.txt").read_text().strip(),
+                                 str((repository.folder / "sub").resolve()))
+
+    def test_failed_setup_fails_the_check_and_checks_are_listed(self):
+        with self.subTest("ST-ASR-UC02-R11-T01 the full run runs each local check as the settings file says: a"
+                          " failed setup fails the check, the checks are listed for the jobs"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                repository.settings.write_text(SETTINGS.replace("echo set > setup.txt", "exit 4"))
+                code, result, _ = repository.run("pass", setup=True)
+                self.assertEqual((code, result["result"], result["exit_code"]), (1, "fail", None))
+                self.assertIn("the setup failed with exit code 4", result["detail"])
+                output = repository.folder / "github-output"
+                code, out, _ = call("checks", "--settings", str(repository.settings), "--github-output", str(output))
+                ids = ["pass", "fail", "slow", "database", "nested", "piped"]
+                self.assertEqual((code, json.loads(out)), (0, ids))
+                self.assertEqual(output.read_text(), f"checks={json.dumps(ids)}\n")
+                code, out, _ = call("checks", "--settings", str(repository.settings), "--exclude", "fail",
+                                    "--exclude", "slow")
+                self.assertEqual((code, json.loads(out)), (0, [i for i in ids if i not in ("fail", "slow")]))
+                code, _, err = call("run", "--settings", str(repository.settings), "--check", "none", "--output",
+                                    str(repository.folder / "x.json"))
+                self.assertEqual(code, 2)
+                self.assertIn("no check none", err)
+
+
+def verdict(signed):
+    report = {"repo": "910-software-solutions/stego", "tree": TREE, "signed_pass": signed, "problems": []}
+    if signed:
+        report["attestation"] = {"id": "01a23f70-5555-7eee-8fff-0123456789ef", "signer": "conveyor-batch",
+                                 "scope": "batch", "agent": "stego-engineer:subagent:7c1d",
+                                 "work_items": ["01a23f60-1111-7aaa-8bbb-0123456789ab"]}
+    else:
+        report["problems"] = [f"no attestation of tree {TREE}"]
+    return report
+
+
+class Compare:
+    def __init__(self, folder, results, signed):
+        self.folder = Path(folder)
+        self.settings = self.folder / "sdlc.yaml"
+        self.settings.write_text("checks:\n  - {id: build, run: 'true'}\n  - {id: unit, run: 'true'}\n")
+        (self.folder / "results" / "sdlc-result-build").mkdir(parents=True)
+        for check, result in results.items():
+            path = self.folder / "results" / ("sdlc-result-build" if check == "build" else "") / f"{check}.json"
+            path.write_text(json.dumps({"id": check, "result": result, "detail": "" if result == "pass" else
+                                        "it exited with code 1"}))
+        (self.folder / "signed.json").write_text(json.dumps(verdict(signed)))
+
+    def call(self):
+        summary = self.folder / "summary.md"
+        code, out, err = call("compare", "--settings", str(self.settings), "--results", str(self.folder / "results"),
+                              "--signed", str(self.folder / "signed.json"), "--commit", COMMIT, "--summary",
+                              str(summary))
+        return code, out, summary.read_text() if summary.exists() else err
+
+
+class Drift(unittest.TestCase):
+    def test_full_run_fails_on_a_tree_with_a_signed_pass(self):
+        with self.subTest("ST-ASR-UC02-R11-T02 a full run that fails on a tree with a signed pass is drift and"
+                          " fails"):
+            with tempfile.TemporaryDirectory() as folder:
+                code, out, summary = Compare(folder, {"build": "pass", "unit": "fail"}, True).call()
+                self.assertEqual(code, 1)
+                self.assertIn(f"::error::Drift on main: the full run of tree {TREE} (commit {COMMIT}) failed (unit),"
+                              " but attestation 01a23f70-5555-7eee-8fff-0123456789ef signed by conveyor-batch for"
+                              " stego-engineer:subagent:7c1d says it passed", out)
+                self.assertIn("| unit | fail | it exited with code 1 |", summary)
+                self.assertIn("- Verdict: **Drift on main", summary)
+
+    def test_check_without_a_result_is_a_fail_of_the_full_run(self):
+        with self.subTest("ST-ASR-UC02-R11-T02 a full run that fails on a tree with a signed pass is drift and"
+                          " fails: a check whose job wrote no result"):
+            with tempfile.TemporaryDirectory() as folder:
+                code, out, summary = Compare(folder, {"build": "pass"}, True).call()
+                self.assertEqual(code, 1)
+                self.assertIn("failed (unit)", out)
+                self.assertIn("| unit | no result | the check's job wrote no result |", summary)
+
+
+class NoSignedPass(unittest.TestCase):
+    def test_tree_without_a_signed_pass_warns_in_the_comparison(self):
+        with self.subTest("ST-ASR-UC02-R11-T03 every first-parent commit on main in the nightly's window needs a"
+                          " valid signed pass: main's tree alone without one warns in the comparison, which the"
+                          " first-parent check fails"):
+            for results, full in [({"build": "pass", "unit": "pass"}, "passed"),
+                                  ({"build": "fail", "unit": "pass"}, "failed (build)")]:
+                with tempfile.TemporaryDirectory() as folder:
+                    code, out, summary = Compare(folder, results, False).call()
+                    self.assertEqual(code, 0)
+                    self.assertNotIn("::error::", out)
+                    self.assertIn(f"::warning::Main's tree {TREE} (commit {COMMIT}) has no signed pass; the"
+                                  f" full run {full}", out)
+                    self.assertIn(f"- Signed pass: none: no attestation of tree {TREE}", summary)
+                    self.assertIn("- Warning: Main's tree", summary)
+
+    def test_unreadable_verdict_exits_two(self):
+        with self.subTest("ST-ASR-UC02-R11-T03 every first-parent commit on main in the nightly's window needs a"
+                          " valid signed pass: no verdict exits 2"):
+            with tempfile.TemporaryDirectory() as folder:
+                compare = Compare(folder, {"build": "pass", "unit": "pass"}, True)
+                (compare.folder / "signed.json").write_text("{}")
+                code, _, err = compare.call()
+                self.assertEqual(code, 2)
+                self.assertIn("has no tree and no signed_pass", err)
+
+
+class NoDrift(unittest.TestCase):
+    def test_full_pass_on_a_signed_tree_passes(self):
+        with self.subTest("ST-ASR-UC02-R11-T04 a full run that passes on a tree with a signed pass passes, with a"
+                          " summary"):
+            with tempfile.TemporaryDirectory() as folder:
+                code, out, summary = Compare(folder, {"build": "pass", "unit": "pass"}, True).call()
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("::error::", out)
+                self.assertIn(f"- Commit `{COMMIT}`, tree `{TREE}`", summary)
+                self.assertIn("- Full run: passed", summary)
+                self.assertIn("- Verdict: no drift", summary)
+                self.assertIn("| build | pass |  |", summary)
+
+
+    def test_an_excluded_check_is_not_compared(self):
+        with self.subTest("ST-ASR-UC02-R11-T04 a full run that passes on a tree with a signed pass passes, with a"
+                          " summary: a check of a change left out by --exclude"):
+            with tempfile.TemporaryDirectory() as folder:
+                compare = Compare(folder, {"build": "pass"}, True)
+                code, out, summary = compare.call()
+                self.assertEqual(code, 1)
+                code, out, _ = call("compare", "--settings", str(compare.settings), "--results",
+                                    str(compare.folder / "results"), "--signed", str(compare.folder / "signed.json"),
+                                    "--commit", COMMIT, "--exclude", "unit")
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("| unit |", out)
+
+PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+
+class Workflow(unittest.TestCase):
+    def test_nightly_workflow_runs_on_main_with_no_secret(self):
+        with self.subTest("ST-ASR-UC02-R11-T05 the nightly workflow runs every check on main once a night and"
+                          " compares with no secret"):
+            text = (ROOT / ".github/workflows/sdlc-nightly.yml").read_text(encoding="utf-8")
+            workflow = yaml.safe_load(text)
+            self.assertEqual(set(workflow[True]), {"schedule", "workflow_dispatch"})
+            self.assertEqual(list(workflow[True]["workflow_dispatch"]["inputs"]), ["since_sha"])
+            self.assertEqual(len(workflow[True]["schedule"]), 1)
+            self.assertRegex(workflow[True]["schedule"][0]["cron"], r"^[0-9]+ [0-9]+ \* \* \*$")
+            self.assertEqual(workflow["permissions"], {"contents": "read"})
+            self.assertNotIn("secrets.", text)
+            jobs = workflow["jobs"]
+            self.assertEqual(list(jobs), ["plan", "check", "compare"])
+            self.assertEqual(jobs["plan"]["if"], "github.ref == 'refs/heads/main'")
+            self.assertEqual(jobs["check"]["strategy"]["matrix"]["check"], "${{ fromJSON(needs.plan.outputs.checks) }}")
+            self.assertFalse(jobs["check"]["strategy"]["fail-fast"])
+            self.assertEqual(jobs["check"]["permissions"], {"contents": "read"})
+            self.assertEqual(jobs["compare"]["permissions"], {"contents": "read", "actions": "read", "id-token": "write"})
+            steps = {step.get("name"): step for step in jobs["compare"]["steps"]}
+            since = steps["Find the window's start (the last successful nightly's main commit)"]
+            self.assertIn("actions/workflows/sdlc-nightly.yml/runs?branch=main&status=success&per_page=1", since["run"])
+            self.assertEqual(since["env"]["INPUT_SINCE_SHA"], "${{ inputs.since_sha }}")
+            first = steps["Every first-parent commit in the window has a valid signed pass"]
+            self.assertEqual(first["env"]["SDLC_SINCE_SHA"], "${{ steps.since.outputs.sha }}")
+            self.assertEqual(first["env"]["SDLC_PINNED_SIGNERS_FILE"], "scripts/sdlc/signers.pinned.json")
+            self.assertEqual(first["run"], "/usr/bin/python3 -I scripts/sdlc/first_parent_drift.py")
+            self.assertEqual(jobs["compare"]["steps"][0]["with"]["fetch-depth"], 0)
+            self.assertEqual(jobs["compare"]["if"], "always() && needs.plan.result == 'success'")
+            for job in jobs.values():
+                for step in job["steps"]:
+                    if "uses" in step:
+                        self.assertRegex(step["uses"], PINNED)
+                        if step["uses"].startswith("actions/checkout@"):
+                            self.assertEqual(step["with"]["ref"], "${{ github.sha }}")
+                            self.assertEqual(step["with"]["persist-credentials"], False)
+            run = "\n".join(str(step.get("run", "")) for job in jobs.values() for step in job["steps"])
+            self.assertIn("scripts/sdlc-nightly.py run --settings sdlc.yaml --setup", run)
+            self.assertIn("scripts/sdlc-signed-pass.py verdict --report", run)
+            self.assertIn("scripts/sdlc-nightly.py compare", run)
+            settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml", "job": "compare"})
+            self.assertEqual(jobs["compare"]["name"], "compare")
+
+
+
+FAKE_GH = """#!/bin/sh
+printf '%s\\n' "$@" > "$FAKE_GH_ARGS"
+case "$FAKE_GH_MODE" in
+  sha) echo 1111111111111111111111111111111111111111 ;;
+  none) ;;
+  *) echo '{"message": "Bad Gateway"}'; echo "HTTP 502" >&2; exit 1 ;;
+esac
+"""
+
+
+class WindowStart(unittest.TestCase):
+    def run_step(self, folder, since="", mode="sha"):
+        steps = yaml.safe_load((ROOT / ".github/workflows/sdlc-nightly.yml").read_text(encoding="utf-8"))
+        step = next(s for s in steps["jobs"]["compare"]["steps"]
+                    if s.get("name") == "Find the window's start (the last successful nightly's main commit)")
+        bin_folder = Path(folder) / "bin"
+        bin_folder.mkdir(exist_ok=True)
+        (bin_folder / "gh").write_text(FAKE_GH)
+        (bin_folder / "gh").chmod(0o755)
+        output, args = Path(folder) / "output", Path(folder) / "args"
+        output.write_text("")
+        args.write_text("")
+        env = {"PATH": f"{bin_folder}:/usr/bin:/bin", "GITHUB_OUTPUT": str(output), "REPO": REPO_NAME,
+               "GH_TOKEN": "t", "INPUT_SINCE_SHA": since, "FAKE_GH_MODE": mode, "FAKE_GH_ARGS": str(args)}
+        result = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=30)
+        return result.returncode, result.stdout, output.read_text(), args.read_text().split("\n")
+
+    def test_window_starts_at_since_sha_else_the_last_good_nightly_else_seven_days(self):
+        with self.subTest("ST-ASR-UC02-R11-T06 the nightly's window starts at since_sha, else at the last successful"
+                          " nightly's main commit, else seven days back"):
+            with tempfile.TemporaryDirectory() as folder:
+                given = "2" * 40
+                code, out, output, args = self.run_step(folder, since=given, mode="fail")
+                self.assertEqual((code, output), (0, f"sha={given}\n"))
+                self.assertEqual(args, [""], "a given since_sha asks GitHub nothing")
+                code, out, output, args = self.run_step(folder)
+                self.assertEqual((code, output), (0, "sha=" + "1" * 40 + "\n"))
+                self.assertEqual(args[:2], ["api", f"repos/{REPO_NAME}/actions/workflows/sdlc-nightly.yml/runs"
+                                                   "?branch=main&status=success&per_page=1"])
+                self.assertIn(".workflow_runs[0].head_sha // empty", args)
+                for mode, said in [("none", "No previous successful nightly"),
+                                   ("fail", "::warning::Couldn't read the last successful nightly")]:
+                    code, out, output, _ = self.run_step(folder, mode=mode)
+                    self.assertEqual((code, output), (0, "sha=\n"), mode)
+                    self.assertIn(said, out)
+                for bad in ["1234", "G" * 40, "2" * 39, "2" * 41, "$(id)"]:
+                    code, out, output, _ = self.run_step(folder, since=bad)
+                    self.assertEqual((code, output), (2, ""), bad)
+                    self.assertIn("::error::since_sha must be a full commit sha", out)
+
+if __name__ == "__main__":
+    unittest.main()

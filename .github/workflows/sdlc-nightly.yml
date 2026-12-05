@@ -1,0 +1,169 @@
+name: sdlc nightly
+
+# The nightly full run of the work item lifecycle (ST-ASR-UC02-R11; decision 11). Once a night, and by hand, it runs
+# every local check of sdlc.yaml on main again, trusting nothing, each check as a job of its own with the same
+# commands as Conveyor's check Job. Its compare job (sdlc.yaml nightly.job) then fails
+# - when any first-parent commit on main in the window has no valid signed pass (security review sec-109, M2): the
+#   window is every first-parent commit after since_sha, by default the main commit of the last successful nightly,
+#   else the last 7 days of the first-parent chain (Cockpit's shared verifier, first_parent_drift.py, vendored in
+#   scripts/sdlc/; Cockpit's nightly.yml job sdlc-drift is the reference). A cutover is one manual run with
+#   since_sha set to the cutover commit;
+# - on drift: the full run failed although main's tree has a signed pass.
+# Main's tree with no signed pass is a warning in the comparison (Cockpit's contract update 4); the first-parent
+# check fails for it. Conveyor sees the failed run in its GitHub feed and tells John; this workflow uses no secret
+# and posts nothing. End-to-end suites keep their own workflows.
+
+on:
+  workflow_dispatch:
+    inputs:
+      since_sha:
+        description: Check the first-parent commits on main after this commit (default the last successful nightly's)
+        required: false
+  schedule:
+    - cron: '17 7 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+
+jobs:
+  plan:
+    name: plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.checks.outputs.checks }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: checks
+        # work-item-ids checks a change's commits and branch; main has no change, and the first-parent check below
+        # covers every commit of main.
+        run: /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids --github-output "$GITHUB_OUTPUT"
+
+  check:
+    name: check (${{ matrix.check }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    services:
+      postgres:
+        image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
+        env:
+          POSTGRES_PASSWORD: stego_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: stego
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: stego
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.18.1'
+      - name: Run the setup and the check
+        env:
+          CHECK: ${{ matrix.check }}
+          DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: sdlc-result-${{ matrix.check }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 14
+          if-no-files-found: warn
+
+  compare:
+    name: compare
+    needs: [plan, check]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      REPO: ${{ github.repository }}
+      COMMIT: ${{ github.sha }}
+    steps:
+      # main is the trusted branch: its own scripts and pinned keys (scripts/sdlc/signers.pinned.json) verify its history.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: sdlc-result-*
+          path: ${{ runner.temp }}/results
+      - name: Find the window's start (the last successful nightly's main commit)
+        id: since
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_SINCE_SHA: ${{ inputs.since_sha }}
+        run: |
+          sha="$INPUT_SINCE_SHA"
+          if [ -z "$sha" ]; then
+            # None found, or the API fails: empty, so the 7-day first-parent window applies.
+            sha=$(gh api "repos/$REPO/actions/workflows/sdlc-nightly.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty') || {
+              echo "::warning::Couldn't read the last successful nightly; checking the last 7 days."
+              sha=''
+            }
+          fi
+          case "$sha" in
+            '') echo "No previous successful nightly: checking the last 7 days of main's first-parent chain." ;;
+            *[!0-9a-f]*) echo "::error::since_sha must be a full commit sha"; exit 2 ;;
+            *) [ ${#sha} -eq 40 ] || { echo "::error::since_sha must be a full commit sha"; exit 2; }
+               echo "Checking the first-parent commits after $sha." ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Every first-parent commit in the window has a valid signed pass
+        env:
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
+          SDLC_PINNED_SIGNERS_FILE: scripts/sdlc/signers.pinned.json
+          SDLC_SINCE_SHA: ${{ steps.since.outputs.sha }}
+          SDLC_REF: ${{ github.sha }}
+        run: /usr/bin/python3 -I scripts/sdlc/first_parent_drift.py
+      - name: Compare the full run with the signed pass of main's tree
+        if: ${{ !cancelled() }}
+        env:
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
+          SDLC_PINNED_SIGNERS_FILE: scripts/sdlc/signers.pinned.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          /usr/bin/python3 -I scripts/sdlc-signed-pass.py verdict --report "$RUNNER_TEMP/signed.json"
+          /usr/bin/python3 -I scripts/sdlc-nightly.py compare --settings sdlc.yaml --exclude work-item-ids --results "$RUNNER_TEMP/results" \
+            --signed "$RUNNER_TEMP/signed.json" --commit "$COMMIT" --summary "$GITHUB_STEP_SUMMARY"

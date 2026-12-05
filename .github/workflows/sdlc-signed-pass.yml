@@ -1,0 +1,90 @@
+name: sdlc signed pass
+
+# The signed-pass check of the work item lifecycle (ST-ASR-UC02-R10; decision 9): the pull request's head tree has a
+# signed local pass, and every commit of the change names its work item. Conveyor's check Job runs the local checks
+# of sdlc.yaml on the exact tree and signs the result (checks_run_in: cluster, decision 13).
+#
+# NOT YET A REQUIRED CHECK. Until the org ruleset "Require workflows to pass" (John) runs the shared verifier from
+# 910-software-solutions/.github, a change can add its own job named signed-pass, and required checks match by name.
+# So signed-pass must not become required, and no other required check may go, before that ruleset is on.
+#
+# Security amendments A1 to A3 of Cockpit's attestation contract, and security review sec-109:
+# - The gate never runs from the tree it gates (A1). It runs on pull_request_target, and it checks out the default
+#   branch at its current commit for every script and key it uses. A pull request into any other branch fails, so a
+#   writer's branch can't supply the verifier (M1). The type edited reruns the gate when the base changes.
+# - Only the keys pinned in the default branch's scripts/sdlc/signers.pinned.json count (A2). The verifier is
+#   Cockpit's shared verifier, vendored unchanged in scripts/sdlc/ (L2); its fetch is https only, follows no
+#   redirect and sends the OIDC token unredirected (L1).
+# - A draft fails the job instead of skipping it, so a draft's run never leaves a passing signed-pass on its head
+#   (L4).
+# - The head is read, never run: the verifier reads its tree and sdlc.yaml from GitHub's API for the head sha, and
+#   the work item check reads its commits from a checkout with only sdlc.yaml in the working tree.
+# The attestations come from Cockpit with the job's GitHub OIDC token (audience cockpit-sdlc). No secret is used.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+
+jobs:
+  signed-pass:
+    name: signed-pass
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REPO: ${{ github.repository }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: A draft has no signed pass
+        if: github.event.pull_request.draft
+        run: |
+          echo "::error::A draft pull request fails signed-pass, so its run never leaves a pass on its head. Mark it ready for review to run the check."
+          exit 1
+      - name: Only a pull request into the default branch is gated
+        run: |
+          if [ "$BASE_REF" != "$DEFAULT_BRANCH" ]; then
+            echo "::error::This pull request goes into $BASE_REF, not $DEFAULT_BRANCH: signed-pass runs only the default branch's verifier, so it fails here."
+            exit 1
+          fi
+      - name: Check out the default branch, whose verifier and pinned keys are used
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+      - name: Fetch the change's commits as data only
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: change
+          fetch-depth: 0
+          sparse-checkout: sdlc.yaml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verify the signed pass of the head's tree against the pinned keys
+        env:
+          SDLC_REPO: ${{ github.repository }}
+          SDLC_SHA: ${{ github.event.pull_request.head.sha }}
+          SDLC_COCKPIT: ${{ vars.SDLC_COCKPIT }}
+          SDLC_PINNED_SIGNERS_FILE: trusted/scripts/sdlc/signers.pinned.json
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "Verifier and keys: $DEFAULT_BRANCH at $(git -C trusted rev-parse HEAD)"
+          /usr/bin/python3 -I trusted/scripts/sdlc/verify_signed_pass.py
+      - name: Check that every commit names its work item
+        if: success() || failure()
+        run: /usr/bin/python3 -I trusted/scripts/check-work-item-ids.py --repo change --base "$BASE" --head "$HEAD" --branch "$HEAD_REF"

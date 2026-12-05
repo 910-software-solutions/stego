@@ -308,7 +308,7 @@ func ModulesOf(t testing.TB, goSum string) []string {
 // downloaded is what the go command of the source gives for one module in go mod download -json: the files of the
 // cache and the hashes that it checked, and the error of the module, if any.
 type downloaded struct {
-	Path, Version                         string
+	Path, Version                          string
 	Info, GoMod, Zip, Sum, GoModSum, Error string
 	// whole tells that the go command gave the module with no error, so its zip too.
 	whole bool

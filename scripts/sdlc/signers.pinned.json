@@ -1,0 +1,4 @@
+{
+  "comment": "The only keys the signed-pass check trusts (sdlc-contracts/attestation.md, A2): keyid -> ed25519 public key (PEM), or -> {public_key_pem, valid_from, valid_to, revoked}. EMPTY until infra creates the OpenBao transit keys sdlc-gateway and sdlc-conveyor-batch; while it is empty the check fails closed for every pull request. Take the keys from OpenBao (transit/keys/<name>), never from Cockpit's /v1/sdlc/signers. Changing this file is a safety-valve change.",
+  "keys": {}
+}
