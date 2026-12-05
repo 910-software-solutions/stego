@@ -8,13 +8,12 @@ name: Runtime library checks
 # verifies the module's dependencies against go.sum and scans the module for known vulnerabilities, as the
 # compiler checks do for the other modules; vulnerability-scan.yml scans every module on main each week.
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  # A branch gets these checks from its pull request, so only a push to main runs them on push.
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

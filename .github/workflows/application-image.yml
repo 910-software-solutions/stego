@@ -1,27 +1,11 @@
 name: Application image checks
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/application-image.yml
-      - scripts/capture-image-ca.py
-      - scripts/test_capture_image_ca.py
-      - internal/appbuild/image*.go
-      - cmd/stego/image.go
-      - go.mod
-      - go.sum
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - .github/workflows/application-image.yml
-      - scripts/capture-image-ca.py
-      - scripts/test_capture_image_ca.py
-      - internal/appbuild/image*.go
-      - cmd/stego/image.go
-      - go.mod
-      - go.sum
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

@@ -882,14 +882,12 @@ steps:
       done
 `
 
-// expectedWorkflowOn is when the proof run workflow runs: never on pull_request_target, which would give a
-// change's run the base's secrets and write access. A pull request runs it when opened, pushed, reopened or marked
-// ready for review, and every job skips a draft's run: CI runs once the review passed.
+// expectedWorkflowOn is when the proof run workflow runs: only to release (work item lifecycle v1; ST-ASR-Q02), once
+// a night on main at the time of checks.yml, or when a person starts it; never on a pull request, a push or
+// pull_request_target, which would give a change's run the base's secrets and write access.
 const expectedWorkflowOn = `workflow_dispatch:
-push:
-  branches: [main]
-pull_request:
-  types: [opened, synchronize, reopened, ready_for_review]
+schedule:
+  - cron: '17 7 * * *'
 `
 
 // yamlValue decodes YAML text into plain values, for a comparison key by key.
@@ -1469,7 +1467,7 @@ func TestGateRelease(t *testing.T) {
 		decided(t, "every automated test passed", g.release(t, full, g.keep(t, "passed", proofRun(full, mainRef, 46, allPassed...)), predicate), 0)
 	})
 
-	t.Run("ST-ASR-UC03-R03-T01 The release gate job runs on a push to main, and only the attest-release job, which runs no repository code, signs a passed decision with the commit as subject", func(t *testing.T) {
+	t.Run("ST-ASR-UC03-R03-T01 The release gate job runs on each release run of main, and only the attest-release job, which runs no repository code, signs a passed decision with the commit as subject", func(t *testing.T) {
 		t.Parallel()
 		// The workflow, the gate-release job and the attest-release job are exactly what is allowed: every key of
 		// the workflow and of each job, and every step with each of its keys and values, in order. A key, a step or a
@@ -1982,16 +1980,17 @@ func attestReleaseJob() allowedJob {
 		"Sign and keep the release decision", assure.ReleaseDecisionPredicateType, assure.DecisionFile)
 }
 
-// gateReleaseJob is all the gate-release job may hold: on each push to main, also when the suites or the attest job
-// fail, with read access only, it checks out the commit and the pinned Lathe, builds Lathe, removes the Go problem
-// matcher, runs assure gate release, and uploads the predicate. No step has a condition of its own, so the upload
+// gateReleaseJob is all the gate-release job may hold: on each release run of main (the nightly run, or one a person
+// starts on main; ST-ASR-Q02), also when the suites or the attest job fail, with read access only, it checks out the
+// commit and the pinned Lathe, builds Lathe, removes the Go problem matcher, runs assure gate release, and uploads the
+// predicate. No step has a condition of its own, so the upload
 // runs only when the gate passed, and none may go on after an error.
 func gateReleaseJob() allowedJob {
 	return allowedJob{
 		keys: map[string]any{
 			"name":            "gate release",
 			"needs":           []any{"suites", "attest"},
-			"if":              "${{ !cancelled() && needs.suites.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+			"if":              "${{ !cancelled() && needs.suites.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}",
 			"runs-on":         "ubuntu-latest",
 			"timeout-minutes": "15",
 			"permissions":     map[string]any{"contents": "read"},

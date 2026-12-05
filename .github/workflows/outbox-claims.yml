@@ -1,19 +1,11 @@
 name: Outbox claim failure checks
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - internal/generator/outbox/**
-      - registry/components/outbox/**
-      - .github/workflows/outbox-claims.yml
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - internal/generator/outbox/**
-      - registry/components/outbox/**
-      - .github/workflows/outbox-claims.yml
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

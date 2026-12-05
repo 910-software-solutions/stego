@@ -1,23 +1,11 @@
 name: Allocation Pod restrictions
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/allocation-pods.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
-      - 'registry/components/kubernetes-service/component.yaml'
-      - 'scripts/check-allocation-pods.py'
-      - 'scripts/test_allocation_pods.py'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/allocation-pods.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
-      - 'registry/components/kubernetes-service/component.yaml'
-      - 'scripts/check-allocation-pods.py'
-      - 'scripts/test_allocation_pods.py'
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

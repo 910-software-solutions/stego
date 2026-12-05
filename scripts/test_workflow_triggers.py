@@ -243,11 +243,11 @@ class PushBranches(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R08-T03 a push trigger runs only for main or for tags: push without branches is a problem"):
             self.assertEqual(self.push("    paths: ['**']\n"), ["w.yml: push needs branches: [main] (or tags only)"])
 
-    def test_push_to_main_without_pull_request_is_a_problem(self):
-        with self.subTest("ST-ASR-UC02-R08-T03 a push trigger runs only for main or for tags: push to main without pull request is a problem"):
+    def test_push_to_main_without_pull_request_passes(self):
+        with self.subTest("ST-ASR-UC02-R08-T03 a push trigger runs only for main or for tags: push to main without pull request passes"):
             text = GOOD.replace("  pull_request:\n    " + TYPES + "\n", "")
-            self.assertEqual(problems(text), [
-                "w.yml: push to main without a pull_request trigger: its checks do not run on a ready pull request"])
+            self.assertNotIn("pull_request:", text)
+            self.assertEqual(problems(text), [])
 
 
 class Guard(unittest.TestCase):
@@ -412,6 +412,42 @@ class PullRequestTarget(unittest.TestCase):
             moved = TARGET.replace(DRAFT_STEP + "      - run: true\n", "      - run: true\n" + DRAFT_STEP)
             self.assertEqual(problems_as(name, moved), draft)
 
+
+
+BATCH = """name: batch-test
+on:
+  push:
+    branches: ['conveyor/batch-*']
+jobs:
+  batch-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: true
+"""
+
+
+class BatchPush(unittest.TestCase):
+    """The batch test (work item lifecycle v1): only batch-test.yml may run on a push to Conveyor's batch branches."""
+
+    def test_batch_test_may_run_on_conveyor_batch_branches(self):
+        with self.subTest("ST-ASR-UC02-R08-T08 a push to Conveyor's batch branches is allowed only for the batch test,"
+                          " alone: the batch test passes"):
+            self.assertEqual(problems_as("batch-test.yml", BATCH), [])
+
+    def test_other_files_and_forms_are_refused(self):
+        with self.subTest("ST-ASR-UC02-R08-T08 a push to Conveyor's batch branches is allowed only for the batch test,"
+                          " alone: other files, triggers, fields and patterns are refused"):
+            self.assertEqual(problems_as("other.yml", BATCH), ["other.yml: push needs branches: [main] (or tags only)"])
+            name = "batch-test.yml"
+            only = f"{name}: a push to conveyor/batch-* must be the only trigger, with branches only"
+            self.assertEqual(problems_as(name, BATCH.replace("on:\n", "on:\n  workflow_dispatch:\n")), [only])
+            self.assertEqual(problems_as(name, BATCH.replace("    branches: ['conveyor/batch-*']\n",
+                                                             "    branches: ['conveyor/batch-*']\n    tags: ['v*']\n")),
+                             [only])
+            for branches in ["['conveyor/*']", "['conveyor/batch-*', main]", "['**']", "['conveyor-build/batch-*']"]:
+                text = BATCH.replace("['conveyor/batch-*']", branches)
+                self.assertEqual(problems_as(name, text), [f"{name}: push needs branches: [main] (or tags only)"],
+                                 branches)
 
 if __name__ == "__main__":
     unittest.main()

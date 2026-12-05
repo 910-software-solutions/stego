@@ -1,14 +1,11 @@
 name: Compiler checks
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  # Every push to main runs the checks, also one that changes only documents: release qualification needs the
-  # checks run of each commit on main that the release gate passes. A branch gets its checks from its pull
-  # request, so a push to a branch does not run them a second time.
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '17 7 * * *'
 
 env:
   # CI uses the runner's loopback address for its database fixture.

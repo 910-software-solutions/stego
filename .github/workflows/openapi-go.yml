@@ -1,31 +1,11 @@
 name: Go OpenAPI checks
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/openapi-go.yml'
-      - 'internal/openapicontract/**'
-      - 'internal/responsemapping/**'
-      - 'internal/generator/gosdk/**'
-      - 'internal/generator/httpapplication/**'
-      - 'internal/compiler/http_responses_test.go'
-      - 'registry/components/http-application/**'
-      - 'go.mod'
-      - 'go.sum'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/openapi-go.yml'
-      - 'internal/openapicontract/**'
-      - 'internal/responsemapping/**'
-      - 'internal/generator/gosdk/**'
-      - 'internal/generator/httpapplication/**'
-      - 'internal/compiler/http_responses_test.go'
-      - 'registry/components/http-application/**'
-      - 'go.mod'
-      - 'go.sum'
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

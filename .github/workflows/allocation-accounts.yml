@@ -1,35 +1,11 @@
 name: Allocation account identity
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/allocation-accounts.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
-      - 'internal/generator/kubernetesservice/testdata/allocation_service_accounts_test.go'
-      - 'internal/generator/kubernetesservice/testdata/allocation_endpoint_renderer_test.go'
-      - 'registry/components/kubernetes-service/component.yaml'
-      - 'scripts/check-allocation-account-identity.py'
-      - 'scripts/test_allocation_account_identity.py'
-      - 'scripts/check-allocation-peer-bindings.py'
-      - 'scripts/test_allocation_peer_bindings.py'
-      - 'scripts/check-allocation-control-identity.py'
-      - 'scripts/test_allocation_control_identity.py'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/allocation-accounts.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
-      - 'internal/generator/kubernetesservice/testdata/allocation_service_accounts_test.go'
-      - 'internal/generator/kubernetesservice/testdata/allocation_endpoint_renderer_test.go'
-      - 'registry/components/kubernetes-service/component.yaml'
-      - 'scripts/check-allocation-account-identity.py'
-      - 'scripts/test_allocation_account_identity.py'
-      - 'scripts/check-allocation-peer-bindings.py'
-      - 'scripts/test_allocation_peer_bindings.py'
-      - 'scripts/check-allocation-control-identity.py'
-      - 'scripts/test_allocation_control_identity.py'
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

@@ -1,17 +1,11 @@
 name: Browser logout checks
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'internal/generator/browserbackend/**'
-      - '.github/workflows/browser-logout.yml'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'internal/generator/browserbackend/**'
-      - '.github/workflows/browser-logout.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

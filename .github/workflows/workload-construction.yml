@@ -1,23 +1,11 @@
 name: Workload construction checks
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/workload-construction.yml'
-      - 'internal/generator/kubernetesworkload/**'
-      - 'internal/generator/kubernetesclient/**'
-      - 'internal/generator/httpapplication/client.go.tmpl'
-      - 'registry/components/kubernetes-workload/**'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/workload-construction.yml'
-      - 'internal/generator/kubernetesworkload/**'
-      - 'internal/generator/kubernetesclient/**'
-      - 'internal/generator/httpapplication/client.go.tmpl'
-      - 'registry/components/kubernetes-workload/**'
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

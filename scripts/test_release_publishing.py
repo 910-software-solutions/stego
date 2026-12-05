@@ -638,15 +638,18 @@ class ReleasePublishing(unittest.TestCase):
                 self.assertEqual(run.outputs["release"], "", label)
 
     def test_every_gated_commit_on_main(self):
-        with self.subTest("ST-DIS-UC11-R04-T01 Each push to main whose gate passed publishes in the same run; a refused decision skips publishing and leaves the run green; no decision fails it"):
+        with self.subTest("ST-DIS-UC11-R04-T01 Each release run on main whose gate passed publishes in the same run; a refused decision skips publishing and leaves the run green; no decision fails it"):
             proof = workflow("proof-run.yml")
-            self.assertEqual(proof["on"]["push"], {"branches": ["main"]})
+            # The proof run runs only to release (ST-ASR-Q02): once a night on main, or started by hand, never on a
+            # pull request or a push to main.
+            self.assertEqual(set(proof["on"]), {"schedule", "workflow_dispatch"})
+            nightly = proof["on"]["schedule"]
             jobs = proof["jobs"]
             # Nothing is gated or published unless the suites job succeeded: every test and package passed, also
             # those whose names carry no test record ID.
             self.assertEqual(jobs["gate-release"]["needs"], ["suites", "attest"])
             self.assertEqual(jobs["gate-release"]["if"],
-                             "${{ !cancelled() && needs.suites.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}")
+                             "${{ !cancelled() && needs.suites.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}")
             self.assertEqual(jobs["publish-release"]["needs"], ["suites", "gate-release", "attest-release"])
             self.assertEqual(jobs["publish-release"]["if"],
                              "${{ needs.suites.result == 'success' && needs.gate-release.outputs.passed == 'true' }}")
@@ -665,9 +668,11 @@ class ReleasePublishing(unittest.TestCase):
             self.assertIs(artifact["cancel-in-progress"], False)
             # The signed artifact run that publishing takes exists for every push to main, whatever it changes.
             self.assertEqual(workflow("compiler-artifact.yml")["on"]["push"], {"branches": ["main"]})
-            # The checks that qualification needs run on every push to main too, also one that changes only
-            # documents: no path filter limits them.
-            self.assertEqual(workflow("checks.yml")["on"]["push"], {"branches": ["main"]})
+            # The checks that qualification needs run at the same commit: checks.yml runs on the same nightly
+            # schedule as the proof run, and by hand, never on a pull request or a push.
+            self.assertEqual(set(workflow("checks.yml")["on"]), {"schedule", "workflow_dispatch"})
+            self.assertEqual(workflow("checks.yml")["on"]["schedule"], nightly)
+            self.assertEqual(len(nightly), 1)
             # The gate step: passed=true runs the publish job, passed=false skips it with a green step, and no
             # decision fails the run.
             gate = next(step for step in jobs["gate-release"]["steps"] if step.get("id") == "gate")

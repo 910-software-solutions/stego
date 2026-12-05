@@ -1,5 +1,8 @@
 {"source_id":"ST-ASR-Q01","target_id":"ST-ASR-TOOL06"}
 {"source_id":"ST-ASR-Q01","target_id":"ST-STD-TRUST"}
+{"source_id":"ST-ASR-Q02","target_id":"ST-ASR-UC02"}
+{"source_id":"ST-ASR-Q02","target_id":"ST-ASR-UC02-R08"}
+{"source_id":"ST-ASR-Q02","target_id":"ST-DIS-UC11-R04"}
 {"source_id":"ST-BLD-Q01","target_id":"ST-BLD-UC02-R03"}
 {"source_id":"ST-BLD-Q01","target_id":"ST-SUP-INV10"}
 {"source_id":"ST-BLD-Q02","target_id":"ST-BLD-CLI02"}

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -404,8 +405,23 @@ class QualificationChecks(unittest.TestCase):
         with self.assertRaisesRegex(CheckError, "exactly one signing run"):
             self.verify_release()
 
+    def test_scheduled_checks_run_qualifies(self):
+        with self.subTest("ST-DIS-UC11-R04-T02 The nightly checks run at the commit qualifies a release, and a pull"
+                          " request's run never does"):
+            # checks.yml runs once a night on main and by hand (ST-ASR-Q02): its scheduled run proves the commit.
+            for event in ["schedule", "workflow_dispatch", "push"]:
+                self.checks_run["event"] = event
+                with patch.object(qualification, "api", self.api):
+                    result = self.qualify()
+                self.assertEqual(result["compiler_checks"]["event"], event)
+                shutil.rmtree(self.output)
+            self.checks_run["event"] = "pull_request"
+            with patch.object(qualification, "api", self.api):
+                with self.assertRaisesRegex(CheckError, "No completed successful compiler checks run"):
+                    self.qualify()
+
     def test_tag_triggered_checks_run_does_not_qualify(self):
-        # Only a checks run on main proves the commit: checks.yml runs on push for main only.
+        # Only a checks run on main proves the commit: checks.yml runs on main only.
         self.checks_run["head_branch"] = self.tag
         with self.assertRaisesRegex(CheckError, "No compiler checks run exists"):
             self.verify_release()

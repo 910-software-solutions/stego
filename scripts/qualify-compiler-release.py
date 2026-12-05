@@ -112,7 +112,7 @@ def select_run(runs, workflow, branches, label, identity=None):
         raise CheckError("No " + label + " run exists at the source commit")
     for run in candidates:
         if (run["status"] == "completed" and run["conclusion"] == "success"
-                and run["event"] in ["push", "workflow_dispatch"]):
+                and run["event"] in ["push", "workflow_dispatch", "schedule"]):
             return run
     raise CheckError("No completed successful " + label
                      + " run exists at the source commit")
@@ -283,7 +283,7 @@ def qualify(revision, output, gh, verify_release=False):
     output = output.absolute()
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise CheckError("The result directory must be new and its parent must exist")
-    # The checks run on main proves the commit: checks.yml runs on push for main only, not for a tag.
+    # The checks run on main proves the commit: checks.yml runs on main only (nightly or started by hand), not for a tag.
     branches = list(CHECKS_BRANCHES)
     with tempfile.TemporaryDirectory(prefix=".stego-qualification-", dir=output.parent) as temporary:
         stage = Path(temporary)

@@ -325,5 +325,44 @@ class WindowStart(unittest.TestCase):
                     self.assertEqual((code, output), (2, ""), bad)
                     self.assertIn("::error::since_sha must be a full commit sha", out)
 
+
+class BatchTest(unittest.TestCase):
+    def test_batch_test_runs_every_check_on_conveyor_batch_heads(self):
+        with self.subTest("ST-ASR-UC02-R13-T01 the job batch-test runs every check of sdlc.yaml on a push to"
+                          " Conveyor's batch branches only, and fails when any check fails"):
+            text = (ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8")
+            flow = yaml.safe_load(text)
+            self.assertEqual(flow[True], {"push": {"branches": ["conveyor/batch-*"]}})
+            self.assertEqual(flow["permissions"], {"contents": "read"})
+            self.assertNotIn("secrets.", text)
+            self.assertNotIn("id-token", text)
+            self.assertNotIn("attestations", text)
+            jobs = flow["jobs"]
+            self.assertEqual(list(jobs), ["plan", "test", "batch-test"])
+            for job in jobs.values():
+                self.assertNotIn("permissions", job)
+                self.assertTrue(str(job["runs-on"]).startswith("ubuntu-"), job["runs-on"])
+            self.assertEqual(jobs["test"]["strategy"]["matrix"]["check"], "${{ fromJSON(needs.plan.outputs.checks) }}")
+            self.assertFalse(jobs["test"]["strategy"]["fail-fast"])
+            run = "\n".join(str(step.get("run", "")) for job in jobs.values() for step in job["steps"])
+            self.assertIn("/usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude"
+                          " work-item-ids", run)
+            self.assertIn("/usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup", run)
+            final = jobs["batch-test"]
+            self.assertEqual(final["name"], "batch-test")
+            self.assertEqual(final["needs"], ["plan", "test"])
+            self.assertEqual(final["if"], "always()")
+            step = final["steps"][0]
+            for plan, test, code in [("success", "success", 0), ("success", "failure", 1), ("success", "skipped", 1),
+                                     ("failure", "skipped", 1), ("success", "cancelled", 1)]:
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, timeout=30,
+                                        env={"PATH": "/usr/bin:/bin", "PLAN": plan, "TEST": test})
+                self.assertEqual(result.returncode, code, (plan, test, result.stdout))
+            for name in (ROOT / ".github/workflows").glob("*.yml"):
+                other = yaml.safe_load(name.read_text(encoding="utf-8"))
+                if name.name != "batch-test.yml":
+                    self.assertNotIn("batch-test", [str(j.get("name", k)) for k, j in other["jobs"].items()],
+                                     name.name)
+
 if __name__ == "__main__":
     unittest.main()

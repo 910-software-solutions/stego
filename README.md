@@ -197,6 +197,36 @@ Never set it in a deployment.
 `cmd/assure`, because each has a Go module of its own. Run `go test ./...` in
 each of these folders too.
 
+### Check a change before review: tests run locally and nightly
+
+CI runs no test on a pull request or on a push to main (work item lifecycle v1, 5 Dec 2026). Before you ask for
+review, and again before the merge, run every check of `sdlc.yaml` on your committed change with one command:
+
+```bash
+python3 -B scripts/check-locally.py
+```
+
+- It refuses a working tree with uncommitted changes, so the result names the tree that ran.
+- It runs the checks in the order of `sdlc.yaml`, one Go package at a time (`GOFLAGS=-p=1`).
+- A check that needs PostgreSQL gets a throwaway server, which the command makes with `initdb` (UTF8) and removes at
+  the end. Give `--postgres-dsn` to use a server of your own.
+- `--setup` runs the setup of `sdlc.yaml` first (it clones Lathe beside the checkout and downloads the pinned Go SDK).
+- `--exclude <id>` leaves out one check.
+
+The last line is the summary. Paste it into the work item as its "checked locally" evidence, for example:
+
+```
+checked locally: PASS 22/22 checks of sdlc.yaml sha256:3f0a... at tree 4b825dc6... (commit 9f2c1e0a, branch wi/01a23f60-...) in 41m12s
+```
+
+**Nightly run (trusts nothing):**
+- `.github/workflows/sdlc-nightly.yml` runs every check of `sdlc.yaml` again on main.
+- The test workflows (`checks.yml`, `proof-run.yml`, `spec.yml` and the others) run on the same schedule, at 07:17 UTC.
+- `proof-run.yml` also releases the compiler from that run, when its release gate passes.
+- Start any of them by hand with `workflow_dispatch`.
+
+Release builds, image signing and the CI image still run on their own triggers.
+
 ### The environment of the tests
 
 The tests read these variables. The table tells what each one does, and what a

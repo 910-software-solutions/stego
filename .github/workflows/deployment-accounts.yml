@@ -1,23 +1,11 @@
 name: Deployment account selection
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026): tests run on the developer's machine before review
+# (python3 -B scripts/check-locally.py) and here once a night, never on a pull request or a push to main.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/deployment-accounts.yml'
-      - 'internal/generator/kubernetesservice/render.go.tmpl'
-      - 'internal/generator/kubernetesservice/scope_test.go'
-      - 'internal/generator/kubernetesservice/testdata/render_*_test.go'
-      - 'registry/components/kubernetes-service/component.yaml'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/workflows/deployment-accounts.yml'
-      - 'internal/generator/kubernetesservice/render.go.tmpl'
-      - 'internal/generator/kubernetesservice/scope_test.go'
-      - 'internal/generator/kubernetesservice/testdata/render_*_test.go'
-      - 'registry/components/kubernetes-service/component.yaml'
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read

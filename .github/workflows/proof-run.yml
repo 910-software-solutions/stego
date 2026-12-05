@@ -21,12 +21,16 @@ name: Proof run
 # public repository, with no credential, at LATHE_REF, as the specification checks do; the checkouts sit side by
 # side, stego and lathe, so stego's package.json finds it.
 
+# Work item lifecycle v1 (Jared, 5 Dec 2026; release decided by Dale, ST-ASR-Q02): tests run on the developer's
+# machine before review (python3 -B scripts/check-locally.py), and this workflow runs only to release: once a night on main, at
+# the same time as checks.yml, whose run at the same commit the qualification needs, or when started by hand on
+# main (start checks.yml at the same commit too). It never runs on a pull request or a push to main, so the gate job
+# below, which gates a pull request, does not run; a change merges on its signed local pass. Each run on main that
+# the release gate passes publishes the compiler release of its commit (ST-DIS-UC11-R04).
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '17 7 * * *'
 
 permissions:
   contents: read
@@ -241,7 +245,7 @@ jobs:
         timeout-minutes: 5
         run: python3 -B scripts/run-python-tests.py --output "$RUNNER_TEMP/part/python-tests.json"
       - name: Save the Go caches of the part
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -677,7 +681,7 @@ jobs:
     # carry no test record ID, which the proof run does not record. A failed suites job fails the run, and nothing
     # is gated or published. !cancelled(): when the attest job fails, the release gate still runs and refuses the
     # release for want of a verified proof run.
-    if: ${{ !cancelled() && needs.suites.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.suites.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -746,8 +750,8 @@ jobs:
   attest-release:
     name: attest release
     needs: gate-release
-    # Only a passed release decision is signed. gate-release runs only on a push to main, so this job never runs on
-    # a pull request either.
+    # Only a passed release decision is signed. gate-release runs only on main, never on a pull request, so this job
+    # never runs on a pull request either.
     if: ${{ needs.gate-release.outputs.passed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1053,7 +1057,8 @@ jobs:
           runs="$RUNNER_TEMP/checks-runs.json"
           while :; do
             gh api --hostname github.com "repos/$REPOSITORY/actions/runs?head_sha=$COMMIT&per_page=100" > "$runs"
-            # The checks run starts from the same push as this run, so it exists by now, or it never will.
+            # The checks run starts from the same nightly schedule (or the same start by hand) as this run, so it
+            # exists by now, or it never will.
             if ! jq -e '[.workflow_runs[] | select(.path == ".github/workflows/checks.yml" and .head_branch == "main")]
                 | length > 0' "$runs" > /dev/null; then
               echo "::error::No checks run exists at $COMMIT on main. The release is not qualified."
