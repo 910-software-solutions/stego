@@ -9,6 +9,7 @@ import http.server
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -541,6 +542,126 @@ class Main(unittest.TestCase):
         self.assertIn("over 8 MiB", str(e.exception))
         self.assertLessEqual(answer.given, v.MAX_BODY + 1)
 
+    def test_the_auth_header_never_reaches_a_redirect_target(self):
+        # P12/F4 (STEGO), on real sockets: server A redirects to server B on another port.
+        a_seen, b_seen = redirect_pair(self)
+        with mock.patch.dict(os.environ, {"SDLC_TEST_ALLOW_HTTP": "1"}, clear=True):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                v.fetch(a_seen.url + "/from", {"Authorization": "Bearer secret"})
+            self.assertEqual(e.exception.code, 302)
+            self.assertEqual(b_seen, [])  # the redirect is never followed
+            # Even if it were (urllib's stock redirect handler), B would get no Authorization header.
+            with mock.patch.object(v, "OPENER", urllib.request.build_opener()):
+                self.assertEqual(v.fetch(a_seen.url + "/from", {"Authorization": "Bearer secret"}), b"ok")
+        self.assertEqual(a_seen, [("/from", "Bearer secret")] * 2)
+        self.assertEqual(b_seen, [("/to", None)])
+
+    def test_an_endless_answer_on_a_real_socket_is_cut_off(self):
+        # P14/F1 (STEGO): a server that never stops sending; at most MAX_BODY + 1 bytes are read.
+        base, sent, reads, opener = endless_server(self, v.OPENER)
+        with mock.patch.dict(os.environ, {"SDLC_TEST_ALLOW_HTTP": "1"}, clear=True), \
+                mock.patch.object(v, "MAX_BODY", 1 << 20), mock.patch.object(v, "OPENER", opener), \
+                self.assertRaises(v.Refused):
+            v.fetch(base + "/endless")
+        self.assertLessEqual(sum(reads), (1 << 20) + 1)
+        self.assertTrue(sent.wait(20), "the server never saw the client hang up")
+        self.assertLess(sent.n, ENDLESS_LIMIT)  # it stopped because the client closed, not at the end
+
+
+ENDLESS_LIMIT = 256 << 20
+
+
+def stub_server(test, handler):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    test.addCleanup(srv.server_close)
+    test.addCleanup(srv.shutdown)
+    return f"http://127.0.0.1:{srv.server_port}"
+
+
+class Seen(list):
+    """The (path, Authorization) pairs a stub server saw, and its base URL."""
+    url = None
+
+
+def redirect_pair(test):
+    """Two stub servers: A answers 302 to B's /to (another port, so another origin); B answers ok."""
+    a_seen, b_seen = Seen(), Seen()
+
+    class B(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            b_seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    b_seen.url = stub_server(test, B)
+
+    class A(B):
+        def do_GET(self):
+            a_seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", b_seen.url + "/to")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    a_seen.url = stub_server(test, A)
+    return a_seen, b_seen
+
+
+def endless_server(test, opener):
+    """A stub server whose answer has no length and never ends (up to ENDLESS_LIMIT), and an opener that
+    wraps `opener` and records every read's size. sent.n is what the server wrote before the client hung up."""
+    sent, reads = threading.Event(), []
+    sent.n = 0
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            chunk = b"x" * (64 << 10)
+            try:
+                while sent.n < ENDLESS_LIMIT:
+                    self.wfile.write(chunk)
+                    sent.n += len(chunk)
+            except OSError:
+                pass
+            sent.set()
+
+        def log_message(self, *a):
+            pass
+
+    class Counted:
+        def __init__(self, r):
+            self.r = r
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.r.close()
+            return False
+
+        def __getattr__(self, name):
+            return getattr(self.r, name)
+
+        def read(self, n=-1):
+            if n is None or n < 0:
+                test.fail("read() without a bound reads the whole answer")
+            data = self.r.read(n)
+            reads.append(len(data))
+            return data
+
+    class Opener:
+        def open(self, req, timeout=None):
+            return Counted(opener.open(req, timeout=timeout))
+
+    return stub_server(test, H), sent, reads, Opener()
+
 
 class EndlessAnswer:
     """A 200 whose body never ends: read(n) gives n bytes; an unbounded read() fails the test."""
@@ -590,10 +711,18 @@ class NoCockpit(unittest.TestCase):
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Every variable the review asked for (dotgithub-2 S1-S3); both guards must cover at least these.
 REQUIRED_GUARDED = {"PATH", "HOME", "PYTHONPATH", "TMPDIR", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV",
-                    "OPENSSL_CONF", "OPENSSL_MODULES", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+                    "OPENSSL_CONF", "OPENSSL_MODULES", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                    # N3: git finds programs and config through these.
+                    "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"}
 CLEAN = {"PATH": "/usr/bin:/bin", "HOME": "/home/runner"}
 SAMPLE = {"PATH": "/usr/bin:/cache/bin", "PYTHONPATH": "/usr/lib/py:/cache/py", "LD_LIBRARY_PATH": "/usr/lib:/cache/lib",
-          "LD_PRELOAD": "/usr/lib/x.so /cache/x.so"}
+          "LD_PRELOAD": "/usr/lib/x.so /cache/x.so", "SSL_CERT_DIR": "/etc/ssl/certs:/cache/certs"}
+# Settings every guard must let through.
+GUARD_OK = [{"PATH": "/usr/bin", "HOME": "/home/runner"},
+            {"PATH": "/usr/bin", "PYTHONPATH": "", "LD_PRELOAD": "", "GIT_CONFIG_PARAMETERS": ""},
+            {"PATH": "/usr/local/bin:/usr/bin", "LD_LIBRARY_PATH": "/usr/lib;/lib:/usr/lib64",
+             "SSL_CERT_DIR": "/etc/ssl/certs:/usr/share/ca-certificates", "GIT_CONFIG_GLOBAL": "/dev/null",
+             "GIT_CONFIG_NOSYSTEM": "1", "GIT_EXEC_PATH": "/usr/lib/git-core"}]
 
 
 def poisonings(link):
@@ -605,6 +734,23 @@ def poisonings(link):
             ({"PATH": "/usr/bin::/bin"}, "empty PATH entry"), ({"PATH": ":/usr/bin"}, "leading empty entry"),
             ({"PATH": "/usr/bin:"}, "trailing empty entry"), ({"PATH": "/usr/bin:bin"}, "relative PATH entry"),
             ({"PATH": "/usr/bin:."}, "dot PATH entry"), ({"LD_LIBRARY_PATH": "/usr/lib::/lib"}, "empty LD entry")]
+    # S1: ld.so also splits LD_LIBRARY_PATH on semicolons, and OpenSSL splits SSL_CERT_DIR on colons.
+    out += [({"LD_LIBRARY_PATH": "/usr/lib;/cache/lib"}, "LD_LIBRARY_PATH ; /cache"),
+            ({"LD_LIBRARY_PATH": "/usr/lib;" + link + "/bin"}, "LD_LIBRARY_PATH ; symlink into /cache"),
+            ({"LD_LIBRARY_PATH": "/usr/lib;lib"}, "LD_LIBRARY_PATH ; relative"),
+            ({"LD_LIBRARY_PATH": "/usr/lib;"}, "LD_LIBRARY_PATH ; empty"),
+            ({"LD_LIBRARY_PATH": ";/usr/lib"}, "LD_LIBRARY_PATH leading ; empty"),
+            ({"SSL_CERT_DIR": "/etc/ssl/certs:" + link}, "SSL_CERT_DIR : symlink into /cache"),
+            ({"SSL_CERT_DIR": "/etc/ssl/certs:certs"}, "SSL_CERT_DIR : relative"),
+            ({"SSL_CERT_DIR": "/etc/ssl/certs:"}, "SSL_CERT_DIR : empty"),
+            ({"SSL_CERT_DIR": "certs"}, "SSL_CERT_DIR relative")]
+    # N3: git's own paths, and any GIT_CONFIG_* that carries config itself.
+    out += [({"GIT_CONFIG_GLOBAL": "gitconfig"}, "GIT_CONFIG_GLOBAL relative"),
+            ({"GIT_CONFIG": link + "/gitconfig"}, "GIT_CONFIG symlink into /cache"),
+            ({"GIT_CONFIG_PARAMETERS": "'core.hookspath'='/tmp/h'"}, "GIT_CONFIG_PARAMETERS set"),
+            ({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "/tmp/x"},
+             "GIT_CONFIG_COUNT/KEY/VALUE set"),
+            ({"GIT_CONFIG_KEY_3": "core.pager"}, "a lone GIT_CONFIG_KEY_n")]
     return out
 
 
@@ -708,7 +854,7 @@ class Runner(unittest.TestCase):
         clean = dict(CLEAN, RUNNER_TEMP=self.runner_temp)
         for i, (shell, b) in enumerate(steps):
             script = guard_script(b)
-            for env in (clean, dict(clean, PYTHONPATH="", LD_PRELOAD="", TMPDIR="/var/tmp")):
+            for env in [clean] + [dict(clean, **ok, TMPDIR="/var/tmp") for ok in GUARD_OK]:
                 r = self.bash(shell, script, env)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertRegex(r.stdout.strip(), r"^guard-passed \S+ \S+$")
@@ -728,7 +874,7 @@ class Runner(unittest.TestCase):
                 r = subprocess.run(["/usr/bin/python3", "-I", script], env=dict(base, **bad), capture_output=True,
                                    text=True, timeout=30, cwd=self.tmp)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertRegex(r.stdout.strip(), r"^::error::[A-Z_]+ .*; refusing to run$")
+                self.assertRegex(r.stdout.strip(), r"^::error::[A-Z0-9_]+ .*; refusing to run$")
         r = subprocess.run(["/usr/bin/python3", "-I", script], env=base, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
 
@@ -739,9 +885,10 @@ class Runner(unittest.TestCase):
                     self.assertRaises(SystemExit) as e:
                 v.env_guard()
             self.assertEqual(e.exception.code, 2)
-        ok = {"PATH": "/usr/bin", "HOME": "/home/runner", "PYTHONPATH": "", "LD_PRELOAD": "", "TMPDIR": self.runner_temp}
-        with mock.patch.dict(os.environ, ok), mock.patch.object(v.tempfile, "tempdir", None):
-            self.assertIsNone(v.env_guard())
+        for ok in GUARD_OK:
+            with self.subTest(ok=ok), mock.patch.dict(os.environ, dict(ok, TMPDIR=self.runner_temp), clear=True), \
+                    mock.patch.object(v.tempfile, "tempdir", None):
+                self.assertIsNone(v.env_guard())
 
     # 2. How it compares paths: realpath, so a symlink is followed (the poisonings above include one per variable)
 
@@ -780,7 +927,7 @@ class Runner(unittest.TestCase):
 
     def test_python_temp_dir_outside_cache(self):
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "HOME": "/home/runner"}), \
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "HOME": "/home/runner"}, clear=True), \
                 mock.patch.object(v.tempfile, "gettempdir", return_value=self.link), \
                 contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
             v.env_guard()
@@ -820,6 +967,109 @@ class Runner(unittest.TestCase):
     @unittest.skipUnless(os.path.exists(os.path.join(HERE, "README.md")), "README.md is not next to this test")
     def test_readme_does_not_say_publish_settings_never_fails(self):
         self.assertNotRegex(open(os.path.join(HERE, "README.md")).read(), r"Never\s+(#\s*)?fails")
+
+
+def jobs():
+    """{job id: its lines} from the generated workflow (two-space job ids under jobs:)."""
+    out, cur = {}, None
+    lines = workflow().splitlines()
+    for line in lines[lines.index("jobs:") + 1:]:
+        if line.startswith("  ") and not line.startswith("   ") and line.rstrip().endswith(":"):
+            cur = out.setdefault(line.strip()[:-1], [])
+        elif cur is not None:
+            cur.append(line)
+    return out
+
+
+def concurrency(job_lines):
+    """(group, cancel-in-progress) of a job's own concurrency: block, or None."""
+    if "    concurrency:" not in job_lines:
+        return None
+    i = job_lines.index("    concurrency:")
+    block = {}
+    for line in job_lines[i + 1:]:
+        if not line.startswith("      "):
+            break
+        k, val = line.strip().split(":", 1)
+        block[k] = val.strip()
+    return block.get("group"), block.get("cancel-in-progress")
+
+
+def render(expr, ctx):
+    """A concurrency group with each ${{ github.x }} replaced from ctx (only plain lookups are allowed)."""
+    def one(m):
+        name = m.group(1)
+        if name not in ctx:
+            raise AssertionError(f"group uses ${{{{ {name} }}}}, which this test does not model")
+        return ctx[name]
+    return re.sub(r"\$\{\{\s*github\.([a-z_]+)\s*\}\}", one, expr)
+
+
+class Concurrency(unittest.TestCase):
+    """STEGO: a repo-wide group let a pull request's run claim the settings-publish group and cancel the
+    publish. Only a push to main may share the publish group; nothing else in the workflow may name it."""
+
+    @needs_workflow
+    def test_only_a_push_to_main_shares_the_publish_group(self):
+        self.assertFalse(any(l.startswith("concurrency:") for l in workflow().splitlines()),
+                         "a workflow-level group is shared by every event")
+        js = jobs()
+        self.assertEqual(set(js), {"signed-pass", "publish-settings"})
+        group, cancel = concurrency(js["publish-settings"])
+        self.assertEqual(cancel, "false", "a publish in progress is never cancelled")
+        for part in ("${{ github.repository }}", "${{ github.event_name }}", "${{ github.ref }}"):
+            self.assertIn(part, group)
+        self.assertIsNone(concurrency(js["signed-pass"]), "signed-pass must not share or cancel a group")
+        publish = {"repository": REPO, "event_name": "push", "ref": "refs/heads/main"}
+        main_group = render(group, publish)
+        # pull_request_target runs with the base branch's ref, so the event name is what separates it.
+        others = [dict(publish, event_name=e) for e in ("pull_request_target", "pull_request", "merge_group",
+                                                         "workflow_call", "workflow_dispatch", "schedule")]
+        others += [dict(publish, ref=r) for r in ("refs/pull/7/merge", "refs/heads/conveyor/batch-1",
+                                                  "refs/heads/gh-readonly-queue/main/pr-7-abc", "refs/heads/feat/x")]
+        others += [dict(publish, repository="910-software-solutions/other")]
+        for ctx in others:
+            with self.subTest(ctx=ctx):
+                self.assertNotEqual(render(group, ctx), main_group)
+
+
+class EveryEntryPoint(unittest.TestCase):
+    """STEGO: every script's main() runs the /cache guard first, not only the verifier's
+    (Runner.test_verifier_guard_exits_2_before_anything_else covers verify_signed_pass.py)."""
+
+    def test_each_script_refuses_a_poisoned_environment(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["/usr/bin/rm", "-rf", tmp])
+        link = symlink_into_cache(tmp)
+        scripts = [n for n in ("publish_settings.py", "first_parent_drift.py") if os.path.exists(os.path.join(HERE, n))]
+        # SDLC_COCKPIT is unset: the guard must answer before anything else, even that.
+        base = dict(CLEAN, SDLC_REPO=REPO, SDLC_SHA="9" * 40, TMPDIR=tmp)
+        for name in scripts:
+            for bad, why in poisonings(link) + [({"SSL_CERT_FILE": "/cache/ca.pem"}, "STEGO: SSL_CERT_FILE in /cache"),
+                                                ({"TMPDIR": link}, "STEGO: TMPDIR symlink into /cache")]:
+                with self.subTest(script=name, why=why, env=bad):
+                    r = subprocess.run(["/usr/bin/python3", "-I", os.path.join(HERE, name)], env=dict(base, **bad),
+                                       capture_output=True, text=True, timeout=30, cwd=tmp)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertRegex(r.stdout.strip(), r"^::error::.*; refusing to run$")
+            with self.subTest(script=name, why="clean"):
+                r = subprocess.run(["/usr/bin/python3", "-I", os.path.join(HERE, name)], env=base,
+                                   capture_output=True, text=True, timeout=30, cwd=tmp)
+                self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
+
+    @unittest.skipUnless(os.path.exists(os.path.join(HERE, "publish_settings.py")), "publish_settings.py is not here")
+    def test_publish_settings_carries_the_same_guard(self):
+        def block(name):
+            text = open(os.path.join(HERE, name)).read()
+            return text[text.index("# >>> env guard"):text.index("# <<< env guard")]
+        self.assertEqual(block("publish_settings.py"), block("verify_signed_pass.py"))
+
+    @unittest.skipUnless(os.path.exists(os.path.join(HERE, "env_guard.sh")), "env_guard.sh is not here")
+    def test_shell_guard_names_the_same_variables(self):
+        sh = open(os.path.join(HERE, "env_guard.sh")).read().splitlines()
+        line = next(l for l in sh if l.startswith("sdlc_vars="))
+        self.assertEqual(line.split("=", 1)[1].strip('"').split(), list(v.GUARDED_VARS))
+        self.assertIn('case " $sdlc_vars ' + " ".join(v.GIT_CONFIG_ALLOWED) + ' " in', [l.strip() for l in sh])
 
 
 class NoHost(unittest.TestCase):

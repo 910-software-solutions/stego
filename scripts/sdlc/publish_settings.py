@@ -6,19 +6,78 @@ at SDLC_SHA, read from GitHub's API (never a checkout). Runs on every push to
 main and daily, both from the repo's .github/workflows/sdlc-pass.yml: Cockpit
 takes settings only from that workflow on main (the token's job_workflow_ref).
 
-It never fails the job: no sdlc.yaml at that commit is a notice; Cockpit
-unreachable or refusing is a ::warning::. Exit 0 always, except bad input.
+Cockpit unreachable or refusing is only a ::warning::, and no sdlc.yaml at that
+commit is a notice: exit 0. It fails on bad input (exit 1) and, before anything
+else, on the /cache guard (env_guard, exit 2), shared with verify_signed_pass.py.
 """
 import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 
 AUDIENCE = "cockpit-sdlc"
+
+
+# >>> env guard: build.py copies this block, byte for byte, into publish_settings.py. Edit it here only.
+# The 910-homelab-light runners mount a shared, writable /cache (infra, 4 Dec).
+POISONED = "/cache"
+# Variables that decide which code, config, trust store or temp dir is used. The
+# workflow's shell guard (env_guard.sh) checks the same list; keep them equal (a test does).
+GUARDED_VARS = ("PATH", "HOME", "PYTHONPATH", "TMPDIR", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV",
+                "OPENSSL_CONF", "OPENSSL_MODULES", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                "GIT_EXEC_PATH", "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")
+# Every other GIT_CONFIG_* (GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>, GIT_CONFIG_VALUE_<n>)
+# sets git config from the environment, which can name any program or hook directory: refused whenever it is
+# set and not empty. GIT_CONFIG_NOSYSTEM only turns config off, so it is allowed.
+GIT_CONFIG_ALLOWED = ("GIT_CONFIG_NOSYSTEM",)
+# Lists of paths, and their separators: ld.so takes spaces or colons in LD_PRELOAD, and colons or
+# semicolons in LD_LIBRARY_PATH; OpenSSL takes colons in SSL_CERT_DIR.
+LIST_SEPS = {"PATH": ":", "PYTHONPATH": ":", "LD_LIBRARY_PATH": ":;", "LD_PRELOAD": ": ", "SSL_CERT_DIR": ":"}
+
+
+def poisoned(path):
+    """True if the path names /cache, or resolves (symlinks followed) into it."""
+    return POISONED in path or POISONED in os.path.realpath(path)
+
+
+def git_config_env(name):
+    """True for a GIT_CONFIG_* variable that carries config itself rather than naming a file."""
+    return name.startswith("GIT_CONFIG") and name not in GUARDED_VARS and name not in GIT_CONFIG_ALLOWED
+
+
+def env_problem(name, value):
+    """Why the variable's value is refused, or None. An empty value is no paths, except for PATH."""
+    if value == "":
+        return "is empty" if name == "PATH" else None
+    if git_config_env(name):
+        return "sets git config from the environment"
+    seps = LIST_SEPS.get(name)
+    for entry in (re.split("[" + re.escape(seps) + "]", value) if seps else [value]):
+        if not entry:
+            return "has an empty entry (the current directory)"
+        if not entry.startswith("/"):
+            return f"has a relative path ({entry})"
+        if poisoned(entry):
+            return f"contains or resolves into {POISONED}, a shared writable runner mount"
+    return None
+
+
+def env_guard():
+    """Exit 2 if a guarded variable or the temp dir leads into the shared /cache mount, or if a
+    GIT_CONFIG_* variable sets git config. Every script's main() calls it first."""
+    names = list(GUARDED_VARS) + sorted(k for k in os.environ if git_config_env(k))
+    bad = [f"{k} {p}" for k in names if k in os.environ for p in [env_problem(k, os.environ[k])] if p]
+    if not bad and poisoned(tempfile.gettempdir()):
+        bad = [f"the temp dir {tempfile.gettempdir()} resolves into {POISONED}, a shared writable runner mount"]
+    if bad:
+        print(f"::error::{'; '.join(bad)}; refusing to run")
+        sys.exit(2)
+# <<< env guard
 
 
 MAX_BODY = 8 << 20  # 8 MiB
@@ -88,6 +147,7 @@ def cockpit_url():
 
 
 def main(fetch=request):
+    env_guard()
     cockpit = cockpit_url()
     repo, sha = os.environ.get("SDLC_REPO", ""), os.environ.get("SDLC_SHA", "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):

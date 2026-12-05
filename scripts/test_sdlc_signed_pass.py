@@ -164,6 +164,8 @@ class Keys:
         return path
 
 
+# A job's environment: no GIT_CONFIG_* that sets git config, which the vendored guard refuses.
+CLEAN_ENV = {"PATH": "/usr/bin:/bin", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), **GIT_ENV}
 PINNED_COCKPIT = "https://cockpit.jsksell.com"  # the URL whose sha256 the vendored COCKPIT_SHA256 pins
 
 
@@ -504,9 +506,9 @@ class Workflow(unittest.TestCase):
                           " OIDC token and no secret: the vendored files match their recorded digests"):
             vendored = (VENDORED / "VENDORED.md").read_text(encoding="utf-8")
             names = sorted(p.name for p in VENDORED.iterdir() if p.is_file() and p.name != "VENDORED.md")
-            self.assertEqual(names, ["first_parent_drift.py", "first_parent_drift_test.py", "publish_settings.py",
-                                     "publish_settings_test.py", "signers.pinned.json", "verify_signed_pass.py",
-                                     "verify_signed_pass_test.py"])
+            self.assertEqual(names, ["env_guard.sh", "first_parent_drift.py", "first_parent_drift_test.py",
+                                     "publish_settings.py", "publish_settings_test.py", "signers.pinned.json",
+                                     "verify_signed_pass.py", "verify_signed_pass_test.py"])
             for name in names:
                 digest = hashlib.sha256((VENDORED / name).read_bytes()).hexdigest()
                 self.assertIn(f"| `{name}` | `{digest}` |", vendored, name)
@@ -584,20 +586,52 @@ class SettingsPublish(unittest.TestCase):
             self.assertEqual(set(flow[True]), {"push", "pull_request", "schedule"})
             self.assertEqual(flow["permissions"], {"contents": "read"})
             self.assertNotIn("secrets.", text)
+            self.assertEqual(flow["concurrency"], {
+                "group": "sdlc-publish-settings-${{ github.repository }}-${{ github.event_name }}-${{ github.ref }}",
+                "cancel-in-progress": False})
             self.assertEqual(list(flow["jobs"]), ["publish-settings"])
             job = flow["jobs"]["publish-settings"]
+            # A pull request's run skips the job; only a push to main or the schedule on main publishes.
             self.assertEqual(job["if"], "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'")
+            self.assertEqual(job["runs-on"], "910-homelab-light")
             self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
-            checkout, publish = job["steps"]
+            checkout, guard, publish = job["steps"]
             self.assertRegex(checkout["uses"], PINNED)
-            self.assertEqual(checkout["with"], {"ref": "${{ github.sha }}", "persist-credentials": False})
+            self.assertEqual(checkout["with"], {"ref": "refs/heads/main", "persist-credentials": False,
+                                                "sparse-checkout": "/scripts/sdlc/\n",
+                                                "sparse-checkout-cone-mode": False})
+            self.assertEqual(guard["run"], ". scripts/sdlc/env_guard.sh")
+            self.assertEqual(guard["shell"], "/usr/bin/bash --noprofile --norc -euo pipefail {0}")
+            self.assertNotIn("if", guard)
             self.assertEqual(publish["run"], "/usr/bin/python3 -I scripts/sdlc/publish_settings.py")
-            self.assertEqual(flow["concurrency"], {
-                "group": "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}',"
-                         " github.event.pull_request.number) || 'main' }}",
-                "cancel-in-progress": True})
-            self.assertEqual(publish["env"]["SDLC_SHA"], "${{ github.sha }}")
+            self.assertEqual(publish["env"]["SDLC_SHA"], "${{ github.event.after || github.sha }}")
             self.assertEqual(publish["env"]["SDLC_COCKPIT"], "${{ vars.SDLC_COCKPIT }}")
+
+    def test_guard_step_fails_on_cache_before_python(self):
+        with self.subTest("ST-ASR-UC02-R10-T15 main's sdlc.yaml is published to Cockpit from sdlc-pass.yml on every"
+                          " push to main and daily, never on a pull request, with no secret: the guard step refuses"
+                          " /cache before any Python"):
+            guard = yaml.safe_load((ROOT / ".github/workflows/sdlc-pass.yml").read_text())["jobs"]["publish-settings"][
+                "steps"][1]
+            with tempfile.TemporaryDirectory() as folder:
+                runner_temp = Path(folder) / "runner-temp"
+                runner_temp.mkdir()
+                (Path(folder) / "real" / "cache").mkdir(parents=True)
+                (Path(folder) / "innocent").symlink_to(Path(folder) / "real" / "cache")
+                base = {"PATH": "/usr/bin:/bin", "HOME": folder, "RUNNER_TEMP": str(runner_temp)}
+
+                def run(extra):
+                    return subprocess.run(["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail", "-c",
+                                           guard["run"]], cwd=ROOT, env={**base, **extra}, capture_output=True,
+                                          text=True, timeout=30)
+                self.assertEqual(run({}).returncode, 0, run({}).stdout + run({}).stderr)
+                for extra in [{"LD_PRELOAD": "/cache/evil.so"}, {"PYTHONPATH": str(Path(folder) / "innocent")},
+                              {"TMPDIR": "/cache/tmp"}, {"PATH": "bin:/usr/bin"},
+                              {"GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='evil'"},
+                              {"RUNNER_TEMP": str(Path(folder) / "innocent")}]:
+                    result = run(extra)
+                    self.assertEqual(result.returncode, 2, f"{extra}: {result.stdout}{result.stderr}")
+                    self.assertIn("refusing to run", result.stdout, extra)
 
 class CockpitAddress(unittest.TestCase):
     def test_cockpit_address_comes_only_from_the_repository_variable(self):
@@ -722,7 +756,8 @@ class FirstParentCheck(unittest.TestCase):
                         cwd = os.getcwd()
                         try:
                             os.chdir(repository.folder)
-                            with mock.patch.dict(os.environ, {**TEST_HTTP, **environ}), \
+                            # Only the job's variables: the guard refuses this machine's GIT_CONFIG_* settings.
+                            with mock.patch.dict(os.environ, {**CLEAN_ENV, **TEST_HTTP, **environ}, clear=True), \
                                     mock.patch.object(verifier, "COCKPIT_SHA256", pin), \
                                     contextlib.redirect_stdout(io.StringIO()):
                                 code = signedpass.main(["verdict", "--report", str(report)])
@@ -733,7 +768,8 @@ class FirstParentCheck(unittest.TestCase):
                     self.assertEqual((verdict["tree"], verdict["signed_pass"]), (tree, signed), verdict)
                 for poisoned in [{"PATH": "relative/bin:/usr/bin:/bin"}, {"LD_PRELOAD": "/cache/evil.so"}]:
                     out = io.StringIO()
-                    with mock.patch.dict(os.environ, {**TEST_HTTP, **poisoned}), contextlib.redirect_stdout(out), \
+                    with mock.patch.dict(os.environ, {**CLEAN_ENV, **TEST_HTTP, **poisoned}, clear=True), \
+                            contextlib.redirect_stdout(out), \
                             self.assertRaises(SystemExit) as stopped:
                         signedpass.main(["verdict", "--report", str(report)])
                     self.assertEqual(stopped.exception.code, 2, poisoned)

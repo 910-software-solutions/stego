@@ -27,6 +27,11 @@ def run(fetch):
     return code, out.getvalue()
 
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+needs_verifier_tests = unittest.skipUnless(os.path.exists(os.path.join(HERE, "verify_signed_pass_test.py")),
+                                           "verify_signed_pass_test.py is not next to this test")
+
+
 def pin_tracker(env):
     """Pins the test's tracker URL, as COCKPIT_SHA256 pins the real one."""
     return mock.patch.object(p, "COCKPIT_SHA256", hashlib.sha256(env["SDLC_COCKPIT"].encode()).hexdigest())
@@ -154,6 +159,35 @@ class Fetch(unittest.TestCase):
         self.assertIn("over 8 MiB", str(e.exception))
         self.assertLessEqual(answer.given, p.MAX_BODY + 1)
 
+    @needs_verifier_tests
+    def test_the_auth_header_never_reaches_a_redirect_target(self):
+        # P12/F4 (STEGO), on real sockets: server A redirects to server B on another port.
+        import verify_signed_pass_test as t
+        a_seen, b_seen = t.redirect_pair(self)
+        with mock.patch.dict(os.environ, {"SDLC_TEST_ALLOW_HTTP": "1"}, clear=True):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                p.request(a_seen.url + "/from", {"Authorization": "Bearer secret"})
+            self.assertEqual(e.exception.code, 302)
+            self.assertEqual(b_seen, [])  # the redirect is never followed
+            # Even if it were (urllib's stock redirect handler), B would get no Authorization header.
+            with mock.patch.object(p, "OPENER", urllib.request.build_opener()):
+                self.assertEqual(p.request(a_seen.url + "/from", {"Authorization": "Bearer secret"}), (200, b"ok"))
+        self.assertEqual(a_seen, [("/from", "Bearer secret")] * 2)
+        self.assertEqual(b_seen, [("/to", None)])
+
+    @needs_verifier_tests
+    def test_an_endless_answer_on_a_real_socket_is_cut_off(self):
+        # P14/F1 (STEGO): a server that never stops sending; at most MAX_BODY + 1 bytes are read.
+        import verify_signed_pass_test as t
+        base, sent, reads, opener = t.endless_server(self, p.OPENER)
+        with mock.patch.dict(os.environ, {"SDLC_TEST_ALLOW_HTTP": "1"}, clear=True), \
+                mock.patch.object(p, "MAX_BODY", 1 << 20), mock.patch.object(p, "OPENER", opener), \
+                self.assertRaises(p.Refused):
+            p.request(base + "/endless")
+        self.assertLessEqual(sum(reads), (1 << 20) + 1)
+        self.assertTrue(sent.wait(20), "the server never saw the client hang up")
+        self.assertLess(sent.n, t.ENDLESS_LIMIT)
+
 
 class EndlessAnswer:
     """A 200 whose body never ends: read(n) gives n bytes; an unbounded read() fails the test."""
@@ -198,6 +232,24 @@ class NoCockpit(unittest.TestCase):
                 r = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not set")
+
+
+class Guard(unittest.TestCase):
+    """STEGO: main() runs the /cache guard first, before the tracker check, a token or a request."""
+
+    def test_a_poisoned_environment_exits_2_before_any_request(self):
+        calls = []
+        for bad in ({"SSL_CERT_FILE": "/cache/ca.pem"}, {"PATH": "/usr/bin:/cache/bin"}, {"TMPDIR": "/cache/tmp"},
+                    {"LD_LIBRARY_PATH": "/usr/lib;/cache/lib"}, {"SSL_CERT_DIR": "/etc/ssl/certs:"},
+                    {"GIT_CONFIG_PARAMETERS": "'core.hookspath'='/tmp/h'"}):
+            with self.subTest(env=bad):
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, dict(ENV, **bad), clear=True), contextlib.redirect_stdout(out), \
+                        pin_tracker(ENV), self.assertRaises(SystemExit) as e:
+                    p.main(lambda *a, **k: calls.append(a) or (200, b""))
+                self.assertEqual(e.exception.code, 2)
+                self.assertRegex(out.getvalue().strip(), r"^::error::.*; refusing to run$")
+        self.assertEqual(calls, [])
 
 
 class PinnedTracker(unittest.TestCase):

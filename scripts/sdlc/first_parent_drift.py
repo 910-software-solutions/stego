@@ -175,6 +175,7 @@ def assess(repo, rows, pinned_doc, signers, attestations_for, info=commit_info, 
 
 
 def main():
+    v.env_guard()  # first: git is found on PATH, and git reads GIT_* config
     cockpit = v.cockpit_url()
     repo = os.environ["SDLC_REPO"]
     ref = os.environ.get("SDLC_REF", "HEAD")

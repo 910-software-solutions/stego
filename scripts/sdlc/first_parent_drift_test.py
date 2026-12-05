@@ -263,6 +263,23 @@ class Git(unittest.TestCase):
             os.chdir(cwd)
 
 
+class Guard(unittest.TestCase):
+    """STEGO: main() runs the /cache guard first: git is found on PATH and reads GIT_* config."""
+
+    def test_a_poisoned_environment_exits_2_before_git_or_a_request(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "first_parent_drift.py")
+        clean = {"PATH": "/usr/bin:/bin", "SDLC_REPO": t.REPO, "SDLC_COCKPIT": "https://cockpit.example"}
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ({"PATH": "/cache/bin:/usr/bin"}, {"TMPDIR": "/cache/tmp"}, {"PATH": "/usr/bin:"},
+                        {"GIT_EXEC_PATH": "/cache/git-core"}, {"GIT_CONFIG_GLOBAL": "/cache/gitconfig"},
+                        {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "/tmp/x"}):
+                with self.subTest(env=bad):
+                    r = subprocess.run(["/usr/bin/python3", "-I", script], env=dict(clean, **bad), capture_output=True,
+                                       text=True, timeout=30, cwd=tmp)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertRegex(r.stdout.strip(), r"^::error::.*; refusing to run$")
+
+
 class NoCockpit(unittest.TestCase):
     """SDLC_COCKPIT has no default: unset or empty, the script says so and exits 2."""
 
