@@ -482,7 +482,7 @@ class Workflow(unittest.TestCase):
                                                                     "trusted/scripts/check-work-item-ids.py"])
             verify = step("Verify the signed pass of the head's tree against the pinned keys")
             self.assertEqual(verify["env"]["SDLC_PINNED_SIGNERS_FILE"], "trusted/scripts/sdlc/signers.pinned.json")
-            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml", "sdlc-pass.yml"]:
+            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml"]:
                 self.assertNotIn("SDLC_PINNED_SIGNERS:", (ROOT / ".github/workflows" / name).read_text())
             self.assertEqual(verify["env"]["SDLC_SHA"], "${{ github.event.pull_request.head.sha }}")
 
@@ -490,7 +490,7 @@ class Workflow(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
                           " OIDC token and no secret: every Python step calls /usr/bin/python3 -I"):
             calls = 0
-            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml", "sdlc-pass.yml"]:
+            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml"]:
                 flow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
                 for job in flow["jobs"].values():
                     for each in job["steps"]:
@@ -499,15 +499,32 @@ class Workflow(unittest.TestCase):
                             self.assertEqual((found.group(1), (found.group(2) or "").strip()), ("/usr/bin/", "-I"),
                                              f"{name}: {run}")
                             calls += 1
-            self.assertEqual(calls, 8)
+            self.assertEqual(calls, 7)
+            # No workflow publishes the settings, and every job runs on a GitHub-hosted runner, none on a
+            # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
+            self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())
+            self.assertFalse((ROOT / ".github/actionlint.yaml").exists())
+            workflows = sorted((ROOT / ".github/workflows").glob("*.yml")) + sorted(
+                (ROOT / ".github/workflows").glob("*.yaml"))
+            self.assertTrue(workflows)
+            for path in workflows:
+                for job_id, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+                    where = f"{path.name}: {job_id}"
+                    if "uses" in job:
+                        # A job that calls a workflow of this repository runs where that workflow's jobs say, and
+                        # each of those is checked here too.
+                        self.assertTrue(str(job["uses"]).startswith("./.github/workflows/"), where)
+                        self.assertNotIn("runs-on", job, where)
+                    else:
+                        self.assertIn("runs-on", job, f"{where} names no runner")
+                        self.assertIn(job["runs-on"], ["ubuntu-24.04", "ubuntu-latest"], where)
 
     def test_vendored_verifier_is_unchanged(self):
         with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
                           " OIDC token and no secret: the vendored files match their recorded digests"):
             vendored = (VENDORED / "VENDORED.md").read_text(encoding="utf-8")
             names = sorted(p.name for p in VENDORED.iterdir() if p.is_file() and p.name != "VENDORED.md")
-            self.assertEqual(names, ["env_guard.sh", "first_parent_drift.py", "first_parent_drift_test.py",
-                                     "publish_settings.py", "publish_settings_test.py", "signers.pinned.json",
+            self.assertEqual(names, ["first_parent_drift.py", "first_parent_drift_test.py", "signers.pinned.json",
                                      "verify_signed_pass.py", "verify_signed_pass_test.py"])
             for name in names:
                 digest = hashlib.sha256((VENDORED / name).read_bytes()).hexdigest()
@@ -566,7 +583,7 @@ class DraftFails(unittest.TestCase):
 class UpstreamTests(unittest.TestCase):
     def test_upstream_tests_pass_on_the_vendored_copies(self):
         with self.subTest("ST-ASR-UC02-R10-T14 the shared verifier's own tests pass on the vendored copies"):
-            for name in ["verify_signed_pass_test.py", "first_parent_drift_test.py", "publish_settings_test.py"]:
+            for name in ["verify_signed_pass_test.py", "first_parent_drift_test.py"]:
                 result = subprocess.run([sys.executable, "-B", str(VENDORED / name)], cwd=VENDORED,
                                         capture_output=True, text=True, timeout=240,
                                         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **GIT_ENV})
@@ -575,70 +592,12 @@ class UpstreamTests(unittest.TestCase):
                 self.assertIn("\nOK", result.stderr)
 
 
-class SettingsPublish(unittest.TestCase):
-    def test_sdlc_yaml_is_published_from_sdlc_pass_yml(self):
-        with self.subTest("ST-ASR-UC02-R10-T15 main's sdlc.yaml is published to Cockpit from sdlc-pass.yml on every"
-                          " push to main and daily, never on a pull request, with no secret"):
-            text = (ROOT / ".github/workflows/sdlc-pass.yml").read_text(encoding="utf-8")
-            flow = yaml.safe_load(text)
-            self.assertEqual(flow[True]["push"], {"branches": ["main"]})
-            self.assertEqual(len(flow[True]["schedule"]), 1)
-            self.assertEqual(set(flow[True]), {"push", "pull_request", "schedule"})
-            self.assertEqual(flow["permissions"], {"contents": "read"})
-            self.assertNotIn("secrets.", text)
-            self.assertEqual(flow["concurrency"], {
-                "group": "sdlc-publish-settings-${{ github.repository }}-${{ github.event_name }}-${{ github.ref }}",
-                "cancel-in-progress": False})
-            self.assertEqual(list(flow["jobs"]), ["publish-settings"])
-            job = flow["jobs"]["publish-settings"]
-            # A pull request's run skips the job; only a push to main or the schedule on main publishes.
-            self.assertEqual(job["if"], "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'")
-            self.assertEqual(job["runs-on"], "910-homelab-light")
-            self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
-            checkout, guard, publish = job["steps"]
-            self.assertRegex(checkout["uses"], PINNED)
-            self.assertEqual(checkout["with"], {"ref": "refs/heads/main", "persist-credentials": False,
-                                                "sparse-checkout": "/scripts/sdlc/\n",
-                                                "sparse-checkout-cone-mode": False})
-            self.assertEqual(guard["run"], ". scripts/sdlc/env_guard.sh")
-            self.assertEqual(guard["shell"], "/usr/bin/bash --noprofile --norc -euo pipefail {0}")
-            self.assertNotIn("if", guard)
-            self.assertEqual(publish["run"], "/usr/bin/python3 -I scripts/sdlc/publish_settings.py")
-            self.assertEqual(publish["env"]["SDLC_SHA"], "${{ github.event.after || github.sha }}")
-            self.assertEqual(publish["env"]["SDLC_COCKPIT"], "${{ vars.SDLC_COCKPIT }}")
-
-    def test_guard_step_fails_on_cache_before_python(self):
-        with self.subTest("ST-ASR-UC02-R10-T15 main's sdlc.yaml is published to Cockpit from sdlc-pass.yml on every"
-                          " push to main and daily, never on a pull request, with no secret: the guard step refuses"
-                          " /cache before any Python"):
-            guard = yaml.safe_load((ROOT / ".github/workflows/sdlc-pass.yml").read_text())["jobs"]["publish-settings"][
-                "steps"][1]
-            with tempfile.TemporaryDirectory() as folder:
-                runner_temp = Path(folder) / "runner-temp"
-                runner_temp.mkdir()
-                (Path(folder) / "real" / "cache").mkdir(parents=True)
-                (Path(folder) / "innocent").symlink_to(Path(folder) / "real" / "cache")
-                base = {"PATH": "/usr/bin:/bin", "HOME": folder, "RUNNER_TEMP": str(runner_temp)}
-
-                def run(extra):
-                    return subprocess.run(["/usr/bin/bash", "--noprofile", "--norc", "-euo", "pipefail", "-c",
-                                           guard["run"]], cwd=ROOT, env={**base, **extra}, capture_output=True,
-                                          text=True, timeout=30)
-                self.assertEqual(run({}).returncode, 0, run({}).stdout + run({}).stderr)
-                for extra in [{"LD_PRELOAD": "/cache/evil.so"}, {"PYTHONPATH": str(Path(folder) / "innocent")},
-                              {"TMPDIR": "/cache/tmp"}, {"PATH": "bin:/usr/bin"},
-                              {"GIT_CONFIG_PARAMETERS": "'core.fsmonitor'='evil'"},
-                              {"RUNNER_TEMP": str(Path(folder) / "innocent")}]:
-                    result = run(extra)
-                    self.assertEqual(result.returncode, 2, f"{extra}: {result.stdout}{result.stderr}")
-                    self.assertIn("refusing to run", result.stdout, extra)
-
 class CockpitAddress(unittest.TestCase):
     def test_cockpit_address_comes_only_from_the_repository_variable(self):
         with self.subTest("ST-ASR-UC02-R10-T16 the Cockpit address comes only from the repository variable, through"
                           " env, and an empty one fails closed"):
             uses = 0
-            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml", "sdlc-pass.yml"]:
+            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml"]:
                 text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
                 self.assertNotIn("cockpit.jsksell.com", text, name)
                 flow = yaml.safe_load(text)
@@ -650,7 +609,7 @@ class CockpitAddress(unittest.TestCase):
                         if "SDLC_COCKPIT" in each.get("env", {}):
                             self.assertEqual(each["env"]["SDLC_COCKPIT"], "${{ vars.SDLC_COCKPIT }}", name)
                             uses += 1
-            self.assertEqual(uses, 4)
+            self.assertEqual(uses, 3)
             with tempfile.TemporaryDirectory() as folder:
                 keys = Keys(Path(folder))
                 keys.key()
@@ -661,7 +620,7 @@ class CockpitAddress(unittest.TestCase):
                 repository = Repository(Path(folder) / "repo")
                 repository.commit("one")
                 scripts = [VENDORED / "verify_signed_pass.py", VENDORED / "first_parent_drift.py",
-                           VENDORED / "publish_settings.py", ROOT / "scripts/sdlc-signed-pass.py"]
+                           ROOT / "scripts/sdlc-signed-pass.py"]
                 report = Path(folder) / "report.json"
                 verdict_args = ["verdict", "--report", str(report)]
                 with server() as base:
