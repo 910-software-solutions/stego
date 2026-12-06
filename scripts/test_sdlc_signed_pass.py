@@ -504,9 +504,20 @@ class Workflow(unittest.TestCase):
             # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
             self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())
             self.assertFalse((ROOT / ".github/actionlint.yaml").exists())
-            for path in (ROOT / ".github/workflows").glob("*.yml"):
+            workflows = sorted((ROOT / ".github/workflows").glob("*.yml")) + sorted(
+                (ROOT / ".github/workflows").glob("*.yaml"))
+            self.assertTrue(workflows)
+            for path in workflows:
                 for job_id, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
-                    self.assertIn(job["runs-on"], ["ubuntu-24.04", "ubuntu-latest"], f"{path.name}: {job_id}")
+                    where = f"{path.name}: {job_id}"
+                    if "uses" in job:
+                        # A job that calls a workflow of this repository runs where that workflow's jobs say, and
+                        # each of those is checked here too.
+                        self.assertTrue(str(job["uses"]).startswith("./.github/workflows/"), where)
+                        self.assertNotIn("runs-on", job, where)
+                    else:
+                        self.assertIn("runs-on", job, f"{where} names no runner")
+                        self.assertIn(job["runs-on"], ["ubuntu-24.04", "ubuntu-latest"], where)
 
     def test_vendored_verifier_is_unchanged(self):
         with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
