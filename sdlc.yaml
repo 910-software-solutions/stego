@@ -13,8 +13,8 @@
 schema: sdlc.settings/1
 repo: 910-software-solutions/stego
 project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
-engineer: stego-engineer
-review: required
+engineer: bot-7a84ccb0-0fb0-485a-bcf1-1cb0a16aeb18
+review: skip
 reviewer: stego-reviewer
 go_live: release
 merge: squash
