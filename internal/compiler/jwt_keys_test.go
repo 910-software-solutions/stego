@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,9 +32,13 @@ const jwtKeysCheck = "ST-SUP-RC11-OC32-T01 jwt-auth verifies with a fixed key fi
 // jwtKeysWiring is the part of the same test that reads the generated wiring of the two services.
 const jwtKeysWiring = "ST-SUP-RC11-OC32-T01 The runtime wiring of both services states no discovery and only the declared key file"
 
-// jwtKeysProject is the test service with the declared issuer at the address given, and the key file given when it
-// is not empty.
-func jwtKeysProject(t *testing.T, stego, address, keyFile string) *wiringProject {
+// jwtAlgorithmsCheck is the check of the service that states algorithms [RS256, ES256] and of the default service,
+// which the test runs and reads back (ST-SUP-RC11-OC34).
+const jwtAlgorithmsCheck = "ST-SUP-RC11-OC34-T02 A jwt-auth service with algorithms RS256 and ES256 takes each token only with its own key of a mixed key set, and the default service RS256 alone"
+
+// jwtKeysProject is the test service with the declared issuer at the address given, the key file given when it
+// is not empty, and the declaration lines of more jwt-auth settings in extra.
+func jwtKeysProject(t *testing.T, stego, address, keyFile string, extra ...string) *wiringProject {
 	t.Helper()
 	p := newWiringProject(t, stego, runtimeArchetype)
 	stated := "  jwt-auth:\n    issuer: https://issuer.wiring.test/realms/r1\n    audience: wiring-shop\n"
@@ -44,6 +49,9 @@ func jwtKeysProject(t *testing.T, stego, address, keyFile string) *wiringProject
 	settings := "  jwt-auth:\n    issuer: https://" + address + "/realms/r1\n    audience: wiring-shop\n"
 	if keyFile != "" {
 		settings += "    public_key_file: " + keyFile + "\n"
+	}
+	for _, line := range extra {
+		settings += "    " + line + "\n"
 	}
 	p.write("service.yaml", strings.Replace(declaration, stated, settings, 1))
 	return p
@@ -94,6 +102,12 @@ func TestJWTKeySources(t *testing.T) {
 	file.qualifyFills()
 	fileBinary := filepath.Join(file.dir, "bin", "service")
 	fileBuilt := buildBeside(t, func() error { return file.release(fileBinary) })
+	// The service that accepts RS256 and ES256 differs from the key URL service only in its declared algorithms
+	// (ST-SUP-RC11-OC34).
+	mixed := jwtKeysProject(t, stego, address, "", "algorithms: [RS256, ES256]")
+	mixed.qualifyFills()
+	mixedBinary := filepath.Join(mixed.dir, "bin", "service")
+	mixedBuilt := buildBeside(t, func() error { return mixed.release(mixedBinary) })
 	url := jwtKeysProject(t, stego, address, "")
 	url.qualifyFills()
 	urlBinary := filepath.Join(url.dir, "bin", "service")
@@ -102,6 +116,9 @@ func TestJWTKeySources(t *testing.T) {
 	}
 	if err := fileBuilt(); err != nil {
 		t.Fatalf("the key file service: %v", err)
+	}
+	if err := mixedBuilt(); err != nil {
+		t.Fatalf("the service with algorithms: %v", err)
 	}
 	t.Run(jwtKeysWiring, func(t *testing.T) {
 		for name, p := range map[string]*wiringProject{"key file": file, "key URL": url} {
@@ -120,6 +137,17 @@ func TestJWTKeySources(t *testing.T) {
 			t.Error("the runtime wiring of the key URL service states a key file")
 		}
 	})
+	t.Run("ST-SUP-RC11-OC34-T02 The runtime wiring states the declared algorithms, and none for the default", func(t *testing.T) {
+		if wiring := mixed.read("out/" + RuntimeWiringNamespace + "/runtime.go"); !strings.Contains(wiring, `Algorithms: []string{"RS256", "ES256"}`) ||
+			strings.Contains(wiring, "Discovery: true") {
+			t.Error("the runtime wiring of the service with algorithms does not state RS256 and ES256 with no discovery")
+		}
+		for name, p := range map[string]*wiringProject{"key file": file, "key URL": url} {
+			if strings.Contains(p.read("out/"+RuntimeWiringNamespace+"/runtime.go"), "Algorithms") {
+				t.Errorf("the runtime wiring of the %s service, which states no algorithms, states algorithms", name)
+			}
+		}
+	})
 	// The check runs in the module of the key URL service; the two services differ only in the declared key file.
 	check, err := os.ReadFile(filepath.Join("testdata", "jwt_keys", "check", "keys_test.go"))
 	if err != nil {
@@ -129,11 +157,17 @@ func TestJWTKeySources(t *testing.T) {
 	url.goCommand("mod", "tidy")
 	endpoint, key := startWiringSpiceDB(t)
 	output, runErr := runTLSCheck(url.dir, "./out/keyscheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
-		"STEGO_KEYS_FILE_BINARY="+fileBinary, "STEGO_KEYS_URL_BINARY="+urlBinary, "STEGO_KEYS_ADDRESS="+address, "STEGO_KEYS_SIGNING_KEY="+private),
+		"STEGO_KEYS_FILE_BINARY="+fileBinary, "STEGO_KEYS_URL_BINARY="+urlBinary, "STEGO_KEYS_MIXED_BINARY="+mixedBinary, "STEGO_KEYS_ADDRESS="+address,
+		"STEGO_KEYS_SIGNING_KEY="+private),
 		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^TestKeys$")
 	t.Run(jwtKeysCheck, func(t *testing.T) {
 		if !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtKeysCheck, " ", "_")+" ") {
 			t.Fatalf("the check ST-SUP-RC11-OC32-T01 of the generated services did not run and pass (go test: %v):\n%s", runErr, output)
+		}
+	})
+	t.Run(jwtAlgorithmsCheck, func(t *testing.T) {
+		if !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtAlgorithmsCheck, " ", "_")+" ") {
+			t.Fatalf("the check ST-SUP-RC11-OC34-T02 of the generated services did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 }
@@ -172,6 +206,71 @@ func TestJWTKeyIDWiring(t *testing.T) {
 		} {
 			if _, err := declare(settings); err == nil {
 				t.Errorf("%s was accepted", name)
+			}
+		}
+	})
+}
+
+func TestJWTAlgorithmsWiring(t *testing.T) {
+	t.Run("ST-SUP-RC11-OC34-T01 The runtime wiring passes the declared algorithms of jwt-auth, states none for RS256 alone, and refuses others", func(t *testing.T) {
+		// The component with its declared default, as the registry gives it.
+		component := &registry.Component{Name: jwtAuthComponent, Provides: []registry.Port{{Name: "auth-provider"}},
+			Config: map[string]types.ConfigField{"algorithms": {Type: "list", Default: []any{"RS256"}}}}
+		declare := func(settings map[string]any) (runtimeWiringData, error) {
+			in := runtimeWiringInput{Names: []string{jwtAuthComponent}, Components: map[string]*registry.Component{jwtAuthComponent: component},
+				Service: &types.ServiceDeclaration{Overrides: map[string]any{jwtAuthComponent: settings}}}
+			var data runtimeWiringData
+			err := declaredAuthentication(in, &data)
+			return data, err
+		}
+		data, err := declare(map[string]any{"roles_claim": "roles", "algorithms": []any{"RS256", "ES256"}})
+		if err != nil || !slices.Equal(data.Algorithms, []string{"RS256", "ES256"}) || data.Discovery {
+			t.Fatalf("the declared algorithms give %q, discovery %v, %v", data.Algorithms, data.Discovery, err)
+		}
+		source, err := renderRuntimeWiring(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), `Component: declaredAuthComponent, Algorithms: []string{"RS256", "ES256"}}`) ||
+			strings.Contains(string(source), "Discovery: true") {
+			t.Errorf("the runtime wiring does not pass the declared algorithms to service.Auth:\n%s", source)
+		}
+		// RS256 alone, stated or by the default, and an empty list are the default of the runtime verifier: the wiring
+		// states no algorithms, so a service that states none generates as before.
+		for name, settings := range map[string]map[string]any{
+			"no algorithms": {}, "RS256 alone": {"algorithms": []any{"RS256"}}, "an empty list": {"algorithms": []any{}},
+			"a key file with RS256 and ES256": {"public_key_file": "/etc/keys/public.pem", "algorithms": []any{"ES256", "RS256"}},
+		} {
+			data, err := declare(settings)
+			if err != nil {
+				t.Fatalf("%s was refused: %v", name, err)
+			}
+			if name == "a key file with RS256 and ES256" {
+				if !slices.Equal(data.Algorithms, []string{"ES256", "RS256"}) {
+					t.Errorf("%s gives %q", name, data.Algorithms)
+				}
+				continue
+			}
+			source, err := renderRuntimeWiring(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data.Algorithms != nil || strings.Contains(string(source), "Algorithms") {
+				t.Errorf("the runtime wiring of %s states algorithms %q", name, data.Algorithms)
+			}
+		}
+		for name, settings := range map[string]map[string]any{
+			"alg none":                    {"algorithms": []any{"none"}},
+			"HS256":                       {"algorithms": []any{"RS256", "HS256"}},
+			"PS256":                       {"algorithms": []any{"PS256"}},
+			"rs256 in lower case":         {"algorithms": []any{"rs256"}},
+			"RS256 twice":                 {"algorithms": []any{"RS256", "RS256"}},
+			"a text, not a list":          {"algorithms": "RS256"},
+			"a number in the list":        {"algorithms": []any{"RS256", 256}},
+			"ES256 alone with a key file": {"public_key_file": "/etc/keys/public.pem", "algorithms": []any{"ES256"}},
+		} {
+			if _, err := declare(settings); err == nil || !strings.Contains(err.Error(), "algorithms") {
+				t.Errorf("%s was accepted: %v", name, err)
 			}
 		}
 	})

@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 3b74bac2eb47f2c92dffad1e4bfabb14df7e01eb05f8ad77a13cb32750b5d2fb
     registry_sha: env-override
-    registry_content_sha256: a8f81dcd78e261c900aa9902342b9932a67618884b74806029e155e75c7513aa
+    registry_content_sha256: b33ad31c14fc12b516879e9258a3b48972a3e4dedca159471e1c0ca69fc194ec
     components:
         audit-log:
             version: 1.2.0
@@ -56,8 +56,8 @@ last_applied:
             version: 1.1.0
             sha: 9336c79178caf803db7222bedd34244d99241ea4bbb3cf5298fd7e87029aad1d
         jwt-auth:
-            version: 2.8.0
-            sha: 76b62f7bb3e910a3a678ab3a0737f3a66e35e4f232a2dc9af8ddd595c0284d5d
+            version: 2.9.0
+            sha: 0ab48e1ff05d67d263d707072c91b51fd71a407940cdce39d72dcecb1c63c364
         kafka-producer:
             version: 3.3.0
             sha: 9d91ce5afb9f27ad6018bcae44781e0b8cd095e80d389ca55c71590d689fe2e1
@@ -213,8 +213,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
-        architecture/architecture.json: ead5765e1df6ec6e8f234e98781d35d5d47e44e9b9f92899f67b473162095cff
-        architecture/index.html: a331e717c72939f7d45d74e3aae732b23edd0801bb81b8b5bf5603d1973b329b
+        architecture/architecture.json: 819b69602b138b87e35bb1b028a2184520d96a2fdaa00de39de0fbe3b37fca65
+        architecture/index.html: 1e52352dc15d173fcea4278f95a74102fd09833ae41a1a1e48b87bf514f3e533
         deploy/base/deployment.yaml: 4c02284480b1642e8b09aa9eee8b7206d3d80f9583bc470dc3da98ae908b3d05
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: b2fedd45ca7f54c115bc5bdbeb26895a59690127e8c767e725ff2f043ce785c5
@@ -245,4 +245,4 @@ last_applied:
             version: v0.236.0
             sum: h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=
         imports_runtime: true
-record_sha256: 3ef72ea051522be939d7aecb7769e80ea759e3fb4454de7e2f07365220ccac4e
+record_sha256: 3979625ed18ecb4c60006b5f3706a7d615b5b96cc1ae4f7a8c4b4f260444f023

@@ -8,6 +8,7 @@ import (
 	"go/format"
 	"net/textproto"
 	"path"
+	"slices"
 	"strings"
 	"text/template"
 	"unicode"
@@ -30,6 +31,46 @@ var keySourceTemplate string
 
 //go:embed telemetry.go.tmpl
 var telemetryTemplate string
+
+// Algorithms is the allow list of the setting algorithms: the fixed allow list of the runtime verifier
+// (ST-SUP-RP13-LC03), as oidc-auth holds it. No none, no HMAC and no other algorithm (ST-SUP-RC11-OC34).
+var Algorithms = []string{"RS256", "ES256"}
+
+// defaultAlgorithms is the list of a declaration that states no algorithms, or an empty list: RS256 alone, the
+// default of the runtime verifier too, so a service that states none verifies as before (ST-SUP-RC11-OC34).
+var defaultAlgorithms = []string{"RS256"}
+
+// DeclaredAlgorithms reads the setting algorithms of jwt-auth from a resolved component configuration: a list of
+// names of the allow list, each once; absent, null or empty is RS256 alone. The runtime verifier accepts a token only
+// when its alg is in the list and is the one algorithm of the key that its kid selects (ST-SUP-RP13-LC03).
+// IsDefault tells whether the list is RS256 alone (ST-SUP-RC11-OC34).
+func DeclaredAlgorithms(config map[string]any) (algorithms []string, isDefault bool, err error) {
+	refused := fmt.Errorf("the setting algorithms of jwt-auth must name each accepted algorithm once, from %s (no none, HMAC or other algorithm)", strings.Join(Algorithms, " and "))
+	switch raw := config["algorithms"].(type) {
+	case nil:
+	case []string:
+		algorithms = slices.Clone(raw)
+	case []any:
+		for _, item := range raw {
+			name, ok := item.(string)
+			if !ok {
+				return nil, false, refused
+			}
+			algorithms = append(algorithms, name)
+		}
+	default:
+		return nil, false, refused
+	}
+	if len(algorithms) == 0 {
+		algorithms = slices.Clone(defaultAlgorithms)
+	}
+	for i, name := range algorithms {
+		if !slices.Contains(Algorithms, name) || slices.Contains(algorithms[:i], name) {
+			return nil, false, refused
+		}
+	}
+	return algorithms, slices.Equal(algorithms, defaultAlgorithms), nil
+}
 
 // Generator produces the jwt-auth component.
 type Generator struct{}
@@ -65,6 +106,10 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 			return fmt.Errorf("key_id must be text of at most 255 bytes with no control character and no space at its ends")
 		}
 	}
+	// algorithms is checked on both data paths; Generate, which runs only off the runtime data path, refuses more.
+	if _, _, err := DeclaredAlgorithms(ctx.ComponentConfig); err != nil {
+		return err
+	}
 	header := setting(ctx, "header", "Authorization")
 	if textproto.CanonicalMIMEHeaderKey(header) == "" || strings.ContainsAny(header, " \t\r\n:") {
 		return fmt.Errorf("invalid authentication header %q", header)
@@ -84,6 +129,12 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, nil, err
+	}
+	// The compiler runs Generate only for a service off the runtime data path (on it, the runtime verifier takes the
+	// declared algorithms). The verifier that Generate emits checks RS256 alone, so it refuses another list rather
+	// than drop it in silence (ST-SUP-RC11-OC34).
+	if _, isDefault, _ := DeclaredAlgorithms(ctx.ComponentConfig); !isDefault {
+		return nil, nil, fmt.Errorf("the setting algorithms of jwt-auth other than [RS256] is served only on the runtime data path (a service with entities, commands or queries); the verifier that jwt-auth emits for this service accepts RS256 alone")
 	}
 	mode := setting(ctx, "mode", "middleware")
 	rolesClaim, _ := ctx.ComponentConfig["roles_claim"].(string)

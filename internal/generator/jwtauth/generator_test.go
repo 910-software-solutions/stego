@@ -291,3 +291,49 @@ func TestGenerateRejectsInvalidNamespace(t *testing.T) {
 		t.Errorf("expected default namespace path, got %s", files[0].Path)
 	}
 }
+
+func TestGenerateAlgorithms(t *testing.T) {
+	t.Run("ST-SUP-RC11-OC34-T03 The setting algorithms takes the allow list only, and off the runtime data path RS256 alone", func(t *testing.T) {
+		g := &Generator{}
+		context := func(algorithms any) gen.Context {
+			config := map[string]any{}
+			if algorithms != nil {
+				config["algorithms"] = algorithms
+			}
+			return gen.Context{OutputNamespace: "internal/auth", ComponentConfig: config}
+		}
+		// The default and RS256 alone: the emitted verifier is the one of a declaration with no algorithms.
+		plain, _, err := g.Generate(context(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, algorithms := range map[string]any{"the default of the component": []any{"RS256"}, "RS256 as text list": []string{"RS256"}, "an empty list": []any{}} {
+			files, _, err := g.Generate(context(algorithms))
+			if err != nil {
+				t.Fatalf("%s was refused: %v", name, err)
+			}
+			if len(files) != len(plain) || string(files[0].Content) != string(plain[0].Content) {
+				t.Errorf("%s changes the emitted verifier", name)
+			}
+		}
+		// Off the runtime data path the emitted verifier checks RS256 alone, so a list with ES256 is refused, not dropped.
+		for name, algorithms := range map[string]any{"RS256 and ES256": []any{"RS256", "ES256"}, "ES256 alone": []any{"ES256"}} {
+			if err := g.ValidateContext(context(algorithms)); err != nil {
+				t.Errorf("the preflight refused %s, which the runtime data path serves: %v", name, err)
+			}
+			if _, _, err := g.Generate(context(algorithms)); err == nil || !strings.Contains(err.Error(), "runtime data path") {
+				t.Errorf("Generate took %s off the runtime data path: %v", name, err)
+			}
+		}
+		// Every name outside the allow list, a repeat and a value that is not a list of text are refused on both paths.
+		for name, algorithms := range map[string]any{
+			"none": []any{"none"}, "HS256": []any{"RS256", "HS256"}, "PS256": []any{"PS256"}, "rs256": []any{"rs256"},
+			"ES384": []any{"ES384"}, "the empty name": []any{""}, "RS256 twice": []any{"RS256", "RS256"},
+			"a text": "RS256", "a number in the list": []any{"RS256", 256},
+		} {
+			if err := g.ValidateContext(context(algorithms)); err == nil || !strings.Contains(err.Error(), "algorithms") {
+				t.Errorf("the preflight took %s: %v", name, err)
+			}
+		}
+	})
+}

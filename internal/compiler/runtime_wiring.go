@@ -17,6 +17,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
+	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
 	"github.com/910-software-solutions/stego/internal/generator/spicedbauthz"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
@@ -111,7 +112,8 @@ type runtimeWiringData struct {
 	// (ST-SUP-RP13-LC19).
 	KeyID string
 	// Discovery, CAFile, SubjectClaim and Algorithms are the settings of an auth provider that the verifier serves
-	// through the discovery document of its issuer, such as oidc-auth (ST-SUP-RC37).
+	// through the discovery document of its issuer, such as oidc-auth (ST-SUP-RC37). Algorithms is also the setting
+	// algorithms of jwt-auth when it is not RS256 alone; empty, the wiring states none (ST-SUP-RC11-OC34).
 	Discovery            bool
 	CAFile, SubjectClaim string
 	Algorithms           []string
@@ -575,7 +577,7 @@ func authProviders(names []string, components map[string]*registry.Component) []
 
 // declaredAuthentication gives the verifier of the runtime data path the settings that the declaration states for
 // its auth provider, which win over the settings of the deployment: issuer, audience, header, public_key_file,
-// key_id and roles_claim of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
+// key_id, roles_claim and algorithms of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
 // gen.RuntimeAuthProvider, whose key set the verifier finds through the discovery document of the issuer
 // (ST-SUP-RC37, ST-SUP-RC21-OC15). On the runtime data path the verifier of the runtime library authenticates each
 // request and binds the identity that the command and query runtimes read (ST-SUP-RP13), so the compiler does not
@@ -624,6 +626,20 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 		// (ST-SUP-RP13-LC19).
 		if data.KeyID != "" && data.KeyFile == "" {
 			return fmt.Errorf("the setting key_id of %s is only for a public_key_file: state the public key file, or drop key_id", name)
+		}
+		// The accepted algorithms: the runtime verifier accepts a token only when its alg is in the list and is the one
+		// algorithm of the key that its kid selects (ST-SUP-RP13-LC03). RS256 alone, the default of the verifier too, is
+		// not stated, so a service that states no algorithms generates as before (ST-SUP-RC11-OC34).
+		algorithms, isDefault, err := jwtauth.DeclaredAlgorithms(config)
+		if err != nil {
+			return err
+		}
+		// A public key file holds one RSA key (ST-SUP-RP13-LC19), whose one algorithm is RS256.
+		if data.KeyFile != "" && !slices.Contains(algorithms, "RS256") {
+			return fmt.Errorf("the setting algorithms of %s must hold RS256 with a public_key_file, which holds one RSA key", name)
+		}
+		if !isDefault {
+			data.Algorithms = algorithms
 		}
 	}
 	return nil

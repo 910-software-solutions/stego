@@ -1,3 +1,9 @@
+# Version 2.9.0 adds the optional setting algorithms, as oidc-auth has it (ST-SUP-RC11-OC34): the accepted signing
+# algorithms, each once from the allow list RS256 and ES256 of the runtime verifier, RS256 alone by default, so a
+# service that states none generates and verifies as before. The verifier accepts a token only when its alg is in the
+# list and is the one algorithm of the key that its kid selects (an RSA key RS256, a P-256 key ES256); none, HMAC and
+# every other algorithm are refused (ST-SUP-RP13-LC03). A list other than RS256 alone is served on the runtime data path
+# only, and with a public_key_file (one RSA key) it must hold RS256.
 # Version 2.8.0 adds the optional setting key_id (security review sec-86 N5, ST-SUP-RP13-LC19). With a public key file
 # the verifier takes a token whatever its kid, as Keycloak and most issuers always send one; with key_id it takes only
 # a token whose kid is key_id, and its 401 names that cause. On the runtime data path key_id needs public_key_file.
@@ -5,7 +11,7 @@
 # internal/auth: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)).
 kind: component
 name: jwt-auth
-version: 2.8.0
+version: 2.9.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).
@@ -30,6 +36,12 @@ config:
     type: string
   roles_claim:
     type: string
+  # The accepted signing algorithms, from RS256 and ES256 (ST-SUP-RC11-OC34).
+  algorithms:
+    type: list
+    items:
+      type: string
+    default: ["RS256"]
 
 requires: []
 

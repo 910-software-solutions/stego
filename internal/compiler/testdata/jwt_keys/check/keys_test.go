@@ -8,8 +8,10 @@ package keyscheck
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
 	"encoding/base64"
@@ -304,11 +306,37 @@ func serveKeys(t *testing.T, address string, document []byte) *keyServer {
 	return k
 }
 
+// mint makes a token of the declared issuer and audience for a subject of the provisioned tenant with the header
+// alg and kid (no kid when kid is empty), signed with signer by authntest: an RSA or an EC private key, a secret for
+// HS256, nil for an unsigned none.
+func mint(t *testing.T, issuer, alg, kid string, signer any) string {
+	claims := authntest.Claims(issuer, audience, "user-1", time.Now())
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	claims["tenant"] = org
+	header := map[string]any{"alg": alg, "typ": "JWT"}
+	if kid != "" {
+		header["kid"] = kid
+	}
+	return authntest.Mint(t, header, claims, signer)
+}
+
+// noneOverRS256 is a token whose header says alg none and whose signature is a valid RS256 signature of the key over
+// that header and the claims: only the check of the algorithm refuses it.
+func noneOverRS256(t *testing.T, issuer, kid string, key *rsa.PrivateKey) string {
+	unsigned := mint(t, issuer, "none", kid, nil)
+	input := unsigned[:strings.LastIndex(unsigned, ".")]
+	digest := sha256.Sum256([]byte(input))
+	signature, err := rsa.SignPKCS1v15(nil, key, crypto.SHA256, digest[:])
+	must(t, err)
+	return input + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
 func TestKeys(t *testing.T) {
 	fileBinary, urlBinary, address := os.Getenv("STEGO_KEYS_FILE_BINARY"), os.Getenv("STEGO_KEYS_URL_BINARY"), os.Getenv("STEGO_KEYS_ADDRESS")
+	mixedBinary := os.Getenv("STEGO_KEYS_MIXED_BINARY")
 	if os.Getenv("STEGO_TEST_POSTGRES_DSN") == "" || os.Getenv("STEGO_TEST_SPICEDB") == "" || fileBinary == "" || urlBinary == "" || address == "" ||
-		os.Getenv("STEGO_KEYS_SIGNING_KEY") == "" {
-		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB, STEGO_KEYS_FILE_BINARY, STEGO_KEYS_URL_BINARY, STEGO_KEYS_ADDRESS and STEGO_KEYS_SIGNING_KEY: a missing result is not a pass")
+		mixedBinary == "" || os.Getenv("STEGO_KEYS_SIGNING_KEY") == "" {
+		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB, STEGO_KEYS_FILE_BINARY, STEGO_KEYS_URL_BINARY, STEGO_KEYS_MIXED_BINARY, STEGO_KEYS_ADDRESS and STEGO_KEYS_SIGNING_KEY: a missing result is not a pass")
 	}
 	key := signingKey(t)
 	other := authntest.NewKey(t, keyID)
@@ -349,6 +377,56 @@ func TestKeys(t *testing.T) {
 				if path != keysPath {
 					t.Errorf("the key URL service requested %s from the issuer host, want only its key URL %s (requests: %v)", path, keysPath, paths)
 				}
+			}
+		})
+	})
+
+	// A mixed key set: the RSA key k1 and the P-256 key e1. The service that states algorithms [RS256, ES256] takes a
+	// token only when its alg is in the list and is the one algorithm of the key that its kid selects; the key URL
+	// service, which states no algorithms, takes RS256 alone (ST-SUP-RC11-OC34, ST-SUP-RP13-LC03).
+	t.Run("ST-SUP-RC11-OC34-T02 A jwt-auth service with algorithms RS256 and ES256 takes each token only with its own key of a mixed key set, and the default service RS256 alone", func(t *testing.T) {
+		ec := authntest.NewECKey(t, "e1")
+		// A P-256 key that is not published, with the kid of the published one, and the PEM of the RSA public key.
+		unpublished := authntest.NewECKey(t, "e1")
+		publicDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		must(t, err)
+		publicPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: publicDER})
+		keys := serveKeys(t, address, authntest.Document(authntest.RSAJWK(keyID, &key.PublicKey), ec.JWK()))
+		source := []string{"STEGO_AUTHN_KEYS_URL=" + keys.url, "STEGO_AUTHN_CA_FILE=" + keys.caFile}
+		t.Run("RS256 and ES256", func(t *testing.T) {
+			s := start(t, mixedBinary, source...)
+			for name, bearer := range map[string]string{
+				"RS256 of the RSA key k1":   mint(t, issuer, "RS256", keyID, key),
+				"ES256 of the P-256 key e1": mint(t, issuer, "ES256", "e1", ec),
+			} {
+				if got := s.status(bearer); got != http.StatusNotFound {
+					t.Errorf("the service gave %d to %s, want 404 (accepted)", got, name)
+				}
+			}
+			for name, bearer := range map[string]string{
+				"ES256 that names the RSA key k1":                 mint(t, issuer, "ES256", keyID, ec),
+				"RS256 that names the P-256 key e1":               mint(t, issuer, "RS256", "e1", key),
+				"alg none with no signature":                      mint(t, issuer, "none", keyID, nil),
+				"alg none over a valid RS256 signature":           noneOverRS256(t, issuer, keyID, key),
+				"HS256 with the RSA public key as the secret":     mint(t, issuer, "HS256", keyID, publicPEM),
+				"PS256 of the RSA key k1":                         mint(t, issuer, "PS256", keyID, key),
+				"ES256 of an unpublished key with the kid e1":     mint(t, issuer, "ES256", "e1", unpublished),
+				"ES256 of an unpublished key with an unknown kid": mint(t, issuer, "ES256", "e9", unpublished),
+				"ES256 of the P-256 key with no kid":              mint(t, issuer, "ES256", "", ec),
+				"ES256 of the P-256 key e1 for another issuer":    mint(t, "https://"+address+"/realms/other", "ES256", "e1", ec),
+			} {
+				if got := s.status(bearer); got != http.StatusUnauthorized {
+					t.Errorf("the service gave %d to %s, want 401", got, name)
+				}
+			}
+		})
+		t.Run("the default, RS256 alone", func(t *testing.T) {
+			s := start(t, urlBinary, source...)
+			if got := s.status(mint(t, issuer, "RS256", keyID, key)); got != http.StatusNotFound {
+				t.Errorf("the default service gave %d to RS256 of the RSA key k1, want 404 (accepted)", got)
+			}
+			if got := s.status(mint(t, issuer, "ES256", "e1", ec)); got != http.StatusUnauthorized {
+				t.Errorf("the default service gave %d to ES256 of the published P-256 key e1, want 401", got)
 			}
 		})
 	})

@@ -414,7 +414,7 @@ class Output(unittest.TestCase):
 FIELDS = {"schema", "repo", "project", "engineer", "review", "reviewer", "go_live", "merge", "checks_run_in", "setup",
           "checks", "inputs", "e2e", "nightly", "cluster", "batch"}
 REQUIRED = {"schema", "repo", "project", "engineer", "review", "go_live", "checks_run_in", "checks"}
-CHECK_FIELDS = {"id", "run", "cwd", "env", "timeout", "needs", "optional"}
+CHECK_FIELDS = {"id", "run", "cwd", "env", "timeout", "needs", "optional", "runs_in", "runs_in_reason"}
 E2E_FIELDS = {"id", "run", "workflow", "job", "runs"}
 
 
@@ -446,6 +446,21 @@ class OwnSettings(unittest.TestCase):
                 self.assertRegex(check.get("timeout", "15m"), r"^[0-9]+(s|m|h)$")
                 self.assertLessEqual(set(check.get("needs", [])), {"postgres"})
                 self.assertTrue(all(isinstance(value, str) for value in check.get("env", {}).values()))
+                # runs_in: batch (Request 01a26098): only with a reason of 1 to 200 characters, and a reason only with it.
+                if "runs_in" in check or "runs_in_reason" in check:
+                    self.assertIn(check.get("runs_in"), {"anywhere", "batch"}, check["id"])
+                    reason = check.get("runs_in_reason")
+                    if check["runs_in"] == "batch":
+                        self.assertIsInstance(reason, str, check["id"])
+                        self.assertTrue(0 < len(reason.strip()) and len(reason) <= 200, check["id"])
+                    else:
+                        self.assertIsNone(reason, check["id"])
+            # A runs_in: batch check is skipped by the local check, so the batch test must run it: batch-test.yml
+            # leaves out only work-item-ids, which stays a local check.
+            batch_only = {check["id"] for check in settings["checks"] if check.get("runs_in") == "batch"}
+            batch_test = (ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"--exclude (\S+)", batch_test), ["work-item-ids"])
+            self.assertNotIn("work-item-ids", batch_only)
             work_items = [check for check in settings["checks"] if check["id"] == "work-item-ids"]
             self.assertEqual(len(work_items), 1)
             self.assertIn("scripts/check-work-item-ids.py", work_items[0]["run"])
