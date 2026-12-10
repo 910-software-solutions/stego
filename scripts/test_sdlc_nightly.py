@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -345,12 +346,17 @@ class BatchTest(unittest.TestCase):
                 for step in job["steps"]:
                     if "uses" in step:
                         self.assertRegex(step["uses"], PINNED)
-            self.assertEqual(jobs["test"]["strategy"]["matrix"]["check"], "${{ fromJSON(needs.plan.outputs.checks) }}")
+                        # The batch test writes no cache and no artifact: it only restores main's Go caches.
+                        self.assertNotRegex(step["uses"], r"^actions/(upload-artifact|cache|cache/save)@")
+                        if step["uses"].startswith("actions/checkout@"):
+                            self.assertEqual(step["with"]["ref"], "${{ github.sha }}")
+                            self.assertEqual(step["with"]["persist-credentials"], False)
+            self.assertEqual(jobs["test"]["strategy"]["matrix"]["lane"], "${{ fromJSON(needs.plan.outputs.lanes) }}")
             self.assertFalse(jobs["test"]["strategy"]["fail-fast"])
             self.assertIn("postgres", jobs["test"]["services"])
             run = "\n".join(str(step.get("run", "")) for job in jobs.values() for step in job["steps"])
             self.assertIn("/usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude"
-                          " work-item-ids --github-output", run)
+                          " work-item-ids --lane", run)
             self.assertIn("/usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup", run)
             final = jobs["batch-test"]
             self.assertEqual(final["name"], "batch-test")
@@ -367,6 +373,133 @@ class BatchTest(unittest.TestCase):
                     continue
                 other = yaml.safe_load(name.read_text(encoding="utf-8"))
                 self.assertNotIn("batch-test", [str(j.get("name", k)) for k, j in other["jobs"].items()], name.name)
+
+    def test_batch_test_runs_each_check_once_in_lanes(self):
+        with self.subTest("ST-ASR-UC02-R13-T02 the batch test runs each check of sdlc.yaml but work-item-ids in"
+                          " exactly one lane, and a lane fails when any of its checks fails"):
+            flow = yaml.safe_load((ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8"))
+            plan = flow["jobs"]["plan"]["steps"][-1]["run"]
+            arguments = shlex.split(plan)
+            self.assertEqual(arguments[:4], ["/usr/bin/python3", "-I", "scripts/sdlc-nightly.py", "checks"])
+            arguments = arguments[4:]
+            named = [arguments[i + 1] for i, a in enumerate(arguments) if a == "--lane"]
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "github-output"
+                code, out, err = call("checks", "--settings", str(ROOT / "sdlc.yaml"), "--exclude", "work-item-ids",
+                                      *[x for lane in named for x in ("--lane", lane)], "--github-output", str(output))
+                self.assertEqual(code, 0, err)
+                lines = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            lanes = json.loads(lines["lanes"])
+            ids = [str(c["id"]) for c in yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]]
+            ran = [check for lane in lanes for check in lane.split()]
+            self.assertEqual(sorted(ran), sorted(i for i in ids if i != "work-item-ids"))
+            self.assertEqual(len(ran), len(set(ran)))
+            self.assertEqual(lanes[:len(named)], named)
+            # A lane holds only checks of sdlc.yaml; an unknown, excluded or doubled check, or an empty lane, is refused.
+            settings = str(ROOT / "sdlc.yaml")
+            for lane in ["build nothing", "work-item-ids", "build build", " "]:
+                code, _, err = call("checks", "--settings", settings, "--exclude", "work-item-ids", "--lane", lane)
+                self.assertEqual(code, 2, lane)
+            code, _, _ = call("checks", "--settings", settings, "--lane", "build vet", "--lane", "vet")
+            self.assertEqual(code, 2)
+        with self.subTest("ST-ASR-UC02-R13-T02 a lane runs the setup once and every check of the lane, also after one"
+                          " fails, and fails when any did"):
+            with tempfile.TemporaryDirectory() as folder:
+                repository = Repository(folder)
+                repository.settings.write_text(SETTINGS.replace("echo set > setup.txt", "echo x >> setup-runs.txt"
+                                                                " && echo set > setup.txt"))
+                code, out, err = call("run", "--settings", str(repository.settings), "--setup", "--check", "fail",
+                                      "--check", "pass", "--check", "nested", "--results", str(repository.results),
+                                      environ={"PATH": "/usr/bin:/bin"})
+                self.assertEqual(code, 1, err)
+                self.assertEqual((repository.folder / "setup-runs.txt").read_text(), "x\n")
+                results = {c: json.loads((repository.results / f"{c}.json").read_text())["result"]
+                           for c in ["fail", "pass", "nested"]}
+                self.assertEqual(results, {"fail": "fail", "pass": "pass", "nested": "pass"})
+                code, _, _ = call("run", "--settings", str(repository.settings), "--check", "pass", "--check", "nested",
+                                  "--results", str(repository.results), environ={"PATH": "/usr/bin:/bin"})
+                self.assertEqual(code, 0)
+                # A failed setup fails each check of the lane, and none runs.
+                repository.settings.write_text(SETTINGS.replace("echo set > setup.txt", "exit 4"))
+                code, _, _ = call("run", "--settings", str(repository.settings), "--setup", "--check", "pass",
+                                  "--check", "nested", "--results", str(repository.results),
+                                  environ={"PATH": "/usr/bin:/bin"})
+                self.assertEqual(code, 1)
+                for check in ["pass", "nested"]:
+                    result = json.loads((repository.results / f"{check}.json").read_text())
+                    self.assertEqual(result["exit_code"], None)
+                    self.assertIn("the setup failed with exit code 4", result["detail"])
+                for bad in [["--check", "pass", "--check", "pass", "--results", folder],
+                            ["--check", "pass", "--check", "nested", "--output", str(Path(folder) / "x.json")],
+                            ["--check", "pass"]]:
+                    code, _, _ = call("run", "--settings", str(repository.settings), *bad)
+                    self.assertEqual(code, 2, bad)
+
+
+TOP_LEVEL = re.compile(r"^func ((?:Test|Fuzz|Example)[A-Za-z0-9_]*)\(", re.MULTILINE)
+
+
+def go_test_selection(run):
+    """The packages, the -run pattern and the -skip pattern of a go test command line of sdlc.yaml."""
+    command = shlex.split(run.split("go test", 1)[1])
+    patterns = {flag: command[i + 1] for i, flag in enumerate(command) if flag in ("-run", "-skip")}
+    packages = [word for word in command if word.startswith("./")]
+    return packages, patterns.get("-run"), patterns.get("-skip")
+
+
+class SplitChecks(unittest.TestCase):
+    def test_each_top_level_test_runs_in_exactly_one_go_test_check(self):
+        with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a package by test names run each of its"
+                          " top-level tests in exactly one check"):
+            checks = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
+            split = {}
+            for check in checks:
+                if not str(check["id"]).startswith("go-test-") or "go test -C" in check["run"]:
+                    continue
+                packages, run, skip = go_test_selection(check["run"])
+                if len(packages) == 1 and (run or skip):
+                    split.setdefault(packages[0], []).append((check["id"], run, skip))
+            assure = [c for c in checks if str(c["id"]).startswith("go-test-assure")]
+            for check in assure:
+                first = check["run"].splitlines()[0]
+                _, run, skip = go_test_selection(first.replace("-C internal/assure", ""))
+                split.setdefault("./internal/assure", []).append((check["id"], run, skip))
+            self.assertEqual(sorted(split), ["./cmd/stego", "./internal/assure", "./internal/compiler"])
+            for package, parts in split.items():
+                names = set()
+                for path in (ROOT / package).rglob("*_test.go") if package == "./internal/assure" else \
+                        (ROOT / package).glob("*_test.go"):
+                    if "testdata" in path.parts:
+                        continue
+                    names.update(TOP_LEVEL.findall(path.read_text(encoding="utf-8")))
+                self.assertGreater(len(names), 10, package)
+                runs = [run for _, run, _ in parts if run]
+                rest = [(check_id, skip) for check_id, run, skip in parts if not run]
+                self.assertEqual(len(rest), 1, package)
+                # The check that runs the rest skips exactly the patterns of the other checks.
+                self.assertEqual(rest[0][1], "|".join(runs), package)
+                for name in sorted(names):
+                    selected = [check_id for check_id, run, skip in parts
+                                if (run is None or re.search(run, name)) and not (skip and re.search(skip, name))]
+                    self.assertEqual(len(selected), 1, f"{package} {name}: {selected}")
+
+    def test_each_package_runs_in_exactly_one_go_test_check(self):
+        with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a module by package run each package"
+                          " in exactly one check"):
+            checks = {str(c["id"]): c["run"] for c in yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]}
+            # The six generator packages: in go-test-generators or go-test-generators-b, and excluded from the rest.
+            generators = [go_test_selection(checks[i])[0] for i in ("go-test-generators", "go-test-generators-b")]
+            six = sorted(p for packages in generators for p in packages)
+            self.assertEqual(len(six), len(set(six)))
+            excluded = sorted("./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks["go-test-rest"]))
+            self.assertEqual(excluded, sorted(six + ["./cmd/stego", "./internal/compiler"]))
+            # The rest of the root module and the runtime module: one check takes the packages that a pattern
+            # matches, the other every other package, from the same go list.
+            for first, second in [("go-test-rest-generators", "go-test-rest"), ("go-test-runtime-a", "go-test-runtime")]:
+                a, b = checks[first], checks[second]
+                self.assertEqual(a.split("grep -E", 1)[0].split("packages=")[1], b.split("grep -v -E", 1)[0].split("packages=")[1])
+                self.assertEqual(re.search(r"grep -E (\S+)\)", a).group(1), re.search(r"grep -v -E (\S+)\)", b).group(1))
+                self.assertIn("test -n \"$packages\"", b)
 
 if __name__ == "__main__":
     unittest.main()
