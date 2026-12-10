@@ -427,8 +427,10 @@ class OwnSettings(unittest.TestCase):
             self.assertEqual(settings["schema"], "sdlc.settings/1")
             self.assertEqual(settings["repo"], "910-software-solutions/stego")
             self.assertTrue(workitems.ID.fullmatch(settings["project"]))
-            self.assertEqual(settings["review"], "required")
-            self.assertTrue(settings["reviewer"])
+            # Cockpit's format: review is required or skip, and required needs a reviewer (#113: review skipped).
+            self.assertIn(settings["review"], {"required", "skip"})
+            if settings["review"] == "required":
+                self.assertTrue(settings["reviewer"])
             self.assertEqual(settings["go_live"], "release")
             self.assertEqual(settings["checks_run_in"], "cluster")
             if "cluster" in settings:
