@@ -1,0 +1,29 @@
+# Conveyor merge queue policy (conveyor: docs/queue-yml.md, "Work item mode"). Conveyor reads this file from main only,
+# so a change can't loosen its own policy.
+#
+# Work item mode (Conveyor v1, as cockpit, jig and erp-demo): the queue is Cockpit's STEGO work items whose status is
+# Ready to merge, not pull requests. Conveyor combines up to batch.max_size of them on main's tip and lands the batch
+# the way sdlc.yaml's merge says (squash: one commit per work item, with its Work-Item trailer).
+#
+# work_items.trust: cockpit: a work item counts as checked when Cockpit shows it checked locally on its exact head and
+# tree (checked_locally, or a signed item pass). Every batch, a batch of one included, is then published as
+# conveyor/batch-<n> and lands only when the GitHub Actions check run batch-test (.github/workflows/batch-test.yml:
+# every check of sdlc.yaml but work-item-ids and end-to-end) passes on that exact head. A failure splits the batch.
+# STEGO is critical infrastructure: its tests are required before anything lands (John, 9 Dec 2026).
+version: 1
+project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb # Cockpit's "STEGO" project (sdlc.yaml)
+dry_run: false
+source: work_items
+work_items:
+  trust: cockpit
+  # batch_check: batch-test # the default name
+batch:
+  max_size: 3
+# No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
+
+# checks.heavy: the schema requires one heavy check. In work item mode Conveyor waits only for batch-test on a batch;
+# it uses the heavy checks for main's tip (a stopped queue resumes on them). batch-test runs on batch heads only, so
+# main's tip uses the compiler checks of checks.yml, which run on every push to main.
+checks:
+  light: []
+  heavy: ["compiler"]

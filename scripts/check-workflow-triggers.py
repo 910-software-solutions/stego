@@ -29,7 +29,8 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   its first step is the draft step, if: exactly github.event.pull_request.draft, whose run ends with exit 1, so a
   draft's run fails;
 - a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
-  branch starts nothing; branches-ignore is a problem;
+  branch starts nothing; branches-ignore is a problem. Only the files of BATCH_PUSH (the batch test) may instead
+  name branches: [conveyor/batch-*], Conveyor's batch branches, as the only trigger, with no other push field;
 - a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
   before the merge.
 
@@ -50,6 +51,10 @@ TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
 # Security amendment A1 (Cockpit's attestation contract, 4 Dec 2026): the files that may run on pull_request_target.
 PULL_REQUEST_TARGET = ("sdlc-signed-pass.yml",)
+# The batch test (ST-ASR-UC02-R13; Conveyor's work item mode): the files that may run on a push to Conveyor's batch
+# branches, and the only branch pattern they may name.
+BATCH_PUSH = ("batch-test.yml",)
+BATCH_BRANCHES = ["conveyor/batch-*"]
 TARGET_TYPES = TYPES + ["edited"]
 TARGET_DRAFT = "github.event.pull_request.draft"
 NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
@@ -272,11 +277,14 @@ def check(path):
             problems.append(f"{path.name}: pull_request needs types: [{', '.join(TYPES)}]")
     if push is not False:
         fields = push if isinstance(push, dict) else {}
+        batch = path.name in BATCH_PUSH and fields.get("branches") == BATCH_BRANCHES
+        if batch and (list(triggers) != ["push"] or set(fields) != {"branches"}):
+            problems.append(f"{path.name}: a push to {BATCH_BRANCHES[0]} must be the only trigger, with branches only")
         if "branches-ignore" in fields:
             problems.append(f"{path.name}: push branches-ignore is not allowed")
-        if ("branches" in fields or "tags" not in fields) and fields.get("branches") != ["main"]:
+        if not batch and ("branches" in fields or "tags" not in fields) and fields.get("branches") != ["main"]:
             problems.append(f"{path.name}: push needs branches: [main] (or tags only)")
-        if "branches" in fields and pull is False:
+        if not batch and "branches" in fields and pull is False:
             problems.append(f"{path.name}: push to main without a pull_request trigger: its checks do not run on a ready pull request")
     if pull is not False:
         jobs = workflow.get("jobs")

@@ -1,0 +1,99 @@
+name: batch-test
+
+# The batch test (ST-ASR-UC02-R13). Conveyor (.github/queue.yml, work item mode with trust: cockpit) publishes the
+# head of every batch of work items, a batch of one included, as conveyor/batch-<n>, and lands it only when the
+# GitHub Actions check run named batch-test passes on that commit. This workflow runs every local check of sdlc.yaml
+# but work-item-ids (Conveyor checks a batch's commits itself) on GitHub-hosted runners, one job per check, with the
+# same commands as the nightly run (sdlc-nightly.yml) and Conveyor's check Job. No end-to-end suite runs here: none
+# gates. The final job, batch-test, fails when any check failed or did not run. It reads the repository and nothing
+# else: no secret, no OIDC token, no attestation.
+
+on:
+  push:
+    branches: ['conveyor/batch-*']
+
+permissions:
+  contents: read
+
+# A newer push to the same batch branch replaces the run in flight.
+concurrency:
+  group: batch-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.checks.outputs.checks }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: checks
+        run: /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids --github-output "$GITHUB_OUTPUT"
+
+  test:
+    name: test (${{ matrix.check }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+    services:
+      postgres:
+        image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
+        env:
+          POSTGRES_PASSWORD: stego_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: stego
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: stego
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.18.1'
+      - name: Run the setup and the check
+        env:
+          CHECK: ${{ matrix.check }}
+          DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
+
+  batch-test:
+    name: batch-test
+    needs: [plan, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every check of the batch head passed
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          if [ "$PLAN" != success ] || [ "$TEST" != success ]; then
+            echo "::error::The batch head did not pass every check (plan: $PLAN, checks: $TEST)."
+            exit 1
+          fi
+          echo "Every check of sdlc.yaml but work-item-ids passed on the batch head."

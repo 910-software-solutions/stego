@@ -173,18 +173,24 @@ checks:
     run: go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m ./...
     env: {GOWORK: 'off'}
     timeout: 15m
-  # checks.yml's examples job: generate each example, check it is unchanged, and run its tests.
+  # checks.yml's examples job: generate each example, check it is unchanged, and run its tests. --strict checks
+  # SIGNERS against a base, and a CI checkout has no refs/remotes/origin/HEAD and no local main, so the check names
+  # the base: SDLC_BASE when the checker gives it, else origin/main, else a local main.
   - id: examples
     run: |
       go build -mod=readonly -trimpath -buildvcs=true -o ../stego-bin ./cmd/stego
+      base="${SDLC_BASE:-}"
+      if [ -z "$base" ]; then
+        base="$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' || git rev-parse --verify 'refs/heads/main^{commit}')"
+      fi
       for project in user-management user-management-rhsso; do
         (
           cd "examples/$project"
           export STEGO_REGISTRY="$PWD/../../registry"
-          ../../../stego-bin validate --strict
-          ../../../stego-bin apply --strict
+          ../../../stego-bin validate --strict --base "$base"
+          ../../../stego-bin apply --strict --base "$base"
           ../../../stego-bin deps
-          ../../../stego-bin apply --strict
+          ../../../stego-bin apply --strict --base "$base"
           ../../../stego-bin drift
           git diff --exit-code -- out go.mod go.sum fills service.yaml .stego/config.yaml
           test -z "$(git ls-files --others --exclude-standard -- out)"
