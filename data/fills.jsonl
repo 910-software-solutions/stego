@@ -65,6 +65,8 @@
 {"source_id":"ST-ASR-TOOL15","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-ASR-TOOL18","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-ASR-TOOL19","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-ASR-TOOL25","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-ASR-TOOL26","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-BLD-CH01","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-BLD-CH02","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-BLD-CH03","target_id":"ST-PAT-GO-CODE-SL03"}
