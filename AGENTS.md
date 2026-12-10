@@ -44,3 +44,22 @@ test records) with the Lathe CLI in the same change as the code. Do not
 change design records (requirements, invariants, flows, contracts): write a
 `question` record for the Product owner instead, and stop that use case.
 Make one commit per use case, or per set of gaps closed together.
+
+## Traps
+
+- CI tests every pull request and every push to `main`, and releases are
+  signed with the proof-run attestation. STEGO is exempt from "CI runs no
+  tests". Do not remove a test job or the signing from CI.
+- Set `STEGO_TEST_RUNS` outside `TMPDIR`: `internal/localtest` refuses a
+  module cache in the temporary folder.
+- `TestOwnTree` reads the committed tree. Commit first, then run the whole
+  `internal/assure` package (no `-run` filter) with the Lathe CLI at
+  `node_modules/.bin/lathe`; else the pattern tests skip.
+- `internal/assure` and `cmd/assure` are Go modules of their own. Run `go` in
+  the folder of their `go.mod`.
+- The runtime API check compares with the last `registry/runtime/v*` tag. A
+  tag pushed before its pull request merges makes every other pull request
+  fail that check. Push the tag immediately before the merge, and merge that
+  pull request first.
+- After a tag push, rerun the whole CI run. `gh run rerun --failed` joins the
+  part results of the old run and gives the same failure again.
