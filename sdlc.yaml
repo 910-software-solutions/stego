@@ -43,7 +43,7 @@ setup: |
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
   python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
 # Lint and typecheck first, then every test but end-to-end. The go test checks are the parts of proof-run.yml's tests
-# matrix, with the same patterns, so a part's result compares with CI's. A test that needs PostgreSQL gets the
+# matrix, split further by the same kind of patterns, so each part's tests are a subset of one CI part. A test that needs PostgreSQL gets the
 # checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.
 checks:
   # Cockpit's commit contract: every commit of base..HEAD names its work item (clean merges of main are exempt) and
@@ -95,33 +95,78 @@ checks:
       python3 -B scripts/run-python-tests.py --output ../python-tests.json
       python3 -B -c 'import json, sys; bad = [t["test"] for t in json.load(open(sys.argv[1]))["tests"] if t["result"] == "failed"]; print("\n".join(bad)); sys.exit(1 if bad else 0)' ../python-tests.json
     timeout: 10m
+  # The go test checks split the long packages by the names of their top-level tests, so each check runs in about
+  # ten minutes on a runner of four CPUs and the batch test (.github/workflows/batch-test.yml) ends in 15 minutes. In
+  # each package the checks that run the rest skip exactly the patterns of the others, so every top-level test runs in
+  # exactly one check and a new test always runs (scripts/test_sdlc_nightly.py, ST-ASR-UC02-R13-T03). A pattern has
+  # no slash, so it selects only by the name of a top-level test. The patterns of cmd/stego, internal/compiler and
+  # internal/assure are those of proof-run.yml's parts, split further.
   - id: go-test-stego-build
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(Build|Image|Policy|Dependencies)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestBuild' ./cmd/stego
     env: &go-test {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
+  - id: go-test-stego-image
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(Image|Policy|Dependencies)' ./cmd/stego
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
   - id: go-test-stego-scaffold
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(SchemaEvolution|ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestSchemaEvolution' ./cmd/stego
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-stego-docs
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-stego-fill
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
   - id: go-test-stego
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^Test(Build|Image|Policy|Dependencies)|^Test(SchemaEvolution|ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^TestBuild|^Test(Image|Policy|Dependencies)|^TestSchemaEvolution|^Test(ArchetypeScaffolds|UserDocDeclarations)|^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
   - id: go-test-compiler-runtime
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestRuntimeWiring' ./internal/compiler
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-compiler-example
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
     needs: [postgres]
     timeout: 25m
   - id: go-test-compiler
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^TestRuntimeWiring|^Test(RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
     needs: [postgres]
     timeout: 25m
   - id: go-test-generators
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m ./internal/generator/browserbackend ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/keycloakprovider ./internal/generator/oidcauth ./internal/generator/kubernetesclient
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m ./internal/generator/browserbackend ./internal/generator/keycloakprovider ./internal/generator/kubernetesclient
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-generators-b
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/oidcauth
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  # go-test-rest is every other package of the root module, from go list at the tree, so a new package always runs:
+  # the generators whose names start a to k in go-test-rest-generators, every other package in go-test-rest.
+  - id: go-test-rest-generators
+    run: |
+      prefix=github.com/910-software-solutions/stego
+      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
+        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
+        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[a-k]")"
+      test -n "$packages"
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
     needs: [postgres]
     timeout: 25m
@@ -131,15 +176,26 @@ checks:
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient")"
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/[a-k]")"
+      test -n "$packages"
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
     needs: [postgres]
     timeout: 25m
-  # The assure, assure-local-a and assure-local-b parts together: every test of Assuring's two modules.
+  # The assure, assure-local-a and assure-local-b parts of proof-run.yml: every test of Assuring's two modules.
+  - id: go-test-assure-local-a
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$' ./...
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
+  - id: go-test-assure-local-b
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m -run '^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
+    env: *go-test
+    needs: [postgres]
+    timeout: 25m
   - id: go-test-assure
     run: |
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m ./...
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m -skip '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C cmd/assure -race -count=1 -mod=readonly -timeout=11m ./...
     env: *go-test
     needs: [postgres]
@@ -168,9 +224,21 @@ checks:
     env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_BENCH_OUTBOX: '0'}
     needs: [postgres]
     timeout: 10m
-  # runtime-library.yml: the runtime library's own module.
+  # runtime-library.yml: the runtime library's own module, every package from go list at the tree in one of two
+  # checks, so a new package always runs: command, ledger, manifest and the Kafka outbox in go-test-runtime-a, every
+  # other package in go-test-runtime.
+  - id: go-test-runtime-a
+    run: |
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
+      test "$(printf '%s\n' "$packages" | wc -l)" -eq 4
+      go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
+    env: {GOWORK: 'off'}
+    timeout: 15m
   - id: go-test-runtime
-    run: go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m ./...
+    run: |
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
+      test -n "$packages"
+      go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
     timeout: 15m
   # checks.yml's examples job: generate each example, check it is unchanged, and run its tests. --strict checks

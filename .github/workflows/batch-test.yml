@@ -3,10 +3,24 @@ name: batch-test
 # The batch test (ST-ASR-UC02-R13). Conveyor (.github/queue.yml, work item mode with trust: cockpit) publishes the
 # head of every batch of work items, a batch of one included, as conveyor/batch-<n>, and lands it only when the
 # GitHub Actions check run named batch-test passes on that commit. This workflow runs every local check of sdlc.yaml
-# but work-item-ids (Conveyor checks a batch's commits itself) on GitHub-hosted runners, one job per check, with the
-# same commands as the nightly run (sdlc-nightly.yml) and Conveyor's check Job. No end-to-end suite runs here: none
-# gates. The final job, batch-test, fails when any check failed or did not run. It reads the repository and nothing
-# else: no secret, no OIDC token, no attestation.
+# but work-item-ids (Conveyor checks a batch's commits itself) on GitHub-hosted runners, with the same commands as
+# the nightly run (sdlc-nightly.yml) and Conveyor's check Job. No end-to-end suite runs here: none gates. The final
+# job, batch-test, fails when any check failed or did not run. It reads the repository and nothing else: no secret,
+# no OIDC token, no attestation, and it writes no cache and no artifact.
+#
+# Time (ST-ASR-UC02-R13-T02): the batch should end in 15 minutes. The checks run in lanes, one job per lane, all at
+# once. A lane runs the setup once and then its checks one after the other; a check that fails does not stop the
+# others, and the lane fails when any of its checks failed. The small checks share three lanes (LANES below), so
+# they share one runner's start, checkout and setup; every other check, each a part of the Go suites that sdlc.yaml
+# splits to about ten minutes, is a lane of its own. A check that no lane names always gets a lane of its own
+# (sdlc-nightly.py checks --lane), so a new check of sdlc.yaml always runs.
+#
+# Each lane restores, and never saves, the Go module and build caches that proof-run.yml saves on each push to main
+# for the part with the same packages (a lane with no such part restores the rest part's). Only a push to main saves
+# them: the batch, like a pull request, reads caches of main's code and cannot write one. Go keys each build cache
+# entry by the hash of its inputs, so a cache gives the same result as a clean build, faster; the push to main that
+# lands the batch runs the release-grade proof run with no cache at all (proof-run.yml), and the nightly runs every
+# check again with none.
 
 on:
   push:
@@ -23,27 +37,34 @@ concurrency:
 jobs:
   plan:
     name: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      checks: ${{ steps.checks.outputs.checks }}
+      lanes: ${{ steps.checks.outputs.lanes }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: checks
-        run: /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids --github-output "$GITHUB_OUTPUT"
+        # The lanes of the small checks: the static checks; the compiler's tests with the database-access tests of
+        # the same package, which reuse its test build; and the examples with the two short PostgreSQL suites.
+        run: >-
+          /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids
+          --lane 'gofmt modules workflow-triggers lathe-check python-tests build vet vulnerabilities'
+          --lane 'go-test-compiler database-access'
+          --lane 'examples postgres-provisioning outbox-claims'
+          --github-output "$GITHUB_OUTPUT"
 
   test:
-    name: test (${{ matrix.check }})
+    name: test (${{ matrix.lane }})
     needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+        lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
     services:
       postgres:
         image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
@@ -71,20 +92,56 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
+      # The part of proof-run.yml whose caches hold the lane's packages, by the lane's first check.
+      - name: Name the proof run part of the lane's Go caches
+        id: part
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          case "${LANE%% *}" in
+            go-test-stego-build | go-test-stego-image) part=stego-build ;;
+            go-test-stego-scaffold | go-test-stego-docs) part=stego-scaffold ;;
+            go-test-stego-fill | go-test-stego) part=stego ;;
+            go-test-compiler-runtime | go-test-compiler-example) part=compiler-runtime ;;
+            go-test-compiler) part=compiler ;;
+            go-test-generators | go-test-generators-b) part=generators ;;
+            go-test-assure-local-a) part=assure-local-a ;;
+            go-test-assure-local-b) part=assure-local-b ;;
+            go-test-assure) part=assure ;;
+            *) part=rest ;;
+          esac
+          echo "part=$part" >> "$GITHUB_OUTPUT"
+      # Restore only: the key names this run, which no cache has, so only main's caches of the part restore.
+      - name: Restore main's Go caches of the part
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.part.outputs.part }}-${{ hashFiles('stego/go.sum', 'stego/internal/assure/go.sum', 'stego/cmd/assure/go.sum') }}-batch-${{ github.run_id }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.part.outputs.part }}-${{ hashFiles('stego/go.sum', 'stego/internal/assure/go.sum', 'stego/cmd/assure/go.sum') }}-
+            go-${{ runner.os }}-${{ steps.part.outputs.part }}-
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.18.1'
-      - name: Run the setup and the check
+      # The lane's checks as separate words, never globbed or evaluated: sdlc-nightly.py refuses an id that is not a
+      # check of sdlc.yaml.
+      - name: Run the setup and the checks of the lane
         env:
-          CHECK: ${{ matrix.check }}
+          LANE: ${{ matrix.lane }}
           DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-        run: /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
+        run: |
+          read -r -a ids <<< "$LANE"
+          args=()
+          for id in "${ids[@]}"; do args+=(--check "$id"); done
+          /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup "${args[@]}" --results "$RUNNER_TEMP/result"
 
   batch-test:
     name: batch-test
     needs: [plan, test]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every check of the batch head passed

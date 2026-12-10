@@ -2,8 +2,9 @@
 """Run STEGO's local checks in full and compare them with the signed pass of the same tree (ST-ASR-UC02-R11).
 
 Usage:
-  sdlc-nightly.py checks --settings <sdlc.yaml> [--github-output <file>]
-  sdlc-nightly.py run --settings <sdlc.yaml> --check <id> --output <file> [--setup]
+  sdlc-nightly.py checks --settings <sdlc.yaml> [--exclude <id>]... [--lane '<id> <id>...']... [--github-output <file>]
+  sdlc-nightly.py run --settings <sdlc.yaml> --check <id> (--output <file> | --results <folder>) [--setup]
+  sdlc-nightly.py run --settings <sdlc.yaml> --check <id> --check <id>... --results <folder> [--setup]
   sdlc-nightly.py compare --settings <sdlc.yaml> --results <folder> --signed <report> --commit <commit>
                           [--summary <file>]
 
@@ -16,11 +17,20 @@ checks prints the ids of the settings' checks as one JSON list (and writes check
 so the workflow runs each check as a job of its own. --exclude leaves out a check of a change (the work item ids of
 its commits and branch), which main's commit has no change for; compare takes the same --exclude.
 
+--lane groups checks for one job (the batch test, ST-ASR-UC02-R13): each --lane names checks, by id and separated by
+spaces, that run one after the other in one job, so small checks share one runner's start, checkout and setup. Every
+check that no lane names gets a lane of its own, so a new check always runs. A lane that names an unknown or excluded
+check, names a check twice, or is empty, makes the plan exit 2, and the batch test fails. checks then also prints the
+lanes as one JSON list of space-separated ids (and writes lanes=<list> to the GitHub output file): the named lanes
+first, then one lane for each other check in the settings' order.
+
 run runs the settings' setup first when asked, then the one check, as Cockpit's settings format says: its run with
 bash -euo pipefail -c from the repository root (or its cwd), its env on top of the job's, and its timeout (15m by
 default) as a fail. A check that needs postgres needs DATABASE_URL set by the job. It writes the result as JSON
 ({"id", "result": "pass"|"fail", "exit_code", "timed_out", "duration_ms", "detail"}) and exits 0 on a pass and 1 on a
-fail. A setup that fails is a fail of the check, and the check does not run.
+fail. A setup that fails is a fail of the check, and the check does not run. With --check given more than once (a
+lane), the setup runs once, then each check in the order given, also after one fails, each with its result in
+<folder>/<id>.json; it exits 1 when any check failed. --results <folder> writes <folder>/<id>.json for one check too.
 
 compare reads every result in the folder and the verdict of sdlc-signed-pass.py verdict --report for main's tree.
 The full run passes when every check of the settings has a result pass. It exits 1, with the reason as an error line
@@ -88,12 +98,58 @@ def shell(command, cwd, env, limit):
     return code, timed_out, time.monotonic() - start
 
 
-def run(settings_file, check_id, output, setup, environ):
+def lanes_of(settings_file, named, excluded=()):
+    """The lanes of the batch test: each named lane, then one lane for each check that no lane names."""
+    ids = [str(c["id"]) for c in settings_of(settings_file)["checks"] if str(c["id"]) not in excluded]
+    lanes, placed = [], set()
+    for lane in named:
+        members = str(lane).split()
+        if not members:
+            raise Unusable("a lane names no check")
+        for check_id in members:
+            if check_id not in ids:
+                raise Unusable(f"lane '{lane}' names {check_id}, which is not a check of {settings_file}"
+                               + (" (it is excluded)" if check_id in excluded else ""))
+            if check_id in placed:
+                raise Unusable(f"lane '{lane}' names {check_id}, which another lane or this one names already")
+            placed.add(check_id)
+        lanes.append(" ".join(members))
+    lanes.extend(check_id for check_id in ids if check_id not in placed)
+    if any(len(check_id.split()) != 1 for check_id in ids):
+        raise Unusable(f"settings {settings_file} have a check id with white space, which no lane can name")
+    return lanes
+
+
+def run(settings_file, check_ids, output, results, setup, environ):
     settings = settings_of(settings_file)
     root = Path(settings_file).resolve().parent
-    check = next((c for c in settings["checks"] if str(c["id"]) == check_id), None)
-    if check is None:
-        raise Unusable(f"settings {settings_file} have no check {check_id}")
+    checks = []
+    for check_id in check_ids:
+        check = next((c for c in settings["checks"] if str(c["id"]) == check_id), None)
+        if check is None:
+            raise Unusable(f"settings {settings_file} have no check {check_id}")
+        checks.append(check)
+    if len(set(check_ids)) != len(check_ids):
+        raise Unusable("a check is named twice")
+    if (output is None) == (results is None) or (output is not None and len(check_ids) != 1):
+        raise Unusable("give --output for one check, or --results for one check or more")
+    setup_detail = ""
+    if setup and settings.get("setup"):
+        print(f"::group::setup", flush=True)
+        code, timed_out, _ = shell(settings["setup"], root, dict(environ), 3600)
+        print("::endgroup::", flush=True)
+        if code != 0:
+            setup_detail = f"the setup failed with exit code {code}" + (" (timed out)" if timed_out else "")
+    failed = False
+    for check in checks:
+        path = Path(output) if output is not None else Path(results) / f"{check['id']}.json"
+        if run_one(check, root, setup_detail, path, environ) != 0:
+            failed = True
+    return 1 if failed else 0
+
+
+def run_one(check, root, setup_detail, output, environ):
+    check_id = str(check["id"])
     limit = seconds(check.get("timeout", DEFAULT_TIMEOUT))
     cwd = root / check["cwd"] if check.get("cwd") else root
     if not cwd.resolve().is_relative_to(root):
@@ -104,12 +160,8 @@ def run(settings_file, check_id, output, setup, environ):
               "detail": ""}
     if "postgres" in (check.get("needs") or []) and not env.get("DATABASE_URL"):
         result["detail"] = "it needs postgres, and DATABASE_URL is not set"
-    elif setup and settings.get("setup"):
-        print(f"::group::setup", flush=True)
-        code, timed_out, _ = shell(settings["setup"], root, dict(environ), 3600)
-        print("::endgroup::", flush=True)
-        if code != 0:
-            result["detail"] = f"the setup failed with exit code {code}" + (" (timed out)" if timed_out else "")
+    elif setup_detail:
+        result["detail"] = setup_detail
     if not result["detail"]:
         code, timed_out, elapsed = shell(check["run"], cwd, env, limit)
         result.update(exit_code=code, timed_out=timed_out, duration_ms=int(elapsed * 1000),
@@ -183,9 +235,12 @@ def main(argv, environ=None):
     listing.add_argument("--github-output")
     listing.add_argument("--exclude", action="append", default=[],
                          help="a check of a change, such as its work item ids, that main has no change for")
+    listing.add_argument("--lane", action="append", default=[],
+                         help="checks, by id and separated by spaces, that run one after the other in one job")
     running = commands.add_parser("run")
-    running.add_argument("--check", required=True)
-    running.add_argument("--output", required=True)
+    running.add_argument("--check", action="append", required=True)
+    running.add_argument("--output")
+    running.add_argument("--results")
     running.add_argument("--setup", action="store_true")
     comparing = commands.add_parser("compare")
     comparing.add_argument("--results", required=True)
@@ -200,13 +255,17 @@ def main(argv, environ=None):
         if arguments.command == "checks":
             ids = json.dumps([str(c["id"]) for c in settings_of(arguments.settings)["checks"]
                               if str(c["id"]) not in arguments.exclude])
+            lanes = json.dumps(lanes_of(arguments.settings, arguments.lane, arguments.exclude)) if arguments.lane else None
             print(ids)
+            if lanes:
+                print(lanes)
             if arguments.github_output:
                 with open(arguments.github_output, "a", encoding="utf-8") as output:
-                    output.write(f"checks={ids}\n")
+                    output.write(f"checks={ids}\n" + (f"lanes={lanes}\n" if lanes else ""))
             return 0
         if arguments.command == "run":
-            return run(arguments.settings, arguments.check, arguments.output, arguments.setup, environ)
+            return run(arguments.settings, arguments.check, arguments.output, arguments.results, arguments.setup,
+                       environ)
         problems, warnings, summary = compare(arguments.settings, arguments.results, arguments.signed, arguments.commit,
                                               arguments.exclude)
     except Unusable as error:
