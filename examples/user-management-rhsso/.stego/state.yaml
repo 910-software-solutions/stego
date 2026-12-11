@@ -19,17 +19,17 @@ last_applied:
                 mode: 420
             go.mod:
                 exists: true
-                sha256: 5aaf22fdc4c779ffdf70368e223e490f0e77e3126b7de9befcbf9b420cd2767c
+                sha256: aae182c48c96421c9278eaa7951d448e99d72860ad44f44345d3ae7df0c13e35
                 mode: 420
             go.sum:
                 exists: true
-                sha256: f7863756246735c37c4d2e4ae3ab63a85ac6495ae45892467cd329b6965a81d9
+                sha256: 7d1400dc597604007fd35ddf637d17c6c653ccc112e25119334a46fa01fd008f
                 mode: 420
             service.yaml:
                 exists: true
                 sha256: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
                 mode: 420
-        sha256: 94a7c157f90e7ea1e9b38c2228c64ff82c816e043f0df28432acb96504f87894
+        sha256: 228be1d007697ae6dab5e030a91665ac275986ccc7d11a8ce37bef0bb3b9ddc1
     compiler_build:
         go_version: go1.26.12
         goos: linux
@@ -230,4 +230,4 @@ last_applied:
             version: v0.236.0
             sum: h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=
         imports_runtime: true
-record_sha256: 520882c0497721a33bb7cf59121e7ce0972d08a901c2f75504487704afa6e644
+record_sha256: b5889dfaa4ffe49346090d9e54fef6bb86ffc7a8293fbd47f72f639bdd85a04b
