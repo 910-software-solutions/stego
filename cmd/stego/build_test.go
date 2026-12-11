@@ -92,7 +92,7 @@ func tinySource(t *testing.T, files map[string]string) (string, string) {
 	t.Helper()
 	repository := filepath.Join(t.TempDir(), "source")
 	content := map[string]string{
-		"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + tinyModule + " " + tinyVersion + "\n",
+		"go.mod":           "module example.com/tiny\n\ngo 1.26.12\n\nrequire " + tinyModule + " " + tinyVersion + "\n",
 		"go.sum":           tinyModule + " " + tinyVersion + " " + tinySum + "\n" + tinyModule + " " + tinyVersion + "/go.mod " + tinyModSum + "\n",
 		"cmd/tiny/main.go": "package main\n\nimport _ \"" + tinyModule + "\"\n\nfunc main() {}\n",
 	}
@@ -267,7 +267,7 @@ func commitRuntimeSource(t *testing.T, files map[string]string, version, sum, go
 		stated = sum
 	}
 	source := map[string]string{
-		"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + registry.RuntimeModule + " " + version + "\n",
+		"go.mod":           "module example.com/tiny\n\ngo 1.26.12\n\nrequire " + registry.RuntimeModule + " " + version + "\n",
 		"go.sum":           registry.RuntimeModule + " " + version + " " + stated + "\n" + registry.RuntimeModule + " " + version + "/go.mod " + archive.ModSum + "\n" + goSum,
 		"cmd/tiny/main.go": "package main\n\nimport _ \"" + registry.RuntimeModule + "/" + imported + "\"\n\nfunc main() {}\n",
 	}
@@ -464,7 +464,7 @@ func commitUserSource(t *testing.T, version, sum, modSum, goSum, imported string
 	t.Helper()
 	repository := filepath.Join(t.TempDir(), "source")
 	for name, data := range map[string]string{
-		"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + registry.RuntimeModule + " " + version + "\n",
+		"go.mod":           "module example.com/tiny\n\ngo 1.26.12\n\nrequire " + registry.RuntimeModule + " " + version + "\n",
 		"go.sum":           registry.RuntimeModule + " " + version + " " + sum + "\n" + registry.RuntimeModule + " " + version + "/go.mod " + modSum + "\n" + goSum,
 		"cmd/tiny/main.go": "package main\n\nimport _ \"" + registry.RuntimeModule + "/" + imported + "\"\n\nfunc main() {}\n",
 	} {
@@ -568,7 +568,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 		folder, sum, modSum := runtimeCheckout(t, fixtureRuntime(), version)
 		own, ownRevision, _ := commitRuntimeSource(t, fixtureRuntime(), version, "", "", "probe")
 		plain, plainRevision := commitUserSource(t, version, sum, modSum, "", "probe")
-		if err := os.WriteFile(filepath.Join(plain, "go.mod"), []byte("module example.com/tiny\n\ngo 1.26.11\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(plain, "go.mod"), []byte("module example.com/tiny\n\ngo 1.26.12\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(plain, "cmd", "tiny", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0644); err != nil {
@@ -621,7 +621,7 @@ func TestBuildDownloadLeavesNothingWhenItFails(t *testing.T) {
 		missing := "example.invalid/stego-missing"
 		sum := "h1:" + strings.Repeat("A", 42) + "E="
 		source, revision := tinySource(t, map[string]string{
-			"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + missing + " v1.0.0\n",
+			"go.mod":           "module example.com/tiny\n\ngo 1.26.12\n\nrequire " + missing + " v1.0.0\n",
 			"go.sum":           missing + " v1.0.0 " + sum + "\n" + missing + " v1.0.0/go.mod " + sum + "\n",
 			"cmd/tiny/main.go": "package main\n\nimport _ \"" + missing + "\"\n\nfunc main() {}\n",
 		})
@@ -850,7 +850,7 @@ func generatedSourceIn(t testing.TB, root, version, sum, imported, require, goSu
 		writeProjectFile(t, name, data)
 	}
 	input := compiler.ReconcilerInput{
-		ProjectDir: project, RegistryDir: registry, ModuleName: "example.com/tiny", GoVersion: "1.26.11",
+		ProjectDir: project, RegistryDir: registry, ModuleName: "example.com/tiny", GoVersion: "1.26.12",
 		Generators: map[string]gen.Generator{
 			"tiny-api":   buildGenerator{[]gen.File{{Path: "internal/api/tiny/main.go", Content: []byte("package main\n\nimport _ \"" + imported + "\"\n\nfunc main() {}\n")}}},
 			"tiny-store": buildGenerator{},

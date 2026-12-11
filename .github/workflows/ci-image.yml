@@ -88,7 +88,7 @@ jobs:
           TAG: ${{ steps.hash.outputs.tag }}
         run: |
           docker run --rm --network=none --user 12345 "$IMAGE:$TAG" bash -euo pipefail -c '
-            go version | grep -F "go1.26.11 linux/amd64"
+            go version | grep -F "go1.26.12 linux/amd64"
             test "$STEGO_TEST_PINNED_GO" = /opt/go/bin/go
             node --version | grep -x v24.18.1
             npm --version

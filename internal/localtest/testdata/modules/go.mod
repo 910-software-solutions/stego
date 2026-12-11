@@ -1,6 +1,6 @@
 module stego.local/modules
 
-go 1.26.11
+go 1.26.12
 
 replace github.com/910-software-solutions/stego/registry/runtime => ../../../../registry/runtime
 

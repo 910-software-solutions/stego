@@ -542,7 +542,7 @@ func TestArchetypeScaffolds(t *testing.T) {
 		if run.code != 0 || !strings.Contains(run.stdout, "  go.mod\n") || !strings.Contains(run.stdout, "Module: example.com/acme/greeter (from --module)\n") {
 			t.Fatalf("stego init --module: exit %d, want exit 0, go.mod among the files it made and the module with its source: %s%s", run.code, run.stdout, run.stderr)
 		}
-		if got := read(t, filepath.Join(project, "go.mod")); got != "module example.com/acme/greeter\n\ngo 1.26.11\n" {
+		if got := read(t, filepath.Join(project, "go.mod")); got != "module example.com/acme/greeter\n\ngo 1.26.12\n" {
 			t.Errorf("init wrote the go.mod %q", got)
 		}
 		if got := read(t, filepath.Join(project, "fills", "get-greeting", "fill.go")); !strings.Contains(got, `"example.com/acme/greeter/out/`) {
@@ -576,14 +576,14 @@ func TestArchetypeScaffolds(t *testing.T) {
 			if !strings.Contains(run.stdout, "Module: "+want+" (from "+source+")\n") {
 				t.Errorf("%s: stego init did not print the module with its source %s: %s", env, source, run.stdout)
 			}
-			if got := read(t, filepath.Join(project, "go.mod")); got != "module "+want+"\n\ngo 1.26.11\n" {
+			if got := read(t, filepath.Join(project, "go.mod")); got != "module "+want+"\n\ngo 1.26.12\n" {
 				t.Errorf("%s: init wrote the go.mod %q", env, got)
 			}
 		}
 		// A go.mod that the project holds is the source: a --module that differs is refused and changes no file,
 		// and init with no --module keeps the go.mod as written and gives its module to the example content.
 		project = namedProject(t)
-		const own = "module example.com/mine\n\ngo 1.26.11\n\n// The author's own line.\n"
+		const own = "module example.com/mine\n\ngo 1.26.12\n\n// The author's own line.\n"
 		putFile(t, project, "go.mod", own)
 		before := treeOf(t, project)
 		run = stegoIn(t, project, cleared, "init", "--archetype", "rpc-service", "--module", "example.com/other")

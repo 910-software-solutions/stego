@@ -191,7 +191,7 @@ func TestDeclareComposition(t *testing.T) {
 
 	t.Run("ST-DECL-UC09-R04-T04 A rule with no known emission stays a slot, and generation emits no store constraint for it", func(t *testing.T) {
 		plain := td02Project(t, td02)
-		putFile(t, plain, "go.mod", "module example.com/fills\n\ngo 1.26.11\n")
+		putFile(t, plain, "go.mod", "module example.com/fills\n\ngo 1.26.12\n")
 		bound := td02Project(t, td02+"slots:\n  - collection: todos\n    slot: before_create\n    gate: [policy]\n")
 		putQualifiedPolicy(t, bound)
 		for _, project := range []string{plain, bound} {

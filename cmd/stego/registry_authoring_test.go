@@ -333,7 +333,7 @@ func TestRegistryRelease(t *testing.T) {
 		changed := commitRegistry(t, f.root, changedStore)
 		project := registryProject(t, "", "", pinned(f.root, changed))
 		putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
-		env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}
+		env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}
 		for _, args := range [][]string{{"registry", "compose"}, {"plan"}} {
 			f.runAuthoring(t, project, env, args...).refused(t, "store-a 1.0.0 is released with other emitted code", "internal/store/store.go")
 		}
@@ -394,7 +394,7 @@ func TestRegistryRelease(t *testing.T) {
 	})
 	t.Run("ST-SUP-UC01-R03-T06 A pinned commit whose release record lost a released version or rewrote its digests is refused by compose and plan", func(t *testing.T) {
 		f := newAuthoringFixture(t)
-		env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}
+		env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}
 		refusedAt := func(commit string, words ...string) {
 			t.Helper()
 			project := registryProject(t, "", "", pinned(f.root, commit))

@@ -189,7 +189,7 @@ func td03WithFills(t *testing.T, service string) string {
 	putFile(t, project, "SIGNERS", string(data))
 	// The fills import the contract of the module example.com/fills, where they were qualified. The project names
 	// that module in its go.mod, so the fill check can hold their imports before the first generation.
-	putFile(t, project, "go.mod", "module example.com/fills\n\ngo 1.26.11\n")
+	putFile(t, project, "go.mod", "module example.com/fills\n\ngo 1.26.12\n")
 	return project
 }
 

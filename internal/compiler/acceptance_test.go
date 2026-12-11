@@ -79,7 +79,7 @@ func acceptanceFaultsOf(t *testing.T, registryDir, declaration string) []Validat
 	t.Helper()
 	project := t.TempDir()
 	writeFile(t, filepath.Join(project, "service.yaml"), declaration)
-	result, err := Validate(ReconcilerInput{ProjectDir: project, RegistryDir: registryDir, ModuleName: "example.com/todo-svc", GoVersion: "1.26.11"})
+	result, err := Validate(ReconcilerInput{ProjectDir: project, RegistryDir: registryDir, ModuleName: "example.com/todo-svc", GoVersion: "1.26.12"})
 	if err != nil {
 		t.Fatal(err)
 	}

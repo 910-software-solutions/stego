@@ -1277,7 +1277,7 @@ func TestReadArchitecture(t *testing.T) {
 		}
 		newer := bytes.Replace(data, []byte(current), []byte(fmt.Sprintf(`"schema_version": %d,`, ArchitectureSchemaVersion+1)), 1)
 		build := func(version string) *buildidentity.Record {
-			return &buildidentity.Record{GoVersion: "go1.26.11", GOOS: "linux", GOARCH: "amd64", ModuleVersion: version, VCS: "unknown", Revision: "unknown", SourceState: "unknown"}
+			return &buildidentity.Record{GoVersion: "go1.26.12", GOOS: "linux", GOARCH: "amd64", ModuleVersion: version, VCS: "unknown", Revision: "unknown", SourceState: "unknown"}
 		}
 		write(newer, build("v9.9.9"))
 		_, err = ReadArchitecture(project)

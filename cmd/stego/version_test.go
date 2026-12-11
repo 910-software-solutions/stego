@@ -53,7 +53,7 @@ func TestVersion(t *testing.T) {
 
 func TestVersionNamesAMissingCommit(t *testing.T) {
 	t.Run("ST-DIS-UC09-R03-T03 A build that records no commit says why on standard error, and the output stays the identity alone", func(t *testing.T) {
-		unknown := buildidentity.Record{GoVersion: "go1.26.11", GOOS: "linux", GOARCH: "amd64", ModuleVersion: "(devel)", VCS: "unknown", Revision: "unknown", SourceState: "unknown"}
+		unknown := buildidentity.Record{GoVersion: "go1.26.12", GOOS: "linux", GOARCH: "amd64", ModuleVersion: "(devel)", VCS: "unknown", Revision: "unknown", SourceState: "unknown"}
 		note := versionNote(unknown)
 		for _, want := range []string{"records no commit", "git worktree", "-buildvcs=true"} {
 			if !strings.Contains(note, want) {

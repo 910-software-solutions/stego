@@ -26,9 +26,9 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
-const GoVersion = "go1.26.11"
+const GoVersion = "go1.26.12"
 
-var sdkIdentity = Inventory{"70f525efa7ced94a0e551446237611a4185c8fba26433f67dd1be13894f30c84", 15048, 232821816}
+var sdkIdentity = Inventory{"7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2", 15066, 233167778}
 var revisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type Options struct {

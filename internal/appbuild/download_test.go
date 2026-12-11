@@ -897,7 +897,7 @@ func TestDownloadTurnsTheGoTelemetryOff(t *testing.T) {
 		sum := "h1:" + strings.Repeat("A", 42) + "E="
 		repository := t.TempDir()
 		for name, data := range map[string]string{
-			"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + missing + " v1.0.0\n",
+			"go.mod":           "module example.com/tiny\n\ngo 1.26.12\n\nrequire " + missing + " v1.0.0\n",
 			"go.sum":           missing + " v1.0.0 " + sum + "\n" + missing + " v1.0.0/go.mod " + sum + "\n",
 			"cmd/tiny/main.go": "package main\n\nimport _ \"" + missing + "\"\n\nfunc main() {}\n",
 		} {

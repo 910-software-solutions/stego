@@ -205,7 +205,7 @@ func putQualifiedPolicy(t *testing.T, project string) {
 	putFile(t, project, "SIGNERS", string(data))
 	// The fills import the contract of the module example.com/fills, where they were qualified. The project names
 	// that module in its go.mod, so the fill check can hold their imports before the first generation.
-	putFile(t, project, "go.mod", "module example.com/fills\n\ngo 1.26.11\n")
+	putFile(t, project, "go.mod", "module example.com/fills\n\ngo 1.26.12\n")
 }
 
 // stegoRun is one run of the stego binary: what it printed and its exit code.

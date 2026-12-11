@@ -32,7 +32,7 @@ func BuildTags() (toolTags, releaseTags []string) {
 // workers package with its names and leases, a route package), a fill and a domain package.
 func identityProject() map[string]string {
 	return map[string]string{
-		"go.mod": "module example.com/svc\n\ngo 1.26.11\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.223.0\n\nrequire github.com/jackc/pgx/v5 v5.11.0 // indirect\n",
+		"go.mod": "module example.com/svc\n\ngo 1.26.12\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.223.0\n\nrequire github.com/jackc/pgx/v5 v5.11.0 // indirect\n",
 		"go.sum": "github.com/910-software-solutions/stego/registry/runtime v0.223.0 h1:lU+S2jFVvqwwN2bOB9mI/Du6IiRxO7nKJOUjp49gkYw=\n" +
 			"github.com/910-software-solutions/stego/registry/runtime v0.223.0/go.mod h1:hgOINyqB8XBXbr71i6XeYo6olWcks7SrKWUS00mp7ek=\n" +
 			"github.com/jackc/pgx/v5 v5.11.0 h1:IzBBtyK9AHqf98cctWFifYSci2hgQR/cd56wB4p+ogg=\n" +
@@ -384,7 +384,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		q1libs := with(changed(t, changed(t, k4, "fills/tick/tick.go", "example.com/svc/domain/order", "example.com/svc/shared/order"),
 			"go.mod", "", "\nrequire example.com/svc/shared v0.0.0-00010101000000-000000000000\n\nreplace example.com/svc/shared => ./libs/shared\n"),
 			map[string]string{
-				"libs/shared/go.mod":          "module example.com/svc/shared\n\ngo 1.26.11\n",
+				"libs/shared/go.mod":          "module example.com/svc/shared\n\ngo 1.26.12\n",
 				"libs/shared/order/probes.go": "package order\n\nimport _ \"example.com/svc/out/probes\"\n"})
 		delete(q1libs, "domain/order/probes.go")
 		// sec-101 X1: the same with a replace of the required version only.
@@ -548,7 +548,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		}
 		// withShared adds the module example.com/svc/shared in ./shared, so a wrong rule would read it there.
 		withShared := func(files map[string]string) map[string]string {
-			return with(files, map[string]string{"shared/go.mod": "module example.com/svc/shared\n\ngo 1.26.11\n", "shared/client/client.go": "package client\n"})
+			return with(files, map[string]string{"shared/go.mod": "module example.com/svc/shared\n\ngo 1.26.12\n", "shared/client/client.go": "package client\n"})
 		}
 		// A file that the build leaves out, and that imports a package of a released module under the module path,
 		// adds no code to the build (security review sec-101, V2).
@@ -564,7 +564,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"A4 a go:build mock file that imports a missing out/mocks":                    {fill("mock.go", "//go:build mock\n\npackage tick\n\nimport _ \"example.com/svc/out/mocks\"\n"), true},
 			"A4b a _windows.go file that imports a missing package":                       {fill("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/fills/win\"\n"), true},
 			"X1 a replace of the required version into the project": {with(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.2.0 => ./libs/shared\n")),
-				map[string]string{"libs/shared/go.mod": "module example.com/svc/shared\n\ngo 1.26.11\n", "libs/shared/client/client.go": "package client\n"}), true},
+				map[string]string{"libs/shared/go.mod": "module example.com/svc/shared\n\ngo 1.26.12\n", "libs/shared/client/client.go": "package client\n"}), true},
 			"A8i a go:build ignore file that imports a package of a released module under the module path": {excluded("tool.go", "//go:build ignore\n\npackage main\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
 			"A8t a go:build tools file that imports a package of a released module under the module path":  {excluded("tools.go", "//go:build tools\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
 			"A8w a _windows.go file that imports a package of a released module under the module path":     {excluded("tick_windows.go", "package tick\n\nimport _ \"example.com/svc/shared/client\"\n"), true},
@@ -585,7 +585,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 			"X2 a replace of another version into the project":                                    withShared(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.0.0 => ./shared\n"))),
 			"X3b a replace of the version out of the project before one of every version into it": withShared(released(sameModule("\nrequire example.com/svc/shared v1.2.0\n\nreplace example.com/svc/shared v1.2.0 => ../shared\n\nreplace example.com/svc/shared => ./shared\n"))),
 			"X5 a released module of a longer path inside a module replaced into the project":     withShared(changed(t, sameModule("\nrequire (\n\texample.com/svc/shared v0.0.0-00010101000000-000000000000\n\texample.com/svc/shared/client v1.0.0\n)\n\nreplace example.com/svc/shared => ./shared\n"), "go.sum", "", "example.com/svc/shared/client v1.0.0 h1:FOO=\n")),
-			// The build compiles these files with the tool and release tags of Go 1.26.11 for linux/amd64, GOAMD64=v1
+			// The build compiles these files with the tool and release tags of Go 1.26.12 for linux/amd64, GOAMD64=v1
 			// and an empty GOEXPERIMENT, whatever the environment of stego is (security review sec-101, W1).
 			"W1 S8v a go:build !amd64.v3 file":               excluded("x.go", "//go:build !amd64.v3\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"),
 			"W1 S8a a go:build amd64.v1 file":                excluded("x.go", "//go:build amd64.v1\n\npackage tick\n\nimport _ \"example.com/svc/shared/client\"\n"),
@@ -714,7 +714,7 @@ func TestComputeMigrationIdentity(t *testing.T) {
 		// of the runtime library replaced with a folder is still refused.
 		nested := func(files map[string]string) map[string]string {
 			out := changed(t, files, "go.mod", "", "\nrequire example.com/svc/domain v0.0.0-00010101000000-000000000000\n\nreplace example.com/svc/domain => ./domain\n")
-			out["domain/go.mod"] = "module example.com/svc/domain\n\ngo 1.26.11\n"
+			out["domain/go.mod"] = "module example.com/svc/domain\n\ngo 1.26.12\n"
 			return out
 		}
 		for name, files := range map[string]map[string]string{"the checked runtime library": base, "a later runtime library": later} {

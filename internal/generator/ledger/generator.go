@@ -60,7 +60,7 @@ var (
 type Generator struct{}
 
 // MinimumGoVersion is the Go version of the runtime module.
-func (*Generator) MinimumGoVersion() string { return "1.26.11" }
+func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 
 // ConsumedSlots is empty: the component binds no slot.
 func (*Generator) ConsumedSlots() []string { return []string{} }

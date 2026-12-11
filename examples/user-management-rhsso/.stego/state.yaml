@@ -4,7 +4,7 @@ last_applied:
         version: 2
         options:
             module_name: github.com/example/service
-            go_version: 1.26.11
+            go_version: 1.26.12
             output_dir: out
             registry_ref: env-override
             holds_fills: true
@@ -19,7 +19,7 @@ last_applied:
                 mode: 420
             go.mod:
                 exists: true
-                sha256: a9a2be25d9eb236e0a31f0e1cd8410836640efd374f8fdbdab3ab12e80fece71
+                sha256: 5aaf22fdc4c779ffdf70368e223e490f0e77e3126b7de9befcbf9b420cd2767c
                 mode: 420
             go.sum:
                 exists: true
@@ -29,15 +29,15 @@ last_applied:
                 exists: true
                 sha256: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
                 mode: 420
-        sha256: a5c7f1f7b72617afd56f23a7f84eff0f91f2f660759f58de04348770941f2ae1
+        sha256: 94a7c157f90e7ea1e9b38c2228c64ff82c816e043f0df28432acb96504f87894
     compiler_build:
-        go_version: go1.26.11
+        go_version: go1.26.12
         goos: linux
         goarch: amd64
-        module_version: (devel)
-        vcs: unknown
-        revision: unknown
-        source_state: unknown
+        module_version: v0.0.0-20261211015050-d333ea4d064b+dirty
+        vcs: git
+        revision: d333ea4d064bf87be8054ea829ae77a1239e887c
+        source_state: modified
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
@@ -197,7 +197,7 @@ last_applied:
         tracing/signals.go: 3adee95980b02c32284916b7e46083f2cc0d0dc8394ca402c49177290ec163cb
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
-        Containerfile: aa9ad80a168a8bcb17c69b33ac8adc1d2de4513b4f3fb7572b0da6a809e00564
+        Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
         architecture/architecture.json: 5ba2c53d124aa254469a7867073b4c8b29668394b692883484e3e30075a2535c
         architecture/index.html: 900f7b880086f18516d48d40cfa3af326574d61272b7d10a0b1690aa3ebf5cdd
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
@@ -230,4 +230,4 @@ last_applied:
             version: v0.236.0
             sum: h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=
         imports_runtime: true
-record_sha256: 514bb7ca2573e86a04b98dcebdda1f3fb4b3fe5e991f53a15cd2d918843d9399
+record_sha256: 134cbeb6c0d9af516a1e1eebfb014cd290201da97d85022c753209724eb1a0e7

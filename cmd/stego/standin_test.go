@@ -44,7 +44,7 @@ func standInSource(t *testing.T, goSum string) (string, string) {
 	t.Helper()
 	repository := filepath.Join(t.TempDir(), "source")
 	for name, data := range map[string]string{
-		"go.mod":           "module example.com/tiny\n\ngo 1.26.11\n\nrequire " + standInModule + " " + standInVersion + "\n",
+		"go.mod":           "module example.com/tiny\n\ngo 1.26.12\n\nrequire " + standInModule + " " + standInVersion + "\n",
 		"go.sum":           goSum,
 		"cmd/tiny/main.go": "package main\n\nimport _ \"" + standInModule + "\"\n\nfunc main() {}\n",
 	} {

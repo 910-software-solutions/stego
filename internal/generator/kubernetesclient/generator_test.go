@@ -127,7 +127,7 @@ func testGeneratedKubernetesClient(t *testing.T, telemetry bool, selected string
 	files = append(files, gen.File{Path: "kubernetes/watch_set_test.go", Content: watchSetTests})
 	files = append(files, gen.File{Path: "kubernetes/observation_test.go", Content: observationTests})
 	var module strings.Builder
-	module.WriteString("module example.com/widget\ngo 1.26.11\n")
+	module.WriteString("module example.com/widget\ngo 1.26.12\n")
 	if telemetry {
 		ctx.OutputNamespace = "tracing"
 		ctx.ServiceName = "widget"
@@ -238,7 +238,7 @@ func TestPinnedAdmissionTemplate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for name, data := range map[string][]byte{"go.mod": []byte("module example.com/policy\ngo 1.26.11\n"), "types.go": []byte("package kubernetes\ntype Object map[string]any\n"), "policy_test.go": pinnedAdmissionTests} {
+	for name, data := range map[string][]byte{"go.mod": []byte("module example.com/policy\ngo 1.26.12\n"), "types.go": []byte("package kubernetes\ntype Object map[string]any\n"), "policy_test.go": pinnedAdmissionTests} {
 		if err := os.WriteFile(filepath.Join(directory, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}

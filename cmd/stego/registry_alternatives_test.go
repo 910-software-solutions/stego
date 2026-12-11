@@ -102,7 +102,7 @@ func TestRegistryAlternatives(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		env := []string{"STEGO_REGISTRY=" + shippedRegistryCopy(t), "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.11"}
+		env := []string{"STEGO_REGISTRY=" + shippedRegistryCopy(t), "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.12"}
 		run := f.runStegoIn(t, project, env, "validate")
 		if run.err == nil {
 			t.Fatalf("validate accepted a service with grpc-application and grpc-processes:\n%s", run.stdout)
@@ -127,7 +127,7 @@ func TestRegistryAlternatives(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(project, "service.yaml"), []byte(rpcDeclaration+"  application-grpc-processes: grpc-processes\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		oneSidedEnv := []string{"STEGO_REGISTRY=" + oneSided, "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.11"}
+		oneSidedEnv := []string{"STEGO_REGISTRY=" + oneSided, "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.12"}
 		run = f.runStegoIn(t, project, oneSidedEnv, "validate")
 		if output = run.stdout + run.stderr; run.err == nil || !strings.Contains(output, `"grpc-application" and "grpc-processes" are alternatives`) {
 			t.Fatalf("validate does not refuse grpc-application and grpc-processes when only grpc-application names the other:\n%s", output)

@@ -173,7 +173,7 @@ func writeRequirementsDeclaration(t *testing.T, dir, declaration string) {
 
 // requirementsEnv is the environment of a run of stego on the project of ST-DLV-TD01.
 func requirementsEnv(registry string) []string {
-	return []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/orders", "STEGO_GO_VERSION=1.26.11"}
+	return []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/orders", "STEGO_GO_VERSION=1.26.12"}
 }
 
 // runInProject runs the stego binary in the folder with the environment added.

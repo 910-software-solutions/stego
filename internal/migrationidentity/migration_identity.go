@@ -651,7 +651,7 @@ func (b *identityBuilder) handWrittenImports(imports []string) error {
 
 // buildGoVersion is the Go release of the build: that of the builder image of the generated Containerfile
 // (delivery.BuilderImage) and of appbuild.GoVersion, which a test holds equal to it (security review sec-103, D1).
-const buildGoVersion = "go1.26.11"
+const buildGoVersion = "go1.26.12"
 
 // buildTarget is the build that the generated Containerfile runs: linux/amd64 with CGO_ENABLED=0, GOAMD64=v1, an
 // empty GOEXPERIMENT and no extra build tag, with Go buildGoVersion. Its tool and release tags are fixed here:

@@ -496,7 +496,7 @@ func (f *authoringFixture) pinnedRunsOf(t *testing.T, composeOnly bool, sources 
 	t.Helper()
 	project := registryProject(t, "", "", sources...)
 	putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
-	env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}
+	env := []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}
 	runs := []composeRun{f.runAuthoring(t, project, env, "registry", "compose")}
 	if !composeOnly {
 		runs = append(runs, f.runAuthoring(t, project, env, "plan"))
@@ -1022,7 +1022,7 @@ func (f *authoringFixture) vendoredRun(t *testing.T, pin string, prepare func(ve
 		prepare(vendored)
 	}
 	putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n")
-	return f.runAuthoring(t, project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}, "registry", "compose")
+	return f.runAuthoring(t, project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}, "registry", "compose")
 }
 
 func TestRegistryGraduatePutBack(t *testing.T) {

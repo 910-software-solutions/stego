@@ -196,7 +196,7 @@ func keyEnv(k *fillKeys, home string, extra ...string) []string {
 		// GOPROXY=off, which the fill check of stego keeps (internal/fill moduleSources): each module comes from the
 		// module cache that localtest filled, and none from a hosted proxy (ST-STD-LOCAL-R03).
 		"GOFLAGS=-mod=mod", "GOPROXY=off",
-		"STEGO_REGISTRY="+k.registry, "STEGO_MODULE=example.com/fills", "STEGO_GO_VERSION=1.26.11")
+		"STEGO_REGISTRY="+k.registry, "STEGO_MODULE=example.com/fills", "STEGO_GO_VERSION=1.26.12")
 	return localtest.GoEnv(append(entries, extra...)...)
 }
 

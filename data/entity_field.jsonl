@@ -23,7 +23,7 @@
 {"entity_id":"ST-ASR-EN03","position":11,"name":"Retirements","meaning":"Each retirement the change gate followed, with the retired obligation and its successor; none for a release.","type":"text","required":false,"example":"retirement ST-BLD-RT01: ST-BLD-UC06-R02 succeeded by ST-BLD-UC07-R01"}
 {"entity_id":"ST-BLD-EN01","position":1,"name":"Module file digest","meaning":"The digest of go.mod.","type_value_object_id":"ST-VO41","required":true}
 {"entity_id":"ST-BLD-EN01","position":2,"name":"Sum file digest","meaning":"The digest of go.sum.","type_value_object_id":"ST-VO41","required":true}
-{"entity_id":"ST-BLD-EN01","position":3,"name":"Go version","meaning":"The Go version go.mod states.","type":"text","required":true,"example":"1.26.11"}
+{"entity_id":"ST-BLD-EN01","position":3,"name":"Go version","meaning":"The Go version go.mod states.","type":"text","required":true,"example":"1.26.12"}
 {"entity_id":"ST-BLD-EN02","position":1,"name":"Source revision","meaning":"The commit the cache serves.","type_value_object_id":"ST-VO43","required":true}
 {"entity_id":"ST-BLD-EN02","position":2,"name":"Go SDK","meaning":"The SDK that downloaded it.","type_value_object_id":"ST-VO48","required":true}
 {"entity_id":"ST-BLD-EN02","position":3,"name":"Inventory digest","meaning":"The digest of the cache's canonical record.","type_value_object_id":"ST-VO41","required":true}
