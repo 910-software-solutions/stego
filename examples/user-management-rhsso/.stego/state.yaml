@@ -34,9 +34,9 @@ last_applied:
         go_version: go1.26.12
         goos: linux
         goarch: amd64
-        module_version: v0.0.0-20261211015050-d333ea4d064b+dirty
+        module_version: v0.0.0-20261211123749-7f852dd7e6c5+dirty
         vcs: git
-        revision: d333ea4d064bf87be8054ea829ae77a1239e887c
+        revision: 7f852dd7e6c5cb2fbbbd6c1e454d3c9ed27f5f6d
         source_state: modified
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
@@ -230,4 +230,4 @@ last_applied:
             version: v0.236.0
             sum: h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=
         imports_runtime: true
-record_sha256: 134cbeb6c0d9af516a1e1eebfb014cd290201da97d85022c753209724eb1a0e7
+record_sha256: 520882c0497721a33bb7cf59121e7ce0972d08a901c2f75504487704afa6e644
