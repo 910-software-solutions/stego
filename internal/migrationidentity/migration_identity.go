@@ -91,6 +91,10 @@ var partsClassifiedFor = map[string]string{
 	// encoding is not UTF8 in manifest.Check and CheckCatalog, which reads no field of Parts: Parts and WorkerParts are
 	// those of v0.235.0.
 	"v0.236.0": "h1:y1Eo7s/CI64jx1wuMXlnuAtZXMjkDleoC+ViaCtWdzs=",
+	// v0.237.0 is v0.236.0 with go 1.26.12 and golang.org/x/net v0.64.0 (GO-2026-7052; go mod tidy moves x/crypto,
+	// x/sync, x/sys and x/text) in go.mod and go.sum, and no change of a package: Parts and WorkerParts are those of
+	// v0.236.0.
+	"v0.237.0": "h1:ISo9VmTgryKplJWFyALp076/6+JfMyofsfS0rgTmU8c=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

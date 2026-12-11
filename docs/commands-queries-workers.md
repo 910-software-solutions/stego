@@ -2042,6 +2042,15 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.237.0
+
+Runtime v0.237.0 holds each change of runtime v0.236.0 too.
+
+- Dependencies: the module states go 1.26.12 and requires golang.org/x/net
+  v0.64.0, which fixes GO-2026-7052 (CPU use in ReverseProxy when forwarding
+  many trailers); go mod tidy also moves golang.org/x/crypto, x/sync, x/sys
+  and x/text. No package of the runtime changes, and no behaviour changes.
+
 ### Release notes for runtime v0.236.0
 
 Runtime v0.236.0 holds each change of runtime v0.235.0 too.
