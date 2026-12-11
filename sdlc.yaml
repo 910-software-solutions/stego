@@ -26,7 +26,10 @@ checks_run_in: cluster
 cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:fc7669fee237d651286a48d3a3ff4e77e5588aefa8839ddece75a328d94232e0
   cpu: "6"
-  memory: 12Gi
+  # 8Gi: Conveyor's batch Job refuses more (CONVEYOR_BATCHCHECK_MAX_MEMORY, 8Gi) and quota 910 has no room for 12Gi of
+  # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, modules, vulnerabilities, ...);
+  # batch-test runs the rest on GitHub.
+  memory: 8Gi
   services: [postgres]
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
 # checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
