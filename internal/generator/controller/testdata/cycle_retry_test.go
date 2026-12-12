@@ -123,24 +123,26 @@ func TestCycleRetryDeadlineRequiresFullReserve(t *testing.T) {
 }
 
 func TestCycleRetryCancellationStopsDelayAndSave(t *testing.T) {
-	for _, parallel := range []bool{false, true} {
-		t.Run(fmt.Sprint(parallel), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				calls, saves := 0, 0
-				access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { saves++; return nil }}
-				_, err := retryCycle(parallel, ctx, access, 1, func(context.Context, int) error {
-					calls++
-					time.AfterFunc(time.Millisecond, cancel)
-					return errors.New("retry")
-				}, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, CycleRetryOptions{MaxAttempts: 2, Delay: 10 * time.Millisecond, Retryable: func(error) bool { return true }})
-				if !errors.Is(err, context.Canceled) || calls != 1 || saves != 0 {
-					t.Fatal(err, calls, saves)
-				}
+	t.Run("ST-SUP-RC05-OC20-T04 A canceled parent stops a retry delay and saves no checkpoint", func(t *testing.T) {
+		for _, parallel := range []bool{false, true} {
+			t.Run(fmt.Sprint(parallel), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					calls, saves := 0, 0
+					access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { saves++; return nil }}
+					_, err := retryCycle(parallel, ctx, access, 1, func(context.Context, int) error {
+						calls++
+						time.AfterFunc(time.Millisecond, cancel)
+						return errors.New("retry")
+					}, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, CycleRetryOptions{MaxAttempts: 2, Delay: 10 * time.Millisecond, Retryable: func(error) bool { return true }})
+					if !errors.Is(err, context.Canceled) || calls != 1 || saves != 0 {
+						t.Fatal(err, calls, saves)
+					}
+				})
 			})
-		})
-	}
+		}
+	})
 }
 
 func TestCycleRetryDoesNotRetryCheckpointConflict(t *testing.T) {
@@ -160,93 +162,99 @@ func TestCycleRetryDoesNotRetryCheckpointConflict(t *testing.T) {
 }
 
 func TestCycleRetryRejectsInvalidPolicyBeforeStorage(t *testing.T) {
-	for _, parallel := range []bool{false, true} {
-		for i, policy := range []CycleRetryOptions{
-			{MaxAttempts: -1}, {MaxAttempts: MaxCycleAttempts + 1},
-			{Delay: time.Millisecond}, {Retryable: func(error) bool { return true }},
-			{MaxAttempts: 2, Delay: time.Millisecond},
-			{MaxAttempts: 2, Retryable: func(error) bool { return true }},
-			{MaxAttempts: 2, Delay: time.Nanosecond, Retryable: func(error) bool { return true }},
-			{MaxAttempts: 2, Delay: time.Hour, Retryable: func(error) bool { return true }},
-			{MaxAttempts: 2, Delay: 30 * time.Millisecond, Retryable: func(error) bool { return true }},
-		} {
-			t.Run(fmt.Sprintf("parallel=%t/%d", parallel, i), func(t *testing.T) {
-				calls := 0
-				access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { calls++; return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { calls++; return nil }}
-				_, err := retryCycle(parallel, context.Background(), access, 1, func(context.Context, int) error { calls++; return nil }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, policy)
-				if !errors.Is(err, ErrScanContract) || calls != 0 {
-					t.Fatal(err, calls)
-				}
-			})
-		}
-	}
-}
-
-func TestCycleRetryRetainsKeyOrderWithIndependentWork(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var mu sync.Mutex
-		order := []int{}
-		attempts := map[int]int{}
-		var activeA atomic.Int32
-		var overlapped atomic.Bool
-		transient := errors.New("retry")
-		saved := Checkpoint{}
-		state, err := ScanCycleParallel(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(ctx context.Context, n int) error {
-			if n != 2 {
-				if activeA.Add(1) != 1 {
-					overlapped.Store(true)
-				}
-				defer activeA.Add(-1)
+	t.Run("ST-SUP-RC05-OC05-T04 An invalid retry policy reaches no storage and starts no action", func(t *testing.T) {
+		for _, parallel := range []bool{false, true} {
+			for i, policy := range []CycleRetryOptions{
+				{MaxAttempts: -1}, {MaxAttempts: MaxCycleAttempts + 1},
+				{Delay: time.Millisecond}, {Retryable: func(error) bool { return true }},
+				{MaxAttempts: 2, Delay: time.Millisecond},
+				{MaxAttempts: 2, Retryable: func(error) bool { return true }},
+				{MaxAttempts: 2, Delay: time.Nanosecond, Retryable: func(error) bool { return true }},
+				{MaxAttempts: 2, Delay: time.Hour, Retryable: func(error) bool { return true }},
+				{MaxAttempts: 2, Delay: 30 * time.Millisecond, Retryable: func(error) bool { return true }},
+			} {
+				t.Run(fmt.Sprintf("parallel=%t/%d", parallel, i), func(t *testing.T) {
+					calls := 0
+					access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { calls++; return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { calls++; return nil }}
+					_, err := retryCycle(parallel, context.Background(), access, 1, func(context.Context, int) error { calls++; return nil }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, policy)
+					if !errors.Is(err, ErrScanContract) || calls != 0 {
+						t.Fatal(err, calls)
+					}
+				})
 			}
-			mu.Lock()
-			attempts[n]++
-			attempt := attempts[n]
-			if n != 2 {
-				order = append(order, n)
-			}
-			mu.Unlock()
-			if n == 2 {
-				time.Sleep(10 * time.Millisecond)
-				return nil
-			}
-			if n == 1 && attempt == 1 {
-				return transient
-			}
-			return nil
-		}, nil, ScanOptions{PageSize: 3, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, ParallelCycleOptions[int]{Workers: 2, ActionTimeout: 20 * time.Millisecond, Key: func(n int) string {
-			if n == 2 {
-				return "b"
-			}
-			return "a"
-		}, Retry: CycleRetryOptions{MaxAttempts: 2, Delay: time.Millisecond, Retryable: func(err error) bool { return errors.Is(err, transient) }}})
-		if err != nil || !state.Complete || state.Failed || overlapped.Load() || !reflect.DeepEqual(order, []int{1, 1, 3}) || attempts[2] != 1 {
-			t.Fatal(state, err, order, attempts)
 		}
 	})
 }
 
+func TestCycleRetryRetainsKeyOrderWithIndependentWork(t *testing.T) {
+	t.Run("ST-SUP-RC05-OC09-T03 A retried action keeps its key serial while another key runs", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			order := []int{}
+			attempts := map[int]int{}
+			var activeA atomic.Int32
+			var overlapped atomic.Bool
+			transient := errors.New("retry")
+			saved := Checkpoint{}
+			state, err := ScanCycleParallel(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(ctx context.Context, n int) error {
+				if n != 2 {
+					if activeA.Add(1) != 1 {
+						overlapped.Store(true)
+					}
+					defer activeA.Add(-1)
+				}
+				mu.Lock()
+				attempts[n]++
+				attempt := attempts[n]
+				if n != 2 {
+					order = append(order, n)
+				}
+				mu.Unlock()
+				if n == 2 {
+					time.Sleep(10 * time.Millisecond)
+					return nil
+				}
+				if n == 1 && attempt == 1 {
+					return transient
+				}
+				return nil
+			}, nil, ScanOptions{PageSize: 3, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, ParallelCycleOptions[int]{Workers: 2, ActionTimeout: 20 * time.Millisecond, Key: func(n int) string {
+				if n == 2 {
+					return "b"
+				}
+				return "a"
+			}, Retry: CycleRetryOptions{MaxAttempts: 2, Delay: time.Millisecond, Retryable: func(err error) bool { return errors.Is(err, transient) }}})
+			if err != nil || !state.Complete || state.Failed || overlapped.Load() || !reflect.DeepEqual(order, []int{1, 1, 3}) || attempts[2] != 1 {
+				t.Fatal(state, err, order, attempts)
+			}
+		})
+	})
+}
+
 func TestCycleRetryPeerFailureCancelsWaitingRetry(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		transient, terminal := errors.New("retry"), errors.New("stop")
-		waiting := make(chan struct{})
-		var calls atomic.Int32
-		saved := Checkpoint{}
-		_, err := ScanCycleParallel(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(2), func(_ context.Context, n int) error {
-			if n == 1 {
-				calls.Add(1)
-				return transient
+	t.Run("ST-SUP-RC05-OC04-T03 A terminal peer failure cancels a waiting retry and is returned", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			transient, terminal := errors.New("retry"), errors.New("stop")
+			waiting := make(chan struct{})
+			var calls atomic.Int32
+			saved := Checkpoint{}
+			_, err := ScanCycleParallel(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(2), func(_ context.Context, n int) error {
+				if n == 1 {
+					calls.Add(1)
+					return transient
+				}
+				<-waiting
+				return terminal
+			}, nil, ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, ParallelCycleOptions[int]{Workers: 2, ActionTimeout: 20 * time.Millisecond, Key: func(n int) string { return fmt.Sprint(n) }, Retry: CycleRetryOptions{MaxAttempts: 2, Delay: 10 * time.Millisecond, Retryable: func(err error) bool {
+				if errors.Is(err, transient) {
+					close(waiting)
+					return true
+				}
+				return false
+			}}})
+			if !errors.Is(err, terminal) || calls.Load() != 1 {
+				t.Fatal(err, calls.Load())
 			}
-			<-waiting
-			return terminal
-		}, nil, ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, ParallelCycleOptions[int]{Workers: 2, ActionTimeout: 20 * time.Millisecond, Key: func(n int) string { return fmt.Sprint(n) }, Retry: CycleRetryOptions{MaxAttempts: 2, Delay: 10 * time.Millisecond, Retryable: func(err error) bool {
-			if errors.Is(err, transient) {
-				close(waiting)
-				return true
-			}
-			return false
-		}}})
-		if !errors.Is(err, terminal) || calls.Load() != 1 {
-			t.Fatal(err, calls.Load())
-		}
+		})
 	})
 }

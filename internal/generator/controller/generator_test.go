@@ -156,14 +156,18 @@ func TestGeneratedScanCheckpoint(t *testing.T) {
 }
 
 func TestGeneratedStateJournal(t *testing.T) {
-	for _, telemetry := range []bool{false, true} {
-		t.Run(fmt.Sprint(telemetry), func(t *testing.T) { testGeneratedController(t, telemetry, "^TestStateJournal") })
-	}
+	t.Run("ST-SUP-RC05-OC17-T02 The generated module passes its state journal checks with and without telemetry", func(t *testing.T) {
+		for _, telemetry := range []bool{false, true} {
+			t.Run(fmt.Sprint(telemetry), func(t *testing.T) { testGeneratedController(t, telemetry, "^TestStateJournal") })
+		}
+	})
 }
 func TestGeneratedStateProtection(t *testing.T) {
-	for _, telemetry := range []bool{false, true} {
-		t.Run(fmt.Sprint(telemetry), func(t *testing.T) { testGeneratedController(t, telemetry, "^TestStateProtection") })
-	}
+	t.Run("ST-SUP-RC05-OC22-T02 The generated module passes its state record checks with and without telemetry", func(t *testing.T) {
+		for _, telemetry := range []bool{false, true} {
+			t.Run(fmt.Sprint(telemetry), func(t *testing.T) { testGeneratedController(t, telemetry, "^TestStateProtection") })
+		}
+	})
 }
 func TestGeneratedControllerProcessTelemetry(t *testing.T) {
 	for _, telemetry := range []bool{false, true} {

@@ -28,72 +28,74 @@ func awaitMetrics(t *testing.T, m *Metrics, check func(MetricsSnapshot) bool) Me
 	}
 }
 func TestMetricsExposeBackpressureRetryAndCompletion(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	metrics := new(Metrics)
-	holding, release := make(chan struct{}), make(chan struct{})
-	var failed atomic.Bool
-	source := KeyedSource[string]{Observe: func(ctx context.Context, sink *KeySink[string]) error {
-		sink.SetReady(true)
-		<-ctx.Done()
-		return ctx.Err()
-	}, Scan: func(ctx context.Context, emit func(string) error) error {
-		for _, key := range []string{"PRIVATE-resource-token", "holding", "after"} {
-			if err := emit(key); err != nil {
-				return err
-			}
-		}
-		return nil
-	}}
-	options := keyOptions()
-	options.Capacity = 2
-	options.Metrics = metrics
-	options.RetryMin = 20 * time.Millisecond
-	done := make(chan error, 1)
-	go func() {
-		done <- RunKeyed(ctx, source, func(ctx context.Context, key string) error {
-			if key == "PRIVATE-resource-token" && !failed.Swap(true) {
-				return errors.New("PRIVATE remote error")
-			}
-			if key == "holding" {
-				close(holding)
-				select {
-				case <-release:
-				case <-ctx.Done():
-					return ctx.Err()
+	t.Run("ST-SUP-RC05-OC16-T02 The metrics exposition holds no resource key and no callback error text", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		metrics := new(Metrics)
+		holding, release := make(chan struct{}), make(chan struct{})
+		var failed atomic.Bool
+		source := KeyedSource[string]{Observe: func(ctx context.Context, sink *KeySink[string]) error {
+			sink.SetReady(true)
+			<-ctx.Done()
+			return ctx.Err()
+		}, Scan: func(ctx context.Context, emit func(string) error) error {
+			for _, key := range []string{"PRIVATE-resource-token", "holding", "after"} {
+				if err := emit(key); err != nil {
+					return err
 				}
 			}
 			return nil
-		}, options)
-	}()
-	select {
-	case <-holding:
-	case <-ctx.Done():
-		t.Fatal("action did not start")
-	}
-	s := awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Failed == 1 && s.Queue.Waiting == 1 })
-	if !s.Running || !s.Queue.Ready || s.Queue.Capacity != 2 || s.Queue.Active != 1 || s.Queue.Queued != 1 || s.Queue.Retrying != 1 || s.Retries != 1 {
-		t.Fatal(s)
-	}
-	recorder := httptest.NewRecorder()
-	metrics.ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
-	body := recorder.Body.String()
-	if recorder.Code != 200 || strings.Contains(body, "PRIVATE") || !strings.Contains(body, "stego_controller_admission_waiters 1\n") || !strings.Contains(body, "stego_controller_actions_total{outcome=\"failure\"} 1\n") {
-		t.Fatal("invalid metrics", recorder.Code, body)
-	}
-	close(release)
-	s = awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Succeeded == 3 && s.Queue.Active == 0 && s.Queue.Queued == 0 })
-	if s.Retries != 1 || s.ScansSucceeded != 1 || s.DurationSeconds <= 0 {
-		t.Fatal(s)
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	s = metrics.Snapshot()
-	if s.Running || s.Queue != (QueueMetrics{}) || s.Succeeded != 3 {
-		t.Fatal("shutdown did not detach metrics", s)
-	}
+		}}
+		options := keyOptions()
+		options.Capacity = 2
+		options.Metrics = metrics
+		options.RetryMin = 20 * time.Millisecond
+		done := make(chan error, 1)
+		go func() {
+			done <- RunKeyed(ctx, source, func(ctx context.Context, key string) error {
+				if key == "PRIVATE-resource-token" && !failed.Swap(true) {
+					return errors.New("PRIVATE remote error")
+				}
+				if key == "holding" {
+					close(holding)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			}, options)
+		}()
+		select {
+		case <-holding:
+		case <-ctx.Done():
+			t.Fatal("action did not start")
+		}
+		s := awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Failed == 1 && s.Queue.Waiting == 1 })
+		if !s.Running || !s.Queue.Ready || s.Queue.Capacity != 2 || s.Queue.Active != 1 || s.Queue.Queued != 1 || s.Queue.Retrying != 1 || s.Retries != 1 {
+			t.Fatal(s)
+		}
+		recorder := httptest.NewRecorder()
+		metrics.ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+		body := recorder.Body.String()
+		if recorder.Code != 200 || strings.Contains(body, "PRIVATE") || !strings.Contains(body, "stego_controller_admission_waiters 1\n") || !strings.Contains(body, "stego_controller_actions_total{outcome=\"failure\"} 1\n") {
+			t.Fatal("invalid metrics", recorder.Code, body)
+		}
+		close(release)
+		s = awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Succeeded == 3 && s.Queue.Active == 0 && s.Queue.Queued == 0 })
+		if s.Retries != 1 || s.ScansSucceeded != 1 || s.DurationSeconds <= 0 {
+			t.Fatal(s)
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		s = metrics.Snapshot()
+		if s.Running || s.Queue != (QueueMetrics{}) || s.Succeeded != 3 {
+			t.Fatal("shutdown did not detach metrics", s)
+		}
+	})
 }
 
 func TestMetricsOutcomesAndBoundedRoutes(t *testing.T) {
@@ -293,58 +295,60 @@ func TestMetricsSurviveWatchReconnectAndCountFailedScan(t *testing.T) {
 }
 
 func TestCleanupMetricsRefreshWhileScanIsBlocked(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	m := new(Metrics)
-	o := keyOptions()
-	o.Metrics = m
-	o.ResyncInterval = 5 * time.Millisecond
-	release := make(chan struct{})
-	var calls atomic.Int32
-	oldest := time.Now().Add(-time.Hour)
-	o.Cleanup = func(ctx context.Context) (CleanupSample, error) {
-		switch calls.Add(1) {
-		case 1:
-			return CleanupSample{Pending: 2, OldestPending: &oldest}, nil
-		case 2:
-			return CleanupSample{}, errors.New("PRIVATE cleanup read failure")
-		default:
-			select {
-			case <-release:
-				return CleanupSample{Pending: 1, OldestPending: &oldest}, nil
-			case <-ctx.Done():
-				return CleanupSample{}, ctx.Err()
+	t.Run("ST-SUP-RC05-OC16-T02 The metrics exposition holds no resource key and no callback error text", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		m := new(Metrics)
+		o := keyOptions()
+		o.Metrics = m
+		o.ResyncInterval = 5 * time.Millisecond
+		release := make(chan struct{})
+		var calls atomic.Int32
+		oldest := time.Now().Add(-time.Hour)
+		o.Cleanup = func(ctx context.Context) (CleanupSample, error) {
+			switch calls.Add(1) {
+			case 1:
+				return CleanupSample{Pending: 2, OldestPending: &oldest}, nil
+			case 2:
+				return CleanupSample{}, errors.New("PRIVATE cleanup read failure")
+			default:
+				select {
+				case <-release:
+					return CleanupSample{Pending: 1, OldestPending: &oldest}, nil
+				case <-ctx.Done():
+					return CleanupSample{}, ctx.Err()
+				}
 			}
 		}
-	}
-	source := KeyedSource[string]{Observe: func(ctx context.Context, sink *KeySink[string]) error {
-		sink.SetReady(true)
-		<-ctx.Done()
-		return ctx.Err()
-	}, Scan: func(ctx context.Context, emit func(string) error) error { <-ctx.Done(); return ctx.Err() }}
-	done := make(chan error, 1)
-	go func() { done <- RunKeyed(ctx, source, func(context.Context, string) error { return nil }, o) }()
-	failed := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupReadsFailed == 1 })
-	if !failed.CleanupEnabled || failed.CleanupAvailable || failed.CleanupPending != 2 || !failed.CleanupOldest.Equal(oldest) || failed.CleanupSampleAt.IsZero() {
-		t.Fatal(failed)
-	}
-	close(release)
-	current := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupAvailable && s.CleanupPending == 1 })
-	if current.CleanupReadsSucceeded < 2 || current.ScansSucceeded != 0 || !current.CleanupSampleAt.After(failed.CleanupSampleAt) {
-		t.Fatal(current)
-	}
-	recorder := httptest.NewRecorder()
-	m.ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
-	if strings.Contains(recorder.Body.String(), "PRIVATE") || !strings.Contains(recorder.Body.String(), "stego_controller_cleanup_pending_resources 1\n") {
-		t.Fatal("invalid cleanup metrics")
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if m.Snapshot().CleanupAvailable {
-		t.Fatal("stopped sampler reports fresh data")
-	}
+		source := KeyedSource[string]{Observe: func(ctx context.Context, sink *KeySink[string]) error {
+			sink.SetReady(true)
+			<-ctx.Done()
+			return ctx.Err()
+		}, Scan: func(ctx context.Context, emit func(string) error) error { <-ctx.Done(); return ctx.Err() }}
+		done := make(chan error, 1)
+		go func() { done <- RunKeyed(ctx, source, func(context.Context, string) error { return nil }, o) }()
+		failed := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupReadsFailed == 1 })
+		if !failed.CleanupEnabled || failed.CleanupAvailable || failed.CleanupPending != 2 || !failed.CleanupOldest.Equal(oldest) || failed.CleanupSampleAt.IsZero() {
+			t.Fatal(failed)
+		}
+		close(release)
+		current := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupAvailable && s.CleanupPending == 1 })
+		if current.CleanupReadsSucceeded < 2 || current.ScansSucceeded != 0 || !current.CleanupSampleAt.After(failed.CleanupSampleAt) {
+			t.Fatal(current)
+		}
+		recorder := httptest.NewRecorder()
+		m.ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+		if strings.Contains(recorder.Body.String(), "PRIVATE") || !strings.Contains(recorder.Body.String(), "stego_controller_cleanup_pending_resources 1\n") {
+			t.Fatal("invalid cleanup metrics")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if m.Snapshot().CleanupAvailable {
+			t.Fatal("stopped sampler reports fresh data")
+		}
+	})
 }
 func TestCleanupMetricsRejectContradictorySamples(t *testing.T) {
 	now := time.Now()
