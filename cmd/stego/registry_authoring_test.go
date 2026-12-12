@@ -321,6 +321,37 @@ func TestRegistryAdd(t *testing.T) {
 	})
 }
 
+// afterCreateComponent is the folder of a component like new-a that offers the slot after_create, with its contract
+// and the given template data (ST-SUP-INV06-T).
+func afterCreateComponent(name, template string) map[string]string {
+	changes := map[string]string{
+		"slots": "slots:\n  - name: after_create\n    phase: after_store\n    operations: [create]\n    proto: stego.components.slots.AfterCreate",
+	}
+	return map[string]string{
+		"components/" + name + "/component.yaml":           newAComponent(name, "internal/"+strings.ReplaceAll(name, "-", ""), changes),
+		"components/" + name + "/templates/a.go.tmpl":      template,
+		"components/" + name + "/slots/after_create.proto": "syntax = \"proto3\";\n\npackage stego.components.slots;\n\nmessage AfterCreateRequest {\n  string entity = 1;\n}\n\nmessage AfterCreateResponse {}\n\nservice AfterCreate {\n  rpc Handle(AfterCreateRequest) returns (AfterCreateResponse);\n}\n",
+	}
+}
+
+func TestRegistryAddDeadSlot(t *testing.T) {
+	t.Run("ST-SUP-INV06-T A slot that no generator of its component invokes is refused", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		// The generator of api-a names after_create only in a comment: that is not a call of the slot.
+		f.putFiles(t, afterCreateComponent("api-a", newATemplate+"// after_create is the slot of api-a; slot \"after_create\" is text here.\n"))
+		f.refusedUnchanged(t, true, nil, func() composeRun { return f.addComponent(t, "api-a") }, "api-a", "the slot after_create", "never invokes")
+		// Only the generator of another component calls after_create: that call does not make the slot of api-a live.
+		f.putFiles(t, afterCreateComponent("new-b", newATemplate+"// Calls {{slot \"after_create\"}}.\n"))
+		f.addComponent(t, "new-b").accepted(t)
+		f.refusedUnchanged(t, true, nil, func() composeRun { return f.addComponent(t, "api-a") }, "api-a", "the slot after_create", "never invokes")
+		// The generator of api-a calls after_create: the slot is live, and api-a is accepted.
+		f.putFiles(t, afterCreateComponent("api-a", newATemplate+"// Calls {{slot \"after_create\"}}.\n"))
+		if output := f.addComponent(t, "api-a").accepted(t); !strings.Contains(output, "Accepted the component api-a") {
+			t.Fatalf("add does not name api-a as accepted:\n%s", output)
+		}
+	})
+}
+
 func TestRegistryRelease(t *testing.T) {
 	changedStore := map[string]string{"components/store-a/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order.\n"}
 	t.Run("ST-SUP-UC01-R03-T01 A release whose emitted code changed under the old version is refused", func(t *testing.T) {

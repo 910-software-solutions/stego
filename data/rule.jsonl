@@ -195,6 +195,7 @@
 {"id":"ST-SUP-INV02-RL","title":"registry.WritesOwnNamespace","invariant_id":"ST-SUP-INV02","file":"internal/registry/namespace.go"}
 {"id":"ST-SUP-INV03-RL","title":"registry.checkExperimentPorts","invariant_id":"ST-SUP-INV03","file":"internal/registry/stage.go"}
 {"id":"ST-SUP-INV04-RL","title":"registry.Registry.CheckExtension","invariant_id":"ST-SUP-INV04","file":"internal/registry/mixin.go"}
+{"id":"ST-SUP-INV06-RL","title":"registry.deadSlots","invariant_id":"ST-SUP-INV06","file":"internal/registry/release.go"}
 {"id":"ST-SUP-INV09-RL","title":"registry.statesPlace","invariant_id":"ST-SUP-INV09","file":"internal/registry/architecture.go"}
 {"id":"ST-SUP-INV10-RL","title":"registry.checkRuntimePin","invariant_id":"ST-SUP-INV10","file":"internal/registry/runtime.go"}
 {"id":"ST-SUP-INV13-RL","title":"registry.checkNamespace","invariant_id":"ST-SUP-INV13","file":"internal/registry/namespace.go"}

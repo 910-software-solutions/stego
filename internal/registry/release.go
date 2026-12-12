@@ -296,6 +296,7 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 				faults = append(faults, fmt.Sprintf("the generator of the component %s invokes the slot %s, which the component does not offer", name, slot))
 			}
 		}
+		faults = append(faults, deadSlots(component, reads)...)
 	} else {
 		warnings = append(warnings, fmt.Sprintf("warning: %s: the generator of the component %s does not declare the settings, ports and slots it reads, so this check did not compare its reads with the component's declaration", ReadsNotChecked, name))
 	}
@@ -690,4 +691,22 @@ func contractBypassFields(name string, contract []byte) ([]string, error) {
 		DoVisitGroupNode:    func(field *ast.GroupNode) error { visit(field, field.Name.Val); return nil },
 	})
 	return fields, err
+}
+
+// deadSlots gives a fault for each slot that the component declares and that its own generator never invokes, so
+// that a declared extension point cannot be dead (ST-SUP-INV06, ST-SUP-UC08-R03). The reads come from the parse of
+// the generator's template data: a slot named only in a comment or a string is not a call, and a call by the
+// generator of another component does not count.
+func deadSlots(component *Component, reads gen.Reads) []string {
+	invoked := map[string]bool{}
+	for _, slot := range reads.Slots {
+		invoked[slot] = true
+	}
+	var faults []string
+	for _, slot := range component.Slots {
+		if !invoked[slot.Name] {
+			faults = append(faults, fmt.Sprintf("the component %s declares the slot %s, which its generator never invokes; a declared slot must be invoked", component.Name, slot.Name))
+		}
+	}
+	return faults
 }
