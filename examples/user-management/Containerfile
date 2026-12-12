@@ -9,7 +9,7 @@
 # the one that the build record names. The image is scratch with the executable and the CA certificates, and it
 # runs as the user 65532:65532: it writes no file, so it runs with a read-only root file system and an
 # emptyDir at /tmp, as the Kubernetes base sets them.
-FROM docker.io/library/golang:1.26.11-trixie@sha256:fa340cb59ebeb1d53ac1cccfc334201d938fe5f3458003cccb767096d8e032b8 AS build
+FROM docker.io/library/golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY out/ ./out/
@@ -51,7 +51,7 @@ RUN env -i \
     'PATH=/usr/local/go/bin:/usr/bin:/bin' \
     'TMPDIR=/tmp' \
     'TZ=UTC' \
-    /bin/sh -ec 'test "$(go env GOVERSION)" = go1.26.11 && go mod verify && go build -mod=readonly -trimpath -buildvcs=false -pgo=off -p=2 -o /service ./out'
+    /bin/sh -ec 'test "$(go env GOVERSION)" = go1.26.12 && go mod verify && go build -mod=readonly -trimpath -buildvcs=false -pgo=off -p=2 -o /service ./out'
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build --chmod=0555 /service /service

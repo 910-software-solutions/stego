@@ -17,7 +17,7 @@ func TestResourceArgumentsUseTheSelectedDatabase(t *testing.T) {
 	for _, backend := range []string{"sql"} {
 		t.Run(backend, func(t *testing.T) {
 			wiring := &gen.Wiring{Imports: []string{"probe"}, Constructors: []string{"probe.NewProbe()"}, ConstructorResources: map[int][]gen.Resource{0: {gen.ServiceContext, gen.SQLDatabase, gen.OptionalSQLDatabase}}, ConstructorReturnsError: map[int]bool{0: true}, BackgroundTasks: []int{0}, NeedsDB: true}
-			files, err := Assemble(AssemblerInput{ModuleName: "example.com/resources", GoVersion: "1.26.11", Wirings: []ComponentWiring{{Name: "probe", Wiring: wiring}}})
+			files, err := Assemble(AssemblerInput{ModuleName: "example.com/resources", GoVersion: "1.26.12", Wirings: []ComponentWiring{{Name: "probe", Wiring: wiring}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +71,7 @@ func TestResources(t *testing.T){if err:=run();!errors.Is(err,probe.ErrDone){t.F
 
 func TestInvalidConstructorResourcesFailAssembly(t *testing.T) {
 	for _, resources := range []map[int][]gen.Resource{{-1: {gen.ServiceContext}}, {1: {gen.SQLDatabase}}, {0: {"unknown"}}} {
-		_, err := Assemble(AssemblerInput{ModuleName: "example.com/resources", GoVersion: "1.26.11", Wirings: []ComponentWiring{{Name: "probe", Wiring: &gen.Wiring{Constructors: []string{"probe.New()"}, ConstructorResources: resources}}}})
+		_, err := Assemble(AssemblerInput{ModuleName: "example.com/resources", GoVersion: "1.26.12", Wirings: []ComponentWiring{{Name: "probe", Wiring: &gen.Wiring{Constructors: []string{"probe.New()"}, ConstructorResources: resources}}}})
 		if err == nil {
 			t.Fatalf("invalid resources were accepted: %v", resources)
 		}
@@ -80,7 +80,7 @@ func TestInvalidConstructorResourcesFailAssembly(t *testing.T) {
 
 func TestConstructorDependenciesMustExist(t *testing.T) {
 	for _, dependency := range []string{"missing", "worker", "db", "ctx"} {
-		_, err := Assemble(AssemblerInput{ModuleName: "example.com/resources", GoVersion: "1.26.11", Wirings: []ComponentWiring{{Name: "tasks", Wiring: &gen.Wiring{Imports: []string{"tasks"}, Constructors: []string{"tasks.NewWorker(" + dependency + ")"}, ConstructorDeps: map[int][]string{0: {dependency}}, BackgroundTasks: []int{0}}}}})
+		_, err := Assemble(AssemblerInput{ModuleName: "example.com/resources", GoVersion: "1.26.12", Wirings: []ComponentWiring{{Name: "tasks", Wiring: &gen.Wiring{Imports: []string{"tasks"}, Constructors: []string{"tasks.NewWorker(" + dependency + ")"}, ConstructorDeps: map[int][]string{0: {dependency}}, BackgroundTasks: []int{0}}}}})
 		// Worker services have a service context, but no implicit database.
 		if dependency == "ctx" {
 			if err != nil {
@@ -102,7 +102,7 @@ func TestOptionalDatabaseResourceDoesNotCreatePool(t *testing.T) {
 			if backend == "sql" {
 				provider.BackgroundTasks = []int{0}
 			}
-			files, err := Assemble(AssemblerInput{ModuleName: "example.com/optional", GoVersion: "1.26.11", Wirings: []ComponentWiring{{Name: "observer", Wiring: observer}, {Name: "provider", Wiring: provider}}})
+			files, err := Assemble(AssemblerInput{ModuleName: "example.com/optional", GoVersion: "1.26.12", Wirings: []ComponentWiring{{Name: "observer", Wiring: observer}, {Name: "provider", Wiring: provider}}})
 			if err != nil {
 				t.Fatal(err)
 			}

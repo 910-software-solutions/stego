@@ -4741,7 +4741,7 @@ func TestFieldsSelect(t *testing.T) {
 func helperRun(t *testing.T, name string) {
 	t.Helper()
 	p := &crudProject{t: t, dir: t.TempDir()}
-	p.write("go.mod", []byte("module example.com/helpers\n\ngo 1.26.11\n"))
+	p.write("go.mod", []byte("module example.com/helpers\n\ngo 1.26.12\n"))
 	p.write("query/query.go", []byte("package query\n\nimport \"errors\"\n\ntype OrderBy struct {\n\tField      string\n\tDescending bool\n}\n\nvar ErrBadCursor = errors.New(\"bad cursor\")\n"))
 	p.write("api/helpers.go", []byte("package api\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n\t\"net/http\"\n\t\"net/url\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"unicode/utf8\"\n\n\t\"example.com/helpers/query\"\n)\n\n"+listOrderHelper))
 	p.write("api/helpers_test.go", []byte(helperChecks))

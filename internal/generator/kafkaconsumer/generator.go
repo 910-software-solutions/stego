@@ -27,7 +27,7 @@ type Generator struct{}
 const file = "subscriptions.go"
 
 // MinimumGoVersion is the Go version of the runtime library that the emitted code imports.
-func (*Generator) MinimumGoVersion() string { return "1.26.11" }
+func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 
 // subscription is what the emitted file holds of one declared subscription.
 type subscription struct {

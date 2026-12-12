@@ -35,7 +35,7 @@ func testStreams(t *testing.T, options bool) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	files := map[string][]byte{"go.mod": []byte("module example.com/stream-test\ngo 1.26.11\n"), "client.go": file.Bytes(), "isolation_test.go": isolationTests}
+	files := map[string][]byte{"go.mod": []byte("module example.com/stream-test\ngo 1.26.12\n"), "client.go": file.Bytes(), "isolation_test.go": isolationTests}
 	pattern := "^(TestStreamRequestIsolation|TestStreamCallbackOwnsItsSlot)$"
 	if options {
 		files["options_test.go"] = optionTests
@@ -79,7 +79,7 @@ func TestIdempotencyKeyClients(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			files := map[string][]byte{"go.mod": []byte("module example.com/key-test\ngo 1.26.11\n"), "client.go": file.Bytes(), "isolation_test.go": isolationTests,
+			files := map[string][]byte{"go.mod": []byte("module example.com/key-test\ngo 1.26.12\n"), "client.go": file.Bytes(), "isolation_test.go": isolationTests,
 				"key_test.go": keyTests, "mode_test.go": []byte(fmt.Sprintf("package client\nconst keyClient = %t\nconst keyWritesOnly = %t\n", kind != "other", kind == "cli" || kind == "sdk"))}
 			for name, data := range files {
 				if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
@@ -122,7 +122,7 @@ func runTrustTest(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	files := map[string][]byte{"go.mod": []byte("module example.com/trust-test\ngo 1.26.11\n"), "client.go": file.Bytes(),
+	files := map[string][]byte{"go.mod": []byte("module example.com/trust-test\ngo 1.26.12\n"), "client.go": file.Bytes(),
 		"isolation_test.go": isolationTests, "trust_test.go": trustTests}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
@@ -163,7 +163,7 @@ func TestLeafSymbolicLink(t *testing.T){
 `
 		dir := t.TempDir()
 		files := map[string][]byte{
-			"go.mod":           []byte("module example.com/link-test\ngo 1.26.11\n"),
+			"go.mod":           []byte("module example.com/link-test\ngo 1.26.12\n"),
 			"follow/client.go": follow.Bytes(),
 			"refuse/client.go": refuse.Bytes(),
 			"policy_test.go":   []byte(fixture),
@@ -212,7 +212,7 @@ func TestCacheResponse(t *testing.T){
  if followed.Load()!=0{t.Fatal("redirect was followed")}
 }
 `
-	for name, data := range map[string][]byte{"go.mod": []byte("module example.com/cache-test\ngo 1.26.11\n"), "client.go": file.Bytes(), "client_test.go": []byte(fixture)} {
+	for name, data := range map[string][]byte{"go.mod": []byte("module example.com/cache-test\ngo 1.26.12\n"), "client.go": file.Bytes(), "client_test.go": []byte(fixture)} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0644); err != nil {
 			t.Fatal(err)
 		}

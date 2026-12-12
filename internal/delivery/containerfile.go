@@ -19,7 +19,7 @@ const ContainerFile = "Containerfile"
 // BuilderImage is the image of the build stage: the official Go image of the Go SDK release that the application
 // build pins (appbuild.GoVersion), named by the digest of its image index, so that a tag that moves does not change
 // the build.
-const BuilderImage = "docker.io/library/golang:1.26.11-trixie@sha256:fa340cb59ebeb1d53ac1cccfc334201d938fe5f3458003cccb767096d8e032b8"
+const BuilderImage = "docker.io/library/golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9"
 
 // PrefetchedModules is the module cache that the build stage reads: the folder where the Go module prefetch of
 // Konflux puts the modules (prefetch-input gomod). A local build mounts a module cache that stego build download

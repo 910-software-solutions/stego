@@ -179,7 +179,7 @@ func TestGeneratedSchemaGeneration(t *testing.T) {
 	}
 	module := `module example.com/schema-gate
 
-go 1.26.11
+go 1.26.12
 
 require (
  github.com/google/uuid v1.6.0

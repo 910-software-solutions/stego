@@ -107,11 +107,11 @@ func TestCheckBuildFillsLocalModule(t *testing.T) {
 		}
 		cache := t.TempDir()
 		sum := writeRecordedModule(t, cache, "example.com/erp/remote", "v1.0.0", map[string]string{
-			"go.mod":    "module example.com/erp/remote\n\ngo 1.26.11\n\nrequire example.com/erp/rules v0.0.0\n",
+			"go.mod":    "module example.com/erp/remote\n\ngo 1.26.12\n\nrequire example.com/erp/rules v0.0.0\n",
 			"remote.go": "package remote\n\nimport \"example.com/erp/rules/roles\"\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return roles.Admin(role) }\n",
 		})
 		for name, data := range map[string]string{
-			"go.mod": "module github.com/example/service\n\ngo 1.26.11\n\nrequire (\n\texample.com/erp/remote v1.0.0\n\texample.com/erp/rules v0.0.0\n)\n\nreplace example.com/erp/rules => ./rules\n",
+			"go.mod": "module github.com/example/service\n\ngo 1.26.12\n\nrequire (\n\texample.com/erp/remote v1.0.0\n\texample.com/erp/rules v0.0.0\n)\n\nreplace example.com/erp/rules => ./rules\n",
 			"go.sum": sum,
 			"service.yaml": "kind: service\nname: user-management\narchetype: rest-crud\nlanguage: go\n" +
 				"fill_modules:\n  - module: example.com/erp/remote\n    reason: the workflow rules\n  - module: example.com/erp/rules\n    reason: the roles\n" +
@@ -119,7 +119,7 @@ func TestCheckBuildFillsLocalModule(t *testing.T) {
 			"fills/gate/fill.yaml":      "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
 			"fills/gate/policy.go":      "package gate\n\nimport \"example.com/erp/remote\"\n\nfunc allowed(role string) bool { return remote.MayCreate(role) }\n",
 			"fills/gate/policy_test.go": "package gate\n\nimport \"testing\"\n\nfunc TestAllowed(t *testing.T) { _ = allowed(\"admin\") }\n",
-			"rules/go.mod":              "module example.com/erp/rules\n\ngo 1.26.11\n",
+			"rules/go.mod":              "module example.com/erp/rules\n\ngo 1.26.12\n",
 			"rules/roles/roles.go":      "package roles\n\n// Admin tells whether the role is admin.\nfunc Admin(role string) bool { return role == \"admin\" }\n",
 		} {
 			writeTestFile(t, dir, name, data)

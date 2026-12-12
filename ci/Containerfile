@@ -3,7 +3,7 @@
 # it to ghcr.io/910-software-solutions/stego-ci by digest. sdlc.yaml pins that digest in cluster.image.
 #
 # Every input is pinned: the base image by digest, the Go SDK by scripts/prepare-compiler-toolchain.py (the official
-# go1.26.11 archive, checked by size, sha256 and file inventory before extraction, as the build tests need), Node.js
+# go1.26.12 archive, checked by size, sha256 and file inventory before extraction, as the build tests need), Node.js
 # by its release checksum, and govulncheck by version through the Go checksum database. The Debian packages come from
 # the base image's release.
 #

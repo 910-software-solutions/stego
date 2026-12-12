@@ -24,7 +24,7 @@ func completeApplied(a *AppliedState) {
 		if a.RegistrySHA == "" {
 			a.RegistrySHA = "r1"
 		}
-		m := &InputManifest{Version: 1, Options: InputOptions{ModuleName: "example.com/record", GoVersion: "1.26.11", OutputDir: "out", RegistryRef: a.RegistrySHA},
+		m := &InputManifest{Version: 1, Options: InputOptions{ModuleName: "example.com/record", GoVersion: "1.26.12", OutputDir: "out", RegistryRef: a.RegistrySHA},
 			Files: map[string]InputFile{"service.yaml": {Exists: true, SHA256: a.ServiceHash, Mode: 0o644}, "go.mod": {}, "go.sum": {}, ".stego/config.yaml": {}}}
 		m.SHA256 = m.digest()
 		a.Inputs = m

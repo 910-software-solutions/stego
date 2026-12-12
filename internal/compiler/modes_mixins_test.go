@@ -54,7 +54,7 @@ func TestModesAndMixinsAreKnown(t *testing.T) {
 		t.Helper()
 		project := t.TempDir()
 		writeFile(t, filepath.Join(project, "service.yaml"), td02Plain+added)
-		result, err := Validate(ReconcilerInput{ProjectDir: project, RegistryDir: filepath.Join("..", "..", "registry"), ModuleName: "example.com/todo-svc", GoVersion: "1.26.11"})
+		result, err := Validate(ReconcilerInput{ProjectDir: project, RegistryDir: filepath.Join("..", "..", "registry"), ModuleName: "example.com/todo-svc", GoVersion: "1.26.12"})
 		if err != nil {
 			t.Fatal(err)
 		}

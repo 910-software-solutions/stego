@@ -42,7 +42,7 @@ func newGRPCProject(t *testing.T, binary string) *wiringProject {
 	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(grpcFixture, "project"))); err != nil {
 		t.Fatal(err)
 	}
-	p.write("go.mod", "module "+wiringModule+"\n\ngo 1.26.11\n")
+	p.write("go.mod", "module "+wiringModule+"\n\ngo 1.26.12\n")
 	return p
 }
 

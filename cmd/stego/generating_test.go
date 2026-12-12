@@ -84,7 +84,7 @@ func generatingProject(t *testing.T, declaration string) {
 	t.Chdir(serviceFolder(t))
 	t.Setenv("STEGO_REGISTRY", shippedRegistry(t))
 	t.Setenv("STEGO_MODULE", "example.com/generating")
-	t.Setenv("STEGO_GO_VERSION", "1.26.11")
+	t.Setenv("STEGO_GO_VERSION", "1.26.12")
 	writeProjectFile(t, "service.yaml", declaration)
 }
 

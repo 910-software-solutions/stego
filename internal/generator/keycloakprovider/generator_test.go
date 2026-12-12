@@ -159,7 +159,7 @@ func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetr
 	}
 	tracingImport := ""
 	var module strings.Builder
-	module.WriteString("module example.com/provider\ngo 1.26.11\n")
+	module.WriteString("module example.com/provider\ngo 1.26.12\n")
 	authContext := c
 	authContext.OutputNamespace = "auth"
 	authContext.ComponentConfig = map[string]any{"mode": "verifier"}
@@ -180,7 +180,7 @@ func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetr
 		}
 		files = append(files, generated...)
 		// The live native login fixture parses Keycloak HTML forms.
-		wiring.GoModRequires["golang.org/x/net"] = "v0.60.0"
+		wiring.GoModRequires["golang.org/x/net"] = "v0.64.0"
 		for key, value := range wiring.GoModRequires {
 			requires[key] = value
 		}

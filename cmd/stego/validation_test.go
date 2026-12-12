@@ -85,12 +85,12 @@ func TestCommandsRejectInvalidApplicationFactories(t *testing.T) {
 			t.Chdir(project)
 			t.Setenv("STEGO_REGISTRY", registry)
 			t.Setenv("STEGO_MODULE", "example.com/preflight")
-			t.Setenv("STEGO_GO_VERSION", "1.26.11")
+			t.Setenv("STEGO_GO_VERSION", "1.26.12")
 			service := "kind: service\nname: preflight\narchetype: application\nlanguage: go\noverrides:\n  " + component + ":\n    factory_package: out/domain\n"
 			if component == "grpc-application" {
 				service += "    proto_files: [{path: api.proto, import_path: api.proto}]\n"
 			}
-			files := map[string]string{"service.yaml": service, "api.proto": "syntax=\"proto3\";package example;message Record{}", "out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/preflight\ngo 1.26.11\n", "go.sum": ""}
+			files := map[string]string{"service.yaml": service, "api.proto": "syntax=\"proto3\";package example;message Record{}", "out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/preflight\ngo 1.26.12\n", "go.sum": ""}
 			for name, data := range files {
 				if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 					t.Fatal(err)
@@ -138,8 +138,8 @@ func TestCommandsRejectInvalidGoPackageNamespaces(t *testing.T) {
 			t.Chdir(project)
 			t.Setenv("STEGO_REGISTRY", registry)
 			t.Setenv("STEGO_MODULE", "example.com/namespace")
-			t.Setenv("STEGO_GO_VERSION", "1.26.11")
-			files = map[string]string{"service.yaml": "kind: service\nname: namespace\narchetype: application\nlanguage: go\n", "out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/namespace\ngo 1.26.11\n", "go.sum": ""}
+			t.Setenv("STEGO_GO_VERSION", "1.26.12")
+			files = map[string]string{"service.yaml": "kind: service\nname: namespace\narchetype: application\nlanguage: go\n", "out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/namespace\ngo 1.26.12\n", "go.sum": ""}
 			for name, data := range files {
 				if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 					t.Fatal(err)
@@ -196,10 +196,10 @@ func TestCommandsRejectNormalizedSlotCollisions(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("STEGO_REGISTRY", registry)
 	t.Setenv("STEGO_MODULE", "example.com/slots")
-	t.Setenv("STEGO_GO_VERSION", "1.26.11")
+	t.Setenv("STEGO_GO_VERSION", "1.26.12")
 	files := map[string]string{
 		"service.yaml":     "kind: service\nname: slots\narchetype: rest-crud\nlanguage: go\nentities:\n  - name: Widget\n    fields: [{name: label, type: string}]\ncollections:\n  widgets: {entity: Widget, operations: [create]}\nslots:\n  - {slot: before_create, collection: widgets, gate: [first]}\n  - {slot: before__create, collection: widgets, gate: [second]}\n",
-		"out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/slots\ngo 1.26.11\n", "go.sum": "",
+		"out/retained.txt": "retained output", ".stego/state.yaml": "last_applied: null\n", "go.mod": "module example.com/slots\ngo 1.26.12\n", "go.sum": "",
 	}
 	for i, slot := range []string{"before_create", "before__create"} {
 		name := []string{"first", "second"}[i]
@@ -230,7 +230,7 @@ func TestCommandsRejectNormalizedSlotCollisions(t *testing.T) {
 }
 
 func TestCommandsRejectUnsupportedDependencyTarget(t *testing.T) {
-	// The highest target minimum of the rest-crud components is Go 1.26.11, of the command component.
+	// The highest target minimum of the rest-crud components is Go 1.26.12, of the command component.
 	registry := shippedRegistryCopy(t)
 	t.Chdir(t.TempDir())
 	t.Setenv("STEGO_REGISTRY", registry)
@@ -270,7 +270,7 @@ func TestCommandsRejectUnsupportedDependencyTarget(t *testing.T) {
 	if err := runValidate(nil); err == nil {
 		t.Fatal("target below the command component's minimum was accepted")
 	}
-	t.Setenv("STEGO_GO_VERSION", "1.26.11")
+	t.Setenv("STEGO_GO_VERSION", "1.26.12")
 	if err := runValidate(nil); err != nil {
 		t.Fatal("supported target rejected", err)
 	}

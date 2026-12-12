@@ -131,7 +131,7 @@ workflows through the generated runtime.
 
 ## Prerequisites
 
-- Go 1.26.11+ ([install](https://go.dev/dl/))
+- Go 1.26.12+ ([install](https://go.dev/dl/))
 
 ## Build from source
 

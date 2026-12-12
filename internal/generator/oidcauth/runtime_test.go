@@ -118,7 +118,7 @@ func newProject(t *testing.T, stego, provider string) *project {
 		text = strings.Replace(text, old, replacement, 1)
 	}
 	p.write(service, text)
-	p.write(filepath.Join(p.dir, "go.mod"), "module "+shopModule+"\n\ngo 1.26.11\n")
+	p.write(filepath.Join(p.dir, "go.mod"), "module "+shopModule+"\n\ngo 1.26.12\n")
 	// The project is a repository whose branch main holds it with no record, so plan and apply have a base, the
 	// default branch, at which no release has run (ST-GEN-UC12-R05).
 	command(t, p.dir, os.Environ(), "git", "init", "-q", "-b", "main")

@@ -207,7 +207,7 @@ func newRegistryProject(t *testing.T, binary, components string) *wiringProject 
 		p.write(filepath.Join("registry", "components", name, "component.yaml"),
 			sunset.ReplaceAllString(strings.Replace(string(data), "stage: alpha\n", "stage: ga\n", 1), ""))
 	}
-	p.write("go.mod", "module "+wiringModule+"\n\ngo 1.26.11\n")
+	p.write("go.mod", "module "+wiringModule+"\n\ngo 1.26.12\n")
 	return p
 }
 

@@ -115,7 +115,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       # Each part keeps its own Go module and build caches: the build cache saves about ten minutes of builds. A
       # run on main, the release grade, restores no cache: it builds and downloads everything, so no test of it can
@@ -293,7 +293,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - name: Build assure record from the base commit
         working-directory: base/cmd/assure
@@ -605,7 +605,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -699,7 +699,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:

@@ -17,16 +17,16 @@ import subprocess
 import time
 
 
-GO_VERSION = "go1.26.11"
+GO_VERSION = "go1.26.12"
 # Reviewed against https://go.dev/dl/?mode=json&include=all. The inventory
 # records the archive's file paths, bytes, and executable bits.
 GO_RELEASE = {
-    "url": "https://dl.google.com/go/go1.26.11.linux-amd64.tar.gz",
-    "sha256": "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec",
-    "size": 66999944,
+    "url": "https://dl.google.com/go/go1.26.12.linux-amd64.tar.gz",
+    "sha256": "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f",
+    "size": 67114759,
     "inventory": {
-        "sha256": "70f525efa7ced94a0e551446237611a4185c8fba26433f67dd1be13894f30c84",
-        "files": 15048, "bytes": 232821816,
+        "sha256": "7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2",
+        "files": 15066, "bytes": 233167778,
     },
 }
 SETTINGS = {

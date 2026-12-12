@@ -62,7 +62,7 @@ func TestGeneratedDatabaseAccess(t *testing.T) {
 			{Schema: "stego_outbox", Name: "messages", Kind: "table", Privileges: []string{"SELECT", "INSERT", "UPDATE", "DELETE"}},
 			{Schema: "stego_outbox", Name: "messages_sequence_seq", Kind: "sequence", Privileges: []string{}},
 		}}}}
-	assembled, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, GoVersion: "1.26.11", OutDirName: "out", Wirings: wirings})
+	assembled, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, GoVersion: "1.26.12", OutDirName: "out", Wirings: wirings})
 	if err != nil {
 		t.Fatal(err)
 	}

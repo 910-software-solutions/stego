@@ -74,7 +74,7 @@ var (
 )
 
 // MinimumGoVersion is the Go version of the runtime module that the generated code imports.
-func (*Generator) MinimumGoVersion() string { return "1.26.11" }
+func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 
 // ConsumedSlots is empty: a worker fill is bound by the worker's fill, not by a slot binding.
 func (*Generator) ConsumedSlots() []string { return []string{} }

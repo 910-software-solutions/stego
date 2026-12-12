@@ -27,17 +27,17 @@ func localFillProject(t *testing.T) string {
 	t.Helper()
 	project := t.TempDir()
 	for name, data := range map[string]string{
-		"go.mod": "module github.com/example/service\n\ngo 1.26.11\n\nrequire (\n\texample.com/erp/workflow v0.0.0\n\texample.com/erp/rules v0.0.0\n\texample.com/erp/other v0.0.0\n)\n\n" +
+		"go.mod": "module github.com/example/service\n\ngo 1.26.12\n\nrequire (\n\texample.com/erp/workflow v0.0.0\n\texample.com/erp/rules v0.0.0\n\texample.com/erp/other v0.0.0\n)\n\n" +
 			"replace example.com/erp/workflow => ./workflow\n\nreplace example.com/erp/rules => ./rules\n\nreplace example.com/erp/other => ./other\n",
 		"fills/gate/fill.yaml":      "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
 		"fills/gate/policy.go":      "package gate\n\nimport \"example.com/erp/workflow\"\n\nfunc allowed(role string) bool { return workflow.MayCreate(role) }\n",
 		"fills/gate/policy_test.go": "package gate\n\nimport \"testing\"\n\nfunc TestAllowed(t *testing.T) { _ = allowed(\"admin\") }\n",
-		"workflow/go.mod":           "module example.com/erp/workflow\n\ngo 1.26.11\n",
+		"workflow/go.mod":           "module example.com/erp/workflow\n\ngo 1.26.12\n",
 		"workflow/workflow.go":      "package workflow\n\nimport \"example.com/erp/rules/roles\"\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return roles.Admin(role) }\n",
 		"workflow/workflow_test.go": "package workflow\n\nimport \"testing\"\n\nfunc TestMayCreate(t *testing.T) {}\n",
-		"rules/go.mod":              "module example.com/erp/rules\n\ngo 1.26.11\n",
+		"rules/go.mod":              "module example.com/erp/rules\n\ngo 1.26.12\n",
 		"rules/roles/roles.go":      "package roles\n\n// Admin tells whether the role is admin.\nfunc Admin(role string) bool { return role == \"admin\" }\n",
-		"other/go.mod":              "module example.com/erp/other\n\ngo 1.26.11\n",
+		"other/go.mod":              "module example.com/erp/other\n\ngo 1.26.12\n",
 		"other/other.go":            "package other\n",
 	} {
 		writeProjectFile(t, project, name, data)
@@ -181,7 +181,7 @@ func remoteModuleProject(t *testing.T) (string, string) {
 	project := localFillProject(t)
 	cache := t.TempDir()
 	sum := writeModuleCache(t, cache, "example.com/erp/remote", "v1.0.0", map[string]string{
-		"go.mod":    "module example.com/erp/remote\n\ngo 1.26.11\n\nrequire example.com/erp/rules v0.0.0\n",
+		"go.mod":    "module example.com/erp/remote\n\ngo 1.26.12\n\nrequire example.com/erp/rules v0.0.0\n",
 		"remote.go": "package remote\n\nimport \"example.com/erp/rules/roles\"\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return roles.Admin(role) }\n",
 	})
 	gomod, err := os.ReadFile(filepath.Join(project, "go.mod"))
@@ -441,11 +441,11 @@ func TestLocalFillModuleDigest(t *testing.T) {
 					module, source = "example.com/erp", "erp/workflow/workflow.go"
 				}
 				for name, data := range map[string]string{
-					"go.mod":                    "module github.com/example/service\n\ngo 1.26.11\n\n" + c.gomod,
+					"go.mod":                    "module github.com/example/service\n\ngo 1.26.12\n\n" + c.gomod,
 					"fills/gate/fill.yaml":      "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
 					"fills/gate/policy.go":      "package gate\n\nimport \"example.com/erp/workflow\"\n\nfunc allowed(role string) bool { return workflow.MayCreate(role) }\n",
 					"fills/gate/policy_test.go": "package gate\n\nimport \"testing\"\n\nfunc TestAllowed(t *testing.T) { _ = allowed(\"admin\") }\n",
-					c.folder + "/go.mod":        "module " + module + "\n\ngo 1.26.11\n",
+					c.folder + "/go.mod":        "module " + module + "\n\ngo 1.26.12\n",
 					source:                      "package workflow\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
 				} {
 					writeProjectFile(t, project, name, data)
@@ -481,7 +481,7 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		// the package lib of the project folder, which the fill digest does not count.
 		project := t.TempDir()
 		for name, data := range map[string]string{
-			"go.mod":               "module github.com/example/service\n\ngo 1.26.11\n",
+			"go.mod":               "module github.com/example/service\n\ngo 1.26.12\n",
 			"fills/gate/fill.yaml": "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
 			"fills/gate/policy.go": "package gate\n\nimport \"github.com/example/service/lib\"\n\nfunc allowed(role string) bool { return lib.MayCreate(role) }\n",
 			"lib/lib.go":           "package lib\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
@@ -514,10 +514,10 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		// refused as a package of the service's own module. The module that go list gives decides.
 		project := t.TempDir()
 		for name, data := range map[string]string{
-			"go.mod":               "module github.com/example/service\n\ngo 1.26.11\n\nrequire github.com/example/service/workflow v0.0.0\n\nreplace github.com/example/service/workflow => ./workflow\n",
+			"go.mod":               "module github.com/example/service\n\ngo 1.26.12\n\nrequire github.com/example/service/workflow v0.0.0\n\nreplace github.com/example/service/workflow => ./workflow\n",
 			"fills/gate/fill.yaml": "kind: fill\nname: gate\nimplements: rest-api.before_create\ncollection: org-users\n",
 			"fills/gate/policy.go": "package gate\n\nimport \"github.com/example/service/workflow\"\n\nfunc allowed(role string) bool { return workflow.MayCreate(role) }\n",
-			"workflow/go.mod":      "module github.com/example/service/workflow\n\ngo 1.26.11\n",
+			"workflow/go.mod":      "module github.com/example/service/workflow\n\ngo 1.26.12\n",
 			"workflow/workflow.go": "package workflow\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
 			"lib/lib.go":           "package lib\n\n// MayCreate tells whether the role may create.\nfunc MayCreate(role string) bool { return role == \"admin\" }\n",
 		} {
@@ -559,7 +559,7 @@ func TestLocalFillModuleDigest(t *testing.T) {
 		}
 		// The package lib of the service's own module stays refused (ST-EXT-DS01-T15), under the same entry.
 		writeProjectFile(t, project, "workflow/workflow.go", "package workflow\n\nimport \"github.com/example/service/lib\"\n\nfunc MayCreate(role string) bool { return lib.MayCreate(role) }\n")
-		writeProjectFile(t, project, "workflow/go.mod", "module github.com/example/service/workflow\n\ngo 1.26.11\n\nrequire github.com/example/service v0.0.0\n")
+		writeProjectFile(t, project, "workflow/go.mod", "module github.com/example/service/workflow\n\ngo 1.26.12\n\nrequire github.com/example/service v0.0.0\n")
 		packages, err = listFills(check, []string{"gate"})
 		if err != nil {
 			t.Fatal(err)
@@ -591,7 +591,7 @@ func TestLocalFillModuleDigest(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				project := t.TempDir()
 				for name, data := range map[string]string{
-					"go.mod":                  "module " + module + "\n\ngo 1.26.11\n",
+					"go.mod":                  "module " + module + "\n\ngo 1.26.12\n",
 					"out/slots/slots.go":      "package slots\n\nimport \"" + module + "/out/internal/x\"\n\n// Allowed tells whether the role may create.\nfunc Allowed(role string) bool { return x.Allowed(role) }\n",
 					"out/internal/x/x.go":     "package x\n\n// Allowed tells whether the role may create.\nfunc Allowed(role string) bool { return role == \"admin\" }\n",
 					"lib/lib.go":              "package lib\n\n// Allowed tells whether the role may create.\nfunc Allowed(role string) bool { return true }\n",

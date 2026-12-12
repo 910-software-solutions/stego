@@ -320,7 +320,7 @@ func TestTransactionProcessHelper(t *testing.T) {
 	}
 	input := ReconcilerInput{
 		ProjectDir: project, RegistryDir: os.Getenv("STEGO_TEST_TRANSACTION_REGISTRY"),
-		ModuleName: "example.com/snapshot", GoVersion: "1.26.11", Generators: transactionGenerators(true),
+		ModuleName: "example.com/snapshot", GoVersion: "1.26.12", Generators: transactionGenerators(true),
 	}
 	plan, err := Reconcile(input)
 	if err != nil {

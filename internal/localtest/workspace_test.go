@@ -14,7 +14,7 @@ func TestRuntimeWorkspaceChecksTheWorkFile(t *testing.T) {
 	t.Run("ST-STD-LOCAL-R03-T28 RuntimeWorkspace takes the work file of the script, and a work file that changes another module source fails the check", func(t *testing.T) {
 		root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
 		module := t.TempDir()
-		if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.com/svc\n\ngo 1.26.11\n\nrequire "+runtimeModule+" v0.207.0\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.com/svc\n\ngo 1.26.12\n\nrequire "+runtimeModule+" v0.207.0\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		entry := RuntimeWorkspace(t, module)
@@ -35,14 +35,14 @@ func TestRuntimeWorkspaceChecksTheWorkFile(t *testing.T) {
 		}
 		other := t.TempDir()
 		for name, text := range map[string]string{
-			"a use of another folder":                        "go 1.26.11\n\nuse (\n\t" + module + "\n\t" + other + "\n)\n",
-			"a replace of another module":                    "go 1.26.11\n\nuse " + module + "\n\nreplace example.com/lib => " + runtimeDir + "\n",
-			"a replace of the runtime with another folder":   "go 1.26.11\n\nuse " + module + "\n\nreplace " + runtimeModule + " => " + other + "\n",
-			"a replace of the runtime with a module version": "go 1.26.11\n\nuse " + module + "\n\nreplace " + runtimeModule + " => example.com/fork v1.0.0\n",
-			"a relative use of the folder of the work file":  "go 1.26.11\n\nuse (\n\t" + module + "\n\t.\n)\n",
+			"a use of another folder":                        "go 1.26.12\n\nuse (\n\t" + module + "\n\t" + other + "\n)\n",
+			"a replace of another module":                    "go 1.26.12\n\nuse " + module + "\n\nreplace example.com/lib => " + runtimeDir + "\n",
+			"a replace of the runtime with another folder":   "go 1.26.12\n\nuse " + module + "\n\nreplace " + runtimeModule + " => " + other + "\n",
+			"a replace of the runtime with a module version": "go 1.26.12\n\nuse " + module + "\n\nreplace " + runtimeModule + " => example.com/fork v1.0.0\n",
+			"a relative use of the folder of the work file":  "go 1.26.12\n\nuse (\n\t" + module + "\n\t.\n)\n",
 			// From the folder of this test, the runtime folder; from the folder of the work file, another folder.
-			"a relative use of a folder that is registry/runtime only from the test folder": "go 1.26.11\n\nuse (\n\t" + module + "\n\t../../registry/runtime\n)\n",
-			"no use": "go 1.26.11\n",
+			"a relative use of a folder that is registry/runtime only from the test folder": "go 1.26.12\n\nuse (\n\t" + module + "\n\t../../registry/runtime\n)\n",
+			"no use": "go 1.26.12\n",
 		} {
 			name, text := name, text
 			t.Run(name, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestRuntimeWorkspaceRefusesAnotherWorkFile(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		script := "#!/bin/sh\nprintf 'go 1.26.11\\n\\nuse (\\n\\t%s\\n\\t%s\\n)\\n' \"$1\" " + other + " > \"$2\"\n"
+		script := "#!/bin/sh\nprintf 'go 1.26.12\\n\\nuse (\\n\\t%s\\n\\t%s\\n)\\n' \"$1\" " + other + " > \"$2\"\n"
 		if err := os.WriteFile(filepath.Join(root, "scripts", "runtime-workspace.sh"), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}

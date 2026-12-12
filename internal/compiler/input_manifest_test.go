@@ -117,7 +117,7 @@ func TestInputManifestRejectsPlanSubstitution(t *testing.T) {
 
 func TestManifestUsesCapturedModuleBytes(t *testing.T) {
 	input := snapshotTestInput(t)
-	original := []byte("module example.com/snapshot\ngo 1.26.11\nrequire example.com/original v1.0.0\n")
+	original := []byte("module example.com/snapshot\ngo 1.26.12\nrequire example.com/original v1.0.0\n")
 	path := filepath.Join(input.ProjectDir, "go.mod")
 	writeFile(t, path, string(original))
 	service, err := os.ReadFile(filepath.Join(input.ProjectDir, "service.yaml"))
@@ -128,8 +128,8 @@ func TestManifestUsesCapturedModuleBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, path, "module example.com/snapshot\ngo 1.26.11\nrequire example.com/intermediate v1.0.0\n")
-	result, err := mergeCapturedModule(data, snapshots["go.mod"].Exists, gen.File{Path: "go.mod", Content: []byte("module example.com/snapshot\ngo 1.26.11\n")})
+	writeFile(t, path, "module example.com/snapshot\ngo 1.26.12\nrequire example.com/intermediate v1.0.0\n")
+	result, err := mergeCapturedModule(data, snapshots["go.mod"].Exists, gen.File{Path: "go.mod", Content: []byte("module example.com/snapshot\ngo 1.26.12\n")})
 	if err != nil || !bytes.Equal(result.Content, original) {
 		t.Fatal("module merge read later filesystem data", err)
 	}
@@ -243,7 +243,7 @@ func TestOversizedStateCannotBeSaved(t *testing.T) {
 func BenchmarkProjectInputManifest(b *testing.B) {
 	for _, size := range []int{14, 1024} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
-			input := ReconcilerInput{ModuleName: "example.com/demo", GoVersion: "1.26.11", RegistrySHA: "local"}
+			input := ReconcilerInput{ModuleName: "example.com/demo", GoVersion: "1.26.12", RegistrySHA: "local"}
 			snapshots := map[string]fileSnapshot{}
 			for _, name := range []string{"service.yaml", "go.mod", "go.sum", ".stego/config.yaml"} {
 				snapshots[name] = fileSnapshot{Exists: true, Hash: strings.Repeat("a", 64), Mode: 0644}

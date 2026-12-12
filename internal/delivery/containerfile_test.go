@@ -32,7 +32,7 @@ func TestLoadContainerfile(t *testing.T) {
 		}
 		text := string(data)
 		run := "    /bin/sh -ec 'test "
-		otherImage := "docker.io/library/golang:1.26.11-trixie@sha256:" + strings.Repeat("0", 64)
+		otherImage := "docker.io/library/golang:1.26.12-trixie@sha256:" + strings.Repeat("0", 64)
 		// Each change gives a file that the shape checks of the instructions alone accept or that the reader of
 		// BuildKit reads in another way (security review of PR #367, L1).
 		for name, change := range map[string]func(string) string{

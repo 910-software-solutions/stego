@@ -41,7 +41,7 @@ func TestPrivateBrowserApplicationCommands(t *testing.T) {
 	t.Chdir(serviceFolder(t))
 	t.Setenv("STEGO_REGISTRY", registry)
 	t.Setenv("STEGO_MODULE", "example.com/private-browser")
-	t.Setenv("STEGO_GO_VERSION", "1.26.11")
+	t.Setenv("STEGO_GO_VERSION", "1.26.12")
 	if err := os.Mkdir("ui", 0700); err != nil {
 		t.Fatal(err)
 	}

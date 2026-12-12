@@ -57,7 +57,7 @@ func acceptanceFaults(t *testing.T, acceptances string) []string {
 	t.Helper()
 	f := newSupplyingFixture(t)
 	putFile(t, f.project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\noverrides:\n  local-port: local-a\n"+acceptances)
-	run := f.runStegoIn(t, f.project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.11"}, "validate", "--json")
+	run := f.runStegoIn(t, f.project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}, "validate", "--json")
 	var document declaration.FaultsDocument
 	if err := json.Unmarshal([]byte(run.stdout), &document); err != nil {
 		t.Fatalf("stego validate --json printed no document: %v\n%s%s", err, run.stdout, run.stderr)

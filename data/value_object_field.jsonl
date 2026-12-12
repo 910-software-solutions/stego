@@ -17,7 +17,7 @@
 {"value_object_id":"ST-VO46","position":1,"name":"Component","meaning":"The component that declares the slot.","type":"text","required":true,"example":"rest-api"}
 {"value_object_id":"ST-VO46","position":2,"name":"Slot","meaning":"The slot's name in that component.","type":"text","required":true,"example":"before_create"}
 {"value_object_id":"ST-VO47","position":1,"name":"Kind","meaning":"One of security review, benchmark, design review, reference comparison or port conformance.","type":"text","required":true,"example":"benchmark"}
-{"value_object_id":"ST-VO48","position":1,"name":"Version","meaning":"The Go release.","type":"text","required":true,"example":"go1.26.11"}
+{"value_object_id":"ST-VO48","position":1,"name":"Version","meaning":"The Go release.","type":"text","required":true,"example":"go1.26.12"}
 {"value_object_id":"ST-VO48","position":2,"name":"Contents digest","meaning":"The digest of the SDK's files, as Building takes its inventory.","type_value_object_id":"ST-VO41","required":true}
 {"value_object_id":"ST-VO49","position":1,"name":"Format","meaning":"One of SPDX or CycloneDX.","type":"text","required":true,"example":"SPDX"}
 {"value_object_id":"ST-VO50","position":1,"name":"Issuer","meaning":"The OIDC issuer that vouched for the signer.","type":"text","required":false,"example":"https://token.actions.githubusercontent.com"}
