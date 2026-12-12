@@ -11,76 +11,78 @@ import (
 )
 
 func TestDatabaseAccessDeclaration(t *testing.T) {
-	good := gen.DatabaseObject{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT", "UPDATE"}}
-	for _, mode := range []string{"schema", "system-schema", "name", "long-name", "kind", "empty", "ddl", "grant-option", "duplicate-privilege", "sequence-write", "duplicate-object"} {
-		t.Run(mode, func(t *testing.T) {
-			item := good
-			item.Privileges = append([]string(nil), good.Privileges...)
-			switch mode {
-			case "schema":
-				item.Schema = "public;SELECT"
-			case "system-schema":
-				item.Schema = "pg_catalog"
-			case "name":
-				item.Name = "records\""
-			case "long-name":
-				item.Name = strings.Repeat("a", 64)
-			case "kind":
-				item.Kind = "view"
-			case "empty":
-				item.Privileges = nil
-			case "ddl":
-				item.Privileges = []string{"TRUNCATE"}
-			case "grant-option":
-				item.Privileges = []string{"SELECT WITH GRANT OPTION"}
-			case "duplicate-privilege":
-				item.Privileges = []string{"SELECT", "SELECT"}
-			case "sequence-write":
-				item.Kind = "sequence"
-				item.Privileges = []string{"UPDATE"}
-			}
-			wirings := []ComponentWiring{{Name: "records", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{item}}}}
-			if mode == "duplicate-object" {
-				wirings = append(wirings, ComponentWiring{Name: "other", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{good}}})
-			}
-			if _, err := generateDatabaseAccess(wirings); err == nil {
-				t.Fatal("unsafe database declaration was accepted")
-			}
-		})
-	}
-	marker := gen.DatabaseObject{Schema: "stego_schema", Name: "generation", Kind: "table", Privileges: []string{"SELECT"}}
-	sequence := gen.DatabaseObject{Schema: "stego_schema", Name: "epoch_seq", Kind: "sequence", Privileges: []string{"SELECT", "USAGE"}}
-	first := []ComponentWiring{{Name: "records", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{good, marker, sequence}}}}
-	snapshot := append([]string(nil), good.Privileges...)
-	a, err := generateDatabaseAccess(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second := []ComponentWiring{{Name: "records", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{sequence, marker, good}}}}
-	b, err := generateDatabaseAccess(second)
-	if err != nil || !reflect.DeepEqual(a, b) {
-		t.Fatal("database access generation differs by declaration order", err)
-	}
-	if !reflect.DeepEqual(snapshot, good.Privileges) {
-		t.Fatal("generation changed its input")
-	}
-	if len(a) != 2 {
-		t.Fatal("missing database access artifacts")
-	}
-	var manifest struct {
-		Format  int
-		Objects []databaseAccessObject
-	}
-	if json.Unmarshal(a[1].Bytes(), &manifest) != nil || manifest.Format != 1 || len(manifest.Objects) != 3 {
-		t.Fatal("invalid database access manifest")
-	}
-	if !bytes.Contains(a[0].Bytes(), []byte("func GrantRuntime(")) || !bytes.Contains(a[0].Bytes(), []byte("func VerifyRuntime(")) {
-		t.Fatal("missing installation boundary")
-	}
-	empty, err := generateDatabaseAccess(nil)
-	if err != nil || len(empty) != 0 {
-		t.Fatal("service without database objects changed")
-	}
+	t.Run("ST-STD-TXN-R03-T04 The compiler refuses an unsafe database access declaration and checks the access before any constructor uses the database", func(t *testing.T) {
+		good := gen.DatabaseObject{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT", "UPDATE"}}
+		for _, mode := range []string{"schema", "system-schema", "name", "long-name", "kind", "empty", "ddl", "grant-option", "duplicate-privilege", "sequence-write", "duplicate-object"} {
+			t.Run(mode, func(t *testing.T) {
+				item := good
+				item.Privileges = append([]string(nil), good.Privileges...)
+				switch mode {
+				case "schema":
+					item.Schema = "public;SELECT"
+				case "system-schema":
+					item.Schema = "pg_catalog"
+				case "name":
+					item.Name = "records\""
+				case "long-name":
+					item.Name = strings.Repeat("a", 64)
+				case "kind":
+					item.Kind = "view"
+				case "empty":
+					item.Privileges = nil
+				case "ddl":
+					item.Privileges = []string{"TRUNCATE"}
+				case "grant-option":
+					item.Privileges = []string{"SELECT WITH GRANT OPTION"}
+				case "duplicate-privilege":
+					item.Privileges = []string{"SELECT", "SELECT"}
+				case "sequence-write":
+					item.Kind = "sequence"
+					item.Privileges = []string{"UPDATE"}
+				}
+				wirings := []ComponentWiring{{Name: "records", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{item}}}}
+				if mode == "duplicate-object" {
+					wirings = append(wirings, ComponentWiring{Name: "other", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{good}}})
+				}
+				if _, err := generateDatabaseAccess(wirings); err == nil {
+					t.Fatal("unsafe database declaration was accepted")
+				}
+			})
+		}
+		marker := gen.DatabaseObject{Schema: "stego_schema", Name: "generation", Kind: "table", Privileges: []string{"SELECT"}}
+		sequence := gen.DatabaseObject{Schema: "stego_schema", Name: "epoch_seq", Kind: "sequence", Privileges: []string{"SELECT", "USAGE"}}
+		first := []ComponentWiring{{Name: "records", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{good, marker, sequence}}}}
+		snapshot := append([]string(nil), good.Privileges...)
+		a, err := generateDatabaseAccess(first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := []ComponentWiring{{Name: "records", Wiring: &gen.Wiring{DatabaseAccess: []gen.DatabaseObject{sequence, marker, good}}}}
+		b, err := generateDatabaseAccess(second)
+		if err != nil || !reflect.DeepEqual(a, b) {
+			t.Fatal("database access generation differs by declaration order", err)
+		}
+		if !reflect.DeepEqual(snapshot, good.Privileges) {
+			t.Fatal("generation changed its input")
+		}
+		if len(a) != 2 {
+			t.Fatal("missing database access artifacts")
+		}
+		var manifest struct {
+			Format  int
+			Objects []databaseAccessObject
+		}
+		if json.Unmarshal(a[1].Bytes(), &manifest) != nil || manifest.Format != 1 || len(manifest.Objects) != 3 {
+			t.Fatal("invalid database access manifest")
+		}
+		if !bytes.Contains(a[0].Bytes(), []byte("func GrantRuntime(")) || !bytes.Contains(a[0].Bytes(), []byte("func VerifyRuntime(")) {
+			t.Fatal("missing installation boundary")
+		}
+		empty, err := generateDatabaseAccess(nil)
+		if err != nil || len(empty) != 0 {
+			t.Fatal("service without database objects changed")
+		}
+	})
 }
 
 func TestBackupContractManifest(t *testing.T) {
@@ -158,45 +160,47 @@ func TestBackupContractManifest(t *testing.T) {
 }
 
 func TestDatabaseAccessStartup(t *testing.T) {
-	{
-		for _, used := range []bool{false, true} {
+	t.Run("ST-STD-TXN-R03-T04 The compiler refuses an unsafe database access declaration and checks the access before any constructor uses the database", func(t *testing.T) {
+		{
+			for _, used := range []bool{false, true} {
+				w := databaseOpenerFixture()
+				w.DatabaseAccess = []gen.DatabaseObject{{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT"}}}
+				w.VerifyDatabaseAccess = true
+				if used {
+					w.Routes = []string{`mux.Handle("/",store)`}
+				}
+				files, err := Assemble(AssemblerInput{ModuleName: "example.com/access", GoVersion: "1.26.12", OutDirName: "out", Wirings: []ComponentWiring{{Name: "store", Wiring: w}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, file := range files {
+					if file.Path != "main.go" {
+						continue
+					}
+					text := string(file.Bytes())
+					call := "stegodatabaseaccess.VerifyRuntime(ctx, db)"
+					if strings.Contains(text, call) != used {
+						t.Fatal("runtime check did not follow database consumption")
+					}
+					if used && (strings.Index(text, call) > strings.Index(text, "storage.NewStore(db)") || !strings.Contains(text, `stegoStage = "database.access"`)) {
+						t.Fatal("database access was checked after construction")
+					}
+					if strings.Contains(text, "GrantRuntime(") {
+						t.Fatal("runtime can install its own access")
+					}
+				}
+			}
+		}
+		for _, mode := range []string{"missing-objects", "missing-database"} {
 			w := databaseOpenerFixture()
-			w.DatabaseAccess = []gen.DatabaseObject{{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT"}}}
 			w.VerifyDatabaseAccess = true
-			if used {
-				w.Routes = []string{`mux.Handle("/",store)`}
+			if mode == "missing-database" {
+				w.NeedsDB = false
+				w.DatabaseAccess = []gen.DatabaseObject{{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT"}}}
 			}
-			files, err := Assemble(AssemblerInput{ModuleName: "example.com/access", GoVersion: "1.26.12", OutDirName: "out", Wirings: []ComponentWiring{{Name: "store", Wiring: w}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, file := range files {
-				if file.Path != "main.go" {
-					continue
-				}
-				text := string(file.Bytes())
-				call := "stegodatabaseaccess.VerifyRuntime(ctx, db)"
-				if strings.Contains(text, call) != used {
-					t.Fatal("runtime check did not follow database consumption")
-				}
-				if used && (strings.Index(text, call) > strings.Index(text, "storage.NewStore(db)") || !strings.Contains(text, `stegoStage = "database.access"`)) {
-					t.Fatal("database access was checked after construction")
-				}
-				if strings.Contains(text, "GrantRuntime(") {
-					t.Fatal("runtime can install its own access")
-				}
+			if files, err := Assemble(AssemblerInput{ModuleName: "example.com/access", Wirings: []ComponentWiring{{Name: "store", Wiring: w}}}); err == nil || len(files) != 0 {
+				t.Fatal("incomplete verification declaration produced files")
 			}
 		}
-	}
-	for _, mode := range []string{"missing-objects", "missing-database"} {
-		w := databaseOpenerFixture()
-		w.VerifyDatabaseAccess = true
-		if mode == "missing-database" {
-			w.NeedsDB = false
-			w.DatabaseAccess = []gen.DatabaseObject{{Schema: "public", Name: "records", Kind: "table", Privileges: []string{"SELECT"}}}
-		}
-		if files, err := Assemble(AssemblerInput{ModuleName: "example.com/access", Wirings: []ComponentWiring{{Name: "store", Wiring: w}}}); err == nil || len(files) != 0 {
-			t.Fatal("incomplete verification declaration produced files")
-		}
-	}
+	})
 }

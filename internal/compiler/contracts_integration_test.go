@@ -20,44 +20,46 @@ import (
 
 func TestGeneratedHealth(t *testing.T) {
 	t.Parallel()
-	runtimeTests := generatorTestdata(t, "healthcheck", "health_test.go")
-	serviceTests := generatorTestdata(t, "healthcheck", "service_test.go")
-	ctx := gen.Context{ModuleName: "example.com/probes", OutputNamespace: "health"}
-	files, wiring, err := new(healthcheck.Generator).Generate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	authIndex := 0
-	assembled, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, GoVersion: "1.25.0", Wirings: []compiler.ComponentWiring{{Name: "health-check", Wiring: wiring}, {Name: "guard", Wiring: &gen.Wiring{
-		Imports: []string{"guard"}, Constructors: []string{"guard.NewAuthMiddleware()", "guard.NewHandler()"}, MiddlewareConstructor: &authIndex, MiddlewareWrapExpr: "%s(%s)", Routes: []string{`mux.Handle("GET /private", handler)`},
-	}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	files = append(files, assembled...)
-	files = append(files, gen.File{Path: "health/health_test.go", Content: runtimeTests}, gen.File{Path: "service_test.go", Content: serviceTests}, gen.File{Path: "guard/guard.go", Content: []byte(`package guard
+	t.Run("ST-SUP-RC09-OC10-T01 The assembled service keeps the probe routes public and the other routes protected", func(t *testing.T) {
+		runtimeTests := generatorTestdata(t, "healthcheck", "health_test.go")
+		serviceTests := generatorTestdata(t, "healthcheck", "service_test.go")
+		ctx := gen.Context{ModuleName: "example.com/probes", OutputNamespace: "health"}
+		files, wiring, err := new(healthcheck.Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authIndex := 0
+		assembled, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, GoVersion: "1.25.0", Wirings: []compiler.ComponentWiring{{Name: "health-check", Wiring: wiring}, {Name: "guard", Wiring: &gen.Wiring{
+			Imports: []string{"guard"}, Constructors: []string{"guard.NewAuthMiddleware()", "guard.NewHandler()"}, MiddlewareConstructor: &authIndex, MiddlewareWrapExpr: "%s(%s)", Routes: []string{`mux.Handle("GET /private", handler)`},
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, assembled...)
+		files = append(files, gen.File{Path: "health/health_test.go", Content: runtimeTests}, gen.File{Path: "service_test.go", Content: serviceTests}, gen.File{Path: "guard/guard.go", Content: []byte(`package guard
 import "net/http"
 func NewAuthMiddleware()func(http.Handler)http.Handler{return func(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){if r.Header.Get("X-Test-Authorized")=="yes"{next.ServeHTTP(w,r);return};w.WriteHeader(401)})}}
 func NewHandler()http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})}
 `)})
-	project := t.TempDir()
-	for _, file := range files {
-		p := filepath.Join(project, file.Path)
-		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-			t.Fatal(err)
+		project := t.TempDir()
+		for _, file := range files {
+			p := filepath.Join(project, file.Path)
+			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, file.Bytes(), 0644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.WriteFile(p, file.Bytes(), 0644); err != nil {
-			t.Fatal(err)
+		for _, args := range [][]string{{"vet", "./..."}, {"test", "-race", "-count=1", "-timeout=30s", "./..."}} {
+			cmd := exec.Command("go", args...)
+			cmd.Dir = project
+			cmd.Env = localtest.GoEnv()
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("generated health: %v\n%s", err, output)
+			}
 		}
-	}
-	for _, args := range [][]string{{"vet", "./..."}, {"test", "-race", "-count=1", "-timeout=30s", "./..."}} {
-		cmd := exec.Command("go", args...)
-		cmd.Dir = project
-		cmd.Env = localtest.GoEnv()
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("generated health: %v\n%s", err, output)
-		}
-	}
+	})
 }
 
 func TestGeneratedApplicationEndpoint(t *testing.T) {
@@ -67,12 +69,16 @@ func TestGeneratedApplicationEndpoint(t *testing.T) {
 
 func TestGeneratedAcceptedDeletionEndpoint(t *testing.T) {
 	t.Parallel()
-	testGeneratedApplicationEndpoint(t, "^Test(NoContentEndpoint|DynamicReplyPreservesStatusAndBodyRules)$")
+	t.Run("ST-SUP-RC10-OC13-T01 and ST-SUP-RC10-OC14-T01 the emitted endpoints keep the status and body rules of an empty status and a dynamic reply", func(t *testing.T) {
+		testGeneratedApplicationEndpoint(t, "^Test(NoContentEndpoint|DynamicReplyPreservesStatusAndBodyRules)$")
+	})
 }
 
 func TestGeneratedHTTPSPeerCertificatePin(t *testing.T) {
 	t.Parallel()
-	testGeneratedApplicationEndpoint(t, "^TestHTTPSPeerCertificatePin$")
+	t.Run("ST-SUP-RC10-OC07-T01 A certificate pin is copied and does not replace CA trust", func(t *testing.T) {
+		testGeneratedApplicationEndpoint(t, "^TestHTTPSPeerCertificatePin$")
+	})
 }
 
 // httpApplicationFixture is the generated HTTP application project that the tests of the HTTP application share.
@@ -176,21 +182,23 @@ func makeHTTPApplication(t *testing.T, project string) {
 }
 
 func TestApplicationRequiresVerifierProducer(t *testing.T) {
-	ctx := gen.Context{ModuleName: "example.com/http-test", OutDirName: "out", OutputNamespace: "application", AuthPackage: "example.com/http-test/out/auth", PeerNamespaces: map[string]string{"jwt-auth": "auth"}, ComponentConfig: map[string]any{"factory_package": "sample"}}
-	_, application, err := new(httpapplication.Generator).Generate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx.OutputNamespace = "auth"
-	ctx.ComponentConfig = nil
-	_, authentication, err := new(jwtauth.Generator).Generate(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, OutDirName: "out", GoVersion: "1.26.12", Wirings: []compiler.ComponentWiring{{Name: "store", Wiring: &gen.Wiring{Constructors: []string{"storage.NewStore(db)"}, Imports: []string{"storage"}, NeedsDB: true}}, {Name: "jwt-auth", Wiring: authentication}, {Name: "http-application", Wiring: application}}})
-	if err == nil {
-		t.Fatal("application accepted middleware in place of its verifier dependency")
-	}
+	t.Run("ST-GEN-INV21-T an application that depends on a verifier no component produces stops assembly", func(t *testing.T) {
+		ctx := gen.Context{ModuleName: "example.com/http-test", OutDirName: "out", OutputNamespace: "application", AuthPackage: "example.com/http-test/out/auth", PeerNamespaces: map[string]string{"jwt-auth": "auth"}, ComponentConfig: map[string]any{"factory_package": "sample"}}
+		_, application, err := new(httpapplication.Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx.OutputNamespace = "auth"
+		ctx.ComponentConfig = nil
+		_, authentication, err := new(jwtauth.Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, OutDirName: "out", GoVersion: "1.26.12", Wirings: []compiler.ComponentWiring{{Name: "store", Wiring: &gen.Wiring{Constructors: []string{"storage.NewStore(db)"}, Imports: []string{"storage"}, NeedsDB: true}}, {Name: "jwt-auth", Wiring: authentication}, {Name: "http-application", Wiring: application}}})
+		if err == nil {
+			t.Fatal("application accepted middleware in place of its verifier dependency")
+		}
+	})
 }
 
 func TestGeneratedGRPCApplication(t *testing.T) {
@@ -205,12 +213,14 @@ func TestGeneratedGRPCApplication(t *testing.T) {
 
 func TestGeneratedStreamCompletion(t *testing.T) {
 	t.Parallel()
-	for _, telemetry := range []bool{false, true} {
-		t.Run(fmt.Sprint(telemetry), func(t *testing.T) {
-			t.Parallel()
-			testGeneratedGRPCApplication(t, telemetry, "^(TestBoundedStreamTerminalObservation|TestGeneratedClientTracesCompleteCallsAndStreams)$")
-		})
-	}
+	t.Run("ST-SUP-RC07-OC08-T01 and ST-SUP-RC07-OC09-T01 the emitted client completes its observation of whole calls and whole streams", func(t *testing.T) {
+		for _, telemetry := range []bool{false, true} {
+			t.Run(fmt.Sprint(telemetry), func(t *testing.T) {
+				t.Parallel()
+				testGeneratedGRPCApplication(t, telemetry, "^(TestBoundedStreamTerminalObservation|TestGeneratedClientTracesCompleteCallsAndStreams)$")
+			})
+		}
+	})
 }
 
 func TestGeneratedAuthorityRejection(t *testing.T) {
@@ -220,7 +230,9 @@ func TestGeneratedAuthorityRejection(t *testing.T) {
 
 func TestGeneratedTLSProbe(t *testing.T) {
 	t.Parallel()
-	testGeneratedGRPCApplication(t, false, "^TestTLSProbe$")
+	t.Run("ST-SUP-RC07-OC17-T01 The emitted TLS probe refuses an incomplete configuration", func(t *testing.T) {
+		testGeneratedGRPCApplication(t, false, "^TestTLSProbe$")
+	})
 }
 
 // grpcApplicationFixtures are the generated gRPC application projects, without and with telemetry, that the tests
