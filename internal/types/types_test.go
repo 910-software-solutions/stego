@@ -386,12 +386,14 @@ entity: User
 gate:
   - my-policy
 `
-	var sb SlotDeclaration
-	err := yaml.Unmarshal([]byte(input), &sb)
-	if err == nil {
-		t.Fatal("expected error for deprecated 'entity' key in slot declaration, got nil")
-	}
-	if !strings.Contains(err.Error(), "renamed to 'collection'") {
-		t.Errorf("error message should mention renaming to 'collection', got: %v", err)
-	}
+	t.Run("ST-DECL-INV02-T a slot binding with the undeclared field entity is refused", func(t *testing.T) {
+		var sb SlotDeclaration
+		err := yaml.Unmarshal([]byte(input), &sb)
+		if err == nil {
+			t.Fatal("expected error for deprecated 'entity' key in slot declaration, got nil")
+		}
+		if !strings.Contains(err.Error(), "renamed to 'collection'") {
+			t.Errorf("error message should mention renaming to 'collection', got: %v", err)
+		}
+	})
 }
