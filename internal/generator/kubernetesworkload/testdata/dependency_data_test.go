@@ -13,54 +13,56 @@ import (
 )
 
 func TestWidgetDependencyDataPreservesConstruction(t *testing.T) {
-	want := widget()
-	got := widget()
-	inputs := make([]map[string]any, len(want.Dependencies))
-	for i, dependency := range want.Dependencies {
-		values := map[string]any{}
-		for key, raw := range dependency.Data {
-			if dependency.Kind == "Secret" {
-				values[key] = base64.StdEncoding.EncodeToString(raw)
-			} else {
-				values[key] = string(raw)
+	t.Run("ST-SUP-RC16-OC08-T02 Converted dependency data builds the same Deployment, and changed contents change the digest", func(t *testing.T) {
+		want := widget()
+		got := widget()
+		inputs := make([]map[string]any, len(want.Dependencies))
+		for i, dependency := range want.Dependencies {
+			values := map[string]any{}
+			for key, raw := range dependency.Data {
+				if dependency.Kind == "Secret" {
+					values[key] = base64.StdEncoding.EncodeToString(raw)
+				} else {
+					values[key] = string(raw)
+				}
+			}
+			inputs[i] = values
+			converted, err := DependencyFromData(dependency.Kind, dependency.Name, values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Dependencies[i] = converted
+		}
+		if !reflect.DeepEqual(want.Dependencies, got.Dependencies) {
+			t.Fatal("converted contents differ")
+		}
+		for _, values := range inputs {
+			for key := range values {
+				values[key] = "changed source"
 			}
 		}
-		inputs[i] = values
-		converted, err := DependencyFromData(dependency.Kind, dependency.Name, values)
+		if !reflect.DeepEqual(render(t, want), render(t, got)) {
+			t.Fatal("conversion or source mutation changed construction")
+		}
+		for _, values := range inputs {
+			values["new"] = "new source"
+		}
+		if !reflect.DeepEqual(render(t, want), render(t, got)) {
+			t.Fatal("source map is shared")
+		}
+		before, err := ConfigurationDigest(got.Dependencies)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got.Dependencies[i] = converted
-	}
-	if !reflect.DeepEqual(want.Dependencies, got.Dependencies) {
-		t.Fatal("converted contents differ")
-	}
-	for _, values := range inputs {
-		for key := range values {
-			values[key] = "changed source"
+		got.Dependencies[0].Data["uri"][0] ^= 1
+		after, err := ConfigurationDigest(got.Dependencies)
+		if err != nil || after == before {
+			t.Fatal("changed decoded contents did not change the digest")
 		}
-	}
-	if !reflect.DeepEqual(render(t, want), render(t, got)) {
-		t.Fatal("conversion or source mutation changed construction")
-	}
-	for _, values := range inputs {
-		values["new"] = "new source"
-	}
-	if !reflect.DeepEqual(render(t, want), render(t, got)) {
-		t.Fatal("source map is shared")
-	}
-	before, err := ConfigurationDigest(got.Dependencies)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got.Dependencies[0].Data["uri"][0] ^= 1
-	after, err := ConfigurationDigest(got.Dependencies)
-	if err != nil || after == before {
-		t.Fatal("changed decoded contents did not change the digest")
-	}
-	if !bytes.Equal(want.Dependencies[0].Data["uri"], []byte("private-database-value")) {
-		t.Fatal("converted bytes are shared")
-	}
+		if !bytes.Equal(want.Dependencies[0].Data["uri"], []byte("private-database-value")) {
+			t.Fatal("converted bytes are shared")
+		}
+	})
 }
 
 func TestDependencyDataRejectsInvalidInput(t *testing.T) {
