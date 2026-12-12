@@ -1,14 +1,14 @@
 {"id":"ST-ASR-EN01-TB","title":"assure.ProofRunFile","entity_id":"ST-ASR-EN01","name":"proof-run.json","storage":"file","file":"internal/assure/store.go"}
 {"id":"ST-ASR-EN03-TB","title":"assure.DecisionFile","entity_id":"ST-ASR-EN03","name":"decision.json","storage":"file","file":"internal/assure/release.go"}
 {"id":"ST-ASR-RM01-TB","title":"assure.Ledger","read_model_id":"ST-ASR-RM01","name":"assure.Ledger","storage":"in memory","file":"internal/assure/ledger.go"}
-{"id":"ST-BLD-EN01-TB","title":"go.mod","entity_id":"ST-BLD-EN01","name":"go.mod and go.sum","storage":"file","file":"internal/appbuild/dependencies.go"}
-{"id":"ST-BLD-EN02-TB","title":"module-cache.json","entity_id":"ST-BLD-EN02","name":"module-cache.json","storage":"file","file":"internal/appbuild/download.go"}
-{"id":"ST-BLD-EN04-TB","title":"result/build.json","entity_id":"ST-BLD-EN04","name":"build.json","storage":"file","file":"internal/appbuild/build.go"}
+{"id":"ST-BLD-EN01-TB","title":"appbuild.resolveModules","entity_id":"ST-BLD-EN01","name":"go.mod and go.sum","storage":"file","file":"internal/appbuild/dependencies.go"}
+{"id":"ST-BLD-EN02-TB","title":"appbuild.ModuleCacheRecord","entity_id":"ST-BLD-EN02","name":"module-cache.json","storage":"file","file":"internal/appbuild/download.go"}
+{"id":"ST-BLD-EN04-TB","title":"appbuild.Record","entity_id":"ST-BLD-EN04","name":"build.json","storage":"file","file":"internal/appbuild/build.go"}
 {"id":"ST-BLD-EN05-TB","title":"appbuild.writeSBOMFiles","entity_id":"ST-BLD-EN05","name":"sbom.spdx.json and sbom.cdx.json","storage":"file","file":"internal/appbuild/sbom.go"}
-{"id":"ST-BLD-EN06-TB","title":"image.json","entity_id":"ST-BLD-EN06","name":"image.json","storage":"file","file":"internal/appbuild/image.go"}
+{"id":"ST-BLD-EN06-TB","title":"appbuild.ImageRecord","entity_id":"ST-BLD-EN06","name":"image.json","storage":"file","file":"internal/appbuild/image.go"}
 {"id":"ST-BLD-RM01-TB","title":"appbuild.Verify","read_model_id":"ST-BLD-RM01","name":"appbuild.Verify","storage":"in memory","file":"internal/appbuild/verify.go"}
 {"id":"ST-BLD-RM02-TB","title":"appbuild.VerifyImage","read_model_id":"ST-BLD-RM02","name":"appbuild.VerifyImage","storage":"in memory","file":"internal/appbuild/image_verify.go"}
-{"id":"ST-DECL-EN01-TB","title":"service.yaml","entity_id":"ST-DECL-EN01","name":"service.yaml","storage":"file","file":"internal/parser/parser.go"}
+{"id":"ST-DECL-EN01-TB","title":"parser.ParseServiceDeclaration","entity_id":"ST-DECL-EN01","name":"service.yaml","storage":"file","file":"internal/parser/parser.go"}
 {"id":"ST-DECL-RM01-TB","title":"declaration.ValidationResult","read_model_id":"ST-DECL-RM01","name":"ValidationResult","storage":"in memory","file":"internal/declaration/validate.go"}
 {"id":"ST-DIS-EN06-TB","title":"lifecycle.Advisory","entity_id":"ST-DIS-EN06","name":"lifecycle/<advisory id>.json","storage":"file","file":"internal/lifecycle/store.go"}
 {"id":"ST-DIS-EN09-TB","title":"qualification.json","entity_id":"ST-DIS-EN09","name":"qualification.json","storage":"file","file":"scripts/qualify-compiler-release.py"}
@@ -25,19 +25,19 @@
 {"id":"ST-EXT-EN01-TB","title":"fill.ManifestFile","entity_id":"ST-EXT-EN01","name":"fill.yaml","storage":"file","file":"internal/fill/fill.go"}
 {"id":"ST-EXT-RM01-TB","title":"fill.CatalogEntry","read_model_id":"ST-EXT-RM01","name":"fill.CatalogEntry","storage":"in memory","file":"internal/fill/catalog.go"}
 {"id":"ST-EXT-RM02-TB","title":"fill.Qualification","read_model_id":"ST-EXT-RM02","name":"fill.Qualification","storage":"in memory","file":"internal/fill/qualification.go"}
-{"id":"ST-GEN-EN01-TB","title":".stego/state.yaml","entity_id":"ST-GEN-EN01","name":".stego/state.yaml","storage":"file","file":"internal/compiler/state.go"}
-{"id":"ST-GEN-EN05-TB","title":".stego/transaction.yaml","entity_id":"ST-GEN-EN05","name":".stego/transaction.yaml","storage":"file","file":"internal/compiler/transaction.go"}
+{"id":"ST-GEN-EN01-TB","title":"compiler.State","entity_id":"ST-GEN-EN01","name":".stego/state.yaml","storage":"file","file":"internal/compiler/state.go"}
+{"id":"ST-GEN-EN05-TB","title":"compiler.transaction","entity_id":"ST-GEN-EN05","name":".stego/transaction.yaml","storage":"file","file":"internal/compiler/transaction.go"}
 {"id":"ST-GEN-EN06-TB","title":"compiler.savedPlanPath","entity_id":"ST-GEN-EN06","name":".stego/plan.yaml","storage":"file","file":"internal/compiler/saved_plan.go"}
 {"id":"ST-GEN-RM01-TB","title":"compiler.DriftResult","read_model_id":"ST-GEN-RM01","name":"compiler.DriftResult","storage":"in memory","file":"internal/compiler/drift.go"}
 {"id":"ST-GEN-RM02-TB","title":"compiler.Plan","read_model_id":"ST-GEN-RM02","name":"compiler.Plan","storage":"in memory","file":"internal/compiler/reconciler.go"}
 {"id":"ST-GEN-RM03-TB","title":"compiler.ValidationResult","read_model_id":"ST-GEN-RM03","name":"ValidationResult","storage":"in memory","file":"internal/compiler/validate.go"}
-{"id":"ST-SUP-EN01-TB","title":"registry/","entity_id":"ST-SUP-EN01","name":"registry/","storage":"file","file":"internal/registry/registry.go"}
-{"id":"ST-SUP-EN02-TB","title":"output_namespace","entity_id":"ST-SUP-EN02","name":"component.yaml","storage":"file","file":"internal/registry/registry.go"}
-{"id":"ST-SUP-EN03-TB","title":"archetype.yaml","entity_id":"ST-SUP-EN03","name":"archetype.yaml","storage":"file","file":"internal/registry/registry.go"}
-{"id":"ST-SUP-EN05-TB","title":"mixin.yaml","entity_id":"ST-SUP-EN05","name":"mixin.yaml","storage":"file","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-EN01-TB","title":"registry.Registry","entity_id":"ST-SUP-EN01","name":"registry/","storage":"file","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-EN02-TB","title":"registry.LoadSources","entity_id":"ST-SUP-EN02","name":"component.yaml","storage":"file","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-EN03-TB","title":"registry.archetypeFile","entity_id":"ST-SUP-EN03","name":"archetype.yaml","storage":"file","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-EN05-TB","title":"registry.mixinFile","entity_id":"ST-SUP-EN05","name":"mixin.yaml","storage":"file","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-EN06-TB","title":"registry.PortFile","entity_id":"ST-SUP-EN06","name":"ports/<name>/port.yaml","storage":"file","file":"internal/registry/ports.go"}
-{"id":"ST-SUP-EN08-TB","title":"slots/<slot>.proto","entity_id":"ST-SUP-EN08","name":"slots/<slot>.proto","storage":"file","file":"internal/registry/registry.go"}
-{"id":"ST-SUP-EN09-TB","title":"component.yaml","entity_id":"ST-SUP-EN09","name":"component.yaml","storage":"file","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-EN08-TB","title":"registry.Registry.checkSlots","entity_id":"ST-SUP-EN08","name":"slots/<slot>.proto","storage":"file","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-EN09-TB","title":"registry.componentFile","entity_id":"ST-SUP-EN09","name":"component.yaml","storage":"file","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-EN11-TB","title":"registry.QualityEvidence","entity_id":"ST-SUP-EN11","name":"evidence/<component>.yaml","storage":"file","file":"internal/registry/quality.go"}
 {"id":"ST-SUP-EN12-TB","title":"registry.ComparedPromise","entity_id":"ST-SUP-EN12","name":"evidence/<component>.yaml","storage":"file","file":"internal/registry/quality.go"}
 {"id":"ST-SUP-RM01-TB","title":"main.runRegistryInspect","read_model_id":"ST-SUP-RM01","name":"main.runRegistryInspect","storage":"in memory","file":"cmd/stego/main.go"}

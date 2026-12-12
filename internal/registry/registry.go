@@ -160,7 +160,7 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		r.sources = append(r.sources, parts)
 	}
 	for _, name := range r.childDirectories("archetypes") {
-		file := path.Join("archetypes", name, "archetype.yaml")
+		file := path.Join("archetypes", name, archetypeFile)
 		data, err := r.ReadFile(file)
 		if err != nil {
 			return nil, err
@@ -181,7 +181,7 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		r.archetypes[name] = item
 	}
 	for _, name := range r.childDirectories("components") {
-		file := path.Join("components", name, "component.yaml")
+		file := path.Join("components", name, componentFile)
 		data, err := r.ReadFile(file)
 		if err != nil {
 			return nil, err
@@ -205,7 +205,7 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		r.components[name] = item
 	}
 	for _, name := range r.childDirectories("mixins") {
-		file := path.Join("mixins", name, "mixin.yaml")
+		file := path.Join("mixins", name, mixinFile)
 		data, err := r.ReadFile(file)
 		if err != nil {
 			return nil, err
@@ -277,6 +277,16 @@ func LoadSources(sources ...Source) (*Registry, error) {
 
 // policyFile is the registry policy file, at the root of the registry.
 const policyFile = "policy.yaml"
+
+// The files of a registry folder that LoadSources reads, each in its part's own folder: archetypeFile, the
+// archetype.yaml table (ST-SUP-EN03-TB); componentFile, the component.yaml table (ST-SUP-EN09-TB), which also
+// holds the output namespace that LoadSources reads (ST-SUP-EN02-TB); and mixinFile, the mixin.yaml table
+// (ST-SUP-EN05-TB).
+const (
+	archetypeFile = "archetype.yaml"
+	componentFile = "component.yaml"
+	mixinFile     = "mixin.yaml"
+)
 
 // checkAliases holds each deprecated alias to its dates and its slot contracts (ST-SUP-INV17, decision on
 // ST-SUP-Q117 (b)). An alias states deprecated_on and sunset, and sunset is deprecated_on plus the ga window of the
