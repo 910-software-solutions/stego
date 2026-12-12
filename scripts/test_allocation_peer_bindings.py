@@ -28,7 +28,8 @@ class PeerRunnerTests(unittest.TestCase):
 
     def test_key_prefix(self):
         # The prefix of every label and annotation key that STEGO writes (ST-SUP-RC15-OC46).
-        self.assertEqual(peers.common.KEY_PREFIX, "stego.jsell-rh.github.io/")
+        with self.subTest("ST-SUP-RC15-OC46-T02 The allocation cluster checks read and write keys under the STEGO prefix"):
+            self.assertEqual(peers.common.KEY_PREFIX, "stego.jsell-rh.github.io/")
 
     def test_destination_has_both_account_identities(self):
         ns = peers.destination("12345678", "owner-1")

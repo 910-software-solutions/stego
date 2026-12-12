@@ -26,56 +26,61 @@ class MatrixTests(unittest.TestCase):
         return control.matrix(self.path)
 
     def test_multiple_modules_and_entrypoints(self):
-        images = [self.image, dict(self.image, name='console', module='console'),
-                  dict(self.image, name='controller', target='out/processes/controller', entrypoint='worker')]
-        self.assertEqual(self.read({'format': 1, 'images': images}), {'include': images})
+        with self.subTest("ST-VO59-C01-T A bounded list of targets with safe paths is accepted"):
+            images = [self.image, dict(self.image, name='console', module='console'),
+                      dict(self.image, name='controller', target='out/processes/controller', entrypoint='worker')]
+            self.assertEqual(self.read({'format': 1, 'images': images}), {'include': images})
 
     def test_closed_schema(self):
-        for value in [[], {}, {'format': True, 'images': [self.image]},
-                      {'format': 2, 'images': [self.image]},
-                      {'format': 1, 'images': [self.image], 'command': 'run'},
-                      {'format': 1, 'images': [dict(self.image, command='run')]},
-                      {'format': 1, 'images': [None]},
-                      {'format': 1, 'images': [dict(self.image, entrypoint=None)]}]:
-            with self.subTest(value=value), self.assertRaises(control.DeclarationError):
-                self.read(value)
-        for key in self.image:
-            with self.subTest(missing=key), self.assertRaises(control.DeclarationError):
-                self.read({'format': 1, 'images': [{k: v for k, v in self.image.items() if k != key}]})
+        with self.subTest("ST-VO59-C01-T A list with an unknown, missing or mistyped field is refused"):
+            for value in [[], {}, {'format': True, 'images': [self.image]},
+                          {'format': 2, 'images': [self.image]},
+                          {'format': 1, 'images': [self.image], 'command': 'run'},
+                          {'format': 1, 'images': [dict(self.image, command='run')]},
+                          {'format': 1, 'images': [None]},
+                          {'format': 1, 'images': [dict(self.image, entrypoint=None)]}]:
+                with self.subTest(value=value), self.assertRaises(control.DeclarationError):
+                    self.read(value)
+            for key in self.image:
+                with self.subTest(missing=key), self.assertRaises(control.DeclarationError):
+                    self.read({'format': 1, 'images': [{k: v for k, v in self.image.items() if k != key}]})
 
     def test_duplicate_fields_and_names(self):
-        self.path.write_text('{"format":1,"format":1,"images":[]}')
-        with self.assertRaises(control.DeclarationError):
-            control.matrix(self.path)
-        self.path.write_text('{"format":1,"images":[{"name":"api","name":"api"}]}')
-        with self.assertRaises(control.DeclarationError):
-            control.matrix(self.path)
-        with self.assertRaises(control.DeclarationError):
-            self.read({'format': 1, 'images': [self.image, self.image]})
-
-    def test_paths_and_shell_values(self):
-        for key in ['module', 'target']:
-            for value in ['../out', '/out', 'out/../worker', 'out//worker', 'out/', './out',
-                          'out\\worker', 'out\nworker', 'out/--flag', '$(id)', '${{ secrets.TOKEN }}',
-                          'out;id', '*', '', None, 5, 'a/' * 130]:
-                with self.subTest(key=key, value=value), self.assertRaises(control.DeclarationError):
-                    self.read({'format': 1, 'images': [dict(self.image, **{key: value})]})
-        for key in ['name', 'entrypoint']:
-            for value in ['../out', 'out/worker', 'out\nworker', '$(id)', '${{ secrets.TOKEN }}',
-                          'out;id', '*', '', None, 5, 'x' * 65]:
-                with self.subTest(key=key, value=value), self.assertRaises(control.DeclarationError):
-                    self.read({'format': 1, 'images': [dict(self.image, **{key: value})]})
-        with self.assertRaises(control.DeclarationError):
-            self.read({'format': 1, 'images': [dict(self.image, target='.')]})
-
-    def test_workload_and_file_limits(self):
-        for images in [[], [dict(self.image, name=f'api-{n}') for n in range(65)]]:
-            with self.assertRaises(control.DeclarationError):
-                self.read({'format': 1, 'images': images})
-        for data in ['', ' ' * ((16 << 10) + 1)]:
-            self.path.write_text(data)
+        with self.subTest("ST-VO59-C01-T A repeated field or a repeated target name is refused"):
+            self.path.write_text('{"format":1,"format":1,"images":[]}')
             with self.assertRaises(control.DeclarationError):
                 control.matrix(self.path)
+            self.path.write_text('{"format":1,"images":[{"name":"api","name":"api"}]}')
+            with self.assertRaises(control.DeclarationError):
+                control.matrix(self.path)
+            with self.assertRaises(control.DeclarationError):
+                self.read({'format': 1, 'images': [self.image, self.image]})
+
+    def test_paths_and_shell_values(self):
+        with self.subTest("ST-VO59-C01-T A target with an unsafe path or shell syntax is refused"):
+            for key in ['module', 'target']:
+                for value in ['../out', '/out', 'out/../worker', 'out//worker', 'out/', './out',
+                              'out\\worker', 'out\nworker', 'out/--flag', '$(id)', '${{ secrets.TOKEN }}',
+                              'out;id', '*', '', None, 5, 'a/' * 130]:
+                    with self.subTest(key=key, value=value), self.assertRaises(control.DeclarationError):
+                        self.read({'format': 1, 'images': [dict(self.image, **{key: value})]})
+            for key in ['name', 'entrypoint']:
+                for value in ['../out', 'out/worker', 'out\nworker', '$(id)', '${{ secrets.TOKEN }}',
+                              'out;id', '*', '', None, 5, 'x' * 65]:
+                    with self.subTest(key=key, value=value), self.assertRaises(control.DeclarationError):
+                        self.read({'format': 1, 'images': [dict(self.image, **{key: value})]})
+            with self.assertRaises(control.DeclarationError):
+                self.read({'format': 1, 'images': [dict(self.image, target='.')]})
+
+    def test_workload_and_file_limits(self):
+        with self.subTest("ST-VO59-C01-T A list of zero or sixty-five targets is refused"):
+            for images in [[], [dict(self.image, name=f'api-{n}') for n in range(65)]]:
+                with self.assertRaises(control.DeclarationError):
+                    self.read({'format': 1, 'images': images})
+            for data in ['', ' ' * ((16 << 10) + 1)]:
+                self.path.write_text(data)
+                with self.assertRaises(control.DeclarationError):
+                    control.matrix(self.path)
 
     def test_entrypoint_matches_image_root_limits(self):
         for value in ['etc', 'a' * 64]:
