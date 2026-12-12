@@ -7,21 +7,25 @@ import (
 )
 
 func TestSourceState(t *testing.T) {
-	for _, tc := range []struct{ name, modified, want string }{{"clean", "false", "clean"}, {"changed", "true", "modified"}, {"absent", "", "unknown"}, {"invalid", "False", "unknown"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			info := &debug.BuildInfo{GoVersion: "go1.26.12", Main: debug.Module{Version: "v1.2.3"}, Settings: []debug.BuildSetting{{Key: "vcs", Value: "git"}, {Key: "vcs.revision", Value: strings.Repeat("a", 40)}, {Key: "vcs.modified", Value: tc.modified}, {Key: "-ldflags", Value: "private-build-argument"}}}
+	t.Run("ST-VO42-C01-T the source state is clean, modified or unknown from vcs.modified", func(t *testing.T) {
+		for _, tc := range []struct{ name, modified, want string }{{"clean", "false", "clean"}, {"changed", "true", "modified"}, {"absent", "", "unknown"}, {"invalid", "False", "unknown"}} {
+			t.Run(tc.name, func(t *testing.T) {
+				info := &debug.BuildInfo{GoVersion: "go1.26.12", Main: debug.Module{Version: "v1.2.3"}, Settings: []debug.BuildSetting{{Key: "vcs", Value: "git"}, {Key: "vcs.revision", Value: strings.Repeat("a", 40)}, {Key: "vcs.modified", Value: tc.modified}, {Key: "-ldflags", Value: "private-build-argument"}}}
+				got := fromInfo(info)
+				if got.SourceState != tc.want || got.ModuleVersion != "v1.2.3" || got.Validate() != nil {
+					t.Fatal(got)
+				}
+			})
+		}
+	})
+	t.Run("ST-VO42-C02-T with no VCS or revision the source state and the revision are unknown", func(t *testing.T) {
+		for _, info := range []*debug.BuildInfo{nil, {}, {Settings: []debug.BuildSetting{{Key: "vcs.modified", Value: "false"}}}, {Settings: []debug.BuildSetting{{Key: "vcs", Value: "git"}, {Key: "vcs.revision", Value: "a"}, {Key: "vcs", Value: "git"}, {Key: "vcs.modified", Value: "false"}}}} {
 			got := fromInfo(info)
-			if got.SourceState != tc.want || got.ModuleVersion != "v1.2.3" || got.Validate() != nil {
+			if got.SourceState != "unknown" || got.Revision != "unknown" || got.Validate() != nil {
 				t.Fatal(got)
 			}
-		})
-	}
-	for _, info := range []*debug.BuildInfo{nil, {}, {Settings: []debug.BuildSetting{{Key: "vcs.modified", Value: "false"}}}, {Settings: []debug.BuildSetting{{Key: "vcs", Value: "git"}, {Key: "vcs.revision", Value: "a"}, {Key: "vcs", Value: "git"}, {Key: "vcs.modified", Value: "false"}}}} {
-		got := fromInfo(info)
-		if got.SourceState != "unknown" || got.Revision != "unknown" || got.Validate() != nil {
-			t.Fatal(got)
 		}
-	}
+	})
 }
 
 func TestInvalidRecord(t *testing.T) {

@@ -19,9 +19,9 @@ import (
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 
 func TestGeneratedSSOTrustPolicy(t *testing.T) {
-	for _, telemetry := range []bool{false, true} {
-		t.Run(fmt.Sprint(telemetry), func(t *testing.T) { testGeneratedSSOTrustPolicy(t, telemetry) })
-	}
+	// Each subtest runs, in the module of the generated handler, the test of the record its name carries.
+	t.Run("ST-SUP-RC21-OC01-T01 the generated handler verifies the token before it maps a claim", func(t *testing.T) { testGeneratedSSOTrustPolicy(t, false) })
+	t.Run("ST-SUP-RC21-OC13-T01 with the telemetry peer the generated handler leaves the process runtime open", func(t *testing.T) { testGeneratedSSOTrustPolicy(t, true) })
 }
 func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 	project := t.TempDir()
