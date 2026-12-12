@@ -16,7 +16,10 @@ project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
 engineer: bot-7a84ccb0-0fb0-485a-bcf1-1cb0a16aeb18
 review: skip
 reviewer: stego-reviewer
-go_live: release
+# go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag (registry/runtime/v…), with no image or
+# GitOps change of its own. A work item goes Merge > Publish > Promoted, and passes Publish on the first release tag
+# that contains its merge (ci, docs, test, chore, refactor and style changes pass at merge).
+go_live: published
 merge: squash
 # Decision 13: Conveyor's Job in namespace 910 runs the checks and signs with its machine key. STEGO's suite
 # overloads the shared gateway.

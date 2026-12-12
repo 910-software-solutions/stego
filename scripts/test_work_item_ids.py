@@ -431,7 +431,8 @@ class OwnSettings(unittest.TestCase):
             self.assertIn(settings["review"], {"required", "skip"})
             if settings["review"] == "required":
                 self.assertTrue(settings["reviewer"])
-            self.assertEqual(settings["go_live"], "release")
+            # go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag.
+            self.assertEqual(settings["go_live"], "published")
             self.assertEqual(settings["checks_run_in"], "cluster")
             if "cluster" in settings:
                 self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
