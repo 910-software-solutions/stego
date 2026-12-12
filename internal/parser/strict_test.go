@@ -32,25 +32,27 @@ func TestStrictServiceInput(t *testing.T) {
 		{document, "merge", "overrides: {auth: {<<: {header: example}}}\n", "merge keys"},
 		{keys, "non-string key", "overrides: {123: value}\n", "keys must be strings"},
 	}
-	for _, group := range []string{undeclared, document, keys} {
-		t.Run(group, func(t *testing.T) {
-			for _, tt := range tests {
-				if tt.group != group {
-					continue
-				}
-				t.Run(tt.name, func(t *testing.T) {
-					_, err := ParseServiceDeclarationFromBytes([]byte(base+tt.suffix), "service.yaml")
-					if err == nil || !strings.Contains(err.Error(), tt.want) {
-						t.Fatalf("got %v, want error containing %q", err, tt.want)
-					}
-					var pe *ParseError
-					if !errors.As(err, &pe) || pe.Path != "service.yaml" || pe.Line < 1 {
-						t.Fatalf("error must identify the file and line: %v", err)
-					}
-				})
+	// Each group runs under its constant name, so the names carry the test record IDs (ST-STD-CODE-R04).
+	runGroup := func(t *testing.T, group string) {
+		for _, tt := range tests {
+			if tt.group != group {
+				continue
 			}
-		})
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := ParseServiceDeclarationFromBytes([]byte(base+tt.suffix), "service.yaml")
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("got %v, want error containing %q", err, tt.want)
+				}
+				var pe *ParseError
+				if !errors.As(err, &pe) || pe.Path != "service.yaml" || pe.Line < 1 {
+					t.Fatalf("error must identify the file and line: %v", err)
+				}
+			})
+		}
 	}
+	t.Run(undeclared, func(t *testing.T) { runGroup(t, undeclared) })
+	t.Run(document, func(t *testing.T) { runGroup(t, document) })
+	t.Run(keys, func(t *testing.T) { runGroup(t, keys) })
 }
 
 func TestStrictLimits(t *testing.T) {
