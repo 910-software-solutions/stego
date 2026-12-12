@@ -13,70 +13,72 @@ const networkName = "tenant-12345678"
 const networkPath = "/apis/networking.k8s.io/v1/namespaces/" + networkName + "/networkpolicies/stego-allocation"
 
 func TestAllocationNetworkLifecycle(t *testing.T) {
-	a, s := fixture(t)
-	a.config.Profiles[0].NetworkIsolation = true
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := a.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != 6 || s.writes[2] != "POST "+strings.TrimSuffix(networkPath, "/stego-allocation") {
-		t.Fatal("network policy did not precede bindings", s.writes)
-	}
-	policy := s.objects[networkPath]
-	uid := kube.String(policy, "metadata", "uid")
-	count := len(s.writes)
-	// The API can omit empty fields and can return policy types in either order.
-	spec := policy["spec"].(map[string]any)
-	spec["policyTypes"] = []any{"Egress", "Ingress"}
-	spec["podSelector"] = map[string]any{"matchLabels": map[string]any{}, "matchExpressions": []any{}}
-	spec["ingress"] = []any{}
-	spec["egress"] = []any{}
-	s.mu.Unlock()
-	restarted, err := New(a.client, "control")
-	if err != nil {
-		t.Fatal(err)
-	}
-	restarted.config.Profiles[0].NetworkIsolation = true
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != count || kube.String(s.objects[networkPath], "metadata", "uid") != uid {
-		t.Fatal("restart changed the policy")
-	}
-	delete(s.objects, networkPath)
-	s.mu.Unlock()
-	if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
-		t.Fatal("missing policy permits work", err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != count {
-		t.Fatal("read-only check wrote a policy")
-	}
-	s.mu.Unlock()
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != count+1 {
-		t.Fatal("policy recovery changed bindings")
-	}
-	s.mu.Unlock()
-	// Removal of the option must not delete a policy from an existing namespace.
-	restarted.config.Profiles[0].NetworkIsolation = false
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.objects[networkPath]; !ok || len(s.writes) != count+1 {
-		t.Fatal("option removal changed the policy")
-	}
+	t.Run("ST-SUP-RC26-OC03-T06 A missing deny policy keeps the allocation pending, and the check writes nothing", func(t *testing.T) {
+		a, s := fixture(t)
+		a.config.Profiles[0].NetworkIsolation = true
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := a.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if len(s.writes) != 6 || s.writes[2] != "POST "+strings.TrimSuffix(networkPath, "/stego-allocation") {
+			t.Fatal("network policy did not precede bindings", s.writes)
+		}
+		policy := s.objects[networkPath]
+		uid := kube.String(policy, "metadata", "uid")
+		count := len(s.writes)
+		// The API can omit empty fields and can return policy types in either order.
+		spec := policy["spec"].(map[string]any)
+		spec["policyTypes"] = []any{"Egress", "Ingress"}
+		spec["podSelector"] = map[string]any{"matchLabels": map[string]any{}, "matchExpressions": []any{}}
+		spec["ingress"] = []any{}
+		spec["egress"] = []any{}
+		s.mu.Unlock()
+		restarted, err := New(a.client, "control")
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted.config.Profiles[0].NetworkIsolation = true
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if len(s.writes) != count || kube.String(s.objects[networkPath], "metadata", "uid") != uid {
+			t.Fatal("restart changed the policy")
+		}
+		delete(s.objects, networkPath)
+		s.mu.Unlock()
+		if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatal("missing policy permits work", err)
+		}
+		s.mu.Lock()
+		if len(s.writes) != count {
+			t.Fatal("read-only check wrote a policy")
+		}
+		s.mu.Unlock()
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if len(s.writes) != count+1 {
+			t.Fatal("policy recovery changed bindings")
+		}
+		s.mu.Unlock()
+		// Removal of the option must not delete a policy from an existing namespace.
+		restarted.config.Profiles[0].NetworkIsolation = false
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.objects[networkPath]; !ok || len(s.writes) != count+1 {
+			t.Fatal("option removal changed the policy")
+		}
+	})
 }
 
 func TestAllocationNetworkRejectsInvalidPolicy(t *testing.T) {

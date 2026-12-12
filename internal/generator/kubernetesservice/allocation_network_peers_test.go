@@ -87,39 +87,41 @@ func TestAllocationNetworkPeerValidation(t *testing.T) {
 }
 
 func TestAllocationNetworkPeerAdmissionRules(t *testing.T) {
-	p := allocationProfile{NetworkIsolation: true}
-	for _, ns := range []string{"control", "allocated", "external"} {
-		peer := allocatedPeer()
-		peer["namespace"] = ns
-		if ns == "external" {
-			peer["external_namespace"] = "operator-system"
+	t.Run("ST-SUP-RC15-OC24-T03 The admission check requires each declared peer rule exactly and no undeclared rule", func(t *testing.T) {
+		p := allocationProfile{NetworkIsolation: true}
+		for _, ns := range []string{"control", "allocated", "external"} {
+			peer := allocatedPeer()
+			peer["namespace"] = ns
+			if ns == "external" {
+				peer["external_namespace"] = "operator-system"
+			}
+			parsed, err := allocationNetworkPeers([]any{peer}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.NetworkPeers = append(p.NetworkPeers, parsed...)
 		}
-		parsed, err := allocationNetworkPeers([]any{peer}, true)
-		if err != nil {
-			t.Fatal(err)
+		expression := allocationNetworkRulesCEL(p, "egress")
+		for _, required := range []string{
+			`size(variables.o.spec.egress) == 3`,
+			`variables.o.spec.egress[0].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "{{.Namespace}}"`,
+			`variables.o.spec.egress[1].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == namespaceObject.metadata.name`,
+			`variables.o.spec.egress[2].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "operator-system"`,
+			`size(variables.o.spec.egress[0].to) == 1`,
+			`size(variables.o.spec.egress[0].to[0].podSelector.matchLabels) == 1`,
+			`variables.o.spec.egress[0].to[0].podSelector.matchLabels["app"] == "database"`,
+			`!has(variables.o.spec.egress[0].to[0].ipBlock)`,
+			`size(variables.o.spec.egress[0].ports) == 1`,
+			`variables.o.spec.egress[0].ports[0].port == 5432`,
+			`variables.o.spec.egress[0].ports[0].protocol == "TCP"`,
+			`!has(variables.o.spec.egress[0].ports[0].endPort)`,
+		} {
+			if !strings.Contains(expression, required) {
+				t.Fatal("missing constraint", required)
+			}
 		}
-		p.NetworkPeers = append(p.NetworkPeers, parsed...)
-	}
-	expression := allocationNetworkRulesCEL(p, "egress")
-	for _, required := range []string{
-		`size(variables.o.spec.egress) == 3`,
-		`variables.o.spec.egress[0].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "{{.Namespace}}"`,
-		`variables.o.spec.egress[1].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == namespaceObject.metadata.name`,
-		`variables.o.spec.egress[2].to[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == "operator-system"`,
-		`size(variables.o.spec.egress[0].to) == 1`,
-		`size(variables.o.spec.egress[0].to[0].podSelector.matchLabels) == 1`,
-		`variables.o.spec.egress[0].to[0].podSelector.matchLabels["app"] == "database"`,
-		`!has(variables.o.spec.egress[0].to[0].ipBlock)`,
-		`size(variables.o.spec.egress[0].ports) == 1`,
-		`variables.o.spec.egress[0].ports[0].port == 5432`,
-		`variables.o.spec.egress[0].ports[0].protocol == "TCP"`,
-		`!has(variables.o.spec.egress[0].ports[0].endPort)`,
-	} {
-		if !strings.Contains(expression, required) {
-			t.Fatal("missing constraint", required)
+		if got := allocationNetworkRulesCEL(p, "ingress"); !strings.Contains(got, "size(variables.o.spec.ingress) == 0") {
+			t.Fatal("undeclared ingress permitted")
 		}
-	}
-	if got := allocationNetworkRulesCEL(p, "ingress"); !strings.Contains(got, "size(variables.o.spec.ingress) == 0") {
-		t.Fatal("undeclared ingress permitted")
-	}
+	})
 }
