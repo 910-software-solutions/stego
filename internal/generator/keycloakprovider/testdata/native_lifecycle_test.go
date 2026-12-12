@@ -307,30 +307,32 @@ func TestNativeLifecycleClosedMigrationAndInvalidState(t *testing.T) {
 	if !reflect.DeepEqual(f.provider.calls, []string{"migrate", "delete"}) || f.provider.enabled {
 		t.Fatal("closed migration granted access")
 	}
-	// Valid encryption does not permit a foreign or future lifecycle record.
-	for _, change := range []func(*clientLifecycleRecord){
-		func(r *clientLifecycleRecord) { r.Version = 2 }, func(r *clientLifecycleRecord) { r.Binding.ClientID = "foreign" },
-		func(r *clientLifecycleRecord) {
-			r.Binding.Attributes = map[string]string{"stego.owner.product": "other"}
-		},
-		func(r *clientLifecycleRecord) { r.Phase = "unknown" },
-	} {
-		record := f.read()
-		change(&record)
-		raw, _ := json.Marshal(record)
-		data, err := f.protector.Seal(f.key, f.record.Version, raw)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("ST-SUP-RC13-OC29-T04 The emitted native lifecycle refuses to close a saved record of a foreign client or owner before any provider call", func(t *testing.T) {
+		// Valid encryption does not permit a foreign or future lifecycle record.
+		for _, change := range []func(*clientLifecycleRecord){
+			func(r *clientLifecycleRecord) { r.Version = 2 }, func(r *clientLifecycleRecord) { r.Binding.ClientID = "foreign" },
+			func(r *clientLifecycleRecord) {
+				r.Binding.Attributes = map[string]string{"stego.owner.product": "other"}
+			},
+			func(r *clientLifecycleRecord) { r.Phase = "unknown" },
+		} {
+			record := f.read()
+			change(&record)
+			raw, _ := json.Marshal(record)
+			data, err := f.protector.Seal(f.key, f.record.Version, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(f.provider.calls)
+			original := f.record.Data
+			f.record.Data = data
+			if err := f.restart().Close(context.Background()); err == nil {
+				t.Fatal("invalid lifecycle state accepted")
+			}
+			if len(f.provider.calls) != before {
+				t.Fatal("invalid state caused provider access")
+			}
+			f.record.Data = original
 		}
-		before := len(f.provider.calls)
-		original := f.record.Data
-		f.record.Data = data
-		if err := f.restart().Close(context.Background()); err == nil {
-			t.Fatal("invalid lifecycle state accepted")
-		}
-		if len(f.provider.calls) != before {
-			t.Fatal("invalid state caused provider access")
-		}
-		f.record.Data = original
-	}
+	})
 }

@@ -87,15 +87,17 @@ func TestBrowserLifecycleRecoveryAndKind(t *testing.T) {
 	}
 }
 func TestBrowserLifecycleRejectsPolicyBeforeCreate(t *testing.T) {
-	_, f := newLifecycleFixture(t, false)
-	_, err := restartBrowser(f).Reconcile(context.Background(), func(b ClientBinding) (BrowserAccessPolicy, error) {
-		p, _ := browserLifecyclePolicy(b)
-		p.Client.PostLogoutRedirectURI = "https://foreign.example.test/"
-		return p, nil
+	t.Run("ST-SUP-RC13-OC08-T02 The emitted browser lifecycle refuses a foreign logout callback before it creates a client", func(t *testing.T) {
+		_, f := newLifecycleFixture(t, false)
+		_, err := restartBrowser(f).Reconcile(context.Background(), func(b ClientBinding) (BrowserAccessPolicy, error) {
+			p, _ := browserLifecyclePolicy(b)
+			p.Client.PostLogoutRedirectURI = "https://foreign.example.test/"
+			return p, nil
+		})
+		if err == nil || f.provider.exists {
+			t.Fatal("invalid browser policy created a provider client")
+		}
 	})
-	if err == nil || f.provider.exists {
-		t.Fatal("invalid browser policy created a provider client")
-	}
 }
 
 type browserCredentialFixture struct {

@@ -198,16 +198,20 @@ func TestProviderLive(t *testing.T) {
 		if err != nil || created.Enabled || created.ID != binding.ID {
 			t.Fatal("real disabled creation failed", err)
 		}
-		if _, err := client.CreateDisabledServiceAccount(ctx, binding, policy); !errors.Is(err, ErrConflict) {
-			t.Fatal("real duplicate creation did not return conflict", err)
-		}
-		nameConflict := binding
-		nameConflict.ID += "-other"
-		if _, err := client.CreateDisabledServiceAccount(ctx, nameConflict, policy); !errors.Is(err, ErrConflict) {
-			t.Fatal("real client-name conflict was accepted", err)
-		}
-		if _, err := client.GetClient(ctx, nameConflict.ID); !errors.Is(err, ErrNotFound) {
-			t.Fatal("name conflict left another client", err)
+		if !t.Run("ST-SUP-RC13-OC14-T02 A real Keycloak creation conflict returns ErrConflict and leaves no second client", func(t *testing.T) {
+			if _, err := client.CreateDisabledServiceAccount(ctx, binding, policy); !errors.Is(err, ErrConflict) {
+				t.Fatal("real duplicate creation did not return conflict", err)
+			}
+			nameConflict := binding
+			nameConflict.ID += "-other"
+			if _, err := client.CreateDisabledServiceAccount(ctx, nameConflict, policy); !errors.Is(err, ErrConflict) {
+				t.Fatal("real client-name conflict was accepted", err)
+			}
+			if _, err := client.GetClient(ctx, nameConflict.ID); !errors.Is(err, ErrNotFound) {
+				t.Fatal("name conflict left another client", err)
+			}
+		}) {
+			t.FailNow()
 		}
 		credential, err := client.GetClientSecret(ctx, binding)
 		if err != nil || credential.Reveal() == "" {
@@ -322,20 +326,24 @@ func TestProviderLive(t *testing.T) {
 	if current, err := client.GetClient(ctx, foreign.ID); err != nil || !current.Enabled {
 		t.Fatal("foreign client changed", err)
 	}
-	spans := recorder.Ended()
-	if len(spans) < 10 {
-		t.Fatal("real provider calls have no telemetry")
-	}
-	for _, span := range spans {
-		data, err := json.Marshal(span.Attributes())
-		if err != nil {
-			t.Fatal(err)
+	if !t.Run("ST-SUP-RC13-OC27-T02 Spans of real Keycloak calls hold no credential, provider ID, server URL, scope name or role name", func(t *testing.T) {
+		spans := recorder.Ended()
+		if len(spans) < 10 {
+			t.Fatal("real provider calls have no telemetry")
 		}
-		for _, private := range []string{"provider-test-admin-secret", "provider-test-client-secret", foreign.ID, options.ServerURL, "shared-catalog", "shared-pipeline", "catalog-read", "pipeline-execute"} {
-			if strings.Contains(string(data), private) {
-				t.Fatal("real provider telemetry exposed request data")
+		for _, span := range spans {
+			data, err := json.Marshal(span.Attributes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, private := range []string{"provider-test-admin-secret", "provider-test-client-secret", foreign.ID, options.ServerURL, "shared-catalog", "shared-pipeline", "catalog-read", "pipeline-execute"} {
+				if strings.Contains(string(data), private) {
+					t.Fatal("real provider telemetry exposed request data")
+				}
 			}
 		}
+	}) {
+		t.FailNow()
 	}
 	t.Log("Real Keycloak: two ownership policies, disabled creation, conflict rejection, configuration, foreign-client denial, credential reads, service-account resolution, disablement, client reconstruction, confirmed deletion, and trace privacy passed")
 }
