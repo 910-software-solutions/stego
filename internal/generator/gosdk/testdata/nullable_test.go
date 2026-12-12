@@ -1,6 +1,4 @@
-package gosdk
-
-const nullableRuntimeTest = `package sdk
+package sdk
 
 import (
  "context"
@@ -64,4 +62,3 @@ func TestNullableExchange(t *testing.T) {
  if field.Description.IsSpecified() { t.Fatal("cannot omit field") }
  })
 }
-`

@@ -2,6 +2,7 @@ package gosdk
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,12 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
+
+// nullableRuntimeTest is the test of the nullable states that runs in the generated SDK module
+// (ST-SUP-RC06-OC08-T01).
+//
+//go:embed testdata/nullable_test.go
+var nullableRuntimeTest []byte
 
 // TestMain fills the checked module cache of localtest first and runs no test without it (ST-STD-LOCAL-R03).
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
@@ -250,7 +257,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 		}
 	}
 	files = append(files, gen.File{Path: "sdk/client_test.go", Content: []byte(runtimeTest)})
-	files = append(files, gen.File{Path: "sdk/nullable_test.go", Content: []byte(nullableRuntimeTest)})
+	files = append(files, gen.File{Path: "sdk/nullable_test.go", Content: nullableRuntimeTest})
 	root := t.TempDir()
 	for _, file := range files {
 		target := filepath.Join(root, file.Path)

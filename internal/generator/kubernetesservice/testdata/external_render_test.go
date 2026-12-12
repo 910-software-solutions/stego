@@ -1,7 +1,14 @@
-package kubernetesservice
+package main
 
-const externalRendererTests = `
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
 func TestExternalEndpointPolicy(t *testing.T){
+ t.Run("ST-SUP-RC15-OC08-T01 The rendered external egress rules stay narrow", func(t *testing.T){
  base:=[]string{"--image","registry.example.test/team/widget@sha256:"+strings.Repeat("a",64),"--namespace","test","--worker","remote"}
  one:=[]string{"--egress","provider=192.0.2.10:6443"}
  two:=[]string{"--egress","provider=[2001:db8::1]:443"}
@@ -51,5 +58,5 @@ func TestExternalEndpointPolicy(t *testing.T){
  if err:=render(append(append([]string{},base[:len(base)-2]...),one...),&output);err==nil||output.Len()!=0{t.Fatal("service accepted a worker-only endpoint")}
  extra:=append([]string{},base...);for i:=0;i<33;i++{extra=append(extra,one...)}
  output.Reset();if err:=render(extra,&output);err==nil||output.Len()!=0{t.Fatal("endpoint limit was not enforced")}
+ })
 }
-`
