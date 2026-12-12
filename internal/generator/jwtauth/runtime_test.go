@@ -152,23 +152,25 @@ func TestAuthenticationTelemetryPeerValidation(t *testing.T) {
 // TestKeyIDConfiguration: the key_id setting is bounded text, and the emitted verifier takes it as declared
 // (ST-SUP-RC11-OC11-T02 proves its behaviour in the generated module).
 func TestKeyIDConfiguration(t *testing.T) {
-	for _, value := range []any{42, nil, strings.Repeat("k", 256), "k\n1", " k1", "k1 ", "k\u200b1", "\ufeffk1", "k\u20281", "k\ufffd1", "k\xff1"} {
-		if _, _, err := new(Generator).Generate(gen.Context{ComponentConfig: map[string]any{"key_id": value}}); err == nil {
-			t.Errorf("the key_id %q was accepted", value)
+	t.Run("ST-SUP-RC11-OC11-T03 The generator refuses a key_id that is not bounded clean text and gives the emitted verifier the declared key ID", func(t *testing.T) {
+		for _, value := range []any{42, nil, strings.Repeat("k", 256), "k\n1", " k1", "k1 ", "k\u200b1", "\ufeffk1", "k\u20281", "k\ufffd1", "k\xff1"} {
+			if _, _, err := new(Generator).Generate(gen.Context{ComponentConfig: map[string]any{"key_id": value}}); err == nil {
+				t.Errorf("the key_id %q was accepted", value)
+			}
 		}
-	}
-	files, _, err := new(Generator).Generate(gen.Context{ComponentConfig: map[string]any{"key_id": "declared-k7"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(files[0].Content), `KeyID:      "declared-k7"`) {
-		t.Errorf("the emitted verifier does not take the declared key_id:\n%s", files[0].Content)
-	}
-	plain, _, err := new(Generator).Generate(gen.Context{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(plain[0].Content), `KeyID:      "",`) {
-		t.Error("the emitted verifier of no key_id does not state an empty key ID")
-	}
+		files, _, err := new(Generator).Generate(gen.Context{ComponentConfig: map[string]any{"key_id": "declared-k7"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(files[0].Content), `KeyID:      "declared-k7"`) {
+			t.Errorf("the emitted verifier does not take the declared key_id:\n%s", files[0].Content)
+		}
+		plain, _, err := new(Generator).Generate(gen.Context{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(plain[0].Content), `KeyID:      "",`) {
+			t.Error("the emitted verifier of no key_id does not state an empty key ID")
+		}
+	})
 }

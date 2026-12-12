@@ -9,30 +9,36 @@ import (
 )
 
 func TestCommandsRejectAmbiguousBasePathsBeforeWriting(t *testing.T) {
-	for _, prefix := range []string{"/api/{id}", "/api/../v1", "/api/%2f", "/api?mode=x", "/api\"v1", "/api\nv1", "/"} {
-		t.Run(strconv.Quote(prefix), func(t *testing.T) {
-			assertCommandsRejectPathsBeforeWriting(t, "base_path: "+strconv.Quote(prefix)+"\n", "  widgets: {entity: Widget, operations: [read]}\n")
-		})
-	}
+	t.Run("ST-DECL-UC03-R01-T02 Checking a declaration whose base path is not literal writes nothing", func(t *testing.T) {
+		for _, prefix := range []string{"/api/{id}", "/api/../v1", "/api/%2f", "/api?mode=x", "/api\"v1", "/api\nv1", "/"} {
+			t.Run(strconv.Quote(prefix), func(t *testing.T) {
+				assertCommandsRejectPathsBeforeWriting(t, "base_path: "+strconv.Quote(prefix)+"\n", "  widgets: {entity: Widget, operations: [read]}\n")
+			})
+		}
+	})
 }
 
 func TestCommandsRejectCollectionRoutesBeforeWriting(t *testing.T) {
-	for _, prefix := range []string{"/items/{id}", "/items/%2f", "/items/../widgets", "/items\"next", "/items\nnext", "/openapi", "/{name}"} {
-		t.Run(strconv.Quote(prefix), func(t *testing.T) {
-			assertCommandsRejectPathsBeforeWriting(t, "base_path: /api/v1\n", "  widgets: {entity: Widget, operations: [list], path_prefix: "+strconv.Quote(prefix)+"}\n")
+	t.Run("ST-DECL-UC03-R01-T03 Checking a declaration with an unsafe or conflicting collection route writes nothing", func(t *testing.T) {
+		for _, prefix := range []string{"/items/{id}", "/items/%2f", "/items/../widgets", "/items\"next", "/items\nnext", "/openapi", "/{name}"} {
+			t.Run(strconv.Quote(prefix), func(t *testing.T) {
+				assertCommandsRejectPathsBeforeWriting(t, "base_path: /api/v1\n", "  widgets: {entity: Widget, operations: [list], path_prefix: "+strconv.Quote(prefix)+"}\n")
+			})
+		}
+		t.Run("wildcard conflict", func(t *testing.T) {
+			assertCommandsRejectPathsBeforeWriting(t, "base_path: /api/v1\n", "  first: {entity: Widget, operations: [list], path_prefix: '/owners/{left}/widgets'}\n  second: {entity: Widget, operations: [list], path_prefix: '/owners/{right}/widgets'}\n")
 		})
-	}
-	t.Run("wildcard conflict", func(t *testing.T) {
-		assertCommandsRejectPathsBeforeWriting(t, "base_path: /api/v1\n", "  first: {entity: Widget, operations: [list], path_prefix: '/owners/{left}/widgets'}\n  second: {entity: Widget, operations: [list], path_prefix: '/owners/{right}/widgets'}\n")
 	})
 }
 
 func TestCommandsRejectDiscoveryProbeCollisionsBeforeWriting(t *testing.T) {
-	for _, prefix := range []string{"/livez", "/readyz"} {
-		t.Run(prefix, func(t *testing.T) {
-			assertCommandsRejectPathsBeforeWriting(t, "base_path: "+prefix+"\n", "  widgets: {entity: Widget, operations: [read]}\n")
-		})
-	}
+	t.Run("ST-DECL-UC03-R01-T04 Checking a declaration whose base path is a health probe route writes nothing", func(t *testing.T) {
+		for _, prefix := range []string{"/livez", "/readyz"} {
+			t.Run(prefix, func(t *testing.T) {
+				assertCommandsRejectPathsBeforeWriting(t, "base_path: "+prefix+"\n", "  widgets: {entity: Widget, operations: [read]}\n")
+			})
+		}
+	})
 }
 
 func assertCommandsRejectPathsBeforeWriting(t *testing.T, base, collections string) {

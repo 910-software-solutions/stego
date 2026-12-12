@@ -168,29 +168,31 @@ func TestStreamScanErrorsAndCancellation(t *testing.T) {
 }
 
 func TestStreamScanRejectsInvalidOptions(t *testing.T) {
-	valid := streamOptions()
-	for _, options := range []StreamScanOptions{
-		{}, {MaxItems: -1, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: valid.ReceiveTimeout},
-		{MaxItems: 1000001, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: valid.ReceiveTimeout},
-		{MaxItems: 1, OpenTimeout: time.Nanosecond, ReceiveTimeout: valid.ReceiveTimeout},
-		{MaxItems: 1, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: time.Minute + 1},
-	} {
-		err := ScanStream(context.Background(), func(context.Context) (func() (int, error), error) { t.Error("invalid source opened"); return nil, nil }, func(int) error { return nil }, options)
-		if !errors.Is(err, ErrScanContract) {
-			t.Fatal("invalid options accepted", err)
+	t.Run("ST-SUP-RC05-OC05-T06 Invalid stream options open no stream", func(t *testing.T) {
+		valid := streamOptions()
+		for _, options := range []StreamScanOptions{
+			{}, {MaxItems: -1, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: valid.ReceiveTimeout},
+			{MaxItems: 1000001, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: valid.ReceiveTimeout},
+			{MaxItems: 1, OpenTimeout: time.Nanosecond, ReceiveTimeout: valid.ReceiveTimeout},
+			{MaxItems: 1, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: time.Minute + 1},
+		} {
+			err := ScanStream(context.Background(), func(context.Context) (func() (int, error), error) { t.Error("invalid source opened"); return nil, nil }, func(int) error { return nil }, options)
+			if !errors.Is(err, ErrScanContract) {
+				t.Fatal("invalid options accepted", err)
+			}
 		}
-	}
-	empty := func(context.Context) (func() (int, error), error) { return nil, nil }
-	for _, err := range []error{
-		ScanStream(nil, empty, func(int) error { return nil }, valid),
-		ScanStream[int](context.Background(), nil, func(int) error { return nil }, valid),
-		ScanStream(context.Background(), empty, nil, valid),
-		ScanStream(context.Background(), empty, func(int) error { return nil }, valid),
-	} {
-		if !errors.Is(err, ErrScanContract) {
-			t.Fatal("invalid callback accepted", err)
+		empty := func(context.Context) (func() (int, error), error) { return nil, nil }
+		for _, err := range []error{
+			ScanStream(nil, empty, func(int) error { return nil }, valid),
+			ScanStream[int](context.Background(), nil, func(int) error { return nil }, valid),
+			ScanStream(context.Background(), empty, nil, valid),
+			ScanStream(context.Background(), empty, func(int) error { return nil }, valid),
+		} {
+			if !errors.Is(err, ErrScanContract) {
+				t.Fatal("invalid callback accepted", err)
+			}
 		}
-	}
+	})
 }
 
 func BenchmarkStreamScan(b *testing.B) {

@@ -75,28 +75,30 @@ func TestGeneratorImplementsInterface(t *testing.T) {
 // --- Empty input ---
 
 func TestEmptyEntities(t *testing.T) {
-	ctx := gen.Context{
-		Entities:        nil,
-		OutputNamespace: "internal/storage",
-	}
-	g := &Generator{}
-	files, wiring, err := g.Generate(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(files) != 1 || files[0].Path != "internal/storage/database.go" {
-		t.Fatal("missing pool-only output")
-	}
-	if wiring == nil || wiring.DatabaseOpener == nil || wiring.DatabaseOpener.Function != "OpenDatabase" || len(wiring.Constructors) != 0 || len(wiring.PostDBCalls) != 0 {
-		t.Fatal("invalid pool-only wiring")
-	}
-	ctx.OutputNamespace = "../invalid"
-	if g.ValidateContext(ctx) == nil {
-		t.Fatal("pool-only namespace escaped validation")
-	}
-	if files, _, err := g.Generate(ctx); err == nil || len(files) != 0 {
-		t.Fatal("invalid pool-only namespace rendered output")
-	}
+	t.Run("ST-SUP-RC01-OC41-T10 With no entity the adapter emits the opener alone and wiring with no constructor", func(t *testing.T) {
+		ctx := gen.Context{
+			Entities:        nil,
+			OutputNamespace: "internal/storage",
+		}
+		g := &Generator{}
+		files, wiring, err := g.Generate(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(files) != 1 || files[0].Path != "internal/storage/database.go" {
+			t.Fatal("missing pool-only output")
+		}
+		if wiring == nil || wiring.DatabaseOpener == nil || wiring.DatabaseOpener.Function != "OpenDatabase" || len(wiring.Constructors) != 0 || len(wiring.PostDBCalls) != 0 {
+			t.Fatal("invalid pool-only wiring")
+		}
+		ctx.OutputNamespace = "../invalid"
+		if g.ValidateContext(ctx) == nil {
+			t.Fatal("pool-only namespace escaped validation")
+		}
+		if files, _, err := g.Generate(ctx); err == nil || len(files) != 0 {
+			t.Fatal("invalid pool-only namespace rendered output")
+		}
+	})
 }
 
 // --- Basic generation ---

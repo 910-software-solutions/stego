@@ -10,32 +10,34 @@ import (
 )
 
 func TestConstructorPackageAndValueReferences(t *testing.T) {
-	for _, test := range []struct{ source, want string }{
-		{`api.New(store)`, `api2.New(store3)`},
-		{`api.New("store", store)`, `api2.New("store", store3)`},
-		{`api.New(store.Default(), other.store)`, `api2.New(store2.Default(), other.store)`},
-		{`api.New(store, handle.Method())`, `api2.New(store3, handle2.Method())`},
-		{`api.New(struct{ store any }{store: store})`, `api2.New(struct{ store any }{store: store3})`},
-		{`api.New(map[string]any{store: store})`, `api2.New(map[string]any{store3: store3})`},
-	} {
-		got, err := renameConstructorReferences(test.source, map[string]string{"store": "store3", "handle": "handle2"}, map[string]string{"api": "api2", "store": "store2"}, map[string]bool{"store2": true}, nil)
-		if err != nil || got != test.want {
-			t.Errorf("%s: got %q, %v; want %q", test.source, got, err, test.want)
+	t.Run("ST-GEN-DS03-T02 The assembler gives each constructor, slot and import of the combined wirings its own Go name and keeps every reference to it", func(t *testing.T) {
+		for _, test := range []struct{ source, want string }{
+			{`api.New(store)`, `api2.New(store3)`},
+			{`api.New("store", store)`, `api2.New("store", store3)`},
+			{`api.New(store.Default(), other.store)`, `api2.New(store2.Default(), other.store)`},
+			{`api.New(store, handle.Method())`, `api2.New(store3, handle2.Method())`},
+			{`api.New(struct{ store any }{store: store})`, `api2.New(struct{ store any }{store: store3})`},
+			{`api.New(map[string]any{store: store})`, `api2.New(map[string]any{store3: store3})`},
+		} {
+			got, err := renameConstructorReferences(test.source, map[string]string{"store": "store3", "handle": "handle2"}, map[string]string{"api": "api2", "store": "store2"}, map[string]bool{"store2": true}, nil)
+			if err != nil || got != test.want {
+				t.Errorf("%s: got %q, %v; want %q", test.source, got, err, test.want)
+			}
 		}
-	}
-	if _, err := renameConstructorReferences(`api.New(store.Get())`, map[string]string{"store": "store3"}, nil, map[string]bool{"store": true}, []string{"store"}); err == nil {
-		t.Fatal("ambiguous selector accepted")
-	}
-	if _, err := renameConstructorReferences(`api.New(Options{store: store})`, map[string]string{"store": "store2"}, nil, nil, nil); err == nil {
-		t.Fatal("literal key renamed without type information")
-	}
-	got, err := renameConstructorReferences(`api.New(context.Background(), context)`, map[string]string{"context": "context2"}, nil, map[string]bool{"context": true}, nil)
-	if err != nil || got != `api.New(context.Background(), context2)` {
-		t.Fatalf("standard package reference changed: %s, %v", got, err)
-	}
-	if _, err := renameConstructorReferences(`api.New(func(store any) any { return store })`, map[string]string{"store": "store2"}, nil, nil, nil); err == nil {
-		t.Fatal("closure binding was renamed without scope information")
-	}
+		if _, err := renameConstructorReferences(`api.New(store.Get())`, map[string]string{"store": "store3"}, nil, map[string]bool{"store": true}, []string{"store"}); err == nil {
+			t.Fatal("ambiguous selector accepted")
+		}
+		if _, err := renameConstructorReferences(`api.New(Options{store: store})`, map[string]string{"store": "store2"}, nil, nil, nil); err == nil {
+			t.Fatal("literal key renamed without type information")
+		}
+		got, err := renameConstructorReferences(`api.New(context.Background(), context)`, map[string]string{"context": "context2"}, nil, map[string]bool{"context": true}, nil)
+		if err != nil || got != `api.New(context.Background(), context2)` {
+			t.Fatalf("standard package reference changed: %s, %v", got, err)
+		}
+		if _, err := renameConstructorReferences(`api.New(func(store any) any { return store })`, map[string]string{"store": "store2"}, nil, nil, nil); err == nil {
+			t.Fatal("closure binding was renamed without scope information")
+		}
+	})
 }
 
 func verifyDiamondConstructors(t *testing.T, files []gen.File) {

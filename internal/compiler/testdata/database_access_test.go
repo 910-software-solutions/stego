@@ -174,67 +174,71 @@ func denied(t *testing.T, db *sql.DB, statement string) {
 }
 
 func TestDatabaseAccessCompleteAndRepeat(t *testing.T) {
-	f := fixture(t)
-	if !errors.Is(access.VerifyRuntime(context.Background(), f.runtime), access.ErrAccess) {
-		t.Fatal("uninstalled runtime passed")
-	}
-	assertNoGrants(t, f)
-	grant(t, f)
-	execute(t, f.runtime, "INSERT INTO public.records(id,name) VALUES('first','kept')")
-	execute(t, f.runtime, "UPDATE public.records SET name='updated' WHERE id='first'")
-	execute(t, f.runtime, `INSERT INTO stego_outbox.messages(id,destination,resource_key,kind,payload)
+	t.Run("ST-STD-TXN-R03-T03 the runtime login holds exactly the declared access, and a repeated installation changes no data", func(t *testing.T) {
+		f := fixture(t)
+		if !errors.Is(access.VerifyRuntime(context.Background(), f.runtime), access.ErrAccess) {
+			t.Fatal("uninstalled runtime passed")
+		}
+		assertNoGrants(t, f)
+		grant(t, f)
+		execute(t, f.runtime, "INSERT INTO public.records(id,name) VALUES('first','kept')")
+		execute(t, f.runtime, "UPDATE public.records SET name='updated' WHERE id='first'")
+		execute(t, f.runtime, `INSERT INTO stego_outbox.messages(id,destination,resource_key,kind,payload)
   VALUES('11111111-1111-4111-8111-111111111111','test','first','created','{}')`)
-	grant(t, f)
-	var name string
-	if err := f.runtime.QueryRow("SELECT name FROM public.records WHERE id='first'").Scan(&name); err != nil || name != "updated" {
-		t.Fatal("repeated installation changed data", err)
-	}
-	var epoch int64
-	var called bool
-	if err := f.runtime.QueryRow("SELECT last_value, is_called FROM stego_schema.epoch_seq").Scan(&epoch, &called); err != nil {
-		t.Fatal("runtime cannot read the epoch sequence", err)
-	}
-	var retained bool
-	if err := f.pool.QueryRow("SELECT has_table_privilege($1,'public.unrelated','SELECT')", f.auditor).Scan(&retained); err != nil || !retained {
-		t.Fatal("operator grant changed", err)
-	}
-	for _, statement := range []string{
-		"UPDATE stego_schema.generation SET generation='changed'",
-		"CREATE TABLE public.forbidden(value text)",
-		"TRUNCATE public.records",
-		"SELECT * FROM public.unrelated",
-		"SELECT nextval('stego_outbox.messages_sequence_seq')",
-		"SELECT last_value FROM stego_outbox.messages_sequence_seq",
-		"SELECT setval('stego_outbox.messages_sequence_seq',1)",
-		"SELECT setval('stego_schema.epoch_seq',1)",
-	} {
-		denied(t, f.runtime, statement)
-	}
-	execute(t, f.pool, "CREATE TABLE public.future_object(value text)")
-	denied(t, f.runtime, "SELECT * FROM public.future_object")
-	execute(t, f.runtime, "DELETE FROM public.records WHERE id='first'")
-	var records int
-	if err := f.runtime.QueryRow("SELECT count(*) FROM public.records").Scan(&records); err != nil || records != 0 {
-		t.Fatal("required delete access failed", err)
-	}
+		grant(t, f)
+		var name string
+		if err := f.runtime.QueryRow("SELECT name FROM public.records WHERE id='first'").Scan(&name); err != nil || name != "updated" {
+			t.Fatal("repeated installation changed data", err)
+		}
+		var epoch int64
+		var called bool
+		if err := f.runtime.QueryRow("SELECT last_value, is_called FROM stego_schema.epoch_seq").Scan(&epoch, &called); err != nil {
+			t.Fatal("runtime cannot read the epoch sequence", err)
+		}
+		var retained bool
+		if err := f.pool.QueryRow("SELECT has_table_privilege($1,'public.unrelated','SELECT')", f.auditor).Scan(&retained); err != nil || !retained {
+			t.Fatal("operator grant changed", err)
+		}
+		for _, statement := range []string{
+			"UPDATE stego_schema.generation SET generation='changed'",
+			"CREATE TABLE public.forbidden(value text)",
+			"TRUNCATE public.records",
+			"SELECT * FROM public.unrelated",
+			"SELECT nextval('stego_outbox.messages_sequence_seq')",
+			"SELECT last_value FROM stego_outbox.messages_sequence_seq",
+			"SELECT setval('stego_outbox.messages_sequence_seq',1)",
+			"SELECT setval('stego_schema.epoch_seq',1)",
+		} {
+			denied(t, f.runtime, statement)
+		}
+		execute(t, f.pool, "CREATE TABLE public.future_object(value text)")
+		denied(t, f.runtime, "SELECT * FROM public.future_object")
+		execute(t, f.runtime, "DELETE FROM public.records WHERE id='first'")
+		var records int
+		if err := f.runtime.QueryRow("SELECT count(*) FROM public.records").Scan(&records); err != nil || records != 0 {
+			t.Fatal("required delete access failed", err)
+		}
+	})
 }
 
 func TestDatabaseAccessMissingPermission(t *testing.T) {
-	f := fixture(t)
-	grant(t, f)
-	execute(t, f.pool, "REVOKE SELECT ON stego_schema.generation FROM "+identifier(f.role))
-	if !errors.Is(access.VerifyRuntime(context.Background(), f.runtime), access.ErrAccess) {
-		t.Fatal("missing marker access passed")
-	}
-	grant(t, f)
-	conn, err := f.runtime.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if !errors.Is(access.GrantRuntime(context.Background(), conn, f.role), access.ErrAccess) {
-		t.Fatal("runtime login could install grants")
-	}
+	t.Run("ST-STD-TXN-R03-T03 a missing grant fails the runtime check, and the runtime login cannot install grants", func(t *testing.T) {
+		f := fixture(t)
+		grant(t, f)
+		execute(t, f.pool, "REVOKE SELECT ON stego_schema.generation FROM "+identifier(f.role))
+		if !errors.Is(access.VerifyRuntime(context.Background(), f.runtime), access.ErrAccess) {
+			t.Fatal("missing marker access passed")
+		}
+		grant(t, f)
+		conn, err := f.runtime.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if !errors.Is(access.GrantRuntime(context.Background(), conn, f.role), access.ErrAccess) {
+			t.Fatal("runtime login could install grants")
+		}
+	})
 }
 
 func TestDatabaseAccessRejectsUnsafeSetup(t *testing.T) {
@@ -310,41 +314,45 @@ func TestDatabaseAccessRejectsUnsafeSetup(t *testing.T) {
 }
 
 func TestDatabaseAccessMutationRollback(t *testing.T) {
-	f := fixture(t)
-	// The trigger runs after the schema grant. The preceding database CONNECT
-	// grant must roll back with it. PostgreSQL excludes shared objects from DDL
-	// event triggers, so CONNECT alone cannot cause this injected failure.
-	execute(t, f.pool, `CREATE FUNCTION public.reject_access_grant() RETURNS event_trigger LANGUAGE plpgsql AS $body$
+	t.Run("ST-STD-TXN-R03-T03 a failed installation leaves no partial grant", func(t *testing.T) {
+		f := fixture(t)
+		// The trigger runs after the schema grant. The preceding database CONNECT
+		// grant must roll back with it. PostgreSQL excludes shared objects from DDL
+		// event triggers, so CONNECT alone cannot cause this injected failure.
+		execute(t, f.pool, `CREATE FUNCTION public.reject_access_grant() RETURNS event_trigger LANGUAGE plpgsql AS $body$
  BEGIN RAISE EXCEPTION 'private-grant-error'; END; $body$;
  CREATE EVENT TRIGGER reject_access_grant ON ddl_command_end WHEN TAG IN ('GRANT') EXECUTE FUNCTION public.reject_access_grant()`)
-	err := access.GrantRuntime(context.Background(), f.owner, f.role)
-	if !errors.Is(err, access.ErrAccess) || strings.Contains(err.Error(), "private-grant-error") {
-		t.Fatal("injected failure was accepted or exposed", err)
-	}
-	assertNoGrants(t, f)
-	execute(t, f.pool, "DROP EVENT TRIGGER reject_access_grant; DROP FUNCTION public.reject_access_grant()")
-	grant(t, f)
+		err := access.GrantRuntime(context.Background(), f.owner, f.role)
+		if !errors.Is(err, access.ErrAccess) || strings.Contains(err.Error(), "private-grant-error") {
+			t.Fatal("injected failure was accepted or exposed", err)
+		}
+		assertNoGrants(t, f)
+		execute(t, f.pool, "DROP EVENT TRIGGER reject_access_grant; DROP FUNCTION public.reject_access_grant()")
+		grant(t, f)
+	})
 }
 
 func TestDatabaseAccessBoundedLockWait(t *testing.T) {
-	f := fixture(t)
-	ctx := context.Background()
-	tx, err := f.pool.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1937007983,1935894637)"); err != nil {
-		t.Fatal(err)
-	}
-	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	err = access.GrantRuntime(short, f.owner, f.role)
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 3*time.Second {
-		t.Fatal("installer exceeded its caller deadline", err)
-	}
-	assertNoGrants(t, f)
+	t.Run("ST-STD-TXN-R03-T03 the installer waits for a lock only inside its caller's deadline", func(t *testing.T) {
+		f := fixture(t)
+		ctx := context.Background()
+		tx, err := f.pool.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1937007983,1935894637)"); err != nil {
+			t.Fatal(err)
+		}
+		short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		err = access.GrantRuntime(short, f.owner, f.role)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 3*time.Second {
+			t.Fatal("installer exceeded its caller deadline", err)
+		}
+		assertNoGrants(t, f)
+	})
 }
 
 func TestDatabaseAccessGeneratedStartup(t *testing.T) {

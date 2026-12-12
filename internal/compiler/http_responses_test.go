@@ -12,25 +12,37 @@ import (
 )
 
 func TestHTTPResponseMappingsGateOutput(t *testing.T) {
-	testHTTPResponseMappingsGateOutput(t, false, false, false, false, false)
+	t.Run("ST-GEN-INV20-T an invalid HTTP response mapping stops the run before any provider renders", func(t *testing.T) {
+		testHTTPResponseMappingsGateOutput(t, false, false, false, false, false)
+	})
 }
 func TestHTTPResponseJSONMappingsGateOutput(t *testing.T) {
-	testHTTPResponseMappingsGateOutput(t, true, false, false, false, false)
+	t.Run("ST-GEN-INV20-T an invalid HTTP response mapping stops the run before any provider renders", func(t *testing.T) {
+		testHTTPResponseMappingsGateOutput(t, true, false, false, false, false)
+	})
 }
 func TestHTTPResponsePreparedInputsGateOutput(t *testing.T) {
-	testHTTPResponseMappingsGateOutput(t, true, true, false, false, false)
+	t.Run("ST-GEN-INV20-T an invalid HTTP response mapping stops the run before any provider renders", func(t *testing.T) {
+		testHTTPResponseMappingsGateOutput(t, true, true, false, false, false)
+	})
 }
 
 func TestHTTPResponseEnumMappingsGateOutput(t *testing.T) {
-	testHTTPResponseMappingsGateOutput(t, false, false, true, false, false)
+	t.Run("ST-GEN-INV20-T an invalid HTTP response mapping stops the run before any provider renders", func(t *testing.T) {
+		testHTTPResponseMappingsGateOutput(t, false, false, true, false, false)
+	})
 }
 
 func TestHTTPResponseNullableMappingsGateOutput(t *testing.T) {
-	testHTTPResponseMappingsGateOutput(t, false, false, false, true, false)
+	t.Run("ST-GEN-INV20-T an invalid HTTP response mapping stops the run before any provider renders", func(t *testing.T) {
+		testHTTPResponseMappingsGateOutput(t, false, false, false, true, false)
+	})
 }
 
 func TestHTTPResponseObjectMappingsGateOutput(t *testing.T) {
-	testHTTPResponseMappingsGateOutput(t, false, false, false, false, true)
+	t.Run("ST-GEN-INV20-T an invalid HTTP response mapping stops the run before any provider renders", func(t *testing.T) {
+		testHTTPResponseMappingsGateOutput(t, false, false, false, false, true)
+	})
 }
 
 func testHTTPResponseMappingsGateOutput(t *testing.T, lists, prepared, enums, nullable, objects bool) {

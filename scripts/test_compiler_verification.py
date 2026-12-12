@@ -47,79 +47,84 @@ class VerificationChecks(unittest.TestCase):
                                    self.output, Path(sys.executable))
 
     def test_both_signatures_precede_publication_and_keep_exact_policy(self):
-        calls = []
-        def check(args, cwd, env, **limits):
-            self.assertFalse(self.output.exists())
-            self.assertNotEqual(cwd, self.inputs)
-            for option, value in [("--repo", "910-software-solutions/stego"),
-                                  ("--source-digest", self.revision), ("--signer-digest", self.revision),
-                                  ("--source-ref", "refs/heads/main"),
-                                  ("--predicate-type", "https://slsa.dev/provenance/v1"),
-                                  ("--hostname", "github.com"),
-                                  ("--cert-identity", "https://github.com/910-software-solutions/stego/.github/workflows/compiler-artifact.yml@refs/heads/main")]:
-                self.assertEqual(args[args.index(option) + 1], value)
-            self.assertIn("--deny-self-hosted-runners", args)
-            # The CLI rejects these selectors together with --cert-identity.
-            for selector in ["--signer-workflow", "--signer-repo", "--cert-identity-regex"]:
-                self.assertNotIn(selector, args)
-            self.assertEqual(limits, {"timeout": 90, "limit": 4 << 20})
-            calls.append(Path(args[3]).name)
-            return b"verified"
-        with patch.object(verification.control, "command", side_effect=check):
-            result = self.verify()
-        self.assertEqual(calls, [verification.BINARY, "build.json"])
-        self.assertEqual(result["artifact"], self.record["artifact"])
-        self.assertEqual((self.output / verification.BINARY).read_bytes(), b"fixture compiler")
-        self.assertEqual(self.output.stat().st_mode & 0o777, 0o700)
-        self.assertTrue((self.output / "verified.json").is_file())
+        with self.subTest("ST-DIS-UC09-R02-T02 Both signatures are checked against the exact signer before the result folder exists"):
+            calls = []
+            def check(args, cwd, env, **limits):
+                self.assertFalse(self.output.exists())
+                self.assertNotEqual(cwd, self.inputs)
+                for option, value in [("--repo", "910-software-solutions/stego"),
+                                      ("--source-digest", self.revision), ("--signer-digest", self.revision),
+                                      ("--source-ref", "refs/heads/main"),
+                                      ("--predicate-type", "https://slsa.dev/provenance/v1"),
+                                      ("--hostname", "github.com"),
+                                      ("--cert-identity", "https://github.com/910-software-solutions/stego/.github/workflows/compiler-artifact.yml@refs/heads/main")]:
+                    self.assertEqual(args[args.index(option) + 1], value)
+                self.assertIn("--deny-self-hosted-runners", args)
+                # The CLI rejects these selectors together with --cert-identity.
+                for selector in ["--signer-workflow", "--signer-repo", "--cert-identity-regex"]:
+                    self.assertNotIn(selector, args)
+                self.assertEqual(limits, {"timeout": 90, "limit": 4 << 20})
+                calls.append(Path(args[3]).name)
+                return b"verified"
+            with patch.object(verification.control, "command", side_effect=check):
+                result = self.verify()
+            self.assertEqual(calls, [verification.BINARY, "build.json"])
+            self.assertEqual(result["artifact"], self.record["artifact"])
+            self.assertEqual((self.output / verification.BINARY).read_bytes(), b"fixture compiler")
+            self.assertEqual(self.output.stat().st_mode & 0o777, 0o700)
+            self.assertTrue((self.output / "verified.json").is_file())
 
     def test_either_signature_failure_leaves_no_output(self):
-        for failed_call in [1, 2]:
-            calls = 0
-            def authenticate(*args):
-                nonlocal calls
-                calls += 1
-                if calls == failed_call:
-                    raise verification.CheckError("Signature rejected")
-            with self.subTest(failed_call=failed_call), patch.object(verification, "authenticate", side_effect=authenticate):
-                with self.assertRaises(verification.CheckError):
-                    self.verify()
-                self.assertFalse(self.output.exists())
-                self.assertEqual(list(self.root.glob(".stego-verify-*")), [])
+        with self.subTest("ST-DIS-UC09-R02-T03 A failed signature check puts nothing in place"):
+            for failed_call in [1, 2]:
+                calls = 0
+                def authenticate(*args):
+                    nonlocal calls
+                    calls += 1
+                    if calls == failed_call:
+                        raise verification.CheckError("Signature rejected")
+                with self.subTest(failed_call=failed_call), patch.object(verification, "authenticate", side_effect=authenticate):
+                    with self.assertRaises(verification.CheckError):
+                        self.verify()
+                    self.assertFalse(self.output.exists())
+                    self.assertEqual(list(self.root.glob(".stego-verify-*")), [])
 
     def test_input_mutation_cannot_replace_verified_snapshot(self):
-        def authenticate(*args):
-            self.binary.write_bytes(b"changed after capture")
-            self.bundle.write_bytes(b"changed bundle")
-        with patch.object(verification, "authenticate", side_effect=authenticate):
-            self.verify()
-        self.assertEqual((self.output / verification.BINARY).read_bytes(), b"fixture compiler")
-        self.assertEqual((self.output / "provenance.jsonl").read_text(), "fixture bundle")
+        with self.subTest("ST-DIS-UC09-R02-T02 The result holds the bytes that were verified, not a later change of the inputs"):
+            def authenticate(*args):
+                self.binary.write_bytes(b"changed after capture")
+                self.bundle.write_bytes(b"changed bundle")
+            with patch.object(verification, "authenticate", side_effect=authenticate):
+                self.verify()
+            self.assertEqual((self.output / verification.BINARY).read_bytes(), b"fixture compiler")
+            self.assertEqual((self.output / "provenance.jsonl").read_text(), "fixture bundle")
 
     def test_signed_record_must_match_selected_source_and_bytes(self):
-        for key, value in [("source_revision", "b" * 40), ("format", 2), ("format", True),
-                           ("artifact", dict(self.record["artifact"], sha256="0" * 64)),
-                           ("version", {"build": {}}), ("version", None)]:
-            original = self.record[key]
-            self.record[key] = value
-            self.write_record()
-            with self.subTest(key=key, value=value), patch.object(verification, "authenticate"):
-                with self.assertRaises(verification.CheckError):
-                    self.verify()
-                self.assertFalse(self.output.exists())
-            self.record[key] = original
+        with self.subTest("ST-DIS-UC09-R02-T02 A build record that does not name the selected commit and bytes is refused with no result folder"):
+            for key, value in [("source_revision", "b" * 40), ("format", 2), ("format", True),
+                               ("artifact", dict(self.record["artifact"], sha256="0" * 64)),
+                               ("version", {"build": {}}), ("version", None)]:
+                original = self.record[key]
+                self.record[key] = value
+                self.write_record()
+                with self.subTest(key=key, value=value), patch.object(verification, "authenticate"):
+                    with self.assertRaises(verification.CheckError):
+                        self.verify()
+                    self.assertFalse(self.output.exists())
+                self.record[key] = original
 
     def test_duplicate_record_fields_and_bad_checksums_fail(self):
-        record = self.inputs / "build.json"
-        record.write_text('{"format":1,"format":1}')
-        with patch.object(verification, "authenticate"):
-            with self.assertRaises(verification.CheckError):
-                self.verify()
-            self.write_record()
-            (self.inputs / "SHA256SUMS").write_text("not the authenticated hashes")
-            with self.assertRaises(verification.CheckError):
-                self.verify()
-        self.assertFalse(self.output.exists())
+        with self.subTest("ST-DIS-UC09-R02-T03 A build record with a repeated field or a wrong checksum list puts nothing in place"):
+            record = self.inputs / "build.json"
+            record.write_text('{"format":1,"format":1}')
+            with patch.object(verification, "authenticate"):
+                with self.assertRaises(verification.CheckError):
+                    self.verify()
+                self.write_record()
+                (self.inputs / "SHA256SUMS").write_text("not the authenticated hashes")
+                with self.assertRaises(verification.CheckError):
+                    self.verify()
+            self.assertFalse(self.output.exists())
 
     def test_links_fifo_and_oversized_inputs_fail(self):
         link = self.root / "link"

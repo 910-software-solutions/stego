@@ -18,84 +18,86 @@ func selectedNetworkPeers() []networkPeer {
 	}
 }
 func TestAllocationNetworkPeersLifecycle(t *testing.T) {
-	a, s := fixture(t)
-	a.config.Profiles[0].NetworkIsolation = true
-	a.config.Profiles[0].NetworkPeers = selectedNetworkPeers()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := a.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != 6 || s.writes[2] != "POST "+strings.TrimSuffix(networkPath, "/stego-allocation") {
-		t.Fatal("access precedes the policy", s.writes)
-	}
-	policy := s.objects[networkPath]
-	spec := policy["spec"].(map[string]any)
-	check := func(direction, side string, index int, namespace, pod, protocol string, port float64) {
-		rule := spec[direction].([]any)[index].(map[string]any)
-		peers := rule[side].([]any)
-		peer := peers[0].(map[string]any)
-		ports := rule["ports"].([]any)
-		if len(peers) != 1 || len(ports) != 1 || kube.String(peer, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != namespace || kube.String(peer, "podSelector", "matchLabels", "app") != pod || kube.String(ports[0].(map[string]any), "protocol") != protocol || ports[0].(map[string]any)["port"] != port {
-			t.Fatal("incorrect network permission", rule)
+	t.Run("ST-SUP-RC26-OC01-T05 Ensure writes exactly the profile's declared network peers", func(t *testing.T) {
+		a, s := fixture(t)
+		a.config.Profiles[0].NetworkIsolation = true
+		a.config.Profiles[0].NetworkPeers = selectedNetworkPeers()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := a.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
 		}
-	}
-	check("ingress", "from", 0, "control", "controller", "TCP", 8080)
-	check("egress", "to", 0, networkName, "database", "TCP", 5432)
-	check("egress", "to", 1, "cluster-dns", "dns", "UDP", 53)
-	uid := kube.String(policy, "metadata", "uid")
-	count := len(s.writes)
-	s.mu.Unlock()
-	restarted, err := New(a.client, "control")
-	if err != nil {
-		t.Fatal(err)
-	}
-	restarted.config.Profiles[0] = a.config.Profiles[0]
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != count || kube.String(s.objects[networkPath], "metadata", "uid") != uid {
-		t.Fatal("restart rewrote the policy")
-	}
-	s.mu.Unlock()
-	restarted.config.Profiles[0].NetworkPeers = selectedNetworkPeers()
-	restarted.config.Profiles[0].NetworkPeers[0].Port = 8081
-	if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err == nil {
-		t.Fatal("old policy permits work under a changed declaration")
-	}
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
-		t.Fatal("declaration update requires a fresh observation", err)
-	}
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	if len(s.writes) != count+1 || s.writes[count] != "PATCH "+networkPath || kube.String(s.objects[networkPath], "metadata", "uid") != uid || kube.String(s.objects[networkPath], "metadata", "resourceVersion") != "2" {
-		t.Fatal("policy update lost identity or repeated a write", s.writes)
-	}
-	s.mu.Unlock()
-	// Removal must delete prior rules, not leave them through merge semantics.
-	restarted.config.Profiles[0].NetworkPeers = nil
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
-		t.Fatal(err)
-	}
-	if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	spec = s.objects[networkPath]["spec"].(map[string]any)
-	if spec["ingress"] != nil || spec["egress"] != nil || len(s.writes) != count+2 {
-		t.Fatal("retired peers remain", spec, s.writes)
-	}
+		s.mu.Lock()
+		if len(s.writes) != 6 || s.writes[2] != "POST "+strings.TrimSuffix(networkPath, "/stego-allocation") {
+			t.Fatal("access precedes the policy", s.writes)
+		}
+		policy := s.objects[networkPath]
+		spec := policy["spec"].(map[string]any)
+		check := func(direction, side string, index int, namespace, pod, protocol string, port float64) {
+			rule := spec[direction].([]any)[index].(map[string]any)
+			peers := rule[side].([]any)
+			peer := peers[0].(map[string]any)
+			ports := rule["ports"].([]any)
+			if len(peers) != 1 || len(ports) != 1 || kube.String(peer, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name") != namespace || kube.String(peer, "podSelector", "matchLabels", "app") != pod || kube.String(ports[0].(map[string]any), "protocol") != protocol || ports[0].(map[string]any)["port"] != port {
+				t.Fatal("incorrect network permission", rule)
+			}
+		}
+		check("ingress", "from", 0, "control", "controller", "TCP", 8080)
+		check("egress", "to", 0, networkName, "database", "TCP", 5432)
+		check("egress", "to", 1, "cluster-dns", "dns", "UDP", 53)
+		uid := kube.String(policy, "metadata", "uid")
+		count := len(s.writes)
+		s.mu.Unlock()
+		restarted, err := New(a.client, "control")
+		if err != nil {
+			t.Fatal(err)
+		}
+		restarted.config.Profiles[0] = a.config.Profiles[0]
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if len(s.writes) != count || kube.String(s.objects[networkPath], "metadata", "uid") != uid {
+			t.Fatal("restart rewrote the policy")
+		}
+		s.mu.Unlock()
+		restarted.config.Profiles[0].NetworkPeers = selectedNetworkPeers()
+		restarted.config.Profiles[0].NetworkPeers[0].Port = 8081
+		if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err == nil {
+			t.Fatal("old policy permits work under a changed declaration")
+		}
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatal("declaration update requires a fresh observation", err)
+		}
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		if err = restarted.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		if len(s.writes) != count+1 || s.writes[count] != "PATCH "+networkPath || kube.String(s.objects[networkPath], "metadata", "uid") != uid || kube.String(s.objects[networkPath], "metadata", "resourceVersion") != "2" {
+			t.Fatal("policy update lost identity or repeated a write", s.writes)
+		}
+		s.mu.Unlock()
+		// Removal must delete prior rules, not leave them through merge semantics.
+		restarted.config.Profiles[0].NetworkPeers = nil
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatal(err)
+		}
+		if err = restarted.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		spec = s.objects[networkPath]["spec"].(map[string]any)
+		if spec["ingress"] != nil || spec["egress"] != nil || len(s.writes) != count+2 {
+			t.Fatal("retired peers remain", spec, s.writes)
+		}
+	})
 }
 
 func TestAllocationNetworkPeersRejectWidening(t *testing.T) {

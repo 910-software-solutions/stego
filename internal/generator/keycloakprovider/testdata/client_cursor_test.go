@@ -55,44 +55,46 @@ func TestClientCursorResumesAfterEveryItem(t *testing.T) {
 	}
 }
 func TestClientCursorRejectsInvalidInputAndInventoryLimit(t *testing.T) {
-	var requests atomic.Int32
-	c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		t.Error("invalid input reached provider")
-		w.WriteHeader(500)
+	t.Run("ST-SUP-RC13-OC17-T02 The emitted client cursor refuses an invalid fragment, cursor or page size before any request", func(t *testing.T) {
+		var requests atomic.Int32
+		c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			t.Error("invalid input reached provider")
+			w.WriteHeader(500)
+		})
+		for _, q := range []string{"", " ", "bad%", "bad_"} {
+			if _, err := c.ClientNameCursorSource(q); err == nil {
+				t.Fatal("invalid fragment accepted")
+			}
+		}
+		var absent *Client
+		if _, err := absent.ClientNameCursorSource("catalog"); err == nil {
+			t.Fatal("nil client accepted")
+		}
+		source, err := c.ClientNameCursorSource("catalog")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cursor := range []string{"0", "1.0", "1.01", "1.-1", "1.+1", "2.1", "1.10001", "1.9999999999999999999999"} {
+			if _, err := source(context.Background(), cursor, 1); !errors.Is(err, runtime.ErrScanContract) {
+				t.Fatal("invalid cursor accepted", err)
+			}
+		}
+		for _, size := range []int{-1, 0, 101} {
+			if _, err := source(context.Background(), "", size); !errors.Is(err, runtime.ErrScanContract) {
+				t.Fatal("invalid size accepted", err)
+			}
+		}
+		if _, err := source(nil, "", 1); !errors.Is(err, runtime.ErrScanContract) {
+			t.Fatal("nil context accepted", err)
+		}
+		if page, err := source(context.Background(), "1.10000", 1); !errors.Is(err, ErrClientInventoryLimit) || page.More || len(page.Items) != 0 {
+			t.Fatal("inventory limit became completion", err)
+		}
+		if requests.Load() != 0 {
+			t.Fatal("invalid input reached network")
+		}
 	})
-	for _, q := range []string{"", " ", "bad%", "bad_"} {
-		if _, err := c.ClientNameCursorSource(q); err == nil {
-			t.Fatal("invalid fragment accepted")
-		}
-	}
-	var absent *Client
-	if _, err := absent.ClientNameCursorSource("catalog"); err == nil {
-		t.Fatal("nil client accepted")
-	}
-	source, err := c.ClientNameCursorSource("catalog")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, cursor := range []string{"0", "1.0", "1.01", "1.-1", "1.+1", "2.1", "1.10001", "1.9999999999999999999999"} {
-		if _, err := source(context.Background(), cursor, 1); !errors.Is(err, runtime.ErrScanContract) {
-			t.Fatal("invalid cursor accepted", err)
-		}
-	}
-	for _, size := range []int{-1, 0, 101} {
-		if _, err := source(context.Background(), "", size); !errors.Is(err, runtime.ErrScanContract) {
-			t.Fatal("invalid size accepted", err)
-		}
-	}
-	if _, err := source(nil, "", 1); !errors.Is(err, runtime.ErrScanContract) {
-		t.Fatal("nil context accepted", err)
-	}
-	if page, err := source(context.Background(), "1.10000", 1); !errors.Is(err, ErrClientInventoryLimit) || page.More || len(page.Items) != 0 {
-		t.Fatal("inventory limit became completion", err)
-	}
-	if requests.Load() != 0 {
-		t.Fatal("invalid input reached network")
-	}
 }
 func TestClientCursorKeepsFailureAcrossRestart(t *testing.T) {
 	c, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {

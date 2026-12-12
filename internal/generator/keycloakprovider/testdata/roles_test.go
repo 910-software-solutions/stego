@@ -575,10 +575,14 @@ func TestRoleInputAndResponseValidation(t *testing.T) {
 			t.Fatal("unsafe role names accepted")
 		}
 	}
-	for _, body := range []string{`null`, `[{"id":"r","name":"read","containerId":"target","clientRole":true}]`, `[{"id":"r","name":"read","containerId":"other","clientRole":true,"composite":false}]`, `[{"id":"../r","name":"read","containerId":"target","clientRole":true,"composite":false}]`} {
-		if _, err := parseRoles([]byte(body), "target"); !errors.Is(err, ErrResponse) {
-			t.Fatal("invalid role response accepted", err)
+	if !t.Run("ST-SUP-RC13-OC21-T02 The emitted role reader refuses a null, foreign, incomplete or path-escaping role response", func(t *testing.T) {
+		for _, body := range []string{`null`, `[{"id":"r","name":"read","containerId":"target","clientRole":true}]`, `[{"id":"r","name":"read","containerId":"other","clientRole":true,"composite":false}]`, `[{"id":"../r","name":"read","containerId":"target","clientRole":true,"composite":false}]`} {
+			if _, err := parseRoles([]byte(body), "target"); !errors.Is(err, ErrResponse) {
+				t.Fatal("invalid role response accepted", err)
+			}
 		}
+	}) {
+		t.FailNow()
 	}
 	c, _ := newRoleFixture(t)
 	_, target := roleBindings()

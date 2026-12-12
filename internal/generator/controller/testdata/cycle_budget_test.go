@@ -85,30 +85,32 @@ func TestCycleActionBudgetResumesWithoutDeadlineFailure(t *testing.T) {
 }
 
 func TestCycleActionBudgetRetainsRealFailureAcrossPause(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		saved := Checkpoint{}
-		scan := ScanOptions{PageSize: 3, MaxPages: 1, PageTimeout: time.Second}
-		budget := ObservationOptions{WorkTimeout: 50 * time.Millisecond, CommitTimeout: time.Second}
-		options := CycleOptions{ActionTimeout: 20 * time.Millisecond}
-		state, err := ScanCycleWithOptions(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(ctx context.Context, n int) error {
-			if n == 1 {
-				<-ctx.Done()
+	t.Run("ST-SUP-RC05-OC15-T02 A cycle keeps a failed action across a budget pause", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			saved := Checkpoint{}
+			scan := ScanOptions{PageSize: 3, MaxPages: 1, PageTimeout: time.Second}
+			budget := ObservationOptions{WorkTimeout: 50 * time.Millisecond, CommitTimeout: time.Second}
+			options := CycleOptions{ActionTimeout: 20 * time.Millisecond}
+			state, err := ScanCycleWithOptions(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(ctx context.Context, n int) error {
+				if n == 1 {
+					<-ctx.Done()
+					return nil
+				} // A late nil is still a failed action.
+				time.Sleep(12 * time.Millisecond)
 				return nil
-			} // A late nil is still a failed action.
-			time.Sleep(12 * time.Millisecond)
-			return nil
-		}, func(error) bool { return true }, scan, budget, options)
-		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrCycleFailed) || !state.Failed || state.Complete || state.After != "2" {
-			t.Fatal(state, err)
-		}
-		state, err = ScanCycleWithOptions(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(context.Context, int) error { return nil }, nil, scan, budget, options)
-		if !state.Complete || !state.Failed || !errors.Is(err, ErrCycleFailed) {
-			t.Fatal("resumption erased a provider failure", state, err)
-		}
-		state, err = ScanCycleWithOptions(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(context.Context, int) error { return nil }, nil, scan, budget, options)
-		if !state.Complete || state.Failed || err != nil {
-			t.Fatal("next clean cycle did not complete", state, err)
-		}
+			}, func(error) bool { return true }, scan, budget, options)
+			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrCycleFailed) || !state.Failed || state.Complete || state.After != "2" {
+				t.Fatal(state, err)
+			}
+			state, err = ScanCycleWithOptions(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(context.Context, int) error { return nil }, nil, scan, budget, options)
+			if !state.Complete || !state.Failed || !errors.Is(err, ErrCycleFailed) {
+				t.Fatal("resumption erased a provider failure", state, err)
+			}
+			state, err = ScanCycleWithOptions(context.Background(), "input", budgetCheckpoint(t, &saved), budgetSource(3), func(context.Context, int) error { return nil }, nil, scan, budget, options)
+			if !state.Complete || state.Failed || err != nil {
+				t.Fatal("next clean cycle did not complete", state, err)
+			}
+		})
 	})
 }
 
@@ -124,27 +126,31 @@ func TestCycleActionBudgetSaveConflictIsNotCompletion(t *testing.T) {
 }
 
 func TestCycleActionBudgetParentCancellationPreventsSave(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { t.Fatal("cancelled parent saved a checkpoint"); return nil }}
-		_, err := ScanCycleWithOptions(ctx, "input", access, budgetSource(2), func(context.Context, int) error { cancel(); return nil }, nil, ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: 50 * time.Millisecond, CommitTimeout: time.Second}, CycleOptions{ActionTimeout: 20 * time.Millisecond})
-		if !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
+	t.Run("ST-SUP-RC05-OC20-T02 A canceled parent saves no checkpoint of a budgeted cycle", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { t.Fatal("cancelled parent saved a checkpoint"); return nil }}
+			_, err := ScanCycleWithOptions(ctx, "input", access, budgetSource(2), func(context.Context, int) error { cancel(); return nil }, nil, ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: 50 * time.Millisecond, CommitTimeout: time.Second}, CycleOptions{ActionTimeout: 20 * time.Millisecond})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		})
 	})
 }
 
 func TestCycleActionBudgetRejectsInvalidLimitsBeforeWork(t *testing.T) {
-	for _, duration := range []time.Duration{-time.Second, 0, time.Nanosecond, 50 * time.Millisecond, time.Hour} {
-		_, err := ScanCycleWithOptions(context.Background(), "input", CheckpointAccess{Load: func(context.Context) (Checkpoint, error) {
-			t.Fatal("invalid budget reached storage")
-			return Checkpoint{}, nil
-		}, Save: func(context.Context, int64, string) error { t.Fatal("invalid budget saved progress"); return nil }}, budgetSource(1), func(context.Context, int) error { t.Fatal("invalid budget started work"); return nil }, nil, ScanOptions{PageSize: 1, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: 50 * time.Millisecond, CommitTimeout: time.Second}, CycleOptions{ActionTimeout: duration})
-		if !errors.Is(err, ErrScanContract) {
-			t.Fatal("invalid action budget accepted", duration, err)
+	t.Run("ST-SUP-RC05-OC05-T02 An invalid action budget reaches no storage and starts no action", func(t *testing.T) {
+		for _, duration := range []time.Duration{-time.Second, 0, time.Nanosecond, 50 * time.Millisecond, time.Hour} {
+			_, err := ScanCycleWithOptions(context.Background(), "input", CheckpointAccess{Load: func(context.Context) (Checkpoint, error) {
+				t.Fatal("invalid budget reached storage")
+				return Checkpoint{}, nil
+			}, Save: func(context.Context, int64, string) error { t.Fatal("invalid budget saved progress"); return nil }}, budgetSource(1), func(context.Context, int) error { t.Fatal("invalid budget started work"); return nil }, nil, ScanOptions{PageSize: 1, MaxPages: 1, PageTimeout: time.Second}, ObservationOptions{WorkTimeout: 50 * time.Millisecond, CommitTimeout: time.Second}, CycleOptions{ActionTimeout: duration})
+			if !errors.Is(err, ErrScanContract) {
+				t.Fatal("invalid action budget accepted", duration, err)
+			}
 		}
-	}
+	})
 }
 
 func TestCycleActionBudgetUsesParentTimeReserve(t *testing.T) {

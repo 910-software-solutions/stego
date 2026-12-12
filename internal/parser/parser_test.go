@@ -169,14 +169,16 @@ func TestParseUnknownKind(t *testing.T) {
 }
 
 func TestParseInvalidYAML(t *testing.T) {
-	_, err := ParseServiceDeclaration(fixture("invalid.yaml"))
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	var pe *ParseError
-	if !errors.As(err, &pe) {
-		t.Fatalf("error type = %T, want *ParseError", err)
-	}
+	t.Run("ST-DECL-UC04-R06-T02 An unreadable declaration gives one parse error that names its file and line", func(t *testing.T) {
+		_, err := ParseServiceDeclaration(fixture("invalid.yaml"))
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		var pe *ParseError
+		if !errors.As(err, &pe) {
+			t.Fatalf("error type = %T, want *ParseError", err)
+		}
+	})
 }
 
 // --- Round-trip tests ---
@@ -277,49 +279,55 @@ func TestParseErrorContainsPath(t *testing.T) {
 }
 
 func TestParseErrorContainsLineContext(t *testing.T) {
-	_, err := ParseServiceDeclaration(fixture("invalid.yaml"))
-	if err == nil {
-		t.Fatal("expected error for invalid YAML")
-	}
-	var pe *ParseError
-	if !errors.As(err, &pe) {
-		t.Fatalf("error type = %T, want *ParseError", err)
-	}
-	if pe.Path != fixture("invalid.yaml") {
-		t.Errorf("path = %q, want %q", pe.Path, fixture("invalid.yaml"))
-	}
-	// The error message should contain the file path
-	errMsg := pe.Error()
-	if len(errMsg) == 0 {
-		t.Fatal("error message is empty")
-	}
+	t.Run("ST-DECL-UC04-R06-T02 An unreadable declaration gives one parse error that names its file and line", func(t *testing.T) {
+		_, err := ParseServiceDeclaration(fixture("invalid.yaml"))
+		if err == nil {
+			t.Fatal("expected error for invalid YAML")
+		}
+		var pe *ParseError
+		if !errors.As(err, &pe) {
+			t.Fatalf("error type = %T, want *ParseError", err)
+		}
+		if pe.Path != fixture("invalid.yaml") {
+			t.Errorf("path = %q, want %q", pe.Path, fixture("invalid.yaml"))
+		}
+		// The error message should contain the file path
+		errMsg := pe.Error()
+		if len(errMsg) == 0 {
+			t.Fatal("error message is empty")
+		}
+	})
 }
 
 func TestParseErrorLineInfoStruct(t *testing.T) {
-	pe := &ParseError{
-		Path:    "test.yaml",
-		Line:    5,
-		Context: "bad_field: [",
-		Err:     fmt.Errorf("unmarshal failed"),
-	}
-	got := pe.Error()
-	want := `test.yaml:5: unmarshal failed (near "bad_field: [")`
-	if got != want {
-		t.Errorf("Error() = %q, want %q", got, want)
-	}
+	t.Run("ST-DECL-UC04-R06-T02 An unreadable declaration gives one parse error that names its file and line", func(t *testing.T) {
+		pe := &ParseError{
+			Path:    "test.yaml",
+			Line:    5,
+			Context: "bad_field: [",
+			Err:     fmt.Errorf("unmarshal failed"),
+		}
+		got := pe.Error()
+		want := `test.yaml:5: unmarshal failed (near "bad_field: [")`
+		if got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestParseErrorLineInfoNoContext(t *testing.T) {
-	pe := &ParseError{
-		Path: "test.yaml",
-		Line: 3,
-		Err:  fmt.Errorf("unmarshal failed"),
-	}
-	got := pe.Error()
-	want := "test.yaml:3: unmarshal failed"
-	if got != want {
-		t.Errorf("Error() = %q, want %q", got, want)
-	}
+	t.Run("ST-DECL-UC04-R06-T02 An unreadable declaration gives one parse error that names its file and line", func(t *testing.T) {
+		pe := &ParseError{
+			Path: "test.yaml",
+			Line: 3,
+			Err:  fmt.Errorf("unmarshal failed"),
+		}
+		got := pe.Error()
+		want := "test.yaml:3: unmarshal failed"
+		if got != want {
+			t.Errorf("Error() = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestParseServiceDeclarationBasePath(t *testing.T) {

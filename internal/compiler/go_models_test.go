@@ -23,29 +23,33 @@ func (p *modelProbe) Generate(gen.Context) ([]gen.File, *gen.Wiring, error) {
 	return nil, nil, nil
 }
 func TestGoModelsRejectBeforeGeneration(t *testing.T) {
-	input := snapshotTestInput(t)
-	probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "*Parcel"}}}
-	other := &routeProbe{}
-	input.Generators["stub-api"], input.Generators["stub-store"] = other, probe
-	result, err := Validate(input)
-	if err != nil || !result.HasErrors() {
-		t.Fatal("invalid model passed validation", result, err)
-	}
-	if plan, err := Reconcile(input); plan != nil || err == nil {
-		t.Fatal("invalid model produced a plan", plan, err)
-	}
-	if probe.renders != 0 || other.renders != 0 {
-		t.Fatal("a generator ran before model validation")
-	}
+	t.Run("ST-GEN-INV20-T an invalid Go model stops the run before any generator renders", func(t *testing.T) {
+		input := snapshotTestInput(t)
+		probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "*Parcel"}}}
+		other := &routeProbe{}
+		input.Generators["stub-api"], input.Generators["stub-store"] = other, probe
+		result, err := Validate(input)
+		if err != nil || !result.HasErrors() {
+			t.Fatal("invalid model passed validation", result, err)
+		}
+		if plan, err := Reconcile(input); plan != nil || err == nil {
+			t.Fatal("invalid model produced a plan", plan, err)
+		}
+		if probe.renders != 0 || other.renders != 0 {
+			t.Fatal("a generator ran before model validation")
+		}
+	})
 }
 func TestGoModelsRejectChangedDeclaration(t *testing.T) {
-	input := snapshotTestInput(t)
-	probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "Parcel", Fields: []gen.GoModelField{{Name: "id", Selection: "ID", Type: types.FieldTypeString}}}}}
-	probe.change = func() { probe.models[0].Fields[0].Selection = "OtherID" }
-	input.Generators["stub-store"] = probe
-	if plan, err := Reconcile(input); plan != nil || err == nil || !strings.Contains(err.Error(), "differ from its preflight declaration") {
-		t.Fatal("changed declaration produced a plan", plan, err)
-	}
+	t.Run("ST-GEN-INV20-T a Go model that differs from its input check stops the run", func(t *testing.T) {
+		input := snapshotTestInput(t)
+		probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "Parcel", Fields: []gen.GoModelField{{Name: "id", Selection: "ID", Type: types.FieldTypeString}}}}}
+		probe.change = func() { probe.models[0].Fields[0].Selection = "OtherID" }
+		input.Generators["stub-store"] = probe
+		if plan, err := Reconcile(input); plan != nil || err == nil || !strings.Contains(err.Error(), "differ from its preflight declaration") {
+			t.Fatal("changed declaration produced a plan", plan, err)
+		}
+	})
 }
 func TestGoModelContextCopies(t *testing.T) {
 	probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "Parcel", Fields: []gen.GoModelField{{Name: "id", Selection: "ID", Type: types.FieldTypeString}}}}}

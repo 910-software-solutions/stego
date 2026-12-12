@@ -38,8 +38,12 @@ func testLiveNativeClients(t *testing.T, c *Client, ctx context.Context, caFile 
 			reportNativeDifference(t, c, ctx, b, p)
 			t.Fatal("real native creation failed", err)
 		}
-		if _, err := c.CreateDisabledNativeClient(ctx, b, p); !errors.Is(err, ErrConflict) {
-			t.Fatal("real native creation conflict differs", err)
+		if !t.Run("ST-SUP-RC13-OC14-T04 A repeated native client creation on a real Keycloak returns ErrConflict", func(t *testing.T) {
+			if _, err := c.CreateDisabledNativeClient(ctx, b, p); !errors.Is(err, ErrConflict) {
+				t.Fatal("real native creation conflict differs", err)
+			}
+		}) {
+			t.FailNow()
 		}
 		testLiveOwnershipMigration(t, c, ctx, b)
 		scopes := RolePolicy{Clients: []ClientRoleGrant{{Client: b, Names: []string{item.role}}}}

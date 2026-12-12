@@ -15,53 +15,55 @@ const endpointEnv = "STEGO_ALLOCATION_NETWORK_ENDPOINTS"
 const endpointValues = `{"kubernetes":["192.0.2.10:443"],"provider":["[2001:db8::1]:5432","192.0.2.10:443"]}`
 
 func TestAllocationEndpointLifecycle(t *testing.T) {
-	t.Setenv(endpointEnv, endpointValues)
-	a, s := fixture(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := a.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	policy := s.objects[networkPath]
-	rules := policy["spec"].(map[string]any)["egress"].([]any)
-	if len(rules) != 2 {
-		t.Fatal("endpoint aliases were not deduplicated", rules)
-	}
-	for i, pair := range [][2]string{{"192.0.2.10/32", "443"}, {"2001:db8::1/128", "5432"}} {
-		r := rules[i].(map[string]any)
-		peer := r["to"].([]any)[0].(map[string]any)
-		port := r["ports"].([]any)[0].(map[string]any)
-		if kube.String(peer, "ipBlock", "cidr") != pair[0] || fmt.Sprint(port["port"]) != pair[1] || port["protocol"] != "TCP" {
-			t.Fatal("incorrect endpoint rule", r)
+	t.Run("ST-SUP-RC26-OC01-T04 Ensure writes the profile's endpoint rules from the operator bindings", func(t *testing.T) {
+		t.Setenv(endpointEnv, endpointValues)
+		a, s := fixture(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := a.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
 		}
-	}
-	uid := kube.String(policy, "metadata", "uid")
-	s.mu.Unlock()
-	// A new operator configuration changes the expected policy after restart.
-	t.Setenv(endpointEnv, `{"kubernetes":["192.0.2.11:443"],"provider":["192.0.2.12:5432"]}`)
-	next, err := New(a.client, "control")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = next.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err == nil {
-		t.Fatal("old endpoints permitted work")
-	}
-	if err = next.Ensure(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
-		t.Fatal(err)
-	}
-	if err = next.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.writes) != 7 || kube.String(s.objects[networkPath], "metadata", "uid") != uid {
-		t.Fatal("endpoint update changed identity or repeated writes")
-	}
-	data := fmt.Sprint(s.objects[networkPath]["spec"])
-	if strings.Contains(data, "192.0.2.10") || strings.Contains(data, "2001:db8") {
-		t.Fatal("retired endpoints remain", data)
-	}
+		s.mu.Lock()
+		policy := s.objects[networkPath]
+		rules := policy["spec"].(map[string]any)["egress"].([]any)
+		if len(rules) != 2 {
+			t.Fatal("endpoint aliases were not deduplicated", rules)
+		}
+		for i, pair := range [][2]string{{"192.0.2.10/32", "443"}, {"2001:db8::1/128", "5432"}} {
+			r := rules[i].(map[string]any)
+			peer := r["to"].([]any)[0].(map[string]any)
+			port := r["ports"].([]any)[0].(map[string]any)
+			if kube.String(peer, "ipBlock", "cidr") != pair[0] || fmt.Sprint(port["port"]) != pair[1] || port["protocol"] != "TCP" {
+				t.Fatal("incorrect endpoint rule", r)
+			}
+		}
+		uid := kube.String(policy, "metadata", "uid")
+		s.mu.Unlock()
+		// A new operator configuration changes the expected policy after restart.
+		t.Setenv(endpointEnv, `{"kubernetes":["192.0.2.11:443"],"provider":["192.0.2.12:5432"]}`)
+		next, err := New(a.client, "control")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = next.RequireNamespace(ctx, "tenant", networkName, "owner-1"); err == nil {
+			t.Fatal("old endpoints permitted work")
+		}
+		if err = next.Ensure(ctx, "tenant", networkName, "owner-1"); !errors.Is(err, ErrPending) {
+			t.Fatal(err)
+		}
+		if err = next.Ensure(ctx, "tenant", networkName, "owner-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if len(s.writes) != 7 || kube.String(s.objects[networkPath], "metadata", "uid") != uid {
+			t.Fatal("endpoint update changed identity or repeated writes")
+		}
+		data := fmt.Sprint(s.objects[networkPath]["spec"])
+		if strings.Contains(data, "192.0.2.10") || strings.Contains(data, "2001:db8") {
+			t.Fatal("retired endpoints remain", data)
+		}
+	})
 }
 func TestAllocationEndpointRejectsInvalidEnvironment(t *testing.T) {
 	t.Setenv(endpointEnv, endpointValues)

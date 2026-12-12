@@ -108,13 +108,17 @@ func TestGeneratedCommandRoute(t *testing.T) {
 // TestGeneratedRefusalCode runs ST-SUP-RC17-OC20-T06 of the generated tracing, with the runtime library of this
 // commit: the access line of a refusal before the router holds its fixed problem code.
 func TestGeneratedRefusalCode(t *testing.T) {
-	testGeneratedTracing(t, "^TestLocalAccessLineEdges$/^ST-SUP-RC17-OC20-T06")
+	t.Run("ST-SUP-RC17-OC20-T06 The access line of a refusal before the router holds its fixed problem code and no value", func(t *testing.T) {
+		testGeneratedTracing(t, "^TestLocalAccessLineEdges$/^ST-SUP-RC17-OC20-T06")
+	})
 }
 
 // TestGeneratedAccessLineHostileInput runs ST-SUP-RC17-OC20-T07 of the generated tracing, with the runtime library
 // of this commit (security review of PR #14, I1).
 func TestGeneratedAccessLineHostileInput(t *testing.T) {
-	testGeneratedTracing(t, "^TestAccessLineHostileInput$")
+	t.Run("ST-SUP-RC17-OC20-T07 The access line holds only a fixed code of the charset for hostile Authorization values, a forged or shadowed place, long codes and a panic, in the local and the OTLP modes", func(t *testing.T) {
+		testGeneratedTracing(t, "^TestAccessLineHostileInput$")
+	})
 }
 
 func TestGeneratedOutboxTelemetry(t *testing.T) {

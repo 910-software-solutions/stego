@@ -392,12 +392,13 @@ func TestLoadMixinNameMismatch(t *testing.T) {
 }
 
 func TestLoadMixinMissingProtoFile(t *testing.T) {
-	dir := t.TempDir()
-	mixDir := filepath.Join(dir, "mixins", "my-mixin")
-	if err := os.MkdirAll(mixDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	yaml := `kind: mixin
+	t.Run("ST-SUP-UC08-R01-T03 A component or mixin slot whose contract file is missing is refused at load", func(t *testing.T) {
+		dir := t.TempDir()
+		mixDir := filepath.Join(dir, "mixins", "my-mixin")
+		if err := os.MkdirAll(mixDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		yaml := `kind: mixin
 name: my-mixin
 version: 1.0.0
 adds_slots:
@@ -407,16 +408,17 @@ adds_slots:
     proto: stego.mixins.my_mixin.slots.OnChange
     default: noop
 `
-	if err := os.WriteFile(filepath.Join(mixDir, "mixin.yaml"), []byte(yaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := registry.Load(dir)
-	if err == nil {
-		t.Fatal("expected error for missing mixin proto file, got nil")
-	}
-	if !strings.Contains(err.Error(), "proto file missing") {
-		t.Errorf("expected proto file missing error, got: %v", err)
-	}
+		if err := os.WriteFile(filepath.Join(mixDir, "mixin.yaml"), []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := registry.Load(dir)
+		if err == nil {
+			t.Fatal("expected error for missing mixin proto file, got nil")
+		}
+		if !strings.Contains(err.Error(), "proto file missing") {
+			t.Errorf("expected proto file missing error, got: %v", err)
+		}
+	})
 }
 
 func TestLoadMixinWithProtoFiles(t *testing.T) {
@@ -456,13 +458,14 @@ adds_slots:
 }
 
 func TestLoadComponentMissingProtoFile(t *testing.T) {
-	dir := t.TempDir()
-	compDir := filepath.Join(dir, "components", "my-comp")
-	if err := os.MkdirAll(compDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// Component references a slot but no proto file exists.
-	yaml := `kind: component
+	t.Run("ST-SUP-UC08-R01-T03 A component or mixin slot whose contract file is missing is refused at load", func(t *testing.T) {
+		dir := t.TempDir()
+		compDir := filepath.Join(dir, "components", "my-comp")
+		if err := os.MkdirAll(compDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Component references a slot but no proto file exists.
+		yaml := `kind: component
 environment: []
 architecture:
   layer: handler
@@ -478,16 +481,17 @@ slots:
     proto: stego.components.my_comp.slots.BeforeCreate
     default: passthrough
 `
-	if err := os.WriteFile(filepath.Join(compDir, "component.yaml"), []byte(yaml), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := registry.Load(dir)
-	if err == nil {
-		t.Fatal("expected error for missing proto file, got nil")
-	}
-	if !strings.Contains(err.Error(), "proto file missing") {
-		t.Errorf("expected proto file missing error, got: %v", err)
-	}
+		if err := os.WriteFile(filepath.Join(compDir, "component.yaml"), []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := registry.Load(dir)
+		if err == nil {
+			t.Fatal("expected error for missing proto file, got nil")
+		}
+		if !strings.Contains(err.Error(), "proto file missing") {
+			t.Errorf("expected proto file missing error, got: %v", err)
+		}
+	})
 }
 
 func TestLoadComponentWithProtoFiles(t *testing.T) {

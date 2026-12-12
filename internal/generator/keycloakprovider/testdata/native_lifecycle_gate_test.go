@@ -85,60 +85,62 @@ func TestNativeLifecycleGateAcrossJournalInstances(t *testing.T) {
 	waitLifecyclePending(t, c, 0)
 }
 func TestNativeLifecycleGateCapacityCancellationAndClose(t *testing.T) {
-	c, _, _, _ := newNativeAccessFixture(t)
-	work, release, err := c.beginClientLifecycle(context.Background(), "same")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	waited := make(chan error, 1)
-	go func() {
-		_, done, err := c.beginClientLifecycle(ctx, "same")
-		if done != nil {
-			done()
-		}
-		waited <- err
-	}()
-	waitLifecyclePending(t, c, 2)
-	_, other, err := c.beginClientLifecycle(context.Background(), "other")
-	if err != nil {
-		t.Fatal("unrelated client was blocked", err)
-	}
-	other()
-	cancel()
-	if !errors.Is(<-waited, context.Canceled) {
-		t.Fatal("queued cancellation was lost")
-	}
-	var releases []func()
-	for i := 1; i < MaxPendingClientLifecycles; i++ {
-		_, done, err := c.beginClientLifecycle(context.Background(), fmt.Sprint("key-", i))
+	t.Run("ST-SUP-RC13-OC26-T02 The emitted lifecycle gate releases a canceled waiter and refuses work after the provider closes", func(t *testing.T) {
+		c, _, _, _ := newNativeAccessFixture(t)
+		work, release, err := c.beginClientLifecycle(context.Background(), "same")
 		if err != nil {
 			t.Fatal(err)
 		}
-		releases = append(releases, done)
-	}
-	if _, _, err := c.beginClientLifecycle(context.Background(), "overflow"); !errors.Is(err, ErrCapacity) {
-		t.Fatal("unbounded lifecycle admission")
-	}
-	for _, done := range releases {
-		done()
-		done()
-	}
-	waitLifecyclePending(t, c, 1)
-	c.Close()
-	select {
-	case <-work.Done():
-	case <-time.After(time.Second):
-		t.Fatal("provider close did not cancel lifecycle")
-	}
-	release()
-	c.lifecycleGates.mu.Lock()
-	left := len(c.lifecycleGates.keys)
-	c.lifecycleGates.mu.Unlock()
-	if left != 0 {
-		t.Fatal("released client keys remain cached")
-	}
-	if _, _, err := c.beginClientLifecycle(context.Background(), "closed"); !errors.Is(err, ErrClosed) {
-		t.Fatal("closed provider admitted lifecycle")
-	}
+		ctx, cancel := context.WithCancel(context.Background())
+		waited := make(chan error, 1)
+		go func() {
+			_, done, err := c.beginClientLifecycle(ctx, "same")
+			if done != nil {
+				done()
+			}
+			waited <- err
+		}()
+		waitLifecyclePending(t, c, 2)
+		_, other, err := c.beginClientLifecycle(context.Background(), "other")
+		if err != nil {
+			t.Fatal("unrelated client was blocked", err)
+		}
+		other()
+		cancel()
+		if !errors.Is(<-waited, context.Canceled) {
+			t.Fatal("queued cancellation was lost")
+		}
+		var releases []func()
+		for i := 1; i < MaxPendingClientLifecycles; i++ {
+			_, done, err := c.beginClientLifecycle(context.Background(), fmt.Sprint("key-", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			releases = append(releases, done)
+		}
+		if _, _, err := c.beginClientLifecycle(context.Background(), "overflow"); !errors.Is(err, ErrCapacity) {
+			t.Fatal("unbounded lifecycle admission")
+		}
+		for _, done := range releases {
+			done()
+			done()
+		}
+		waitLifecyclePending(t, c, 1)
+		c.Close()
+		select {
+		case <-work.Done():
+		case <-time.After(time.Second):
+			t.Fatal("provider close did not cancel lifecycle")
+		}
+		release()
+		c.lifecycleGates.mu.Lock()
+		left := len(c.lifecycleGates.keys)
+		c.lifecycleGates.mu.Unlock()
+		if left != 0 {
+			t.Fatal("released client keys remain cached")
+		}
+		if _, _, err := c.beginClientLifecycle(context.Background(), "closed"); !errors.Is(err, ErrClosed) {
+			t.Fatal("closed provider admitted lifecycle")
+		}
+	})
 }

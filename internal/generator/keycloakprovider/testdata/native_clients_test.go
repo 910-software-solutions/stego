@@ -134,8 +134,12 @@ func TestNativeCreationAndRepair(t *testing.T) {
 	if _, err := c.CreateDisabledNativeClient(context.Background(), b, p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.CreateDisabledNativeClient(context.Background(), b, p); !errors.Is(err, ErrConflict) {
-		t.Fatal("native conflict differs", err)
+	if !t.Run("ST-SUP-RC13-OC14-T03 The emitted provider returns ErrConflict for a repeated native client creation", func(t *testing.T) {
+		if _, err := c.CreateDisabledNativeClient(context.Background(), b, p); !errors.Is(err, ErrConflict) {
+			t.Fatal("native conflict differs", err)
+		}
+	}) {
+		t.FailNow()
 	}
 	if err := c.ConfigureDisabledNativeClient(context.Background(), b, p); err != nil || writes != 3 {
 		t.Fatal("converged native client was changed", err)

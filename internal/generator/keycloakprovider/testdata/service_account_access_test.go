@@ -148,19 +148,21 @@ func TestServiceAccountAccessFailures(t *testing.T) {
 }
 
 func TestServiceAccountTokenFailureRevokesConvergedAccess(t *testing.T) {
-	key, keys := serviceTokenFixture(t)
-	c, f, b, p := newServiceAccessFixture(t, key, keys)
-	if err := c.ReconcileServiceAccountAccess(context.Background(), b, p); err != nil {
-		t.Fatal(err)
-	}
-	f.writes = nil
-	f.fault = "wrong token subject"
-	if err := c.ReconcileServiceAccountAccess(context.Background(), b, p); !errors.Is(err, ErrTokenPolicy) {
-		t.Fatal("wrong issued subject was accepted", err)
-	}
-	if f.clients[b.ID].Enabled || len(f.writes) != 1 || f.writes[0] != "PUT enabled=false" {
-		t.Fatal("failed token proof did not revoke access directly")
-	}
+	t.Run("ST-SUP-RC13-OC02-T02 A wrong subject in the issued token stops the emitted access reconciliation and disables the client", func(t *testing.T) {
+		key, keys := serviceTokenFixture(t)
+		c, f, b, p := newServiceAccessFixture(t, key, keys)
+		if err := c.ReconcileServiceAccountAccess(context.Background(), b, p); err != nil {
+			t.Fatal(err)
+		}
+		f.writes = nil
+		f.fault = "wrong token subject"
+		if err := c.ReconcileServiceAccountAccess(context.Background(), b, p); !errors.Is(err, ErrTokenPolicy) {
+			t.Fatal("wrong issued subject was accepted", err)
+		}
+		if f.clients[b.ID].Enabled || len(f.writes) != 1 || f.writes[0] != "PUT enabled=false" {
+			t.Fatal("failed token proof did not revoke access directly")
+		}
+	})
 }
 
 func TestServiceAccountAccessRemainsDisabled(t *testing.T) {
