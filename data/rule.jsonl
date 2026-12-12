@@ -130,6 +130,8 @@
 {"id":"ST-DECL-INV98-RL","title":"declaration.validateSubscriptionConsumer","invariant_id":"ST-DECL-INV98","file":"internal/declaration/subscription.go"}
 {"id":"ST-DECL-INV99-RL","title":"declaration.validateCollectionReferences","invariant_id":"ST-DECL-INV99","file":"internal/declaration/validate.go"}
 {"id":"ST-DIS-INV06-RL","title":"lifecycle.oneSuccessor","invariant_id":"ST-DIS-INV06","file":"internal/lifecycle/rules.go"}
+{"id":"ST-DIS-INV07-RL","title":"install","invariant_id":"ST-DIS-INV07","file":"scripts/install-compiler.py"}
+{"id":"ST-DIS-INV08-RL","title":"install","invariant_id":"ST-DIS-INV08","file":"scripts/install-compiler.py"}
 {"id":"ST-DIS-INV09-RL","title":"build","invariant_id":"ST-DIS-INV09","file":"scripts/check-compiler-artifact.py"}
 {"id":"ST-DIS-INV10-RL","title":"verify_published_release","invariant_id":"ST-DIS-INV10","file":"scripts/qualify-compiler-release.py"}
 {"id":"ST-DIS-INV11-RL","title":"provenance","invariant_id":"ST-DIS-INV11","file":".github/workflows/compiler-artifact.yml"}
@@ -159,6 +161,9 @@
 {"id":"ST-GEN-INV07-RL","title":"compiler.validateGeneratorNamespace","invariant_id":"ST-GEN-INV07","file":"internal/compiler/reconciler.go"}
 {"id":"ST-GEN-INV08-RL","title":"compiler.validateTransactionPath","invariant_id":"ST-GEN-INV08","file":"internal/compiler/transaction.go"}
 {"id":"ST-GEN-INV09-RL","title":"compiler.Reconcile","invariant_id":"ST-GEN-INV09","file":"internal/compiler/reconciler.go"}
+{"id":"ST-GEN-INV10-RL","title":"compiler.validateSource","invariant_id":"ST-GEN-INV10","file":"internal/compiler/validate.go"}
+{"id":"ST-GEN-INV11-RL","title":"compiler.DeriveArchitecture","invariant_id":"ST-GEN-INV11","file":"internal/compiler/architecture.go"}
+{"id":"ST-GEN-INV12-RL","title":"compiler.WriteArchitecture","invariant_id":"ST-GEN-INV12","file":"internal/compiler/architecture.go"}
 {"id":"ST-GEN-INV13-RL","title":"compiler.runtimeRequirement","invariant_id":"ST-GEN-INV13","file":"internal/compiler/runtime_pin.go"}
 {"id":"ST-GEN-INV14-RL","title":"compiler.generateMainGo","invariant_id":"ST-GEN-INV14","file":"internal/compiler/assembler.go"}
 {"id":"ST-GEN-INV16-RL","title":"compiler.serviceFailureSource","invariant_id":"ST-GEN-INV16","file":"internal/compiler/service_failure.go"}
