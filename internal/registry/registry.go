@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -375,16 +376,63 @@ func (r *Registry) Sources() []SourceParts {
 }
 
 func (r *Registry) checkSlots(category, name string, slots []SlotDefinition) error {
-	for _, slot := range slots {
-		file := category + "/" + name + "/slots/" + slot.Name + ".proto"
+	for _, definition := range slots {
+		file := category + "/" + name + "/slots/" + definition.Name + ".proto"
 		if err := gen.ValidatePath(file); err != nil {
 			return err
 		}
-		if _, present := r.source.files[file]; !present {
-			return fmt.Errorf("%s %s slot %q: proto file missing at %s", category, name, slot.Name, file)
+		record, present := r.source.files[file]
+		if !present {
+			return fmt.Errorf("%s %s slot %q: proto file missing at %s", category, name, definition.Name, file)
+		}
+		// A slot's contract is the protobuf service it declares (ST-SUP-INV11): a file that holds only messages
+		// gives a fill no typed contract.
+		if !declaresService(record.data) {
+			return fmt.Errorf("%s %s slot %q: contract %s holds no service; a slot's contract is the protobuf service it declares", category, name, definition.Name, file)
 		}
 	}
 	return nil
+}
+
+// serviceDeclaration is the start of a protobuf service definition: the keyword service, its name and its body.
+var serviceDeclaration = regexp.MustCompile(`(^|[^A-Za-z0-9_.])service\s+[A-Za-z_][A-Za-z0-9_]*\s*\{`)
+
+// declaresService tells if a protobuf file declares a service. Comments and string literals are removed first, so a
+// service named only in a comment or a string does not count.
+func declaresService(contract []byte) bool {
+	var code strings.Builder
+	text := string(contract)
+	for i := 0; i < len(text); i++ {
+		switch {
+		case strings.HasPrefix(text[i:], "//"):
+			end := strings.IndexByte(text[i:], '\n')
+			if end < 0 {
+				i = len(text)
+			} else {
+				i += end
+				code.WriteByte('\n')
+			}
+		case strings.HasPrefix(text[i:], "/*"):
+			end := strings.Index(text[i+2:], "*/")
+			if end < 0 {
+				i = len(text)
+			} else {
+				i += end + 3
+			}
+			code.WriteByte(' ')
+		case text[i] == '"' || text[i] == '\'':
+			quote := text[i]
+			for i++; i < len(text) && text[i] != quote; i++ {
+				if text[i] == '\\' {
+					i++
+				}
+			}
+			code.WriteByte(' ')
+		default:
+			code.WriteByte(text[i])
+		}
+	}
+	return serviceDeclaration.MatchString(code.String())
 }
 
 // LoadConfig reads and parses a .stego/config.yaml file.
