@@ -113,16 +113,22 @@ func errorCodeOf(ctx context.Context) []attribute.KeyValue {
 }
 
 // httpSeverity is INFO for a normal completion, WARN for a client error status and ERROR for a server error status
-// or a panic (status 0).
+// or a panic (status 0). 499, the status of a request whose client went away before the answer (client closed
+// request), is INFO: no client and no server failed (ST-SUP-Q260).
 func httpSeverity(status int) otellog.Severity {
 	switch {
 	case status == 0 || status >= 500:
 		return otellog.SeverityError
+	case status == statusClientClosedRequest:
+		return otellog.SeverityInfo
 	case status >= 400:
 		return otellog.SeverityWarn
 	}
 	return otellog.SeverityInfo
 }
+
+// statusClientClosedRequest is the status 499 of a request whose client went away before the answer.
+const statusClientClosedRequest = 499
 
 // rpcSeverity is INFO for OK, ERROR for the six server failure codes and WARN for every other code.
 func rpcSeverity(code grpccodes.Code) otellog.Severity {

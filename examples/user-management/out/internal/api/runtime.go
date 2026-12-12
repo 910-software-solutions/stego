@@ -365,8 +365,9 @@ func canonicalID(id string) string {
 }
 
 // answerRead answers an error of a read: a row that is not there or that the caller may not read is 404, a read
-// that the authorization provider could not decide now is 503 with Retry-After, and every other error, a refusal of
-// the provider included, 500 (ST-SUP-RP11-LC06, ST-SUP-Q140).
+// that the authorization provider could not decide now is 503 with Retry-After, a read whose caller went away is 499
+// (answerCallerGone), and every other error, a refusal of the provider included, 500 (ST-SUP-RP11-LC06,
+// ST-SUP-Q140, ST-SUP-Q260).
 func answerRead(w http.ResponseWriter, r *http.Request, kind, id string, err error) {
 	if errors.Is(err, query.ErrNotFound) {
 		handleError(w, r, NotFound(kind, id))
@@ -376,7 +377,20 @@ func answerRead(w http.ResponseWriter, r *http.Request, kind, id string, err err
 		answerUndecided(w, r, unavailableDatabase(err))
 		return
 	}
+	if query.CallerGone(r.Context(), err) {
+		answerCallerGone(w, r)
+		return
+	}
 	handleError(w, r, InternalError("internal error"))
+}
+
+// answerCallerGone answers a read or a list whose caller went away before it ended (query.CallerGone): 499, client
+// closed request, which no client reads, and not 500, as no part of the service failed. The runtime wrote a debug
+// line for it and no warning or error line (ST-SUP-Q260).
+func answerCallerGone(w http.ResponseWriter, r *http.Request) {
+	problem := errorForStatus(query.StatusClientClosedRequest, "the client closed the request")
+	problem.Title = "Client Closed Request"
+	handleError(w, r, problem)
 }
 
 // answerUndecided answers a request that the service cannot serve now: 503 with Retry-After of 1 to 3 s, never a bare

@@ -204,6 +204,8 @@ func statusToSlug(status int) string {
 		return "unprocessable-content"
 	case http.StatusServiceUnavailable:
 		return "service-unavailable"
+	case 499:
+		return "client-closed-request"
 	default:
 		return "internal-error"
 	}

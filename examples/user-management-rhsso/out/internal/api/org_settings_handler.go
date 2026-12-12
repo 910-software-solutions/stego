@@ -234,6 +234,10 @@ func (h *OrgSettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 		answerUndecided(w, r, unavailableDatabase(err))
 		return
 	}
+	if query.CallerGone(r.Context(), err) {
+		answerCallerGone(w, r)
+		return
+	}
 	if err != nil {
 		handleError(w, r, InternalError("internal error"))
 		return

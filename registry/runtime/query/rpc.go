@@ -268,9 +268,10 @@ func internal(ctx context.Context) error {
 }
 
 // rpcError maps an error of Run or RunStream to its gRPC status, as Serve maps it to an HTTP status: a declared
-// refusal to the code of its status with its fixed code as the message, and the completion log gets the fixed code.
+// refusal to the code of its status with its fixed code as the message, and the completion log gets the fixed code. An
+// error whose caller went away (CallerGone) is Canceled, never Internal (ST-SUP-Q260).
 func rpcError(ctx context.Context, err error, refusal func(error) (int, string, bool)) error {
-	httpStatus, code := answerOf(err, refusal)
+	httpStatus, code := answerOf(ctx, err, refusal)
 	otel.SetErrorCode(ctx, code)
 	message := code
 	if message == "" {
@@ -303,6 +304,8 @@ func rpcCode(httpStatus int) codes.Code {
 		return codes.FailedPrecondition
 	case http.StatusServiceUnavailable:
 		return codes.Unavailable
+	case StatusClientClosedRequest:
+		return codes.Canceled
 	}
 	return codes.Internal
 }

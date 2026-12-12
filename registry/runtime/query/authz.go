@@ -899,8 +899,9 @@ func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor,
 
 // undecidedError is the error of a read that the decision port could not decide: it matches ErrUndecided, and
 // Transient tells whether a retry may pass. Its text is that of ErrUndecided alone, so a missing and a present row give
-// the same error for the same cause (ST-SUP-RP11-LC06).
-type undecidedError struct{ transient bool }
+// the same error for the same cause (ST-SUP-RP11-LC06). Canceled tells a read whose provider call was cancelled
+// (authz.CauseCanceled), and quiet one that wrote no warning, because its caller had gone away (ST-SUP-Q260).
+type undecidedError struct{ transient, canceled, quiet bool }
 
 func (e *undecidedError) Error() string        { return ErrUndecided.Error() }
 func (e *undecidedError) Is(target error) bool { return target == ErrUndecided }
@@ -933,12 +934,24 @@ var undecidedLog = authz.NewCauseLog(nil)
 // (authz.Cause), at most one line for each cause in each authz.LogEvery with the count of the lines held back, and
 // gives the undecided error, which a handler answers 503 with Retry-After when it is transient and 500 else. The log
 // line holds no text of the provider, no subject and no row key (ST-SUP-RP06-LC20), so a failed read is never an error
-// that no log explains (walkthrough 3, G4; ST-SUP-Q140).
+// that no log explains (walkthrough 3, G4; ST-SUP-Q140). A provider call that was cancelled because the caller went
+// away, ctx ended with context.Canceled, is no failure of the provider: it writes the debug line
+// query.caller_gone with the entity and no warning, and the read is answered 499 (ST-SUP-Q260). A cancel while
+// ctx is still live, and a deadline, keep the warning.
 func undecided(ctx context.Context, entity string, err error) error {
 	cause, transient := authz.Cause(err), authz.Transient(err)
+	canceled := cause == authz.CauseCanceled
+	if canceled && errors.Is(ctx.Err(), context.Canceled) {
+		slog.DebugContext(ctx, "query: the caller went away before the read was decided", otel.SlogEventKey, CallerGoneEvent,
+			"entity", entity)
+		return &undecidedError{canceled: true, quiet: true}
+	}
 	if ok, held := undecidedLog.Allow(cause); ok {
 		slog.WarnContext(otel.Security(ctx), "query: the authorization provider could not decide the read", otel.SlogEventKey, "query.authz.undecided", "entity", entity, "cause", cause,
 			"transient", transient, "held_back", held)
 	}
-	return &undecidedError{transient: transient}
+	return &undecidedError{transient: transient, canceled: canceled}
 }
+
+// CallerGoneEvent is the event name of the debug line of a query whose caller went away before it ended (ST-SUP-Q260).
+const CallerGoneEvent = "query.caller_gone"

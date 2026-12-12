@@ -1893,6 +1893,77 @@ func TestUnavailable(t *testing.T) {
 }
 `
 
+// callerGoneCheck is a test of the generated api package: a read whose caller went away is 499 with its own problem,
+// and the same error while the caller waits is 500 (ST-SUP-Q260).
+const callerGoneCheck = `package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/910-software-solutions/stego/registry/runtime/query"
+)
+
+func TestCallerGone(t *testing.T) {
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceled := fmt.Errorf("read: %w", context.Canceled)
+	answer := httptest.NewRecorder()
+	answerRead(answer, httptest.NewRequest(http.MethodGet, "/api/v1/todos/x", nil).WithContext(gone), "Todo", "x", canceled)
+	var problem map[string]any
+	if err := json.Unmarshal(answer.Body.Bytes(), &problem); err != nil || answer.Code != query.StatusClientClosedRequest ||
+		problem["status"] != float64(499) || problem["title"] != "Client Closed Request" || answer.Header().Get("Retry-After") != "" {
+		t.Fatalf("a read whose caller went away got %d %v with Retry-After %q, want 499 Client Closed Request", answer.Code, problem, answer.Header().Get("Retry-After"))
+	}
+	answer = httptest.NewRecorder()
+	answerRead(answer, httptest.NewRequest(http.MethodGet, "/api/v1/todos/x", nil), "Todo", "x", canceled)
+	if answer.Code != http.StatusInternalServerError {
+		t.Fatalf("a cancel while the caller waits got %d, want 500", answer.Code)
+	}
+	answer = httptest.NewRecorder()
+	expired, stop := context.WithTimeout(context.Background(), 0)
+	defer stop()
+	answerRead(answer, httptest.NewRequest(http.MethodGet, "/api/v1/todos/x", nil).WithContext(expired), "Todo", "x", fmt.Errorf("read: %w", context.DeadlineExceeded))
+	if answer.Code != http.StatusInternalServerError {
+		t.Fatalf("a deadline got %d, want 500", answer.Code)
+	}
+}
+`
+
+func TestCallerGoneAnswer(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC37-T16 A read and a list whose caller went away answer 499, not 500", func(t *testing.T) {
+		ctx := crudContext()
+		files := crudFiles(t, ctx)
+		lists := 0
+		for name, source := range files {
+			text := string(source)
+			runs := strings.Count(text, "query.ListRequest{Limit: limit, After: after")
+			if strings.Contains(text, "func answerRead(") {
+				// The read answers through answerRead, whose check the generated test below proves.
+				runs++
+			}
+			if checks := strings.Count(text, "if query.CallerGone(r.Context(), err) {\n\t\tanswerCallerGone(w, r)"); checks != runs {
+				t.Fatalf("%s has %d lists and %d answers of a caller that went away, want one for each list", name, runs, checks)
+			}
+			if !strings.Contains(text, "func answerRead(") {
+				lists += runs
+			}
+		}
+		if lists == 0 {
+			t.Fatal("the rest-api component emits no list")
+		}
+		p := newCrudProject(t, ctx, files)
+		p.write("out/api/caller_gone_test.go", []byte(callerGoneCheck))
+		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestCallerGone$", "./out/api"); err != nil {
+			t.Fatalf("the generated answer of a read whose caller went away: %v\n%s", err, output)
+		}
+	})
+}
+
 func TestUnavailableAnswer(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC37-T15 A request that the database cannot serve now answers 503 that names the database, not the authorization provider", func(t *testing.T) {
 		ctx := crudContext()

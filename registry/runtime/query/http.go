@@ -65,6 +65,15 @@ type HTTP[Req, Res, P any] struct {
 // ErrorCodeInternal is the fixed code of a query that failed with an error that is not a declared refusal.
 const ErrorCodeInternal = "internal"
 
+// StatusClientClosedRequest is the status of a query whose caller went away before it ended (499, client closed
+// request): the request's own context was cancelled, and the query failed only because of that cancel (CallerGone).
+// No client reads the answer; the status keeps the completion log and the metrics of the request apart from a
+// failure of the server (ST-SUP-Q260).
+const StatusClientClosedRequest = 499
+
+// ErrorCodeClientClosed is the fixed code of the answer StatusClientClosedRequest.
+const ErrorCodeClientClosed = "client_closed"
+
 // problem is a problem response (RFC 9457). It holds a fixed title, the status and, for a declared refusal or a
 // failed query, the fixed code only: no error text and no data of a row.
 type problem struct {
@@ -82,6 +91,7 @@ var titles = map[int]string{
 	http.StatusMethodNotAllowed:    "the method is not allowed",
 	http.StatusInternalServerError: "the query failed",
 	http.StatusServiceUnavailable:  "the read could not be decided",
+	StatusClientClosedRequest:      "the client closed the request",
 }
 
 // Serve returns the HTTP handler of the query that s declares (ST-SUP-RP11-LC17): for each GET request it binds the
@@ -89,8 +99,9 @@ var titles = map[int]string{
 // decodes the request, whose body it limits to MaxRequestBody, runs the query with Run, and writes the response as
 // JSON with 200 and Cache-Control: no-store, as it does each problem response. It maps each refusal to a
 // problem response: a bad cursor or request to 400, a failed bind to 401, a row that is not there or is denied to
-// 404, a read that could not be decided, also a list whose provider fails, to 503, and every other error to 500. A problem response holds no error
-// text and no data of a row. It refuses a list declaration when the runtime has no cursor key.
+// 404, a read that could not be decided, also a list whose provider fails, to 503, an error that the caller's own
+// cancel caused, after the caller went away, to 499 (CallerGone), and every other error to 500. A problem response
+// holds no error text and no data of a row. It refuses a list declaration when the runtime has no cursor key.
 func Serve[Req, Res, P any](rt *Runtime, s HTTP[Req, Res, P]) (http.Handler, error) {
 	switch {
 	case rt == nil:
@@ -139,7 +150,7 @@ func Serve[Req, Res, P any](rt *Runtime, s HTTP[Req, Res, P]) (http.Handler, err
 		ran = true
 		res, err := Run(r.Context(), rt, s.Query, b, req, s.Fill)
 		if err != nil {
-			status, code := answerOf(err, s.Refusal)
+			status, code := answerOf(r.Context(), err, s.Refusal)
 			// The completion log of the request holds the fixed code, never the error text (ST-SUP-RP03-LC12).
 			otel.SetErrorCode(r.Context(), code)
 			rt.writeCodedProblem(w, status, code)
@@ -181,13 +192,32 @@ func statusOf(err error) int {
 	}
 }
 
+// CallerGone reports whether err is an error of a query that its caller went away from (ST-SUP-Q260): ctx, the
+// context of the request, ended with context.Canceled, which the server sets when the client closes the connection or
+// cancels the call, and err is that cancel: an error that holds context.Canceled, such as a statement or a commit
+// that the cancel ended, or a read whose decision the provider could not make because its call was cancelled
+// (authz.CauseCanceled). A deadline (context.DeadlineExceeded), such as the decision time limit or the deadline of the
+// server, is never the caller going away; nor is a cancel while ctx is still live, such as the provider's own, nor any
+// other failure after the caller went away. Each of those keeps its answer and its log lines (ST-SUP-Q140).
+func CallerGone(ctx context.Context, err error) bool {
+	if ctx == nil || err == nil || !errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	var undecided *undecidedError
+	if errors.As(err, &undecided) {
+		return undecided.canceled
+	}
+	return errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
 // ErrorCodeUnavailable is the fixed code of a query that failed because the database cannot serve now.
 const ErrorCodeUnavailable = "unavailable"
 
-// answerOf gives the status and the fixed code of an error of Run: a declared refusal of refusal is its status and
-// code; a database that cannot serve now is 503 unavailable; an error that statusOf answers 500 has the code
-// internal; another status has no code.
-func answerOf(err error, refusal func(error) (int, string, bool)) (int, string) {
+// answerOf gives the status and the fixed code of an error of Run for a request of the context ctx: a declared
+// refusal of refusal is its status and code; a database that cannot serve now is 503 unavailable; an error that
+// statusOf answers 500 is 499 client_closed when its caller went away (CallerGone) and has the code internal else;
+// another status has no code.
+func answerOf(ctx context.Context, err error, refusal func(error) (int, string, bool)) (int, string) {
 	status, code := statusOf(err), ""
 	if refusal != nil {
 		if declared, declaredCode, ok := refusal(err); ok && declared >= 400 && declared <= 599 {
@@ -195,6 +225,9 @@ func answerOf(err error, refusal func(error) (int, string, bool)) (int, string) 
 		}
 	}
 	switch {
+	case status == http.StatusInternalServerError && CallerGone(ctx, err):
+		// The caller went away and the query failed only because of that: no failure of the server (ST-SUP-Q260).
+		status, code = StatusClientClosedRequest, ErrorCodeClientClosed
 	case status == http.StatusInternalServerError:
 		code = ErrorCodeInternal
 	case status == http.StatusServiceUnavailable && !undecidedNow(err):

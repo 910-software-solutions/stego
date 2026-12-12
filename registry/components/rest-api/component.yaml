@@ -121,7 +121,10 @@ name: rest-api
 # Version 4.51.0 gives the validation middleware a document of its own, validation.json: openapi.json with the same
 # paths and methods and only what the middleware reads, and starts its load in a goroutine that the middleware waits
 # for, and panics on, when main builds the handler before it listens (API startup time).
-version: 4.51.0
+# Version 4.52.0 answers a read and a list whose caller went away (query.CallerGone: the context of the request was
+# cancelled and the query failed only by that cancel) with 499 and the title Client Closed Request, not 500
+# (ST-SUP-RC20-OC37, decision ST-SUP-Q260). It needs runtime v0.238.0.
+version: 4.52.0
 stage: ga
 output_namespace: internal/api
 

@@ -790,6 +790,9 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 		fmt.Fprintf(&buf, "\t\treturn \"unprocessable-content\"\n")
 		fmt.Fprintf(&buf, "\tcase http.StatusServiceUnavailable:\n")
 		fmt.Fprintf(&buf, "\t\treturn \"service-unavailable\"\n")
+		// 499: a read whose caller went away before it ended (ST-SUP-Q260).
+		fmt.Fprintf(&buf, "\tcase 499:\n")
+		fmt.Fprintf(&buf, "\t\treturn \"client-closed-request\"\n")
 		fmt.Fprintf(&buf, "\tdefault:\n")
 		fmt.Fprintf(&buf, "\t\treturn \"internal-error\"\n")
 		fmt.Fprintf(&buf, "\t}\n")

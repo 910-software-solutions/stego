@@ -2042,6 +2042,26 @@ or an authorization provider that cannot serve now. The OpenAPI document
 gives the 503 of each read, list and write with these headers (decision
 ST-SUP-Q238).
 
+### Release notes for runtime v0.238.0
+
+Runtime v0.238.0 holds each change of runtime v0.237.0 too.
+
+- A query whose caller went away answers 499 (client closed request), not
+  500: when the context of the request ended with `context.Canceled`, which
+  the server sets when the client closes the connection or cancels the call,
+  and the query failed only because of that cancel (a statement that the
+  cancel ended, or an authorization check whose call was cancelled,
+  `authz_provider_canceled`). `query.Serve` answers 499 with the code
+  `client_closed` and no `Retry-After`, `query.ServeRPC` answers `Canceled`,
+  and `query.CallerGone` tells such an error to generated handlers. The
+  runtime writes one DEBUG line `query.caller_gone` and no WARN line
+  `query.authz.undecided` and no ERROR line `query.fill.failed` for it, and
+  the completion log `http.server.request.completed` of a 499 is INFO
+  (decision ST-SUP-Q260). A deadline (`context.DeadlineExceeded`, such as the
+  decision time limit, the statement timeout or a deadline of the server), a
+  cancel while the caller still waits, and every other failure keep their
+  answers and log lines: 500, or 503 with `Retry-After` (ST-SUP-Q140).
+
 ### Release notes for runtime v0.237.0
 
 Runtime v0.237.0 holds each change of runtime v0.236.0 too.

@@ -95,6 +95,10 @@ var partsClassifiedFor = map[string]string{
 	// x/sync, x/sys and x/text) in go.mod and go.sum, and no change of a package: Parts and WorkerParts are those of
 	// v0.236.0.
 	"v0.237.0": "h1:ISo9VmTgryKplJWFyALp076/6+JfMyofsfS0rgTmU8c=",
+	// v0.238.0 (ST-SUP-Q260) is v0.237.0 with a change of the query package (a read whose caller went away answers 499,
+	// query.CallerGone) and of the otel package (the completion log of 499 is INFO), which read no field of Parts:
+	// Parts and WorkerParts are those of v0.237.0.
+	"v0.238.0": "h1:HlZ/U2VvYev4K7hQHMqbzJd9iKuHvb/l2AM/6l8OCJ4=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

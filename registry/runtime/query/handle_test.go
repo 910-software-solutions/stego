@@ -99,6 +99,8 @@ type fakeDecision struct {
 	fault  error
 	search func(authz.SearchRequest) authz.SearchResult
 	asked  []authz.SearchRequest
+	// hook, when set, runs in each evaluation with the context of the call; an error of it is the call's error.
+	hook func(ctx context.Context) error
 }
 
 func allowAll(authz.EvaluationRequest) bool { return true }
@@ -133,25 +135,35 @@ func (f *fakeDecision) downError() error {
 	return providerError(status.Error(codes.Unavailable, "the provider is down"))
 }
 
-func (f *fakeDecision) Evaluate(_ context.Context, r authz.EvaluationRequest) (authz.EvaluationResult, error) {
+func (f *fakeDecision) Evaluate(ctx context.Context, r authz.EvaluationRequest) (authz.EvaluationResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r)
-	decide, delay, down, fault := f.decide, f.delay, f.down, f.downError()
+	decide, delay, down, fault, hook := f.decide, f.delay, f.down, f.downError(), f.hook
 	f.mu.Unlock()
 	time.Sleep(delay)
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return authz.EvaluationResult{}, err
+		}
+	}
 	if down {
 		return authz.EvaluationResult{}, fault
 	}
 	return authz.EvaluationResult{Allowed: decide(r)}, nil
 }
 
-func (f *fakeDecision) EvaluateBatch(_ context.Context, b authz.BatchRequest) ([]authz.EvaluationResult, error) {
+func (f *fakeDecision) EvaluateBatch(ctx context.Context, b authz.BatchRequest) ([]authz.EvaluationResult, error) {
 	f.mu.Lock()
 	f.batches = append(f.batches, append([]authz.EvaluationRequest(nil), b.Evaluations...))
 	f.calls = append(f.calls, b.Evaluations...)
-	decide, delay, down, fault := f.decide, f.delay, f.down, f.downError()
+	decide, delay, down, fault, hook := f.decide, f.delay, f.down, f.downError(), f.hook
 	f.mu.Unlock()
 	time.Sleep(delay)
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if down {
 		return nil, fault
 	}

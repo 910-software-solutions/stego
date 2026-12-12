@@ -61,7 +61,9 @@ func TestCompletionLogs(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP03-LC12-T02 The request completion log severity follows the request outcome", func(t *testing.T) {
 		h := newHarness(t, 1)
-		for _, code := range []int{200, 403, 400, 500} {
+		// 499 is a request whose client went away before the answer: INFO, as no client and no server failed
+		// (ST-SUP-Q260).
+		for _, code := range []int{200, 403, 400, 499, 500} {
 			h.runtime.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) })).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/records", nil))
 		}
 		for _, code := range []grpccodes.Code{grpccodes.OK, grpccodes.PermissionDenied, grpccodes.InvalidArgument, grpccodes.Internal} {
@@ -72,7 +74,7 @@ func TestCompletionLogs(t *testing.T) {
 		for _, record := range h.logs.all() {
 			got = append(got, record.SeverityText()+"/"+record.Severity().String())
 		}
-		want := []string{"INFO/INFO", "WARN/WARN", "WARN/WARN", "ERROR/ERROR", "INFO/INFO", "WARN/WARN", "WARN/WARN", "ERROR/ERROR"}
+		want := []string{"INFO/INFO", "WARN/WARN", "WARN/WARN", "INFO/INFO", "ERROR/ERROR", "INFO/INFO", "WARN/WARN", "WARN/WARN", "ERROR/ERROR"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("severities %v, want %v", got, want)
 		}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -406,7 +408,7 @@ func TestUnavailableAnswer(t *testing.T) {
 		refused := fmt.Errorf("tenant: begin the transaction of tenant t1: %w", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED})
 		shutdown := fmt.Errorf("query: read order: %w", sqlState("57P01"))
 		for name, err := range map[string]error{"a refused connection": refused, "a server that shuts down": shutdown} {
-			if status, code := answerOf(err, nil); status != http.StatusServiceUnavailable || code != ErrorCodeUnavailable || !Transient(err) {
+			if status, code := answerOf(context.Background(), err, nil); status != http.StatusServiceUnavailable || code != ErrorCodeUnavailable || !Transient(err) {
 				t.Fatalf("%s gave %d %q (transient %v), want 503 unavailable", name, status, code, Transient(err))
 			}
 			grpcErr := rpcError(context.Background(), err, nil)
@@ -414,7 +416,7 @@ func TestUnavailableAnswer(t *testing.T) {
 				t.Fatalf("%s over gRPC gave %v, want Unavailable with the code unavailable", name, grpcErr)
 			}
 			w := httptest.NewRecorder()
-			status, code := answerOf(err, nil)
+			status, code := answerOf(context.Background(), err, nil)
 			(*Runtime)(nil).writeCodedProblem(w, status, code)
 			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || strings.Contains(w.Body.String(), "refused") {
 				t.Fatalf("%s over HTTP gave %d %v %s, want 503 with Retry-After and no error text", name, w.Code, w.Header(), w.Body)
@@ -425,20 +427,20 @@ func TestUnavailableAnswer(t *testing.T) {
 			t.Fatalf("a refused connection during the gRPC wait gave %v, want Unavailable", st)
 		}
 		// An undecided read keeps its own message, and a statement that the server refuses stays 500 internal.
-		if status, code := answerOf(&undecidedError{transient: true}, nil); status != http.StatusServiceUnavailable || code != "" {
+		if status, code := answerOf(context.Background(), &undecidedError{transient: true}, nil); status != http.StatusServiceUnavailable || code != "" {
 			t.Fatalf("an undecided read gave %d %q, want 503 with no code", status, code)
 		}
-		if status, code := answerOf(fmt.Errorf("query: read: %w", sqlState("42703")), nil); status != http.StatusInternalServerError || code != ErrorCodeInternal {
+		if status, code := answerOf(context.Background(), fmt.Errorf("query: read: %w", sqlState("42703")), nil); status != http.StatusInternalServerError || code != ErrorCodeInternal {
 			t.Fatalf("an undefined column gave %d %q, want 500 internal", status, code)
 		}
 		// A not-found error that also holds a cause of a 503 answer is 503, as the command runtime answers it; a
 		// not-found error alone stays 404 (security review of PR #453, INFO).
 		for name, err := range map[string]error{"an undecided read": &undecidedError{transient: true}, "a refused connection": refused} {
-			if status, _ := answerOf(errors.Join(ErrNotFound, err), nil); status != http.StatusServiceUnavailable {
+			if status, _ := answerOf(context.Background(), errors.Join(ErrNotFound, err), nil); status != http.StatusServiceUnavailable {
 				t.Fatalf("ErrNotFound with %s gave %d, want 503", name, status)
 			}
 		}
-		if status, _ := answerOf(fmt.Errorf("query: read: %w", ErrNotFound), nil); status != http.StatusNotFound {
+		if status, _ := answerOf(context.Background(), fmt.Errorf("query: read: %w", ErrNotFound), nil); status != http.StatusNotFound {
 			t.Fatalf("ErrNotFound alone gave %d, want 404", status)
 		}
 	})
@@ -576,3 +578,183 @@ func TestProblemForm(t *testing.T) {
 		}
 	})
 }
+
+func TestCallerGone(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC17-T03 A query whose caller went away is 499 with no warning and no error line, and a cancel or deadline that is not the caller's keeps 500 or 503", func(t *testing.T) {
+		e := newEnv(t)
+		decision := &fakeDecision{decide: allowAll}
+		rt := e.servedRuntime(t, decision)
+		orders := orderEntity(t, false)
+		e.insert(t, "INSERT INTO app.orders (tenant_id, id, total) VALUES ('t1', 'o1', 4711)")
+		getOrder := mustQuery(t, "get-order", orders)
+		// before runs in the fill before its read, with the context of the fill and the cancel of the request; an error
+		// of it is the fill's error.
+		var before func(ctx context.Context, cancel func()) error
+		h, err := Serve(rt, HTTP[string, Order, noProbe]{
+			Query:  getOrder,
+			Bind:   headerBind(getOrder),
+			Decode: func(*http.Request, Cursor) (string, error) { return "o1", nil },
+			Fill: func(ctx context.Context, id string, h *Handle[noProbe]) (Order, error) {
+				if before != nil {
+					if err := before(ctx, requestCancel); err != nil {
+						return Order{}, err
+					}
+				}
+				repo, err := Repo(h, orders)
+				if err != nil {
+					return Order{}, err
+				}
+				o, err := repo.Get(ctx, id)
+				if err != nil {
+					return Order{}, err
+				}
+				return o.Value(), nil
+			},
+			Encode: func(o Order, _ string) ([]byte, error) { return json.Marshal(map[string]any{"id": o.ID}) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var logged bytes.Buffer
+		saved, savedUndecided, savedFill := slog.Default(), undecidedLog, fillLog
+		now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		undecidedLog, fillLog = authz.NewCauseLog(clock), authz.NewCauseLog(clock)
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(saved); undecidedLog, fillLog = savedUndecided, savedFill })
+
+		cancelProvider := func(code codes.Code) func(ctx context.Context) error {
+			return func(ctx context.Context) error { return providerError(status.Error(code, "the call ended")) }
+		}
+		// goneProvider is a provider call that the caller leaves: the request is cancelled while the call runs, and
+		// the call ends with the error of the provider for code.
+		goneProvider := func(code codes.Code) func(ctx context.Context) error {
+			return func(ctx context.Context) error {
+				requestCancel()
+				<-ctx.Done()
+				return providerError(status.Error(code, "the call ended"))
+			}
+		}
+		for _, c := range []struct {
+			name       string
+			hook       func(ctx context.Context) error
+			before     func(ctx context.Context, cancel func()) error
+			status     int
+			retryAfter bool
+			line       string // the WARN or ERROR line that the case writes, empty for none
+			cause      string
+		}{
+			{name: "a provider call that the caller left", hook: goneProvider(codes.Canceled), status: StatusClientClosedRequest},
+			{name: "a statement that the caller left", before: func(_ context.Context, cancel func()) error { cancel(); return nil },
+				status: StatusClientClosedRequest},
+			{name: "a fill that returns the cancel of the caller", before: func(ctx context.Context, cancel func()) error {
+				cancel()
+				return fmt.Errorf("fill: %w", ctx.Err())
+			}, status: StatusClientClosedRequest},
+			{name: "a provider call cancelled while the caller waits", hook: cancelProvider(codes.Canceled),
+				status: http.StatusInternalServerError, line: "level=WARN", cause: authz.CauseCanceled},
+			{name: "a provider call past its deadline", hook: cancelProvider(codes.DeadlineExceeded),
+				status: http.StatusServiceUnavailable, retryAfter: true, line: "level=WARN", cause: authz.CauseDeadline},
+			{name: "a provider that does not answer after the caller left", hook: goneProvider(codes.Unavailable),
+				status: http.StatusServiceUnavailable, retryAfter: true, line: "level=WARN", cause: authz.CauseUnavailable},
+			{name: "a provider that refuses the call after the caller left", hook: goneProvider(codes.PermissionDenied),
+				status: http.StatusInternalServerError, line: "level=WARN", cause: authz.CauseProvider},
+			{name: "a fill that returns a cancel of its own while the caller waits", before: func(context.Context, func()) error {
+				return fmt.Errorf("fill: %w", context.Canceled)
+			}, status: http.StatusInternalServerError, line: "level=ERROR", cause: fillCauseCanceled},
+			{name: "a fill past a deadline after the caller left", before: func(_ context.Context, cancel func()) error {
+				cancel()
+				return fmt.Errorf("fill: %w", context.DeadlineExceeded)
+			}, status: http.StatusInternalServerError, line: "level=ERROR", cause: fillCauseDeadline},
+		} {
+			now = now.Add(authz.LogEvery)
+			logged.Reset()
+			decision.mu.Lock()
+			decision.hook = c.hook
+			decision.mu.Unlock()
+			before = c.before
+			ctx, cancel := context.WithCancel(context.Background())
+			requestCancel = cancel
+			r := httptest.NewRequest(http.MethodGet, "/order", nil).WithContext(ctx)
+			r.Header.Set("X-Tenant", "t1")
+			r.Header.Set("X-Subject", "user:u-7")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			cancel()
+			if w.Code != c.status || (w.Header().Get("Retry-After") != "") != c.retryAfter {
+				t.Fatalf("%s: answered %d with Retry-After %q, want %d (Retry-After %v)", c.name, w.Code, w.Header().Get("Retry-After"), c.status, c.retryAfter)
+			}
+			if strings.Contains(w.Body.String(), "the call ended") {
+				t.Fatalf("%s: the answer holds the provider text: %s", c.name, w.Body)
+			}
+			text := logged.String()
+			switch {
+			case c.line == "":
+				if strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR") ||
+					!strings.Contains(text, "level=DEBUG") || !strings.Contains(text, CallerGoneEvent) {
+					t.Fatalf("%s: the log holds %q, want only the DEBUG line %s", c.name, text, CallerGoneEvent)
+				}
+				var p map[string]any
+				if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil || p["status"] != float64(StatusClientClosedRequest) || p["code"] != ErrorCodeClientClosed {
+					t.Fatalf("%s: the problem is %s, want status 499 and the code %s", c.name, w.Body, ErrorCodeClientClosed)
+				}
+			default:
+				if !strings.Contains(text, c.line) || !strings.Contains(text, "cause="+c.cause) || strings.Contains(text, CallerGoneEvent) {
+					t.Fatalf("%s: the log holds %q, want a %s line with the cause %s and no %s line", c.name, text, c.line, c.cause, CallerGoneEvent)
+				}
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP11-LC17-T04 Only a cancel of a caller that went away maps to 499 and to Canceled over gRPC", func(t *testing.T) {
+		live := context.Background()
+		gone, cancel := context.WithCancel(context.Background())
+		cancel()
+		expired, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+		defer stop()
+		canceled := fmt.Errorf("query: read order: %w", context.Canceled)
+		for _, c := range []struct {
+			name   string
+			ctx    context.Context
+			err    error
+			status int
+			code   codes.Code
+		}{
+			{"a statement that the caller left", gone, canceled, StatusClientClosedRequest, codes.Canceled},
+			{"a read whose provider call the caller left", gone, &undecidedError{canceled: true, quiet: true}, StatusClientClosedRequest, codes.Canceled},
+			{"a read whose provider call was cancelled and that warned", gone, &undecidedError{canceled: true}, StatusClientClosedRequest, codes.Canceled},
+			{"a statement cancelled while the caller waits", live, canceled, http.StatusInternalServerError, codes.Internal},
+			{"a provider call cancelled while the caller waits", live, &undecidedError{canceled: true}, http.StatusInternalServerError, codes.Internal},
+			{"a cancel after the deadline of the request", expired, canceled, http.StatusInternalServerError, codes.Internal},
+			{"a deadline after the caller left", gone, fmt.Errorf("query: %w", context.DeadlineExceeded), http.StatusInternalServerError, codes.Internal},
+			{"a cancel and a deadline after the caller left", gone, errors.Join(context.Canceled, context.DeadlineExceeded), http.StatusInternalServerError, codes.Internal},
+			{"a refused provider after the caller left", gone, &undecidedError{}, http.StatusInternalServerError, codes.Internal},
+			{"a transient read after the caller left", gone, &undecidedError{transient: true}, http.StatusServiceUnavailable, codes.Unavailable},
+			{"another error after the caller left", gone, fmt.Errorf("query: read: %w", sqlState("42703")), http.StatusInternalServerError, codes.Internal},
+			{"a missing row after the caller left", gone, errors.Join(ErrNotFound, context.Canceled), http.StatusNotFound, codes.NotFound},
+		} {
+			if got, _ := answerOf(c.ctx, c.err, nil); got != c.status {
+				t.Errorf("%s: answered %d, want %d", c.name, got, c.status)
+			}
+			if got := status.Code(rpcError(c.ctx, c.err, nil)); got != c.code {
+				t.Errorf("%s: over gRPC answered %v, want %v", c.name, got, c.code)
+			}
+		}
+		// A declared refusal keeps its own answer after the caller left.
+		declared := NewRefusal("get-order", "order_unknown", http.StatusNotFound, "order.unknown")
+		if got, code := answerOf(gone, errors.Join(declared, context.Canceled), Lookup(declared)); got != http.StatusNotFound || code != "order.unknown" {
+			t.Errorf("a declared refusal after the caller left answered %d %q, want 404 order.unknown", got, code)
+		}
+		if got := status.Convert(rpcError(gone, canceled, nil)); got.Message() != ErrorCodeClientClosed {
+			t.Errorf("the gRPC answer of a caller that went away has the message %q, want %s", got.Message(), ErrorCodeClientClosed)
+		}
+		w := httptest.NewRecorder()
+		(*Runtime)(nil).writeCodedProblem(w, StatusClientClosedRequest, ErrorCodeClientClosed)
+		if w.Code != StatusClientClosedRequest || w.Header().Get("Retry-After") != "" || !strings.Contains(w.Body.String(), "the client closed the request") {
+			t.Errorf("the problem of 499 is %d %v %s, want 499 with its title and no Retry-After", w.Code, w.Header(), w.Body)
+		}
+	})
+}
+
+// requestCancel cancels the request of the running case of TestCallerGone.
+var requestCancel context.CancelFunc = func() {}
