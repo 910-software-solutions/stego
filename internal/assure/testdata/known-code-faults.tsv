@@ -12,25 +12,6 @@
 # the rule tests are skipped. When you fix a fault, remove its line in the same commit. Do not add a fault: fix it.
 # One fault per line, sorted, each fault once: the rule, the key, the file or package, and the reason, with a tab
 # between them.
-ST-STD-CODE-R02	ST-BLD-EN01-DM	internal/appbuild/dependencies.go	ST-BLD-EN01-DM names appbuild.moduleFiles, which the file does not declare
-ST-STD-CODE-R02	ST-BLD-EN01-TB	internal/appbuild/dependencies.go	ST-BLD-EN01-TB is titled "go.mod", which is not an identifier of package appbuild
-ST-STD-CODE-R02	ST-BLD-EN02-TB	internal/appbuild/download.go	ST-BLD-EN02-TB is titled "module-cache.json", which is not an identifier of package appbuild
-ST-STD-CODE-R02	ST-BLD-EN04-TB	internal/appbuild/build.go	ST-BLD-EN04-TB is titled "result/build.json", which is not an identifier of package appbuild
-ST-STD-CODE-R02	ST-BLD-EN06-TB	internal/appbuild/image.go	ST-BLD-EN06-TB is titled "image.json", which is not an identifier of package appbuild
-ST-STD-CODE-R02	ST-BLD-SP01-PR	internal/appbuild/verify.go	ST-BLD-SP01-PR names appbuild.trustedRecord, which the file does not declare
-ST-STD-CODE-R02	ST-DECL-EN01-TB	internal/parser/parser.go	ST-DECL-EN01-TB is titled "service.yaml", which is not an identifier of package parser
-ST-STD-CODE-R02	ST-GEN-EN01-TB	internal/compiler/state.go	ST-GEN-EN01-TB is titled ".stego/state.yaml", which is not an identifier of package compiler
-ST-STD-CODE-R02	ST-GEN-EN03-DM	internal/compiler/state.go	ST-GEN-EN03-DM is titled "AppliedState.Files", which is not an identifier of package compiler
-ST-STD-CODE-R02	ST-GEN-EN05-TB	internal/compiler/transaction.go	ST-GEN-EN05-TB is titled ".stego/transaction.yaml", which is not an identifier of package compiler
-ST-STD-CODE-R02	ST-SUP-CMD10-H	internal/registry/registry.go	ST-SUP-CMD10-H is titled "Registry.checkSlots", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-EN01-TB	internal/registry/registry.go	ST-SUP-EN01-TB is titled "registry/", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-EN02-TB	internal/registry/registry.go	ST-SUP-EN02-TB is titled "output_namespace", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-EN03-TB	internal/registry/registry.go	ST-SUP-EN03-TB is titled "archetype.yaml", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-EN05-TB	internal/registry/registry.go	ST-SUP-EN05-TB is titled "mixin.yaml", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-EN08-TB	internal/registry/registry.go	ST-SUP-EN08-TB is titled "slots/<slot>.proto", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-EN09-TB	internal/registry/registry.go	ST-SUP-EN09-TB is titled "component.yaml", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-REPO02	internal/registry/registry.go	ST-SUP-REPO02 is titled "Registry.Archetype", which is not an identifier of package registry
-ST-STD-CODE-R02	ST-SUP-REPO04	internal/registry/registry.go	ST-SUP-REPO04 is titled "Registry.checkSlots", which is not an identifier of package registry
 ST-STD-CODE-R03	internal/generator/browserbackend imports internal/compiler	internal/generator/browserbackend	the package imports internal/compiler against the domain order: Supplying (ST-SUP) may not import Generating (ST-GEN)
 ST-STD-CODE-R04	cmd/stego/allocation_test.go	cmd/stego/allocation_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	cmd/stego/recover_test.go	cmd/stego/recover_test.go	the test file names no test record's ID in a test or subtest name
