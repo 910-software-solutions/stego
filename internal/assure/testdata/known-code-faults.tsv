@@ -45,11 +45,7 @@ ST-STD-CODE-R04	examples/user-management/fills/org-provisioner/provisioner_test.
 ST-STD-CODE-R04	examples/user-management/fills/rbac-policy/policy_test.go	examples/user-management/fills/rbac-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	examples/user-management/fills/send-welcome/welcome_test.go	examples/user-management/fills/send-welcome/welcome_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/appbuild/state_test.go	internal/appbuild/state_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/buildidentity/runtime_test.go	internal/buildidentity/runtime_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/gen/gen_test.go	internal/gen/gen_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/gen/go_models_test.go	internal/gen/go_models_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/gen/go_namespace_test.go	internal/gen/go_namespace_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/gen/http_routes_test.go	internal/gen/http_routes_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/browserbackend/testdata/fixture_test.go	internal/generator/browserbackend/testdata/fixture_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/browseridentity/identity_test.go	internal/generator/browseridentity/identity_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/controller/testdata/admission_test.go	internal/generator/controller/testdata/admission_test.go	the test file names no test record's ID in a test or subtest name
@@ -57,7 +53,6 @@ ST-STD-CODE-R04	internal/generator/controller/testdata/helper_telemetry_test.go	
 ST-STD-CODE-R04	internal/generator/gosdk/nullable_test.go	internal/generator/gosdk/nullable_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/grpcapplication/overlay_test.go	internal/generator/grpcapplication/overlay_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/grpcapplication/process_test.go	internal/generator/grpcapplication/process_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/generator/healthcheck/generator_test.go	internal/generator/healthcheck/generator_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/httpclient/local_test.go	internal/generator/httpclient/local_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/httpclient/testdata/local_test.go	internal/generator/httpclient/testdata/local_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/httpclient/testdata/options_test.go	internal/generator/httpclient/testdata/options_test.go	the test file names no test record's ID in a test or subtest name
@@ -77,7 +72,6 @@ ST-STD-CODE-R04	internal/generator/kubernetesservice/external_test.go	internal/g
 ST-STD-CODE-R04	internal/generator/kubernetesservice/optional_external_test.go	internal/generator/kubernetesservice/optional_external_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/oteltracing/testdata/controller_trace_test.go	internal/generator/oteltracing/testdata/controller_trace_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/oteltracing/testdata/outbox_test.go	internal/generator/oteltracing/testdata/outbox_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/generator/rhssoauth/runtime_test.go	internal/generator/rhssoauth/runtime_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/openapicontract/enums_test.go	internal/openapicontract/enums_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/openapicontract/go_test.go	internal/openapicontract/go_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/openapicontract/models_test.go	internal/openapicontract/models_test.go	the test file names no test record's ID in a test or subtest name
@@ -88,8 +82,6 @@ ST-STD-CODE-R04	internal/responsemapping/json_strings_test.go	internal/responsem
 ST-STD-CODE-R04	internal/slot/generate_test.go	internal/slot/generate_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/slot/operators_test.go	internal/slot/operators_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/slot/proto_test.go	internal/slot/proto_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/types/conditions_test.go	internal/types/conditions_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/types/types_test.go	internal/types/types_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	scripts/test_allocation_account_identity.py	scripts/test_allocation_account_identity.py	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	scripts/test_allocation_control_identity.py	scripts/test_allocation_control_identity.py	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	scripts/test_allocation_pods.py	scripts/test_allocation_pods.py	the test file names no test record's ID in a test or subtest name
