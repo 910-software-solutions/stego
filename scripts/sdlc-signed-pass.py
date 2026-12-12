@@ -3,19 +3,20 @@
 
 Usage: sdlc-signed-pass.py verdict --report <file>
 
-The checks themselves are Cockpit's shared verifier, vendored unchanged in scripts/sdlc/ (VENDORED.md names its
-source and digests): the signed-pass workflow runs scripts/sdlc/verify_signed_pass.py, and the nightly runs
-scripts/sdlc/first_parent_drift.py. This file only asks the same verifier, with its own fetch (https only, no
-redirect, headers unredirected, at most 8 MiB), whether the tree of HEAD in the current folder (the nightly's checkout
-of main, which is trusted) has a valid signed pass, and writes the answer as JSON for sdlc-nightly.py compare:
-{"repo", "tree", "signed_pass", "attestation": {"id", "scope", "signer", "agent", "work_items", "finished_at"} or null,
-"problems"}. The pinned keys come only from the file SDLC_PINNED_SIGNERS_FILE names. It needs SDLC_REPO, SDLC_COCKPIT
-and the job's ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN. Like the verifier's own main, before any
-token request or network call it exits 2 when a variable that finds code, config or trust, or the temp dir, leads into
-the runners' shared /cache mount (the verifier's env_guard), or when SDLC_COCKPIT is unset or is not the pinned
-tracker (the verifier's cockpit_url: its sha256 must be the vendored COCKPIT_SHA256). Every failure to verify is "no
-signed pass" with the reason (exit 0, the verdict is written); it exits 2 when it was called wrongly or cannot write
-the verdict, and never prints a token.
+The checks themselves are Cockpit's shared verifier, vendored unchanged in scripts/sdlc/ (VENDORED.md names its source
+and digests): the nightly runs scripts/sdlc/first_parent_drift.py and this file. No workflow runs verify_signed_pass.py
+on a pull request: Conveyor's batch run checks each batch's signed pass before it lands (.github/queue.yml,
+work_items.trust: signed_pass). This file only asks the same verifier, with its own fetch (https only, no redirect,
+headers unredirected, at most 8 MiB), whether the tree of HEAD in the current folder (the nightly's checkout of main,
+which is trusted) has a valid signed pass, and writes the answer as JSON for sdlc-nightly.py compare: {"repo", "tree",
+"signed_pass", "attestation": {"id", "scope", "signer", "agent", "work_items", "finished_at"} or null, "problems"}. The
+pinned keys come only from the file SDLC_PINNED_SIGNERS_FILE names. It needs SDLC_REPO, SDLC_COCKPIT and the job's
+ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN. Like the verifier's own main, before any token request
+or network call it exits 2 when a variable that finds code, config or trust, or the temp dir, leads into the runners'
+shared /cache mount (the verifier's env_guard), or when SDLC_COCKPIT is unset or is not the pinned tracker (the
+verifier's cockpit_url: its sha256 must be the vendored COCKPIT_SHA256). Every failure to verify is "no signed pass"
+with the reason (exit 0, the verdict is written); it exits 2 when it was called wrongly or cannot write the verdict, and
+never prints a token.
 """
 
 import importlib.util

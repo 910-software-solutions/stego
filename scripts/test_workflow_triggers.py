@@ -243,11 +243,12 @@ class PushBranches(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R08-T03 a push trigger runs only for main or for tags: push without branches is a problem"):
             self.assertEqual(self.push("    paths: ['**']\n"), ["w.yml: push needs branches: [main] (or tags only)"])
 
-    def test_push_to_main_without_pull_request_is_a_problem(self):
-        with self.subTest("ST-ASR-UC02-R08-T03 a push trigger runs only for main or for tags: push to main without pull request is a problem"):
+    def test_push_to_main_without_pull_request_passes(self):
+        # A pull request is no gate: Conveyor's batch run is (Request 01a26b85, "one safety net").
+        with self.subTest("ST-ASR-UC02-R08-T03 a push trigger runs only for main or for tags: push to main without pull request passes"):
             text = GOOD.replace("  pull_request:\n    " + TYPES + "\n", "")
-            self.assertEqual(problems(text), [
-                "w.yml: push to main without a pull_request trigger: its checks do not run on a ready pull request"])
+            self.assertNotIn("pull_request:", text)
+            self.assertEqual(problems(text), [])
 
 
 class Guard(unittest.TestCase):
@@ -349,22 +350,20 @@ class Guard(unittest.TestCase):
             self.assertEqual(problems(text), [UNGUARDED])
 
 
-TARGET_TYPES = "types: [opened, synchronize, reopened, ready_for_review, edited]"
-DRAFT_STEP = """      - name: A draft has no signed pass
-        if: github.event.pull_request.draft
-        run: |
-          echo "::error::draft"
-          exit 1
-"""
-TARGET = f"""name: gate
+TARGET = """name: gate
 on:
   pull_request_target:
-    {TARGET_TYPES}
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 jobs:
   signed-pass:
     runs-on: ubuntu-24.04
     steps:
-{DRAFT_STEP}      - run: true
+      - name: A draft has no signed pass
+        if: github.event.pull_request.draft
+        run: |
+          echo "::error::draft"
+          exit 1
+      - run: true
 """
 
 
@@ -376,41 +375,22 @@ def problems_as(name, text):
 
 
 class PullRequestTarget(unittest.TestCase):
-    """Security amendment A1 and review sec-109 (M1, L4): only the signed-pass gate may run on pull_request_target,
-    reruns when its base changes, and fails a draft instead of skipping it."""
+    """pull_request_target runs with the base's secrets and write access, and no file may use it: the signed-pass
+    gate that once did (sdlc-signed-pass.yml) is gone, since Conveyor's batch run checks the signed pass of each
+    batch before it lands (Request 01a26b85, "one safety net")."""
 
-    def test_signed_pass_gate_may_use_pull_request_target(self):
-        with self.subTest("ST-ASR-UC02-R08-T07 pull_request_target is allowed only for the signed-pass gate, alone,"
-                          " rerun on edited, failing a draft: the gate passes"):
-            self.assertEqual(problems_as("sdlc-signed-pass.yml", TARGET), [])
-
-    def test_other_files_and_loose_forms_are_refused(self):
-        with self.subTest("ST-ASR-UC02-R08-T07 pull_request_target is allowed only for the signed-pass gate, alone,"
-                          " rerun on edited, failing a draft: other files, triggers, types, skips and draft steps are"
-                          " refused"):
-            self.assertEqual(problems_as("other.yml", TARGET), [
-                "other.yml: trigger pull_request_target is not allowed (allowed: push, pull_request, workflow_dispatch,"
-                " schedule, workflow_call)"])
-            name = "sdlc-signed-pass.yml"
-            mixed = TARGET.replace("on:\n", "on:\n  workflow_dispatch:\n")
-            self.assertEqual(problems_as(name, mixed), [f"{name}: pull_request_target must be the only trigger"])
-            for types in ["types: [opened, synchronize, reopened, ready_for_review]", "types: [opened, synchronize]"]:
-                self.assertEqual(problems_as(name, TARGET.replace(TARGET_TYPES, types)), [
-                    f"{name}: pull_request_target needs types: [opened, synchronize, reopened, ready_for_review,"
-                    " edited]"])
-            for condition in ["github.event.pull_request.draft == false", "always()", "true"]:
-                text = TARGET.replace("    runs-on:", f"    if: {condition}\n    runs-on:")
-                self.assertEqual(problems_as(name, text), [
-                    f"{name}: job signed-pass has an if:, and a skipped job counts as a passing check"])
-            draft = [f"{name}: job signed-pass must fail a draft: its first step needs if:"
-                     " github.event.pull_request.draft and a run that ends with exit 1"]
-            for step in [DRAFT_STEP.replace("exit 1", "exit 0"),
-                         DRAFT_STEP.replace("if: github.event.pull_request.draft", "if: false"),
-                         DRAFT_STEP.replace("        if: github.event.pull_request.draft\n", ""),
-                         ""]:
-                self.assertEqual(problems_as(name, TARGET.replace(DRAFT_STEP, step)), draft, step)
-            moved = TARGET.replace(DRAFT_STEP + "      - run: true\n", "      - run: true\n" + DRAFT_STEP)
-            self.assertEqual(problems_as(name, moved), draft)
+    def test_pull_request_target_is_refused_in_every_file(self):
+        with self.subTest("ST-ASR-UC02-R08-T07 pull_request_target is allowed in no workflow, also under the name of"
+                          " the former signed-pass gate"):
+            self.assertFalse(hasattr(triggers, "PULL_REQUEST_TARGET"))
+            refused = (": trigger pull_request_target is not allowed (allowed: push, pull_request, workflow_dispatch,"
+                       " schedule, workflow_call)")
+            for name in ["sdlc-signed-pass.yml", "other.yml"]:
+                self.assertEqual(problems_as(name, TARGET), [name + refused], name)
+                mixed = TARGET.replace("on:\n", "on:\n  workflow_dispatch:\n")
+                self.assertEqual(problems_as(name, mixed), [name + refused], name)
+            folder = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+            self.assertFalse((folder / "sdlc-signed-pass.yml").exists())
 
 
 
@@ -434,8 +414,7 @@ class BatchPush(unittest.TestCase):
                           " alone"):
             name = "batch-test.yml"
             self.assertEqual(problems_as(name, BATCH), [])
-            self.assertEqual(problems_as("other.yml", BATCH), ["other.yml: push needs branches: [main] (or tags only)",
-                             "other.yml: push to main without a pull_request trigger: its checks do not run on a ready pull request"])
+            self.assertEqual(problems_as("other.yml", BATCH), ["other.yml: push needs branches: [main] (or tags only)"])
             only = f"{name}: a push to conveyor/batch-* must be the only trigger, with branches only"
             self.assertEqual(problems_as(name, BATCH.replace("on:\n", "on:\n  workflow_dispatch:\n")), [only])
             self.assertEqual(problems_as(name, BATCH.replace("    branches: ['conveyor/batch-*']\n",

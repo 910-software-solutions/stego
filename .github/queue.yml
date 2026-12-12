@@ -27,7 +27,7 @@ batch:
 # No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
 
 # checks.heavy: under trust: signed_pass, Verify batch waits for these on the batch head. batch-test runs on every
-# conveyor/batch-* push; checks.yml's compiler runs only on main and pull requests, so it never shows on a batch head
+# conveyor/batch-* push; checks.yml's compiler runs only on main (and by hand), so it never shows on a batch head
 # (agent-bridge batch 402 held the same way on a check that never ran there). Main's tip is proven by the batch that
 # landed it (the same tree); batch-test stays on conveyor/batch-* only (scripts/check-workflow-triggers.py).
 checks:

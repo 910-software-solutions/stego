@@ -2,7 +2,8 @@
 """Check STEGO's signed-pass check (ST-ASR-UC02-R10) and the nightly first-parent check (ST-ASR-UC02-R11): Cockpit's
 shared verifier, vendored unchanged in scripts/sdlc/ and run as the workflows run it, against a local stand-in of
 GitHub's API, GitHub's OIDC token endpoint and Cockpit, with throwaway ed25519 keys made by openssl; the upstream
-tests on the vendored copies; scripts/sdlc-signed-pass.py verdict; and the shape and steps of the workflows."""
+tests on the vendored copies; scripts/sdlc-signed-pass.py verdict; the nightly workflow's steps; and the queue
+policy under which Conveyor's batch run checks each batch's signed pass before it lands."""
 
 import base64
 import contextlib
@@ -436,61 +437,42 @@ class SignerOfWhereChecksRan(unittest.TestCase):
                 self.assertEqual(gate(keys, [batch_pass], settings=workspace)[0], 0)
 
 
-PINNED = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
-
-
-def workflow():
-    return yaml.safe_load((ROOT / ".github/workflows/sdlc-signed-pass.yml").read_text(encoding="utf-8"))
-
-
-def step(name):
-    return next(s for s in workflow()["jobs"]["signed-pass"]["steps"] if s.get("name") == name)
-
-
-def run_step(name, folder, environ):
-    env = {"PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"]), **GIT_ENV, **environ}
-    return subprocess.run(["bash", "-e", "-c", step(name)["run"]], cwd=folder, env=env, capture_output=True,
-                          text=True, timeout=120)
+PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+NIGHTLY = ".github/workflows/sdlc-nightly.yml"
 
 
 class Workflow(unittest.TestCase):
-    def test_signed_pass_workflow_shape(self):
-        with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
-                          " OIDC token and no secret"):
-            text = (ROOT / ".github/workflows/sdlc-signed-pass.yml").read_text(encoding="utf-8")
-            flow = workflow()
-            self.assertEqual(flow[True], {"pull_request_target": {"types": [
-                "opened", "synchronize", "reopened", "ready_for_review", "edited"]}})
-            self.assertEqual(flow["permissions"], {"contents": "read"})
-            self.assertEqual(list(flow["jobs"]), ["signed-pass"])
-            job = flow["jobs"]["signed-pass"]
-            self.assertEqual(job["name"], "signed-pass")
-            self.assertNotIn("if", job)
-            self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
+    def test_batch_run_checks_the_signed_pass(self):
+        with self.subTest("ST-ASR-UC02-R10-T08 Conveyor's batch run checks the signed pass before a batch lands, and"
+                          " the nightly runs the vendored verifier with an OIDC token and no secret"):
+            # A change merges only through Conveyor's queue, and the queue lands a batch only on a signed pass of its
+            # tree that verifies against the pinned keys, and on batch-test (Request 01a26b85, "one safety net").
+            queue = yaml.safe_load((ROOT / ".github/queue.yml").read_text(encoding="utf-8"))
+            self.assertEqual(queue["source"], "work_items")
+            self.assertEqual(queue["work_items"]["trust"], "signed_pass")
+            self.assertEqual(queue["checks"]["heavy"], ["batch-test"])
+            self.assertFalse(queue.get("dry_run"))
+            # No workflow runs on pull_request_target: the signed-pass workflow that did is gone.
+            self.assertFalse((ROOT / ".github/workflows/sdlc-signed-pass.yml").exists())
+            for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+                self.assertNotIn("pull_request_target", path.read_text(encoding="utf-8"), path.name)
+            text = (ROOT / NIGHTLY).read_text(encoding="utf-8")
             self.assertNotIn("secrets.", text)
-            self.assertIn("NOT YET A REQUIRED CHECK", text)
-            checkouts = [s for s in job["steps"] if "uses" in s]
-            for s in checkouts:
-                self.assertRegex(s["uses"], PINNED)
-                self.assertEqual(s["with"]["persist-credentials"], False)
-            self.assertEqual(checkouts[0]["with"]["ref"], "${{ github.event.repository.default_branch }}")
-            self.assertEqual(checkouts[0]["with"]["path"], "trusted")
-            self.assertEqual(checkouts[1]["with"]["ref"], "${{ github.event.pull_request.head.sha }}")
-            self.assertEqual(checkouts[1]["with"]["sparse-checkout"], "sdlc.yaml")
-            run = "\n".join(str(s.get("run", "")) for s in job["steps"])
-            self.assertEqual(re.findall(r"/usr/bin/python3 -I (\S+)", run), ["trusted/scripts/sdlc/verify_signed_pass.py",
-                                                                    "trusted/scripts/check-work-item-ids.py"])
-            verify = step("Verify the signed pass of the head's tree against the pinned keys")
-            self.assertEqual(verify["env"]["SDLC_PINNED_SIGNERS_FILE"], "trusted/scripts/sdlc/signers.pinned.json")
-            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml"]:
-                self.assertNotIn("SDLC_PINNED_SIGNERS:", (ROOT / ".github/workflows" / name).read_text())
-            self.assertEqual(verify["env"]["SDLC_SHA"], "${{ github.event.pull_request.head.sha }}")
+            self.assertNotIn("SDLC_PINNED_SIGNERS:", text)
+            flow = yaml.safe_load(text)
+            for job in flow["jobs"].values():
+                for each in job["steps"]:
+                    if "uses" in each:
+                        self.assertRegex(each["uses"], PINNED_ACTION)
+                    if "SDLC_PINNED_SIGNERS_FILE" in each.get("env", {}):
+                        self.assertEqual(each["env"]["SDLC_PINNED_SIGNERS_FILE"], "scripts/sdlc/signers.pinned.json")
 
     def test_every_python_step_runs_the_system_python_isolated(self):
-        with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
-                          " OIDC token and no secret: every Python step calls /usr/bin/python3 -I"):
+        with self.subTest("ST-ASR-UC02-R10-T08 Conveyor's batch run checks the signed pass before a batch lands, and"
+                          " the nightly runs the vendored verifier with an OIDC token and no secret: every Python step"
+                          " calls /usr/bin/python3 -I"):
             calls = 0
-            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml"]:
+            for name in ["sdlc-nightly.yml"]:
                 flow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
                 for job in flow["jobs"].values():
                     for each in job["steps"]:
@@ -499,7 +481,7 @@ class Workflow(unittest.TestCase):
                             self.assertEqual((found.group(1), (found.group(2) or "").strip()), ("/usr/bin/", "-I"),
                                              f"{name}: {run}")
                             calls += 1
-            self.assertEqual(calls, 7)
+            self.assertEqual(calls, 5)
             # No workflow publishes the settings, and every job runs on a GitHub-hosted runner, none on a
             # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
             self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())
@@ -520,8 +502,9 @@ class Workflow(unittest.TestCase):
                         self.assertIn(job["runs-on"], ["ubuntu-24.04", "ubuntu-latest"], where)
 
     def test_vendored_verifier_is_unchanged(self):
-        with self.subTest("ST-ASR-UC02-R10-T08 the signed-pass workflow runs the default branch's verifier with an"
-                          " OIDC token and no secret: the vendored files match their recorded digests"):
+        with self.subTest("ST-ASR-UC02-R10-T08 Conveyor's batch run checks the signed pass before a batch lands, and"
+                          " the nightly runs the vendored verifier with an OIDC token and no secret: the vendored files"
+                          " match their recorded digests"):
             vendored = (VENDORED / "VENDORED.md").read_text(encoding="utf-8")
             names = sorted(p.name for p in VENDORED.iterdir() if p.is_file() and p.name != "VENDORED.md")
             self.assertEqual(names, ["first_parent_drift.py", "first_parent_drift_test.py", "signers.pinned.json",
@@ -529,55 +512,6 @@ class Workflow(unittest.TestCase):
             for name in names:
                 digest = hashlib.sha256((VENDORED / name).read_bytes()).hexdigest()
                 self.assertIn(f"| `{name}` | `{digest}` |", vendored, name)
-
-
-class OnlyTheDefaultBranchDecides(unittest.TestCase):
-    def test_base_and_head_cannot_change_the_gate(self):
-        with self.subTest("ST-ASR-UC02-R10-T12 a change to the verifier or the pinned keys, in the head or in another"
-                          " base branch, has no effect on the gate"):
-            with tempfile.TemporaryDirectory() as folder:
-                folder = Path(folder)
-                guard = "Only a pull request into the default branch is gated"
-                result = run_step(guard, folder, {"BASE_REF": "evil", "DEFAULT_BRANCH": "main"})
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("goes into evil, not main", result.stdout)
-                self.assertEqual(run_step(guard, folder, {"BASE_REF": "main", "DEFAULT_BRANCH": "main"}).returncode, 0)
-                trusted = folder / "trusted"
-                (trusted / "scripts").mkdir(parents=True)
-                subprocess.run(["cp", "-r", str(ROOT / "scripts" / "sdlc"), str(trusted / "scripts")], check=True)
-                # The head (and any other branch) replaces the verifier with one that passes everything and pins a
-                # key of its own. The default branch's pinned list is the vendored one: empty until keys exist.
-                change = folder / "change"
-                (change / "scripts" / "sdlc").mkdir(parents=True)
-                (change / "scripts" / "sdlc" / "verify_signed_pass.py").write_text("import sys\nsys.exit(0)\n")
-                own = Keys(folder / "change")
-                own.key(version=9)
-                (change / "scripts" / "sdlc" / "signers.pinned.json").write_text(json.dumps({"keys": own.pinned}))
-                subprocess.run(["git", "init", "-q", str(trusted)], check=True, env={**os.environ, **GIT_ENV})
-                subprocess.run(["git", "-C", str(trusted), "commit", "-q", "--allow-empty", "-m", "main"],
-                               check=True, env={**os.environ, **GIT_ENV})
-                verify = "Verify the signed pass of the head's tree against the pinned keys"
-                # The real tracker's URL, as the repository variable holds it: the pin passes, and the empty
-                # pinned list ends the run before any request (the post-merge check's expected end).
-                environ = {**step(verify)["env"], "SDLC_COCKPIT": PINNED_COCKPIT, "SDLC_SHA": HEAD, "SDLC_REPO": REPO,
-                           "GITHUB_TOKEN": "t", "DEFAULT_BRANCH": "main",
-                           "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.invalid/?a=1",
-                           "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token", "GITHUB_API_URL": "https://api.invalid"}
-                result = run_step(verify, folder, environ)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("::error::No signed pass: no signer keys are pinned yet", result.stdout)
-                self.assertIn("Verifier and keys: main at", result.stdout)
-
-class DraftFails(unittest.TestCase):
-    def test_draft_run_fails_instead_of_skipping(self):
-        with self.subTest("ST-ASR-UC02-R10-T13 a draft's run fails signed-pass, so it never leaves a pass on its head"):
-            draft = step("A draft has no signed pass")
-            self.assertEqual(draft["if"], "github.event.pull_request.draft")
-            self.assertEqual(workflow()["jobs"]["signed-pass"]["steps"][0]["name"], "A draft has no signed pass")
-            with tempfile.TemporaryDirectory() as folder:
-                result = run_step("A draft has no signed pass", folder, {})
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("::error::A draft pull request fails signed-pass", result.stdout)
 
 
 class UpstreamTests(unittest.TestCase):
@@ -597,7 +531,7 @@ class CockpitAddress(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R10-T16 the Cockpit address comes only from the repository variable, through"
                           " env, and an empty one fails closed"):
             uses = 0
-            for name in ["sdlc-signed-pass.yml", "sdlc-nightly.yml"]:
+            for name in ["sdlc-nightly.yml"]:
                 text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
                 self.assertNotIn("cockpit.jsksell.com", text, name)
                 flow = yaml.safe_load(text)
@@ -609,7 +543,7 @@ class CockpitAddress(unittest.TestCase):
                         if "SDLC_COCKPIT" in each.get("env", {}):
                             self.assertEqual(each["env"]["SDLC_COCKPIT"], "${{ vars.SDLC_COCKPIT }}", name)
                             uses += 1
-            self.assertEqual(uses, 3)
+            self.assertEqual(uses, 2)
             with tempfile.TemporaryDirectory() as folder:
                 keys = Keys(Path(folder))
                 keys.key()

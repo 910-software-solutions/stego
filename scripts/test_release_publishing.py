@@ -656,10 +656,16 @@ class ReleasePublishing(unittest.TestCase):
             # the runs of one pull request share a group, by its number, and only there a newer run cancels the older.
             key = ("${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
                    " || format('run-{0}', github.run_id) }}")
-            for name in ["proof-run.yml", "checks.yml", "runtime-library.yml", "spec.yml"]:
+            for name in ["proof-run.yml", "runtime-library.yml", "spec.yml"]:
                 concurrency = workflow(name)["concurrency"]
                 self.assertEqual(concurrency["group"], "${{ github.workflow }}-" + key, name)
                 self.assertEqual(concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}", name)
+            # checks.yml runs on no pull request (Conveyor's batch run is the gate): each run has the group of its own
+            # run, and none is cancelled.
+            checks = workflow("checks.yml")
+            self.assertEqual(set(checks["on"]), {"workflow_dispatch", "push"})
+            self.assertEqual(checks["concurrency"], {"group": "${{ github.workflow }}-run-${{ github.run_id }}",
+                                                     "cancel-in-progress": False})
             artifact = workflow("compiler-artifact.yml")["concurrency"]
             self.assertEqual(artifact["group"], "compiler-artifact-" + key)
             self.assertIs(artifact["cancel-in-progress"], False)

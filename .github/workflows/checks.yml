@@ -3,12 +3,10 @@ name: Compiler checks
 on:
   workflow_dispatch:
   # Every push to main runs the checks, also one that changes only documents: release qualification needs the
-  # checks run of each commit on main that the release gate passes. A branch gets its checks from its pull
-  # request, so a push to a branch does not run them a second time.
+  # checks run of each commit on main that the release gate passes. A pull request runs none: Conveyor's batch run
+  # (the signed batch Job and batch-test) is the only gate before main (Request 01a26b85, "one safety net").
   push:
     branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
 
 env:
   # CI uses the runner's loopback address for its database fixture.
@@ -18,16 +16,13 @@ permissions:
   contents: read
 
 concurrency:
-  # A push to main and a dispatch each have a group of their own run: release qualification needs the checks run
-  # of each commit on main, so no newer run may replace or cancel it, and no pull request can name the group of a
-  # run that has not started. Only a pull request shares its group, by its number, so a newer push to it cancels
-  # its older run.
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Each run has a group of its own run: release qualification needs the checks run of each commit on main, so no
+  # newer run may replace or cancel it, and no other workflow can name the group of a run that has not started.
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   examples:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: examples (${{ matrix.project }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -38,8 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          # stego plan and apply check a change against the version that runs now (ST-GEN-UC12-R05). For a pull
-          # request, the base is HEAD's first parent, the target branch's tip in the merge ref; depth 2 holds it.
+          # stego plan and apply check a change against the version that runs now (ST-GEN-UC12-R05). For a
+          # dispatch, the base is HEAD's first parent; depth 2 holds it.
           fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -50,11 +45,11 @@ jobs:
             examples/*/go.sum
       - name: Build the current compiler
         run: go build -mod=readonly -trimpath -buildvcs=true -o "$RUNNER_TEMP/stego" ./cmd/stego
-      # For a pull request, the base is HEAD's first parent, the target branch's tip. For a push to main, it is the
-      # commit main pointed at before the push (github.event.before), also after a rebase merge or a push of several
-      # commits; it is fetched by its ID, and the step fails when it cannot be resolved. apply checks against the base
-      # only when this compiler has --base: a compiler from before the base check (ST-GEN-UC12-R05) has no such
-      # flag, and this step then names no base.
+      # For a push to main, the base is the commit main pointed at before the push (github.event.before), also after
+      # a rebase merge or a push of several commits; it is fetched by its ID, and the step fails when it cannot be
+      # resolved. For a dispatch, it is HEAD's first parent. apply checks against the base only when this compiler
+      # has --base: a compiler from before the base check (ST-GEN-UC12-R05) has no such flag, and this step then
+      # names no base.
       - name: Name the base of the change
         env:
           EVENT: ${{ github.event_name }}
@@ -62,8 +57,6 @@ jobs:
         run: |
           set -euo pipefail
           case "$EVENT" in
-            pull_request)
-              base="$(git rev-parse --verify 'HEAD^1^{commit}')" ;;
             push)
               case "$BEFORE" in
                 ''|*[!0-9a-f]*) echo "::error::The push names no previous commit ($BEFORE)."; exit 1 ;;
@@ -133,7 +126,6 @@ jobs:
           go build -mod=readonly -o "$RUNNER_TEMP/example-service" ./out
 
   compiler:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The proof run (proof-run.yml) runs the whole Go suite of every module. It records the outcome of each test
@@ -144,8 +136,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           # The code-standard rule tests (internal/assure, TestOwnTree) compare the list of known faults with the
-          # list at HEAD's first parent: the base branch's tip for a pull request's merge ref, the previous commit
-          # for a push.
+          # list at HEAD's first parent, the previous commit of main.
           fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -181,7 +172,6 @@ jobs:
           done
 
   postgres-provisioning:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -263,7 +253,6 @@ jobs:
           STEGO_TEST_POSTGRES_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
 
   keycloak-provider:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:

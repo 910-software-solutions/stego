@@ -21,18 +21,13 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   skipped job and its if: has no success(), always(), cancelled() or failure() (in any case) that would run it after
   a skipped need. An if: is an expression, or one ${{ }} that is the whole value, with no white space around it;
   string literals do not count as parentheses, operators or }};
-- pull_request_target is allowed only in the files of PULL_REQUEST_TARGET, the signed-pass gate of the work item
-  lifecycle (security amendment A1 of Cockpit's attestation contract, 4 Dec 2026: the gate must run a protected
-  verifier, never the change's, until an org ruleset runs a shared one), as the file's only trigger, with the four
-  types and edited (a change of the pull request's base runs the gate again; security review sec-109, M1). A job of
-  that file is never skipped: it has no if:, since GitHub counts a skipped job as a passing check (sec-109, L4), and
-  its first step is the draft step, if: exactly github.event.pull_request.draft, whose run ends with exit 1, so a
-  draft's run fails;
+- pull_request_target is allowed in no file: the signed-pass gate that once ran on it (sdlc-signed-pass.yml) is
+  gone, since Conveyor's batch run checks the signed pass of each batch before it lands (.github/queue.yml,
+  work_items.trust: signed_pass; Request 01a26b85, "one safety net");
 - a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
   branch starts nothing; branches-ignore is a problem. Only the files of BATCH_PUSH (the batch test) may instead
-  name branches: [conveyor/batch-*], Conveyor's batch branches, as the only trigger, with no other push field;
-- a workflow with a push trigger to main also has a pull_request trigger, so its checks run on a ready pull request
-  before the merge.
+  name branches: [conveyor/batch-*], Conveyor's batch branches, as the only trigger, with no other push field.
+  A push to main needs no pull_request trigger beside it: a pull request is no gate, Conveyor's batch run is.
 
 The check parses each file with PyYAML (python3-yaml) and keeps every key and value as the text of the file, so the
 YAML 1.1 key on stays on and a quoted key reads as the key. It runs no code of the workflows. It prints one line per
@@ -49,14 +44,10 @@ import yaml
 TRIGGERS = ("push", "pull_request", "workflow_dispatch", "schedule", "workflow_call")
 TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
-# Security amendment A1 (Cockpit's attestation contract, 4 Dec 2026): the files that may run on pull_request_target.
-PULL_REQUEST_TARGET = ("sdlc-signed-pass.yml",)
 # The batch test (ST-ASR-UC02-R13; Conveyor's work item mode): the files that may run on a push to Conveyor's batch
 # branches, and the only branch pattern they may name.
 BATCH_PUSH = ("batch-test.yml",)
 BATCH_BRANCHES = ["conveyor/batch-*"]
-TARGET_TYPES = TYPES + ["edited"]
-TARGET_DRAFT = "github.event.pull_request.draft"
 NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
 STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(", re.IGNORECASE)
 CORE_TAGS = {"tag:yaml.org,2002:" + name for name in ("str", "int", "bool", "null", "float", "seq", "map")}
@@ -230,31 +221,6 @@ def triggers_of(on):
     return None
 
 
-def target_problems(path, workflow, triggers):
-    """The problems of a signed-pass gate on pull_request_target (A1, sec-109 M1 and L4)."""
-    problems = []
-    if list(triggers) != ["pull_request_target"]:
-        problems.append(f"{path.name}: pull_request_target must be the only trigger")
-    target = triggers["pull_request_target"]
-    if (target.get("types") if isinstance(target, dict) else None) != TARGET_TYPES:
-        problems.append(f"{path.name}: pull_request_target needs types: [{', '.join(TARGET_TYPES)}]")
-    jobs = workflow.get("jobs")
-    if not isinstance(jobs, dict) or not jobs:
-        return problems + [f"{path.name}: no jobs: block"]
-    for job, body in jobs.items():
-        body = body if isinstance(body, dict) else {}
-        if "if" in body:
-            problems.append(f"{path.name}: job {job} has an if:, and a skipped job counts as a passing check")
-        steps = body.get("steps")
-        first = steps[0] if isinstance(steps, list) and steps and isinstance(steps[0], dict) else {}
-        condition, run = first.get("if"), first.get("run")
-        if not (isinstance(condition, str) and expression(condition) == TARGET_DRAFT and isinstance(run, str)
-                and run.strip().splitlines()[-1:] == ["exit 1"]):
-            problems.append(f"{path.name}: job {job} must fail a draft: its first step needs if: {TARGET_DRAFT}"
-                            " and a run that ends with exit 1")
-    return problems
-
-
 def check(path):
     try:
         workflow = load(path.read_text())
@@ -265,9 +231,7 @@ def check(path):
         return [f"{path.name}: no on: block"]
     problems = []
     for event in triggers:
-        if event == "pull_request_target" and path.name in PULL_REQUEST_TARGET:
-            problems.extend(target_problems(path, workflow, triggers))
-        elif event not in TRIGGERS:
+        if event not in TRIGGERS:
             problems.append(f"{path.name}: trigger {event} is not allowed (allowed: {', '.join(TRIGGERS)})")
     pull = triggers.get("pull_request", False)
     push = triggers.get("push", False)
@@ -284,8 +248,6 @@ def check(path):
             problems.append(f"{path.name}: push branches-ignore is not allowed")
         if not batch and ("branches" in fields or "tags" not in fields) and fields.get("branches") != ["main"]:
             problems.append(f"{path.name}: push needs branches: [main] (or tags only)")
-        if not batch and "branches" in fields and pull is False:
-            problems.append(f"{path.name}: push to main without a pull_request trigger: its checks do not run on a ready pull request")
     if pull is not False:
         jobs = workflow.get("jobs")
         if not isinstance(jobs, dict) or not jobs:

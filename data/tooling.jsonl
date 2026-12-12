@@ -8,7 +8,6 @@
 {"id":"ST-ASR-TOOL08","title":"check-work-item-ids.py","domain_id":"ST-ASR","file":"scripts/check-work-item-ids.py"}
 {"id":"ST-ASR-TOOL09","title":"sdlc-signed-pass.py","domain_id":"ST-ASR","file":"scripts/sdlc-signed-pass.py"}
 {"id":"ST-ASR-TOOL10","title":"sdlc-nightly.py","domain_id":"ST-ASR","file":"scripts/sdlc-nightly.py"}
-{"id":"ST-ASR-TOOL11","title":"sdlc-signed-pass.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-signed-pass.yml"}
 {"id":"ST-ASR-TOOL12","title":"sdlc-nightly.yml","domain_id":"ST-ASR","file":".github/workflows/sdlc-nightly.yml"}
 {"id":"ST-ASR-TOOL13","title":"signers.pinned.json","domain_id":"ST-ASR","file":"scripts/sdlc/signers.pinned.json"}
 {"id":"ST-ASR-TOOL14","title":"verify_signed_pass.py","domain_id":"ST-ASR","file":"scripts/sdlc/verify_signed_pass.py"}

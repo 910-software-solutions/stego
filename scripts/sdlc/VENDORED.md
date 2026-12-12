@@ -27,8 +27,8 @@ Every file in this folder except this one (VENDORED.md) is Cockpit's shared veri
 | `first_parent_drift_test.py` | `31acb4a64b70742cf3dde872bbcc9b7dc2268ecb0477bd24f59fa793127dbbe8` |
 | `signers.pinned.json` | `76ea252cd593201d73e25193be9ed2ef2df24d4ef5273acc5749bf6cce873010` |
 
-`signers.pinned.json` holds no keys yet, so every signed-pass run and every nightly fails closed ("no signer keys are pinned yet") until infra creates the OpenBao transit keys and a founder-reviewed change pins them. The upstream test `test_repo_pinned_file_is_empty_for_now` must change in that same change. The keys come only from this file (`SDLC_PINNED_SIGNERS_FILE`); no environment variable stands in for it.
+`signers.pinned.json` holds no keys yet, so every nightly fails closed ("no signer keys are pinned yet") until infra creates the OpenBao transit keys and a founder-reviewed change pins them. The upstream test `test_repo_pinned_file_is_empty_for_now` must change in that same change. The keys come only from this file (`SDLC_PINNED_SIGNERS_FILE`); no environment variable stands in for it.
 
 **Who runs what.** Every step calls `/usr/bin/python3 -I`, never a `python3` found on `PATH`.
-- `.github/workflows/sdlc-signed-pass.yml` runs `verify_signed_pass.py` from the default branch.
 - `.github/workflows/sdlc-nightly.yml` runs `first_parent_drift.py`, and `scripts/sdlc-signed-pass.py verdict` for main's tree. The verdict uses this verifier's `env_guard`, `cockpit_url` (the same pin) and `fetch`. Both run on GitHub-hosted `ubuntu-24.04`, which has no `/cache` and sets none of the guarded variables.
+- No workflow runs `verify_signed_pass.py` on a pull request: the signed-pass workflow (`sdlc-signed-pass.yml`) is gone, since Conveyor's batch run checks each batch's signed pass before it lands (`.github/queue.yml`, `work_items.trust: signed_pass`; Request 01a26b85). Its upstream workflow tests in `verify_signed_pass_test.py` skip, as they do in any repo that vendors this folder without the workflow.
