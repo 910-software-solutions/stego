@@ -167,6 +167,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "  test            Run all fill tests and record their evidence")
 	fmt.Fprintln(os.Stderr, "  fill sign       Sign a fill's evidence with your key")
 	fmt.Fprintln(os.Stderr, "  fill status     Show the qualification of each bound fill")
+	fmt.Fprintln(os.Stderr, "  fill upgrade    Remove old fields from each fill manifest")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Registry:")
 	fmt.Fprintln(os.Stderr, "  registry search     Query components by provides/requires/slots")
@@ -252,6 +253,7 @@ func runFill(args []string) error {
 		fmt.Fprintln(os.Stderr, "  create    Scaffold a new fill with generated interface")
 		fmt.Fprintln(os.Stderr, "  sign      Sign a fill's test evidence with your key")
 		fmt.Fprintln(os.Stderr, "  status    Show the qualification of each bound fill")
+		fmt.Fprintln(os.Stderr, "  upgrade   Remove the old fields qualified_by and qualified_at from each fill manifest")
 		return fmt.Errorf("fill subcommand required")
 	}
 	switch args[0] {
@@ -261,6 +263,8 @@ func runFill(args []string) error {
 		return runFillSign(args[1:])
 	case "status":
 		return runFillStatus(args[1:])
+	case "upgrade":
+		return runFillUpgrade(args[1:])
 	case "--help", "-h":
 		fmt.Fprintln(os.Stderr, "Usage: stego fill <subcommand>")
 		fmt.Fprintln(os.Stderr, "")
@@ -268,6 +272,7 @@ func runFill(args []string) error {
 		fmt.Fprintln(os.Stderr, "  create    Scaffold a new fill with generated interface")
 		fmt.Fprintln(os.Stderr, "  sign      Sign a fill's test evidence with your key")
 		fmt.Fprintln(os.Stderr, "  status    Show the qualification of each bound fill")
+		fmt.Fprintln(os.Stderr, "  upgrade   Remove the old fields qualified_by and qualified_at from each fill manifest")
 		return nil
 	default:
 		return fmt.Errorf("unknown fill subcommand: %s", args[0])
@@ -810,6 +815,15 @@ func runValidate(args []string) error {
 		} else {
 			result.Warnings = append(result.Warnings, added...)
 		}
+	}
+	// A fill manifest that holds an old field of an earlier STEGO loads with a warning that names the fill, each
+	// old field and stego fill upgrade (ST-EXT-UC04-R04).
+	notices, err := fill.OldFieldNotices(input.ProjectDir)
+	if err != nil {
+		return err
+	}
+	for _, notice := range notices {
+		result.Warnings = append(result.Warnings, declaration.ValidationError{Rule: "ST-EXT-UC04-R04", Path: "fills/" + notice.Fill + "/" + fill.ManifestFile, Message: notice.String()})
 	}
 
 	if !*structured {

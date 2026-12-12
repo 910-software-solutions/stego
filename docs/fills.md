@@ -1584,3 +1584,18 @@ func TestNoHandle(t *testing.T) {
 
 For a command on the service-level resource, give
 `commands.NewStartCampaignHandle(nil)` in place of the handle.
+
+## A fill manifest of an earlier STEGO
+
+An earlier STEGO wrote the fields `qualified_by` and `qualified_at` into
+`fill.yaml`. STEGO still reads such a manifest, but these fields are not
+evidence and not a sign-off. `stego fill status` and `stego validate` give a
+warning that names the fill and each old field, and the fill stays not
+qualified. Each other unknown field stays a fault.
+
+To remove the old fields, run `stego fill upgrade` in the service folder. It
+removes only the line of each old field, and keeps each other line and comment
+of the manifest. It writes no evidence and no sign-off, and it does not change
+a manifest that holds no old field. When it cannot read one manifest, or cannot
+write one, it changes no manifest and names the fill. Then run `stego test` and
+`stego fill sign <fill>` for each fill that it names.

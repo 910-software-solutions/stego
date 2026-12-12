@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/910-software-solutions/stego/internal/parser"
 	"gopkg.in/yaml.v3"
@@ -29,19 +30,39 @@ type Fill struct {
 	Collection string        `yaml:"collection,omitempty"`
 	Evidence   *FillEvidence `yaml:"evidence,omitempty"`
 	SignOff    *FillSignOff  `yaml:"sign_off,omitempty"`
+	// OldFields are the fields of an earlier STEGO that the manifest holds,
+	// qualified_by and qualified_at, in the order of the manifest. They count
+	// as no evidence and no sign-off (ST-EXT-UC04-R04), and stego fill
+	// upgrade removes them (ST-EXT-CMD04). They are never written.
+	OldFields []string `yaml:"-"`
 }
 
+// OldManifestFields are the fields that a fill manifest of an earlier STEGO
+// held, which a manifest still may hold (ST-EXT-UC04-R04).
+var OldManifestFields = []string{"qualified_by", "qualified_at"}
+
 // YAMLRenamedKeys marks Fill as a parser.RenamedKeys: the strict decoder lets
-// the renamed entity key through, so that UnmarshalYAML reports its rename.
-func (Fill) YAMLRenamedKeys() []string { return []string{"entity"} }
+// the renamed entity key through, so that UnmarshalYAML reports its rename,
+// and the old fields of OldManifestFields, which UnmarshalYAML records in
+// OldFields. Each other unknown key stays refused.
+func (Fill) YAMLRenamedKeys() []string {
+	return append([]string{"entity"}, OldManifestFields...)
+}
 
 // UnmarshalYAML detects the deprecated `entity:` key (renamed to `collection:`
-// in the Collection type system migration) and returns a migration error.
+// in the Collection type system migration) and returns a migration error. It
+// records each old field of OldManifestFields in OldFields and decodes no
+// value of one.
 func (f *Fill) UnmarshalYAML(value *yaml.Node) error {
+	var old []string
 	if value.Kind == yaml.MappingNode {
 		for i := 0; i < len(value.Content)-1; i += 2 {
-			if value.Content[i].Value == "entity" {
+			key := value.Content[i].Value
+			if key == "entity" {
 				return fmt.Errorf("the 'entity' key in fill declarations has been renamed to 'collection' — please update your fill.yaml")
+			}
+			if slices.Contains(OldManifestFields, key) {
+				old = append(old, key)
 			}
 		}
 	}
@@ -51,6 +72,7 @@ func (f *Fill) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	*f = Fill(raw)
+	f.OldFields = old
 	return nil
 }
 
