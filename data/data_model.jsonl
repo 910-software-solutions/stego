@@ -1,7 +1,7 @@
 {"id":"ST-ASR-EN01-DM","title":"assure.ProofRun","entity_id":"ST-ASR-EN01","file":"internal/assure/proof_run.go"}
 {"id":"ST-ASR-EN02-DM","title":"assure.Outcome","entity_id":"ST-ASR-EN02","file":"internal/assure/proof_run.go"}
 {"id":"ST-ASR-EN03-DM","title":"assure.Decision","entity_id":"ST-ASR-EN03","file":"internal/assure/decision.go"}
-{"id":"ST-BLD-EN01-DM","title":"appbuild.moduleFiles","entity_id":"ST-BLD-EN01","file":"internal/appbuild/dependencies.go"}
+{"id":"ST-BLD-EN01-DM","title":"appbuild.resolveModules","entity_id":"ST-BLD-EN01","file":"internal/appbuild/dependencies.go"}
 {"id":"ST-BLD-EN02-DM","title":"appbuild.ModuleCacheRecord","entity_id":"ST-BLD-EN02","file":"internal/appbuild/download.go"}
 {"id":"ST-BLD-EN03-DM","title":"appbuild.Module","entity_id":"ST-BLD-EN03","file":"internal/appbuild/build.go"}
 {"id":"ST-BLD-EN04-DM","title":"appbuild.Record","entity_id":"ST-BLD-EN04","file":"internal/appbuild/build.go"}
@@ -54,7 +54,7 @@
 {"id":"ST-EXT-EN03-DM","title":"fill.FillSignOff","entity_id":"ST-EXT-EN03","file":"internal/fill/fill_signoff.go"}
 {"id":"ST-GEN-EN01-DM","title":"compiler.State","entity_id":"ST-GEN-EN01","file":"internal/compiler/state.go"}
 {"id":"ST-GEN-EN02-DM","title":"compiler.ComponentState","entity_id":"ST-GEN-EN02","file":"internal/compiler/state.go"}
-{"id":"ST-GEN-EN03-DM","title":"AppliedState.Files","entity_id":"ST-GEN-EN03","file":"internal/compiler/state.go"}
+{"id":"ST-GEN-EN03-DM","title":"compiler.AppliedState.Files","entity_id":"ST-GEN-EN03","file":"internal/compiler/state.go"}
 {"id":"ST-GEN-EN04-DM","title":"compiler.InputFile","entity_id":"ST-GEN-EN04","file":"internal/compiler/input_manifest.go"}
 {"id":"ST-GEN-EN05-DM","title":"compiler.transaction","entity_id":"ST-GEN-EN05","file":"internal/compiler/transaction.go"}
 {"id":"ST-GEN-EN06-DM","title":"compiler.SavedPlan","entity_id":"ST-GEN-EN06","file":"internal/compiler/saved_plan.go"}
