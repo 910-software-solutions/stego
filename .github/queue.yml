@@ -5,25 +5,31 @@
 # Ready to merge, not pull requests. Conveyor combines up to batch.max_size of them on main's tip and lands the batch
 # the way sdlc.yaml's merge says (squash: one commit per work item, with its Work-Item trailer).
 #
-# work_items.trust: cockpit: a work item counts as checked when Cockpit shows it checked locally on its exact head and
-# tree (checked_locally, or a signed item pass). Every batch, a batch of one included, is then published as
-# conveyor/batch-<n> and lands only when the GitHub Actions check run batch-test (.github/workflows/batch-test.yml:
-# every check of sdlc.yaml but work-item-ids and end-to-end) passes on that exact head. A failure splits the batch.
-# STEGO is critical infrastructure: its tests are required before anything lands (John, 9 Dec 2026).
+# work_items.trust: signed_pass (Request 01a26b85, 2026-12-12, "one safety net": the batch run is the only gate):
+# Conveyor combines up to batch.max_size Ready to merge work items on main's tip and runs Check batch locally, its
+# batch Job in namespace 910 (sdlc.yaml's cluster.image, cpu and memory, with its throwaway PostgreSQL), which runs
+# setup and every check of sdlc.yaml but the runs_in: batch ones on the combined tree, signed by conveyor-batch. The
+# batch is published as conveyor/batch-<n> only on a signed pass, and lands once that pass verifies against the pinned
+# keys and the required check batch-test (.github/workflows/batch-test.yml: every check of sdlc.yaml but
+# work-item-ids and end-to-end, the runs_in: batch ones included) passes on its head. A failure splits the batch.
+# STEGO is critical infrastructure: its tests are required before anything lands (John, 9 Dec 2026); both the signed
+# Job and batch-test must pass. No item-level check is needed for Conveyor. Proof before the switch: an unsigned copy
+# of the batch Job on main (WI 01a26b91-fb22). Rollback: put this back to trust: cockpit and heavy: ["compiler"].
 version: 1
 project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb # Cockpit's "STEGO" project (sdlc.yaml)
 dry_run: false
 source: work_items
 work_items:
-  trust: cockpit
+  trust: signed_pass
   # batch_check: batch-test # the default name
 batch:
   max_size: 3
 # No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
 
-# checks.heavy: the schema requires one heavy check. In work item mode Conveyor waits only for batch-test on a batch;
-# it uses the heavy checks for main's tip (a stopped queue resumes on them). batch-test runs on batch heads only, so
-# main's tip uses the compiler checks of checks.yml, which run on every push to main.
+# checks.heavy: under trust: signed_pass, Verify batch waits for these on the batch head. batch-test runs on every
+# conveyor/batch-* push; checks.yml's compiler runs only on main and pull requests, so it never shows on a batch head
+# (agent-bridge batch 402 held the same way on a check that never ran there). Main's tip is proven by the batch that
+# landed it (the same tree); batch-test stays on conveyor/batch-* only (scripts/check-workflow-triggers.py).
 checks:
   light: []
-  heavy: ["compiler"]
+  heavy: ["batch-test"]
