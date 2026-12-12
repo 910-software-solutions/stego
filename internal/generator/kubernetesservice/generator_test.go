@@ -62,6 +62,12 @@ func TestDeploymentValidation(t *testing.T) {
 //go:embed testdata/render_contracts_test.go
 var renderContractTests []byte
 
+// externalRendererTests is the test of the external egress rules that runs in the generated renderer module
+// (ST-SUP-RC15-OC08-T01).
+//
+//go:embed testdata/external_render_test.go
+var externalRendererTests []byte
+
 // renderContractRecords are the records that testdata/render_contracts_test.go proves in the generated module, each
 // by its own subtest of TestRenderedContracts.
 var renderContractRecords = []string{"ST-SUP-RC15-OC01-T03", "ST-SUP-RC15-OC02-T01", "ST-SUP-RC15-OC05-T01", "ST-SUP-RC15-OC05-T02", "ST-SUP-RC15-OC06-T01",
@@ -156,7 +162,10 @@ func TestRenderedPolicy(t *testing.T){
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\n\ngo 1.26.12\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "out/deploy/render/main_test.go"), []byte(check+externalRendererTests+optionalExternalRendererTests), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "out/deploy/render/main_test.go"), []byte(check+optionalExternalRendererTests), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "out/deploy/render/external_test.go"), externalRendererTests, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "out/deploy/render/contracts_test.go"), renderContractTests, 0644); err != nil {
