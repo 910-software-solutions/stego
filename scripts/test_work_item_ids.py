@@ -433,7 +433,10 @@ class OwnSettings(unittest.TestCase):
                 self.assertTrue(settings["reviewer"])
             # go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag.
             self.assertEqual(settings["go_live"], "published")
-            self.assertEqual(settings["checks_run_in"], "cluster")
+            # workspace (Request 01a26b85): no item-level Conveyor Job; the cluster section stays as the batch Job's
+            # image, limits and PostgreSQL (work_items.trust: signed_pass), which it reads whatever checks_run_in says.
+            self.assertEqual(settings["checks_run_in"], "workspace")
+            self.assertIn("cluster", settings)
             if "cluster" in settings:
                 self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
                 self.assertEqual(settings["cluster"]["services"], ["postgres"])

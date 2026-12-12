@@ -5,11 +5,12 @@
 # Validate: sdlc-verify settings sdlc.yaml, or
 #   pipx run check-jsonschema --schemafile https://cockpit.jsksell.com/v1/sdlc/settings.schema.json sdlc.yaml
 #
-# sdlc.yaml is a safety-valve path (Dale, 4 Dec): any change to it, deleting it included, needs an independent review,
-# through .github/CODEOWNERS and Conveyor's backstop.
-# CI: .github/workflows/sdlc-signed-pass.yml (job signed-pass) checks that a pull request's head tree has a signed
-# pass of these checks; .github/workflows/sdlc-nightly.yml runs them in full on main once a night and fails on drift.
-# The other CI jobs stay until signed-pass is the required check and Conveyor merges.
+# Gate (Request 01a26b85, "one safety net", 2026-12-12): Conveyor's batch run is the only gate to main. Under
+# .github/queue.yml work_items.trust: signed_pass, Conveyor's batch Job (the cluster section below) runs setup and every
+# check but the runs_in: batch ones on each batch's combined tree and signs the result with its machine key, and
+# batch-test (.github/workflows/batch-test.yml) runs the rest on the same head; both must pass. The SDLC Worker's
+# self-review is the only review. .github/workflows/sdlc-nightly.yml runs every check on main once a night and fails on
+# drift.
 schema: sdlc.settings/1
 repo: 910-software-solutions/stego
 project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
@@ -21,11 +22,13 @@ reviewer: stego-reviewer
 # that contains its merge (ci, docs, test, chore, refactor and style changes pass at merge).
 go_live: published
 merge: squash
-# Decision 13: Conveyor's Job in namespace 910 runs the checks and signs with its machine key. STEGO's suite
-# overloads the shared gateway.
-checks_run_in: cluster
-# The Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110), pinned by
-# digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres].
+# checks_run_in: workspace (Request 01a26b85): no item-level Conveyor Job per work item (Cockpit's item check requests
+# found no Job: CONVEYOR_BATCHCHECK_ITEMS is off). A work item's local run is the checks the gateway can run; the
+# runs_in: batch ones run in the batch. Was cluster (decision 13). Rollback: checks_run_in: cluster.
+checks_run_in: workspace
+# Conveyor's batch Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110),
+# pinned by digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres]. The batch Job takes
+# cluster.image, cpu and memory whatever checks_run_in says (conveyor internal/batchcheck plan).
 cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:1eb688a64e6bc7826f3959a6bf049d41059bb381cd9b2cdb6899a71fdd5efd6e
   cpu: "6"
