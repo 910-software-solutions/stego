@@ -19,14 +19,18 @@ import (
 )
 
 func TestControllerSignalsAndQueueAggregation(t *testing.T) {
-	for _, sample := range []string{"1", "0"} {
-		t.Run(sample, func(t *testing.T) { testControllerSignals(t, sample, false) })
-	}
+	t.Run("ST-SUP-RC05-OC16-T05 The emitted controller telemetry exports no callback error text and sums the queues of its controllers", func(t *testing.T) {
+		for _, sample := range []string{"1", "0"} {
+			t.Run(sample, func(t *testing.T) { testControllerSignals(t, sample, false) })
+		}
+	})
 }
 func TestControllerPendingSignals(t *testing.T) {
-	for _, sample := range []string{"1", "0"} {
-		t.Run(sample, func(t *testing.T) { testControllerSignals(t, sample, true) })
-	}
+	t.Run("ST-SUP-RC05-OC10-T02 A pending result of the emitted controller telemetry counts no retry and sets no error status", func(t *testing.T) {
+		for _, sample := range []string{"1", "0"} {
+			t.Run(sample, func(t *testing.T) { testControllerSignals(t, sample, true) })
+		}
+	})
 }
 func testControllerSignals(t *testing.T, sample string, pending bool) {
 	sink := collectorFixture(t, false)

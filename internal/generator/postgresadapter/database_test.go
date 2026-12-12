@@ -184,22 +184,24 @@ func TestDatabaseReservedNames(t *testing.T) {
 }
 
 func TestDatabasePoolWiring(t *testing.T) {
-	for _, traced := range []bool{false, true} {
-		ctx := basicContext()
-		ctx.ModuleName = "example.com/pool"
-		if traced {
-			ctx.PeerNamespaces["otel-tracing"] = "tracing"
+	t.Run("ST-SUP-RC01-OC41-T11 The adapter wiring names its own opener as the pool opener, and imports telemetry only with a tracing peer", func(t *testing.T) {
+		for _, traced := range []bool{false, true} {
+			ctx := basicContext()
+			ctx.ModuleName = "example.com/pool"
+			if traced {
+				ctx.PeerNamespaces["otel-tracing"] = "tracing"
+			}
+			files, wiring, err := new(Generator).Generate(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wiring.DatabaseOpener == nil || wiring.DatabaseOpener.Function != "OpenDatabase" || wiring.DatabaseOpener.Namespace != ctx.OutputNamespace {
+				t.Fatal("pool factory missing from wiring")
+			}
+			source := findFile(t, files, ctx.OutputNamespace+"/database.go")
+			if strings.Contains(string(source.Bytes()), "example.com/pool/tracing") != traced {
+				t.Fatal("optional telemetry import differs")
+			}
 		}
-		files, wiring, err := new(Generator).Generate(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if wiring.DatabaseOpener == nil || wiring.DatabaseOpener.Function != "OpenDatabase" || wiring.DatabaseOpener.Namespace != ctx.OutputNamespace {
-			t.Fatal("pool factory missing from wiring")
-		}
-		source := findFile(t, files, ctx.OutputNamespace+"/database.go")
-		if strings.Contains(string(source.Bytes()), "example.com/pool/tracing") != traced {
-			t.Fatal("optional telemetry import differs")
-		}
-	}
+	})
 }

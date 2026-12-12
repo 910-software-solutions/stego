@@ -200,7 +200,9 @@ func TestResponseMappingOrderIsStable(t *testing.T) {
 }
 
 func TestGeneratedResponseMappings(t *testing.T) {
-	checkGeneratedResponseMappings(t, shipmentContext, "testdata/mapping_test.go")
+	t.Run("ST-SUP-RC07-OC12-T04 The emitted response mapping passes its checks in each output namespace", func(t *testing.T) {
+		checkGeneratedResponseMappings(t, shipmentContext, "testdata/mapping_test.go")
+	})
 }
 
 func checkGeneratedResponseMappings(t *testing.T, context func(*testing.T) gen.Context, testFile string) {

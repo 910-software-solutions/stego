@@ -138,5 +138,7 @@ func TestResponseMappingPreparedOrder(t *testing.T) {
 	}
 }
 func TestResponseMappingPreparedRuntime(t *testing.T) {
-	checkGeneratedResponseMappings(t, preparedShipmentContext, "testdata/mapping_inputs_test.go")
+	t.Run("ST-SUP-RC07-OC15-T03 The emitted prepared response mapping passes its checks in each output namespace", func(t *testing.T) {
+		checkGeneratedResponseMappings(t, preparedShipmentContext, "testdata/mapping_inputs_test.go")
+	})
 }

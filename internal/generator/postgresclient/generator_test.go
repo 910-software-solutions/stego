@@ -124,30 +124,32 @@ func testGeneratedPostgresClient(t *testing.T, pattern string) {
 }
 
 func TestTracingPeer(t *testing.T) {
-	for _, peer := range []string{"", "tracing", "../escape"} {
-		ctx := gen.Context{ModuleName: "example.com/records", OutDirName: "out", OutputNamespace: "postgres", PeerNamespaces: map[string]string{"otel-tracing": peer}}
-		files, _, err := new(Generator).Generate(ctx)
-		if peer == "../escape" {
-			if err == nil || len(files) != 0 {
-				t.Fatal("invalid telemetry namespace was accepted")
+	t.Run("ST-SUP-RC19-OC13-T02 The emitted client calls no global tracer, meter or default logger, and uses its declared telemetry peer", func(t *testing.T) {
+		for _, peer := range []string{"", "tracing", "../escape"} {
+			ctx := gen.Context{ModuleName: "example.com/records", OutDirName: "out", OutputNamespace: "postgres", PeerNamespaces: map[string]string{"otel-tracing": peer}}
+			files, _, err := new(Generator).Generate(ctx)
+			if peer == "../escape" {
+				if err == nil || len(files) != 0 {
+					t.Fatal("invalid telemetry namespace was accepted")
+				}
+				continue
 			}
-			continue
+			if err != nil {
+				t.Fatal(err)
+			}
+			var source string
+			for _, file := range files {
+				source += string(file.Bytes())
+			}
+			if strings.Contains(source, "otel.Tracer") || strings.Contains(source, "otel.Meter") || strings.Contains(source, "slog.") {
+				t.Fatal("client uses global telemetry")
+			}
+			if strings.Contains(source, "telemetry.TracePostgresOperation") != (peer != "") {
+				t.Fatal("client does not use its declared telemetry peer")
+			}
+			if peer != "" && !strings.Contains(source, `"example.com/records/out/tracing"`) {
+				t.Fatal("client lost the peer module path")
+			}
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		var source string
-		for _, file := range files {
-			source += string(file.Bytes())
-		}
-		if strings.Contains(source, "otel.Tracer") || strings.Contains(source, "otel.Meter") || strings.Contains(source, "slog.") {
-			t.Fatal("client uses global telemetry")
-		}
-		if strings.Contains(source, "telemetry.TracePostgresOperation") != (peer != "") {
-			t.Fatal("client does not use its declared telemetry peer")
-		}
-		if peer != "" && !strings.Contains(source, `"example.com/records/out/tracing"`) {
-			t.Fatal("client lost the peer module path")
-		}
-	}
+	})
 }
