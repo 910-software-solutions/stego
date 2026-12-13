@@ -120,6 +120,13 @@ func TestGeneratedManagedClients(t *testing.T) {
 	testGeneratedProviderWith(t, managedFixture, false, false, "^TestManaged")
 }
 
+// TestGeneratedKeycloakProvider and TestGeneratedKeycloakProviderTelemetry run
+// every fixture test of the generated module, without and with telemetry.
+// Commit 70c828909 removed them; no other test selects about 50 of those
+// fixture tests.
+func TestGeneratedKeycloakProvider(t *testing.T)          { testGeneratedProvider(t, false, false) }
+func TestGeneratedKeycloakProviderTelemetry(t *testing.T) { testGeneratedProvider(t, true, false) }
+
 func TestGeneratedKeycloakProviderLive(t *testing.T) {
 	if os.Getenv("STEGO_REQUIRE_KEYCLOAK_PROVIDER") != "1" {
 		t.Skip("real Keycloak provider gate requires CI")
