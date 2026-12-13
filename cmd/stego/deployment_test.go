@@ -772,3 +772,20 @@ func TestDeployFolderLink(t *testing.T) {
 		}
 	})
 }
+
+func TestDeliveryStateInVersionControl(t *testing.T) {
+	t.Run("ST-DLV-A4-SR01-T01 Applying the plan writes the delivery object into the project folder, as a new file for version control to keep", func(t *testing.T) {
+		dir := deliveryProject(t, deliveryStanza)
+		printed := mustRunInProject(t, dir, requirementsEnv(requirementsRegistry(t)), "apply")
+		if !strings.Contains(printed, "generate: "+delivery.ApplicationSetFile) {
+			t.Fatalf("the plan does not name %s as a file to generate:\n%s", delivery.ApplicationSetFile, printed)
+		}
+		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(delivery.ApplicationSetFile))); err != nil || !info.Mode().IsRegular() {
+			t.Fatalf("apply writes no file %s under the project folder: %v", delivery.ApplicationSetFile, err)
+		}
+		status := strings.Split(git(t, dir, "status", "--porcelain", "--untracked-files=all"), "\n")
+		if !slices.Contains(status, "?? "+delivery.ApplicationSetFile) {
+			t.Errorf("git status does not show %s as a new file to commit:\n%s", delivery.ApplicationSetFile, strings.Join(status, "\n"))
+		}
+	})
+}

@@ -197,6 +197,19 @@ Never set it in a deployment.
 `cmd/assure`, because each has a Go module of its own. Run `go test ./...` in
 each of these folders too.
 
+The two examples, `examples/user-management` and `examples/user-management-rhsso`,
+are Go modules of their own too. Their tests are the tests of their fills. Run
+`go test ./...` in each example folder after `stego apply` has written its `out`
+folder; the `examples` check of `sdlc.yaml` runs these steps.
+
+The Python tests of `scripts/test_*.py` are one suite with one command:
+
+```bash
+python3 scripts/run-python-tests.py --output python-tests.json
+```
+
+It writes the result of each test to the file. A failed test fails the run.
+
 ### The environment of the tests
 
 The tests read these variables. The table tells what each one does, and what a

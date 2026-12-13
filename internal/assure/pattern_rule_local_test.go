@@ -1,6 +1,7 @@
 package assure
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -473,6 +474,72 @@ func (p localProof) oneCommandRunsEachSuite(t *testing.T) {
 	}
 	faults = append(faults, p.undocumentedEnvironment(string(readme))...)
 	report(t, "ST-STD-LOCAL-R02", faults)
+}
+
+// testGlob gives the regular expression of a test glob of lathe.config.json: ** and the slash after it match any
+// folders, * any part of one name, and ? one character of a name.
+func testGlob(glob string) *regexp.Regexp {
+	var expression strings.Builder
+	expression.WriteString("^")
+	for i := 0; i < len(glob); i++ {
+		switch {
+		case strings.HasPrefix(glob[i:], "**/"):
+			expression.WriteString("(?:.*/)?")
+			i += 2
+		case glob[i] == '*':
+			expression.WriteString("[^/]*")
+		case glob[i] == '?':
+			expression.WriteString("[^/]")
+		default:
+			expression.WriteString(regexp.QuoteMeta(glob[i : i+1]))
+		}
+	}
+	expression.WriteString("$")
+	return regexp.MustCompile(expression.String())
+}
+
+// documentedSuiteFaults gives each fault of ST-STD-LOCAL-R02 over the whole tree: each file that a test glob of the
+// config matches belongs to exactly one suite, and README.md documents the one command of each suite. The suites
+// are the Python suite (scripts/run-python-tests.py) and each Go module outside a testdata folder, whose command is
+// go test ./... in its folder: README.md documents that command, and names the folder of each module but the root.
+func documentedSuiteFaults(p localProof, config []byte, readme string) []string {
+	var settings struct {
+		Tests []string `json:"tests"`
+	}
+	if err := json.Unmarshal(config, &settings); err != nil || len(settings.Tests) == 0 {
+		return []string{fmt.Sprintf("lathe.config.json gives no test globs: %v", err)}
+	}
+	var faults []string
+	globs := make([]*regexp.Regexp, 0, len(settings.Tests))
+	for _, glob := range settings.Tests {
+		globs = append(globs, testGlob(glob))
+	}
+	for _, name := range p.tree.paths() {
+		if !slices.ContainsFunc(globs, func(glob *regexp.Regexp) bool { return glob.MatchString(name) }) {
+			continue
+		}
+		if _, ok := p.suiteOf(name); !ok {
+			faults = append(faults, name+" belongs to no documented suite")
+		}
+	}
+	if !strings.Contains(readme, "go test ./...") {
+		faults = append(faults, "README.md documents no go test ./... command")
+	}
+	for _, suite := range p.suites {
+		switch {
+		case suite.folder == "scripts":
+			if _, held := p.tree.File("scripts/run-python-tests.py"); !held {
+				faults = append(faults, "the tree holds no scripts/run-python-tests.py, the command of the Python suite")
+			}
+			if !strings.Contains(readme, "scripts/run-python-tests.py") {
+				faults = append(faults, "README.md documents no command of the Python suite (scripts/run-python-tests.py)")
+			}
+		case suite.folder == "." || strings.Contains("/"+suite.folder+"/", "/testdata/"):
+		case !strings.Contains(readme, "`"+suite.folder+"`"):
+			faults = append(faults, "README.md does not name the Go module "+suite.folder+", whose suite is go test ./... in its folder")
+		}
+	}
+	return faults
 }
 
 // testEnvironmentSection is the heading of the section of README.md that names the variables of the tests. A
@@ -1275,6 +1342,30 @@ func TestSupplyingFollowsTheLocalTestPattern(t *testing.T) {
 func TestLocalDevelopmentStandard(t *testing.T) {
 	proof := newLocalProof(t, "")
 	t.Run("ST-STD-LOCAL-R01-T02 No automated test of the product needs a privileged container, a cluster or a hosted credential", proof.runsOnAWorkstation)
+	t.Run("ST-STD-LOCAL-R02-T01 Each test file belongs to one suite that one documented command runs", func(t *testing.T) {
+		config, held := proof.tree.File("lathe.config.json")
+		if !held {
+			t.Fatal("the tree holds no lathe.config.json")
+		}
+		readme, _ := proof.tree.File("README.md")
+		// The check finds what it must: a planted tree with a test file in no module, a module that README.md does
+		// not name and no command of the Python suite.
+		planted := localProof{tree: NewTree(map[string][]byte{
+			"go.mod": nil, "a_test.go": nil, "lib/go.mod": nil, "lib/b_test.go": nil, "scripts/test_c.py": nil,
+			"scripts/run-python-tests.py": nil, "docs/d_test.go.txt": nil, "z/testdata/e_test.go": nil})}
+		planted.suites = localSuites(planted.tree)
+		got := documentedSuiteFaults(planted, config, "Run `go test ./...`.\n")
+		want := []string{"README.md does not name the Go module lib, whose suite is go test ./... in its folder",
+			"README.md documents no command of the Python suite (scripts/run-python-tests.py)",
+			"z/testdata/e_test.go belongs to no documented suite"}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("the check of a planted tree gives\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		report(t, "ST-STD-LOCAL-R02", documentedSuiteFaults(proof, config, string(readme)))
+	})
+	t.Run("ST-STD-LOCAL-R02-T02 Each test file of the product belongs to one documented suite", proof.oneCommandRunsEachSuite)
 	t.Run("ST-STD-LOCAL-R05-T03 No test of the product leaves a container or a file outside a temporary folder", proof.leavesNoState)
 	t.Run("ST-STD-LOCAL-R06-T02 Each obligation with a cluster or volume test also has a test that runs on a workstation", proof.neverOnlyClusterProof)
 }

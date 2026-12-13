@@ -436,3 +436,57 @@ func TestAComponentFixCarriesNoUnrelatedChanges(t *testing.T) {
 		}
 	})
 }
+
+func TestAPinThatDoesNotStandStopsTheRun(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-GEN-UC03-R04-T01 Past its fail date, plan and apply refuse the pin, name it with its successor and date, and write nothing", func(t *testing.T) {
+		s := newSmallService(t)
+		headRegistry(t, s)
+		da1, da2 := pinnedDigest(t, s, componentA), digestAt(t, s, s.r2, componentA)
+		supersede(t, s, "STEGO-2026-0001", da1, da2, -30, false)
+		// refusedIn compares every file of the service, out, the record, the declaration and .stego included, so a
+		// saved plan is also caught.
+		for _, command := range []string{"plan", "apply"} {
+			refusedIn(t, s, []string{componentA, da1, da2, lifecycleDay(-30)}, command)
+		}
+		if _, err := os.Stat(filepath.Join(s.service, ".stego", "plan.yaml")); err == nil {
+			t.Error("the refused plan saved a plan")
+		}
+	})
+	t.Run("ST-GEN-UC04-R04-T04 Before its fail date, a withdrawn pin the record holds is reported before the first written file, and apply goes on", func(t *testing.T) {
+		s := newSmallService(t)
+		s.unreleased(t)
+		headRegistry(t, s)
+		b := otherComponent(t, s)
+		db1 := pinnedDigest(t, s, b)
+		withdraw(t, s, b, db1, 0)
+		s.write(t, "service.yaml", secondEntityDeclaration)
+		git(t, s.service, "commit", "-q", "-am", "add Tag")
+		before := tree(t, s.service)
+		out := s.must(t, "apply")
+		report := "withdrawn " + b + " " + db1 + ": leaks a token in a log; fails after " + lifecycleDay(60)
+		at := strings.Index(out, report)
+		if at < 0 {
+			t.Fatalf("apply does not report %q:\n%s", report, out)
+		}
+		written := strings.Index(out, "generate:")
+		if written < 0 {
+			t.Fatalf("apply lists no generated file:\n%s", out)
+		}
+		if at > written {
+			t.Errorf("apply reports the withdrawn pin after the first written file:\n%s", out)
+		}
+		tagFiles := 0
+		for path := range changedOutput(before, tree(t, s.service)) {
+			if strings.Contains(strings.ToLower(path), "tag") {
+				tagFiles++
+			}
+		}
+		if tagFiles == 0 {
+			t.Errorf("apply writes no file of the second entity Tag:\n%s", out)
+		}
+		if pinnedDigest(t, s, b) != db1 {
+			t.Errorf("the record does not keep the pin %s of %s", db1, b)
+		}
+	})
+}
