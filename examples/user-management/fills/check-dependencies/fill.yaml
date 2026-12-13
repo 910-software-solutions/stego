@@ -2,22 +2,6 @@ kind: fill
 name: check-dependencies
 implements: rest-api.before_delete
 collection: organizations
-evidence:
-  fill_digest: e2263400f107dd30933993b9571fb87983f4ba66092059bbdfbd2a66d2531b94
-  contract_digest: 4035c3a8f6dcc45b679fd82e0a50c01eea98cb4904c593abf0e7d10bfe525670
-  passed_at: 2026-11-11T13:52:52Z
-  compiler:
-    go_version: go1.26.11
-    goos: linux
-    goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
-  files:
-    checker.go: 2e6dd147fe5bba1cd2c128ec360eaf1fa7ddfb2935838bfaf032a449e47dec98
-    checker_test.go: cade81104ba503cbfd8ae0b292a3f0b11fa744ac600e722027a09e415b033a73
-    fill.yaml: 01aa53970c52eb04060c557161deddc788562c39f8c5a7e49405d82cd0375f54
 sign_off:
   evidence_digest: e3c0d6d99ee67e5f88363d16a887ed5914d1e13b1ac829f438ee6d70dd355b5f
   signature:
@@ -39,3 +23,19 @@ sign_off:
       6Gkb2xpc9nEsuMoZ+dAn8jaHZQv/0f/A==
       -----END SSH SIGNATURE-----
   signed_at: 2026-11-11T16:40:13Z
+evidence:
+  fill_digest: 9ccc017c9c41f4836cd3310e65bb0dd1b333b63594a2fef511f62d5d1aeed1ba
+  contract_digest: 4035c3a8f6dcc45b679fd82e0a50c01eea98cb4904c593abf0e7d10bfe525670
+  passed_at: 2026-12-13T18:46:13Z
+  compiler:
+    go_version: go1.26.12
+    goos: linux
+    goarch: amd64
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
+  files:
+    checker.go: 2e6dd147fe5bba1cd2c128ec360eaf1fa7ddfb2935838bfaf032a449e47dec98
+    checker_test.go: 5e9e818142ee8e5b5308b731bca07f50954c2a9ff207a38642d84d7c7742e148
+    fill.yaml: 01aa53970c52eb04060c557161deddc788562c39f8c5a7e49405d82cd0375f54

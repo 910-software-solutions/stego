@@ -2,22 +2,6 @@ kind: fill
 name: rbac-policy
 implements: rest-api.before_create
 collection: org-users
-evidence:
-  fill_digest: 9a9288b8f0341bd89df3490c541bd498a5df78a6fcf175ebbc2a544a42395700
-  contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
-  passed_at: 2026-11-07T14:10:09Z
-  compiler:
-    go_version: go1.26.10
-    goos: linux
-    goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
-  files:
-    fill.yaml: de3ecfc212f1c8a201fe5911e486a74521947759bb63a1338af9bbf3fd6cec41
-    policy.go: a7f8a395d66542e940a74ff6e68ef95144a93e90cd848eb1cf68b2de4892e829
-    policy_test.go: 19cdaaf8bf0769e924290fe11d397acc5883cbb24bdcf09c8a2d33390af84483
 sign_off:
   evidence_digest: dc056d9c2fad28c2a3e07181f951c4a3b7d49479ca27c2282d421cb4d5d6b4c8
   signature:
@@ -39,3 +23,19 @@ sign_off:
       4PQQwvk4gWHKMZkizwQYQyyrd/JY7ugQ==
       -----END SSH SIGNATURE-----
   signed_at: 2026-11-07T14:10:10Z
+evidence:
+  fill_digest: bd29783fc3fea94905769dfc2d9f98a2c212da713dfc500fe2ed6899bb1a035a
+  contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
+  passed_at: 2026-12-13T18:46:13Z
+  compiler:
+    go_version: go1.26.12
+    goos: linux
+    goarch: amd64
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
+  files:
+    fill.yaml: de3ecfc212f1c8a201fe5911e486a74521947759bb63a1338af9bbf3fd6cec41
+    policy.go: a7f8a395d66542e940a74ff6e68ef95144a93e90cd848eb1cf68b2de4892e829
+    policy_test.go: a19ac9d00f4e10e16862fc6dadfa9eb759c099fc89aa9359ca11ec9442b7dca2
