@@ -590,7 +590,9 @@
 {"source_id":"ST-SUP-Q265","target_id":"ST-SUP-UC08-R02"}
 {"source_id":"ST-SUP-Q266","target_id":"ST-SUP-RC08-OC02"}
 {"source_id":"ST-SUP-Q266","target_id":"ST-SUP-RC08-OC09"}
+{"source_id":"ST-SUP-Q267","target_id":"ST-STD-CODE-R03"}
 {"source_id":"ST-SUP-Q267","target_id":"ST-STD-CODE-R04"}
+{"source_id":"ST-SUP-Q267","target_id":"ST-STD-LOCAL-R04"}
 {"source_id":"ST-SUP-Q267","target_id":"ST-SUP-RC05-OC16"}
 {"source_id":"ST-SUP-Q267","target_id":"ST-SUP-RC10-OC03"}
 {"source_id":"ST-SUP-Q267","target_id":"ST-SUP-RC13-OC02"}
