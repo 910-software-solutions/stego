@@ -17,13 +17,24 @@ import (
 // generatedServiceFixture is the folder of the checks that run inside the module of a generated service.
 const generatedServiceFixture = "testdata/generated_service/check"
 
-// fingerprintChecks are the checks of TestFingerprint in the module of the generated service, each with the ID of
-// the test record it proves.
-var fingerprintChecks = []string{
-	"ST-DECL-UC07-R04-T01 A replay with the same key, method, path and body gets the stored response byte for byte",
-	"ST-DECL-UC07-R04-T02 The same key with another body is not a replay",
-	"ST-DECL-UC07-R04-T03 The same key on another path is not a replay",
-	"ST-DECL-UC07-R04-T04 The same key with another method is not a replay",
+// The checks of TestFingerprint in the module of the generated service, each with the ID of the test record it
+// proves.
+const (
+	fingerprintReplay = "ST-DECL-UC07-R04-T01 A replay with the same key, method, path and body gets the stored response byte for byte"
+	fingerprintBody   = "ST-DECL-UC07-R04-T02 The same key with another body is not a replay"
+	fingerprintPath   = "ST-DECL-UC07-R04-T03 The same key on another path is not a replay"
+	fingerprintMethod = "ST-DECL-UC07-R04-T04 The same key with another method is not a replay"
+	listLargePages    = "ST-SUP-RC29-OC04-T02 A large collection pages the database and evaluates one batch per page"
+	listEmptyFiltered = "ST-SUP-RC29-OC04-T04 An empty filtered list answers 200 with an empty list"
+)
+
+// checkPassed fails the test unless output, the text of the go test -v run of the check, holds the pass line of the
+// subtest id of the test named test.
+func checkPassed(t *testing.T, output string, runErr error, test, id string) {
+	t.Helper()
+	if !strings.Contains(output, "--- PASS: "+test+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
+		t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
+	}
 }
 
 // fingerprintService is ST-DECL-TD02 with patch, idempotency required on create and patch with the default
@@ -122,10 +133,10 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 	}
 	goBinary := pinnedGo(t)
 	path := "PATH=" + filepath.Dir(goBinary) + string(os.PathListSeparator) + os.Getenv("PATH")
-	env := localtest.GoEnv(path, localtest.RuntimeWorkspace(t, project))
+	workspace := localtest.RuntimeWorkspace(t, project)
 	binary := filepath.Join(project, "bin", "service")
 	build := exec.Command(goBinary, "build", "-o", binary, "./out")
-	build.Dir, build.Env = project, env
+	build.Dir, build.Env = project, localtest.GoEnv(path, workspace)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build of the generated service: %v\n%s", err, output)
 	}
@@ -142,7 +153,7 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 	}
 	check := exec.Command(goBinary, "test", "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
 	check.Dir = project
-	check.Env = append(env, postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_SERVICE_BINARY="+binary)
+	check.Env = localtest.GoEnv(path, workspace, postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_SERVICE_BINARY="+binary)
 	check.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	t.Cleanup(func() {
 		if check.Process != nil {
@@ -162,21 +173,11 @@ func TestFingerprint(t *testing.T) {
 	}
 	t.Parallel()
 	project := fingerprintProject(t)
-	output, runErr := runServiceCheck(t, project, "TestFingerprint", "service_test.go", "fingerprint_test.go")
-	for _, id := range fingerprintChecks {
-		t.Run(id, func(t *testing.T) {
-			if !strings.Contains(output, "--- PASS: TestFingerprint/"+strings.ReplaceAll(id, " ", "_")+" ") {
-				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
-			}
-		})
-	}
-}
-
-// listChecks are the checks of TestList in the module of the generated service, each with the ID of the test record
-// it proves.
-var listChecks = []string{
-	"ST-SUP-RC29-OC04-T02 A large collection pages the database and evaluates one batch per page",
-	"ST-SUP-RC29-OC04-T04 An empty filtered list answers 200 with an empty list",
+	output, runErr := runServiceCheck(t, project, "TestFingerprint", "fingerprint_test.go")
+	t.Run(fingerprintReplay, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintReplay) })
+	t.Run(fingerprintBody, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintBody) })
+	t.Run(fingerprintPath, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintPath) })
+	t.Run(fingerprintMethod, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintMethod) })
 }
 
 // listService is ST-DECL-TD02 on the runtime data path, where Todo has the default expected cardinality, large, with
@@ -208,12 +209,8 @@ func TestList(t *testing.T) {
 	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
 		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
 	}
-	output, runErr := runServiceCheck(t, project, "TestList", "service_test.go", "list_test.go")
-	for _, id := range listChecks {
-		t.Run(id, func(t *testing.T) {
-			if !strings.Contains(output, "--- PASS: TestList/"+strings.ReplaceAll(id, " ", "_")+" ") {
-				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
-			}
-		})
-	}
+	// The helpers of the checks are in fingerprint_test.go, which the list check takes too.
+	output, runErr := runServiceCheck(t, project, "TestList", "fingerprint_test.go", "list_test.go")
+	t.Run(listLargePages, func(t *testing.T) { checkPassed(t, output, runErr, "TestList", listLargePages) })
+	t.Run(listEmptyFiltered, func(t *testing.T) { checkPassed(t, output, runErr, "TestList", listEmptyFiltered) })
 }
