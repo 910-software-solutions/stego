@@ -61,10 +61,32 @@ jobs:
     outputs:
       lanes: ${{ steps.checks.outputs.lanes }}
     steps:
+      # The sha comes from whoever dispatched: only a full commit id passes, and it's handed on by env, never pasted
+      # into a script.
+      - name: Batch head
+        env: {SHA: "${{ inputs.sha || github.sha }}"}
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit id"; exit 1; }'
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
+      # Conveyor matches a dispatched run to its batch only by run-name, so the run proves the commit it tested,
+      # and that origin/main is there for the checks' merge base: when the checkout didn't bring it, main and
+      # the batch's history are fetched, nothing else. The token goes to that one git command (GIT_CONFIG_*),
+      # never into .git/config.
+      - name: Tested commit and origin/main
+        timeout-minutes: 6
+        env: {TOKEN: "${{ github.token }}", SHA: "${{ inputs.sha || github.sha }}"}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checked out $(git rev-parse HEAD), not $SHA"; exit 1; }
+          if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+            deep=; [ "$(git rev-parse --is-shallow-repository)" = true ] && deep=--unshallow
+            auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+            echo "::add-mask::$auth"
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              timeout 100 git fetch --no-tags $deep origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          git rev-parse -q --verify refs/remotes/origin/main >/dev/null || { echo "::error::no origin/main to compare with"; exit 1; }
       - id: checks
         # The lanes of the small checks: the static checks; the compiler's tests with the database-access tests of
         # the same package, which reuse its test build; and the examples with the two short PostgreSQL suites.
@@ -101,12 +123,36 @@ jobs:
       run:
         working-directory: stego
     steps:
+      # The sha comes from whoever dispatched: only a full commit id passes, and it's handed on by env, never pasted
+      # into a script.
+      - name: Batch head
+        # Before checkout the job's default working directory (stego) doesn't exist yet.
+        working-directory: .
+        env: {SHA: "${{ inputs.sha || github.sha }}"}
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit id"; exit 1; }'
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.sha || github.sha }}
           path: stego
           fetch-depth: 0
           persist-credentials: false
+      # Conveyor matches a dispatched run to its batch only by run-name, so the run proves the commit it tested,
+      # and that origin/main is there for the checks' merge base: when the checkout didn't bring it, main and
+      # the batch's history are fetched, nothing else. The token goes to that one git command (GIT_CONFIG_*),
+      # never into .git/config.
+      - name: Tested commit and origin/main
+        timeout-minutes: 6
+        env: {TOKEN: "${{ github.token }}", SHA: "${{ inputs.sha || github.sha }}"}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checked out $(git rev-parse HEAD), not $SHA"; exit 1; }
+          if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+            deep=; [ "$(git rev-parse --is-shallow-repository)" = true ] && deep=--unshallow
+            auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+            echo "::add-mask::$auth"
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              timeout 100 git fetch --no-tags $deep origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          git rev-parse -q --verify refs/remotes/origin/main >/dev/null || { echo "::error::no origin/main to compare with"; exit 1; }
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26.12'
