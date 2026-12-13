@@ -87,7 +87,7 @@ overrides:
 		"unknown profile":            strings.Replace(declaration, "allocation_profile: tenant,", "allocation_profile: absent,", 1),
 		"missing external namespace": strings.Replace(declaration, ", external_namespace: operator-system", "", 1),
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("ST-SUP-RC26-OC01-T06 A network peer compiles only with a declared allocation profile: "+name, func(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(project, "service.yaml"), []byte(source), 0644); err != nil {
 				t.Fatal(err)
 			}
