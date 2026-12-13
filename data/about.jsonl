@@ -567,3 +567,7 @@
 {"source_id":"ST-SUP-Q260","target_id":"ST-SUP-RP03-LC12"}
 {"source_id":"ST-SUP-Q260","target_id":"ST-SUP-RP11-LC10"}
 {"source_id":"ST-SUP-Q260","target_id":"ST-SUP-RP11-LC17"}
+{"source_id":"ST-SUP-Q261","target_id":"ST-STD-TXN-R05"}
+{"source_id":"ST-SUP-Q261","target_id":"ST-SUP-RP05-LC02"}
+{"source_id":"ST-SUP-Q261","target_id":"ST-SUP-RP10-LC18"}
+{"source_id":"ST-SUP-Q261","target_id":"ST-SUP-RP10-LC26"}
