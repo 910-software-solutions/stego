@@ -156,7 +156,7 @@ last_applied:
         internal/api/user_activity_handler.go: ed635e585bf72335c19772e5d73e5d5ad68fcca9a78faf6e1430940a804d462a
         internal/api/validation.go: 100ae4b7dd9084fffb15b014054fd2f69493c2e5c30037d35633d14cee777d23
         internal/api/validation.json: fdb022620166bd7fea792e39d196ee24ed208726e0010bc4f86880c2f5b6f5a6
-        internal/auditlog/audit.go: d7a73b6eac9e7f33d32878f3a7e5254ebc8cb773b168076b4e122153df5a5311
+        internal/auditlog/audit.go: dceac2ea95b50853bb7237fab6ed3c6ac59ff42882e03538f4a8a0ac59f53c6e
         internal/authz/authz.go: 98ebc766bd33003ccf7e5881b39f9b97b811a375cfe14dcc635ad8ce1448659c
         internal/authz/schema.zed: b367c32af4283fa3bb39bc88067e4b1045d94fd04e8a71e504199a85b13185b4
         internal/outbox/outbox.go: 44c456e439649d2507ee29860bff906e4a9c1f6db2faa91a60b64a6923623eaa
@@ -245,4 +245,4 @@ last_applied:
             version: v0.238.0
             sum: h1:HlZ/U2VvYev4K7hQHMqbzJd9iKuHvb/l2AM/6l8OCJ4=
         imports_runtime: true
-record_sha256: 572bf726d84e5a1a727aca3ccb5fee0bcee6e5f97086f8fb979c8ffae4294382
+record_sha256: b2adceef0c9eaf776edf5a21f745d5f9dc4fd5d10609afbfb38dbcdd8ca22c46

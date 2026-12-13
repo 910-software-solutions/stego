@@ -4,10 +4,12 @@
 package auditlog
 
 import (
+	"context"
 	"database/sql"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // Settings are the audit settings of the service declaration (ST-DECL-EN10). Both pii settings redact the
@@ -36,6 +38,30 @@ var UserFields = audit.Fields{}
 
 // OrgSettingFields are the sensitive fields of the entity OrgSetting.
 var OrgSettingFields = audit.Fields{}
+
+// OrganizationHistory is the entity history of one Organization of the tenant t (ST-SUP-RC28-OC09).
+// It reads the rows of the local audit table with the resource type of the entity and the id, ordered by
+// occurred_at, each as its redacted before, after and patch only. It runs in tx, which the caller opens with
+// the tenant of t.
+func OrganizationHistory(ctx context.Context, tx audit.Tx, t tenant.Tenant, id string) ([]audit.Change, error) {
+	return audit.History(ctx, tx, t, "organization", id)
+}
+
+// UserHistory is the entity history of one User of the tenant t (ST-SUP-RC28-OC09).
+// It reads the rows of the local audit table with the resource type of the entity and the id, ordered by
+// occurred_at, each as its redacted before, after and patch only. It runs in tx, which the caller opens with
+// the tenant of t.
+func UserHistory(ctx context.Context, tx audit.Tx, t tenant.Tenant, id string) ([]audit.Change, error) {
+	return audit.History(ctx, tx, t, "member", id)
+}
+
+// OrgSettingHistory is the entity history of one OrgSetting of the tenant t (ST-SUP-RC28-OC09).
+// It reads the rows of the local audit table with the resource type of the entity and the id, ordered by
+// occurred_at, each as its redacted before, after and patch only. It runs in tx, which the caller opens with
+// the tenant of t.
+func OrgSettingHistory(ctx context.Context, tx audit.Tx, t tenant.Tenant, id string) ([]audit.Change, error) {
+	return audit.History(ctx, tx, t, "org_setting", id)
+}
 
 // PII tells, by entity name, whether the entity holds a pii field: each read of such an entity is audited
 // (ST-SUP-RC28-OC04).

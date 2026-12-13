@@ -32,6 +32,8 @@ var (
 	migrationTests string
 	//go:embed testdata/redaction_test.go
 	redactionTests string
+	//go:embed testdata/history_test.go
+	historyTests string
 	//go:embed testdata/sink_test.go
 	sinkTests string
 )
@@ -340,7 +342,7 @@ func generateService(t *testing.T, ctx gen.Context) *service {
 		s.write(f.Path, string(f.Bytes()))
 	}
 	for name, text := range map[string]string{"migration_test.go": migrationTests,
-		"redaction_test.go": redactionTests, "sink_test.go": sinkTests} {
+		"redaction_test.go": redactionTests, "sink_test.go": sinkTests, "history_test.go": historyTests} {
 		s.write(filepath.Join(ctx.OutputNamespace, name), text)
 	}
 	return s
@@ -397,7 +399,7 @@ func TestGeneratedAuditWiring(t *testing.T) {
 		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
 	}
 	for _, id := range []string{"ST-SUP-RC28-OC06-T01", "ST-SUP-RC28-OC06-T02", "ST-SUP-RC28-OC06-T03",
-		"ST-SUP-RC28-OC06-T04", "ST-SUP-RC28-OC01-T01", "ST-SUP-RC28-OC08-T02"} {
+		"ST-SUP-RC28-OC06-T04", "ST-SUP-RC28-OC01-T01", "ST-SUP-RC28-OC08-T02", "ST-SUP-RC28-OC09-T01", "ST-SUP-RC28-OC09-T02"} {
 		t.Run(id, func(t *testing.T) {
 			s.t = t
 			s.run(id)
