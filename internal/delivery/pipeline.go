@@ -8,7 +8,6 @@ import (
 // The CI files of the providers, in the project folder (ST-DLV-EN03-TB).
 const (
 	GitHubActionsFile = ".github/workflows/stego.yml"
-	konfluxFolder     = ".tekton/"
 )
 
 // PipelinePins are the pinned references and the trusted signer of one provider, as the registry's ci-pipeline
@@ -53,10 +52,6 @@ func PipelineFile(provider, service string) string {
 	return GitHubActionsFile
 }
 
-// konfluxPrefetch is the prefetch-input of the Konflux build: the Go modules of the go.mod and go.sum at the root of
-// the project folder, which the prefetch puts where the Containerfile reads them (PrefetchedModules).
-const konfluxPrefetch = `{"type": "gomod", "path": "."}`
-
 // WritePipeline writes the CI file of the service for the provider that its delivery stanza names, with the pins
 // of the registry (ST-DLV-CMD02): on the hosted CI provider one job that calls the platform's shared pipeline at
 // its commit and passes the STEGO checks and the trusted signer; on Konflux one PipelineRun that references the
@@ -98,29 +93,7 @@ func WritePipeline(service, provider string, pins PipelinePins) (Pipeline, error
 			},
 		}
 	case Konflux:
-		object = map[string]any{
-			"apiVersion": "tekton.dev/v1",
-			"kind":       "PipelineRun",
-			"metadata": map[string]any{"name": service + "-on-push", "labels": map[string]any{"app.kubernetes.io/name": service},
-				"annotations": map[string]any{"pipelinesascode.tekton.dev/on-event": "[push]", "pipelinesascode.tekton.dev/on-target-branch": "[main]"}},
-			"spec": map[string]any{
-				"pipelineRef": map[string]any{"resolver": "bundles", "params": []any{
-					map[string]any{"name": "bundle", "value": pins.Pipeline},
-					map[string]any{"name": "name", "value": "docker-build"},
-					map[string]any{"name": "kind", "value": "pipeline"},
-				}},
-				"params": []any{
-					map[string]any{"name": "service", "value": service},
-					map[string]any{"name": "stego-checks", "value": pins.Checks},
-					map[string]any{"name": "trusted-signer", "value": pins.Signer},
-					// The build of the standard pipeline reads the offline Containerfile, prefetches the Go modules
-					// of go.sum, and builds with the network off (ST-DLV-UC03-R04).
-					map[string]any{"name": "dockerfile", "value": ContainerFile},
-					map[string]any{"name": "hermetic", "value": "true"},
-					map[string]any{"name": "prefetch-input", "value": konfluxPrefetch},
-				},
-			},
-		}
+		object = konfluxPipelineRun(service, pins)
 	default:
 		return Pipeline{}, fmt.Errorf("the CI provider %q is not %s or %s", provider, GitHubActions, Konflux)
 	}

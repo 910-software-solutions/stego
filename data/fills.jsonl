@@ -386,6 +386,8 @@
 {"source_id":"ST-DLV-INV02-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-INV03-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-INV04-RL","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-DLV-INV05-RL","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-DLV-INV06-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-INV07-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-INV08-RL","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-DLV-INV09-RL","target_id":"ST-PAT-GO-CODE-SL01"}
