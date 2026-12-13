@@ -162,10 +162,56 @@ func TestFingerprint(t *testing.T) {
 	}
 	t.Parallel()
 	project := fingerprintProject(t)
-	output, runErr := runServiceCheck(t, project, "TestFingerprint", "fingerprint_test.go")
+	output, runErr := runServiceCheck(t, project, "TestFingerprint", "service_test.go", "fingerprint_test.go")
 	for _, id := range fingerprintChecks {
 		t.Run(id, func(t *testing.T) {
 			if !strings.Contains(output, "--- PASS: TestFingerprint/"+strings.ReplaceAll(id, " ", "_")+" ") {
+				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
+			}
+		})
+	}
+}
+
+// listChecks are the checks of TestList in the module of the generated service, each with the ID of the test record
+// it proves.
+var listChecks = []string{
+	"ST-SUP-RC29-OC04-T02 A large collection pages the database and evaluates one batch per page",
+	"ST-SUP-RC29-OC04-T04 An empty filtered list answers 200 with an empty list",
+}
+
+// listService is ST-DECL-TD02 on the runtime data path, where Todo has the default expected cardinality, large, with
+// the entity Note of expected cardinality small and its collection notes.
+var listService = onRuntimePath(strings.Replace(td02Plain, "collections:\n", `  - name: Note
+    resource_type: note
+    expected_cardinality: small
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: edit, upsert: edit}
+    public_reasons: {create: a new note has no resource to decide on before it exists}
+    fields:
+      - {name: body, type: string, min_length: 1, max_length: 255}
+collections:
+  notes:
+    entity: Note
+    operations: [create, read, list]
+`, 1))
+
+// TestList generates the service of listService, builds it with the pinned Go SDK, and runs the list checks of
+// testdata/generated_service/check against it over HTTP, with a proxy in front of SpiceDB that counts the resource
+// searches and the batch evaluations (ST-SUP-RC29-OC04). A missing server fails the test: a missing result is not a
+// pass.
+func TestList(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := td02Project(t, listService)
+	putFile(t, project, "authz/schema.zed", runtimeSchema(listService))
+	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
+		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
+	}
+	output, runErr := runServiceCheck(t, project, "TestList", "service_test.go", "list_test.go")
+	for _, id := range listChecks {
+		t.Run(id, func(t *testing.T) {
+			if !strings.Contains(output, "--- PASS: TestList/"+strings.ReplaceAll(id, " ", "_")+" ") {
 				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 			}
 		})
