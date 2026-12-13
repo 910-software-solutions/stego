@@ -614,7 +614,6 @@
 {"source_id":"ST-GEN-INV33-T","target_id":"ST-GEN-TD01"}
 {"source_id":"ST-GEN-INV34-T","target_id":"ST-GEN-TD04"}
 {"source_id":"ST-GEN-INV35-T","target_id":"ST-GEN-TD04"}
-{"source_id":"ST-GEN-INV36-T","target_id":"ST-GEN-TD03"}
 {"source_id":"ST-GEN-INV38-T","target_id":"ST-GEN-TD03"}
 {"source_id":"ST-GEN-INV42-T","target_id":"ST-GEN-TD01"}
 {"source_id":"ST-GEN-INV43-T","target_id":"ST-GEN-TD01"}
@@ -768,7 +767,6 @@
 {"source_id":"ST-SUP-INV10-T","target_id":"ST-SUP-TD01"}
 {"source_id":"ST-SUP-INV11-T","target_id":"ST-SUP-TD01"}
 {"source_id":"ST-SUP-INV11-T","target_id":"ST-SUP-TD05"}
-{"source_id":"ST-SUP-INV12-T","target_id":"ST-SUP-TD01"}
 {"source_id":"ST-SUP-INV12-T","target_id":"ST-SUP-TD04"}
 {"source_id":"ST-SUP-INV13-T","target_id":"ST-SUP-TD01"}
 {"source_id":"ST-SUP-INV14-T","target_id":"ST-SUP-TD05"}

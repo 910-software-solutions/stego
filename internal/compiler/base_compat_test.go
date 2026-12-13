@@ -1316,3 +1316,109 @@ func TestBaseRelateFaults(t *testing.T) {
 		})
 	}
 }
+
+// TestStepWaitsForRunningRelease proves ST-GEN-INV36 on its rules alone, with no registry and no CLI: a new schema
+// step on a base whose postgres-adapter predates StepLedgerVersion, or a new expand step of a rename, a retype or a
+// require on a base whose runtime library predates SyncRuntimeVersion, is refused with the release to deploy first.
+func TestStepWaitsForRunningRelease(t *testing.T) {
+	note := func(steps ...types.SchemaStep) *types.ServiceDeclaration {
+		return &types.ServiceDeclaration{
+			SchemaChanges: []types.SchemaChange{
+				{ID: "add-note-body", Kind: "add", Entity: "Note"},
+				{ID: "rename-note-title", Kind: "rename", Entity: "Note"},
+				{ID: "retype-note-size", Kind: "retype", Entity: "Note"},
+				{ID: "require-note-owner", Kind: "require", Entity: "Note"},
+			},
+			SchemaHistory: steps,
+		}
+	}
+	applied := func(adapter, runtime string) *AppliedState {
+		state := &AppliedState{Components: map[string]ComponentState{}}
+		if adapter != "" {
+			state.Components["postgres-adapter"] = ComponentState{Version: adapter}
+		}
+		if runtime != "" {
+			state.Archetype = &ArchetypeState{Name: "rest-crud", Version: "1.0.0", Runtime: &registry.RuntimePin{
+				Module: "github.com/910-software-solutions/stego/registry/runtime", Version: runtime}}
+		}
+		return state
+	}
+	add := types.SchemaStep{Change: "add-note-body", Phase: "expand"}
+	base := note()
+	head := note(add)
+
+	t.Run("ST-GEN-INV36-T a new schema step on a base at a postgres-adapter before 6.1.0 is refused and names 6.1.0", func(t *testing.T) {
+		for _, version := range []string{"6.0.1", "v6.0.9", "5.9.0", "not-a-version"} {
+			faults := ledgerVersionFaults(applied(version, ""), base, head)
+			if len(faults) != 1 {
+				t.Fatalf("postgres-adapter %s: %d faults %+v, want 1", version, len(faults), faults)
+			}
+			fault := faults[0]
+			if fault.Rule != "ST-GEN-INV36" || fault.Entity != "Note" {
+				t.Errorf("postgres-adapter %s: fault %+v, want rule ST-GEN-INV36 on Note", version, fault)
+			}
+			for _, want := range []string{"postgres-adapter " + version, "add-note-body at expand", "deploy a release with postgres-adapter 6.1.0 or later"} {
+				if !strings.Contains(fault.Message, want) {
+					t.Errorf("postgres-adapter %s: message %q does not name %q", version, fault.Message, want)
+				}
+			}
+		}
+		// The fault names the first new step, after the steps of the base.
+		later := note(add, types.SchemaStep{Change: "rename-note-title", Phase: "expand"})
+		if faults := ledgerVersionFaults(applied("6.0.1", ""), head, later); len(faults) != 1 || !strings.Contains(faults[0].Message, "rename-note-title at expand") {
+			t.Errorf("a second step on a base with one: %+v, want one fault that names rename-note-title", faults)
+		}
+	})
+
+	t.Run("ST-GEN-INV36-T a base at postgres-adapter 6.1.0 or later, no new step, or no postgres-adapter passes the ledger rule", func(t *testing.T) {
+		for _, version := range []string{"6.1.0", "v6.1.0", "6.2.3", "7.0.0"} {
+			if faults := ledgerVersionFaults(applied(version, ""), base, head); len(faults) != 0 {
+				t.Errorf("postgres-adapter %s: %+v, want no fault", version, faults)
+			}
+		}
+		if faults := ledgerVersionFaults(applied("6.0.1", ""), head, head); len(faults) != 0 {
+			t.Errorf("no new step: %+v, want no fault", faults)
+		}
+		if faults := ledgerVersionFaults(applied("", ""), base, head); len(faults) != 0 {
+			t.Errorf("no postgres-adapter: %+v, want no fault", faults)
+		}
+	})
+
+	t.Run("ST-GEN-INV36-T a new expand step of a rename, a retype or a require on a runtime library before v0.95.0 is refused and names v0.95.0", func(t *testing.T) {
+		for _, change := range []string{"rename-note-title", "retype-note-size", "require-note-owner"} {
+			step := note(types.SchemaStep{Change: change, Phase: "expand"})
+			for runtime, pinned := range map[string]string{"v0.94.0": "v0.94.0", "": "no runtime library"} {
+				faults := syncRuntimeFaults(applied("6.1.0", runtime), base, step)
+				if len(faults) != 1 || faults[0].Rule != "ST-GEN-INV36" || faults[0].Entity != "Note" {
+					t.Fatalf("%s on %q: %+v, want one ST-GEN-INV36 fault on Note", change, runtime, faults)
+				}
+				for _, want := range []string{"the base runs " + pinned, change + " at expand", "deploy a release with the runtime library v0.95.0 or later"} {
+					if !strings.Contains(faults[0].Message, want) {
+						t.Errorf("%s on %q: message %q does not name %q", change, runtime, faults[0].Message, want)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("ST-GEN-INV36-T an add step, a later phase, a runtime library at v0.95.0 or later, or no postgres-adapter passes the sync rule", func(t *testing.T) {
+		rename := note(types.SchemaStep{Change: "rename-note-title", Phase: "expand"})
+		cases := map[string]struct {
+			state *AppliedState
+			base  *types.ServiceDeclaration
+			head  *types.ServiceDeclaration
+		}{
+			"an add step":                {applied("6.1.0", "v0.94.0"), base, head},
+			"a migrate step of a rename": {applied("6.1.0", "v0.94.0"), rename, note(types.SchemaStep{Change: "rename-note-title", Phase: "expand"}, types.SchemaStep{Change: "rename-note-title", Phase: "migrate"})},
+			"runtime v0.95.0":            {applied("6.1.0", "v0.95.0"), base, rename},
+			"runtime v1.2.0":             {applied("6.1.0", "v1.2.0"), base, rename},
+			"no postgres-adapter":        {applied("", "v0.94.0"), base, rename},
+			"the step is the base's":     {applied("6.1.0", "v0.94.0"), rename, rename},
+		}
+		for name, c := range cases {
+			if faults := syncRuntimeFaults(c.state, c.base, c.head); len(faults) != 0 {
+				t.Errorf("%s: %+v, want no fault", name, faults)
+			}
+		}
+	})
+}

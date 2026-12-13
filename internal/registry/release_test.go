@@ -1,11 +1,17 @@
 package registry
 
 import (
+	"errors"
+	"fmt"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/gen"
 )
 
 // The unit tests of the release record and the bypass marks of the registry authoring commands (ST-SUP-UC01), for
@@ -135,6 +141,89 @@ func TestWriteReleaseStaysInTheCheckout(t *testing.T) {
 		}
 		if entries, _ := os.ReadDir(outside); len(entries) != 1 {
 			t.Fatalf("the refused write left files outside the checkout: %v", entries)
+		}
+	})
+}
+
+// fixtureGenerator is the generator code of a fixture component of ST-SUP-INV12-T: it gives each file of files at
+// its path in the component's output namespace, with the text that the function gives for the context of a
+// declaration, and it declares that it reads the setting greeting.
+type fixtureGenerator struct {
+	files map[string]func(ctx gen.Context) string
+}
+
+func (g fixtureGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
+	var files []gen.File
+	for _, name := range slices.Sorted(maps.Keys(g.files)) {
+		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, name), Content: []byte(g.files[name](ctx))})
+	}
+	return files, &gen.Wiring{}, nil
+}
+
+func (g fixtureGenerator) Reads(map[string][]byte) (gen.Reads, error) {
+	return gen.Reads{Settings: []string{"greeting"}}, nil
+}
+
+// fixtureComponent is the declaration of a fixture component with the setting greeting and one provided port.
+func fixtureComponent(name, namespace string) string {
+	return "kind: component\nenvironment: []\narchitecture:\n  layer: handler\n  flow: Serves the test.\n  ports:\n    " + name +
+		"-port: inbound\nname: " + name + "\nversion: 1.0.0\nstage: ga\noutput_namespace: " + namespace +
+		"\nconfig:\n  greeting:\n    type: string\nrequires: []\nprovides: [" + name + "-port]\nslots: []\n"
+}
+
+func TestComponentEmitsNoStaticFile(t *testing.T) {
+	t.Run("ST-SUP-INV12-T A component that emits a file that is the same for two contrasting declarations is refused, and one whose every file varies is accepted", func(t *testing.T) {
+		folder := writeRegistryFolder(t, map[string]string{
+			"common/types.proto":                    "syntax = \"proto3\";\n\npackage stego.common;\n",
+			"components/static-gen/component.yaml":  fixtureComponent("static-gen", "internal/static"),
+			"components/varying-gen/component.yaml": fixtureComponent("varying-gen", "internal/varying"),
+		})
+		reg, err := Load(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		greeting := func(ctx gen.Context) string {
+			return fmt.Sprintf("package %s\n\nconst Greeting = %q\n", ctx.ServiceName, ctx.ComponentConfig["greeting"])
+		}
+		generators := map[string]gen.Generator{
+			"static-gen": fixtureGenerator{files: map[string]func(gen.Context) string{
+				// Fixed text: the same for every declaration.
+				"util.go": func(gen.Context) string { return "package util\n\nfunc Max(a, b int) int { return max(a, b) }\n" },
+				// Only the module path and the package name change, which the comparison normalises.
+				"mod.go": func(ctx gen.Context) string {
+					return fmt.Sprintf("package %s\n\nimport _ \"%s/internal/store\"\n", ctx.ServiceName, ctx.ModuleName)
+				},
+				// A file that varies with a setting is not named.
+				"greeting.go": greeting,
+			}},
+			"varying-gen": fixtureGenerator{files: map[string]func(gen.Context) string{
+				"greeting.go": greeting,
+				"entities.go": func(ctx gen.Context) string {
+					names := []string{}
+					for _, entity := range ctx.Entities {
+						names = append(names, entity.Name)
+					}
+					return fmt.Sprintf("package %s\n\n// %s %v\n", ctx.ServiceName, strings.Join(names, " "), ctx.ComponentConfig["greeting"])
+				},
+			}},
+		}
+		record, _, err := CheckAdd(reg, "static-gen", generators)
+		var refused *AuthoringError
+		if record != nil || !errors.As(err, &refused) {
+			t.Fatalf("static-gen: record %v, error %v; want a refusal", record, err)
+		}
+		named := strings.Join(refused.Faults, "\n")
+		for _, file := range []string{"internal/static/util.go", "internal/static/mod.go"} {
+			if !strings.Contains(named, "the component static-gen emits the static file "+file) {
+				t.Errorf("the refusal of static-gen does not name the static file %s:\n%s", file, named)
+			}
+		}
+		if len(refused.Faults) != 2 || !strings.Contains(named, "runtime library") || strings.Contains(named, "greeting.go") {
+			t.Errorf("the refusal of static-gen: %d faults, want the two static files, each sent to the runtime library, and not greeting.go:\n%s", len(refused.Faults), named)
+		}
+		record, _, err = CheckAdd(reg, "varying-gen", generators)
+		if err != nil || record == nil || record.Component != "varying-gen" || len(record.Releases) != 1 {
+			t.Fatalf("varying-gen: record %+v, error %v; want it accepted with a first release", record, err)
 		}
 	})
 }

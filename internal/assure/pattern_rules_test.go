@@ -321,5 +321,6 @@ func TestGeneratingFollowsTheGoCodePattern(t *testing.T) {
 
 func TestSupplyingFollowsTheGoCodePattern(t *testing.T) {
 	proof := newGoCodeProof(t, "ST-SUP")
+	t.Run("ST-PAT-GO-CODE-R01-T08 Supplying's hand-written technical records each fill exactly one slot", proof.oneSlotEach)
 	t.Run("ST-PAT-GO-CODE-R03-T08 Supplying's fills meet every rule of the code standard that applies to them", proof.meetsTheCodeStandard)
 }
