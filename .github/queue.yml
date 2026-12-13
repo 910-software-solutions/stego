@@ -25,8 +25,8 @@ batch:
 # No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
 
 # checks.heavy: empty. Under trust: signed_pass the verified signed pass of the batch's combined tree is the check that
-# ran on the landing tree, and it lists every check of sdlc.yaml (ST-ASR-UC02-R13). Before this, batch-test ran them
-# again on GitHub's runners.
+# ran on the landing tree, and it lists every check of sdlc.yaml (ST-ASR-UC02-R13). batch-test, which ran them again
+# on GitHub's runners, is removed.
 checks:
   light: []
   heavy: []

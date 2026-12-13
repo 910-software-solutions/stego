@@ -44,9 +44,9 @@ import yaml
 TRIGGERS = ("push", "pull_request", "workflow_dispatch", "schedule", "workflow_call")
 TYPES = ["opened", "synchronize", "reopened", "ready_for_review"]
 GUARD = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
-# The batch test (ST-ASR-UC02-R13; Conveyor's work item mode): the files that may run on a push to Conveyor's batch
-# branches, and the only branch pattern they may name.
-BATCH_PUSH = ("batch-test.yml",)
+# Conveyor's batch branches: no workflow runs on a push to them, since the signed batch Job runs every check
+# (ST-ASR-UC02-R13, Jared, 13 Dec 2026). BATCH_PUSH would name the files that may, with the one branch pattern.
+BATCH_PUSH = ()
 BATCH_BRANCHES = ["conveyor/batch-*"]
 NEVER_ON_PULL_REQUESTS = ("github.event_name == 'push'", "github.event_name != 'pull_request'")
 STATUS = re.compile(r"\b(success|always|cancelled|failure)\s*\(", re.IGNORECASE)

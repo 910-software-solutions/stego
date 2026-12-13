@@ -348,27 +348,25 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(queue["work_items"]["trust"], "signed_pass")
             self.assertEqual(queue["checks"]["heavy"], [])
 
-    def test_batch_test_runs_each_check_once_in_lanes(self):
-        with self.subTest("ST-ASR-UC02-R13-T02 the batch test runs each check of sdlc.yaml but work-item-ids in"
-                          " exactly one lane, and a lane fails when any of its checks fails"):
-            flow = yaml.safe_load((ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8"))
-            plan = flow["jobs"]["plan"]["steps"][-1]["run"]
+    def test_the_plan_runs_each_check_once_in_lanes(self):
+        with self.subTest("ST-ASR-UC02-R13-T02 the plan of the nightly holds each check of sdlc.yaml but"
+                          " work-item-ids exactly once, and a lane fails when any of its checks fails"):
+            flow = yaml.safe_load((ROOT / ".github/workflows/sdlc-nightly.yml").read_text(encoding="utf-8"))
+            plan = next(step["run"] for job in flow["jobs"].values() for step in job["steps"] if step.get("id") == "checks")
             arguments = shlex.split(plan)
             self.assertEqual(arguments[:4], ["/usr/bin/python3", "-I", "scripts/sdlc-nightly.py", "checks"])
-            arguments = arguments[4:]
-            named = [arguments[i + 1] for i, a in enumerate(arguments) if a == "--lane"]
+            # The nightly plans one job per check: it names no lane.
+            self.assertNotIn("--lane", arguments)
             with tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / "github-output"
-                code, out, err = call("checks", "--settings", str(ROOT / "sdlc.yaml"), "--exclude", "work-item-ids",
-                                      *[x for lane in named for x in ("--lane", lane)], "--github-output", str(output))
+                planned = [str(ROOT / a) if a == "sdlc.yaml" else a for a in arguments[4:arguments.index("--github-output")]]
+                code, out, err = call("checks", *planned, "--github-output", str(output))
                 self.assertEqual(code, 0, err)
                 lines = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            lanes = json.loads(lines["lanes"])
+            ran = json.loads(lines["checks"])
             ids = [str(c["id"]) for c in yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]]
-            ran = [check for lane in lanes for check in lane.split()]
             self.assertEqual(sorted(ran), sorted(i for i in ids if i != "work-item-ids"))
             self.assertEqual(len(ran), len(set(ran)))
-            self.assertEqual(lanes[:len(named)], named)
             # A lane holds only checks of sdlc.yaml; an unknown, excluded or doubled check, or an empty lane, is refused.
             settings = str(ROOT / "sdlc.yaml")
             for lane in ["build nothing", "work-item-ids", "build build", " "]:

@@ -407,22 +407,18 @@ jobs:
 
 
 class BatchPush(unittest.TestCase):
-    """The batch test (ST-ASR-UC02-R13): only batch-test.yml may run on a push to Conveyor's batch branches."""
+    """Conveyor's batch branches (ST-ASR-UC02-R13): no workflow runs on a push to them."""
 
-    def test_batch_test_alone_runs_on_conveyor_batch_branches(self):
-        with self.subTest("ST-ASR-UC02-R08-T08 a push to Conveyor's batch branches is allowed only for the batch test,"
-                          " alone"):
-            name = "batch-test.yml"
-            self.assertEqual(problems_as(name, BATCH), [])
-            self.assertEqual(problems_as("other.yml", BATCH), ["other.yml: push needs branches: [main] (or tags only)"])
-            only = f"{name}: a push to conveyor/batch-* must be the only trigger, with branches only"
-            self.assertEqual(problems_as(name, BATCH.replace("on:\n", "on:\n  workflow_dispatch:\n")), [only])
-            self.assertEqual(problems_as(name, BATCH.replace("    branches: ['conveyor/batch-*']\n",
-                                                             "    branches: ['conveyor/batch-*']\n    tags: ['v*']\n")),
-                             [only])
-            for branches in ["['conveyor/*']", "['conveyor/batch-*', main]", "['**']", "['conveyor-build/batch-*']"]:
-                text = BATCH.replace("['conveyor/batch-*']", branches)
-                self.assertIn(f"{name}: push needs branches: [main] (or tags only)", problems_as(name, text), branches)
+    def test_no_workflow_runs_on_conveyor_batch_branches(self):
+        with self.subTest("ST-ASR-UC02-R08-T08 no workflow runs on a push to Conveyor's batch branches, the former"
+                          " batch test included"):
+            folder = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+            self.assertFalse((folder / "batch-test.yml").exists())
+            for name in ["batch-test.yml", "other.yml"]:
+                self.assertEqual(problems_as(name, BATCH), [f"{name}: push needs branches: [main] (or tags only)"])
+                for branches in ["['conveyor/*']", "['conveyor/batch-*', main]", "['**']", "['conveyor-build/batch-*']"]:
+                    text = BATCH.replace("['conveyor/batch-*']", branches)
+                    self.assertIn(f"{name}: push needs branches: [main] (or tags only)", problems_as(name, text), branches)
 
 
 if __name__ == "__main__":

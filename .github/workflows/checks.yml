@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   # Every push to main runs the checks, also one that changes only documents: release qualification needs the
   # checks run of each commit on main that the release gate passes. A pull request runs none: Conveyor's batch run
-  # (the signed batch Job and batch-test) is the only gate before main (Request 01a26b85, "one safety net").
+  # (the signed batch Job) is the only gate before main (Request 01a26b85, "one safety net").
   push:
     branches: [main]
 

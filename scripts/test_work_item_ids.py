@@ -8,7 +8,6 @@ import importlib.util
 import io
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -459,12 +458,9 @@ class OwnSettings(unittest.TestCase):
                         self.assertTrue(0 < len(reason.strip()) and len(reason) <= 200, check["id"])
                     else:
                         self.assertIsNone(reason, check["id"])
-            # A runs_in: batch check is skipped by the local check, so the batch test must run it: batch-test.yml
-            # leaves out only work-item-ids, which stays a local check.
-            batch_only = {check["id"] for check in settings["checks"] if check.get("runs_in") == "batch"}
-            batch_test = (ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8")
-            self.assertEqual(re.findall(r"--exclude (\S+)", batch_test), ["work-item-ids"])
-            self.assertNotIn("work-item-ids", batch_only)
+            # No check is runs_in: batch: the signed batch Job runs every one (ST-ASR-UC02-R13), and no batch test
+            # on runners is left to run a skipped one.
+            self.assertEqual([check["id"] for check in settings["checks"] if check.get("runs_in") == "batch"], [])
             work_items = [check for check in settings["checks"] if check["id"] == "work-item-ids"]
             self.assertEqual(len(work_items), 1)
             self.assertIn("scripts/check-work-item-ids.py", work_items[0]["run"])

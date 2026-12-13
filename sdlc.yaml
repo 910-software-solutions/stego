@@ -9,7 +9,7 @@
 # .github/queue.yml work_items.trust: signed_pass, Conveyor's batch Job (the cluster section below) runs setup and every
 # check on each batch's combined tree and signs the result with its machine key (Jared, 13 Dec 2026: the tests run in
 # the signed Job, not on runners; ST-ASR-UC02-R13, ST-ASR-Q06 (a)), and the batch lands on that signed pass alone:
-# .github/queue.yml names no heavy check. batch-test.yml runs them once more until a follow-up removes it. The SDLC Worker's
+# .github/queue.yml names no heavy check, and no workflow runs on Conveyor's batch branches. The SDLC Worker's
 # self-review is the only review. .github/workflows/sdlc-nightly.yml runs every check on main once a night and fails on
 # drift.
 schema: sdlc.settings/1
@@ -123,7 +123,7 @@ checks:
       python3 -B -c 'import json, sys; bad = [t["test"] for t in json.load(open(sys.argv[1]))["tests"] if t["result"] == "failed"]; print("\n".join(bad)); sys.exit(1 if bad else 0)' ../python-tests.json
     timeout: 10m
   # The go test checks split the long packages by the names of their top-level tests, so each check runs in about
-  # ten minutes on a runner of four CPUs and the batch test (.github/workflows/batch-test.yml) ends in 15 minutes. In
+  # ten minutes on a runner of four CPUs, and the nightly's jobs stay short. In
   # each package the checks that run the rest skip exactly the patterns of the others, so every top-level test runs in
   # exactly one check and a new test always runs (scripts/test_sdlc_nightly.py, ST-ASR-UC02-R13-T03). A pattern has
   # no slash, so it selects only by the name of a top-level test. The patterns of cmd/stego, internal/compiler and
