@@ -5,3 +5,5 @@
 355136412+latheasaurus@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDwSTDhyqtXQL5SYke7EewbKsgENwTYSZv6j9STJgxdR
 # Jared Robertson (partner), added on his instruction 2026-12-13
 43388396+Jared4Robertson@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKAZYbjgXZqwoO3B/+3zAhw3P/qURhd30NltAlixYPwI
+# SDLC Worker signing key (sdlc-worker@910.dev, the gateway's sdlc-worker-signer), added 2026-12-13 on Jared's instruction
+sdlc-worker@910.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM5P48Q3UKdFama7RealNxDXmvQOnC1ygjU7I9fLAYaY
