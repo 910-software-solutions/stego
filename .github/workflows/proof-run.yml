@@ -1071,8 +1071,8 @@ jobs:
           # Every archetype pins the same runtime version of the one runtime module, as a release version with its
           # go.sum hash.
           if ! jq -R -s -e --arg module "$module" 'split("\n") | map(select(. != "")) | unique
-              | length == 1 and (.[0] | split(" ")) as [$m, $v, $s]
-              | $m == $module and ($v | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))
+              | (.[0] | split(" ")) as [$m, $v, $s]
+              | length == 1 and $m == $module and ($v | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))
                 and ($s | test("^h1:[A-Za-z0-9+/]{43}=$"))' "$work/pins" > /dev/null; then
             echo "::error::The archetypes at $COMMIT do not all pin one release version of $module with its go.sum hash: $(jq -R -s -c 'split("\n") | map(select(. != "")) | unique' "$work/pins"). No runtime tag is created."
             exit 1
