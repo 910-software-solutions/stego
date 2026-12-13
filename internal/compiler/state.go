@@ -123,6 +123,10 @@ type AppliedState struct {
 	// Archetype records the archetype of the run with its runtime library pin.
 	// State before format version 3 omits it.
 	Archetype *ArchetypeState `yaml:"archetype,omitempty"`
+
+	// DeclarationVersion records the declaration version the service was built from, when the declaration states
+	// one; a record without it was built from version 1 (ST-GEN-UC10-R04, ST-GEN-Q56).
+	DeclarationVersion string `yaml:"declaration_version,omitempty"`
 }
 
 // legacyRecord is a record as the strict decoder reads it before the compiler decodes it as State: the record with

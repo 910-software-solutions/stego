@@ -445,11 +445,13 @@
 {"source_id":"ST-GEN-CH03","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-GEN-CH04","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-GEN-CH05","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-GEN-CH06","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-GEN-CMD01-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-CMD02-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-CMD03-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-CMD04-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-CMD05-H","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-GEN-CMD06-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-CMD07-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-DS01-SV","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-GEN-DS02-SV","target_id":"ST-PAT-GO-CODE-SL01"}

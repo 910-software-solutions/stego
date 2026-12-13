@@ -54,6 +54,7 @@ type advisory struct {
 	id, summary string
 	subject     lifecycle.Subject
 	successor   *lifecycle.Subject
+	failsAfter  time.Time
 }
 
 func advisories(lifecycles []lifecycle.Lifecycle) []advisory {
@@ -61,10 +62,10 @@ func advisories(lifecycles []lifecycle.Lifecycle) []advisory {
 	for _, l := range lifecycles {
 		if s := l.Supersession; s != nil {
 			successor := s.Successor
-			result = append(result, advisory{id: s.AdvisoryID, summary: s.Summary, subject: l.Subject, successor: &successor})
+			result = append(result, advisory{id: s.AdvisoryID, summary: s.Summary, subject: l.Subject, successor: &successor, failsAfter: s.FailsAfter})
 		}
 		if w := l.Withdrawal; w != nil {
-			result = append(result, advisory{id: w.AdvisoryID, summary: w.Reason, subject: l.Subject})
+			result = append(result, advisory{id: w.AdvisoryID, summary: w.Reason, subject: l.Subject, failsAfter: w.FailsAfter})
 		}
 	}
 	return result
@@ -88,6 +89,9 @@ func CheckoutProduct(path string) string {
 func statement(a advisory, service Service) VEXStatement {
 	result := VEXStatement{Vulnerability: VEXVulnerability{Name: a.id, Description: a.summary},
 		Products: []VEXProduct{{ID: ServiceProduct(service.Name)}}}
+	if a.subject.Kind == lifecycle.DeclarationPackage {
+		return declarationStatement(a, service, result)
+	}
 	if a.subject.Kind != lifecycle.ComponentPackage {
 		result.Status = StatusUnderInvestigation
 		return result
@@ -115,6 +119,30 @@ func statement(a advisory, service Service) VEXStatement {
 	if holdsComponent {
 		result.Justification = "vulnerable_code_not_present"
 		result.ImpactStatement = "The service pins another digest of " + a.subject.Name + "."
+	}
+	return result
+}
+
+// declarationStatement gives the status of one service for one advisory about a declaration version, from the
+// declaration version its record states (ST-GEN-UC10-R04): affected when the service was built from the version,
+// with the successor and the fail date, fixed when it was built from the successor, and not_affected otherwise.
+func declarationStatement(a advisory, service Service, result VEXStatement) VEXStatement {
+	switch {
+	case service.DeclarationVersion == a.subject.Digest:
+		result.Status = StatusAffected
+		if a.successor != nil {
+			result.ActionStatement = "Move the declaration from declaration version " + a.subject.Digest + " to version " + a.successor.Digest +
+				" with stego fix and a new run of stego apply before its fail date " + lifecycle.FormatDate(a.failsAfter) + "."
+		} else {
+			result.ActionStatement = "Move the declaration off the withdrawn declaration version " + a.subject.Digest +
+				" before its fail date " + lifecycle.FormatDate(a.failsAfter) + "."
+		}
+	case a.successor != nil && service.DeclarationVersion == a.successor.Digest:
+		result.Status = StatusFixed
+	default:
+		result.Status = StatusNotAffected
+		result.Justification = "vulnerable_code_not_present"
+		result.ImpactStatement = "The service was built from declaration version " + service.DeclarationVersion + "."
 	}
 	return result
 }

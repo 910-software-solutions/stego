@@ -1176,6 +1176,7 @@ hand; see [Specification checks](#specification-checks).
 | `stego fill sign` | `stego fill sign [--force] <name>` |
 | `stego fill status` | `stego fill status` |
 | `stego fill upgrade` | `stego fill upgrade` |
+| `stego fix` | `stego fix [--dry-run]` |
 | `stego fleet` | `stego fleet --digest <digest> <checkout>...` |
 | `stego fleet vex` | `stego fleet vex --registry <folder> <checkout>...` |
 | `stego image build` | `stego image build (--build-record <file> --build-record-sha256 <digest> --application <file> \| --after <file> --build-result <folder>) --trust-store <file> --trust-store-sha256 <digest> [--entrypoint <name>] --output <folder>` |

@@ -557,10 +557,14 @@ type ServiceDeclaration struct {
 	Name                string            `yaml:"name"`
 	Archetype           string            `yaml:"archetype"`
 	Language            string            `yaml:"language"`
-	BasePath            string            `yaml:"base_path,omitempty"`
-	ErrorTypeBase       string            `yaml:"error_type_base,omitempty"`
-	Entities            []Entity          `yaml:"entities"`
-	Collections         []Collection      `yaml:"-"`
+	// DeclarationVersion is the declaration version the file is written in (ST-DECL-EN01, Declaration version). A
+	// declaration that states none is at version 1, the version of every declaration before the field
+	// (ST-GEN-UC10, ST-GEN-Q56).
+	DeclarationVersion string       `yaml:"declaration_version,omitempty"`
+	BasePath           string       `yaml:"base_path,omitempty"`
+	ErrorTypeBase      string       `yaml:"error_type_base,omitempty"`
+	Entities           []Entity     `yaml:"entities"`
+	Collections        []Collection `yaml:"-"`
 	// DroppedEntities are the declared entities with dropped_by, and DroppedCollections the collections over them
 	// (ST-GEN-Q47): reading the declaration takes them out of Entities and Collections, so that only the code that
 	// gives back the stored shape of an earlier step reads them. EntityOrder and CollectionOrder are the names of
@@ -784,6 +788,9 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 	addField("name", sd.Name)
 	addField("archetype", sd.Archetype)
 	addField("language", sd.Language)
+	if sd.DeclarationVersion != "" {
+		addField("declaration_version", sd.DeclarationVersion)
+	}
 	if sd.BasePath != "" {
 		addField("base_path", sd.BasePath)
 	}

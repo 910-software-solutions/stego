@@ -277,6 +277,13 @@
 {"source_id":"ST-GEN-Q55","target_id":"ST-GEN-UC15-FL-S03"}
 {"source_id":"ST-GEN-Q55","target_id":"ST-GEN-UC15-FL-S05"}
 {"source_id":"ST-GEN-Q55","target_id":"ST-GEN-UC15-R01"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-DIS-CLI08"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-GEN-CMD06"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-GEN-EN01"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-GEN-UC10"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-GEN-UC10-R03"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-GEN-UC10-R04"}
+{"source_id":"ST-GEN-Q56","target_id":"ST-SUP-EN01"}
 {"source_id":"ST-SUP-Q110","target_id":"ST-SUP-RC20"}
 {"source_id":"ST-SUP-Q110","target_id":"ST-SUP-RP10-LC25"}
 {"source_id":"ST-SUP-Q118","target_id":"ST-DECL-UC06-R04"}

@@ -264,6 +264,9 @@ type Mixin struct {
 type Policy struct {
 	Kind    string         `yaml:"kind"`
 	Windows map[string]int `yaml:"windows"`
+	// DeclarationVersions are the declaration versions the registry accepts, with the rewrites between them
+	// (ST-SUP-EN01, Accepted declaration versions; AcceptedDeclarationVersions reads them).
+	DeclarationVersions *DeclarationVersions `yaml:"declaration_versions,omitempty"`
 }
 
 // RegistrySource describes a single registry origin in .stego/config.yaml.

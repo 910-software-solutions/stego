@@ -101,6 +101,8 @@ func main() {
 		err = runDependencies(os.Args[2:])
 	case "validate":
 		err = runValidate(os.Args[2:])
+	case "fix":
+		err = runFix(os.Args[2:])
 	case "drift":
 		err = runDrift(os.Args[2:])
 	case "compat":
@@ -163,6 +165,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Validation:")
 	fmt.Fprintln(os.Stderr, "  validate        Check service.yaml against registry")
+	fmt.Fprintln(os.Stderr, "  fix             Rewrite service.yaml to the next declaration version")
 	fmt.Fprintln(os.Stderr, "  compat          Check service.yaml against the version that runs now")
 	fmt.Fprintln(os.Stderr, "  test            Run all fill tests and record their evidence")
 	fmt.Fprintln(os.Stderr, "  fill sign       Sign a fill's evidence with your key")
@@ -518,6 +521,9 @@ func runPlan(args []string) error {
 	if err := checkPinStanding(input, plan, os.Stdout); err != nil {
 		return err
 	}
+	if err := checkDeclarationStanding(input, plan, os.Stdout); err != nil {
+		return err
+	}
 	if err := checkAddedKeys(input, *baseRef, os.Stdout); err != nil {
 		return err
 	}
@@ -721,6 +727,9 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 	}
 
 	if err := checkPinStanding(input, plan, os.Stdout); err != nil {
+		return false, err
+	}
+	if err := checkDeclarationStanding(input, plan, os.Stdout); err != nil {
 		return false, err
 	}
 	// A changed body of a released migration is refused before anything is written (ST-GEN-INV38).
