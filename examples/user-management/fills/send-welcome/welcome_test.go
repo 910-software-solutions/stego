@@ -8,18 +8,20 @@ import (
 )
 
 func TestWelcomeSenderSuccess(t *testing.T) {
-	w := New()
-	result, err := w.Evaluate(context.Background(), &slots.AfterCreateRequest{
-		Entity:          "User",
-		PersistedFields: map[string]string{"email": "user@example.com", "role": "member"},
-		Caller:          &slots.Identity{Role: "admin"},
+	t.Run("ST-SUP-RC20-OC34-T08 The fill send-welcome of the example user-management accepts each created user", func(t *testing.T) {
+		w := New()
+		result, err := w.Evaluate(context.Background(), &slots.AfterCreateRequest{
+			Entity:          "User",
+			PersistedFields: map[string]string{"email": "user@example.com", "role": "member"},
+			Caller:          &slots.Identity{Role: "admin"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !result.Ok {
+			t.Error("expected welcome sender to succeed")
+		}
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !result.Ok {
-		t.Error("expected welcome sender to succeed")
-	}
 }
 
 func TestWelcomeSenderEmptyEmail(t *testing.T) {
