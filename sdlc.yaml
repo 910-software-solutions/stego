@@ -255,7 +255,7 @@ checks:
   - id: postgres-provisioning
     run: |
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -race -count=1 -mod=readonly -timeout=8m ./internal/generator/postgresclient
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" GOMAXPROCS=2 go test -race -count=1 -p=2 -mod=readonly -timeout=4m -run '^TestGenerated(ManagedBrowserSchema|BrowserStartup)$' ./internal/generator/browserbackend
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" GOMAXPROCS=2 go test -race -count=1 -p=2 -mod=readonly -timeout=4m -run '^TestGenerated(ManagedBrowserSchema|BrowserStartup)$' ./internal/compiler
     env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
     needs: [postgres]
     timeout: 15m

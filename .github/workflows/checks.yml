@@ -245,7 +245,7 @@ jobs:
           STEGO_TEST_POSTGRES_NEWEST_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres-newest.ports['5432'] }}/postgres?sslmode=disable
           STEGO_TEST_POSTGRES15_DSN: postgres://postgres:stego_provision_test@127.0.0.1:${{ job.services.postgres15.ports['5432'] }}/postgres?sslmode=disable
       - name: Check managed browser schema, limited login, and startup signals
-        run: go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/generator/browserbackend -run '^TestGenerated(ManagedBrowserSchema|BrowserStartup)$'
+        run: go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/compiler -run '^TestGenerated(ManagedBrowserSchema|BrowserStartup)$'
         env:
           GOMAXPROCS: '2'
           GOFLAGS: -p=2

@@ -12,7 +12,6 @@
 # the rule tests are skipped. When you fix a fault, remove its line in the same commit. Do not add a fault: fix it.
 # One fault per line, sorted, each fault once: the rule, the key, the file or package, and the reason, with a tab
 # between them.
-ST-STD-CODE-R03	internal/generator/browserbackend imports internal/compiler	internal/generator/browserbackend	the package imports internal/compiler against the domain order: Supplying (ST-SUP) may not import Generating (ST-GEN)
 ST-STD-CODE-R04	examples/user-management-rhsso/fills/admin-creation-policy/policy_test.go	examples/user-management-rhsso/fills/admin-creation-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	examples/user-management-rhsso/fills/org-name-validator/validator_test.go	examples/user-management-rhsso/fills/org-name-validator/validator_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	examples/user-management-rhsso/fills/org-provisioner/provisioner_test.go	examples/user-management-rhsso/fills/org-provisioner/provisioner_test.go	the test file names no test record's ID in a test or subtest name
