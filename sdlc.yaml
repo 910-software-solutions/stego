@@ -8,8 +8,8 @@
 # Gate (Request 01a26b85, "one safety net", 2026-12-12): Conveyor's batch run is the only gate to main. Under
 # .github/queue.yml work_items.trust: signed_pass, Conveyor's batch Job (the cluster section below) runs setup and every
 # check on each batch's combined tree and signs the result with its machine key (Jared, 13 Dec 2026: the tests run in
-# the signed Job, not on runners); batch-test (.github/workflows/batch-test.yml) still runs them on the same head, as
-# ST-ASR-UC02-R13 states, until the Product owner decides ST-ASR-Q06; both must pass. The SDLC Worker's
+# the signed Job, not on runners; ST-ASR-UC02-R13, ST-ASR-Q06 (a)), and the batch lands on that signed pass alone:
+# .github/queue.yml names no heavy check. batch-test.yml runs them once more until a follow-up removes it. The SDLC Worker's
 # self-review is the only review. .github/workflows/sdlc-nightly.yml runs every check on main once a night and fails on
 # drift.
 schema: sdlc.settings/1
@@ -70,8 +70,8 @@ setup: |
 # matrix, split further by the same kind of patterns, so each part's tests are a subset of one CI part. A test that needs PostgreSQL gets the
 # checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.
 # No check is runs_in: batch (Jared, 13 Dec 2026): the signed batch Job runs and signs every one, -race included (the CI
-# image has gcc) and lathe-check (on the baseline DuckDB engine of the setup). batch-test.yml still runs every one of
-# them on GitHub's runners, as ST-ASR-UC02-R13 states, until the Product owner decides ST-ASR-Q06; the nightly too.
+# image has gcc) and lathe-check (on the baseline DuckDB engine of the setup), as ST-ASR-UC02-R13 states. The nightly
+# still runs every check on main once a night, to compare with the signed pass.
 checks:
   # Cockpit's commit contract: every commit of base..HEAD names its work item (clean merges of main are exempt) and
   # the branch (SDLC_BRANCH) is wi/<id> or Conveyor's batch branch. The id in the subject passes until Conveyor's

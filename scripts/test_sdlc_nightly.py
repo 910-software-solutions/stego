@@ -328,51 +328,25 @@ class WindowStart(unittest.TestCase):
 
 
 class BatchTest(unittest.TestCase):
-    def test_batch_test_runs_every_check_on_conveyor_batch_heads(self):
-        with self.subTest("ST-ASR-UC02-R13-T01 the job batch-test runs every check of sdlc.yaml on a push to"
-                          " Conveyor's batch branches only, and fails when any check fails"):
-            text = (ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8")
-            flow = yaml.safe_load(text)
-            self.assertEqual(flow[True], {"push": {"branches": ["conveyor/batch-*"]}})
-            self.assertEqual(flow["permissions"], {"contents": "read"})
-            self.assertNotIn("secrets.", text)
-            self.assertNotIn("id-token", text)
-            self.assertNotIn("attestations", text)
-            jobs = flow["jobs"]
-            self.assertEqual(list(jobs), ["plan", "test", "batch-test"])
-            for job in jobs.values():
-                self.assertNotIn("permissions", job)
-                self.assertIn(job["runs-on"], ["ubuntu-24.04", "ubuntu-latest"])
-                for step in job["steps"]:
-                    if "uses" in step:
-                        self.assertRegex(step["uses"], PINNED)
-                        # The batch test writes no cache and no artifact: it only restores main's Go caches.
-                        self.assertNotRegex(step["uses"], r"^actions/(upload-artifact|cache|cache/save)@")
-                        if step["uses"].startswith("actions/checkout@"):
-                            self.assertEqual(step["with"]["ref"], "${{ github.sha }}")
-                            self.assertEqual(step["with"]["persist-credentials"], False)
-            self.assertEqual(jobs["test"]["strategy"]["matrix"]["lane"], "${{ fromJSON(needs.plan.outputs.lanes) }}")
-            self.assertFalse(jobs["test"]["strategy"]["fail-fast"])
-            self.assertIn("postgres", jobs["test"]["services"])
-            run = "\n".join(str(step.get("run", "")) for job in jobs.values() for step in job["steps"])
-            self.assertIn("/usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude"
-                          " work-item-ids --lane", run)
-            self.assertIn("/usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup", run)
-            final = jobs["batch-test"]
-            self.assertEqual(final["name"], "batch-test")
-            self.assertEqual(final["needs"], ["plan", "test"])
-            self.assertEqual(final["if"], "always()")
-            step = final["steps"][0]
-            for plan, test, code in [("success", "success", 0), ("success", "failure", 1), ("success", "skipped", 1),
-                                     ("failure", "skipped", 1), ("success", "cancelled", 1)]:
-                result = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, timeout=30,
-                                        env={"PATH": "/usr/bin:/bin", "PLAN": plan, "TEST": test})
-                self.assertEqual(result.returncode, code, (plan, test, result.stdout))
-            for name in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
-                if name.name == "batch-test.yml":
-                    continue
-                other = yaml.safe_load(name.read_text(encoding="utf-8"))
-                self.assertNotIn("batch-test", [str(j.get("name", k)) for k, j in other["jobs"].items()], name.name)
+    def test_every_check_runs_in_the_signed_batch_job(self):
+        with self.subTest("ST-ASR-UC02-R13-T01 every check of sdlc.yaml but the work item check runs in the signed"
+                          " batch Job, and Conveyor waits for no runner check"):
+            settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text(encoding="utf-8"))
+            checks = settings["checks"]
+            self.assertIn("work-item-ids", [str(c["id"]) for c in checks])
+            for check in checks:
+                # Conveyor's batch Job skips only a runs_in: batch check, or an optional one with a need it can't meet;
+                # it provides PostgreSQL and nothing else, so no check of the list is skipped.
+                self.assertNotIn("runs_in", check, check["id"])
+                self.assertNotIn("runs_in_reason", check, check["id"])
+                self.assertLessEqual(set(check.get("needs", [])), {"postgres"}, check["id"])
+            self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
+            self.assertIn("postgres", settings["cluster"]["services"])
+            queue = yaml.safe_load((ROOT / ".github/queue.yml").read_text(encoding="utf-8"))
+            self.assertEqual(queue["source"], "work_items")
+            self.assertFalse(queue.get("dry_run"))
+            self.assertEqual(queue["work_items"]["trust"], "signed_pass")
+            self.assertEqual(queue["checks"]["heavy"], [])
 
     def test_batch_test_runs_each_check_once_in_lanes(self):
         with self.subTest("ST-ASR-UC02-R13-T02 the batch test runs each check of sdlc.yaml but work-item-ids in"

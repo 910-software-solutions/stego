@@ -446,11 +446,12 @@ class Workflow(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R10-T08 Conveyor's batch run checks the signed pass before a batch lands, and"
                           " the nightly runs the vendored verifier with an OIDC token and no secret"):
             # A change merges only through Conveyor's queue, and the queue lands a batch only on a signed pass of its
-            # tree that verifies against the pinned keys, and on batch-test (Request 01a26b85, "one safety net").
+            # tree that verifies against the pinned keys (Request 01a26b85, "one safety net"); no heavy check runs on
+            # GitHub's runners (ST-ASR-UC02-R13).
             queue = yaml.safe_load((ROOT / ".github/queue.yml").read_text(encoding="utf-8"))
             self.assertEqual(queue["source"], "work_items")
             self.assertEqual(queue["work_items"]["trust"], "signed_pass")
-            self.assertEqual(queue["checks"]["heavy"], ["batch-test"])
+            self.assertEqual(queue["checks"]["heavy"], [])
             self.assertFalse(queue.get("dry_run"))
             # No workflow runs on pull_request_target: the signed-pass workflow that did is gone.
             self.assertFalse((ROOT / ".github/workflows/sdlc-signed-pass.yml").exists())
