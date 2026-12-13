@@ -33,13 +33,18 @@ cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:1eb688a64e6bc7826f3959a6bf049d41059bb381cd9b2cdb6899a71fdd5efd6e
   cpu: "6"
   # 8Gi: Conveyor's batch Job refuses more (CONVEYOR_BATCHCHECK_MAX_MEMORY, 8Gi) and quota 910 has no room for 12Gi of
-  # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, modules, vulnerabilities, ...);
+  # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, lathe-check, ...);
   # batch-test runs the rest on GitHub.
   memory: 8Gi
   services: [postgres]
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
 # checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
 # Go SDK that stego build accepts (the script checks its digests).
+# Lathe's DuckDB engine: DuckDB 2's own Linux x64 libduckdb.so needs an x86-64-v3 CPU (AVX2, BMI2, FMA), and the
+# batch Job's node (Xeon E5-2680 v2) has none, so Lathe stops there with "Illegal instruction". The setup puts in its
+# place the same DuckDB release built for x86-64-v2: the release lathe-duckdb-linux-x64-baseline-2.0.0-r.1 of
+# 910-software-solutions/lathe (tooling/duckdb-baseline), checked by its sha256. Its duckdb.node is DuckDB's own,
+# unchanged; cmp refuses a Lathe whose DuckDB binding is another release. Every host then runs the same engine.
 setup: |
   ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)"
   test -n "$ref"
@@ -47,6 +52,15 @@ setup: |
   git clone --quiet --filter=blob:none https://github.com/Jared4Robertson/lathe ../lathe
   git -C ../lathe checkout --quiet --detach "$ref"
   (cd ../lathe/lathe && npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/tsc -p tsconfig.build.json && chmod +x dist/bin/lathe.js)
+  baseline=lathe-duckdb-linux-x64-baseline-2.0.0-r.1
+  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "../$baseline.tgz" \
+    "https://github.com/910-software-solutions/lathe/releases/download/$baseline/$baseline.tgz"
+  echo "43487e670a49f0f3eca863a450713b0b435d67f2991e034de7dec035d7200959  ../$baseline.tgz" | sha256sum --check --strict
+  rm -rf ../duckdb-baseline && mkdir ../duckdb-baseline
+  tar -xzf "../$baseline.tgz" -C ../duckdb-baseline --no-same-owner
+  binding=../lathe/lathe/node_modules/@duckdb/node-bindings-linux-x64
+  cmp ../duckdb-baseline/package/duckdb.node "$binding/duckdb.node"
+  cp ../duckdb-baseline/package/libduckdb.so "$binding/libduckdb.so"
   npm ci --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
@@ -100,8 +114,6 @@ checks:
   - id: lathe-check
     run: ./node_modules/.bin/lathe check
     timeout: 10m
-    runs_in: batch
-    runs_in_reason: lathe's DuckDB binary stops with Illegal instruction on the gateway's CPU
   - id: workflow-triggers
     run: python3 -B scripts/check-workflow-triggers.py
     timeout: 2m
