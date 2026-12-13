@@ -22,6 +22,7 @@
 {"id":"ST-BLD-INV13-RL","title":"appbuild.verifyImageContents","invariant_id":"ST-BLD-INV13","file":"internal/appbuild/image_verify.go"}
 {"id":"ST-BLD-INV14-RL","title":"appbuild.connectRegistry","invariant_id":"ST-BLD-INV14","file":"internal/appbuild/image_registry_transport.go"}
 {"id":"ST-BLD-INV15-RL","title":"appbuild.prepare","invariant_id":"ST-BLD-INV15","file":"internal/appbuild/build.go"}
+{"id":"ST-BLD-INV16-RL","title":"expired_certificates","invariant_id":"ST-BLD-INV16","file":"scripts/capture-image-ca.py"}
 {"id":"ST-DECL-INV01-RL","title":"declaration.validateArchetype","invariant_id":"ST-DECL-INV01","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV02-RL","title":"parser.checkSchema","invariant_id":"ST-DECL-INV02","file":"internal/parser/strict.go"}
 {"id":"ST-DECL-INV03-RL","title":"parser.readNodeWithLimit","invariant_id":"ST-DECL-INV03","file":"internal/parser/strict.go"}

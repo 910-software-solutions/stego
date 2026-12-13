@@ -4,8 +4,6 @@
 {"source_id":"ST-BLD-Q01","target_id":"ST-SUP-INV10"}
 {"source_id":"ST-BLD-Q02","target_id":"ST-BLD-CLI02"}
 {"source_id":"ST-BLD-Q02","target_id":"ST-BLD-UC02-R05"}
-{"source_id":"ST-BLD-Q266","target_id":"ST-BLD-INV08"}
-{"source_id":"ST-BLD-Q266","target_id":"ST-BLD-UC05-R01"}
 {"source_id":"ST-DECL-Q05","target_id":"ST-DECL-UC01-R01"}
 {"source_id":"ST-DECL-Q05","target_id":"ST-DECL-UC01-R04"}
 {"source_id":"ST-DECL-Q05","target_id":"ST-DECL-UC01-R05"}
