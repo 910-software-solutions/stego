@@ -1,3 +1,7 @@
 # Keys that may sign the fills of this example. Format: SSH allowed signers.
 # Signed for the owner, on the owner's instruction, after review (2026-11-07).
 35787503+elsell@users.noreply.github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7J5LEi5vTOybnMT0eX4qe2r/M6sZX5xz4ijuEnHaKSXns227j5kM+ypIwyjNqC7Hcnldz2WWc9OdVukguL/JnAJOsDGlKPRUKvNYt4fXJoHniX9OrYV1IGDNEefEDzcAKrmU4L5BkwRb2gTtGpr/7Zn0hqKsPbGGisrpvOczlaTjD6zlkfZmamPyPEhup7zdOYxfmA5LBQAK88ug2FP+CxxiJFPTQ7igHtqNVsFlD9A9iUySFsZ7JJg0alFYLZpj81vNd9TIbq/prNpfyukJL/B5ic7KQrGT5MYZAzKLoCu7Bv5bW/KqW8M58nbzvQOduTqaQfaoG6qSdWKOCc+7r
+# latheasaurus agent key added 2026-12-13 on Jared's instruction, as in erp-demo api/SIGNERS (D-B3)
+355136412+latheasaurus@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDwSTDhyqtXQL5SYke7EewbKsgENwTYSZv6j9STJgxdR
+# Jared Robertson (partner), added on his instruction 2026-12-13
+43388396+Jared4Robertson@users.noreply.github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKAZYbjgXZqwoO3B/+3zAhw3P/qURhd30NltAlixYPwI
