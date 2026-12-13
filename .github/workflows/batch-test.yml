@@ -22,7 +22,8 @@ name: batch-test
 # (sdlc-nightly.py checks --lane), so a new check of sdlc.yaml always runs.
 #
 # Each lane restores, and never saves, the Go module and build caches that proof-run.yml saves on each push to main
-# for the part with the same packages (a lane with no such part restores the rest part's). Only a push to main saves
+# for the part with the same packages (a lane with no such part restores the rest part's). It also restores the module
+# downloads of localtest's fill (internal/localtest) that proof-run.yml's rest part saves. Only a push to main saves
 # them: the batch, like a pull request, reads caches of main's code and cannot write one. Go keys each build cache
 # entry by the hash of its inputs, so a cache gives the same result as a clean build, faster; the push to main that
 # lands the batch runs the release-grade proof run with no cache at all (proof-run.yml), and the nightly runs every
@@ -187,6 +188,19 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.part.outputs.part }}-${{ hashFiles('stego/go.sum', 'stego/internal/assure/go.sum', 'stego/cmd/assure/go.sum') }}-
             go-${{ runner.os }}-${{ steps.part.outputs.part }}-
+      # The tests of internal/localtest fill a module cache of their own (localtest-modules in the user cache folder,
+      # not GOMODCACHE) from proxy.golang.org, in each lane that runs them: batch 677 failed when that download got a
+      # TLS handshake timeout. Restore only, as above: the downloads of the fill that proof-run.yml's rest part saves on
+      # each push to main, for the same module files. The fill then finds each module in the cache, and checks its
+      # hash against go.sum as before; a module the cache lacks still comes from the proxy.
+      - name: Restore main's localtest module downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/localtest-modules/cache/download
+          key: localtest-${{ runner.os }}-${{ hashFiles('stego/go.sum', 'stego/internal/localtest/testdata/modules/go.sum', 'stego/internal/localtest/testdata/modules-other/go.sum') }}-batch-${{ github.run_id }}
+          restore-keys: |
+            localtest-${{ runner.os }}-${{ hashFiles('stego/go.sum', 'stego/internal/localtest/testdata/modules/go.sum', 'stego/internal/localtest/testdata/modules-other/go.sum') }}-
+            localtest-${{ runner.os }}-
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.18.1'

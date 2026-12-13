@@ -248,6 +248,16 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: go-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('stego/go.sum', 'stego/internal/assure/go.sum', 'stego/cmd/assure/go.sum') }}-${{ github.run_id }}
+      # The module downloads of localtest's fill (internal/localtest: a module cache of its own, not GOMODCACHE), for
+      # batch-test.yml to restore, so its lanes don't each fetch them from proxy.golang.org. Saved only by a push to
+      # main, from the rest part (the fill is the same in every part: each module of testdata/modules, modules-other
+      # and ./cmd/stego), and only the downloads, not the extracted folders. This run itself restored none.
+      - name: Save the localtest module downloads
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.part == 'rest'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/localtest-modules/cache/download
+          key: localtest-${{ runner.os }}-${{ hashFiles('stego/go.sum', 'stego/internal/localtest/testdata/modules/go.sum', 'stego/internal/localtest/testdata/modules-other/go.sum') }}-${{ github.run_id }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tests-${{ matrix.part }}
