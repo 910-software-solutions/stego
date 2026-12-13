@@ -8,17 +8,19 @@ import (
 )
 
 func TestUnauthenticatedCallerIsRejected(t *testing.T) {
-	p := New()
-	result, err := p.Evaluate(context.Background(), &slots.BeforeCreateRequest{
-		Input:  &slots.CreateRequest{Entity: "User"},
-		Caller: nil,
+	t.Run("ST-SUP-RC20-OC30-T07 The fill rbac-policy of the example user-management refuses a caller with no identity", func(t *testing.T) {
+		p := New()
+		result, err := p.Evaluate(context.Background(), &slots.BeforeCreateRequest{
+			Input:  &slots.CreateRequest{Entity: "User"},
+			Caller: nil,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if result.Ok {
+			t.Error("expected rejection for nil caller")
+		}
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.Ok {
-		t.Error("expected rejection for nil caller")
-	}
 }
 
 func TestAuthenticatedCallerIsAllowed(t *testing.T) {
