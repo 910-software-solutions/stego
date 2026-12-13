@@ -29,7 +29,6 @@ ST-STD-CODE-R04	internal/generator/controller/testdata/admission_test.go	interna
 ST-STD-CODE-R04	internal/generator/controller/testdata/helper_telemetry_test.go	internal/generator/controller/testdata/helper_telemetry_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/grpcapplication/overlay_test.go	internal/generator/grpcapplication/overlay_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/grpcapplication/process_test.go	internal/generator/grpcapplication/process_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/generator/httpclient/testdata/local_test.go	internal/generator/httpclient/testdata/local_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/httpclient/testdata/options_test.go	internal/generator/httpclient/testdata/options_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/keycloakprovider/testdata/access_lifecycle_test.go	internal/generator/keycloakprovider/testdata/access_lifecycle_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/keycloakprovider/testdata/client_roles_live_test.go	internal/generator/keycloakprovider/testdata/client_roles_live_test.go	the test file names no test record's ID in a test or subtest name
