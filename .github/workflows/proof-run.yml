@@ -803,10 +803,11 @@ jobs:
   # refuses a tag or a release that exists, then creates compiler-<commit> at the full commit with exactly the four
   # assets, never the latest, and fails when the release is not immutable or is the latest (ST-DIS-UC11-R03).
   # Release immutability is a repository setting: the job cannot set it, so it fails when the setting is off.
-  # The job output release names the tag: it is Compiler release published (ST-DIS-EV08).
+  # The job output release names the tag: it is Compiler release published (ST-DIS-EV08). Its last step then tags
+  # the runtime version that the archetypes pin, at the commit, when that tag does not exist (ST-DIS-UC11-R06).
   #
   # actions: read lets the job list the runs and download their artifacts by ID; contents: write lets it create the
-  # release and its tag. The job gets no identity token and writes no attestation.
+  # release and its tag, and the runtime tag. The job gets no identity token and writes no attestation.
   publish-release:
     name: publish release
     needs: [suites, gate-release, attest-release]
@@ -1031,6 +1032,73 @@ jobs:
           url="$(jq -r .html_url "$work/release.json")"
           echo "release=$tag" >> "$GITHUB_OUTPUT"
           echo "Compiler release published: $url" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The release tags the pinned runtime version (ST-DIS-UC11-R06): after the compiler release of a passed
+      # decision, the job tags registry/runtime/vX.Y.Z at the commit, for the one runtime version that every archetype
+      # of the common registry pins. The pin's sum is the checksum of registry/runtime at that version: the proof run
+      # at the commit verified it (ST-STD-RUNTIME-R04-T01), and the decision passed on that proof run, so the tag gets
+      # exactly the code that the archetypes pin. The step reads the pins through the contents API at the commit with
+      # gh and jq, and runs no code of the repository. It creates the tag only when no tag of that name exists. A tag
+      # that exists, at this commit or another, it never moves or replaces: it names it and stops with success, since a
+      # later commit with an unchanged runtime pins the version that an earlier commit tagged.
+      - name: Tag the pinned runtime version
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/publish"
+          module=github.com/910-software-solutions/stego/registry/runtime
+          gh api --hostname github.com "repos/$REPOSITORY/contents/registry/archetypes?ref=$COMMIT" > "$work/archetypes.json"
+          jq -r 'if type == "array" then .[] | select(.type == "dir") | .name else error("not a folder") end' \
+            "$work/archetypes.json" > "$work/archetype-names"
+          if ! jq -R -s -e 'split("\n") | map(select(. != "")) | length > 0 and all(.[]; test("^[a-z0-9][a-z0-9-]*$"))' \
+              "$work/archetype-names" > /dev/null; then
+            echo "::error::The common registry at $COMMIT names no archetype, or an archetype folder with an unexpected name. No runtime tag is created."
+            exit 1
+          fi
+          : > "$work/pins"
+          while read -r name; do
+            gh api --hostname github.com "repos/$REPOSITORY/contents/registry/archetypes/$name/archetype.yaml?ref=$COMMIT" \
+              > "$work/archetype.json"
+            # One runtime block, exactly as the archetype loader reads it: module, version and sum in that order.
+            if ! jq -r -e 'if .encoding == "base64" then .content else error("not base64") end
+                | gsub("\n"; "") | @base64d
+                | [scan("(?m)^runtime:\n  module: (\\S+)\n  version: (\\S+)\n  sum: (\\S+)\n")] as $pins
+                | [scan("(?m)^runtime:")] as $keys
+                | if ($pins | length) == 1 and ($keys | length) == 1 then $pins[0] | join(" ") else error("no single runtime pin") end' \
+                "$work/archetype.json" >> "$work/pins"; then
+              echo "::error::The archetype $name at $COMMIT has no single runtime pin with module, version and sum. No runtime tag is created."
+              exit 1
+            fi
+          done < "$work/archetype-names"
+          # Every archetype pins the same runtime version of the one runtime module, as a release version with its
+          # go.sum hash.
+          if ! jq -R -s -e --arg module "$module" 'split("\n") | map(select(. != "")) | unique
+              | length == 1 and (.[0] | split(" ")) as [$m, $v, $s]
+              | $m == $module and ($v | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))
+                and ($s | test("^h1:[A-Za-z0-9+/]{43}=$"))' "$work/pins" > /dev/null; then
+            echo "::error::The archetypes at $COMMIT do not all pin one release version of $module with its go.sum hash: $(jq -R -s -c 'split("\n") | map(select(. != "")) | unique' "$work/pins"). No runtime tag is created."
+            exit 1
+          fi
+          version="$(jq -R -s -r 'split("\n") | map(select(. != "")) | .[0] | split(" ")[1]' "$work/pins")"
+          tag="registry/runtime/$version"
+          # matching-refs matches by prefix: only the ref of exactly this name counts.
+          gh api --hostname github.com "repos/$REPOSITORY/git/matching-refs/tags/$tag" > "$work/runtime-tags.json"
+          existing="$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then [.[] | select(.ref == $ref)
+            | "\(.object.type) \(.object.sha)"] | join(", ") else error("not a list of refs") end' "$work/runtime-tags.json")"
+          if [ "$existing" = "commit $COMMIT" ]; then
+            echo "The runtime tag $tag exists at $COMMIT. Nothing changes."
+            exit 0
+          elif [ -n "$existing" ]; then
+            echo "The runtime tag $tag exists ($existing). A tag is never moved or replaced: it stays as it is."
+            exit 0
+          fi
+          gh api --hostname github.com --method POST "repos/$REPOSITORY/git/refs" \
+            -f ref="refs/tags/$tag" -f sha="$COMMIT" > "$work/runtime-ref.json"
+          gh api --hostname github.com "repos/$REPOSITORY/git/matching-refs/tags/$tag" > "$work/runtime-tags.json"
+          if ! jq -e --arg ref "refs/tags/$tag" --arg commit "$COMMIT" '[.[] | select(.ref == $ref)]
+              | length == 1 and .[0].object.type == "commit" and .[0].object.sha == $commit' "$work/runtime-tags.json" > /dev/null; then
+            echo "::error::The runtime tag $tag does not point at $COMMIT."
+            exit 1
+          fi
+          echo "Runtime version tagged: $tag at $COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Qualify the published release (ST-DIS-PO05): the qualify-release job hears Compiler release published through the
   # publish-release job's output, and runs scripts/qualify-compiler-release.py --verify-release for the commit in
