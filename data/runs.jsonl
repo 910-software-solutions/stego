@@ -39,6 +39,7 @@
 {"source_id":"ST-DLV-CH03","target_id":"ST-DLV-CLI03"}
 {"source_id":"ST-EXT-CH01","target_id":"ST-EXT-CLI03"}
 {"source_id":"ST-EXT-CH02","target_id":"ST-EXT-CLI04"}
+{"source_id":"ST-EXT-CH03","target_id":"ST-EXT-CLI05"}
 {"source_id":"ST-GEN-CH01","target_id":"ST-GEN-CLI02"}
 {"source_id":"ST-GEN-CH02","target_id":"ST-GEN-CLI04"}
 {"source_id":"ST-GEN-CH03","target_id":"ST-GEN-CLI05"}

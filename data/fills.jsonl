@@ -408,9 +408,11 @@
 {"source_id":"ST-DLV-SP02-PR","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-EXT-CH01","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-EXT-CH02","target_id":"ST-PAT-GO-CODE-SL03"}
+{"source_id":"ST-EXT-CH03","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-EXT-CMD01-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-EXT-CMD02-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-EXT-CMD03-H","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-EXT-CMD04-H","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-EXT-DS01-SV","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-EXT-DS02-SV","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-EXT-EN01-DM","target_id":"ST-PAT-GO-CODE-SL02"}

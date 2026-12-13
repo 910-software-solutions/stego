@@ -13,7 +13,8 @@ import (
 
 // runFillStatus implements `stego fill status` (ST-EXT-CLI04): it prints
 // each fill that the declaration binds, with its qualification standing, its
-// fit, and why it is not qualified or does not fit. It writes nothing.
+// fit, and why it is not qualified or does not fit, after a warning for each
+// fill manifest that holds an old field (ST-EXT-UC04-R04). It writes nothing.
 func runFillStatus(args []string) error {
 	fs := flag.NewFlagSet("fill status", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
@@ -29,6 +30,15 @@ func runFillStatus(args []string) error {
 	check, err := compiler.ResolveFillCheck(input)
 	if err != nil {
 		return err
+	}
+	// A fill manifest that holds an old field of an earlier STEGO loads with a warning that names the fill, each
+	// old field and stego fill upgrade (ST-EXT-UC04-R04).
+	notices, err := fill.OldFieldNotices(check.ProjectDir)
+	if err != nil {
+		return err
+	}
+	for _, notice := range notices {
+		fmt.Fprintln(os.Stderr, "warning: "+notice.String())
 	}
 	rows, err := fill.ListQualification(check)
 	if err != nil {
