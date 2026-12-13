@@ -28,44 +28,49 @@ class Fixture(pods.Check):
 
 class PodRunnerTests(unittest.TestCase):
     def test_persistence_is_rejected_before_a_request(self):
-        check = Fixture(None)
-        with self.assertRaisesRegex(RuntimeError, "persistence is forbidden"):
-            check.create(pods.pod("fixture", "account"))
-        self.assertEqual(check.commands, [])
+        with self.subTest("ST-SUP-RC15-OC27-T02 The live Pod check of the account and token rule sends only server dry-run requests and fails on a changed account or a stored Pod"):
+            check = Fixture(None)
+            with self.assertRaisesRegex(RuntimeError, "persistence is forbidden"):
+                check.create(pods.pod("fixture", "account"))
+            self.assertEqual(check.commands, [])
 
     def test_request_requires_server_dry_run(self):
-        obj = pods.pod("fixture", "account")
-        check = Fixture(obj)
-        check.pod_probe("valid", obj, "writer", allowed=True)
-        self.assertEqual(check.commands, [(["create", "--dry-run=server", "-f", "-", "-o", "json"], obj, "writer", True, None)])
+        with self.subTest("ST-SUP-RC15-OC27-T02 The live Pod check of the account and token rule sends only server dry-run requests and fails on a changed account or a stored Pod"):
+            obj = pods.pod("fixture", "account")
+            check = Fixture(obj)
+            check.pod_probe("valid", obj, "writer", allowed=True)
+            self.assertEqual(check.commands, [(["create", "--dry-run=server", "-f", "-", "-o", "json"], obj, "writer", True, None)])
 
     def test_admission_cannot_replace_the_selected_identity(self):
-        obj = pods.pod("fixture", "account")
-        for field in ["serviceAccountName", "runtimeClassName"]:
-            with self.subTest(field=field):
-                response = copy.deepcopy(obj)
-                response["spec"][field] = "other"
-                with self.assertRaisesRegex(RuntimeError, "changed the selected"):
-                    Fixture(response).pod_probe("changed", obj, allowed=True)
+        with self.subTest("ST-SUP-RC15-OC27-T02 The live Pod check of the account and token rule sends only server dry-run requests and fails on a changed account or a stored Pod"):
+            obj = pods.pod("fixture", "account")
+            for field in ["serviceAccountName", "runtimeClassName"]:
+                with self.subTest(field=field):
+                    response = copy.deepcopy(obj)
+                    response["spec"][field] = "other"
+                    with self.assertRaisesRegex(RuntimeError, "changed the selected"):
+                        Fixture(response).pod_probe("changed", obj, allowed=True)
 
     def test_persisted_pod_is_not_a_success(self):
-        obj = pods.pod("fixture", "account")
-        for allowed in [False, True]:
-            with self.subTest(allowed=allowed):
-                with self.assertRaisesRegex(RuntimeError, "left a stored Pod"):
-                    Fixture(obj, stored=obj).pod_probe("stored", obj, allowed=allowed)
+        with self.subTest("ST-SUP-RC15-OC27-T02 The live Pod check of the account and token rule sends only server dry-run requests and fails on a changed account or a stored Pod"):
+            obj = pods.pod("fixture", "account")
+            for allowed in [False, True]:
+                with self.subTest(allowed=allowed):
+                    with self.assertRaisesRegex(RuntimeError, "left a stored Pod"):
+                        Fixture(obj, stored=obj).pod_probe("stored", obj, allowed=allowed)
 
     def test_fixture_has_resource_and_security_bounds(self):
-        obj = pods.pod("fixture", "account")
-        spec = obj["spec"]
-        self.assertFalse(spec["automountServiceAccountToken"])
-        self.assertTrue(spec["securityContext"]["runAsNonRoot"])
-        for container in spec["containers"]:
-            self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
-            self.assertEqual(container["securityContext"]["capabilities"], {"drop": ["ALL"]})
-            self.assertEqual(set(container["resources"]["limits"]), {"cpu", "memory", "ephemeral-storage"})
-        self.assertEqual(pods.Check.policy_count, 8)
-        self.assertEqual(pods.common.Check.policy_count, 7)
+        with self.subTest("ST-SUP-RC15-OC27-T02 The live Pod check of the account and token rule sends only server dry-run requests and fails on a changed account or a stored Pod"):
+            obj = pods.pod("fixture", "account")
+            spec = obj["spec"]
+            self.assertFalse(spec["automountServiceAccountToken"])
+            self.assertTrue(spec["securityContext"]["runAsNonRoot"])
+            for container in spec["containers"]:
+                self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
+                self.assertEqual(container["securityContext"]["capabilities"], {"drop": ["ALL"]})
+                self.assertEqual(set(container["resources"]["limits"]), {"cpu", "memory", "ephemeral-storage"})
+            self.assertEqual(pods.Check.policy_count, 8)
+            self.assertEqual(pods.common.Check.policy_count, 7)
 
 
 if __name__ == "__main__":
