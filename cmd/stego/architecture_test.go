@@ -535,3 +535,127 @@ func TestArchitectureQueries(t *testing.T) {
 		}
 	})
 }
+
+// grantDeclaration is a service whose documents check the permissions read and write of grantSchema, so that apply
+// expands their grant paths into the model.
+const grantDeclaration = `kind: service
+name: documents
+archetype: rest-crud
+language: go
+tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+entities:
+  - name: Doc
+    resource_type: doc
+    permissions: {create: public, read: read, list: read, update: write, delete: write}
+    public_reasons: {create: a new document has no resource to decide on before it exists}
+    fields:
+      - {name: title, type: string, max_length: 200}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+collections:
+  docs: {entity: Doc, operations: [create, read, update, delete, list]}
+`
+
+// grantSchema holds each kind of grant path: an arrow, a userset, a caveat, an intersection, an exclusion, a
+// wildcard, and a recursion through folder#parent and group#member.
+const grantSchema = `definition user {}
+definition service_account {}
+
+definition service {
+	relation operator: user
+	permission provision = operator
+	permission retire = operator
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+caveat ip_allowed(ip ipaddress, cidr string) {
+	ip.in_cidr(cidr)
+}
+
+definition group {
+	relation member: user | group#member
+}
+
+definition folder {
+	relation parent: folder
+	relation viewer: user | user:* | group#member
+	relation banned: user
+	relation editor: user with ip_allowed
+	relation auditor: user
+	permission view = (viewer + parent->view) - banned
+	permission edit = editor & auditor
+}
+
+definition doc {
+	relation folder: folder
+	relation owner: user
+	permission read = folder->view
+	permission write = folder->edit + owner
+}
+`
+
+// grantPaths gives each grant path of the permission in the model as one line: its role, its kinds, and its caveat,
+// the relations it requires, those it excepts and the kind of its stop, when it has them.
+func grantPaths(model compiler.ArchitectureModel, id string) []string {
+	var lines []string
+	for _, permission := range model.Access.Permissions {
+		if permission.ID != id {
+			continue
+		}
+		for _, path := range permission.Paths {
+			line := path.Role + " " + strings.Join(path.Kinds, ",")
+			if path.Caveat != "" {
+				line += " caveat=" + path.Caveat
+			}
+			if len(path.Requires) > 0 {
+				line += " requires=" + strings.Join(path.Requires, ",")
+			}
+			if len(path.Except) > 0 {
+				line += " except=" + strings.Join(path.Except, ",")
+			}
+			if path.Stops != "" {
+				line += " stops=" + strings.SplitN(path.Stops, ":", 2)[0]
+			}
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func TestArchitectureGrantPaths(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-GEN-UC08-R13-T05 Apply writes the grant paths of each checked permission into the model, with each kind of path and each recursion stated", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "documents")
+		putFile(t, dir, "service.yaml", grantDeclaration)
+		putFile(t, dir, "authz/schema.zed", grantSchema)
+		mustRunInProject(t, dir, []string{"STEGO_REGISTRY=" + shippedRegistry(t), "STEGO_MODULE=example.com/documents", "STEGO_GO_VERSION=1.26.12"}, "apply")
+		model, _, _ := readArchitecture(t, dir)
+		wants := map[string][]string{
+			"permission:doc#read": {
+				"role:folder#viewer@user arrow,exclusion except=folder#banned",
+				"role:folder#viewer@user:* arrow,exclusion,wildcard except=folder#banned",
+				"role:group#member@user arrow,exclusion,userset except=folder#banned",
+				" arrow,exclusion,recursion except=folder#banned stops=recursion",
+				" arrow,exclusion,recursion,userset except=folder#banned stops=recursion",
+			},
+			"permission:doc#write": {
+				"role:doc#owner@user direct",
+				"role:folder#auditor@user arrow,intersection requires=folder#editor",
+				"role:folder#editor@user(ip_allowed) arrow,caveat,intersection caveat=ip_allowed requires=folder#auditor",
+			},
+		}
+		for id, want := range wants {
+			if got := grantPaths(model, id); !slices.Equal(got, want) {
+				t.Errorf("the model written by apply gives %s the paths\n%s\nwant\n%s", id, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		}
+	})
+}
