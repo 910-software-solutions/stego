@@ -7,27 +7,29 @@ import (
 )
 
 func TestSharedIdentity(t *testing.T) {
-	for _, test := range []struct {
-		name, service   string
-		client, backend map[string]any
-		want            string
-	}{
-		{"default", "example-browser", nil, nil, "example-browser"},
-		{"client", "example-browser", map[string]any{"service_name": "selected"}, nil, "selected"},
-		{"backend", "example-browser", nil, map[string]any{"telemetry_service_name": "selected"}, "selected"},
-		{"both", "example-browser", map[string]any{"service_name": "selected"}, map[string]any{"telemetry_service_name": "selected"}, "selected"},
-		{"distinct service", "", map[string]any{"service_name": "selected"}, nil, "selected"},
-		{"conflict", "example-browser", map[string]any{"service_name": "first"}, map[string]any{"telemetry_service_name": "second"}, ""},
-		{"missing", "", nil, nil, ""},
-		{"invalid default", "invalid name", nil, nil, ""},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			got, err := Resolve(test.service, test.client, test.backend)
-			if got != test.want || (err != nil) != (test.want == "") {
-				t.Fatalf("Resolve() = %q, %v", got, err)
-			}
-		})
-	}
+	t.Run("ST-SUP-RC03-OC03-T03 The compiler resolves one telemetry service identity from the service name and the client and backend settings", func(t *testing.T) {
+		for _, test := range []struct {
+			name, service   string
+			client, backend map[string]any
+			want            string
+		}{
+			{"default", "example-browser", nil, nil, "example-browser"},
+			{"client", "example-browser", map[string]any{"service_name": "selected"}, nil, "selected"},
+			{"backend", "example-browser", nil, map[string]any{"telemetry_service_name": "selected"}, "selected"},
+			{"both", "example-browser", map[string]any{"service_name": "selected"}, map[string]any{"telemetry_service_name": "selected"}, "selected"},
+			{"distinct service", "", map[string]any{"service_name": "selected"}, nil, "selected"},
+			{"conflict", "example-browser", map[string]any{"service_name": "first"}, map[string]any{"telemetry_service_name": "second"}, ""},
+			{"missing", "", nil, nil, ""},
+			{"invalid default", "invalid name", nil, nil, ""},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				got, err := Resolve(test.service, test.client, test.backend)
+				if got != test.want || (err != nil) != (test.want == "") {
+					t.Fatalf("Resolve() = %q, %v", got, err)
+				}
+			})
+		}
+	})
 }
 
 func TestInvalidExplicitIdentityCannotSelectDefault(t *testing.T) {
