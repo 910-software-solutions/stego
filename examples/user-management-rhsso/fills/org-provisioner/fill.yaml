@@ -2,22 +2,6 @@ kind: fill
 name: org-provisioner
 implements: rest-api.before_create
 collection: organizations
-evidence:
-  fill_digest: d9b35dc17d0b127110e88f0a49f609b5727939043258574cc66e1166949c2036
-  contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
-  passed_at: 2026-11-11T15:56:05Z
-  compiler:
-    go_version: go1.26.11
-    goos: linux
-    goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
-  files:
-    fill.yaml: 69269863d0b410ceceb9c17e1a289a0bc2920e1763b019a8b0720cf123355f2f
-    provisioner.go: 7fe9983b235cace1f7a8e431d5b92166e206a3014cd2dccd07e8926d5150f0e9
-    provisioner_test.go: ff8badd8c6ad1efdedee431424e50a040bd6f59a4f5377b18231b521be3d6d8c
 sign_off:
   evidence_digest: da9addbbb4553da54cb129b526a33d71696984d91b1fb8ad2083d45d54c3b0e9
   signature:
@@ -39,3 +23,19 @@ sign_off:
       tcia2Brm3V1mA8IqmP2yNv5UdzQHkVoA==
       -----END SSH SIGNATURE-----
   signed_at: 2026-11-11T16:40:13Z
+evidence:
+  fill_digest: c661b6e254f7004f6da30f5c413b3e2059858a4f6678100249cef97c310f5334
+  contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
+  passed_at: 2026-12-13T18:46:16Z
+  compiler:
+    go_version: go1.26.12
+    goos: linux
+    goarch: amd64
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
+  files:
+    fill.yaml: 69269863d0b410ceceb9c17e1a289a0bc2920e1763b019a8b0720cf123355f2f
+    provisioner.go: 7fe9983b235cace1f7a8e431d5b92166e206a3014cd2dccd07e8926d5150f0e9
+    provisioner_test.go: 8710d298e241ef30c95739ad94b253e4dc0a9b0b4ef199ce8d6ab65b16e98fc2

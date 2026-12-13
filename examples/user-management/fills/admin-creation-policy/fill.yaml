@@ -2,22 +2,6 @@ kind: fill
 name: admin-creation-policy
 implements: rest-api.before_create
 collection: org-users
-evidence:
-  fill_digest: 87079cf9c528a1df6b29e98c68e3144ee19809744d0a9012962a63630b3cd0a2
-  contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
-  passed_at: 2026-11-07T14:10:08Z
-  compiler:
-    go_version: go1.26.10
-    goos: linux
-    goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
-  files:
-    fill.yaml: 267a373f80b6e00b0c53cb3710aeb2f3665709c8e40a6ad87ba70defe790df2e
-    policy.go: 29c7f4f457d5d4d12c75ce59eebaeb054f11f63afa657845466408fa0b982dfb
-    policy_test.go: 75566a5d3401b571fe6717e99a0a3c3d05bd0466de4b03fab800676201a31cc6
 sign_off:
   evidence_digest: 6046d367e8ae77b31e1867167b8c87ab5f1cb54a891edfb20fc0c0b9430b4ff2
   signature:
@@ -39,3 +23,19 @@ sign_off:
       7T3UfrYZkl/eT2beZ2bCyvM2rJT8TICA==
       -----END SSH SIGNATURE-----
   signed_at: 2026-11-07T14:10:09Z
+evidence:
+  fill_digest: c4142562e2152dde4002ce1f919c690e8fecceac6c486fccafbaeb4f7cf57180
+  contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
+  passed_at: 2026-12-13T18:46:12Z
+  compiler:
+    go_version: go1.26.12
+    goos: linux
+    goarch: amd64
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
+  files:
+    fill.yaml: 267a373f80b6e00b0c53cb3710aeb2f3665709c8e40a6ad87ba70defe790df2e
+    policy.go: 29c7f4f457d5d4d12c75ce59eebaeb054f11f63afa657845466408fa0b982dfb
+    policy_test.go: b1fd54c34dd773772523a9476f0192533acf2d3e2dc641ed509ed668dee6e42e

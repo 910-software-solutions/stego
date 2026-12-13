@@ -2,22 +2,6 @@ kind: fill
 name: send-welcome
 implements: rest-api.after_create
 collection: org-users
-evidence:
-  fill_digest: c917eabe891082ae76f6744a0affa90153e6440b2b99a38ccdcaf1a7d770ab53
-  contract_digest: 82e0fc60bff14ccd966ca76126b0fc1b2121b3075f574c617e6fa65f059f0d65
-  passed_at: 2026-11-07T14:10:09Z
-  compiler:
-    go_version: go1.26.10
-    goos: linux
-    goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
-  files:
-    fill.yaml: f5104158c2d88850643d43345b08af7ce661d3c1095566e3d33fff6030533bfa
-    welcome.go: 63b6ec5db4c3cbe5e171805f0086107ef0aa783954523c7f6071182090fbe11f
-    welcome_test.go: c0a8e6902de2923b2d15cd33f88efba1d935cf193981579f13f18b7a3bb440f2
 sign_off:
   evidence_digest: 390c35195afcf0a218c6f4154f99ff5a5e65dde97c437c99a893bbfc83ee33d7
   signature:
@@ -39,3 +23,19 @@ sign_off:
       aMdGZM+dmaqQ+6Q8pnK5A7pTE+RoZ4QQ==
       -----END SSH SIGNATURE-----
   signed_at: 2026-11-07T14:10:10Z
+evidence:
+  fill_digest: e56b27ccbd6c1da5e00d24c6a1aef5b10913956331d53742f2ffccc8fd6471de
+  contract_digest: 82e0fc60bff14ccd966ca76126b0fc1b2121b3075f574c617e6fa65f059f0d65
+  passed_at: 2026-12-13T18:46:14Z
+  compiler:
+    go_version: go1.26.12
+    goos: linux
+    goarch: amd64
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
+  files:
+    fill.yaml: f5104158c2d88850643d43345b08af7ce661d3c1095566e3d33fff6030533bfa
+    welcome.go: 63b6ec5db4c3cbe5e171805f0086107ef0aa783954523c7f6071182090fbe11f
+    welcome_test.go: 9920422b80a70e10684e33614ada12531ccb10dbafb65c7c765650f5b4df52e7
