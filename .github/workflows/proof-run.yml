@@ -1037,52 +1037,78 @@ jobs:
       # of the common registry pins. The pin's sum is the checksum of registry/runtime at that version: the proof run
       # at the commit verified it (ST-STD-RUNTIME-R04-T01), and the decision passed on that proof run, so the tag gets
       # exactly the code that the archetypes pin. The step reads the pins through the contents API at the commit with
-      # gh and jq, and runs no code of the repository. It creates the tag only when no tag of that name exists. A tag
-      # that exists, at this commit or another, it never moves or replaces: it names it and stops with success, since a
-      # later commit with an unchanged runtime pins the version that an earlier commit tagged.
+      # gh as raw text, reads each line with bash and only the JSON answers with jq, and runs no code of the
+      # repository. It creates the tag only when no tag of that name exists. A tag that exists, at this commit or
+      # another, it never moves or replaces: it names it and stops with success, since a later commit with an
+      # unchanged runtime pins the version that an earlier commit tagged.
       - name: Tag the pinned runtime version
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/publish"
           module=github.com/910-software-solutions/stego/registry/runtime
           gh api --hostname github.com "repos/$REPOSITORY/contents/registry/archetypes?ref=$COMMIT" > "$work/archetypes.json"
-          jq -r 'if type == "array" then .[] | select(.type == "dir") | .name else error("not a folder") end' \
-            "$work/archetypes.json" > "$work/archetype-names"
-          if ! jq -R -s -e 'split("\n") | map(select(. != "")) | length > 0 and all(.[]; test("^[a-z0-9][a-z0-9-]*$"))' \
-              "$work/archetype-names" > /dev/null; then
-            echo "::error::The common registry at $COMMIT names no archetype, or an archetype folder with an unexpected name. No runtime tag is created."
+          if ! jq -e 'type == "array"' "$work/archetypes.json" > /dev/null; then
+            echo "::error::registry/archetypes at $COMMIT is not a folder. No runtime tag is created."
             exit 1
           fi
-          : > "$work/pins"
+          jq -r '.[] | select(.type == "dir") | .name' "$work/archetypes.json" > "$work/archetype-names"
+          # Each line of an archetype file as bash reads it: the runtime block is exactly the key runtime: and then
+          # module, version and sum in that order, as the archetype loader reads it (ST-SUP-INV10).
+          module_line='^  module: ([^[:space:]]+)$'
+          version_line='^  version: ([^[:space:]]+)$'
+          sum_line='^  sum: ([^[:space:]]+)$'
+          pin=""
+          count=0
           while read -r name; do
-            gh api --hostname github.com "repos/$REPOSITORY/contents/registry/archetypes/$name/archetype.yaml?ref=$COMMIT" \
-              > "$work/archetype.json"
-            # One runtime block, exactly as the archetype loader reads it: module, version and sum in that order.
-            if ! jq -r -e 'if .encoding == "base64" then .content else error("not base64") end
-                | gsub("\n"; "") | @base64d
-                | [scan("(?m)^runtime:\n  module: (\\S+)\n  version: (\\S+)\n  sum: (\\S+)\n")] as $pins
-                | [scan("(?m)^runtime:")] as $keys
-                | if ($pins | length) == 1 and ($keys | length) == 1 then $pins[0] | join(" ") else error("no single runtime pin") end' \
-                "$work/archetype.json" >> "$work/pins"; then
+            if ! [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+              echo "::error::The archetype folder $name at $COMMIT has an unexpected name. No runtime tag is created."
+              exit 1
+            fi
+            count=$((count + 1))
+            gh api --hostname github.com -H "Accept: application/vnd.github.raw+json" \
+              "repos/$REPOSITORY/contents/registry/archetypes/$name/archetype.yaml?ref=$COMMIT" > "$work/archetype.yaml"
+            mapfile -t lines < "$work/archetype.yaml"
+            found=""
+            keys=0
+            for index in "${!lines[@]}"; do
+              [ "${lines[$index]}" = "runtime:" ] || continue
+              keys=$((keys + 1))
+              if [[ "${lines[$((index + 1))]:-}" =~ $module_line ]]; then
+                m="${BASH_REMATCH[1]}"
+                if [[ "${lines[$((index + 2))]:-}" =~ $version_line ]]; then
+                  v="${BASH_REMATCH[1]}"
+                  if [[ "${lines[$((index + 3))]:-}" =~ $sum_line ]]; then
+                    found="$m $v ${BASH_REMATCH[1]}"
+                  fi
+                fi
+              fi
+            done
+            if [ "$keys" -ne 1 ] || [ -z "$found" ]; then
               echo "::error::The archetype $name at $COMMIT has no single runtime pin with module, version and sum. No runtime tag is created."
               exit 1
             fi
+            if [ -n "$pin" ] && [ "$found" != "$pin" ]; then
+              echo "::error::The archetypes at $COMMIT pin more than one runtime: $pin and $found. No runtime tag is created."
+              exit 1
+            fi
+            pin="$found"
           done < "$work/archetype-names"
-          # Every archetype pins the same runtime version of the one runtime module, as a release version with its
-          # go.sum hash.
-          if ! jq -R -s -e --arg module "$module" 'split("\n") | map(select(. != "")) | unique
-              | length == 1 and (.[0] | split(" ")) as [$m, $v, $s]
-              | $m == $module and ($v | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"))
-                and ($s | test("^h1:[A-Za-z0-9+/]{43}=$"))' "$work/pins" > /dev/null; then
-            echo "::error::The archetypes at $COMMIT do not all pin one release version of $module with its go.sum hash: $(jq -R -s -c 'split("\n") | map(select(. != "")) | unique' "$work/pins"). No runtime tag is created."
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The common registry at $COMMIT holds no archetype. No runtime tag is created."
             exit 1
           fi
-          version="$(jq -R -s -r 'split("\n") | map(select(. != "")) | .[0] | split(" ")[1]' "$work/pins")"
+          read -r pinned_module version sum <<< "$pin"
+          # The one runtime module, at a release version, with its go.sum hash.
+          if [ "$pinned_module" != "$module" ] \
+            || ! [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || ! [[ "$sum" =~ ^h1:[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::The archetypes at $COMMIT do not pin a release version of $module with its go.sum hash: $pin. No runtime tag is created."
+            exit 1
+          fi
           tag="registry/runtime/$version"
           # matching-refs matches by prefix: only the ref of exactly this name counts.
           gh api --hostname github.com "repos/$REPOSITORY/git/matching-refs/tags/$tag" > "$work/runtime-tags.json"
-          existing="$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then [.[] | select(.ref == $ref)
-            | "\(.object.type) \(.object.sha)"] | join(", ") else error("not a list of refs") end' "$work/runtime-tags.json")"
+          existing="$(jq -r --arg ref "refs/tags/$tag" '[.[] | select(.ref == $ref) | "\(.object.type) \(.object.sha)"] | join(", ")' "$work/runtime-tags.json")"
           if [ "$existing" = "commit $COMMIT" ]; then
             echo "The runtime tag $tag exists at $COMMIT. Nothing changes."
             exit 0

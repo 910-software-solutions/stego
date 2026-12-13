@@ -7,7 +7,6 @@ answers from fixed records: the release decision and the compiler signatures, th
 tags and the releases. jq, unzip and coreutils are the real tools. No test reaches GitHub.
 """
 
-import base64
 import hashlib
 import importlib.util
 import io
@@ -154,7 +153,12 @@ elif args[:1] == ["api"]:
             save()
     if answer is None:
         fail("gh: Not Found (HTTP 404)")
-    if isinstance(answer, dict) and "file" in answer:
+    if isinstance(answer, dict) and "raw" in answer:
+        # A file's text, which the contents API gives only for the raw media type.
+        if "Accept: application/vnd.github.raw+json" not in found.get("-H", []):
+            fail("gh: the contents API gives JSON, not the file's text, without the raw media type")
+        sys.stdout.write(answer["raw"])
+    elif isinstance(answer, dict) and "file" in answer:
         sys.stdout.buffer.write((here / answer["file"]).read_bytes())
     else:
         print(json.dumps(answer))
@@ -262,7 +266,7 @@ class World:
         self.save()
 
     def pin_archetypes(self, pins):
-        """Keep the archetype folders at the commit, each with its archetype.yaml text, as the contents API gives them."""
+        """Keep the archetype folders at the commit, and each archetype.yaml as the raw text the contents API gives."""
         prefix = "repos/" + REPOSITORY + "/contents/registry/archetypes"
         api = self.state["api"]
         for key in [key for key in api if key.startswith(prefix)]:
@@ -271,8 +275,7 @@ class World:
             {"name": "README.md", "type": "file"}]
         for name, pin in pins.items():
             text = "kind: archetype\nname: " + name + "\nversion: 1.0.0\n# The runtime library.\n" + pin + "\ncomponents:\n  - rest-api\n"
-            api[prefix + "/" + name + "/archetype.yaml?ref=" + self.commit] = {
-                "encoding": "base64", "content": base64.encodebytes(text.encode()).decode()}
+            api[prefix + "/" + name + "/archetype.yaml?ref=" + self.commit] = {"raw": text}
 
     def runtime_refs(self):
         return self.state["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/" + self.runtime_tag]
