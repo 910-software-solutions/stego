@@ -27,11 +27,12 @@ import (
 )
 
 // The tests of this file assemble the browser-backend's wiring with the compiler, and build and run the generated
-// module against the fixtures of internal/generator/browserbackend/testdata. They were in that package's tests; they
-// live here because a Supplying package may not import the compiler (ST-STD-CODE-R03).
+// module against the browser-backend fixtures of testdata/browserbackend. They and the fixtures were in
+// internal/generator/browserbackend; they live here because a Supplying package may not import the compiler
+// (ST-STD-CODE-R03), and the fixtures stay beside the tests that start their PostgreSQL server (ST-STD-LOCAL-R04).
 
 // browserTestdata is the folder of the browser-backend fixtures that the generated module runs.
-var browserTestdata = filepath.Join("..", "generator", "browserbackend", "testdata")
+var browserTestdata = filepath.Join("testdata", "browserbackend")
 
 // browserFixture is the browser-backend declaration of those fixtures, the same as the fixture of the package's own
 // tests.

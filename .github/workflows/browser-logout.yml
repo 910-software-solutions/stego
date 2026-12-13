@@ -6,12 +6,14 @@ on:
     paths:
       - 'internal/generator/browserbackend/**'
       - 'internal/compiler/browser_runtime_test.go'
+      - 'internal/compiler/testdata/browserbackend/**'
       - '.github/workflows/browser-logout.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'internal/generator/browserbackend/**'
       - 'internal/compiler/browser_runtime_test.go'
+      - 'internal/compiler/testdata/browserbackend/**'
       - '.github/workflows/browser-logout.yml'
   workflow_dispatch:
 
