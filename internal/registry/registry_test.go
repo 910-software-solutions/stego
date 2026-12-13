@@ -441,7 +441,7 @@ adds_slots:
 	if err := os.WriteFile(filepath.Join(mixDir, "mixin.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(slotsDir, "on_change.proto"), []byte("syntax = \"proto3\";\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(slotsDir, "on_change.proto"), []byte("syntax = \"proto3\";\nservice OnChange {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	reg, err := registry.Load(dir)
@@ -520,7 +520,7 @@ slots:
 	if err := os.WriteFile(filepath.Join(compDir, "component.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(slotsDir, "my_slot.proto"), []byte("syntax = \"proto3\";\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(slotsDir, "my_slot.proto"), []byte("syntax = \"proto3\";\nservice MySlot {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	reg, err := registry.Load(dir)
@@ -1134,4 +1134,66 @@ func TestStrictRegistryDocuments(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSlotContractIsAService(t *testing.T) {
+	t.Run("ST-SUP-INV11-T A slot whose contract holds only messages is refused at load, naming the slot and its contract file; one that declares its service loads", func(t *testing.T) {
+		mixin := `kind: mixin
+name: my-mixin
+version: 1.0.0
+adds_slots:
+  - name: after_create
+    phase: after_store
+    operations: [create]
+    proto: stego.mixins.my_mixin.slots.AfterCreate
+    default: noop
+`
+		messages := `syntax = "proto3";
+package stego.mixins.my_mixin.slots;
+
+message AfterCreateRequest {
+  string id = 1;
+}
+
+message AfterCreateResponse {
+  bool ok = 1;
+}
+`
+		service := messages + `
+service AfterCreate {
+  rpc Handle(AfterCreateRequest) returns (AfterCreateResponse);
+}
+`
+		load := func(contract string) error {
+			dir := t.TempDir()
+			slots := filepath.Join(dir, "mixins", "my-mixin", "slots")
+			if err := os.MkdirAll(slots, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "mixins", "my-mixin", "mixin.yaml"), []byte(mixin), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(slots, "after_create.proto"), []byte(contract), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := registry.Load(dir)
+			return err
+		}
+		err := load(messages)
+		if err == nil {
+			t.Fatal("a slot whose contract holds only messages loaded; want it refused")
+		}
+		for _, want := range []string{`"after_create"`, "mixins/my-mixin/slots/after_create.proto", "holds no service"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("refusal %q does not name %s", err, want)
+			}
+		}
+		commented := messages + "\n// service AfterCreate { rpc Handle(AfterCreateRequest) returns (AfterCreateResponse); }\n"
+		if err := load(commented); err == nil || !strings.Contains(err.Error(), "holds no service") {
+			t.Errorf("a slot whose contract names its service only in a comment gave %v; want it refused as holding no service", err)
+		}
+		if err := load(service); err != nil {
+			t.Fatalf("a slot whose contract declares its service was refused: %v", err)
+		}
+	})
 }
