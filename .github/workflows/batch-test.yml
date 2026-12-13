@@ -8,6 +8,12 @@ name: batch-test
 # job, batch-test, fails when any check failed or did not run. It reads the repository and nothing else: no secret,
 # no OIDC token, no attestation, and it writes no cache and no artifact.
 #
+# Two starts run the same jobs on the same commit: a push to a batch branch (github.sha), and a manual start from
+# main with the inputs sha (the batch head) and batch (the batch branch), which runs main's copy of this file on that
+# commit (Jared, 13 Dec 2026: one test run per batch, on GitHub's free runners). The push start stays until Conveyor
+# starts every batch. The run name of a manual start holds the batch and the commit, so a dispatched run can be
+# found by its batch head.
+#
 # Time (ST-ASR-UC02-R13-T02): the batch should end in 15 minutes. The checks run in lanes, one job per lane, all at
 # once. A lane runs the setup once and then its checks one after the other; a check that fails does not stop the
 # others, and the lane fails when any of its checks failed. The small checks share three lanes (LANES below), so
@@ -22,16 +28,29 @@ name: batch-test
 # lands the batch runs the release-grade proof run with no cache at all (proof-run.yml), and the nightly runs every
 # check again with none.
 
+run-name: batch-test ${{ inputs.batch }} ${{ inputs.sha }}
+
 on:
   push:
     branches: ['conveyor/batch-*']
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The full commit sha of the batch head to test
+        required: true
+        type: string
+      batch:
+        description: The batch branch of that head (conveyor/batch-<n>)
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-# A newer push to the same batch branch replaces the run in flight.
+# A newer push or start for the same batch branch replaces the run in flight. A manual start runs on main, so the
+# group names its batch input, and starts for two batches never replace each other.
 concurrency:
-  group: batch-test-${{ github.ref }}
+  group: batch-test-${{ inputs.batch || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -44,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
       - id: checks
         # The lanes of the small checks: the static checks; the compiler's tests with the database-access tests of
@@ -84,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.sha || github.sha }}
           path: stego
           fetch-depth: 0
           persist-credentials: false

@@ -26,7 +26,8 @@ ready for review. For every workflow file in the folder (.github/workflows by de
   work_items.trust: signed_pass; Request 01a26b85, "one safety net");
 - a push trigger names branches: [main], or names tags and no branches, so a push to a lane, feature or scratch
   branch starts nothing; branches-ignore is a problem. Only the files of BATCH_PUSH (the batch test) may instead
-  name branches: [conveyor/batch-*], Conveyor's batch branches, as the only trigger, with no other push field.
+  name branches: [conveyor/batch-*], Conveyor's batch branches, with no other push field and no other trigger but
+  workflow_dispatch, by which Conveyor starts the batch test from main on a batch head (Jared, 13 Dec 2026).
   A push to main needs no pull_request trigger beside it: a pull request is no gate, Conveyor's batch run is.
 
 The check parses each file with PyYAML (python3-yaml) and keeps every key and value as the text of the file, so the
@@ -242,8 +243,9 @@ def check(path):
     if push is not False:
         fields = push if isinstance(push, dict) else {}
         batch = path.name in BATCH_PUSH and fields.get("branches") == BATCH_BRANCHES
-        if batch and (list(triggers) != ["push"] or set(fields) != {"branches"}):
-            problems.append(f"{path.name}: a push to {BATCH_BRANCHES[0]} must be the only trigger, with branches only")
+        if batch and (not set(triggers) <= {"push", "workflow_dispatch"} or set(fields) != {"branches"}):
+            problems.append(f"{path.name}: a push to {BATCH_BRANCHES[0]} allows only workflow_dispatch beside it,"
+                            " with branches only")
         if "branches-ignore" in fields:
             problems.append(f"{path.name}: push branches-ignore is not allowed")
         if not batch and ("branches" in fields or "tags" not in fields) and fields.get("branches") != ["main"]:

@@ -411,12 +411,19 @@ class BatchPush(unittest.TestCase):
 
     def test_batch_test_alone_runs_on_conveyor_batch_branches(self):
         with self.subTest("ST-ASR-UC02-R08-T08 a push to Conveyor's batch branches is allowed only for the batch test,"
-                          " alone"):
+                          " with only a manual start beside"):
             name = "batch-test.yml"
             self.assertEqual(problems_as(name, BATCH), [])
             self.assertEqual(problems_as("other.yml", BATCH), ["other.yml: push needs branches: [main] (or tags only)"])
-            only = f"{name}: a push to conveyor/batch-* must be the only trigger, with branches only"
-            self.assertEqual(problems_as(name, BATCH.replace("on:\n", "on:\n  workflow_dispatch:\n")), [only])
+            dispatched = BATCH.replace("on:\n", "on:\n  workflow_dispatch:\n")
+            self.assertEqual(problems_as(name, dispatched), [])
+            self.assertEqual(problems_as("other.yml", dispatched),
+                             ["other.yml: push needs branches: [main] (or tags only)"])
+            only = f"{name}: a push to conveyor/batch-* allows only workflow_dispatch beside it, with branches only"
+            for beside in ["  schedule:\n    - cron: '0 3 * * *'\n", "  workflow_call:\n",
+                           "  pull_request:\n    " + TYPES + "\n"]:
+                problems = problems_as(name, BATCH.replace("on:\n", "on:\n" + beside))
+                self.assertIn(only, problems, beside)
             self.assertEqual(problems_as(name, BATCH.replace("    branches: ['conveyor/batch-*']\n",
                                                              "    branches: ['conveyor/batch-*']\n    tags: ['v*']\n")),
                              [only])

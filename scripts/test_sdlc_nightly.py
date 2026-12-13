@@ -330,10 +330,19 @@ class WindowStart(unittest.TestCase):
 class BatchTest(unittest.TestCase):
     def test_batch_test_runs_every_check_on_conveyor_batch_heads(self):
         with self.subTest("ST-ASR-UC02-R13-T01 the job batch-test runs every check of sdlc.yaml on a push to"
-                          " Conveyor's batch branches only, and fails when any check fails"):
+                          " Conveyor's batch branches or a manual start of a batch head only, and fails when any check"
+                          " fails"):
             text = (ROOT / ".github/workflows/batch-test.yml").read_text(encoding="utf-8")
             flow = yaml.safe_load(text)
-            self.assertEqual(flow[True], {"push": {"branches": ["conveyor/batch-*"]}})
+            self.assertEqual(flow[True]["push"], {"branches": ["conveyor/batch-*"]})
+            self.assertEqual(list(flow[True]), ["push", "workflow_dispatch"])
+            inputs = flow[True]["workflow_dispatch"]["inputs"]
+            self.assertEqual(list(inputs), ["sha", "batch"])
+            for each in inputs.values():
+                self.assertEqual((each["required"], each["type"]), (True, "string"))
+            # A manual start runs on main: the run name and the concurrency group name the batch and its head.
+            self.assertEqual(flow["run-name"], "batch-test ${{ inputs.batch }} ${{ inputs.sha }}")
+            self.assertEqual(flow["concurrency"]["group"], "batch-test-${{ inputs.batch || github.ref }}")
             self.assertEqual(flow["permissions"], {"contents": "read"})
             self.assertNotIn("secrets.", text)
             self.assertNotIn("id-token", text)
@@ -349,7 +358,7 @@ class BatchTest(unittest.TestCase):
                         # The batch test writes no cache and no artifact: it only restores main's Go caches.
                         self.assertNotRegex(step["uses"], r"^actions/(upload-artifact|cache|cache/save)@")
                         if step["uses"].startswith("actions/checkout@"):
-                            self.assertEqual(step["with"]["ref"], "${{ github.sha }}")
+                            self.assertEqual(step["with"]["ref"], "${{ inputs.sha || github.sha }}")
                             self.assertEqual(step["with"]["persist-credentials"], False)
             self.assertEqual(jobs["test"]["strategy"]["matrix"]["lane"], "${{ fromJSON(needs.plan.outputs.lanes) }}")
             self.assertFalse(jobs["test"]["strategy"]["fail-fast"])
