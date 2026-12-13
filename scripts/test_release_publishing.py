@@ -7,6 +7,7 @@ answers from fixed records: the release decision and the compiler signatures, th
 tags and the releases. jq, unzip and coreutils are the real tools. No test reaches GitHub.
 """
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -33,6 +34,10 @@ COMPILER_PREDICATE = "https://slsa.dev/provenance/v1"
 ARTIFACT_RUN = 202
 CHECKS_RUN = 101
 ASSETS = ["stego-linux-amd64", "build.json", "SHA256SUMS", "provenance.jsonl"]
+RUNTIME_MODULE = "github.com/910-software-solutions/stego/registry/runtime"
+RUNTIME_VERSION = "v0.239.0"
+RUNTIME_SUM = "h1:" + "A" * 43 + "="
+RUNTIME_PIN = "runtime:\n  module: " + RUNTIME_MODULE + "\n  version: " + RUNTIME_VERSION + "\n  sum: " + RUNTIME_SUM + "\n"
 
 spec = importlib.util.spec_from_file_location(
     "qualification", Path(__file__).with_name("qualify-compiler-release.py"))
@@ -126,6 +131,19 @@ elif args[:1] == ["api"]:
         release = state["latest"].get(fields.get("tag"))
         print(json.dumps({"data": {"repository": {"release": None if release is None
                                                   else {"isLatest": release}}}}))
+        sys.exit(0)
+    if found.get("--method") == ["POST"]:
+        # Only a new tag ref can be created; GitHub refuses a ref that exists (HTTP 422).
+        fields = dict(item.split("=", 1) for item in found.get("-f", []))
+        if path != "repos/910-software-solutions/stego/git/refs" or not fields.get("ref", "").startswith("refs/tags/"):
+            fail("the fake gh does not create " + path)
+        key = "repos/910-software-solutions/stego/git/matching-refs/tags/" + fields["ref"][len("refs/tags/"):]
+        if any(ref["ref"] == fields["ref"] for ref in state["api"].get(key) or []):
+            fail("gh: Reference already exists (HTTP 422)")
+        record = {"ref": fields["ref"], "object": {"type": "commit", "sha": fields["sha"]}}
+        state["api"].setdefault(key, []).append(record)
+        save()
+        print(json.dumps(record))
         sys.exit(0)
     answer = state["api"].get(path)
     if isinstance(answer, dict) and "sequence" in answer:
@@ -237,7 +255,27 @@ class World:
         self.store_artifacts()
         api[prefix + "git/matching-refs/tags/" + self.tag] = []
         api[prefix + "releases?per_page=100"] = []
+        # The common registry at the commit: three archetypes that pin one runtime version with no tag yet.
+        self.runtime_tag = "registry/runtime/" + RUNTIME_VERSION
+        self.pin_archetypes({name: RUNTIME_PIN for name in ["browser-service", "rest-crud", "rpc-service"]})
+        api[prefix + "git/matching-refs/tags/" + self.runtime_tag] = []
         self.save()
+
+    def pin_archetypes(self, pins):
+        """Keep the archetype folders at the commit, each with its archetype.yaml text, as the contents API gives them."""
+        prefix = "repos/" + REPOSITORY + "/contents/registry/archetypes"
+        api = self.state["api"]
+        for key in [key for key in api if key.startswith(prefix)]:
+            del api[key]
+        api[prefix + "?ref=" + self.commit] = [{"name": name, "type": "dir"} for name in pins] + [
+            {"name": "README.md", "type": "file"}]
+        for name, pin in pins.items():
+            text = "kind: archetype\nname: " + name + "\nversion: 1.0.0\n# The runtime library.\n" + pin + "\ncomponents:\n  - rest-api\n"
+            api[prefix + "/" + name + "/archetype.yaml?ref=" + self.commit] = {
+                "encoding": "base64", "content": base64.encodebytes(text.encode()).decode()}
+
+    def runtime_refs(self):
+        return self.state["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/" + self.runtime_tag]
 
     def store_artifacts(self, change=None):
         artifacts = []
@@ -706,7 +744,8 @@ class ReleasePublishing(unittest.TestCase):
             self.assertEqual(writers, ["publish-release"])
             self.assertEqual([step["name"] for step in job["steps"]], [
                 "Verify the passed release decision at the commit", "Find the signed artifact run at the commit",
-                "Fetch the four assets by their artifact IDs and verify them", "Publish the release"])
+                "Fetch the four assets by their artifact IDs and verify them", "Publish the release",
+                "Tag the pinned runtime version"])
             for step in job["steps"]:
                 self.assertEqual(set(step) - {"name", "id", "env", "run"}, set(), step["name"])
                 code = "\n".join(line for line in step["run"].splitlines() if not line.lstrip().startswith("#"))
@@ -725,6 +764,70 @@ class ReleasePublishing(unittest.TestCase):
                 os.symlink(shutil.which(tool), tools / tool)
             self.assert_published(self.publish(PATH=str(tools)))
             self.assertEqual(list(self.empty.iterdir()), [])
+
+    def ref_posts(self):
+        return [call for call in self.world.calls() if call[:1] == ["api"] and "POST" in call]
+
+    def test_the_release_tags_the_pinned_runtime_version(self):
+        with self.subTest("ST-DIS-UC11-R06-T01 A passed release creates the tag of the pinned runtime version once, and never moves a tag that exists"):
+            commit_ref = {"ref": "refs/tags/" + self.world.runtime_tag,
+                          "object": {"type": "commit", "sha": self.world.commit}}
+            # A passed decision at a commit whose archetypes pin a version with no tag: the tag is created at the
+            # commit, after the compiler release. A ref that only starts with the tag's name does not count.
+            sibling = {"ref": "refs/tags/" + self.world.runtime_tag + "-rc.1",
+                       "object": {"type": "commit", "sha": "a" * 40}}
+            self.world.runtime_refs().append(sibling)
+            run = self.publish()
+            self.assert_published(run)
+            self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
+                                                      + self.world.runtime_tag], [sibling, commit_ref], run.log)
+            self.assertEqual(len(self.ref_posts()), 1, run.log)
+            self.assertIn("Runtime version tagged: " + self.world.runtime_tag + " at " + self.world.commit + "\n", run.log)
+            # Again, now that the tag exists at the same commit: nothing is created and nothing moves.
+            self.world = self.new_world("same-commit")
+            self.world.runtime_refs().append(dict(commit_ref))
+            run = self.publish()
+            self.assert_published(run)
+            self.assertEqual(self.ref_posts(), [], run.log)
+            self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
+                                                      + self.world.runtime_tag], [commit_ref], run.log)
+            self.assertIn("The runtime tag " + self.world.runtime_tag + " exists at " + self.world.commit
+                          + ". Nothing changes.", run.log)
+            # The tag exists at another commit, lightweight or annotated: it stays where it is.
+            for kind, sha in [("commit", "b" * 40), ("tag", "c" * 40)]:
+                self.world = self.new_world("other-" + kind)
+                other = {"ref": "refs/tags/" + self.world.runtime_tag, "object": {"type": kind, "sha": sha}}
+                self.world.runtime_refs().append(other)
+                run = self.publish()
+                self.assert_published(run)
+                self.assertEqual(self.ref_posts(), [], run.log)
+                self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
+                                                          + self.world.runtime_tag], [other], run.log)
+                self.assertIn("The runtime tag " + self.world.runtime_tag + " exists (" + kind + " " + sha
+                              + "). A tag is never moved or replaced", run.log)
+            # A refused decision: no release and no tag.
+            self.world = self.new_world("refused")
+            self.world.decide(passed=False)
+            self.assert_nothing_published(self.publish(), "No passed release decision is attested")
+            self.assertEqual(self.ref_posts(), [])
+            self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
+                                                      + self.world.runtime_tag], [])
+            # Pins that do not name one release version of the runtime module with its hash create no tag.
+            other_version = RUNTIME_PIN.replace(RUNTIME_VERSION, "v0.240.0")
+            for case, pins in [
+                    ("two versions", {"rest-crud": RUNTIME_PIN, "rpc-service": other_version}),
+                    ("another module", {"rest-crud": RUNTIME_PIN.replace(RUNTIME_MODULE, "example.com/runtime")}),
+                    ("a pre-release", {"rest-crud": RUNTIME_PIN.replace(RUNTIME_VERSION, RUNTIME_VERSION + "-rc.1")}),
+                    ("no hash", {"rest-crud": RUNTIME_PIN.replace(RUNTIME_SUM, "h1:short")}),
+                    ("no pin", {"rest-crud": "# no runtime\n"}),
+                    ("two pins", {"rest-crud": RUNTIME_PIN + RUNTIME_PIN}),
+                    ("no archetype", {})]:
+                self.world = self.new_world("pins-" + case.replace(" ", "-"))
+                self.world.pin_archetypes(pins)
+                run = self.publish()
+                self.assertNotEqual(run.status, 0, case + "\n" + run.log)
+                self.assertIn("No runtime tag is created.", run.log, case)
+                self.assertEqual(self.ref_posts(), [], case)
 
     def test_the_publish_job_hears_the_attested_decision(self):
         with self.subTest("ST-DIS-PO06-T The publish-release job hears the attest-release job of the same run, and publishes for a passed decision only"):
