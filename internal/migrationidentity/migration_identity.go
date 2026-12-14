@@ -103,6 +103,9 @@ var partsClassifiedFor = map[string]string{
 	// gives a pgconn.Config, not a tenant.Config, and Migrate opens the owner pool with pgconn.OpenOwner. No field of
 	// Parts or WorkerParts is added, removed or read in another way: Parts and WorkerParts are those of v0.238.0.
 	"v0.239.0": "h1:ZnC2d5KJtv1cvO/oqAVA1zLFcCYqRw6YAb7O/SG2U5E=",
+	// v0.240.0 adds the tests of the transaction standard rules (ST-STD-TXN-R05..R11, R14, R16, R18) to the runtime
+	// module; no package source changes. Parts and WorkerParts are those of v0.239.0.
+	"v0.240.0": "h1:oaZlO17SL1zu1OporJox3Pb/ZV+fmx6Wr/8n/WMtgpQ=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

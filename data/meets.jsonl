@@ -62,6 +62,8 @@
 {"source_id":"ST-GL16","target_id":"ST-STD-TXN-R03"}
 {"source_id":"ST-GL22","target_id":"ST-STD-GEN-R04"}
 {"source_id":"ST-GL22","target_id":"ST-STD-RUNTIME-R05"}
+{"source_id":"ST-GL22","target_id":"ST-STD-TXN-R06"}
+{"source_id":"ST-GL22","target_id":"ST-STD-TXN-R14"}
 {"source_id":"ST-INT01-AD","target_id":"ST-STD-TRUST-R04"}
 {"source_id":"ST-INT02-AD","target_id":"ST-STD-TRUST-R03"}
 {"source_id":"ST-INT02-AD","target_id":"ST-STD-TRUST-R04"}
