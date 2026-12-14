@@ -519,14 +519,22 @@ func TestPartnerDestinations(t *testing.T) {
 		p := e.partner(orders, false)
 		p.Answer(partnertest.Answer{Hold: 5 * time.Second}, partnertest.Answer{Status: http.StatusCreated})
 		id, key := e.stage(orders, `{"id":"o-1"}`)
+		// started is before the worker starts, so before the client starts the timeout of the first attempt.
+		started := time.Now()
 		w := e.run(p.Targets(), time.Hour, 15*time.Second, func() bool { return e.row(id).state == "done" })
 		got := p.Requests()
 		if len(got) != 2 || got[1].Header.Get("Idempotency-Key") != key || w.Stats().UnknownOutcomes != 1 {
 			t.Fatalf("the held message got %d requests and %d unknown outcomes, want two requests with one key after one unknown outcome", len(got), w.Stats().UnknownOutcomes)
 		}
-		// The first attempt ends at the destination's timeout of 2s, not at the 5s hold of the partner.
-		if gap := got[1].At.Sub(got[0].At); gap < timeout || gap >= 5*time.Second {
-			t.Fatalf("the second request came %s after the first, want from 2s to less than 5s", gap)
+		// The first attempt ends at the destination's timeout of 2s, not at the 5s hold of the partner. The client starts
+		// the timeout before it connects, and the partner records At only after the TLS handshake, so the lower bound is
+		// from started, which is before the attempt starts: the second request comes only after the first attempt ends.
+		// The gap between the two requests that the partner got gives the upper bound.
+		if since := got[1].At.Sub(started); since < timeout {
+			t.Fatalf("the second request came %s after the worker started, want at least the timeout of 2s", since)
+		}
+		if gap := got[1].At.Sub(got[0].At); gap >= 5*time.Second {
+			t.Fatalf("the second request came %s after the first, want less than the 5s hold", gap)
 		}
 		// A refused connection: no byte reaches the partner, so the attempt is marked as not sent.
 		closed, err := net.Listen("tcp", "127.0.0.1:0")
