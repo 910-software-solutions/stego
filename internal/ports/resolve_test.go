@@ -169,50 +169,52 @@ func TestResolveNoBindingIsUnresolved(t *testing.T) {
 }
 
 func TestResolveUnresolvedPort(t *testing.T) {
-	// Remove the component that provides storage-adapter, and don't bind it.
-	components := restCrudComponents()
-	delete(components, "postgres-adapter")
+	t.Run("ST-SUP-UC03-R01-T03 Port resolution refuses an unanswered port and names the port and the consumer", func(t *testing.T) {
+		// Remove the component that provides storage-adapter, and don't bind it.
+		components := restCrudComponents()
+		delete(components, "postgres-adapter")
 
-	_, err := Resolve(ResolveInput{
-		Components: components,
-		ArchetypeBindings: map[string]string{
-			"auth-provider": "jwt-auth",
-		},
-	})
-	if err == nil {
-		t.Fatal("expected error for unresolved port, got nil")
-	}
+		_, err := Resolve(ResolveInput{
+			Components: components,
+			ArchetypeBindings: map[string]string{
+				"auth-provider": "jwt-auth",
+			},
+		})
+		if err == nil {
+			t.Fatal("expected error for unresolved port, got nil")
+		}
 
-	var resErr *ResolutionError
-	if !errors.As(err, &resErr) {
-		t.Fatalf("expected *ResolutionError, got %T: %v", err, err)
-	}
-	if len(resErr.Unresolved) == 0 {
-		t.Fatal("expected at least one unresolved port")
-	}
+		var resErr *ResolutionError
+		if !errors.As(err, &resErr) {
+			t.Fatalf("expected *ResolutionError, got %T: %v", err, err)
+		}
+		if len(resErr.Unresolved) == 0 {
+			t.Fatal("expected at least one unresolved port")
+		}
 
-	found := false
-	for _, u := range resErr.Unresolved {
-		if u.Port == "storage-adapter" && u.Component == "rest-api" {
-			found = true
-			if len(u.Providers) != 0 {
-				t.Errorf("expected no providers for truly unresolved port, got %v", u.Providers)
+		found := false
+		for _, u := range resErr.Unresolved {
+			if u.Port == "storage-adapter" && u.Component == "rest-api" {
+				found = true
+				if len(u.Providers) != 0 {
+					t.Errorf("expected no providers for truly unresolved port, got %v", u.Providers)
+				}
 			}
 		}
-	}
-	if !found {
-		t.Errorf("expected unresolved port storage-adapter for rest-api, got: %+v", resErr.Unresolved)
-	}
+		if !found {
+			t.Errorf("expected unresolved port storage-adapter for rest-api, got: %+v", resErr.Unresolved)
+		}
 
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "unresolved port") {
-		t.Errorf("error message should contain 'unresolved port', got: %v", errMsg)
-	}
-	// No component provides storage-adapter (postgres-adapter was deleted),
-	// so the message should say "no component provides it".
-	if !strings.Contains(errMsg, "no component provides it") {
-		t.Errorf("error should say 'no component provides it' when no provider exists, got: %v", errMsg)
-	}
+		errMsg := err.Error()
+		if !strings.Contains(errMsg, "unresolved port") {
+			t.Errorf("error message should contain 'unresolved port', got: %v", errMsg)
+		}
+		// No component provides storage-adapter (postgres-adapter was deleted),
+		// so the message should say "no component provides it".
+		if !strings.Contains(errMsg, "no component provides it") {
+			t.Errorf("error should say 'no component provides it' when no provider exists, got: %v", errMsg)
+		}
+	})
 }
 
 func TestResolveAmbiguousResolvedByBinding(t *testing.T) {
@@ -413,61 +415,63 @@ func TestResolveSelfResolution(t *testing.T) {
 }
 
 func TestResolveAmbiguousPort(t *testing.T) {
-	// Two components provide the same port, no binding to disambiguate.
-	components := map[string]*registry.Component{
-		"consumer": {
-			Name: "consumer",
-			Requires: []registry.Port{
-				{Name: "storage-adapter"},
+	t.Run("ST-SUP-UC03-R01-T03 Port resolution refuses an ambiguous port and names the port, the consumer and both providers", func(t *testing.T) {
+		// Two components provide the same port, no binding to disambiguate.
+		components := map[string]*registry.Component{
+			"consumer": {
+				Name: "consumer",
+				Requires: []registry.Port{
+					{Name: "storage-adapter"},
+				},
 			},
-		},
-		"postgres-adapter": {
-			Name:    "postgres-adapter",
-			Version: "1.0.0",
-			Provides: []registry.Port{
-				{Name: "storage-adapter"},
+			"postgres-adapter": {
+				Name:    "postgres-adapter",
+				Version: "1.0.0",
+				Provides: []registry.Port{
+					{Name: "storage-adapter"},
+				},
 			},
-		},
-		"sqlite-adapter": {
-			Name:    "sqlite-adapter",
-			Version: "1.0.0",
-			Provides: []registry.Port{
-				{Name: "storage-adapter"},
+			"sqlite-adapter": {
+				Name:    "sqlite-adapter",
+				Version: "1.0.0",
+				Provides: []registry.Port{
+					{Name: "storage-adapter"},
+				},
 			},
-		},
-	}
+		}
 
-	_, err := Resolve(ResolveInput{
-		Components:        components,
-		ArchetypeBindings: map[string]string{},
+		_, err := Resolve(ResolveInput{
+			Components:        components,
+			ArchetypeBindings: map[string]string{},
+		})
+		if err == nil {
+			t.Fatal("expected error for ambiguous port, got nil")
+		}
+
+		var resErr *ResolutionError
+		if !errors.As(err, &resErr) {
+			t.Fatalf("expected *ResolutionError, got %T: %v", err, err)
+		}
+		if len(resErr.Ambiguous) != 1 {
+			t.Fatalf("expected 1 ambiguous port, got %d: %+v", len(resErr.Ambiguous), resErr.Ambiguous)
+		}
+
+		a := resErr.Ambiguous[0]
+		if a.Port != "storage-adapter" || a.Component != "consumer" {
+			t.Errorf("unexpected ambiguous port: %+v", a)
+		}
+		if len(a.Providers) != 2 {
+			t.Errorf("expected 2 providers, got %d: %v", len(a.Providers), a.Providers)
+		}
+
+		errMsg := err.Error()
+		if !strings.Contains(errMsg, "ambiguous port") {
+			t.Errorf("error message should contain 'ambiguous port', got: %v", errMsg)
+		}
+		if !strings.Contains(errMsg, "postgres-adapter") || !strings.Contains(errMsg, "sqlite-adapter") {
+			t.Errorf("error message should list providers, got: %v", errMsg)
+		}
 	})
-	if err == nil {
-		t.Fatal("expected error for ambiguous port, got nil")
-	}
-
-	var resErr *ResolutionError
-	if !errors.As(err, &resErr) {
-		t.Fatalf("expected *ResolutionError, got %T: %v", err, err)
-	}
-	if len(resErr.Ambiguous) != 1 {
-		t.Fatalf("expected 1 ambiguous port, got %d: %+v", len(resErr.Ambiguous), resErr.Ambiguous)
-	}
-
-	a := resErr.Ambiguous[0]
-	if a.Port != "storage-adapter" || a.Component != "consumer" {
-		t.Errorf("unexpected ambiguous port: %+v", a)
-	}
-	if len(a.Providers) != 2 {
-		t.Errorf("expected 2 providers, got %d: %v", len(a.Providers), a.Providers)
-	}
-
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "ambiguous port") {
-		t.Errorf("error message should contain 'ambiguous port', got: %v", errMsg)
-	}
-	if !strings.Contains(errMsg, "postgres-adapter") || !strings.Contains(errMsg, "sqlite-adapter") {
-		t.Errorf("error message should list providers, got: %v", errMsg)
-	}
 }
 
 func TestResolveMutualCycle(t *testing.T) {

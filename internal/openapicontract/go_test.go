@@ -89,82 +89,84 @@ func TestGoClientPreservesPreviousBackendOutput(t *testing.T) {
 }
 
 func TestGoModelsPreservePresenceWithoutClient(t *testing.T) {
-	doc, err := goDocument(goFixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	source, err := GenerateGo(doc, "responses", GoModels)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := parser.ParseFile(token.NewFileSet(), "responses.go", source, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if file.Name.Name != "responses" {
-		t.Fatal("the requested package was not used")
-	}
-	for _, item := range file.Imports {
-		name, err := strconv.Unquote(item.Path.Value)
-		if err != nil || name == "net/http" || name == "context" {
-			t.Fatal("model output contains a client import")
+	t.Run("ST-SUP-RC06-OC08-T02 A generated model gives a nullable property a nullable type and an optional property a pointer", func(t *testing.T) {
+		doc, err := goDocument(goFixture)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	fields := map[string]string{}
-	unused := false
-	for _, declaration := range file.Decls {
-		if fn, ok := declaration.(*ast.FuncDecl); ok && fn.Name.Name == "NewClient" {
-			t.Fatal("model output contains an HTTP client")
+		source, err := GenerateGo(doc, "responses", GoModels)
+		if err != nil {
+			t.Fatal(err)
 		}
-		declaration, ok := declaration.(*ast.GenDecl)
-		if !ok {
-			continue
+		file, err := parser.ParseFile(token.NewFileSet(), "responses.go", source, 0)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, spec := range declaration.Specs {
-			typeSpec, ok := spec.(*ast.TypeSpec)
+		if file.Name.Name != "responses" {
+			t.Fatal("the requested package was not used")
+		}
+		for _, item := range file.Imports {
+			name, err := strconv.Unquote(item.Path.Value)
+			if err != nil || name == "net/http" || name == "context" {
+				t.Fatal("model output contains a client import")
+			}
+		}
+		fields := map[string]string{}
+		unused := false
+		for _, declaration := range file.Decls {
+			if fn, ok := declaration.(*ast.FuncDecl); ok && fn.Name.Name == "NewClient" {
+				t.Fatal("model output contains an HTTP client")
+			}
+			declaration, ok := declaration.(*ast.GenDecl)
 			if !ok {
 				continue
 			}
-			if typeSpec.Name.Name == "Unused" {
-				unused = true
-			}
-			if typeSpec.Name.Name != "Shipment" {
-				continue
-			}
-			structure, ok := typeSpec.Type.(*ast.StructType)
-			if !ok {
-				t.Fatal("the response model is not a structure")
-			}
-			for _, field := range structure.Fields.List {
-				if field.Tag == nil || len(field.Names) != 1 {
-					t.Fatal("unexpected response field")
+			for _, spec := range declaration.Specs {
+				typeSpec, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
 				}
-				tag, err := strconv.Unquote(field.Tag.Value)
-				if err != nil {
-					t.Fatal(err)
+				if typeSpec.Name.Name == "Unused" {
+					unused = true
 				}
-				name := reflect.StructTag(tag).Get("json")
-				if _, exists := fields[name]; exists {
-					t.Fatal("duplicate response property")
+				if typeSpec.Name.Name != "Shipment" {
+					continue
 				}
-				var body bytes.Buffer
-				if err := format.Node(&body, token.NewFileSet(), field.Type); err != nil {
-					t.Fatal(err)
+				structure, ok := typeSpec.Type.(*ast.StructType)
+				if !ok {
+					t.Fatal("the response model is not a structure")
 				}
-				fields[name] = body.String()
+				for _, field := range structure.Fields.List {
+					if field.Tag == nil || len(field.Names) != 1 {
+						t.Fatal("unexpected response field")
+					}
+					tag, err := strconv.Unquote(field.Tag.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					name := reflect.StructTag(tag).Get("json")
+					if _, exists := fields[name]; exists {
+						t.Fatal("duplicate response property")
+					}
+					var body bytes.Buffer
+					if err := format.Node(&body, token.NewFileSet(), field.Type); err != nil {
+						t.Fatal(err)
+					}
+					fields[name] = body.String()
+				}
 			}
 		}
-	}
-	want := map[string]string{
-		"serial":                "string",
-		"description,omitempty": "*string",
-		"enabled,omitempty":     "nullable.Nullable[bool]",
-		"updated_at,omitempty":  "*time.Time",
-		"tags":                  "[]string",
-	}
-	if !reflect.DeepEqual(fields, want) || !unused {
-		t.Fatalf("model field or pruning policy changed: %v; unused model: %v", fields, unused)
-	}
+		want := map[string]string{
+			"serial":                "string",
+			"description,omitempty": "*string",
+			"enabled,omitempty":     "nullable.Nullable[bool]",
+			"updated_at,omitempty":  "*time.Time",
+			"tags":                  "[]string",
+		}
+		if !reflect.DeepEqual(fields, want) || !unused {
+			t.Fatalf("model field or pruning policy changed: %v; unused model: %v", fields, unused)
+		}
+	})
 }
 
 func TestGoBackendRejectsInvalidSelection(t *testing.T) {

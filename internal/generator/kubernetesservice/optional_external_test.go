@@ -8,46 +8,48 @@ import (
 )
 
 func TestOptionalExternalValidation(t *testing.T) {
-	for _, scope := range []string{"service", "worker", "rpc"} {
-		for name, mutate := range map[string]func(map[string]any){
-			"type":   func(c map[string]any) { c["optional_external_endpoints"] = "probe" },
-			"entry":  func(c map[string]any) { c["optional_external_endpoints"] = []any{42} },
-			"name":   func(c map[string]any) { c["optional_external_endpoints"] = []any{"../probe"} },
-			"repeat": func(c map[string]any) { c["optional_external_endpoints"] = []any{"probe", "probe"} },
-			"overlap": func(c map[string]any) {
-				c["external_endpoints"] = []any{"probe"}
-				c["optional_external_endpoints"] = []any{"probe"}
-			},
-			"combined count": func(c map[string]any) {
-				required := []any{}
-				for i := 0; i < 32; i++ {
-					required = append(required, fmt.Sprintf("endpoint-%d", i))
-				}
-				c["external_endpoints"] = required
-				c["optional_external_endpoints"] = []any{"extra"}
-			},
-		} {
-			t.Run(scope+"/"+name, func(t *testing.T) {
-				ctx := rpcContext()
-				c := ctx.ComponentConfig
-				if scope == "worker" {
-					c = c["workers"].([]any)[0].(map[string]any)
-				}
-				if scope == "rpc" {
-					c = c["rpc_processes"].([]any)[0].(map[string]any)
-				}
-				mutate(c)
-				if _, _, err := new(Generator).Generate(ctx); err == nil {
-					t.Fatal("invalid optional declaration accepted")
-				}
-			})
+	t.Run("ST-SUP-RC15-OC09-T04 An optional external endpoint that repeats, overlaps a required one or passes the limit is refused", func(t *testing.T) {
+		for _, scope := range []string{"service", "worker", "rpc"} {
+			for name, mutate := range map[string]func(map[string]any){
+				"type":   func(c map[string]any) { c["optional_external_endpoints"] = "probe" },
+				"entry":  func(c map[string]any) { c["optional_external_endpoints"] = []any{42} },
+				"name":   func(c map[string]any) { c["optional_external_endpoints"] = []any{"../probe"} },
+				"repeat": func(c map[string]any) { c["optional_external_endpoints"] = []any{"probe", "probe"} },
+				"overlap": func(c map[string]any) {
+					c["external_endpoints"] = []any{"probe"}
+					c["optional_external_endpoints"] = []any{"probe"}
+				},
+				"combined count": func(c map[string]any) {
+					required := []any{}
+					for i := 0; i < 32; i++ {
+						required = append(required, fmt.Sprintf("endpoint-%d", i))
+					}
+					c["external_endpoints"] = required
+					c["optional_external_endpoints"] = []any{"extra"}
+				},
+			} {
+				t.Run(scope+"/"+name, func(t *testing.T) {
+					ctx := rpcContext()
+					c := ctx.ComponentConfig
+					if scope == "worker" {
+						c = c["workers"].([]any)[0].(map[string]any)
+					}
+					if scope == "rpc" {
+						c = c["rpc_processes"].([]any)[0].(map[string]any)
+					}
+					mutate(c)
+					if _, _, err := new(Generator).Generate(ctx); err == nil {
+						t.Fatal("invalid optional declaration accepted")
+					}
+				})
+			}
 		}
-	}
-	ctx := gen.Context{ComponentConfig: map[string]any{"external_endpoints": []any{"b", "a"}, "optional_external_endpoints": []any{"d", "c"}}}
-	required, optional, err := endpointDeclarations(ctx)
-	if err != nil || fmt.Sprint(required) != "[a b]" || fmt.Sprint(optional) != "[c d]" {
-		t.Fatal("declaration order differs", err)
-	}
+		ctx := gen.Context{ComponentConfig: map[string]any{"external_endpoints": []any{"b", "a"}, "optional_external_endpoints": []any{"d", "c"}}}
+		required, optional, err := endpointDeclarations(ctx)
+		if err != nil || fmt.Sprint(required) != "[a b]" || fmt.Sprint(optional) != "[c d]" {
+			t.Fatal("declaration order differs", err)
+		}
+	})
 }
 
 const optionalExternalRendererTests = `

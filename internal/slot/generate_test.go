@@ -174,13 +174,15 @@ func TestGenerateInterface_NilProto(t *testing.T) {
 }
 
 func TestGenerateInterface_NoServices(t *testing.T) {
-	_, err := GenerateInterface("test.go", "pkg", &ProtoFile{
-		Syntax:  "proto3",
-		Package: "test",
-	}, nil)
-	if err == nil {
-		t.Fatal("expected error for proto with no services")
-	}
+	t.Run("ST-SUP-UC08-R01-T04 A slot contract that holds no service gives no interface", func(t *testing.T) {
+		_, err := GenerateInterface("test.go", "pkg", &ProtoFile{
+			Syntax:  "proto3",
+			Package: "test",
+		}, nil)
+		if err == nil {
+			t.Fatal("expected error for proto with no services")
+		}
+	})
 }
 
 func TestGenerateInterface_SlotResultHaltSemantics(t *testing.T) {
