@@ -494,6 +494,7 @@ func TestTenantIdentity(t *testing.T) {
 		calls := map[string]func() error{
 			"WithTenant": func() error { _, err := WithTenant(ctx, zero); return err },
 			"Begin":      func() error { _, err := Begin(ctx, db, zero, nil); return err },
+			"BeginOn":    func() error { _, err := BeginOn(ctx, db, zero, nil); return err },
 			"Each": func() error {
 				return Each(ctx, db, []Tenant{zero}, func(context.Context, Querier, Tenant) error { return nil })
 			},
