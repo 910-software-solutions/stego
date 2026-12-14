@@ -110,6 +110,9 @@ var partsClassifiedFor = map[string]string{
 	// wrappers over pgconn/connector) so that apidiff against v0.238.0 passes. No field of Parts or WorkerParts is
 	// added, removed or read in another way: Parts and WorkerParts are those of v0.240.0.
 	"v0.241.0": "h1:46HQouKtZLtcyihhasT/xkNechfGmA2khAOx8+HE4JU=",
+	// v0.242.0 changes only a test of the package manifest (the case-insensitive tenant red-team change runs on
+	// PostgreSQL 18); no package source changes. Parts and WorkerParts are those of v0.241.0.
+	"v0.242.0": "h1:au/CFRgpQamecY2cMC/4aCm475608BKGcS3GYY6pE7A=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
