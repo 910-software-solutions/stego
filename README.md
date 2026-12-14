@@ -1176,6 +1176,7 @@ hand; see [Specification checks](#specification-checks).
 | `stego fill sign` | `stego fill sign [--force] <name>` |
 | `stego fill status` | `stego fill status` |
 | `stego fill upgrade` | `stego fill upgrade` |
+| `stego fix` | `stego fix [--dry-run]` |
 | `stego fleet` | `stego fleet --digest <digest> <checkout>...` |
 | `stego fleet vex` | `stego fleet vex --registry <folder> <checkout>...` |
 | `stego image build` | `stego image build (--build-record <file> --build-record-sha256 <digest> --application <file> \| --after <file> --build-result <folder>) --trust-store <file> --trust-store-sha256 <digest> [--entrypoint <name>] --output <folder>` |
@@ -1198,8 +1199,10 @@ hand; see [Specification checks](#specification-checks).
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |
 | `stego registry graduate` | `stego registry graduate <component>` |
 | `stego registry inspect` | `stego registry inspect <component> \| --archetype <name> [--json]` |
+| `stego registry introduce` | `stego registry introduce <component folder> --stage <alpha\|beta> --sunset <date>` |
 | `stego registry promote` | `stego registry promote <component> --to <common registry checkout> [--sunset <YYYY-MM-DD>]` |
 | `stego registry release` | `stego registry release <component> --version <version>` |
+| `stego registry retire` | `stego registry retire <component>` |
 | `stego registry search` | `stego registry search [--provides <port>] [--requires <port>] [--slot <slot>]` |
 | `stego registry sunsets` | `stego registry sunsets <checkout>...` |
 | `stego test` | `stego test [--] [<test arguments>...]` |

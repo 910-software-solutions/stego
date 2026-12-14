@@ -31,27 +31,42 @@ type pinReport struct {
 	held map[lifecycle.Subject]bool
 }
 
-// readPinStanding gives the standing of the component pins that the run takes, read from the lifecycle records at
-// the head of the service's common registry, not from the snapshot the service pins (ST-DIS-UC05). The pins are
-// the components of the plan with their component digests; a pin is held when the record already names it.
+// readPinStanding gives the standing of the pins that the run takes, read from the lifecycle records at the head of
+// the service's common registry, not from the snapshot the service pins (ST-DIS-UC05). The pins are the components
+// of the plan with their component digests and, after them, the runtime library version that the archetype pins: a
+// third kind of pin, recorded in the same way (ST-DIS-UC04-R05). A pin is held when the record already names it.
 func readPinStanding(input compiler.ReconcilerInput, plan *compiler.Plan, now time.Time) pinReport {
 	report := pinReport{held: map[lifecycle.Subject]bool{}}
 	var pins []lifecycle.Subject
-	if plan != nil && plan.NewState != nil && plan.NewState.LastApplied != nil {
-		for name, pin := range plan.NewState.LastApplied.Components {
-			pins = append(pins, lifecycle.Subject{Kind: lifecycle.ComponentPackage, Name: name, Digest: pin.SHA})
-		}
+	if plan != nil && plan.NewState != nil {
+		pins = recordPins(plan.NewState.LastApplied)
 	}
-	sort.Slice(pins, func(i, j int) bool { return pins[i].Name < pins[j].Name })
 	if state, err := compiler.LoadState(filepath.Join(input.ProjectDir, ".stego", "state.yaml")); err == nil &&
-		state.FormatVersion >= 2 && state.LastApplied != nil {
-		for name, pin := range state.LastApplied.Components {
-			report.held[lifecycle.Subject{Kind: lifecycle.ComponentPackage, Name: name, Digest: pin.SHA}] = true
+		state.FormatVersion >= 2 {
+		for _, pin := range recordPins(state.LastApplied) {
+			report.held[pin] = true
 		}
 	}
 	lifecycles, err := headLifecycles(input.ProjectDir)
 	report.states = lifecycle.PinStanding(lifecycle.NewStandingReader(lifecycle.Project(pins, lifecycles, err, now)))
 	return report
+}
+
+// recordPins gives the pins of one record: each component with its component digest, in the order of the names, and
+// then the runtime library version of the archetype, when the record pins one.
+func recordPins(applied *compiler.AppliedState) []lifecycle.Subject {
+	if applied == nil {
+		return nil
+	}
+	var pins []lifecycle.Subject
+	for name, pin := range applied.Components {
+		pins = append(pins, lifecycle.Subject{Kind: lifecycle.ComponentPackage, Name: name, Digest: pin.SHA})
+	}
+	sort.Slice(pins, func(i, j int) bool { return pins[i].Name < pins[j].Name })
+	if archetype := applied.Archetype; archetype != nil && archetype.Runtime != nil && archetype.Runtime.Version != "" {
+		pins = append(pins, lifecycle.Subject{Kind: lifecycle.RuntimePackage, Name: archetype.Runtime.Module, Digest: archetype.Runtime.Version})
+	}
+	return pins
 }
 
 // problems are the pins that do not stand: past the fail date, a new pin to a withdrawn digest, or a standing

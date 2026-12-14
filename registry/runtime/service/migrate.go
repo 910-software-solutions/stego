@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -105,7 +106,7 @@ type Migration struct {
 	// reads the highest sequence as that role to check the identity sequence of the queue (ST-SUP-RP14-LC03).
 	OutboxRelayRole string
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string.
-	TenantConfig func(dsn string) (tenant.Config, error)
+	TenantConfig func(dsn string) (pgconn.Config, error)
 	// LedgerCheck reads the database and refuses one whose tables this release did not make, writing nothing; Ledger
 	// runs the ledger of the adapter, which makes the tables of the declaration. Each gets the job's one connection,
 	// as the owner role.
@@ -330,7 +331,7 @@ const (
 )
 
 // Migrate runs the migration job of a service (tenant.MigrationJob) on one connection, with a time limit
-// (ST-SUP-RP14-LC03). It opens the database with the migration settings through tenant.OpenOwner and the adapter's
+// (ST-SUP-RP14-LC03). It opens the database with the migration settings through pgconn.OpenOwner and the adapter's
 // connection configuration, and runs, as the owner role and in this order: the read-only ledger check, which
 // refuses a database whose tables this release did not make and writes nothing; WriteSchema, which SpiceDB refuses
 // for a schema that removes what has relationships, so a refused schema leaves the database as it was; the ledger of
@@ -397,7 +398,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
-	db, err := tenant.OpenOwner(ctx, tenant.MigrationJob, config)
+	db, err := pgconn.OpenOwner(ctx, tenant.MigrationJob, config)
 	if err != nil {
 		return failed(StepOpen, err)
 	}

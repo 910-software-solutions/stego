@@ -446,9 +446,13 @@ func (p *wiringProject) applyWithAfterSlot() {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// GIT_CONFIG_GLOBAL of the environment wins over HOME, so the global configuration is named here: git config
+	// --global writes only into the home of the test, never into the configuration of the developer.
+	gitConfig := []string{"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"GIT_CONFIG_GLOBAL=" + filepath.Join(home, ".gitconfig"), "GIT_CONFIG_NOSYSTEM=1"}
 	for _, pair := range [][2]string{{"gpg.format", "ssh"}, {"user.signingkey", key}} {
 		cmd := exec.Command("git", slices.Concat(noMaintenance, []string{"config", "--global", pair[0], pair[1]})...)
-		cmd.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+		cmd.Env = append(os.Environ(), gitConfig...)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git config: %v\n%s", err, output)
 		}
@@ -456,8 +460,10 @@ func (p *wiringProject) applyWithAfterSlot() {
 	signed := func(args ...string) string {
 		cmd := exec.Command(p.binary, args...)
 		cmd.Dir = p.dir
+		// The entries of gitConfig, one by one: the scan of ST-STD-LOCAL-R03-T12 reads each entry of GoEnv.
 		cmd.Env = localtest.GoEnv(wiringPath(), "STEGO_REGISTRY="+filepath.Join(p.dir, "registry"), "STEGO_MODULE="+wiringModule, "GOFLAGS=-mod=mod",
-			"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+			"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+			"GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
 		output, _ := cmd.CombinedOutput()
 		return string(output)
 	}

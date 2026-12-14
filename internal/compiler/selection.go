@@ -105,8 +105,10 @@ func acceptanceFault(svc *types.ServiceDeclaration, name string, component *regi
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: name,
 			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until \"\" has run out or is not a date: it gives no date accepted_until; %s", reached, component.Stage, add)}
 	case declaration.LapseRunOut:
+		// An acceptance past its date names the component, the date and the successor stage it waits for
+		// (ST-DECL-UC03-R04).
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: accepted.AcceptedUntil,
-			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until %q has run out or is not a date; %s", reached, component.Stage, accepted.AcceptedUntil, add)}
+			Message: fmt.Sprintf("%s, which is %s, and its experimental acceptance until %q has run out or is not a date; it waits for the successor stage %s of %s; %s", reached, component.Stage, accepted.AcceptedUntil, component.Stage.Successor(), name, add)}
 	case declaration.LapseNoReason:
 		// The reason lets a reader judge the risk; an acceptance without one is refused (ST-DECL-INV14).
 		return &ValidationError{Category: "component", Rule: "experimental-acceptance", Path: "experimental_acceptances", Found: name,

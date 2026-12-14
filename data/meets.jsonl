@@ -69,6 +69,15 @@
 {"source_id":"ST-SUP-EV02-ET","target_id":"ST-STD-TRUST-R06"}
 {"source_id":"ST-SUP-EV05-ET","target_id":"ST-STD-TRUST-R06"}
 {"source_id":"ST-SUP-EV06-ET","target_id":"ST-STD-TRUST-R06"}
+{"source_id":"ST-SUP-RP04-LF01","target_id":"ST-STD-TXN-R01"}
+{"source_id":"ST-SUP-RP04-LF02","target_id":"ST-STD-TXN-R01"}
+{"source_id":"ST-SUP-RP04-LF02","target_id":"ST-STD-TXN-R02"}
+{"source_id":"ST-SUP-RP04-LF02","target_id":"ST-STD-TXN-R19"}
+{"source_id":"ST-SUP-RP04-LF04","target_id":"ST-STD-TXN-R19"}
+{"source_id":"ST-SUP-RP04-LF05","target_id":"ST-STD-TXN-R19"}
+{"source_id":"ST-SUP-RP04-LF08","target_id":"ST-STD-RUNTIME-R06"}
+{"source_id":"ST-SUP-RP04-LF08","target_id":"ST-STD-TXN-R02"}
+{"source_id":"ST-SUP-RP04-LF08","target_id":"ST-STD-TXN-R19"}
 {"source_id":"ST-SUP-SP06-PR","target_id":"ST-STD-RUNTIME-R05"}
 {"source_id":"ST-SUP-TOOL11","target_id":"ST-STD-RUNTIME-R04"}
 {"source_id":"ST-SUP-TOOL13","target_id":"ST-STD-RUNTIME-R03"}

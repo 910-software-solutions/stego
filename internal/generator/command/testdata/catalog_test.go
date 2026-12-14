@@ -35,6 +35,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -160,7 +161,7 @@ func (e *env) database(dsn string) {
 		return v.String()
 	}
 	open := func(role string) *sql.DB {
-		db, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: dsnOf(role)})
+		db, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: dsnOf(role)})
 		must(t, err)
 		return db
 	}

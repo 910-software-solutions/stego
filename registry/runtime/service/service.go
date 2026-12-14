@@ -32,6 +32,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
@@ -74,7 +75,7 @@ type Parts struct {
 	ProblemType, ProblemCode string
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string, with its
 	// verified TLS policy (ST-SUP-RP04-LC09).
-	TenantConfig func(dsn string) (tenant.Config, error)
+	TenantConfig func(dsn string) (pgconn.Config, error)
 	// NewQueue gives the outbox queue of the runtime role's pool, with the payload limits of the destinations.
 	NewQueue func(db *sql.DB) (*outbox.Queue, error)
 	// AuditQueue gives the audit enqueuer on the outbox queue, which the audit writer takes.
@@ -230,7 +231,7 @@ func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
 }
 
 // New wires the runtimes of one service from its settings and its declared parts (ST-SUP-RP14-LC02): it opens the
-// main pool of the runtime role through tenant.Open with the adapter's connection configuration, reports the
+// main pool of the runtime role through pgconn.Open with the adapter's connection configuration, reports the
 // process under its release (Parts.Release) until Close, refuses a database whose migration ledger does not hold
 // that release (ST-SUP-RP14-LC07), alerts a database that does not hold the schema manifest (ST-SUP-RP14-LC06),
 // opens the audit pool and the small pool of the charges of counted checks,
@@ -276,7 +277,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		func(keys *authn.KeySet) { keys.Stop() })
 	running = append(running, keysLoad)
 	stage := stages.begin(StageMainPool)
-	if svc.pool, err = tenant.Open(ctx, pools); err != nil {
+	if svc.pool, err = pgconn.Open(ctx, pools); err != nil {
 		return nil, &databaseError{err: err}
 	}
 	stages.end(ctx, stage)
@@ -311,10 +312,10 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	// The charges of checks of counted values take a small pool of their own, so a full main pool never makes a
 	// check wait for a second main connection (security review of PR #451, L2).
 	charges := pools
-	charges.Pool = tenant.PoolBounds{MaxOpen: chargeConnections, MaxIdle: 1, MaxLifetime: pools.Pool.MaxLifetime, MaxIdleTime: pools.Pool.MaxIdleTime}
+	charges.Pool = pgconn.PoolBounds{MaxOpen: chargeConnections, MaxIdle: 1, MaxLifetime: pools.Pool.MaxLifetime, MaxIdleTime: pools.Pool.MaxIdleTime}
 	closePool := func(db *sql.DB) { _ = db.Close() }
-	auditOpen := runStep(ctx, stages, StageAuditPool, func(ctx context.Context) (*sql.DB, error) { return tenant.Open(ctx, pools) }, closePool)
-	chargesOpen := runStep(ctx, stages, StageChargesPool, func(ctx context.Context) (*sql.DB, error) { return tenant.Open(ctx, charges) }, closePool)
+	auditOpen := runStep(ctx, stages, StageAuditPool, func(ctx context.Context) (*sql.DB, error) { return pgconn.Open(ctx, pools) }, closePool)
+	chargesOpen := runStep(ctx, stages, StageChargesPool, func(ctx context.Context) (*sql.DB, error) { return pgconn.Open(ctx, charges) }, closePool)
 	spiceReach := runStep(ctx, stages, StageSpiceDB, func(ctx context.Context) (*grpc.ClientConn, error) {
 		conn, err := DialSpiceDB(s.SpiceDB)
 		if err != nil {
@@ -1087,7 +1088,7 @@ func (e *databaseError) FaultClass() string {
 	switch {
 	case e.settings:
 		return DatabaseSettingsFault
-	case errors.Is(e.err, tenant.ErrRuntimeRole):
+	case errors.Is(e.err, pgconn.ErrRuntimeRole):
 		return DatabaseRuntimeRoleFault
 	}
 	return DatabaseConnectionFault
@@ -1118,7 +1119,7 @@ func (e *databaseError) CauseClass() string {
 		return "connection_closed"
 	case e.settings:
 		return "invalid_setting"
-	case errors.Is(e.err, tenant.ErrRuntimeRole):
+	case errors.Is(e.err, pgconn.ErrRuntimeRole):
 		return "refused"
 	}
 	return "connection_failed"

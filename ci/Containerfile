@@ -1,28 +1,34 @@
 # STEGO's CI image: the tools that the checks of sdlc.yaml need, for the Kubernetes Job in which Conveyor runs them
-# (checks_run_in: cluster, decision 13). .github/workflows/ci-image.yml builds it and, on a push to main, publishes
-# it to ghcr.io/910-software-solutions/stego-ci by digest. sdlc.yaml pins that digest in cluster.image.
+# (checks_run_in: cluster, decision 13), and for the self-hosted runners of SDLC Runners: Intel AWS runners (linux/amd64)
+# and Jared's Arm Macs (linux/arm64). .github/workflows/ci-image.yml builds it natively for each of the two platforms
+# and, on a push to main, publishes one multi-arch index to ghcr.io/910-software-solutions/stego-ci, signs that index,
+# and names its digest. sdlc.yaml pins that digest in cluster.image.
 #
-# Every input is pinned: the base image by digest, the Go SDK by scripts/prepare-compiler-toolchain.py (the official
-# go1.26.12 archive, checked by size, sha256 and file inventory before extraction, as the build tests need), Node.js
-# by its release checksum, and govulncheck by version through the Go checksum database. The Debian packages come from
-# the base image's release.
+# Every input is pinned: the base image by the digest of its multi-arch index, Go and Node.js by their official
+# release checksums, and govulncheck by version through the Go checksum database. The Debian packages come from the
+# base image's release.
+# - linux/amd64: the Go SDK comes from scripts/prepare-compiler-toolchain.py (the official go1.26.12 archive, checked
+#   by size, sha256 and file inventory before extraction, as the build tests need), and STEGO_TEST_PINNED_GO names it.
+# - linux/arm64: the Go SDK is the official go1.26.12.linux-arm64 archive, checked by its sha256 (go.dev/dl). The
+#   pinned SDK of stego build is a linux/amd64 program, so this image sets no STEGO_TEST_PINNED_GO; the setup step of
+#   sdlc.yaml still prepares and checks it.
 #
-# The image holds no source of STEGO and no credential. The checks' setup step builds Lathe at proof-run.yml's
-# LATHE_REF and runs the npm installs on the tree being checked.
+# The image holds no source of STEGO and no credential. The seed stage alone sees the tree: it fills the download
+# caches in /opt/stego-seed (Go modules and the checksum database, the module cache of internal/localtest, npm), and
+# the image takes only that folder from it. ci/seed-caches.sh, the first step of sdlc.yaml's setup, copies the seeds
+# into the cache folders of the user that runs the checks, so a cold run downloads nothing that the locks name. The
+# checks' setup step builds Lathe at proof-run.yml's LATHE_REF and runs the npm installs on the tree being checked.
 
-# debian:trixie-20261123-slim
-FROM docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG TARGETARCH
 
-ARG NODE_VERSION=24.18.1
-ARG NODE_SHA256=d6c664df3f3f61458e8c277585571328522d705166723a7c7823a9253a4d15a0
-ARG GOVULNCHECK_VERSION=v1.4.0
+# debian:trixie-20261123-slim: an index with linux/amd64 and linux/arm64/v8 among its platforms.
+FROM docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     PATH=/opt/go/bin:/opt/node/bin:/usr/local/bin:/usr/bin:/bin \
     GOTOOLCHAIN=local \
-    GOFLAGS=-modcacherw \
-    STEGO_TEST_PINNED_GO=/opt/go/bin/go
+    GOFLAGS=-modcacherw
 
 # git for the work item check and the module and Lathe checkouts; gcc and libc6-dev for go test -race (cgo); python3
 # with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads.
@@ -31,6 +37,7 @@ RUN apt-get update \
       bash ca-certificates curl git gcc libc6-dev make python3 python3-yaml xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
+FROM base AS go-amd64
 COPY scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py /opt/stego-ci/
 # The build steps run as root with HOME=/root. Each go command writes its telemetry under XDG_CONFIG_HOME, so the steps
 # point that at a folder under /tmp and remove it: no build leftover stays in the image (run 47370705001).
@@ -40,19 +47,91 @@ RUN python3 -B /opt/stego-ci/prepare-compiler-toolchain.py --download --output /
  && chmod -R a+rX /opt/go \
  && XDG_CONFIG_HOME=/tmp/build-config /opt/go/bin/go version \
  && rm -rf /tmp/build-config
+ENV STEGO_TEST_PINNED_GO=/opt/go/bin/go
 
+FROM base AS go-arm64
+# https://go.dev/dl/?mode=json&include=all: go1.26.12.linux-arm64.tar.gz, 64002990 bytes.
+ARG GO_VERSION=1.26.12
+ARG GO_ARM64_SHA256=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 RUN curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-      --output /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
- && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum --check --strict \
+      --output /tmp/go.tar.gz "https://dl.google.com/go/go${GO_VERSION}.linux-arm64.tar.gz" \
+ && echo "${GO_ARM64_SHA256}  /tmp/go.tar.gz" | sha256sum --check --strict \
+ && tar -xzf /tmp/go.tar.gz -C /opt --no-same-owner \
+ && rm /tmp/go.tar.gz \
+ && chmod -R a+rX /opt/go \
+ && XDG_CONFIG_HOME=/tmp/build-config /opt/go/bin/go version | grep -F "go${GO_VERSION} linux/arm64" \
+ && rm -rf /tmp/build-config
+
+FROM go-${TARGETARCH} AS tools
+ARG TARGETARCH
+# https://nodejs.org/dist/v24.18.1/SHASUMS256.txt: node-v24.18.1-linux-x64.tar.xz and node-v24.18.1-linux-arm64.tar.xz.
+ARG NODE_VERSION=24.18.1
+ARG NODE_SHA256_AMD64=d6c664df3f3f61458e8c277585571328522d705166723a7c7823a9253a4d15a0
+ARG NODE_SHA256_ARM64=7201e3a09dc825bac57867c81913e2b8f0ef87d04cb9082af4cda82f6ff3d88c
+ARG GOVULNCHECK_VERSION=v1.4.0
+
+RUN case "$TARGETARCH" in \
+      amd64) node_arch=x64; node_sha256="$NODE_SHA256_AMD64" ;; \
+      arm64) node_arch=arm64; node_sha256="$NODE_SHA256_ARM64" ;; \
+      *) echo "no Node.js pin for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+      --output /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" \
+ && echo "${node_sha256}  /tmp/node.tar.xz" | sha256sum --check --strict \
  && mkdir /opt/node \
  && tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 --no-same-owner \
  && rm /tmp/node.tar.xz \
- && node --version
+ && node --version | grep -x "v${NODE_VERSION}"
 
 RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache XDG_CONFIG_HOME=/tmp/build-config \
       go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" \
  && XDG_CONFIG_HOME=/tmp/build-config govulncheck -version \
  && rm -rf /tmp/gopath /tmp/gocache /tmp/build-config
+
+# The seed stage: the download caches of the checks, from the tree (ci/Containerfile.dockerignore leaves out .git and
+# node_modules) and from Lathe at proof-run.yml's LATHE_REF. Only /opt/stego-seed goes on to the image.
+# - go: the module downloads (cache/download, with the checksum database's tiles and lookups) and GOPATH/pkg/sumdb of
+#   the four modules, the two examples and govulncheck, from proxy.golang.org, each checked against go.sum or
+#   sum.golang.org as the go command writes it. The extracted module folders are left out: each run makes them again
+#   from the zips, offline.
+# - localtest-modules and localtest-gopath: the module cache that internal/localtest fills for its tests, from the
+#   fill itself (ST-STD-LOCAL-R03-T10 runs it once, with STEGO_TEST_RUNS=/opt/stego-seed); again only cache/download
+#   and pkg/sumdb. Each test run still checks every module it takes from it (ST-STD-LOCAL-R03).
+# - npm: the npm cache of npm ci for Lathe and the three lock files of the tree; npm checks each tarball against the
+#   integrity of its lock.
+FROM tools AS seed
+COPY . /seed/stego
+WORKDIR /seed/stego
+RUN set -eu \
+ && export HOME=/tmp/seed-home XDG_CONFIG_HOME=/tmp/seed-config GOCACHE=/tmp/seed-gocache GOWORK=off \
+      GOPATH=/opt/stego-seed/go GOMODCACHE=/opt/stego-seed/go/pkg/mod \
+ && for module in . internal/assure cmd/assure registry/runtime examples/user-management examples/user-management-rhsso; do \
+      (cd "$module" && go mod download && go mod verify && go list -mod=readonly -deps -test ./... >/dev/null); \
+    done \
+ && go run "golang.org/x/vuln/cmd/govulncheck@v1.4.0" -version \
+ && STEGO_TEST_RUNS=/opt/stego-seed go test -count=1 -mod=readonly -timeout=20m \
+      -run '^TestModuleCacheTakesOnlyCheckedModules$/ST-STD-LOCAL-R03-T10' ./internal/localtest \
+ && test -d /opt/stego-seed/localtest-modules/cache/download \
+ && find /opt/stego-seed/go/pkg/mod /opt/stego-seed/localtest-modules -mindepth 1 -maxdepth 1 ! -name cache -exec rm -rf {} + \
+ && find /opt/stego-seed/go/pkg/mod/cache /opt/stego-seed/localtest-modules/cache -mindepth 1 -maxdepth 1 ! -name download -exec rm -rf {} + \
+ && find /opt/stego-seed/go /opt/stego-seed/localtest-gopath -mindepth 1 -maxdepth 1 ! -name pkg -exec rm -rf {} + \
+ && find /opt/stego-seed/go/pkg /opt/stego-seed/localtest-gopath/pkg -mindepth 1 -maxdepth 1 ! -name mod ! -name sumdb -exec rm -rf {} + \
+ && ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)" \
+ && test -n "$ref" \
+ && git clone --quiet --filter=blob:none https://github.com/Jared4Robertson/lathe /seed/lathe \
+ && git -C /seed/lathe checkout --quiet --detach "$ref" \
+ && export npm_config_cache=/opt/stego-seed/npm \
+ && (cd /seed/lathe/lathe && npm ci --ignore-scripts --no-audit --no-fund) \
+ && npm ci --ignore-scripts --no-audit --no-fund \
+ && npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund \
+ && npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund \
+ && rm -rf /opt/stego-seed/npm/_logs /opt/stego-seed/npm/_update-notifier-last-checked \
+ && chmod -R a+rX,go-w /opt/stego-seed \
+ && du -sh /opt/stego-seed/* \
+ && rm -rf /tmp/seed-home /tmp/seed-config /tmp/seed-gocache
+
+FROM tools
+COPY --from=seed /opt/stego-seed /opt/stego-seed
 
 # An unprivileged user; the Job may also run as any other uid, so HOME is writable by all. The base image's useradd is
 # in /usr/sbin, which this image's PATH leaves out (run 47365194508: "useradd: not found"); the entries are written

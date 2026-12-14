@@ -20,7 +20,7 @@ func TestNoPrivateValueLeavesTheRuntimeConnectors(t *testing.T) {
 }
 
 // testNoCredentialLeavesTheRuntimeConnectors opens the pools of a generated service as it does: the configuration of
-// TenantConfig given to the runtime library's connectors tenant.Open and tenant.OpenOwner, which open the api,
+// TenantConfig given to the runtime library's connectors pgconn.Open and pgconn.OpenOwner, which open the api,
 // worker, relay, audit, charge and migration pools, and pgconn.Listen, which opens the listener session (security
 // review sec-46b, N1). It looks for the marker in each value that an error of the chain holds, for a password that
 // the server refuses, for a password that the URL does not encode, and for a server that does not answer before the
@@ -40,22 +40,22 @@ func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 	}
 	refused := *target
 	refused.User = url.UserPassword(target.User.Username(), privateMarker)
-	connectors := map[string]func(ctx context.Context, cfg tenant.Config) error{
-		"tenant.Open": func(ctx context.Context, cfg tenant.Config) error {
-			db, err := tenant.Open(ctx, cfg)
+	connectors := map[string]func(ctx context.Context, cfg runtimeconn.Config) error{
+		"pgconn.Open": func(ctx context.Context, cfg runtimeconn.Config) error {
+			db, err := runtimeconn.Open(ctx, cfg)
 			if err == nil {
 				_ = db.Close()
 			}
 			return err
 		},
-		"tenant.OpenOwner": func(ctx context.Context, cfg tenant.Config) error {
-			db, err := tenant.OpenOwner(ctx, tenant.MigrationJob, cfg)
+		"pgconn.OpenOwner": func(ctx context.Context, cfg runtimeconn.Config) error {
+			db, err := runtimeconn.OpenOwner(ctx, tenant.MigrationJob, cfg)
 			if err == nil {
 				_ = db.Close()
 			}
 			return err
 		},
-		"pgconn.Listen": func(ctx context.Context, cfg tenant.Config) error {
+		"pgconn.Listen": func(ctx context.Context, cfg runtimeconn.Config) error {
 			listener, err := runtimeconn.Listen(ctx, cfg)
 			if err == nil {
 				_ = listener.Close(ctx)
@@ -63,7 +63,7 @@ func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 			return err
 		},
 	}
-	run := func(t *testing.T, name string, cfg tenant.Config, timeout time.Duration) error {
+	run := func(t *testing.T, name string, cfg runtimeconn.Config, timeout time.Duration) error {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -114,7 +114,7 @@ func testNoCredentialLeavesTheRuntimeConnectors(t *testing.T) {
 		// The connectors also take a connection string of their own, which pgx reads with the rest of the password,
 		// with the real host, as the database name.
 		for name := range connectors {
-			if run(t, name, tenant.Config{DSN: unencoded, InsecureLoopback: true}, 15*time.Second) == nil {
+			if run(t, name, runtimeconn.Config{DSN: unencoded, InsecureLoopback: true}, 15*time.Second) == nil {
 				t.Errorf("%s: the server accepted the connection; the test needs a server that checks passwords", name)
 			}
 		}

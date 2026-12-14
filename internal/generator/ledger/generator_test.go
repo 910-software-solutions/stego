@@ -3,6 +3,7 @@ package ledger
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,8 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
+	declparser "github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -544,6 +547,7 @@ var generatedTests = []string{
 	"ST-SUP-RC31-OC07-T02", "ST-SUP-RC31-OC07-T03", "ST-SUP-RC31-OC07-T04", "ST-SUP-RC31-OC08-T01",
 	"ST-SUP-RC31-OC08-T02", "ST-SUP-RC31-OC08-T03", "ST-SUP-RC31-OC09-T01", "ST-SUP-RC31-OC09-T03",
 	"ST-SUP-RC31-OC12-T01", "ST-SUP-RC31-OC12-T02", "ST-SUP-RC31-OC13-T01", "ST-SUP-RC31-OC13-T02",
+	"ST-STD-TXN-R13-T01",
 }
 
 // TestGeneratedLedger builds the generated ledger package against the runtime module and runs the tests of the
@@ -571,4 +575,73 @@ func TestGeneratedLedger(t *testing.T) {
 // (ST-STD-CODE-R07), as the auditlog wrapper reads it (ST-STD-CODE-R07-T04).
 func ownPass(output, parent, id string) bool {
 	return regexp.MustCompile(`(?m)^    --- PASS: ` + parent + `/` + regexp.QuoteMeta(id) + `_`).MatchString(output)
+}
+
+// moneyConstraint is the test of ST-VO61-C01 that the generated module holds (testdata/api_test.go): the value
+// type, money.Money of the runtime, and the emitted endpoints. TestMoneyConstraint runs it after the part that
+// only checking can show: the minimum balance 10.5 of customer_wallet in ST-DECL-TD04 is refused, with a fault that
+// names the field.
+const moneyConstraint = "ST-VO61-C01-T"
+
+// td04Ledger is the ledger entity Wallet of ST-DECL-TD04 in a declaration that checking reads, with %s for the
+// amount of the minimum balance of customer_wallet.
+const td04Ledger = `kind: service
+name: todo-svc
+archetype: rest-crud
+language: go
+base_path: /api/todo/v1
+entities:
+  - name: Todo
+    fields:
+      - {name: title, type: string, min_length: 1, max_length: 255}
+  - name: Wallet
+    kind: ledger
+    fields: []
+    ledger:
+      currency: EUR
+      transfer_codes: [topup, purchase, refund]
+      two_phase: true
+      pending_timeout: 15m
+      snapshot_every: 3
+      accounts:
+        - {name: customer_wallet, normal: credit, min_balance: {amount: %s, currency: EUR}, owner: customer, hot: false}
+        - {name: settlement, normal: debit, hot: true}
+collections:
+  todos:
+    entity: Todo
+    operations: [create, read, update, delete, list]
+`
+
+// minimumFaults gives the faults of checking at the minimum balance amount of customer_wallet when the declaration
+// writes it as amount.
+func minimumFaults(t *testing.T, amount string) []declaration.ValidationError {
+	t.Helper()
+	service, undeclared, err := declparser.ReadServiceDeclaration([]byte(fmt.Sprintf(td04Ledger, amount)), "service.yaml")
+	if err != nil || len(undeclared) != 0 {
+		t.Fatalf("read the declaration: %v %v", err, undeclared)
+	}
+	var faults []declaration.ValidationError
+	for _, fault := range declaration.Validate(service).All() {
+		if fault.Path == "entities[1].ledger.accounts[0].min_balance.amount" {
+			faults = append(faults, fault)
+		}
+	}
+	return faults
+}
+
+func TestMoneyConstraint(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated module")
+	}
+	t.Run(moneyConstraint, func(t *testing.T) {
+		faults := minimumFaults(t, "10.5")
+		if len(faults) != 1 || !strings.Contains(faults[0].Message, `"customer_wallet"`) || !strings.Contains(faults[0].Message, `"10.5"`) {
+			t.Fatalf("checking gave the faults %+v at the minimum balance 10.5, want one that names customer_wallet and 10.5", faults)
+		}
+		if faults := minimumFaults(t, "0"); len(faults) != 0 {
+			t.Fatalf("checking refused the minimum balance 0 EUR: %+v", faults)
+		}
+		s := generateService(t, walletContext(t))
+		s.run(moneyConstraint)
+	})
 }

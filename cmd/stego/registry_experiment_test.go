@@ -99,3 +99,39 @@ func TestExperimentReachableOnlyOnPurpose(t *testing.T) {
 		}
 	})
 }
+
+func TestAnExpiredAcceptanceIsNamed(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-DECL-UC03-R04-T01 An acceptance past its date fails checking, naming the component, the date and the successor stage", func(t *testing.T) {
+		t.Parallel()
+		f := newSupplyingFixture(t)
+		files := localRegistryFiles()
+		definition := files["components/local-a/component.yaml"]
+		alpha := strings.Replace(strings.Replace(definition, "stage: beta\n", "stage: alpha\n", 1), "sunset: "+daysFromToday(60)+"\n", "sunset: 2099-12-31\n", 1)
+		if alpha == definition || !strings.Contains(alpha, "sunset: 2099-12-31\n") {
+			t.Fatalf("local-a states no beta stage and sunset to change:\n%s", definition)
+		}
+		localSHA := commitRegistry(t, f.local, map[string]string{"components/local-a/component.yaml": alpha})
+		registryProject(t, f.project, "", pinned(f.common, f.commonSHA), pinned(f.local, localSHA))
+		putFile(t, f.project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\noverrides:\n  local-port: local-a\n"+
+			"experimental_acceptances:\n  - {component: local-a, accepted_until: 2026-01-01, reason: the pilot of the local store}\n")
+		run := f.runStegoIn(t, f.project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}, "validate", "--json")
+		if run.err == nil {
+			t.Fatalf("stego validate accepts an acceptance that ran out on 2026-01-01\n%s", run.stdout)
+		}
+		var document declaration.FaultsDocument
+		if err := json.Unmarshal([]byte(run.stdout), &document); err != nil {
+			t.Fatalf("stego validate --json printed no document: %v\n%s%s", err, run.stdout, run.stderr)
+		}
+		var named bool
+		for _, fault := range document.Faults {
+			if fault.Rule == "experimental-acceptance" && strings.Contains(fault.Message, "local-a") && strings.Contains(fault.Message, "2026-01-01") &&
+				strings.Contains(fault.Message, "successor stage beta") {
+				named = true
+			}
+		}
+		if !named {
+			t.Fatalf("no fault names local-a, the date 2026-01-01 and the successor stage beta: %+v", document.Faults)
+		}
+	})
+}

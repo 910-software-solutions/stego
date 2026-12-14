@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# The check of STEGO's CI image inside it, as ci/check-image.sh starts it: as uid 65532, with a read-only root, no
+# network, the tree in /work/stego (the working folder) and Lathe in /work/lathe. It checks the tools, loads the seeds
+# (ci/seed-caches.sh), and then resolves every dependency of the checks with no network: the Go modules of the four
+# modules and the two examples, govulncheck, the npm installs of setup, and the fill of internal/localtest, whose time
+# it prints. Any download it would need fails here.
+set -euo pipefail
+
+echo "== tools"
+go version | grep -F "go1.26.12 linux/$ARCH"
+case "$ARCH" in
+	amd64) test "${STEGO_TEST_PINNED_GO:-}" = /opt/go/bin/go ;;
+	arm64) test -z "${STEGO_TEST_PINNED_GO:-}" ;;
+esac
+node --version | grep -x v24.18.1
+npm --version
+python3 -c "import yaml"
+git --version
+gcc --version | head -1
+govulncheck -version
+test "$(id -u)" = 65532
+touch "$HOME/writable"
+
+echo "== seeds"
+sh ci/seed-caches.sh
+
+echo "== Go modules, offline"
+export GOWORK=off GOPROXY=off
+for module in . internal/assure cmd/assure registry/runtime examples/user-management examples/user-management-rhsso; do
+	(cd "$module" && go mod download && go mod verify && go list -mod=readonly -deps -test ./... >/dev/null)
+	echo "resolved $module"
+done
+# go run pkg@version also asks the proxy for the module's deprecation (its latest version); offline, the seeded
+# download folder answers as the proxy.
+GOPROXY="file://$(go env GOMODCACHE)/cache/download" go run golang.org/x/vuln/cmd/govulncheck@v1.4.0 -version
+
+echo "== npm, offline"
+(cd ../lathe/lathe && npm ci --offline --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/tsc -p tsconfig.build.json)
+npm ci --offline --ignore-scripts --no-audit --no-fund
+npm ci --offline --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
+npm ci --offline --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
+
+echo "== localtest fill, offline"
+# The fill takes proxy.golang.org when GOPROXY is off; with no network, a module that the seed lacks fails it.
+unset GOPROXY
+# The subtest's time on its PASS line is the fill's: the fill runs in it (RequireModules), and the build of the test
+# binary is before it. A run that matches no test is no pass.
+start="$(date +%s)"
+go test -count=1 -mod=readonly -timeout=20m -v -run '^TestModuleCacheTakesOnlyCheckedModules$/ST-STD-LOCAL-R03-T10' \
+	./internal/localtest 2>&1 | tee "$TMPDIR/localtest.log"
+grep -F -- '--- PASS: TestModuleCacheTakesOnlyCheckedModules/ST-STD-LOCAL-R03-T10' "$TMPDIR/localtest.log"
+echo "localtest: $(($(date +%s) - start)) s with the build of the test binary"

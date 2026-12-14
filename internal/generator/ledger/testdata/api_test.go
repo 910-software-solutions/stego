@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/910-software-solutions/stego/registry/runtime/money"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -317,6 +318,58 @@ func TestAuthorization(t *testing.T) {
 		}
 		if after := f.ledgerRows(); after != before {
 			t.Fatalf("the create out of an unknown account changed the ledger:\nbefore %s\nafter  %s", before, after)
+		}
+	})
+}
+
+// TestMoneyValue runs from TestMoneyConstraint of the generator, which first checks that checking refuses the
+// minimum balance 10.5 of customer_wallet of ST-DECL-TD04.
+func TestMoneyValue(t *testing.T) {
+	t.Run("ST-VO61-C01-T Money is integer minor units with an ISO 4217 code, a float is refused, and only one currency adds", func(t *testing.T) {
+		// 1050 EUR is made as integer minor units with the code EUR, and 1050 EUR and 250 EUR add to 1300 EUR.
+		a, err := money.New(1050, "EUR")
+		if err != nil || a.Amount() != 1050 || a.Currency().Code() != "EUR" {
+			t.Fatalf("money.New(1050, EUR) gave %v, %v, want 1050 EUR", a, err)
+		}
+		b, err := money.New(250, "EUR")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum, err := a.Add(b); err != nil || sum.String() != "1300 EUR" {
+			t.Fatalf("1050 EUR + 250 EUR gave %v, %v, want 1300 EUR", sum, err)
+		}
+		// 1050 with the code EURO is not an ISO 4217 amount, and 1050 EUR and 250 USD do not add.
+		if m, err := money.New(1050, "EURO"); !errors.Is(err, money.ErrCurrency) {
+			t.Fatalf("money.New(1050, EURO) gave %v, %v, want ErrCurrency", m, err)
+		}
+		c, err := money.New(250, "USD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum, err := a.Add(c); !errors.Is(err, money.ErrCurrencyMismatch) {
+			t.Fatalf("1050 EUR + 250 USD gave %v, %v, want ErrCurrencyMismatch", sum, err)
+		}
+		// The emitted endpoints take an amount only as integer minor units with an ISO 4217 code: a create of
+		// 10.50 EUR is refused with 400, as a body that does not decode, and a create of 1050 EURO with 422 and an
+		// answer that names ISO 4217; neither writes anything. 1050 EUR is created.
+		f := newFixture(t)
+		mux := f.routes(&authorizer{})
+		body := func(key, amount, currency string) string {
+			return `{"idempotency_key": "` + key + `", "code": "topup", "entries": [
+ {"account": "st", "side": "debit", "amount": ` + amount + `, "currency": "` + currency + `"},
+ {"account": "cw", "side": "credit", "amount": ` + amount + `, "currency": "` + currency + `"}]}`
+		}
+		if status, answer := f.serve(mux, "POST", "/wallets", body("k-float", "10.50", "EUR")); status != http.StatusBadRequest {
+			t.Fatalf("a create of 10.50 EUR: %d %s, want 400", status, answer)
+		}
+		if status, answer := f.serve(mux, "POST", "/wallets", body("k-code", "1050", "EURO")); status != http.StatusUnprocessableEntity || !strings.Contains(answer, "ISO 4217") {
+			t.Fatalf("a create of 1050 EURO: %d %s, want 422 that names ISO 4217", status, answer)
+		}
+		if n, m := f.count("transfers"), f.count("entries"); n != 0 || m != 0 {
+			t.Fatalf("the refused creates wrote %d transfers and %d entries, want none", n, m)
+		}
+		if created := f.created(mux, body("k-ok", "1050", "EUR")); created.Amount != 1050 || created.Currency != "EUR" {
+			t.Fatalf("the create of 1050 EUR gave %+v, want 1050 EUR", created)
 		}
 	})
 }

@@ -47,6 +47,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
@@ -477,10 +478,10 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	}
 	u.User = url.UserPassword(roles[0], password)
 	runtimeDSN := u.String()
-	pool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
+	pool, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	e.runtime = pool
-	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
+	auditDB, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	maintainAudit(t, e.ctx, pool)
 	queue, err := outbox.New(pool, outbox.Options{})
@@ -536,7 +537,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	e.logs = &lockedBuffer{}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(e.logs, nil)))
 	u.User = url.UserPassword(roles[1], password)
-	workerPool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: u.String(), Claims: true})
+	workerPool, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: u.String(), Claims: true})
 	must(t, err)
 	workerQueue, err := outbox.New(workerPool, outbox.Options{})
 	must(t, err)

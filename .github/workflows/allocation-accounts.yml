@@ -6,10 +6,11 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/allocation-accounts.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
-      - 'internal/generator/kubernetesservice/testdata/allocation_service_accounts_test.go'
-      - 'internal/generator/kubernetesservice/testdata/allocation_endpoint_renderer_test.go'
+      - 'internal/generator/namespaceallocation/**'
+      - 'internal/generator/namespaceallocation/testdata/allocation_service_accounts_test.go'
+      - 'internal/generator/namespaceallocation/testdata/allocation_endpoint_renderer_test.go'
       - 'registry/components/kubernetes-service/component.yaml'
+      - 'registry/components/namespace-allocation/component.yaml'
       - 'scripts/check-allocation-account-identity.py'
       - 'scripts/test_allocation_account_identity.py'
       - 'scripts/check-allocation-peer-bindings.py'
@@ -20,10 +21,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/allocation-accounts.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
-      - 'internal/generator/kubernetesservice/testdata/allocation_service_accounts_test.go'
-      - 'internal/generator/kubernetesservice/testdata/allocation_endpoint_renderer_test.go'
+      - 'internal/generator/namespaceallocation/**'
+      - 'internal/generator/namespaceallocation/testdata/allocation_service_accounts_test.go'
+      - 'internal/generator/namespaceallocation/testdata/allocation_endpoint_renderer_test.go'
       - 'registry/components/kubernetes-service/component.yaml'
+      - 'registry/components/namespace-allocation/component.yaml'
       - 'scripts/check-allocation-account-identity.py'
       - 'scripts/test_allocation_account_identity.py'
       - 'scripts/check-allocation-peer-bindings.py'
@@ -73,7 +75,7 @@ jobs:
           git rev-parse HEAD > "$STEGO_ALLOCATION_ARTIFACTS/source-commit"
           git archive HEAD | sha256sum > "$STEGO_ALLOCATION_ARTIFACTS/source-archive.sha256"
           go mod verify
-          go test -v -race -count=1 -mod=readonly -timeout=6m ./internal/generator/kubernetesservice \
+          go test -v -race -count=1 -mod=readonly -timeout=6m ./internal/generator/namespaceallocation \
             -run '^(TestAllocationServiceAccountValidation|TestAllocationServiceAccountManifests|TestGeneratedAllocationServiceAccountRuntime|TestAllocationPeerBindingsValidation|TestAllocationPeerBindingsManifests|TestAllocationControlAccountManifests|TestGeneratedAllocationEndpointRenderer)$' \
             | tee "$STEGO_ALLOCATION_ARTIFACTS/tests.log"
           python3 - "$STEGO_ALLOCATION_ARTIFACTS" <<'PY'
@@ -97,7 +99,7 @@ jobs:
         env:
           STEGO_ALLOCATION_NAMESPACE: stego-allocation-accounts-peer-ci
           STEGO_ALLOCATION_ARTIFACTS: ${{ runner.temp }}/allocation-accounts/peer
-        run: go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/kubernetesservice -run '^TestAllocationServiceAccountManifests$'
+        run: go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/namespaceallocation -run '^TestAllocationServiceAccountManifests$'
       - name: Save account identity evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

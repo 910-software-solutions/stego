@@ -51,9 +51,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 //go:embed tables.sql
@@ -354,12 +354,12 @@ func start(t *testing.T) *shop {
 	q := runtimeURL.Query()
 	q.Set("sslmode", "disable")
 	runtimeURL.RawQuery = q.Encode()
-	db, err := tenant.Open(ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeURL.String()})
+	db, err := pgconn.Open(ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeURL.String()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	auditDB, err := tenant.Open(ctx, tenant.Config{InsecureLoopback: true, DSN: direct.String()})
+	auditDB, err := pgconn.Open(ctx, pgconn.Config{InsecureLoopback: true, DSN: direct.String()})
 	if err != nil {
 		t.Fatal(err)
 	}

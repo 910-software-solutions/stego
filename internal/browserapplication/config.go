@@ -94,7 +94,7 @@ func Resolve(ctx gen.Context, deployment map[string]any) (*Config, error) {
 	if api, _ := deployment["kubernetes_api"].(bool); api {
 		return nil, fmt.Errorf("local application cannot use a Kubernetes API identity")
 	}
-	for _, key := range []string{"kubernetes_permissions", "workers", "rpc_processes", "allocation_roles", "allocation_profiles"} {
+	for _, key := range []string{"kubernetes_permissions", "workers", "rpc_processes"} {
 		if values, present := deployment[key]; present && values != nil {
 			return nil, fmt.Errorf("local application does not permit %s", key)
 		}

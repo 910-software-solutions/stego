@@ -16,7 +16,7 @@ type rpcProcess struct {
 	Context                                   gen.Context
 }
 
-func rpcProcesses(ctx gen.Context) ([]rpcProcess, error) {
+func (g *Generator) rpcProcesses(ctx gen.Context) ([]rpcProcess, error) {
 	entries, err := configList(ctx, "rpc_processes")
 	if err != nil {
 		return nil, err
@@ -116,7 +116,7 @@ func rpcProcesses(ctx gen.Context) ([]rpcProcess, error) {
 		if _, err := kubernetesAccess(child); err != nil {
 			return nil, err
 		}
-		if _, err := networkRulesForPorts(child, map[int]bool{9090: true}, ctx); err != nil {
+		if _, err := g.networkRulesForPorts(child, map[int]bool{9090: true}, ctx); err != nil {
 			return nil, err
 		}
 		result = append(result, rpcProcess{name, namespace, process, strategy, child})
@@ -125,8 +125,8 @@ func rpcProcesses(ctx gen.Context) ([]rpcProcess, error) {
 	return result, nil
 }
 
-func rpcProcessFiles(ctx gen.Context) ([]gen.File, error) {
-	declarations, err := rpcProcesses(ctx)
+func (g *Generator) rpcProcessFiles(ctx gen.Context) ([]gen.File, error) {
+	declarations, err := g.rpcProcesses(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func rpcProcessFiles(ctx gen.Context) ([]gen.File, error) {
 		container["startupProbe"], container["readinessProbe"], container["livenessProbe"] = probe("ready", 2, 15), probe("ready", 3, 2), probe("live", 10, 3)
 		metadata := object{"name": p.Context.ServiceName, "namespace": "{{.Namespace}}"}
 		labels := object{"app.kubernetes.io/name": p.Context.ServiceName}
-		rules, _ := networkRulesForPorts(p.Context, map[int]bool{9090: true}, ctx)
+		rules, _ := g.networkRulesForPorts(p.Context, map[int]bool{9090: true}, ctx)
 		strategy := object{"type": p.RolloutStrategy}
 		if p.RolloutStrategy == "RollingUpdate" {
 			strategy["rollingUpdate"] = object{"maxUnavailable": 0, "maxSurge": 1}

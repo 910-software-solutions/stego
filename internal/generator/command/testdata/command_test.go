@@ -42,6 +42,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -201,9 +202,9 @@ func (e *env) database(dsn string) {
 	worker, relay := *u, *u
 	worker.User, relay.User = url.UserPassword(roles[1], password), url.UserPassword(roles[2], password)
 	e.workerDSN, e.relayDSN = worker.String(), relay.String()
-	pool, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
+	pool, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
-	auditDB, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
+	auditDB, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	maintainAudit(t, e.ctx, pool)
 	queue, err := outbox.New(pool, outbox.Options{})

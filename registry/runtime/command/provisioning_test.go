@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	pgdriver "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel/attribute"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
@@ -26,6 +26,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -1076,7 +1077,7 @@ type startingConnector struct {
 
 func (c startingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if c.starting.Load() {
-		return nil, &pgconn.PgError{Severity: "FATAL", Code: "57P03", Message: "the database system is starting up"}
+		return nil, &pgdriver.PgError{Severity: "FATAL", Code: "57P03", Message: "the database system is starting up"}
 	}
 	return c.base.Connect(ctx)
 }
@@ -1086,7 +1087,7 @@ func (c startingConnector) Driver() driver.Driver { return c.base.Driver() }
 func TestProvisioningRecovery(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC09-T08 A Provision whose change of the tenant list meets a database that is starting up is 503 unavailable with Retry-After, and the same key provisions the tenant once the database serves", func(t *testing.T) {
 		f := newProvisioningFixture(t, nil, TenantSpec{})
-		conn, err := tenant.Connection(tenant.Config{InsecureLoopback: true, DSN: f.e.dsn(f.e.roles[0])})
+		conn, err := pgconn.Connection(pgconn.Config{InsecureLoopback: true, DSN: f.e.dsn(f.e.roles[0])})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -330,7 +330,7 @@ func TestRun(t *testing.T) {
 			t.Error("New takes an audit pool of sql.Open")
 		}
 		if _, err := New(Config{DB: e.db, AuditDB: e.auditDB, Audit: e.writer, Service: "shop"}); err != nil {
-			t.Errorf("New refuses the pools of tenant.Open: %v", err)
+			t.Errorf("New refuses the pools of pgconn.Open: %v", err)
 		}
 	})
 }

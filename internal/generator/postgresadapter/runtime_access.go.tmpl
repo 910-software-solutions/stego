@@ -6,27 +6,27 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 )
 
-// TenantConfig gives the connection configuration of the runtime library's connectors, tenant.Open and
-// tenant.OpenOwner, for dsn: the configuration that OpenDatabase builds, with its verified TLS policy and the
+// TenantConfig gives the connection configuration of the runtime library's connectors, pgconn.Open and
+// pgconn.OpenOwner, for dsn: the configuration that OpenDatabase builds, with its verified TLS policy and the
 // loopback test mode of STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK, and the pool bounds of the DATABASE_POOL settings
 // (ST-SUP-RC01-OC41, ST-SUP-RP04-LC09).
-func TenantConfig(dsn string) (tenant.Config, error) {
+func TenantConfig(dsn string) (pgconn.Config, error) {
 	config, err := databaseConfiguration(dsn)
 	if err != nil {
-		return tenant.Config{}, err
+		return pgconn.Config{}, err
 	}
 	insecure, err := databaseLoopbackTestMode()
 	if err != nil {
-		return tenant.Config{}, err
+		return pgconn.Config{}, err
 	}
 	settings, err := readDatabasePoolSettings()
 	if err != nil {
-		return tenant.Config{}, err
+		return pgconn.Config{}, err
 	}
-	return tenant.Config{Conn: config, InsecureLoopback: insecure, Pool: tenant.PoolBounds{MaxOpen: settings.open,
+	return pgconn.Config{Conn: config, InsecureLoopback: insecure, Pool: pgconn.PoolBounds{MaxOpen: settings.open,
 		MaxIdle: settings.idle, MaxLifetime: settings.lifetime, MaxIdleTime: settings.idleTime}}, nil
 }
 

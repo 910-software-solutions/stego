@@ -16,7 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	pgdriver "github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -28,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -246,13 +247,13 @@ const rolePassword = "query-test"
 
 // env is one database of the local PostgreSQL server of pgtest with the outbox queue, the authz tables, the audit
 // tables and three tenant-owned entity tables with row-level security, and a runtime role that is no superuser, so
-// row-level security and the grants apply. The runtime role's pools come from tenant.Open.
+// row-level security and the grants apply. The runtime role's pools come from pgconn.Open.
 type env struct {
 	admin   *sql.DB
 	dsn     string
 	runtime string
-	db      *sql.DB // tenant.Open, the store pool
-	auditDB *sql.DB // tenant.Open, the audit connections
+	db      *sql.DB // pgconn.Open, the store pool
+	auditDB *sql.DB // pgconn.Open, the audit connections
 	queue   *outbox.Queue
 	writer  *audit.Writer
 }
@@ -348,10 +349,10 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// open opens a pool of the runtime role with tenant.Open.
+// open opens a pool of the runtime role with pgconn.Open.
 func (e *env) open(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := tenant.Open(context.Background(), tenant.Config{InsecureLoopback: true, DSN: e.dsn})
+	db, err := pgconn.Open(context.Background(), pgconn.Config{InsecureLoopback: true, DSN: e.dsn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +360,7 @@ func (e *env) open(t *testing.T) *sql.DB {
 	return db
 }
 
-// traced opens a pool of the runtime role whose statements rec records. It is not a pool of tenant.Open, so a test
+// traced opens a pool of the runtime role whose statements rec records. It is not a pool of pgconn.Open, so a test
 // gives it only to bind, as Run gives bind its transaction.
 func (e *env) traced(t *testing.T, rec *statements) *sql.DB {
 	t.Helper()
@@ -712,7 +713,7 @@ func TestHandle(t *testing.T) {
 				_, insertErr = h.core.tx.ExecContext(ctx, "INSERT INTO app.reservations (tenant_id, id, sku) VALUES ('t1', 'r-9', 'x')")
 				return struct{}{}, nil
 			})
-		var pgErr *pgconn.PgError
+		var pgErr *pgdriver.PgError
 		if !errors.As(insertErr, &pgErr) || pgErr.Code != "25006" {
 			t.Errorf("the INSERT gives %v, want the read-only transaction error 25006", insertErr)
 		}

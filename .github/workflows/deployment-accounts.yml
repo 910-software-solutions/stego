@@ -7,16 +7,18 @@ on:
     paths:
       - '.github/workflows/deployment-accounts.yml'
       - 'internal/generator/kubernetesservice/render.go.tmpl'
-      - 'internal/generator/kubernetesservice/scope_test.go'
-      - 'internal/generator/kubernetesservice/testdata/render_*_test.go'
+      - 'internal/generator/namespaceallocation/allocation_render.go.tmpl'
+      - 'internal/generator/namespaceallocation/scope_test.go'
+      - 'internal/generator/namespaceallocation/testdata/render_*_test.go'
       - 'registry/components/kubernetes-service/component.yaml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/deployment-accounts.yml'
       - 'internal/generator/kubernetesservice/render.go.tmpl'
-      - 'internal/generator/kubernetesservice/scope_test.go'
-      - 'internal/generator/kubernetesservice/testdata/render_*_test.go'
+      - 'internal/generator/namespaceallocation/allocation_render.go.tmpl'
+      - 'internal/generator/namespaceallocation/scope_test.go'
+      - 'internal/generator/namespaceallocation/testdata/render_*_test.go'
       - 'registry/components/kubernetes-service/component.yaml'
 
 permissions:
@@ -53,7 +55,7 @@ jobs:
           git rev-parse HEAD > "$STEGO_DEPLOYMENT_ARTIFACTS/source-commit"
           git archive HEAD | sha256sum > "$STEGO_DEPLOYMENT_ARTIFACTS/source-archive.sha256"
           go mod verify
-          go test -v -race -count=1 -mod=readonly -timeout=3m ./internal/generator/kubernetesservice \
+          go test -v -race -count=1 -mod=readonly -timeout=3m ./internal/generator/namespaceallocation \
             -run '^TestGeneratedDeploymentScopes$' | tee "$STEGO_DEPLOYMENT_ARTIFACTS/tests.log"
           python3 - "$STEGO_DEPLOYMENT_ARTIFACTS/runtime.log" <<'PY'
           from pathlib import Path

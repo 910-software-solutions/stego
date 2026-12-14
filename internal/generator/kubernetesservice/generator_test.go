@@ -14,6 +14,9 @@ import (
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
 
+// TestMain fills and verifies the checked module cache before a test runs an inner go command (ST-STD-LOCAL-R03).
+func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+
 func serviceContext() gen.Context {
 	return gen.Context{ModuleName: "example.com/widget", GoVersion: "1.26.12", ServiceName: "widget", OutDirName: "out", OutputNamespace: "deploy", PeerNamespaces: map[string]string{"rest-api": "api", "health-check": "health"}, ComponentConfig: map[string]any{"source_directories": []any{"internal"}, "network_peers": []any{map[string]any{"direction": "ingress", "namespace": "self", "pod_label": "app.kubernetes.io/name", "pod_value": "client", "port": 8443, "protocol": "TCP"}}}}
 }
@@ -341,6 +344,79 @@ func TestBrowserDeployment(t *testing.T) {
 	t.Run("ST-SUP-RC15-OC10-T01 A browser deployment refuses a gRPC ingress peer", func(t *testing.T) {
 		if _, _, err := new(Generator).Generate(browser); err == nil {
 			t.Fatal("browser gRPC ingress accepted")
+		}
+	})
+}
+
+// TestBaseCarriesNoAllocation renders every workload of a service that does not declare namespace-allocation with
+// the generated renderer, and reads every file the base emits for it (ST-SUP-RC15-OC38).
+func TestBaseCarriesNoAllocation(t *testing.T) {
+	files, _, err := new(Generator).Generate(rpcContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, file := range files {
+		path := filepath.Join(dir, "out", file.Path)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-mod=readonly", "-o", filepath.Join(dir, "render"), "./out/deploy/render")
+	build.Dir = dir
+	build.Env = localtest.GoEnv()
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the generated renderer: %v\n%s", err, output)
+	}
+	workloads := map[string][]string{"service": nil, "worker queue": {"--worker", "queue"}, "RPC process records": {"--rpc-process", "records"}}
+	t.Run("ST-SUP-RC15-OC38-T01 The base manifest carries no admission policy and no allocation quota", func(t *testing.T) {
+		deployments := 0
+		for name, selection := range workloads {
+			render := exec.Command(filepath.Join(dir, "render"), append([]string{"--image", "registry.test/widget@sha256:" + strings.Repeat("a", 64), "--namespace", "widget"}, selection...)...)
+			output, err := render.Output()
+			if err != nil {
+				t.Fatalf("%s: the generated renderer failed: %v", name, err)
+			}
+			var document struct {
+				Items []struct{ Kind string }
+			}
+			if err := json.Unmarshal(output, &document); err != nil || len(document.Items) == 0 {
+				t.Fatalf("%s: the generated renderer gave no resource list: %v", name, err)
+			}
+			for _, item := range document.Items {
+				switch item.Kind {
+				case "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ResourceQuota":
+					t.Fatalf("%s: the base manifest holds a %s", name, item.Kind)
+				case "Deployment":
+					deployments++
+				}
+			}
+		}
+		if deployments != len(workloads) {
+			t.Fatalf("the renders hold %d Deployments, want one for each of the %d workloads", deployments, len(workloads))
+		}
+	})
+	t.Run("ST-SUP-RC15-OC38-T02 The base emits no namespace allocator", func(t *testing.T) {
+		code := 0
+		for _, file := range files {
+			if strings.Contains(strings.ToLower(file.Path), "allocat") {
+				t.Fatalf("the base emits the allocation file %s", file.Path)
+			}
+			if strings.Contains(strings.ToLower(string(file.Content)), "allocat") {
+				t.Fatalf("%s holds a namespace allocator symbol", file.Path)
+			}
+			if strings.HasSuffix(file.Path, ".go") {
+				code++
+			}
+		}
+		if code == 0 {
+			t.Fatal("the base emits no code, so the test reads nothing")
 		}
 	})
 }

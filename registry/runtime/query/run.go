@@ -16,6 +16,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -27,10 +28,10 @@ const instrumentation = "github.com/910-software-solutions/stego/registry/runtim
 
 // Config is what the query runtime of a service needs.
 type Config struct {
-	// DB is the store pool of the runtime role. It must be a pool that tenant.Open returned (ST-SUP-RP11-LC14).
+	// DB is the store pool of the runtime role. It must be a pool that pgconn.Open returned (ST-SUP-RP11-LC14).
 	DB *sql.DB
 	// AuditDB is the pool of the audit connections (ST-SUP-RP10-LC29), apart from DB, which only the short audit
-	// transactions of the reads of personal data use. It must be a pool that tenant.Open returned. It may be nil only
+	// transactions of the reads of personal data use. It must be a pool that pgconn.Open returned. It may be nil only
 	// when Audit is nil.
 	AuditDB *sql.DB
 	// Audit writes the read audit rows. It may be nil only for a service whose queries read no entity with a pii
@@ -87,21 +88,21 @@ type Runtime struct {
 	afterFill func()
 }
 
-// New returns the query runtime of cfg. It refuses a store pool or an audit pool that tenant.Open did not return,
+// New returns the query runtime of cfg. It refuses a store pool or an audit pool that pgconn.Open did not return,
 // so a connection that comes back to the pool with a tenant set is closed (ST-SUP-RP11-LC14, ST-SUP-RP04-LC04).
 func New(cfg Config) (*Runtime, error) {
 	if cfg.DB == nil {
 		return nil, errors.New("query: no store pool")
 	}
 	if !tenant.Opened(cfg.DB) {
-		return nil, errors.New("query: the store pool was not opened with tenant.Open")
+		return nil, errors.New("query: the store pool was not opened with pgconn.Open")
 	}
 	if cfg.Audit != nil {
 		if cfg.AuditDB == nil {
 			return nil, errors.New("query: the audit writer needs the audit connections")
 		}
 		if !tenant.Opened(cfg.AuditDB) {
-			return nil, errors.New("query: the audit pool was not opened with tenant.Open")
+			return nil, errors.New("query: the audit pool was not opened with pgconn.Open")
 		}
 		if cfg.AuditDB == cfg.DB {
 			return nil, errors.New("query: the audit connections must be a pool apart from the store pool")
@@ -394,8 +395,8 @@ func runFill[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], body
 	if fillErr != nil {
 		// A stale prepared statement fails once in the process: the pools drop their prepared statements
 		// (ST-SUP-RP04-LC11).
-		if tenant.StalePlan(fillErr) {
-			tenant.ResetStatements()
+		if pgconn.StalePlan(fillErr) {
+			pgconn.ResetStatements()
 		}
 		logFillFailure(ctx, q.name, fillErr)
 		return fillErr
