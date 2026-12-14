@@ -3,39 +3,31 @@ name: org-name-validator
 implements: rest-api.before_create
 collection: organizations
 evidence:
-  fill_digest: e51a702c229bdfb559556323b3247249f1b6bec6d57152be765b9af03cda2b31
+  fill_digest: c5e8dab0eec0fd3f293f505dcb13aab9f55a48b7c550e2093d77a86b5e2d5798
   contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
-  passed_at: 2026-11-11T13:52:52Z
+  passed_at: 2026-12-13T18:46:13Z
   compiler:
-    go_version: go1.26.11
+    go_version: go1.26.12
     goos: linux
     goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
   files:
     fill.yaml: a3708f2c46ac989431a3943167ad529e1ffa25317ae4f0a41d62a418bf9eb4b9
     validator.go: 6dea768fcdb8c866dbfdf56217fd84e074233b13a6a2dd2c7e4139d59cb239c7
-    validator_test.go: 54a7390b21849206254dcc4b798b2934443a292aaf2c2ff02d78c99a29c122c8
+    validator_test.go: 4ea26e7fcfef680bbb6eead7d51158961dc04fbc9900e22417cdc7bb6bdc5001
 sign_off:
-  evidence_digest: 43b11cd548712a13dd17c2ee38c1a0bedbed2db602650eaf9887d4c38a412533
+  evidence_digest: 3e9a994a503b72e0db0f872b05db550fe463b3aba1ba57b29102c10597e61acb
   signature:
     key_type: ssh
-    signer: 35787503+elsell@users.noreply.github.com
+    signer: sdlc-worker@910.dev
     signature: |
       -----BEGIN SSH SIGNATURE-----
-      U1NIU0lHAAAAAQAAARcAAAAHc3NoLXJzYQAAAAMBAAEAAAEBALsnksSLm9M7JucxPR5fip
-      7av8zqxlfnHPiKO4ScdopJeezbbuPmQz7KkjDKM2oLsdyeV3PZZZz051W6SC4v8mcAk6wM
-      aUo9FQq81i3h9cmgeeJf06thXUgYM0R58QPNwAquZTgvkGTBFvaBO0amv/tmfSGoqw9sYa
-      Kyum85zOVpOMPrOWR9mZqY/I8SG6nvN05jF+YDksFAArzy6DYU/4LHGIkU9NDuKAe2o1Ww
-      WUP0D2JTJIWxnskmDRqUVgtmmPzW8131Mhur+ms2l/K6Qkv8HmJzspCsZPkxhkDMougK7s
-      G/ltb8qpbwznydvO9A525OppB9qgbqpJ1Yo4Jz7usAAAAKc3RlZ28tZmlsbAAAAAAAAAAG
-      c2hhNTEyAAABFAAAAAxyc2Etc2hhMi01MTIAAAEAG/GBzR2BHdubM7nW63ZtMn8QeBz+4J
-      2+1hW3FDh1FMODIN3Va1I/p1hKyPF6cOiBOrGBlKy2MPq5cO36toCQOY2aQgJ8B8qLDg1U
-      20Yv7WbiyYgDogPVaEk8db5cZq+IiV+hCFPrBquPRM6S2VUpDZ+hgGJaYB6pSZaDdB+f2j
-      iRRPrTK9g2u/Fx06AYqrPEwEJ+6ST9v7KZt1Jx4p3jE0I5bOJin36ZZcersec3hzCL4hp5
-      EQGnqQ9vLJoE9TQi8LdaNKMoim1DgDJkYsf2aruCVLcx0b8H4PxRJllFO3h3QBA9RAErOG
-      /GTI9CDYVFuuaaUdSgBMWfJz+v0Oepbw==
+      U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgzk/jxDdQp0VqZrtF5qU3ENea9A
+      6cLXKCNTsj18sBhpgAAAAKc3RlZ28tZmlsbAAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt
+      ZWQyNTUxOQAAAECiNCzbEVu/gjFWd09sEhL4/pp++/KGDmj8mYs6w1USH1ci/cpKO31BLt
+      VOtPj/dV7ig48LdRyZ4Y/OfAGaJcsD
       -----END SSH SIGNATURE-----
-  signed_at: 2026-11-11T16:40:13Z
+  signed_at: 2026-12-13T21:16:38Z

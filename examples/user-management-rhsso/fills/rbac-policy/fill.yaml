@@ -3,39 +3,31 @@ name: rbac-policy
 implements: rest-api.before_create
 collection: org-users
 evidence:
-  fill_digest: 9a9288b8f0341bd89df3490c541bd498a5df78a6fcf175ebbc2a544a42395700
+  fill_digest: 5514dbd8bf023287345474e852fac47843bf3357fb22fd36997d5ea5150f2cd5
   contract_digest: 2257b18389d2beb5ccd5d25949f6e0d527cd6fb02436f284e8a574c1ec037655
-  passed_at: 2026-11-07T14:10:11Z
+  passed_at: 2026-12-13T18:46:16Z
   compiler:
-    go_version: go1.26.10
+    go_version: go1.26.12
     goos: linux
     goarch: amd64
-    module_version: (devel)
-    vcs: unknown
-    revision: unknown
-    source_state: unknown
+    module_version: v0.0.0-20261213184545-1fbec5a5869c
+    vcs: git
+    revision: 1fbec5a5869cf2b6efe1176dee731a2846671c22
+    source_state: clean
   files:
     fill.yaml: de3ecfc212f1c8a201fe5911e486a74521947759bb63a1338af9bbf3fd6cec41
     policy.go: a7f8a395d66542e940a74ff6e68ef95144a93e90cd848eb1cf68b2de4892e829
-    policy_test.go: 19cdaaf8bf0769e924290fe11d397acc5883cbb24bdcf09c8a2d33390af84483
+    policy_test.go: bf28b4a253ba86b67f6297f41a931e7c24c0109ef2af8bff01c2a87059352788
 sign_off:
-  evidence_digest: ee3eab9e7eb4998eba5458faff01dfe201f58d1b469d8f055ad813c432c854fe
+  evidence_digest: 2246fc5f61429bb3757d0a0a6d1e3d63629d0a93d6f55c38301c2c64ded2c828
   signature:
     key_type: ssh
-    signer: 35787503+elsell@users.noreply.github.com
+    signer: sdlc-worker@910.dev
     signature: |
       -----BEGIN SSH SIGNATURE-----
-      U1NIU0lHAAAAAQAAARcAAAAHc3NoLXJzYQAAAAMBAAEAAAEBALsnksSLm9M7JucxPR5fip
-      7av8zqxlfnHPiKO4ScdopJeezbbuPmQz7KkjDKM2oLsdyeV3PZZZz051W6SC4v8mcAk6wM
-      aUo9FQq81i3h9cmgeeJf06thXUgYM0R58QPNwAquZTgvkGTBFvaBO0amv/tmfSGoqw9sYa
-      Kyum85zOVpOMPrOWR9mZqY/I8SG6nvN05jF+YDksFAArzy6DYU/4LHGIkU9NDuKAe2o1Ww
-      WUP0D2JTJIWxnskmDRqUVgtmmPzW8131Mhur+ms2l/K6Qkv8HmJzspCsZPkxhkDMougK7s
-      G/ltb8qpbwznydvO9A525OppB9qgbqpJ1Yo4Jz7usAAAAKc3RlZ28tZmlsbAAAAAAAAAAG
-      c2hhNTEyAAABFAAAAAxyc2Etc2hhMi01MTIAAAEAAzFby3VvFYVL4tyscbCMjVv4TPXXKN
-      e85G2o+SBJLgZnGtRmLxzeArHaIVoyMf35qxulpLN5WO7u7D3F1eU1CmAHT+IeCM4mR2n9
-      k3/Y3JeTBLpuFWmNiRMPZMnrLg7rjDMNoDvagTTIdk3iywBdJqEosgPHsEIq/evtlFLwQP
-      Hbk2+ZnzFKDsFYhGYqvWlybgErHWkGCi3R6n5lFogYux9cGiZqEw0gneb85PuUpFME0NCs
-      7EWkcWEyUaCjGgK2l+DGhi7vh8zn5B628P0Kqn7J0RJul9FkfRAbGaq6HNiDTgGJvLMeXb
-      mZmj2Q4GYz3lVN80EFm7vgTQQDlj7KZg==
+      U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgzk/jxDdQp0VqZrtF5qU3ENea9A
+      6cLXKCNTsj18sBhpgAAAAKc3RlZ28tZmlsbAAAAAAAAAAGc2hhNTEyAAAAUwAAAAtzc2gt
+      ZWQyNTUxOQAAAEDV/iGO0ags2FlnJG2xqmyDu64RwHYw9gJrF3nwh78Vx2fQrnweU6gcAU
+      J68No00E1Lvv7fM0oah1qBmgQQuvEK
       -----END SSH SIGNATURE-----
-  signed_at: 2026-11-07T14:10:12Z
+  signed_at: 2026-12-13T21:16:40Z
