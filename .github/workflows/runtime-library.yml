@@ -89,27 +89,4 @@ jobs:
           work="$(scripts/runtime-workspace.sh "$probe" "$RUNNER_TEMP/runtime.work")"
           (cd "$probe" && GOWORK="$work" go build -o /dev/null .)
       - name: Compare the API with the last tag
-        run: |
-          module="$(cd registry/runtime && go list -m)"
-          major="$(printf '%s\n' "$module" | sed -n 's|.*/v\([0-9][0-9]*\)$|\1|p')"
-          pattern="registry/runtime/v${major:-[01]}.*"
-          base="$(git tag --list "$pattern" --sort=-version:refname | head -n 1)"
-          if [ -z "$base" ]; then
-            echo "No tag matches $pattern yet: apidiff has no base, so the check is skipped."
-            exit 0
-          fi
-          echo "Comparing $module with $base."
-          git worktree add --detach "$RUNNER_TEMP/runtime-base" "$base"
-          if [ "$(cd "$RUNNER_TEMP/runtime-base/registry/runtime" && go list -m)" != "$module" ]; then
-            echo "The module path differs at $base: a new major module path has no base, so the check is skipped."
-            exit 0
-          fi
-          GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/exp/cmd/apidiff@$APIDIFF_VERSION"
-          (cd "$RUNNER_TEMP/runtime-base/registry/runtime" && "$RUNNER_TEMP/bin/apidiff" -m -w "$RUNNER_TEMP/base.export" "$module")
-          incompatible="$(cd registry/runtime && "$RUNNER_TEMP/bin/apidiff" -m -incompatible "$RUNNER_TEMP/base.export" "$module")"
-          if [ -n "$incompatible" ]; then
-            echo "The API is not compatible with $base (ST-STD-RUNTIME-R03). Ship a breaking change as a new major module path." >&2
-            echo "$incompatible" >&2
-            exit 1
-          fi
-          echo "The API is compatible with $base."
+        run: scripts/runtime-apidiff.sh "$RUNNER_TEMP"

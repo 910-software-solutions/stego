@@ -623,3 +623,189 @@ func TestDeploymentLeavesTheConsoleSinkOff(t *testing.T) {
 		report(t, "ST-STD-OBS-R03", consoleSinkFaults("generated", generatedDeployFiles(t)))
 	})
 }
+
+// runtimeWorkflow is the workflow that checks the runtime library (ST-SUP-TOOL13), and runtimeAPIDiff the script
+// that its step "Compare the API with the last tag" runs (ST-STD-RUNTIME-R03).
+const (
+	runtimeWorkflow = ".github/workflows/runtime-library.yml"
+	runtimeAPIDiff  = "scripts/runtime-apidiff.sh"
+)
+
+// apidiffWorkflowFaults gives each fault of the workflow and the script of ST-STD-RUNTIME-R03: the workflow must run
+// on each pull request and each push to main, fetch the tags, pin apidiff to a version and run the script in a step
+// that can fail the job; the script must install that pinned apidiff and fail on an incompatible change.
+func apidiffWorkflowFaults(workflow, script string) []string {
+	var faults []string
+	need := func(text, what string, pattern string) {
+		if !regexp.MustCompile(pattern).MatchString(text) {
+			faults = append(faults, what)
+		}
+	}
+	need(workflow, runtimeWorkflow+" does not run on pull requests", `(?m)^on:\n(?:[ #].*\n|\n)*?  pull_request:`)
+	need(workflow, runtimeWorkflow+" does not run on each push to main", `(?m)^  push:\n    branches: \[main\]$`)
+	need(workflow, runtimeWorkflow+" does not fetch the whole history with the tags (fetch-depth: 0)", `(?m)^ +fetch-depth: 0$`)
+	need(workflow, runtimeWorkflow+" does not pin apidiff to a version (APIDIFF_VERSION)", `(?m)^  APIDIFF_VERSION: v\d+\.\d+\.\d+(?:-\d{14}-[0-9a-f]{12})?$`)
+	need(workflow, runtimeWorkflow+" has no step \"Compare the API with the last tag\" that runs "+runtimeAPIDiff, `(?m)^      - name: Compare the API with the last tag\n        run: scripts/runtime-apidiff\.sh "\$RUNNER_TEMP"$`)
+	if strings.Contains(workflow, "continue-on-error") {
+		faults = append(faults, runtimeWorkflow+" lets a step or a job fail with continue-on-error")
+	}
+	need(script, runtimeAPIDiff+" does not install the pinned apidiff", `(?m)^GOBIN="\$scratch/bin" go install "golang\.org/x/exp/cmd/apidiff@\$APIDIFF_VERSION"$`)
+	need(script, runtimeAPIDiff+" does not compare with apidiff -incompatible", `apidiff" -m -incompatible `)
+	need(script, runtimeAPIDiff+" does not stop on the first fault (set -e)", `(?m)^set -e`)
+	need(script, runtimeAPIDiff+" does not fail on an incompatible change", `(?m)^if \[ -n "\$incompatible" \]; then\n(?:  .*\n)*?  exit 1\nfi$`)
+	return faults
+}
+
+// apidiffFixture is a git repository in a temporary folder that holds a runtime module at registry/runtime, and a go
+// command on PATH that installs a stand-in apidiff (installs logs each install). The stand-in reads the API of a
+// module folder from its file api.txt, one name in each line: -w writes it to the export file, and -incompatible
+// names each name of the export file that api.txt no longer holds.
+type apidiffFixture struct {
+	t        *testing.T
+	dir      string
+	env      []string
+	installs string
+}
+
+const apidiffStandIn = `#!/bin/sh
+set -e
+case "$2" in
+-w) cp api.txt "$3" ;;
+-incompatible) while IFS= read -r name; do grep -qxF "$name" api.txt || echo "removed $name"; done < "$3" ;;
+*) echo "unexpected arguments: $*" >&2; exit 2 ;;
+esac
+`
+
+func newAPIDiffFixture(t *testing.T, script []byte) *apidiffFixture {
+	t.Helper()
+	goCommand, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	fixture := &apidiffFixture{t: t, dir: filepath.Join(root, "repo"), installs: filepath.Join(root, "installs")}
+	bin := filepath.Join(root, "fakebin")
+	for name, data := range map[string]string{
+		filepath.Join(bin, "go"): "#!/bin/sh\nif [ \"$1\" = install ]; then\n  echo \"$2\" >> " + strconv.Quote(fixture.installs) +
+			"\n  mkdir -p \"$GOBIN\"\n  cp " + strconv.Quote(filepath.Join(root, "apidiff")) + " \"$GOBIN/apidiff\"\n  exit 0\nfi\nexec " + strconv.Quote(goCommand) + " \"$@\"\n",
+		filepath.Join(root, "apidiff"):                       apidiffStandIn,
+		filepath.Join(fixture.dir, runtimeAPIDiff):           string(script),
+		filepath.Join(fixture.dir, runtimeModule, "go.mod"):  "",
+		filepath.Join(fixture.dir, runtimeModule, "api.txt"): "",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(data), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "APIDIFF_VERSION=v0.0.0-20251023183803-a4bb9ffd2546",
+		"GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod", "GOPROXY=off", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com"}
+	runIn(t, fixture.dir, fixture.env, "git", "init", "--quiet")
+	return fixture
+}
+
+// commit commits the runtime module with the module path and the API names, and tags the commit with each tag.
+func (f *apidiffFixture) commit(module string, names []string, tags ...string) {
+	f.t.Helper()
+	files := map[string]string{"go.mod": "module " + module + "\n\ngo 1.26\n", "api.txt": strings.Join(names, "\n") + "\n"}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(f.dir, runtimeModule, name), []byte(data), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	runIn(f.t, f.dir, f.env, "git", "add", "-A")
+	runIn(f.t, f.dir, f.env, "git", "commit", "--quiet", "--allow-empty", "-m", module)
+	for _, tag := range tags {
+		runIn(f.t, f.dir, f.env, "git", "tag", "registry/runtime/"+tag)
+	}
+}
+
+// run runs the script of the fixture and gives its output and its exit code.
+func (f *apidiffFixture) run() (string, int) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, "bash", runtimeAPIDiff, f.t.TempDir())
+	command.Dir = f.dir
+	command.Env = append(os.Environ(), f.env...)
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return string(output), 0
+	case errors.As(err, &exit):
+		return string(output), exit.ExitCode()
+	}
+	f.t.Fatalf("%s: %v\n%s", runtimeAPIDiff, err, output)
+	return "", 0
+}
+
+func TestRuntimeAPICompatibility(t *testing.T) {
+	_, tree := readHead(t)
+	workflow, _ := tree.File(runtimeWorkflow)
+	script, ok := tree.File(runtimeAPIDiff)
+
+	t.Run("ST-STD-RUNTIME-R03-T01 The runtime library's workflow runs the pinned apidiff against the last tag on each change and fails on an incompatible one", func(t *testing.T) {
+		if !ok {
+			t.Fatalf("ST-STD-RUNTIME-R03: the tree at HEAD holds no %s", runtimeAPIDiff)
+		}
+		report(t, "ST-STD-RUNTIME-R03", apidiffWorkflowFaults(string(workflow), string(script)))
+	})
+
+	t.Run("ST-STD-RUNTIME-R03-T02 The API comparison fails on an incompatible change within a major version and compares a new major module path only with its own tags", func(t *testing.T) {
+		if !ok {
+			t.Fatalf("ST-STD-RUNTIME-R03: the tree at HEAD holds no %s", runtimeAPIDiff)
+		}
+		const v0, v2 = "github.com/910-software-solutions/stego/registry/runtime", "github.com/910-software-solutions/stego/registry/runtime/v2"
+		type step struct {
+			module string
+			names  []string
+			tags   []string
+		}
+		for _, check := range []struct {
+			name     string
+			steps    []step
+			exit     int
+			output   []string
+			installs bool
+		}{
+			{"no tag", []step{{v0, []string{"A"}, nil}}, 0, []string{"No tag matches registry/runtime/v[01].* yet"}, false},
+			{"compatible", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v0, []string{"A", "B", "C"}, nil}}, 0,
+				[]string{"Comparing " + v0 + " with registry/runtime/v0.1.0.", "The API is compatible with registry/runtime/v0.1.0."}, true},
+			{"incompatible", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v0, []string{"A", "B", "C"}, []string{"v0.2.0"}}, {v0, []string{"A", "C"}, nil}}, 1,
+				[]string{"Comparing " + v0 + " with registry/runtime/v0.2.0.", "The API is not compatible with registry/runtime/v0.2.0 (ST-STD-RUNTIME-R03)", "removed B"}, true},
+			{"new major path with no tag of its own", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v2, []string{"A"}, nil}}, 0,
+				[]string{"No tag matches registry/runtime/v2.* yet"}, false},
+			{"new major path against its own tag", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v2, []string{"A", "X"}, []string{"v2.0.0"}}, {v0, []string{"A", "B"}, []string{"v0.2.0"}}, {v2, []string{"X"}, nil}}, 1,
+				[]string{"Comparing " + v2 + " with registry/runtime/v2.0.0.", "removed A"}, true},
+			{"tag of the major with another module path", []step{{v0, []string{"A", "B"}, []string{"v2.0.0"}}, {v2, []string{"A"}, nil}}, 0,
+				[]string{"The module path differs at registry/runtime/v2.0.0: a new major module path has no base, so the check is skipped."}, false},
+		} {
+			t.Run(check.name, func(t *testing.T) {
+				fixture := newAPIDiffFixture(t, script)
+				for _, s := range check.steps {
+					fixture.commit(s.module, s.names, s.tags...)
+				}
+				output, exit := fixture.run()
+				if exit != check.exit {
+					t.Errorf("ST-STD-RUNTIME-R03: exit %d, want %d\n%s", exit, check.exit, output)
+				}
+				for _, want := range check.output {
+					if !strings.Contains(output, want) {
+						t.Errorf("ST-STD-RUNTIME-R03: the output does not hold %q\n%s", want, output)
+					}
+				}
+				installs, err := os.ReadFile(fixture.installs)
+				switch {
+				case check.installs && string(installs) != "golang.org/x/exp/cmd/apidiff@v0.0.0-20251023183803-a4bb9ffd2546\n":
+					t.Errorf("ST-STD-RUNTIME-R03: installs %q (%v), want the pinned apidiff once", installs, err)
+				case !check.installs && err == nil:
+					t.Errorf("ST-STD-RUNTIME-R03: installs %q, want none", installs)
+				}
+			})
+		}
+	})
+}

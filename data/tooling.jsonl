@@ -43,3 +43,4 @@
 {"id":"ST-SUP-TOOL14","title":"pgtest.go","domain_id":"ST-SUP","file":"registry/runtime/internal/pgtest/pgtest.go"}
 {"id":"ST-SUP-TOOL15","title":"kafkatest.go","domain_id":"ST-SUP","file":"registry/runtime/kafkatest/kafkatest.go"}
 {"id":"ST-SUP-TOOL16","title":"localtest.go","domain_id":"ST-SUP","file":"internal/localtest/localtest.go"}
+{"id":"ST-SUP-TOOL17","title":"runtime-apidiff.sh","domain_id":"ST-SUP","file":"scripts/runtime-apidiff.sh"}
