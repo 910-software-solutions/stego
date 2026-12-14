@@ -26,8 +26,16 @@ sh ci/seed-caches.sh
 
 echo "== Go modules, offline"
 export GOWORK=off GOPROXY=off
-for module in . internal/assure cmd/assure registry/runtime examples/user-management examples/user-management-rhsso; do
+for module in . internal/assure cmd/assure registry/runtime; do
 	(cd "$module" && go mod download && go mod verify && go list -mod=readonly -deps -test ./... >/dev/null)
+	echo "resolved $module"
+done
+# The examples take registry/runtime from the tree (scripts/runtime-workspace.sh), as their pin can name a runtime
+# version that is not released yet.
+for module in examples/user-management examples/user-management-rhsso; do
+	scripts/runtime-workspace.sh "$module" "$TMPDIR/examples.work"
+	(cd "$module" && GOWORK="$TMPDIR/examples.work" go mod download &&
+		GOWORK="$TMPDIR/examples.work" go list -mod=readonly -deps -test ./... >/dev/null)
 	echo "resolved $module"
 done
 # go run pkg@version also asks the proxy for the module's deprecation (its latest version); offline, the seeded

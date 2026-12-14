@@ -92,7 +92,8 @@ RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache XDG_CONFIG_HOME
 # node_modules) and from Lathe at proof-run.yml's LATHE_REF. Only /opt/stego-seed goes on to the image.
 # - go: the module downloads (cache/download, with the checksum database's tiles and lookups) and GOPATH/pkg/sumdb of
 #   the four modules, the two examples and govulncheck, from proxy.golang.org, each checked against go.sum or
-#   sum.golang.org as the go command writes it. The extracted module folders are left out: each run makes them again
+#   sum.golang.org as the go command writes it. The examples resolve through scripts/runtime-workspace.sh, which takes
+#   registry/runtime from the tree: their pin can name a runtime version that is not released yet. The extracted module folders are left out: each run makes them again
 #   from the zips, offline.
 # - localtest-modules and localtest-gopath: the module cache that internal/localtest fills for its tests, from the
 #   fill itself (ST-STD-LOCAL-R03-T10 runs it once, with STEGO_TEST_RUNS=/opt/stego-seed); again only cache/download
@@ -105,9 +106,15 @@ WORKDIR /seed/stego
 RUN set -eu \
  && export HOME=/tmp/seed-home XDG_CONFIG_HOME=/tmp/seed-config GOCACHE=/tmp/seed-gocache GOWORK=off \
       GOPATH=/opt/stego-seed/go GOMODCACHE=/opt/stego-seed/go/pkg/mod \
- && for module in . internal/assure cmd/assure registry/runtime examples/user-management examples/user-management-rhsso; do \
+ && for module in . internal/assure cmd/assure registry/runtime; do \
       (cd "$module" && go mod download && go mod verify && go list -mod=readonly -deps -test ./... >/dev/null); \
     done \
+ && for module in examples/user-management examples/user-management-rhsso; do \
+      scripts/runtime-workspace.sh "$module" /tmp/seed-examples.work \
+      && (cd "$module" && GOWORK=/tmp/seed-examples.work go mod download \
+          && GOWORK=/tmp/seed-examples.work go list -mod=readonly -deps -test ./... >/dev/null); \
+    done \
+ && rm -f /tmp/seed-examples.work /tmp/seed-examples.work.sum \
  && go run "golang.org/x/vuln/cmd/govulncheck@v1.4.0" -version \
  && STEGO_TEST_RUNS=/opt/stego-seed go test -count=1 -mod=readonly -timeout=20m \
       -run '^TestModuleCacheTakesOnlyCheckedModules$/ST-STD-LOCAL-R03-T10' ./internal/localtest \
