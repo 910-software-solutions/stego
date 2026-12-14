@@ -35,6 +35,13 @@ const (
 	RecordSchema = "public"
 	// MaintainFunction is the owner function that maintains the partitions (ST-SUP-RP05-LC10).
 	MaintainFunction = "audit_maintain"
+	// RetentionDueFunction, RetentionTenantsFunction, RetentionCheckpointFunction and RetentionDropFunction are the
+	// owner functions of the retention step (ST-SUP-RP05-LC11): the oldest partition older than the retention, the
+	// tenants with rows in it, the checkpoint of the tenant of the transaction, and the drop of the partition.
+	RetentionDueFunction        = "audit_retention_due"
+	RetentionTenantsFunction    = "audit_retention_tenants"
+	RetentionCheckpointFunction = "audit_retention_checkpoint"
+	RetentionDropFunction       = "audit_retention_drop"
 	partitionPrefix  = EventsTable + "_p"
 )
 
@@ -104,6 +111,10 @@ func render(c Config) string {
 		"{bounds}", BoundariesTable,
 		"{checks}", CheckpointsTable,
 		"{maintain}", MaintainFunction,
+		"{retention_due}", RetentionDueFunction,
+		"{retention_tenants}", RetentionTenantsFunction,
+		"{retention_checkpoint}", RetentionCheckpointFunction,
+		"{retention_drop}", RetentionDropFunction,
 	).Replace(ddlText)
 }
 
@@ -169,27 +180,42 @@ func Manifest(c Config) (manifest.Manifest, error) {
 			{Name: table + "_reject_statement", Timing: "BEFORE", Events: []string{"UPDATE", "DELETE", "TRUNCATE"}, Function: reject},
 		}
 	}
-	// audit_maintain is the SECURITY DEFINER function that makes and drops the partitions (ST-SUP-RP05-LC10).
-	maintainHead := "CREATE OR REPLACE FUNCTION " + s + "." + MaintainFunction + "()"
-	_, rest, found := strings.Cut(text, maintainHead)
-	_, body, opened := strings.Cut(rest, "AS $$")
-	source, _, closed := strings.Cut(body, "$$")
-	if !found || !opened || !closed {
-		return manifest.Manifest{}, fmt.Errorf("audit: the DDL has no function %s", MaintainFunction)
-	}
 	// EXECUTE goes to the runtime role only, which runs the maintenance loop.
 	if !plainName.MatchString(c.RuntimeRole) {
 		return manifest.Manifest{}, errors.New("audit: the manifest needs the runtime role, a plain lower-case name")
 	}
-	maintain := manifest.Function{Name: s + "." + MaintainFunction, Language: "plpgsql", Source: source, SecurityDefiner: true,
-		Config: []string{"search_path=pg_catalog, pg_temp", "lock_timeout=2s"}, Execute: []string{c.RuntimeRole},
-		Returns: "TABLE(step_left boolean, checkpoint_tenant text, checkpoint_seq bigint, checkpoint_hash bytea)"}
+	// audit_maintain is the SECURITY DEFINER function that makes the partitions (ST-SUP-RP05-LC10), and the four
+	// functions of the retention step are those that checkpoint and drop the oldest partition (ST-SUP-RP05-LC11).
+	owned := func(name, args, returns string) (manifest.Function, error) {
+		_, rest, found := strings.Cut(text, "CREATE OR REPLACE FUNCTION "+s+"."+name+"(")
+		_, body, opened := strings.Cut(rest, "AS $$")
+		source, _, closed := strings.Cut(body, "$$")
+		if !found || !opened || !closed {
+			return manifest.Function{}, fmt.Errorf("audit: the DDL has no function %s", name)
+		}
+		return manifest.Function{Name: s + "." + name, Language: "plpgsql", Source: source, SecurityDefiner: true, Args: args,
+			Config: []string{"search_path=pg_catalog, pg_temp", "lock_timeout=2s"}, Execute: []string{c.RuntimeRole}, Returns: returns}, nil
+	}
+	var functions []manifest.Function
+	for _, f := range []struct{ name, args, returns string }{
+		{MaintainFunction, "", "TABLE(step_left boolean, checkpoint_tenant text, checkpoint_seq bigint, checkpoint_hash bytea)"},
+		{RetentionDueFunction, "", "text"},
+		{RetentionTenantsFunction, "text", "TABLE(tenant_id text)"},
+		{RetentionCheckpointFunction, "text", "TABLE(checkpoint_seq bigint, checkpoint_hash bytea, written boolean)"},
+		{RetentionDropFunction, "text, text[]", "boolean"},
+	} {
+		function, err := owned(f.name, f.args, f.returns)
+		if err != nil {
+			return manifest.Manifest{}, err
+		}
+		functions = append(functions, function)
+	}
 	// The grants of the DDL to the runtime role, and nothing more: the manifest of the service adds the grants of the
 	// worker role for its consuming workers (ST-SUP-RP14-LC06).
 	granted := func(privileges ...string) []manifest.Grant {
 		return []manifest.Grant{{Role: c.RuntimeRole, Privileges: privileges}}
 	}
-	return manifest.Manifest{Functions: []manifest.Function{maintain}, Tables: []manifest.Table{
+	return manifest.Manifest{Functions: functions, Tables: []manifest.Table{
 		{Schema: s, Name: EventsTable, Partitioned: true, RowSecurity: true, Policies: wall, Triggers: rejecting(EventsTable),
 			CheckGrants: true, Grants: granted("SELECT", "INSERT"),
 			// The primary key of the DDL: on a table with row-level security, each unique index is the manifest's.
@@ -331,48 +357,19 @@ CREATE OR REPLACE FUNCTION {s}.{maintain}()
   SET search_path = pg_catalog, pg_temp
   SET lock_timeout = '2s' AS $$
 DECLARE
-  saved text := current_setting('app.tenant', true);
   today date := (({clock}) AT TIME ZONE 'UTC')::date;
   cur date := date_trunc('month', today)::date;
-  cutoff timestamp := date_trunc('month', today) - make_interval(months => {retention});
   m date;
   i int;
-  done boolean := false;
-  old_name text;
-  tenants text[] := '{}';
-  seqs bigint[] := '{}';
-  hashes bytea[] := '{}';
-  t record;
-  h bytea;
   left_over boolean;
 BEGIN
   FOR i IN 0..3 LOOP
     m := (cur + make_interval(months => i))::date;
     IF to_regclass(quote_ident('{s}') || '.' || quote_ident('{events}_p' || to_char(m, 'YYYYMM'))) IS NULL THEN
       PERFORM {s}.audit_create_partition(m);
-      done := true;
       EXIT;
     END IF;
   END LOOP;
-  IF NOT done THEN
-    SELECT c.relname INTO old_name FROM pg_inherits inh JOIN pg_class c ON c.oid = inh.inhrelid
-      WHERE inh.inhparent = '{s}.{events}'::regclass AND c.relname ~ '^{events}_p[0-9]{6}$'
-        AND to_date(right(c.relname, 6), 'YYYYMM') + interval '1 month' <= cutoff
-      ORDER BY c.relname LIMIT 1;
-    IF old_name IS NOT NULL THEN
-      FOR t IN EXECUTE format('SELECT tenant_id, max(seq) AS seq FROM %I.%I GROUP BY tenant_id ORDER BY tenant_id',
-          '{s}', old_name) LOOP
-        EXECUTE format('SELECT hash FROM %I.%I WHERE tenant_id = $1 AND seq = $2', '{s}', old_name)
-          INTO h USING t.tenant_id, t.seq;
-        PERFORM set_config('app.tenant', t.tenant_id, true);
-        INSERT INTO {s}.{checks} (tenant_id, seq, hash, partition_name) VALUES (t.tenant_id, t.seq, h, old_name);
-        tenants := tenants || t.tenant_id;
-        seqs := seqs || t.seq;
-        hashes := hashes || h;
-      END LOOP;
-      EXECUTE format('DROP TABLE %I.%I', '{s}', old_name);
-    END IF;
-  END IF;
   left_over := false;
   FOR i IN 0..3 LOOP
     m := (cur + make_interval(months => i))::date;
@@ -380,23 +377,103 @@ BEGIN
       left_over := true;
     END IF;
   END LOOP;
-  IF NOT left_over THEN
-    left_over := EXISTS (SELECT 1 FROM pg_inherits inh JOIN pg_class c ON c.oid = inh.inhrelid
-      WHERE inh.inhparent = '{s}.{events}'::regclass AND c.relname ~ '^{events}_p[0-9]{6}$'
-        AND to_date(right(c.relname, 6), 'YYYYMM') + interval '1 month' <= cutoff);
-  END IF;
-  -- The caller's transaction ends with the tenant setting it had (ST-SUP-RP04-LC03).
-  PERFORM set_config('app.tenant', coalesce(saved, ''), true);
-  IF coalesce(array_length(tenants, 1), 0) = 0 THEN
-    RETURN QUERY SELECT left_over, NULL::text, NULL::bigint, NULL::bytea;
-  ELSE
-    RETURN QUERY SELECT left_over, x.tenant, x.seq, x.hash
-      FROM unnest(tenants, seqs, hashes) AS x(tenant, seq, hash);
-  END IF;
+  -- The retention step runs one tenant per transaction (ST-STD-TXN-R04): {retention_due}(), {retention_checkpoint}()
+  -- in a transaction of each tenant, then {retention_drop}() with no tenant. This function writes no checkpoint.
+  RETURN QUERY SELECT left_over, NULL::text, NULL::bigint, NULL::bytea;
 END
 $$;
 REVOKE ALL ON FUNCTION {s}.{maintain}() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION {s}.{maintain}() TO {role};
+CREATE OR REPLACE FUNCTION {s}.{retention_due}()
+  RETURNS text
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET lock_timeout = '2s' AS $$
+DECLARE
+  today date := (({clock}) AT TIME ZONE 'UTC')::date;
+  cutoff timestamp := date_trunc('month', today) - make_interval(months => {retention});
+  old_name text;
+BEGIN
+  SELECT c.relname INTO old_name FROM pg_inherits inh JOIN pg_class c ON c.oid = inh.inhrelid
+    WHERE inh.inhparent = '{s}.{events}'::regclass AND c.relname ~ '^{events}_p[0-9]{6}$'
+      AND to_date(right(c.relname, 6), 'YYYYMM') + interval '1 month' <= cutoff
+    ORDER BY c.relname LIMIT 1;
+  RETURN old_name;
+END
+$$;
+REVOKE ALL ON FUNCTION {s}.{retention_due}() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {s}.{retention_due}() TO {role};
+CREATE OR REPLACE FUNCTION {s}.{retention_tenants}(partition text)
+  RETURNS TABLE (tenant_id text)
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET lock_timeout = '2s' AS $$
+BEGIN
+  IF partition IS DISTINCT FROM {s}.{retention_due}() THEN
+    RAISE EXCEPTION 'the partition is not the oldest audit partition older than the retention' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY EXECUTE format('SELECT DISTINCT p.tenant_id FROM %I.%I p ORDER BY 1', '{s}', partition);
+END
+$$;
+REVOKE ALL ON FUNCTION {s}.{retention_tenants}(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {s}.{retention_tenants}(text) TO {role};
+CREATE OR REPLACE FUNCTION {s}.{retention_checkpoint}(partition text)
+  RETURNS TABLE (checkpoint_seq bigint, checkpoint_hash bytea, written boolean)
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET lock_timeout = '2s' AS $$
+DECLARE
+  tid text := coalesce(current_setting('app.tenant', true), '');
+  month date;
+  last_seq bigint;
+  last_hash bytea;
+BEGIN
+  IF tid = '' THEN
+    RAISE EXCEPTION 'a retention checkpoint needs the tenant of the transaction' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF partition IS DISTINCT FROM {s}.{retention_due}() THEN
+    RAISE EXCEPTION 'the partition is not the oldest audit partition older than the retention' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  month := to_date(right(partition, 6), 'YYYYMM');
+  SELECT e.seq, e.hash INTO last_seq, last_hash FROM {s}.{events} e
+    WHERE e.tenant_id = tid AND e.recorded_at >= (month::timestamp AT TIME ZONE 'UTC')
+      AND e.recorded_at < ((month + interval '1 month')::timestamp AT TIME ZONE 'UTC')
+    ORDER BY e.seq DESC LIMIT 1;
+  IF last_seq IS NULL THEN
+    RETURN;
+  END IF;
+  INSERT INTO {s}.{checks} (tenant_id, seq, hash, partition_name) VALUES (tid, last_seq, last_hash, partition)
+    ON CONFLICT (tenant_id, seq) DO NOTHING;
+  RETURN QUERY SELECT last_seq, last_hash, FOUND;
+END
+$$;
+REVOKE ALL ON FUNCTION {s}.{retention_checkpoint}(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {s}.{retention_checkpoint}(text) TO {role};
+CREATE OR REPLACE FUNCTION {s}.{retention_drop}(partition text, tenants text[])
+  RETURNS boolean
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  SET lock_timeout = '2s' AS $$
+DECLARE
+  unchecked boolean;
+BEGIN
+  IF coalesce(current_setting('app.tenant', true), '') <> '' THEN
+    RAISE EXCEPTION 'the drop of an audit partition runs in a transaction with no tenant' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF partition IS DISTINCT FROM {s}.{retention_due}() THEN
+    RETURN false;
+  END IF;
+  EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.%I p WHERE p.tenant_id <> ALL ($1))', '{s}', partition)
+    INTO unchecked USING coalesce(tenants, '{}'::text[]);
+  IF unchecked THEN
+    RAISE EXCEPTION 'the audit partition holds rows of a tenant whose retention checkpoint the caller did not write' USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  EXECUTE format('DROP TABLE %I.%I', '{s}', partition);
+  RETURN true;
+END
+$$;
+REVOKE ALL ON FUNCTION {s}.{retention_drop}(text, text[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION {s}.{retention_drop}(text, text[]) TO {role};
 `
 
 func monthStart(t time.Time) time.Time {
@@ -663,14 +740,21 @@ func NewMaintainer(cfg MaintainConfig) (*Maintainer, error) {
 // maintainCall is the call of audit_maintain in the schema of the audit record, by its schema, so no function of the
 // same name earlier on the search path runs in its place.
 func maintainCall(schema string) string {
-	return `SELECT step_left, checkpoint_tenant, checkpoint_seq, checkpoint_hash FROM ` + schema + `.` + MaintainFunction + `()`
+	return `SELECT step_left FROM ` + schema + `.` + MaintainFunction + `()`
 }
+
+// The calls of the functions of the retention step, each by the schema of the audit record ({s}).
+const (
+	retentionDueCall        = `SELECT {s}.` + RetentionDueFunction + `()`
+	retentionTenantsCall    = `SELECT tenant_id FROM {s}.` + RetentionTenantsFunction + `($1)`
+	retentionCheckpointCall = `SELECT checkpoint_seq, checkpoint_hash, written FROM {s}.` + RetentionCheckpointFunction + `($1)`
+	retentionDropCall       = `SELECT {s}.` + RetentionDropFunction + `($1, $2::text[])`
+)
 
 // maxSteps bounds one run, so a run ends also when the function always reports a step left.
 const maxSteps = 64
 
 const (
-	setTenant    = `SELECT pg_catalog.set_config('app.tenant', $1, true)`
 	readTenant   = `SELECT coalesce(pg_catalog.current_setting('app.tenant', true), '')`
 	leaseTimeout = `SET LOCAL lock_timeout = '2s'`
 	// partitionOf tells whether the events table of the schema {s} has the partition $1.
@@ -682,7 +766,8 @@ const (
 var ErrTenantLeft = errors.New("audit: the maintenance transaction ends with a tenant set, so it is rolled back")
 
 // noTenant runs fn in a transaction of db with no tenant set, and commits it only when the tenant setting is still
-// empty, as tenant.Commit checks a tenant's transaction (ST-SUP-RP04-LC03).
+// empty, as tenant.Commit checks a tenant's transaction (ST-SUP-RP04-LC03). It reads and writes no row of a
+// tenant-owned table: it makes and drops partitions, under the lease row.
 func noTenant(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -707,13 +792,33 @@ func noTenant(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error 
 	return nil
 }
 
+// fenced runs fn in tx between two fences of the lease (lease.Held.Fence), the first under a lock timeout of 2 s, so
+// a lost lease fails the step before it locks a partition or writes a row.
+func fenced(ctx context.Context, h *lease.Held, tx *sql.Tx, fn func() error) error {
+	if _, err := tx.ExecContext(ctx, leaseTimeout); err != nil {
+		return stmtError(ctx, "lock timeout", err)
+	}
+	if _, err := h.Fence(ctx, tx); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	_, err := h.Fence(ctx, tx)
+	return err
+}
+
 // Run calls audit_maintain() while this process holds the controller lease, each call in its own short
 // transaction with no tenant, until the function reports no step left. Each transaction first takes the lease row
 // lock (lease.Held.Fence) under a lock timeout of 2 s, before the function takes its locks on the partitions, so
 // a lost lease fails the call before it holds ACCESS EXCLUSIVE on a partition; it fences again as its last
-// statement. For each retention checkpoint that a call writes, Run enqueues a retention anchor in the same
-// transaction, with the tenant set to the checkpoint's tenant, and sets the tenant back to empty before the commit,
-// which checks it. Then Run checks that the partition of the next month exists. It returns the number of calls.
+// statement. Then Run runs the retention step of the oldest partition older than the retention, one tenant per
+// transaction (ST-STD-TXN-R04, ST-SUP-RP05-LC11): it reads the partition and the tenants with rows in it in a
+// transaction with no tenant; for each of those tenants, in a transaction of that tenant (tenant.Begin, fenced as
+// above), it writes the retention checkpoint of the tenant's chain and enqueues its retention anchor; and only when
+// every tenant's transaction committed, it drops the partition whole in a fenced transaction with no tenant, which
+// the drop function refuses while the partition holds a row of a tenant that the run did not checkpoint. Then Run
+// checks that the partition of the next month exists. It returns the number of calls of the owner functions.
 func (m *Maintainer) Run(ctx context.Context) (int, error) {
 	calls := 0
 	for calls < maxSteps {
@@ -723,49 +828,12 @@ func (m *Maintainer) Run(ctx context.Context) (int, error) {
 		}
 		more := false
 		err := noTenant(ctx, m.cfg.DB, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, leaseTimeout); err != nil {
-				return stmtError(ctx, "lock timeout", err)
-			}
-			if _, err := h.Fence(ctx, tx); err != nil {
-				return err
-			}
-			rows, err := tx.QueryContext(ctx, maintainCall(m.cfg.Schema))
-			if err != nil {
-				return stmtError(ctx, "maintenance call", err)
-			}
-			var anchors []Anchor
-			for rows.Next() {
-				var tn sql.NullString
-				var seq sql.NullInt64
-				var hash []byte
-				if err := rows.Scan(&more, &tn, &seq, &hash); err != nil {
-					rows.Close()
+			return fenced(ctx, h, tx, func() error {
+				if err := tx.QueryRowContext(ctx, maintainCall(m.cfg.Schema)).Scan(&more); err != nil {
 					return stmtError(ctx, "maintenance call", err)
 				}
-				if tn.Valid {
-					anchors = append(anchors, Anchor{Tenant: tn.String, Kind: AnchorRetention, Head: hash, Count: seq.Int64})
-				}
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return stmtError(ctx, "maintenance call", err)
-			}
-			for _, an := range anchors {
-				if _, err := tx.ExecContext(ctx, setTenant, an.Tenant); err != nil {
-					return stmtError(ctx, "tenant setting", err)
-				}
-				key := "retention/" + an.Tenant + "/" + strconv.FormatInt(an.Count, 10)
-				if err := m.cfg.Outbox.Enqueue(ctx, tx, an.Tenant, SinkDestination, key, anchorMessage(an)); err != nil {
-					return stmtError(ctx, "retention anchor enqueue", err)
-				}
-			}
-			if len(anchors) > 0 {
-				if _, err := tx.ExecContext(ctx, setTenant, ""); err != nil {
-					return stmtError(ctx, "tenant setting", err)
-				}
-			}
-			_, err = h.Fence(ctx, tx)
-			return err
+				return nil
+			})
 		})
 		calls++
 		if err != nil {
@@ -775,7 +843,114 @@ func (m *Maintainer) Run(ctx context.Context) (int, error) {
 			break
 		}
 	}
+	for calls < maxSteps {
+		h := held(m.cfg.Lease)
+		if h == nil {
+			return calls, nil
+		}
+		dropped, n, err := m.retire(ctx, h)
+		calls += n
+		if err != nil {
+			return calls, err
+		}
+		if !dropped {
+			break
+		}
+	}
 	return calls, m.Check(ctx)
+}
+
+// retire runs the retention step of the oldest partition older than the retention, as Run states. It tells whether
+// it dropped a partition, and gives the number of calls of the owner functions.
+func (m *Maintainer) retire(ctx context.Context, h *lease.Held) (bool, int, error) {
+	in := func(statement string) string { return strings.ReplaceAll(statement, "{s}", m.cfg.Schema) }
+	calls := 0
+	var partition sql.NullString
+	var tenants []tenant.Tenant
+	err := noTenant(ctx, m.cfg.DB, func(tx *sql.Tx) error {
+		return fenced(ctx, h, tx, func() error {
+			calls++
+			if err := tx.QueryRowContext(ctx, in(retentionDueCall)).Scan(&partition); err != nil {
+				return stmtError(ctx, "retention partition", err)
+			}
+			if !partition.Valid {
+				return nil
+			}
+			calls++
+			rows, err := tx.QueryContext(ctx, in(retentionTenantsCall), partition.String)
+			if err != nil {
+				return stmtError(ctx, "retention tenants", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				t, err := tenant.ScanRows(rows)
+				if err != nil {
+					return fmt.Errorf("audit: a tenant of the audit partition %s: %w", partition.String, err)
+				}
+				tenants = append(tenants, t)
+			}
+			if err := rows.Err(); err != nil {
+				return stmtError(ctx, "retention tenants", err)
+			}
+			return nil
+		})
+	})
+	if err != nil || !partition.Valid {
+		return false, calls, err
+	}
+	ids := make([]string, 0, len(tenants))
+	for _, t := range tenants {
+		calls++
+		if err := m.checkpoint(ctx, h, t, partition.String); err != nil {
+			return false, calls, err
+		}
+		ids = append(ids, t.ID())
+	}
+	dropped := false
+	err = noTenant(ctx, m.cfg.DB, func(tx *sql.Tx) error {
+		return fenced(ctx, h, tx, func() error {
+			calls++
+			if err := tx.QueryRowContext(ctx, in(retentionDropCall), partition.String, ids).Scan(&dropped); err != nil {
+				return stmtError(ctx, "retention drop", err)
+			}
+			return nil
+		})
+	})
+	return dropped, calls, err
+}
+
+// checkpoint writes the retention checkpoint of the chain of t in partition, in a fenced transaction of t, and
+// enqueues its retention anchor in the same transaction when the call wrote it; a checkpoint that a run before wrote
+// committed with its anchor, so it enqueues nothing.
+func (m *Maintainer) checkpoint(ctx context.Context, h *lease.Held, t tenant.Tenant, partition string) error {
+	tx, err := tenant.Begin(ctx, m.cfg.DB, t, nil)
+	if err != nil {
+		return err
+	}
+	err = fenced(ctx, h, tx, func() error {
+		var seq sql.NullInt64
+		var hash []byte
+		var written sql.NullBool
+		switch err := tx.QueryRowContext(ctx, strings.ReplaceAll(retentionCheckpointCall, "{s}", m.cfg.Schema), partition).Scan(&seq, &hash, &written); {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return stmtError(ctx, "retention checkpoint", err)
+		case !written.Bool:
+			return nil
+		}
+		an := Anchor{Tenant: t.ID(), Kind: AnchorRetention, Head: hash, Count: seq.Int64}
+		key := "retention/" + an.Tenant + "/" + strconv.FormatInt(an.Count, 10)
+		if err := m.cfg.Outbox.Enqueue(ctx, tx, an.Tenant, SinkDestination, key, anchorMessage(an)); err != nil {
+			return stmtError(ctx, "retention anchor enqueue", err)
+		}
+		return nil
+	})
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tenant.Commit(ctx, tx, t)
 }
 
 // Check looks for the partition of the next month and makes the loop unhealthy, with a reason that names the

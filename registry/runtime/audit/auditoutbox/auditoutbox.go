@@ -108,12 +108,17 @@ func Rules() outbox.Rules {
 
 // Deliver is the outbox handler of the audit sink. It refuses for good, so the outbox parks the message, a payload
 // that audit.Destination cannot read and one that names a tenant other than the tenant of its outbox row; an error
-// of the sink is retried.
+// of the sink is retried. The sink gets the tenant of the outbox row in its context (tenant.WithTenant), so the
+// default sink writes the entries in a transaction of that tenant (ST-STD-TXN-R04).
 func (s *Sink) Deliver(ctx context.Context, _ *sql.Tx, delivery outbox.Delivery) error {
 	if delivery.Tenant.IsZero() {
 		return outbox.PermanentRefusal(tenant.ErrZero)
 	}
-	err := s.destination.DeliverFor(ctx, delivery.Tenant.ID(), delivery.Payload)
+	ctx, err := tenant.WithTenant(ctx, delivery.Tenant)
+	if err != nil {
+		return outbox.PermanentRefusal(err)
+	}
+	err = s.destination.DeliverFor(ctx, delivery.Tenant.ID(), delivery.Payload)
 	if errors.Is(err, audit.ErrBadMessage) {
 		return outbox.PermanentRefusal(err)
 	}

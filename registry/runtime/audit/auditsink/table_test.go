@@ -160,6 +160,36 @@ func (e *env) count(t *testing.T, statement string, args ...any) int {
 	return n
 }
 
+// inTenant gives a copy of ctx that carries the tenant id, as auditoutbox gives the sink the tenant of the outbox row.
+func inTenant(t *testing.T, ctx context.Context, id string) context.Context {
+	t.Helper()
+	ctx, err := tenant.WithTenant(ctx, mustTenant(t, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
+
+// forge writes, as the worker role and in a transaction of the tenant tenantID, a row with the body forged under the
+// entry ID.
+func (e *env) forge(t *testing.T, tenantID, id string, hash []byte) {
+	t.Helper()
+	ctx := context.Background()
+	tn := mustTenant(t, tenantID)
+	tx, err := tenant.Begin(ctx, e.worker, tn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "INSERT INTO "+Schema+"."+Table+" (entry_id, kind, tenant_id, hash, body) VALUES ($1, 'event', $2, $3, 'forged')",
+		id, tenantID, hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := tenant.Commit(ctx, tx, tn); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type decision struct{ seal.DecisionMark }
 
 func mustTenant(t *testing.T, id string) tenant.Tenant {
@@ -289,6 +319,7 @@ func TestTableSink(t *testing.T) {
 		// A second send of each entry stores nothing new: the event is a duplicate, which the destination counts as
 		// a success, and the anchor is a success.
 		before := e.count(t, "SELECT count(*) FROM "+Schema+"."+Table)
+		ctx = inTenant(t, ctx, "t1")
 		if err := sink.Append(ctx, []audit.Event{event}); !errors.Is(err, audit.ErrDuplicate) {
 			t.Fatalf("a second Append of the event gave %v, want an error that wraps audit.ErrDuplicate", err)
 		}
@@ -389,16 +420,13 @@ func TestTableConflict(t *testing.T) {
 		ctx := context.Background()
 		event := e.record(t, "t1", "r1", nil)
 		// The attack of the security review of PR #204: the worker role writes a row under the ID of a queued event
-		// before the worker delivers it.
-		if _, err := e.worker.ExecContext(ctx, "INSERT INTO "+Schema+"."+Table+" (entry_id, kind, tenant_id, hash, body) VALUES ($1, 'event', 't1', $2, 'forged')",
-			event.ID.String(), event.Hash); err != nil {
-			t.Fatal(err)
-		}
+		// before the worker delivers it, in a transaction of the tenant of the event.
+		e.forge(t, "t1", event.ID.String(), event.Hash)
 		sink, err := NewTableSink(e.worker)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := sink.Append(ctx, []audit.Event{event}); !errors.Is(err, ErrConflict) || errors.Is(err, audit.ErrDuplicate) {
+		if err := sink.Append(inTenant(t, ctx, "t1"), []audit.Event{event}); !errors.Is(err, ErrConflict) || errors.Is(err, audit.ErrDuplicate) {
 			t.Fatalf("Append over another entry gave %v, want ErrConflict and no audit.ErrDuplicate", err)
 		}
 		stop := e.startWorker(t, sink)
@@ -416,6 +444,102 @@ func TestTableConflict(t *testing.T) {
 	})
 }
 
+func TestTableTenantWall(t *testing.T) {
+	t.Run("ST-SUP-RP05-LC15-T05 The default table holds each entry to its tenant: row-level security, one transaction per tenant, and no write of another tenant", func(t *testing.T) {
+		e := newEnv(t)
+		ctx := context.Background()
+		// The catalog: row-level security enabled and forced, and the one policy tenant_wall on the tenant setting.
+		var enabled, forced bool
+		if err := e.admin.QueryRowContext(ctx, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'stego_audit_sink.entries'::regclass").Scan(&enabled, &forced); err != nil {
+			t.Fatal(err)
+		}
+		if !enabled || !forced {
+			t.Fatalf("the default table has row-level security enabled %t and forced %t, want both", enabled, forced)
+		}
+		var policies, walls int
+		if err := e.admin.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE polname = 'tenant_wall' AND polcmd = '*' AND polpermissive
+	AND pg_get_expr(polqual, polrelid) = $1 AND pg_get_expr(polwithcheck, polrelid) = $1)
+FROM pg_policy WHERE polrelid = 'stego_audit_sink.entries'::regclass`, "(tenant_id = current_setting('app.tenant'::text, true))").Scan(&policies, &walls); err != nil {
+			t.Fatal(err)
+		}
+		if policies != 1 || walls != 1 {
+			t.Fatalf("the default table has %d policies, %d of them the tenant policy, want one tenant policy alone", policies, walls)
+		}
+		sink, err := NewTableSink(e.worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		one := e.record(t, "t1", "r1", nil)
+		two := e.record(t, "t2", "r2", nil)
+		// No tenant in the context, and an event of another tenant than the context's, are refused before a statement.
+		if err := sink.Append(ctx, []audit.Event{one}); !errors.Is(err, ErrTenant) || errors.Is(err, audit.ErrDuplicate) {
+			t.Fatalf("Append with no tenant in the context gave %v, want ErrTenant", err)
+		}
+		if err := sink.Append(inTenant(t, ctx, "t1"), []audit.Event{one, two}); !errors.Is(err, ErrTenant) {
+			t.Fatalf("Append of an event of t2 in the context of t1 gave %v, want ErrTenant", err)
+		}
+		if err := sink.Anchor(inTenant(t, ctx, "t1"), audit.Anchor{Tenant: "t2", Kind: audit.AnchorPeriodic, Head: bytes.Repeat([]byte{7}, 32), Count: 1}); !errors.Is(err, ErrTenant) {
+			t.Fatalf("Anchor of t2 in the context of t1 gave %v, want ErrTenant", err)
+		}
+		if n := e.count(t, "SELECT count(*) FROM "+Schema+"."+Table); n != 0 {
+			t.Fatalf("the default table holds %d rows after the refused calls, want 0", n)
+		}
+		for _, c := range []struct {
+			id    string
+			event audit.Event
+		}{{"t1", one}, {"t2", two}} {
+			if err := sink.Append(inTenant(t, ctx, c.id), []audit.Event{c.event}); err != nil {
+				t.Fatalf("Append of the event of %s: %v", c.id, err)
+			}
+		}
+		// The worker role sees only the rows of the tenant of its transaction, and none with no tenant set.
+		for _, id := range []string{"t1", "t2", ""} {
+			tx, err := e.worker.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id != "" {
+				if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', $1, true)", id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var seen int
+			var tenants string
+			if err := tx.QueryRowContext(ctx, "SELECT count(*), coalesce(string_agg(DISTINCT tenant_id, ','), '') FROM "+Schema+"."+Table).Scan(&seen, &tenants); err != nil {
+				t.Fatal(err)
+			}
+			_ = tx.Rollback()
+			want := 1
+			if id == "" {
+				want = 0
+			}
+			if seen != want || tenants != id {
+				t.Errorf("the worker role with the tenant %q sees %d rows of the tenants %q, want %d of %q", id, seen, tenants, want, id)
+			}
+		}
+		// A row under the ID of an entry of t1 that the transaction of t2 writes is refused by the policy; a row of t2
+		// under an ID that t1 holds is a conflict, as t2 cannot see the row of t1.
+		tx, err := tenant.Begin(ctx, e.worker, mustTenant(t, "t2"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO "+Schema+"."+Table+" (entry_id, kind, tenant_id, hash, body) VALUES ('x-1', 'event', 't1', 'h', 'forged')")
+		_ = tx.Rollback()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("a row of t1 written in a transaction of t2 gave %v, want the policy's refusal (42501)", err)
+		}
+		three := e.record(t, "t2", "r3", nil)
+		e.forge(t, "t1", three.ID.String(), three.Hash)
+		if err := sink.Append(inTenant(t, ctx, "t2"), []audit.Event{three}); !errors.Is(err, ErrConflict) || errors.Is(err, audit.ErrDuplicate) {
+			t.Fatalf("Append of an event of t2 under an ID that a row of t1 holds gave %v, want ErrConflict", err)
+		}
+		if n := e.count(t, "SELECT count(*) FROM "+Schema+"."+Table+" WHERE entry_id = $1 AND tenant_id = 't1' AND body = 'forged'", three.ID.String()); n != 1 {
+			t.Fatalf("the row of t1 under the ID is there %d times, want once and left as it is", n)
+		}
+	})
+}
+
 func TestTableMigration(t *testing.T) {
 	t.Run("ST-SUP-RP05-LC15-T03 The migration of the default table refuses a role name that is not a SQL name", func(t *testing.T) {
 		for _, role := range []string{"", "Shop", `shop"; DROP TABLE x; --`, strings.Repeat("a", 64)} {
@@ -427,7 +551,8 @@ func TestTableMigration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{`GRANT SELECT, INSERT ON TABLE stego_audit_sink.entries TO "shop_worker"`, "REVOKE ALL ON TABLE stego_audit_sink.entries FROM PUBLIC"} {
+		for _, want := range []string{`GRANT SELECT, INSERT ON TABLE stego_audit_sink.entries TO "shop_worker"`, "REVOKE ALL ON TABLE stego_audit_sink.entries FROM PUBLIC",
+			"ALTER TABLE stego_audit_sink.entries FORCE ROW LEVEL SECURITY", "CREATE POLICY tenant_wall ON stego_audit_sink.entries"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the migration does not hold %s", want)
 			}

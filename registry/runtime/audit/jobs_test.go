@@ -644,16 +644,12 @@ func TestJobs(t *testing.T) {
 			times = append(times, m.Add(time.Hour))
 		}
 		seeded := f.seed("t1", times)
-		var steps []string
-		for calls := 0; calls < 10; calls++ {
-			more, tenants := f.maintainOnce()
-			steps = append(steps, strings.Join(tenants, ","))
-			if !more {
-				break
-			}
+		drops := 0
+		for steps := 0; steps < 10 && f.retireOnce(); steps++ {
+			drops++
 		}
-		if len(steps) != 2 {
-			t.Errorf("the drops took %d calls (%v), want 2, one per partition", len(steps), steps)
+		if drops != 2 {
+			t.Errorf("the retention steps dropped %d partitions, want 2, one per step", drops)
 		}
 		for i := 1; i <= 14; i++ {
 			name := partitionName(current.AddDate(0, -i, 0))
@@ -727,7 +723,8 @@ func TestJobs(t *testing.T) {
 		// The statements inside the function are its source; the loop's own statements are recorded below.
 		var logged []string
 		var body string
-		if err := f.owner.QueryRowContext(f.ctx, "SELECT prosrc FROM pg_proc WHERE proname = $1", MaintainFunction).Scan(&body); err != nil {
+		if err := f.owner.QueryRowContext(f.ctx, "SELECT string_agg(prosrc, E'\\n') FROM pg_proc WHERE proname = ANY ($1)",
+			[]string{MaintainFunction, RetentionDueFunction, RetentionTenantsFunction, RetentionCheckpointFunction, RetentionDropFunction}).Scan(&body); err != nil {
 			t.Fatal(err)
 		}
 		for _, line := range strings.Split(strings.ToUpper(body), "\n") {
@@ -832,6 +829,20 @@ func TestJobs(t *testing.T) {
 			}
 			if got != want {
 				t.Errorf("EXECUTE for %s is %v, want %v", role, got, want)
+			}
+		}
+		// The functions of the retention step are owner functions in the same way, which only the runtime role may call.
+		for _, signature := range []string{RetentionDueFunction + "()", RetentionTenantsFunction + "(text)", RetentionCheckpointFunction + "(text)", RetentionDropFunction + "(text, text[])"} {
+			var secdef, runtime, otherCan, public bool
+			var owner, config string
+			if err := f.owner.QueryRowContext(f.ctx, `SELECT p.prosecdef, r.rolname, array_to_string(p.proconfig, ';'),
+ has_function_privilege($2, p.oid, 'EXECUTE'), has_function_privilege($3, p.oid, 'EXECUTE'),
+ coalesce((SELECT bool_or(a.grantee = 0) FROM aclexplode(p.proacl) a), false)
+ FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE p.oid = ('public.' || $1)::regprocedure`, signature, runtimeRole, otherRole).Scan(&secdef, &owner, &config, &runtime, &otherCan, &public); err != nil {
+				t.Fatalf("%s: %v", signature, err)
+			}
+			if !secdef || owner != ownerRole || config != "search_path=pg_catalog, pg_temp;lock_timeout=2s" || !runtime || otherCan || public {
+				t.Errorf("%s: SECURITY DEFINER %v, owner %s, config %q, EXECUTE for the runtime role %v, another role %v, public %v", signature, secdef, owner, config, runtime, otherCan, public)
 			}
 		}
 		other := f.open(otherRole, nil)
@@ -943,36 +954,149 @@ func TestJobs(t *testing.T) {
 			t.Errorf("the checkpoint changed")
 		}
 	})
+
+	t.Run("ST-SUP-RP05-LC11-T03 The retention step runs one tenant per transaction, each with its tenant set as the first statement", func(t *testing.T) {
+		f := newPG(t)
+		old := monthStart(time.Now()).AddDate(0, -14, 0)
+		f.createMonth(old)
+		f.seed("t1", []time.Time{old.Add(time.Hour)})
+		f.seed("t2", []time.Time{old.Add(time.Hour)})
+		mark := f.trace.mark()
+		if _, err := f.maintainer(nil).Run(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count("", "SELECT count(*) FROM pg_class WHERE relname = $1", partitionName(old)); n != 0 {
+			t.Fatalf("the partition is not dropped")
+		}
+		checkpoints := 0
+		for _, tx := range f.trace.transactions(mark) {
+			sets := 0
+			for i, q := range tx {
+				if strings.Contains(q, "set_config('app.tenant'") {
+					sets++
+					if i != 0 {
+						t.Errorf("a transaction of the maintenance loop sets the tenant as its statement %d, not its first: %v", i+1, tx)
+					}
+				}
+			}
+			if sets > 1 {
+				t.Errorf("a transaction of the maintenance loop sets the tenant %d times: %v", sets, tx)
+			}
+			joined := strings.Join(tx, "\n")
+			switch {
+			case strings.Contains(joined, RetentionCheckpointFunction):
+				if sets != 1 || strings.Contains(joined, RetentionDropFunction) || strings.Contains(joined, RetentionTenantsFunction) {
+					t.Errorf("the checkpoint transaction is not the transaction of one tenant alone: %v", tx)
+				}
+				checkpoints++
+			case strings.Contains(joined, RetentionDropFunction), strings.Contains(joined, RetentionTenantsFunction), strings.Contains(joined, MaintainFunction):
+				if sets != 0 {
+					t.Errorf("a transaction that makes, lists or drops partitions sets a tenant: %v", tx)
+				}
+			}
+		}
+		if checkpoints != 2 {
+			t.Errorf("%d checkpoint transactions, want one for each of the two tenants", checkpoints)
+		}
+	})
+
+	t.Run("ST-SUP-RP05-LC11-T04 The retention functions refuse a checkpoint with no tenant, a drop with a tenant, a drop over a tenant with no checkpoint and a partition that is not due", func(t *testing.T) {
+		f := newPG(t)
+		old := monthStart(time.Now()).AddDate(0, -14, 0)
+		f.createMonth(old)
+		f.seed("t1", []time.Time{old.Add(time.Hour)})
+		f.seed("t2", []time.Time{old.Add(time.Hour)})
+		name := partitionName(old)
+		current := partitionName(monthStart(time.Now()))
+		code := func(id, q string, args ...any) string {
+			err := f.inTx(f.runtime, id, func(tx *sql.Tx) error {
+				rows, err := tx.QueryContext(f.ctx, q, args...)
+				if err != nil {
+					return err
+				}
+				rows.Close()
+				return rows.Err()
+			})
+			return sqlState(err)
+		}
+		for _, c := range []struct {
+			what, id, q string
+			args        []any
+			want        string
+		}{
+			{"a checkpoint with no tenant", "", "SELECT * FROM public." + RetentionCheckpointFunction + "($1)", []any{name}, "42501"},
+			{"a checkpoint of a partition that is not due", "t1", "SELECT * FROM public." + RetentionCheckpointFunction + "($1)", []any{current}, "22023"},
+			{"the tenants of a partition that is not due", "", "SELECT * FROM public." + RetentionTenantsFunction + "($1)", []any{current}, "22023"},
+			{"a drop with a tenant set", "t1", "SELECT public." + RetentionDropFunction + "($1, $2::text[])", []any{name, []string{"t1", "t2"}}, "42501"},
+			{"a drop over a tenant with no checkpoint", "", "SELECT public." + RetentionDropFunction + "($1, $2::text[])", []any{name, []string{"t1"}}, "55000"},
+		} {
+			if got := code(c.id, c.q, c.args...); got != c.want {
+				t.Errorf("%s gives SQLSTATE %q, want %s", c.what, got, c.want)
+			}
+		}
+		var dropped bool
+		if err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
+			return tx.QueryRowContext(f.ctx, "SELECT public."+RetentionDropFunction+"($1, $2::text[])", current, []string{}).Scan(&dropped)
+		}); err != nil || dropped {
+			t.Errorf("a drop of a partition that is not due gives %v, %v, want false and no error", dropped, err)
+		}
+		if n := f.count("", "SELECT count(*) FROM pg_class WHERE relname = ANY ($1)", []string{name, current}); n != 2 {
+			t.Errorf("%d of the two partitions are left after the refused calls, want both", n)
+		}
+		if n := f.count("t1", "SELECT count(*) FROM "+CheckpointsTable); n != 0 {
+			t.Errorf("the refused calls wrote %d checkpoints of t1", n)
+		}
+	})
+
+	t.Run("ST-SUP-RP05-LC11-T05 A retention step that fails for one tenant drops nothing, and the next run writes no second anchor", func(t *testing.T) {
+		f := newPG(t)
+		old := monthStart(time.Now()).AddDate(0, -14, 0)
+		f.createMonth(old)
+		f.seed("t1", []time.Time{old.Add(time.Hour)})
+		f.seed("t2", []time.Time{old.Add(time.Hour)})
+		// The outbox refuses the anchor of t2, so the transaction of t2 rolls back.
+		f.outbox.failFor = "t2"
+		if _, err := f.maintainer(nil).Run(f.ctx); err == nil {
+			t.Fatal("Run gave no error while the anchor of t2 failed")
+		}
+		if n := f.count("", "SELECT count(*) FROM pg_class WHERE relname = $1", partitionName(old)); n != 1 {
+			t.Fatalf("the partition is dropped while the checkpoint of t2 is missing")
+		}
+		if n := f.count("t2", "SELECT count(*) FROM "+CheckpointsTable); n != 0 {
+			t.Fatalf("the checkpoint of t2 committed without its anchor")
+		}
+		f.outbox.failFor = ""
+		if _, err := f.maintainer(nil).Run(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count("", "SELECT count(*) FROM pg_class WHERE relname = $1", partitionName(old)); n != 0 {
+			t.Fatalf("the partition is not dropped once every tenant has its checkpoint")
+		}
+		for _, id := range []string{"t1", "t2"} {
+			if msgs := f.anchorMessages("retention/" + id + "/"); len(msgs) != 1 {
+				t.Errorf("%d retention anchors of %s, want one", len(msgs), id)
+			}
+			if n := f.count(id, "SELECT count(*) FROM "+CheckpointsTable); n != 1 {
+				t.Errorf("%d checkpoints of %s, want one", n, id)
+			}
+		}
+	})
 }
 
-// maintainOnce calls audit_maintain() once as the runtime role and returns whether a step is left and the tenants
-// of the checkpoints it wrote.
-func (f *pgFixture) maintainOnce() (bool, []string) {
+// retireOnce runs the retention step of the maintenance loop once, under a lease of its own, and returns whether it
+// dropped a partition.
+func (f *pgFixture) retireOnce() bool {
 	f.t.Helper()
-	var more bool
-	var tenants []string
-	if err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(f.ctx, maintainCall("public"))
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var tenant sql.NullString
-			var seq sql.NullInt64
-			var hash []byte
-			if err := rows.Scan(&more, &tenant, &seq, &hash); err != nil {
-				return err
-			}
-			if tenant.Valid {
-				tenants = append(tenants, tenant.String)
-			}
-		}
-		return rows.Err()
-	}); err != nil {
+	l := f.lease()
+	m, err := NewMaintainer(MaintainConfig{Lease: l.of, DB: f.audit, Outbox: f.outbox})
+	if err != nil {
 		f.t.Fatal(err)
 	}
-	return more, tenants
+	dropped, _, err := m.retire(f.ctx, l.of())
+	if err != nil {
+		f.t.Fatalf("the retention step: %v", err)
+	}
+	return dropped
 }
 
 func contains(list []string, s string) bool {
