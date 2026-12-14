@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -111,6 +112,27 @@ func start(t *testing.T) *service {
 
 // migrated makes a database of its own with the roles of the tenancy component and runs the migration job on it.
 func migrated(t *testing.T) *service {
+	s, env, as := migratedDatabase(t)
+	broker := kafkatest.Start(t)
+	topicOnce.Do(func() { broker.CreateTopic(t, changeTopic, 3) })
+	env = append(env, kafkaoutbox.BrokersSetting+"="+broker.Plain.Addr(), kafkaoutbox.InsecureLoopbackSetting+"=1",
+		kafkaoutbox.TopicSetting+"="+changeTopic)
+	s.processEnv = func(port string) []string {
+		return append(append(os.Environ(), env...), "PORT="+port, "DATABASE_URL="+as(stegoruntime.RuntimeRole),
+			"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
+			"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
+			"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
+			"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", s.cursor), "STEGO_SERVICE_VERSION=1.0.0")
+	}
+	s.key = authntest.NewKey(t, "k1")
+	s.cursor = make([]byte, 32)
+	_, _ = rand.Read(s.cursor)
+	return s
+}
+
+// migratedDatabase makes a database of its own with the roles of the tenancy component and runs the migration job on
+// it, with no Kafka broker: it gives the service, the environment of the binary and the URL of the database as a role.
+func migratedDatabase(t *testing.T) (*service, []string, func(role string) string) {
 	dsn, endpoint, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_EXAMPLE_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
 		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB and STEGO_EXAMPLE_BINARY: a missing result is not a pass")
@@ -165,21 +187,7 @@ func migrated(t *testing.T) *service {
 	if output, err := s.migrateJob(); err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", err, output)
 	}
-	broker := kafkatest.Start(t)
-	topicOnce.Do(func() { broker.CreateTopic(t, changeTopic, 3) })
-	env = append(env, kafkaoutbox.BrokersSetting+"="+broker.Plain.Addr(), kafkaoutbox.InsecureLoopbackSetting+"=1",
-		kafkaoutbox.TopicSetting+"="+changeTopic)
-	s.processEnv = func(port string) []string {
-		return append(append(os.Environ(), env...), "PORT="+port, "DATABASE_URL="+as(stegoruntime.RuntimeRole),
-			"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
-			"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
-			"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
-			"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", s.cursor), "STEGO_SERVICE_VERSION=1.0.0")
-	}
-	s.key = authntest.NewKey(t, "k1")
-	s.cursor = make([]byte, 32)
-	_, _ = rand.Read(s.cursor)
-	return s
+	return s, env, as
 }
 
 // freePort gives a free port of the loopback address.
@@ -944,6 +952,143 @@ func TestProvisionRetire(t *testing.T) {
 		r.healthy(t, "after the start that followed the retire")
 		if n := reads.count(reflectSchemaMethod); n != 0 {
 			t.Errorf("the service read the relations of the schema %d times, want none for a schema with no definition tenant", n)
+		}
+	})
+}
+
+// tenantWallCheck is the check of TestTenantWall, with the ID of the test record it proves.
+const tenantWallCheck = "ST-STD-TXN-R01-T01 Each table of the migrated service is tenant-owned with forced row-level security and one tenant policy, but authz_floor and stego_tenants"
+
+// tenantPolicy is the USING and the WITH CHECK of a tenant policy as PostgreSQL gives them back.
+const tenantPolicy = "(tenant_id = current_setting('app.tenant'::text, true))"
+
+// TestTenantWall reads the catalog of the database that the migration job of the example made (ST-STD-TXN-R01): each
+// table, in each schema but the system ones, is tenant-owned, with row-level security enabled and forced and one
+// policy, permissive, for every command, whose USING and WITH CHECK compare tenant_id with the transaction-local tenant
+// setting; only authz_floor and stego_tenants are not. Beside its tenant policy, stego_outbox.messages has only the
+// SELECT, UPDATE and DELETE policies of the outbox relay role, and idempotency_keys only the SELECT and DELETE
+// policies of the purge role, both NOLOGIN. No login role of the service holds a privilege on a partition, which the
+// policies of its parent do not cover. No role outside the service may connect to its database, so no role of one
+// service connects to the database of another. As the runtime role, a transaction with no tenant setting, or an empty
+// one, sees no row of a tenant-owned table, and tenant.Begin refuses the zero tenant before it sends a statement.
+func TestTenantWall(t *testing.T) {
+	t.Run(tenantWallCheck, func(t *testing.T) {
+		s, _, as := migratedDatabase(t)
+		ctx := s.ctx
+		exempt := map[string]bool{"public.authz_floor": true, "public.stego_tenants": true}
+		extra := map[string]map[string]string{
+			"stego_outbox.messages":   {"r": stegoruntime.OutboxRelayRole, "w": stegoruntime.OutboxRelayRole, "d": stegoruntime.OutboxRelayRole},
+			"public.idempotency_keys": {"r": stegoruntime.PurgeRole, "d": stegoruntime.PurgeRole},
+		}
+		rows, err := s.admin.QueryContext(ctx, `SELECT n.nspname || '.' || c.relname, c.relrowsecurity, c.relforcerowsecurity, c.relispartition
+FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+ORDER BY 1`)
+		must(t, err)
+		type table struct {
+			name                      string
+			enabled, forced, isPartOf bool
+		}
+		var tables []table
+		for rows.Next() {
+			var tb table
+			must(t, rows.Scan(&tb.name, &tb.enabled, &tb.forced, &tb.isPartOf))
+			tables = append(tables, tb)
+		}
+		must(t, rows.Err())
+		rows.Close()
+		logins := []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole}
+		owned := 0
+		for _, tb := range tables {
+			if tb.isPartOf {
+				for _, role := range logins {
+					var any bool
+					must(t, s.admin.QueryRowContext(ctx, `SELECT pg_catalog.has_table_privilege($1, $2::regclass, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')`, role, tb.name).Scan(&any))
+					if any {
+						t.Errorf("the login role %s holds a privilege on the partition %s, which the policies of its parent do not cover", role, tb.name)
+					}
+				}
+				continue
+			}
+			if exempt[tb.name] {
+				continue
+			}
+			owned++
+			if !tb.enabled || !tb.forced {
+				t.Errorf("the table %s is not tenant-owned: row-level security enabled %v, forced %v", tb.name, tb.enabled, tb.forced)
+				continue
+			}
+			policies, err := s.admin.QueryContext(ctx, `SELECT p.polname, p.polcmd::text, p.polpermissive,
+	coalesce(pg_catalog.pg_get_expr(p.polqual, p.polrelid), ''), coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), ''),
+	ARRAY(SELECT CASE WHEN o = 0 THEN '' ELSE r.rolname END || CASE WHEN r.rolcanlogin THEN ' login' ELSE '' END
+		FROM pg_catalog.unnest(p.polroles) AS o LEFT JOIN pg_catalog.pg_roles r ON r.oid = o)::text
+FROM pg_catalog.pg_policy p WHERE p.polrelid = $1::regclass ORDER BY 1`, tb.name)
+			must(t, err)
+			tenantPolicies := 0
+			for policies.Next() {
+				var name, cmd, using, check, roles string
+				var permissive bool
+				must(t, policies.Scan(&name, &cmd, &permissive, &using, &check, &roles))
+				switch {
+				case cmd == "*" && permissive && using == tenantPolicy && check == tenantPolicy:
+					tenantPolicies++
+				case extra[tb.name][cmd] != "" && permissive && using == "true" && roles == "{"+extra[tb.name][cmd]+"}":
+				default:
+					t.Errorf("the table %s has the policy %s (command %s, permissive %v, using %s, with check %s, roles %s), which is not its tenant policy nor a policy of the NOLOGIN relay or purge role",
+						tb.name, name, cmd, permissive, using, check, roles)
+				}
+			}
+			must(t, policies.Err())
+			policies.Close()
+			if tenantPolicies != 1 {
+				t.Errorf("the table %s has %d tenant policies, want one", tb.name, tenantPolicies)
+			}
+		}
+		if owned == 0 {
+			t.Fatal("the database holds no tenant-owned table, so the check reads the wrong database")
+		}
+		// No role outside the service may connect to its database: a role of another service that a role migration
+		// made has no CONNECT on it.
+		other := "r01_other_" + strings.ReplaceAll(stegoruntime.RuntimeRole, "_runtime", "")
+		execAll(t, s.admin, "CREATE ROLE "+quote(other)+" LOGIN NOSUPERUSER NOBYPASSRLS")
+		t.Cleanup(func() { _, _ = s.admin.Exec("DROP ROLE IF EXISTS " + quote(other)) })
+		var connect bool
+		must(t, s.admin.QueryRowContext(ctx, "SELECT pg_catalog.has_database_privilege($1, pg_catalog.current_database(), 'CONNECT')", other).Scan(&connect))
+		if connect {
+			t.Error("a role that is not a role of the service may connect to its database")
+		}
+		// As the runtime role, a transaction with no tenant setting and one with an empty setting see no row.
+		runtime, err := sql.Open("pgx", as(stegoruntime.RuntimeRole))
+		must(t, err)
+		t.Cleanup(func() { runtime.Close() })
+		seed, err := runtime.BeginTx(ctx, nil)
+		must(t, err)
+		_, err = seed.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', 't-r01', true)")
+		must(t, err)
+		_, err = seed.ExecContext(ctx, "SELECT public.stego_provision_tenant('t-r01')")
+		must(t, err)
+		_, err = seed.ExecContext(ctx, "INSERT INTO public.organizations (id, name) VALUES (gen_random_uuid(), 'r01')")
+		must(t, err)
+		must(t, seed.Commit())
+		for _, setting := range []*string{nil, new(string)} {
+			tx, err := runtime.BeginTx(ctx, nil)
+			must(t, err)
+			if setting != nil {
+				_, err = tx.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', $1, true)", *setting)
+				must(t, err)
+			}
+			var seen int
+			must(t, tx.QueryRowContext(ctx, "SELECT pg_catalog.count(*) FROM public.organizations").Scan(&seen))
+			_ = tx.Rollback()
+			if seen != 0 {
+				t.Errorf("a transaction of the runtime role with the tenant setting %v sees %d rows", setting, seen)
+			}
+		}
+		closed, err := sql.Open("pgx", as(stegoruntime.RuntimeRole))
+		must(t, err)
+		closed.Close()
+		if _, err := tenant.Begin(ctx, closed, tenant.Tenant{}, nil); !errors.Is(err, tenant.ErrZero) {
+			t.Errorf("tenant.Begin of the zero tenant gives %v, not tenant.ErrZero before any statement", err)
 		}
 	})
 }

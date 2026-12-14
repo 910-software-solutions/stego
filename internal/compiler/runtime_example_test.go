@@ -53,7 +53,7 @@ func TestRuntimeExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint, key := startWiringSpiceDB(t)
-	cmd := exec.Command(wiringPinnedGo(), "test", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
+	cmd := exec.Command(wiringPinnedGo(), "test", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire|TestTenantWall)$", "./out/examplecheck")
 	cmd.Dir = p.dir
 	cmd.Env = localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_EXAMPLE_BINARY="+binary)
 	// The inner run and each process it starts are in a process group of their own, which the cleanup stops.
@@ -95,6 +95,12 @@ func TestRuntimeExample(t *testing.T) {
 			t.Fatalf("the start failure check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
+	t.Run(tenantWallCheck, func(t *testing.T) {
+		name := strings.ReplaceAll(tenantWallCheck, " ", "_")
+		if !strings.Contains(string(output), "--- PASS: TestTenantWall/"+name+" ") {
+			t.Fatalf("the tenant wall check of the example did not run and pass (go test: %v):\n%s", runErr, output)
+		}
+	})
 	t.Run(provisionRetireCheck, func(t *testing.T) {
 		name := strings.ReplaceAll(provisionRetireCheck, " ", "_")
 		if !strings.Contains(string(output), "--- PASS: TestProvisionRetire/"+name+" ") {
@@ -114,6 +120,10 @@ const oneInstanceCheck = "ST-SUP-RP03-LC16-T11 Each line of the HTTP layer and o
 // provisionRetireCheck is the check of TestProvisionRetire in the module of the example, with the ID of the test
 // record it proves.
 const provisionRetireCheck = "ST-SUP-RC35-OC13-T13 The generated user-management example provisions a tenant, creates and reads an organization, retires the tenant, and stays ready"
+
+// tenantWallCheck is the check of TestTenantWall in the module of the example, which reads the catalog of the
+// migrated database, with the ID of the test record it proves.
+const tenantWallCheck = "ST-STD-TXN-R01-T01 Each table of the migrated service is tenant-owned with forced row-level security and one tenant policy, but authz_floor and stego_tenants"
 
 // innerMargin is the part of the outer test's time that the inner go test leaves for the checks of its output and
 // for the cleanups.

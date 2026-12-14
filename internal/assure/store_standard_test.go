@@ -1130,6 +1130,61 @@ func TestStoreStandard(t *testing.T) {
 		report(t, "ST-STD-TXN-R02", faults)
 	})
 
+	t.Run("ST-STD-TXN-R02-T03 Every transaction of the store code is classified, and the tenant is set only as the first statement of a transaction of that tenant", func(t *testing.T) {
+		faults, found := txFaults(files, txClasses)
+		faults = append(faults, lateTenantSets(files)...)
+		faults = append(faults, firstStatementFaults(tree)...)
+		if len(found) == 0 {
+			faults = append(faults, "no file of store code opens a transaction, so the test reads the wrong files")
+		}
+		// The scan finds each planted form: a begin that the table does not name, a set of app.tenant after the
+		// first statement, and a table entry that names no begin.
+		probe := []storeText{
+			newStoreText(runtimeModule+"/probe/a.go", "package probe\n\nfunc stray(ctx context.Context, db *sql.DB) {\n\ttx, _ := db.BeginTx(ctx, nil)\n\t_, _ = tx.ExecContext(ctx, \"SELECT 1\")\n\t_, _ = tx.ExecContext(ctx, \"SELECT pg_catalog.set_config('app.tenant', $1, true)\", id)\n}\n"),
+			newStoreText(runtimeModule+"/probe/b.go", "package probe\n\nfunc ok(ctx context.Context, db *sql.DB, t tenant.Tenant) {\n\ttx, _ := tenant.Begin(ctx, db, t, nil)\n\t_ = telemetry.Begin(ctx, \"x\")\n}\n"),
+		}
+		planted, _ := txFaults(probe, map[string]txClass{runtimeModule + "/probe/c.go gone": {kind: txNoTenant}})
+		planted = append(planted, lateTenantSets(probe)...)
+		if len(planted) != 3 {
+			faults = append(faults, fmt.Sprintf("the scan finds %d of the 3 planted faults: %v", len(planted), planted))
+		}
+		report(t, "ST-STD-TXN-R02", faults)
+	})
+
+	t.Run("ST-STD-TXN-R04-T01 No transaction spans tenants but the outbox relay claim, and every tenant comes from a verified source", func(t *testing.T) {
+		faults, found := txFaults(files, txClasses)
+		for key, class := range found {
+			if class.spans {
+				faults = append(faults, fmt.Sprintf("%s runs one transaction over the rows of more than one tenant, and it is not the outbox relay claim: %s", key, class.reason))
+			}
+		}
+		for _, fault := range lateTenantSets(files) {
+			faults = append(faults, "a transaction of more than one tenant, or of a tenant that it did not open for: "+fault)
+		}
+		sources, calls := tenantSourceFaults(files)
+		faults = append(faults, sources...)
+		if calls == 0 {
+			faults = append(faults, "no file of store code builds a tenant, so the test reads the wrong files")
+		}
+		policies, relays := crossTenantPolicyFaults(files)
+		faults = append(faults, policies...)
+		if relays == 0 {
+			faults = append(faults, "no file of store code makes the relay policies of the outbox queue, so the test reads the wrong files")
+		}
+		// The relay claim returns each claimed message with its tenant, read through tenant.ScanRows, and each later
+		// step of the message runs in a transaction of tenant.Begin for that tenant.
+		queue, _ := tree.File(runtimeModule + "/outbox/queue.go")
+		dispatch, _ := tree.File(runtimeModule + "/outbox/dispatch.go")
+		if !strings.Contains(string(queue), "t, err := tenant.ScanRows(rows, &d.ID") {
+			faults = append(faults, "registry/runtime/outbox/queue.go: the relay claim does not read the tenant of each message with tenant.ScanRows")
+		}
+		begins := strings.Count(string(dispatch), "tenant.Begin(")
+		if own := len(regexp.MustCompile(`tenant\.Begin\([A-Za-z]+, w\.queue\.db, d\.Tenant, nil\)`).FindAll(dispatch, -1)); begins == 0 || own != begins {
+			faults = append(faults, "registry/runtime/outbox/dispatch.go: a step of a claimed message does not run in a transaction of tenant.Begin for the tenant of the message")
+		}
+		report(t, "ST-STD-TXN-R04", faults)
+	})
+
 	t.Run("ST-STD-TXN-R03-T01 Each role or user that STEGO creates is NOBYPASSRLS and NOSUPERUSER", func(t *testing.T) {
 		var faults []string
 		roles := 0
@@ -1198,3 +1253,295 @@ func TestStoreStandard(t *testing.T) {
 
 // auditMigration is the file of the audit runtime that creates the audit table and its triggers.
 const auditMigration = runtimeModule + "/audit/jobs.go"
+
+// The proof that the tenant is set at the start of every transaction of the store code (ST-STD-TXN-R02-T03) and
+// that no worker, controller or request path runs a transaction across tenants or takes a tenant from anything but
+// a verified source (ST-STD-TXN-R04-T01). Both read the store code of storeTexts.
+
+// txSite is a place where the store code opens a transaction: its file, the function that holds it and its line.
+type txSite struct {
+	file, function, line string
+}
+
+// The kinds of transaction that the store code opens.
+const (
+	// txTenant is a transaction of tenant.Begin, whose first statement sets the tenant of its one tenant.
+	txTenant = "tenant"
+	// txTenantFirst is a transaction whose first statement sets the tenant with set_config('app.tenant', $1, true),
+	// in the same function as the begin.
+	txTenantFirst = "tenant set first"
+	// txNoTenant is a transaction that sets no tenant: under the forced row-level security of each tenant-owned
+	// table (ST-STD-TXN-R01) it sees and writes no row of a tenant-owned table, unless its role holds a policy of
+	// its own.
+	txNoTenant = "no tenant"
+)
+
+// txClass is the class of the transactions that one function of the store code opens: the kind, whether the
+// transaction reads or writes the rows of more than one tenant, and why.
+type txClass struct {
+	kind   string
+	spans  bool
+	reason string
+}
+
+// txClasses classifies each function of the store code that opens a transaction with BeginTx or Begin, by file and
+// function. A call of tenant.Begin needs no entry: it is txTenant. A begin that is not in the table is a fault, and so
+// is an entry that names no begin, so the table follows the code.
+var txClasses = map[string]txClass{
+	runtimeModule + "/tenant/tx.go Begin":                   {kind: txTenant, reason: "the tenant wall: its first statement is setTenantStatement"},
+	"internal/generator/tenancy/isolation.go isolationCase": {kind: txTenantFirst, reason: "the isolation suite: each case sets its tenant first, or runs with none to prove that no row is seen"},
+	runtimeModule + "/audit/auditsink/table.go store": {kind: txNoTenant, spans: true,
+		reason: "the default audit sink writes the entries of every tenant into stego_audit_sink.entries, a table with tenant data and no row-level security"},
+	runtimeModule + "/audit/jobs.go noTenant": {kind: txNoTenant, spans: true,
+		reason: "audit maintenance: audit_maintain() and the retention anchors set the tenant of each tenant in turn in one transaction"},
+	runtimeModule + "/authz/relay.go raiseFloor":     {kind: txNoTenant, reason: "the floor row of authz_floor, which holds no tenant data"},
+	runtimeModule + "/authz/relay.go writeWithFloor": {kind: txNoTenant, reason: "the floor row of authz_floor, which holds no tenant data"},
+	runtimeModule + "/idempotency/purge.go purgeBatch": {kind: txNoTenant, spans: true,
+		reason: "the purge function of the NOLOGIN purge role deletes the expired keys of every tenant in one statement (ST-SUP-RP07-LC11)"},
+	runtimeModule + "/lease/backfill.go validateCheck":                   {kind: txNoTenant, reason: "VALIDATE CONSTRAINT of a schema change, a statement on the catalog"},
+	runtimeModule + "/lease/backfill.go inTx":                            {kind: txNoTenant, reason: "a batch of a schema change under the lease row: the copy step sets the tenant of its batch after the fence"},
+	runtimeModule + "/lease/lease.go WithToken":                          {kind: txNoTenant, reason: "the fence of the lease row of public.leases, which holds no tenant data"},
+	runtimeModule + "/manifest/manifest.go check":                        {kind: txNoTenant, reason: "a read-only transaction on the catalog"},
+	runtimeModule + "/service/migrate.go BeginTx":                        {kind: txNoTenant, reason: "the connection of the migration job, which runs as the owner role"},
+	runtimeModule + "/service/migrate.go ownerStep":                      {kind: txNoTenant, reason: "one step of the migration job as the owner role"},
+	"internal/generator/browserbackend/schema_package.go.tmpl Bootstrap": {kind: txNoTenant, reason: "the schema of the browser sessions, as the owner"},
+	"internal/generator/browserbackend/schema_package.go.tmpl Verify":    {kind: txNoTenant, reason: "a read-only transaction on the catalog"},
+	"internal/generator/browserbackend/store.go.tmpl create":             {kind: txNoTenant, reason: "the browser session table public.stego_browser_sessions"},
+	"internal/generator/browserbackend/store.go.tmpl claimRefresh":       {kind: txNoTenant, reason: "the browser session table public.stego_browser_sessions"},
+	"internal/generator/browserbackend/store.go.tmpl activate":           {kind: txNoTenant, reason: "the browser session table public.stego_browser_sessions"},
+	"internal/generator/postgresadapter/schema_generation.go.tmpl inTransaction": {kind: txNoTenant,
+		reason: "the schema marker, the migration ledger and the schema change steps; tenantCount and the duplicate scan set each tenant in turn in one transaction"},
+	"internal/generator/postgresclient/provision.go.tmpl bootstrap": {kind: txNoTenant, reason: "the provisioning store of a dedicated server, stego_provisioning, with no tenant"},
+	"internal/generator/postgresclient/provision.go.tmpl reserve":   {kind: txNoTenant, reason: "the provisioning store of a dedicated server, stego_provisioning, with no tenant"},
+}
+
+var (
+	// txBeginCall finds a call that opens a transaction: BeginTx or Begin of a receiver, or Begin of package tenant.
+	txBeginCall = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?\b(BeginTx|Begin)\s*\(`)
+	// txBeginDeclared is a line that declares BeginTx or Begin, as a function, a method or a method of an interface.
+	txBeginDeclared = regexp.MustCompile(`^\s*(?:func\b|(?:BeginTx|Begin)\s*\(\s*ctx\s+context\.Context)`)
+	// enclosingFunction finds the start of a function, also in the text of a template or of a Go string.
+	enclosingFunction = regexp.MustCompile(`(?m)^\s*func\s*(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*[\[(]`)
+	// notTransactions are the receivers of a Begin that opens no transaction, such as the span of telemetry.
+	notTransactions = map[string]bool{"telemetry": true}
+)
+
+// lineNumber gives the line of the text at the offset, from 1.
+func lineNumber(text string, offset int) int { return strings.Count(text[:offset], "\n") + 1 }
+
+// functionAt gives the name of the function whose text holds the offset, or the empty string.
+func functionAt(text string, offset int) string {
+	name := ""
+	for _, match := range enclosingFunction.FindAllStringSubmatchIndex(text[:offset], -1) {
+		name = text[match[2]:match[3]]
+	}
+	return name
+}
+
+// txSites gives each place in a file of store code that opens a transaction.
+func txSites(file storeText) []txSite {
+	var sites []txSite
+	for _, match := range txBeginCall.FindAllStringSubmatchIndex(file.text, -1) {
+		line := lineOf(file.text, match[0])
+		if txBeginDeclared.MatchString(line) {
+			continue
+		}
+		receiver := ""
+		if match[2] >= 0 {
+			receiver = file.text[match[2]:match[3]]
+		}
+		if notTransactions[receiver] {
+			continue
+		}
+		if receiver == "" && !strings.HasPrefix(file.name, runtimeModule+"/tenant/") {
+			continue
+		}
+		function := functionAt(file.text, match[0])
+		if receiver == "tenant" || receiver == "" && strings.HasPrefix(line, "tx, err := Begin(ctx, ") {
+			function = "tenant.Begin"
+		}
+		sites = append(sites, txSite{file: file.name, function: function, line: fmt.Sprintf("line %d: %s", lineNumber(file.text, match[0]), line)})
+	}
+	return sites
+}
+
+// txFaults gives each transaction of the files that the table does not classify, and each entry of the table that
+// names no transaction; and, for the classes that the test reads, the classes of the transactions found.
+func txFaults(files []storeText, classes map[string]txClass) ([]string, map[string]txClass) {
+	var faults []string
+	found := map[string]txClass{}
+	for _, file := range files {
+		for _, site := range txSites(file) {
+			if site.function == "tenant.Begin" {
+				continue
+			}
+			key := site.file + " " + site.function
+			class, ok := classes[key]
+			if !ok {
+				faults = append(faults, fmt.Sprintf("%s (%s) opens a transaction that the proof does not classify: %s", site.file, site.function, site.line))
+				continue
+			}
+			found[key] = class
+		}
+	}
+	for key := range classes {
+		if _, ok := found[key]; !ok {
+			faults = append(faults, fmt.Sprintf("the class of %s names no transaction of the store code", key))
+		}
+	}
+	return faults, found
+}
+
+// tenantSetSites are the only places of the store code that may set app.tenant: the statement of tenant.Begin and
+// the first statement of each case of the isolation suite. Each is the first statement of its transaction.
+var tenantSetSites = map[string]bool{
+	runtimeModule + "/tenant/tx.go":           true,
+	"internal/generator/tenancy/isolation.go": true,
+}
+
+// lateTenantSets gives each set of app.tenant in the files that is not the first statement of a transaction opened
+// for that one tenant: a set outside tenantSetSites, or a set in one of them that does not follow its begin.
+func lateTenantSets(files []storeText) []string {
+	var faults []string
+	for _, file := range files {
+		for _, match := range tenantSetConfigCall.FindAllStringIndex(file.text, -1) {
+			if !tenantSetSites[file.name] {
+				faults = append(faults, fmt.Sprintf("%s line %d sets app.tenant in a transaction that it did not open for that tenant, not as its first statement: %s",
+					file.name, lineNumber(file.text, match[0]), lineOf(file.text, match[0])))
+			}
+		}
+	}
+	return faults
+}
+
+// firstStatementFaults checks that each begin of tenantSetSites sets the tenant as the first statement of its
+// transaction: in tenant.Begin, the first call on tx after BeginTx runs setTenantStatement, which is a set_config of
+// app.tenant with true; in the isolation suite, the first call on tx after BeginTx runs set_config('app.tenant', $1,
+// true).
+func firstStatementFaults(tree Tree) []string {
+	var faults []string
+	first := func(name, function, begin, want string) {
+		data, ok := tree.File(name)
+		if !ok {
+			faults = append(faults, fmt.Sprintf("the tree has no %s", name))
+			return
+		}
+		text := withoutLineComments(string(data))
+		start := regexp.MustCompile(`(?m)^\s*func\s+(?:\([^)]*\)\s*)?` + function + `\s*\(`).FindStringIndex(text)
+		if start == nil {
+			faults = append(faults, fmt.Sprintf("%s has no function %s", name, function))
+			return
+		}
+		body := text[start[1]:]
+		if next := enclosingFunction.FindStringIndex(body); next != nil {
+			body = body[:next[0]]
+		}
+		at := strings.Index(body, begin)
+		if at < 0 {
+			faults = append(faults, fmt.Sprintf("%s (%s) has no %s", name, function, begin))
+			return
+		}
+		call := ""
+		for _, found := range regexp.MustCompile(`\btx\.[A-Za-z]+\([^\n]*`).FindAllString(body[at:], -1) {
+			if !strings.HasPrefix(found, "tx.Rollback()") {
+				call = found
+				break
+			}
+		}
+		if !strings.HasPrefix(call, want) {
+			faults = append(faults, fmt.Sprintf("%s (%s): the first statement after %s is %q, not %s", name, function, begin, call, want))
+		}
+	}
+	first(runtimeModule+"/tenant/tx.go", "Begin", "db.BeginTx(ctx, opts)", "tx.QueryRowContext(ctx, setTenantStatement, t.id)")
+	first("internal/generator/tenancy/isolation.go", "isolationCase", "db.BeginTx(ctx, nil)", `tx.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', $1, true)", *tenant)`)
+	data, _ := tree.File(runtimeModule + "/tenant/tx.go")
+	if !strings.Contains(string(data), "const setTenantStatement = \"SELECT pg_catalog.set_config('app.tenant', $1, true)\"") {
+		faults = append(faults, "registry/runtime/tenant/tx.go: setTenantStatement is not SELECT pg_catalog.set_config('app.tenant', $1, true)")
+	}
+	data, _ = tree.File(runtimeModule + "/tenant/each.go")
+	if !regexp.MustCompile(`tx, err := Begin\(ctx, db, t, nil\)\s+if err != nil \{\s+return withContextErr\(ctx, err\)\s+\}\s+if err := fn\(ctx, querier\{tx: tx\}, t\)`).Match(data) {
+		faults = append(faults, "registry/runtime/tenant/each.go (runOne): the function of a tenant does not run in the transaction of Begin for that tenant")
+	}
+	return faults
+}
+
+var (
+	// tenantNew finds a call of the constructor of a Tenant, and tenantClaim and tenantRequested its two sources of a
+	// request (ST-SUP-RP04-LC01).
+	tenantNew       = regexp.MustCompile(`\b(?:tenant\.)?New\(\s*`)
+	tenantClaim     = regexp.MustCompile(`^(?:tenant\.)?Claim\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)`)
+	tenantRequested = regexp.MustCompile(`^(?:tenant\.)?Requested\(`)
+	// createPolicy finds each CREATE POLICY of the store code with its text up to the end of the statement.
+	createPolicy = regexp.MustCompile(`(?is)CREATE\s+POLICY\s+([^\s;]+)\s+ON\s+([^\s;]+)([^;]*)`)
+	// tenantPolicyForm is the USING of a tenant policy: the tenant column against the tenant setting, as SQL text or
+	// through the names of the code that writes it.
+	tenantPolicyForm = regexp.MustCompile(`(?i)tenant_id\s*=\s*(?:pg_catalog\.)?current_setting\(\s*'app\.tenant'|catalogfirst\.TenantForm|USING \(%s = %s\) WITH CHECK \(%s = %s\)`)
+	// relayPolicy is a policy of the outbox relay role on the outbox queue, for SELECT, UPDATE or DELETE.
+	relayPolicy = regexp.MustCompile(`(?is)^messages_relay_(select|update|delete)$`)
+)
+
+// tenantSourceFaults gives each call of the constructor of a Tenant whose source is not a verified one: outside
+// package tenant, Claim of an identity that the same function takes from authn.FromContext, or Requested with a
+// decision; in package tenant, the column of ScanRows, or Claim of the identity that the verifier of Middleware gave.
+func tenantSourceFaults(files []storeText) ([]string, int) {
+	var faults []string
+	calls := 0
+	for _, file := range files {
+		inTenant := strings.HasPrefix(file.name, runtimeModule+"/tenant/")
+		if !strings.HasSuffix(file.name, ".go") && !strings.HasSuffix(file.name, ".go.tmpl") {
+			continue
+		}
+		for _, match := range tenantNew.FindAllStringIndex(file.text, -1) {
+			prefix := file.text[max(0, match[0]-1):match[0]]
+			if prefix == "." && !strings.HasPrefix(file.text[match[0]-len("tenant."):match[0]], "tenant.") {
+				continue
+			}
+			if !inTenant && !strings.HasPrefix(file.text[match[0]:], "tenant.New(") {
+				continue
+			}
+			if txBeginDeclared.MatchString(lineOf(file.text, match[0])) {
+				continue
+			}
+			calls++
+			arg := file.text[match[1]:]
+			function := functionAt(file.text, match[0])
+			body := file.text[strings.LastIndex(file.text[:match[0]], "func "):match[0]]
+			switch claim := tenantClaim.FindStringSubmatch(arg); {
+			case claim != nil:
+				id := claim[1]
+				if !strings.Contains(body, id+", ok := authn.FromContext(") && !(inTenant && strings.Contains(body, id+", err := verify(r)")) {
+					faults = append(faults, fmt.Sprintf("%s (%s) builds a tenant from the claim of %s, which it does not take from a verified identity", file.name, function, id))
+				}
+			case tenantRequested.MatchString(arg):
+			case inTenant && strings.HasPrefix(arg, "c)"):
+			default:
+				faults = append(faults, fmt.Sprintf("%s (%s) builds a tenant from a source that is not a verified one: %s", file.name, function, lineOf(file.text, match[0])))
+			}
+		}
+	}
+	return faults, calls
+}
+
+// crossTenantPolicyFaults gives each policy of the store code that opens the rows of more than one tenant: a policy
+// whose USING is not the tenant form, other than the relay policies on stego_outbox.messages, the one statement
+// that spans tenants (ST-STD-TXN-R04); and the count of the relay policies.
+func crossTenantPolicyFaults(files []storeText) ([]string, int) {
+	var faults []string
+	relays := 0
+	for _, file := range files {
+		for _, read := range sqlReads(file, false) {
+			for _, match := range createPolicy.FindAllStringSubmatchIndex(read.text, -1) {
+				name, table, rest := read.text[match[2]:match[3]], read.text[match[4]:match[5]], read.text[match[6]:match[7]]
+				if tenantPolicyForm.MatchString(rest) {
+					continue
+				}
+				if relayPolicy.MatchString(name) && table == "stego_outbox.messages" && strings.Contains(rest, "{{relay}}") {
+					relays++
+					continue
+				}
+				faults = append(faults, fmt.Sprintf("%s: the policy %s on %s opens the rows of every tenant to one statement, and it is not the outbox relay claim", file.name, name, table))
+			}
+		}
+	}
+	return faults, relays
+}
