@@ -21,9 +21,9 @@
 {"id":"ST-EXT-EV01-ET","title":"fill.FillScaffolded","domain_event_id":"ST-EXT-EV01","delivery":"in process","file":"internal/fill/events.go"}
 {"id":"ST-EXT-EV02-ET","title":"fill.FillTestsPassed","domain_event_id":"ST-EXT-EV02","delivery":"in process","file":"internal/fill/events.go"}
 {"id":"ST-EXT-EV03-ET","title":"fill.FillSignedOff","domain_event_id":"ST-EXT-EV03","delivery":"in process","file":"internal/fill/events.go"}
-{"id":"ST-GEN-EV01-ET","title":"ServiceBuildApplied","domain_event_id":"ST-GEN-EV01","delivery":"outbox","file":"internal/compiler/events.go"}
-{"id":"ST-GEN-EV02-ET","title":"ApplyRecovered","domain_event_id":"ST-GEN-EV02","delivery":"in process","file":"internal/compiler/events.go"}
-{"id":"ST-GEN-EV03-ET","title":"PlanSaved","domain_event_id":"ST-GEN-EV03","delivery":"in process","file":"internal/compiler/events.go"}
+{"id":"ST-GEN-EV01-ET","title":"compiler.ServiceBuildApplied","domain_event_id":"ST-GEN-EV01","delivery":"outbox","file":"internal/compiler/events.go"}
+{"id":"ST-GEN-EV02-ET","title":"compiler.ApplyRecovered","domain_event_id":"ST-GEN-EV02","delivery":"in process","file":"internal/compiler/events.go"}
+{"id":"ST-GEN-EV03-ET","title":"compiler.PlanSaved","domain_event_id":"ST-GEN-EV03","delivery":"in process","file":"internal/compiler/events.go"}
 {"id":"ST-SUP-EV01-ET","title":"registry.ComponentAdded","domain_event_id":"ST-SUP-EV01","file":"internal/registry/events.go"}
 {"id":"ST-SUP-EV02-ET","title":"registry.ComponentVersionReleased","domain_event_id":"ST-SUP-EV02","file":"internal/registry/events.go"}
 {"id":"ST-SUP-EV03-ET","title":"registry.ActiveRegistryComposed","domain_event_id":"ST-SUP-EV03","file":"internal/registry/events.go"}
@@ -34,5 +34,5 @@
 {"id":"ST-SUP-EV08-ET","title":"registry.MixinAdded","domain_event_id":"ST-SUP-EV08","file":"internal/registry/events.go"}
 {"id":"ST-SUP-EV09-ET","title":"registry.PortDefined","domain_event_id":"ST-SUP-EV09","file":"internal/registry/events.go"}
 {"id":"ST-SUP-EV10-ET","title":"registry.SlotDeclared","domain_event_id":"ST-SUP-EV10","file":"internal/registry/events.go"}
-{"id":"ST-SUP-EV11-ET","title":"QualityEvidenceRecorded","domain_event_id":"ST-SUP-EV11","delivery":"in process","file":"internal/registry/events.go"}
-{"id":"ST-SUP-EV12-ET","title":"ComponentPromoted","domain_event_id":"ST-SUP-EV12","delivery":"in process","file":"internal/registry/events.go"}
+{"id":"ST-SUP-EV11-ET","title":"registry.QualityEvidenceRecorded","domain_event_id":"ST-SUP-EV11","delivery":"in process","file":"internal/registry/events.go"}
+{"id":"ST-SUP-EV12-ET","title":"registry.ComponentPromoted","domain_event_id":"ST-SUP-EV12","delivery":"in process","file":"internal/registry/events.go"}

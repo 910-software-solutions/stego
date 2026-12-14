@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -387,4 +388,84 @@ func (f *fixture) awaitLockWait() {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestAppendOnlyLedger(t *testing.T) {
+	t.Run("ST-STD-TXN-R13-T01 A transfer and its entries go in one balanced statement, posted rows never change, and a balance starts at the latest snapshot", func(t *testing.T) {
+		f := newFixture(t)
+		ledgers := f.rows(`SELECT DISTINCT ledger_id FROM accounts WHERE id = 'cw'`)
+		if len(ledgers) != 1 {
+			t.Fatalf("the account cw is in the ledgers %v, want one", ledgers)
+		}
+		ledgerID := ledgers[0]
+
+		// One statement that rejects an unbalanced set: the owner function itself refuses a set whose debits and
+		// credits differ, called straight as the runtime role, and writes nothing; a balanced transfer and its
+		// entries have one xmin and one cmin, so one statement wrote them.
+		err := f.try(f.runtime, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(f.ctx, `SELECT * FROM ledger_post($1, $2, 'k-raw', 'topup',
+ '[{"account": "st", "side": "debit", "amount": 500}, {"account": "cw", "side": "credit", "amount": 499}]'::jsonb, now())`, acme, ledgerID)
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "does not balance") {
+			t.Fatalf("an unbalanced set sent straight to ledger_post: %v, want the refusal of the statement", err)
+		}
+		f.nothingWritten("the unbalanced set")
+		original := f.post("k1", 500)
+		if got := f.rows(`SELECT DISTINCT xmin::text || '/' || cmin::text FROM (
+ SELECT xmin, cmin FROM transfers WHERE id = $1::uuid UNION ALL SELECT xmin, cmin FROM entries WHERE transfer_id = $1::uuid) r`, original.ID); len(got) != 1 {
+			t.Fatalf("the transfer and its entries have the xmin/cmin %v, want one statement", got)
+		}
+
+		// Posted rows never change: UPDATE and DELETE of a transfer or an entry are refused, also for the owner role.
+		before := f.transferRow(original.ID)
+		for _, statement := range []string{"UPDATE transfers SET amount = 7", "DELETE FROM transfers", "UPDATE entries SET amount = 7", "DELETE FROM entries"} {
+			if err := f.try(f.owner, func(tx *sql.Tx) error { _, err := tx.ExecContext(f.ctx, statement); return err }); err == nil || !strings.Contains(err.Error(), "rejects") {
+				t.Fatalf("%s as the owner role: %v, want the refusal of the guard trigger", statement, err)
+			}
+		}
+		// A correction is a new transfer that names the one it reverses; the original keeps its amount and entries.
+		reversal := f.mustWallet(func(w Port) (rtledgerTransfer, error) { return w.Reverse(f.ctx, original.ID, "undo") })
+		if reversal.ID == original.ID || reversal.Reverses != original.ID {
+			t.Fatalf("the correction is %s that reverses %q, want a new transfer that names %s", reversal.ID, reversal.Reverses, original.ID)
+		}
+		if after := f.transferRow(original.ID); after != before {
+			t.Fatalf("the original is %s after its correction, want %s", after, before)
+		}
+
+		// A pending transfer is posted or voided by a new row, and only once.
+		pending := f.pend("hold", 300)
+		pendingRow := f.transferRow(pending.ID)
+		settle := f.mustWallet(func(w Port) (rtledgerTransfer, error) { return w.PostPending(f.ctx, pending.ID, "settle", eur(300)) })
+		if settle.ID == pending.ID || settle.PendingID != pending.ID {
+			t.Fatalf("the post is %s with pending_id %q, want a new row that names %s", settle.ID, settle.PendingID, pending.ID)
+		}
+		if f.transferRow(pending.ID) != pendingRow {
+			t.Fatalf("the pending transfer changed its amount or entries when it was posted")
+		}
+		if _, err := f.wallet(func(w Port) (rtledgerTransfer, error) { return w.Void(f.ctx, pending.ID, "release") }); !errors.Is(err, rtledger.ErrAlreadyPosted) {
+			t.Fatalf("a void after the post: %v, want ErrAlreadyPosted", err)
+		}
+		if _, err := f.wallet(func(w Port) (rtledgerTransfer, error) { return w.PostPending(f.ctx, pending.ID, "settle-2", eur(300)) }); !errors.Is(err, rtledger.ErrAlreadyPosted) {
+			t.Fatalf("a second post: %v, want ErrAlreadyPosted", err)
+		}
+
+		// A balance is the latest snapshot plus the entries posted after it. cw holds 500 - 500 + 300 = 300. A
+		// snapshot of 1000 through the current transaction ID, which the superuser writes as fake data, makes
+		// the balance 1000: the entries before it no longer count. A post of 5 after it makes 1005.
+		if got := f.balance("cw"); got != 300 {
+			t.Fatalf("the balance of cw is %d, want 300", got)
+		}
+		if _, err := f.super.ExecContext(f.ctx, `INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
+ VALUES ($1, $2, 'cw', pg_snapshot_xmin(pg_current_snapshot()), 1000, 4, 1)`, acme, ledgerID); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.balance("cw"); got != 1000 {
+			t.Fatalf("the balance of cw after a snapshot of 1000 is %d, want 1000: it does not start at the snapshot", got)
+		}
+		f.post("k2", 5)
+		if got := f.balance("cw"); got != 1005 {
+			t.Fatalf("the balance of cw after a post of 5 is %d, want 1005: it does not add the entries after the snapshot", got)
+		}
+	})
 }

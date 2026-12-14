@@ -37,11 +37,19 @@ import (
 
 // deliveredPort is a relationships port of the relay that records the resources of the tuples it wrote, and a
 // decision port that allows a resource only when a tuple of it was written: a check sees a create only after the
-// relay delivered its tuples, as at SpiceDB.
+// relay delivered its tuples, as at SpiceDB. decisions counts the calls of its decision port.
 type deliveredPort struct {
 	mu        sync.Mutex
 	delivered map[string]bool
 	n         int
+	decisions int
+}
+
+// decided gives the number of calls of the decision port so far.
+func (d *deliveredPort) decided() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.decisions
 }
 
 func (d *deliveredPort) write(touches []authz.Tuple) (authz.Token, error) {
@@ -72,6 +80,7 @@ func (d *deliveredPort) Write(_ context.Context, touches []authz.Tuple, _ []auth
 func (d *deliveredPort) allowed(r authz.Resource) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.decisions++
 	return d.delivered[r.ID] || r.Type == "service"
 }
 
@@ -88,6 +97,9 @@ func (d *deliveredPort) EvaluateBatch(_ context.Context, b authz.BatchRequest) (
 }
 
 func (d *deliveredPort) Search(context.Context, authz.SearchRequest) (authz.SearchResult, error) {
+	d.mu.Lock()
+	d.decisions++
+	d.mu.Unlock()
 	return authz.SearchResult{}, authz.ErrNoSearch
 }
 

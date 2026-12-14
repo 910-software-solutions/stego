@@ -63,6 +63,10 @@ const maxRecordBytes = 8 << 20
 
 var componentDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// defaultDeclarationVersion is the declaration version of a record that states none: every record before the field
+// was built from version 1.
+const defaultDeclarationVersion = "1"
+
 // Pin is one component a service pins, with the version and the component digest it holds.
 type Pin struct {
 	Component string `json:"component"`
@@ -85,6 +89,9 @@ type Service struct {
 	Pins []Pin  `json:"pins"`
 	// Runtime is nil for a record of format version 2, which holds no archetype.
 	Runtime *Runtime `json:"runtime,omitempty"`
+	// DeclarationVersion is the declaration version the service was built from: the one its record states, or 1
+	// for a record that states none (ST-GEN-UC10-R04).
+	DeclarationVersion string `json:"declaration_version"`
 }
 
 // Unknown is one checkout without a readable record, with the reason. It is never left out of an answer.
@@ -116,6 +123,7 @@ type record struct {
 		Archetype *struct {
 			Runtime *Runtime `yaml:"runtime"`
 		} `yaml:"archetype"`
+		DeclarationVersion string `yaml:"declaration_version"`
 	} `yaml:"last_applied"`
 }
 
@@ -170,7 +178,10 @@ func readCheckout(checkout string) (Service, *Unknown) {
 	if r.LastApplied == nil || r.LastApplied.ServiceName == "" {
 		return unknown(r.FormatVersion, "its record names no service")
 	}
-	service := Service{Name: r.LastApplied.ServiceName, Path: checkout}
+	service := Service{Name: r.LastApplied.ServiceName, Path: checkout, DeclarationVersion: r.LastApplied.DeclarationVersion}
+	if service.DeclarationVersion == "" {
+		service.DeclarationVersion = defaultDeclarationVersion
+	}
 	for name, component := range r.LastApplied.Components {
 		if !componentDigest.MatchString(component.SHA) {
 			return unknown(r.FormatVersion, "its record gives component %s no component digest of 64 lower-case hexadecimal digits", name)

@@ -165,3 +165,33 @@ func TestLedgerNotMounted(t *testing.T) {
 		}
 	})
 }
+
+// TestMoneyStandard proves the parts of ST-STD-TXN-R12 that the scan of ST-STD-TXN-R12-T01 cannot see: checking
+// refuses a money amount that is not integer minor units, a currency that is not ISO 4217, and a ledger that does
+// not hold one currency, each with a fault that names the field.
+func TestMoneyStandard(t *testing.T) {
+	t.Parallel()
+	const ledger = "entities[1].ledger"
+	const customerWallet = ledger + ".accounts[0]"
+	const price = "entities[0].fields[2]"
+
+	t.Run("ST-STD-TXN-R12-T03 Checking refuses a float amount, a currency that is not ISO 4217 and a ledger of more than one currency", func(t *testing.T) {
+		// A money amount is integer minor units: a money field of a float type, and a minimum balance with a
+		// fraction, are refused.
+		for _, kind := range []string{"float", "double"} {
+			refusedNaming(t, td04Changed(t, todoPrice("{name: price, type: "+kind+", currency: EUR}")...), price+".type", `"Todo"`, `"price"`)
+		}
+		refusedNaming(t, td04Changed(t, "{amount: 0, currency: EUR}", "{amount: 10.5, currency: EUR}"), customerWallet+".min_balance.amount", `"customer_wallet"`, `"10.5"`)
+		// A money amount has an ISO 4217 currency: a money field and a ledger with another code are refused.
+		refusedNaming(t, td04Changed(t, todoPrice("{name: price, type: money, currency: EURO}")...), price+".currency", `"Todo"`, `"price"`, `"EURO"`)
+		refusedNaming(t, td04Changed(t, "      currency: EUR\n", "      currency: eur\n"), ledger+".currency", `"Wallet"`, `"eur"`)
+		// A ledger holds one currency: two currencies, and an account limit in another currency, are refused, so a
+		// cross-currency move cannot be one transfer of the ledger.
+		refusedNaming(t, td04Changed(t, "      currency: EUR\n", "      currency: [EUR, USD]\n"), ledger+".currency", `"Wallet"`, "EUR and USD")
+		refusedNaming(t, td04Changed(t, "{amount: 0, currency: EUR}", "{amount: 0, currency: USD}"), customerWallet+".min_balance.currency", `"customer_wallet"`, `"USD"`)
+		// The same declaration with integer minor units in EUR has no money fault.
+		if run := stegoIn(t, td02Project(t, td04Changed(t, todoPrice("{name: price, type: money, currency: EUR}")...)), nil, "validate"); strings.Contains(run.stdout+run.stderr, `"price"`) {
+			t.Fatalf("checking refused the money field price in EUR:\n%s%s", run.stdout, run.stderr)
+		}
+	})
+}

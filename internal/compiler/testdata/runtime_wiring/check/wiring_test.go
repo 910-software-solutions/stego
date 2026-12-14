@@ -35,7 +35,7 @@ import (
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	pgdriver "github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
@@ -165,7 +165,7 @@ func runDDL(db *sql.DB, statements ...string) error {
 			}
 			return tx.Commit()
 		}()
-		var pgErr *pgconn.PgError
+		var pgErr *pgdriver.PgError
 		if err == nil || !errors.As(err, &pgErr) || (pgErr.Code != "55P03" && pgErr.Code != "40P01") || time.Now().After(deadline) {
 			return err
 		}

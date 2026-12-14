@@ -46,8 +46,8 @@
 {"id":"ST-DLV-EN03-DM","title":"delivery.Pipeline","entity_id":"ST-DLV-EN03","file":"internal/delivery/pipeline.go"}
 {"id":"ST-DLV-EN04-DM","title":"delivery.Base","entity_id":"ST-DLV-EN04","file":"internal/delivery/base.go"}
 {"id":"ST-DLV-EN05-DM","title":"delivery.Application","entity_id":"ST-DLV-EN05","file":"internal/delivery/argocd.go"}
-{"id":"ST-DLV-EN06-DM","title":"delivery.Candidate","entity_id":"ST-DLV-EN06","file":"internal/delivery/check.go"}
-{"id":"ST-DLV-EN07-DM","title":"delivery.CheckResult","entity_id":"ST-DLV-EN07","file":"internal/delivery/check.go"}
+{"id":"ST-DLV-EN06-DM","title":"candidate.Candidate","entity_id":"ST-DLV-EN06","file":"internal/delivery/candidate/check.go"}
+{"id":"ST-DLV-EN07-DM","title":"candidate.CheckResult","entity_id":"ST-DLV-EN07","file":"internal/delivery/candidate/check.go"}
 {"id":"ST-DLV-EN08-DM","title":"delivery.AcceptedVariable","entity_id":"ST-DLV-EN08","file":"internal/delivery/variables.go"}
 {"id":"ST-EXT-EN01-DM","title":"fill.Fill","entity_id":"ST-EXT-EN01","file":"internal/fill/fill.go"}
 {"id":"ST-EXT-EN02-DM","title":"fill.FillEvidence","entity_id":"ST-EXT-EN02","file":"internal/fill/fill_evidence.go"}

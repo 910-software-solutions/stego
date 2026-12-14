@@ -401,7 +401,7 @@ type SealJob struct {
 }
 
 // NewSealJob makes the seal job of the columns over each tenant of the tenant list of schema, retired too, on db, a pool of the
-// runtime role that tenant.Open returned, with the key ring, under the lease of each change for the holder.
+// runtime role that pgconn.Open returned, with the key ring, under the lease of each change for the holder.
 func NewSealJob(db *sql.DB, schema string, ring *sealed.Ring, columns []SealColumn, holder string, settings lease.Settings) (*SealJob, error) {
 	switch {
 	case db == nil || ring == nil:

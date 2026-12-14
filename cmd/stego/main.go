@@ -45,6 +45,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesservice"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesworkload"
 	"github.com/910-software-solutions/stego/internal/generator/ledger"
+	"github.com/910-software-solutions/stego/internal/generator/namespaceallocation"
 	"github.com/910-software-solutions/stego/internal/generator/oidcauth"
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/generator/outbox"
@@ -101,6 +102,8 @@ func main() {
 		err = runDependencies(os.Args[2:])
 	case "validate":
 		err = runValidate(os.Args[2:])
+	case "fix":
+		err = runFix(os.Args[2:])
 	case "drift":
 		err = runDrift(os.Args[2:])
 	case "compat":
@@ -163,6 +166,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Validation:")
 	fmt.Fprintln(os.Stderr, "  validate        Check service.yaml against registry")
+	fmt.Fprintln(os.Stderr, "  fix             Rewrite service.yaml to the next declaration version")
 	fmt.Fprintln(os.Stderr, "  compat          Check service.yaml against the version that runs now")
 	fmt.Fprintln(os.Stderr, "  test            Run all fill tests and record their evidence")
 	fmt.Fprintln(os.Stderr, "  fill sign       Sign a fill's evidence with your key")
@@ -518,6 +522,9 @@ func runPlan(args []string) error {
 	if err := checkPinStanding(input, plan, os.Stdout); err != nil {
 		return err
 	}
+	if err := checkDeclarationStanding(input, plan, os.Stdout); err != nil {
+		return err
+	}
 	if err := checkAddedKeys(input, *baseRef, os.Stdout); err != nil {
 		return err
 	}
@@ -721,6 +728,9 @@ func applyPlanned(gate baseGate, replaceHandEdits, savedPlan bool) (started bool
 	}
 
 	if err := checkPinStanding(input, plan, os.Stdout); err != nil {
+		return false, err
+	}
+	if err := checkDeclarationStanding(input, plan, os.Stdout); err != nil {
 		return false, err
 	}
 	// A changed body of a released migration is refused before anything is written (ST-GEN-INV38).
@@ -1119,8 +1129,12 @@ func runRegistry(args []string) error {
 		return runRegistryDefinePort(args[1:], os.Stdout, os.Stderr)
 	case "evidence":
 		return runRegistryEvidence(args[1:], os.Stdout, os.Stderr, time.Now())
+	case "introduce":
+		return runRegistryIntroduce(args[1:], os.Stdout, os.Stderr, time.Now())
 	case "graduate":
 		return runRegistryGraduate(args[1:], os.Stdout, os.Stderr)
+	case "retire":
+		return runRegistryRetire(args[1:], os.Stdout, os.Stderr)
 	case "promote":
 		return runRegistryPromote(args[1:], os.Stdout, os.Stderr, time.Now())
 	case "--help", "-h":
@@ -1145,7 +1159,9 @@ func printRegistryUsage() {
 	fmt.Fprintln(os.Stderr, "  release    Check a component of a registry checkout and record its new version")
 	fmt.Fprintln(os.Stderr, "  define-port  Check a port folder and define the port in a registry checkout")
 	fmt.Fprintln(os.Stderr, "  evidence   Record quality evidence of a component at its current digest")
+	fmt.Fprintln(os.Stderr, "  introduce  Add an experimental component at alpha or beta, with its sunset, outcome, references and promise list")
 	fmt.Fprintln(os.Stderr, "  graduate   Move a component one stage up, to ga only with the quality bar")
+	fmt.Fprintln(os.Stderr, "  retire     Remove an alpha or beta component from a registry checkout and name the services that use it")
 	fmt.Fprintln(os.Stderr, "  promote    Copy a local component into a common registry checkout at alpha, for review")
 }
 
@@ -1572,7 +1588,8 @@ func productGenerators() map[string]gen.Generator {
 		"kubernetes-workload":   &kubernetesworkload.Generator{},
 		"runtime-configuration": &runtimeconfig.Generator{},
 		"keycloak-provider":     &keycloakprovider.Generator{},
-		"kubernetes-service":    &kubernetesservice.Generator{},
+		"kubernetes-service":    &kubernetesservice.Generator{Allocation: namespaceallocation.Extension{}},
+		"namespace-allocation":  &namespaceallocation.Generator{},
 		"postgres-client":       &postgresclient.Generator{},
 		"controller":            &controller.Generator{},
 		"grpc-application":      &grpcapplication.Generator{},

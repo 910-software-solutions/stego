@@ -54,6 +54,7 @@
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_unix.go"}
 {"record_id":"ST-GEN-INV29-RL","file":"internal/compiler/lock_windows.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/build_target.go"}
+{"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/declaration_version.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
@@ -98,6 +99,7 @@
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/testdata/fills/watch-orders/fill.go"}
 {"record_id":"ST-SUP-RC36-G01","file":"internal/generator/httpsdestination/destinations.go.tmpl"}
 {"record_id":"ST-SUP-RC36-G01","file":"internal/generator/httpsdestination/partnertest.go.tmpl"}
+{"record_id":"ST-SUP-REPO01","file":"internal/registry/accepted_versions.go"}
 {"record_id":"ST-SUP-REPO01","file":"internal/registry/snapshot.go"}
 {"record_id":"ST-SUP-TOOL05","file":"internal/generator/browserdom/testdata/browser.test.js"}
 {"record_id":"ST-SUP-TOOL08","file":"internal/generator/browserdom/testdata/monaco-adapter.test.cjs"}

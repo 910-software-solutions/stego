@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestTenantTransaction(t *testing.T) {
@@ -157,127 +155,6 @@ func TestTenantTransaction(t *testing.T) {
 			t.Fatalf("items holds %d rows (%v) after the refused commit, want none", rows, err)
 		}
 	})
-
-	t.Run("ST-SUP-RP04-LC03-T04 A connection that comes back with a tenant set is closed", func(t *testing.T) {
-		env := newPG(t)
-		ctx := context.Background()
-		db, err := Open(ctx, Config{InsecureLoopback: true, DSN: env.dsn(env.runtime)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		db.SetMaxOpenConns(1)
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var before int
-		if err := conn.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&before); err != nil {
-			t.Fatal(err)
-		}
-		// The connection holds a session advisory lock, which goes only when its server process ends, so the test
-		// can wait for the end of that process on the lock with no poll.
-		const gone = 7340032
-		if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", gone); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := conn.ExecContext(ctx, "SELECT set_config('app.tenant', 'tenant-a', false)"); err != nil {
-			t.Fatal(err)
-		}
-		_ = conn.Close() // the connection goes back to the pool with app.tenant set
-		tx, err := Begin(ctx, db, mustTenant(t, "tenant-b"), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var during int
-		if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&during); err != nil {
-			t.Fatal(err)
-		}
-		if err := Commit(ctx, tx, mustTenant(t, "tenant-b")); err != nil {
-			t.Fatal(err)
-		}
-		if during == before {
-			t.Fatalf("the next transaction ran on the connection %d, which came back with app.tenant set", before)
-		}
-		var after int
-		var value sql.NullString
-		if err := db.QueryRowContext(ctx, "SELECT pg_backend_pid(), current_setting('app.tenant', true)").Scan(&after, &value); err != nil {
-			t.Fatal(err)
-		}
-		if value.String != "" {
-			t.Fatalf("the open connection %d holds app.tenant = %q outside a transaction", after, value.String)
-		}
-		// The pool holds one connection, the one of the next transaction: the pool closed the connection that came
-		// back with app.tenant set. Only then does the test wait for its server process to end, so a connection that
-		// the pool keeps fails here and does not hang the wait below.
-		if open := db.Stats().OpenConnections; open != 1 {
-			t.Fatalf("the pool holds %d connections, want 1: the connection %d is not closed", open, before)
-		}
-		// The lock is free only when the server process of the closed connection ends: that proves the close. The
-		// test reads no pg_stat_activity after it, as the server clears that row only after it frees the session
-		// locks (review of PR #391, M1).
-		if _, err := env.db.ExecContext(ctx, "SELECT pg_advisory_lock($1)", gone); err != nil {
-			t.Fatal(err)
-		}
-	})
-}
-
-func TestTenantPoolerGuard(t *testing.T) {
-	t.Run("ST-SUP-RP04-LC04-T01 The pooler guard refuses a session-scoped option, startup parameter or statement", func(t *testing.T) {
-		const dsn = "postgres://runtime@127.0.0.1:5432/service?sslmode=disable"
-		if err := Guard(Config{InsecureLoopback: true, DSN: dsn}); err != nil {
-			t.Fatalf("the guard refused a clean configuration: %v", err)
-		}
-		for name, cfg := range map[string]Config{
-			"connection option": {DSN: dsn + "&options=-c%20app.tenant%3DA"},
-			"startup parameter": {DSN: dsn, Params: map[string]string{"app.tenant": "A"}},
-			"after-connect SET": {DSN: dsn, AfterConnect: []string{"SET app.tenant = 'A'"}},
-		} {
-			err := Guard(cfg)
-			if err == nil {
-				t.Errorf("the guard accepted the %s", name)
-				continue
-			}
-			if !strings.Contains(err.Error(), "app.tenant") {
-				t.Errorf("the refusal of the %s does not name the setting: %v", name, err)
-			}
-		}
-		for _, statement := range []string{
-			"SET SESSION app.tenant TO 'A'",
-			"SELECT set_config('app.tenant', 'A', false)",
-			"RESET app.tenant",
-			"/* comment */ SET app.tenant = 'A'",
-			"SELECT 1; SET app.tenant = 'A'",
-			"DO $$ BEGIN PERFORM set_config('app.tenant', 'A', false); END $$",
-			"ALTER ROLE CURRENT_USER SET app.tenant = 'A'",
-			"SET \"app\".\"tenant\" = 'A'",
-		} {
-			if err := Guard(Config{InsecureLoopback: true, DSN: dsn, AfterConnect: []string{statement}}); err == nil ||
-				!strings.Contains(err.Error(), "after-connect statement") {
-				t.Errorf("the guard did not refuse the after-connect statement %q: %v", statement, err)
-			}
-		}
-	})
-
-	t.Run("ST-SUP-RP04-LC04-T02 The pooler guard checks that the first connection carries no tenant outside a transaction", func(t *testing.T) {
-		env := newPG(t)
-		ctx := context.Background()
-		defaulted := env.role(t, "defaulted", "")
-		adminExec(t, env.admin, "ALTER ROLE "+defaulted+" SET app.tenant = 'tenant-a'")
-		db, err := Open(ctx, Config{InsecureLoopback: true, DSN: env.dsn(defaulted)})
-		if err == nil {
-			_ = db.Close()
-			t.Fatal("the guard accepted a connection whose role default sets app.tenant")
-		}
-		if !strings.Contains(err.Error(), "app.tenant") {
-			t.Errorf("the refusal does not name the setting: %v", err)
-		}
-		clean, err := Open(ctx, Config{InsecureLoopback: true, DSN: env.dsn(env.runtime)})
-		if err != nil {
-			t.Fatalf("the guard refused a clean connection: %v", err)
-		}
-		_ = clean.Close()
-	})
 }
 
 // sessionSetting reports whether statement starts with a session-scoped SET or RESET or calls set_config with
@@ -385,72 +262,8 @@ func TestUnavailable(t *testing.T) {
 	})
 }
 
-func TestUnavailableAtConnect(t *testing.T) {
-	t.Run("ST-SUP-RP10-LC43-T05 A database that takes no new connection is unavailable, and the same state of a statement is not", func(t *testing.T) {
-		env := newPG(t)
-		ctx := context.Background()
-		// The server is up and the database takes no new connection (walkthrough 26, U-503): SQLSTATE 55000 at
-		// connect. A fresh pool has no open connection, so Begin connects and meets the refusal.
-		adminExec(t, env.admin, "ALTER DATABASE "+env.name+" ALLOW_CONNECTIONS false")
-		t.Cleanup(func() { adminExec(t, env.admin, "ALTER DATABASE "+env.name+" ALLOW_CONNECTIONS true") })
-		closed, err := sql.Open("pgx", env.dsn(env.runtime))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = closed.Close() })
-		_, err = Begin(ctx, closed, mustTenant(t, "tenant-a"), nil)
-		var coded interface{ SQLState() string }
-		if err == nil || !errors.As(err, &coded) || coded.SQLState() != "55000" {
-			t.Fatalf("Begin on a database that takes no connection gave %v, want SQLSTATE 55000", err)
-		}
-		if !Unavailable(err) {
-			t.Fatalf("Begin on a database that takes no connection gave %v, which Unavailable does not report", err)
-		}
-		adminExec(t, env.admin, "ALTER DATABASE "+env.name+" ALLOW_CONNECTIONS true")
-		// The same SQLSTATE of a statement on a live connection (currval before nextval) is an error of the
-		// statement, not of the server: not unavailable.
-		adminExec(t, env.ownerDB, "CREATE SEQUENCE IF NOT EXISTS t05_seq", "GRANT USAGE ON SEQUENCE t05_seq TO "+env.runtime)
-		tx, err := Begin(ctx, env.runtimeDB, mustTenant(t, "tenant-a"), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = tx.ExecContext(ctx, "SELECT currval('t05_seq')")
-		_ = tx.Rollback()
-		if err == nil || !errors.As(err, &coded) || coded.SQLState() != "55000" || Unavailable(err) {
-			t.Fatalf("currval before nextval gave %v (unavailable %v), want SQLSTATE 55000 that is not unavailable", err, Unavailable(err))
-		}
-		for code, want := range map[string]bool{"57P05": true, "53000": true, "53100": true, "53200": true, "55000": false, "55P03": false} {
-			if got := Unavailable(fmt.Errorf("wrapped: %w", sqlStateError(code))); got != want {
-				t.Fatalf("SQLSTATE %s of a statement is unavailable %v, want %v", code, got, want)
-			}
-		}
-	})
-}
-
 // sqlStateError is an error with a SQLSTATE, as a driver gives one.
 type sqlStateError string
 
 func (e sqlStateError) Error() string    { return "sqlstate " + string(e) }
 func (e sqlStateError) SQLState() string { return string(e) }
-
-func TestConnectionStringError(t *testing.T) {
-	t.Run("ST-SUP-RP04-LC09-T03 A connection string that does not parse is refused with an error that holds no part of it", func(t *testing.T) {
-		ctx := context.Background()
-		for _, dsn := range []string{
-			"postgres://app:s3cret-pw@db.example:port/app?sslmode=verify-full",
-			"postgres://app:s3cret-pw@db.example/app?sslmode=verify-full&connect_timeout=x",
-			"host=db.example user=app password=s3cret-pw sslmode=verify-full port=x",
-			"postgres://app:s3cret-pw%zz@db.example/app",
-		} {
-			_, openErr := Open(ctx, Config{DSN: dsn})
-			_, ownerErr := OpenOwner(ctx, MigrationJob, Config{DSN: dsn})
-			for _, err := range []error{openErr, ownerErr, Guard(Config{DSN: dsn})} {
-				var parse *pgconn.ParseConfigError
-				if !errors.Is(err, errDSN) || errors.As(err, &parse) || errors.Unwrap(err) != nil ||
-					strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "db.example") {
-					t.Errorf("the connection string %d gave %v, want the error of a connection string that does not parse and no part of it", len(dsn), err)
-				}
-			}
-		}
-	})
-}

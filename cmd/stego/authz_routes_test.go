@@ -251,3 +251,75 @@ func TestEmittedRouterRoutes(t *testing.T) {
 		})
 	})
 }
+
+// TestAuthorizationCoverageStandard is the proof at generation of ST-STD-TXN-R18: checking refuses an entity or an
+// operation that authorization leaves out, naming each, and the emitted router registers its routes only from the
+// operation-to-permission table, where the revocation status route is the one entry whose decision is the writer.
+// ST-STD-TXN-R18-T02 holds that decision at runtime.
+func TestAuthorizationCoverageStandard(t *testing.T) {
+	t.Run("ST-STD-TXN-R18-T01 Checking refuses an entity or an operation left out of authorization, naming each, and the router registers only the routes of the permission table", func(t *testing.T) {
+		schema := routeSchema("")
+		for _, c := range []struct {
+			name, old, new string
+			names          []string
+		}{
+			{"an entity with no resource type", "    resource_type: document\n", "", []string{"Document", "resource type"}},
+			{"an operation with no permission", ", update: edit,", ",", []string{"documents", "update", "names no permission"}},
+			{"a public operation with no reason", "    public_reasons: {create: a new document has no resource to decide on before it exists}\n", "", []string{"documents", "create", "no reason"}},
+		} {
+			if !strings.Contains(routeDeclaration, c.old) {
+				t.Fatalf("%s: the declaration does not hold %q", c.name, c.old)
+			}
+			generatingProject(t, strings.Replace(routeDeclaration, c.old, c.new, 1))
+			writeProjectFile(t, "authz/schema.zed", schema)
+			printed, err := capture(t, runValidate)
+			if err == nil {
+				t.Fatalf("%s: stego validate accepted it:\n%s", c.name, printed)
+			}
+			if !strings.Contains(printed, "authorization-coverage") {
+				t.Errorf("%s: stego validate refused it with no authorization-coverage fault:\n%s", c.name, printed)
+			}
+			for _, name := range c.names {
+				if !strings.Contains(printed, name) {
+					t.Errorf("%s: the refusal does not name %q:\n%s", c.name, name, printed)
+				}
+			}
+		}
+
+		// The covered declaration: each operation of the collection has a table entry with a permission, or public
+		// with its reason; the revocation status route is the one entry with the decision Writer, no permission and
+		// not public; and the router registers exactly the routes of the table, with no default or fallback route.
+		out := routeService(t, schema)
+		var revocation []map[string]string
+		operations := map[string]bool{}
+		for _, e := range operationEntries(t, out) {
+			switch {
+			case e["Collection"] != "":
+				operations[e["Operation"]] = true
+				if e["Permission"] == "" && e["Reason"] == "" {
+					t.Errorf("the table entry %v decides neither a permission nor public with a reason", e)
+				}
+			case e["Route"] == "GET /authz/revocations/{id}":
+				revocation = append(revocation, e)
+			}
+		}
+		for _, op := range []string{"create", "read", "update", "delete", "list"} {
+			if !operations[op] {
+				t.Errorf("the table has no entry of the operation %s of documents", op)
+			}
+		}
+		if len(revocation) != 1 || revocation[0]["Permission"] != "" {
+			t.Errorf("the table holds the revocation status entries %v, want one with no permission", revocation)
+		}
+		table, err := os.ReadFile(filepath.Join(out, "internal", "authz", "authz.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(table), `{Operation: "revocation-status", Route: "GET /authz/revocations/{id}", Writer: true},`) {
+			t.Errorf("the revocation status entry of the table does not carry the decision Writer:\n%s", table)
+		}
+		if routes := checkRouter(t, out); !slices.Contains(routes, "GET /authz/revocations/{id}") {
+			t.Errorf("the router does not register the revocation status route from the table: %q", routes)
+		}
+	})
+}

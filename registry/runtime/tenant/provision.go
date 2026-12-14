@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // ErrProvisioned is the error of Provision for a tenant that the tenant list already holds, retired or not.
@@ -83,7 +81,7 @@ func quoteName(kind, name string) (string, error) {
 	if strings.ContainsRune(name, 0) {
 		return "", fmt.Errorf("tenant: the %s holds a NUL character", kind)
 	}
-	return pgx.Identifier{name}.Sanitize(), nil
+	return quoteIdent(name), nil
 }
 
 // Migration returns the SQL text that creates the tenant list stego_tenants and its two write functions in schema,

@@ -1,9 +1,9 @@
 kind: component
 name: kubernetes-service
-# Version 1.32.0: Ensure counts a namespace as existing when its create by this call finds it there, or when a binding
-# of an earlier call is there. Before, a concurrent call for the same name that read the namespace as absent wrote a
-# removed binding again and returned no ErrPending (security review sec-45, L1).
-version: 1.32.0
+# Version 2.0.0: namespace allocation is its own component, namespace-allocation (ST-SUP-RC26). The settings
+# allocation_roles and allocation_profiles and the worker setting namespace_allocator move to it, and the base emits
+# no admission policy, no allocation quota and no allocator for a service that does not declare it (ST-SUP-RC15-OC38).
+version: 2.0.0
 stage: ga
 output_namespace: deploy
 config:
@@ -35,107 +35,6 @@ config:
         type: list
         optional: true
         items: {type: string}
-  allocation_roles:
-    type: list
-    optional: true
-    items:
-      name: {type: string}
-      scope: {type: string, enum: [namespace, cluster]}
-      rules:
-        type: list
-        items:
-          api_group: {type: string}
-          resources:
-            type: list
-            items: {type: string}
-          verbs:
-            type: list
-            items: {type: string, enum: [get, list, watch, create, update, patch, delete]}
-          resource_names:
-            type: list
-            optional: true
-            items: {type: string}
-  allocation_profiles:
-    type: list
-    optional: true
-    items:
-      name: {type: string}
-      namespace_prefix: {type: string}
-      suffix_length: {type: int}
-      owner_label: {type: string}
-      manager: {type: string}
-      service_accounts:
-        type: list
-        optional: true
-        items: {type: string}
-      pod_security: {type: string, enum: [restricted, isolated-runtime], optional: true}
-      pod_network_provider: {type: string, enum: [openshift-ovn-node-identity], optional: true}
-      pod_annotations:
-        type: list
-        optional: true
-        items: {type: string}
-      pod_capability_grants:
-        type: list
-        optional: true
-        items:
-          name: {type: string}
-          image: {type: string}
-          capabilities:
-            type: list
-            items: {type: string}
-      pod_validations:
-        type: list
-        optional: true
-        items:
-          expression: {type: string}
-          message: {type: string}
-      pod_runtime_class: {type: string, optional: true}
-      pod_service_account: {type: string, optional: true}
-      network_isolation: {type: bool, optional: true}
-      network_endpoints:
-        type: list
-        optional: true
-        items: {type: string}
-      network_peers:
-        type: list
-        optional: true
-        items:
-          direction: {type: string, enum: [ingress, egress]}
-          namespace: {type: string, enum: [control, allocated, external, profile]}
-          external_namespace: {type: string, optional: true}
-          peer_profile: {type: string, optional: true}
-          pod_label: {type: string, optional: true}
-          pod_value: {type: string, optional: true}
-          pod_exists_label: {type: string, optional: true}
-          port: {type: int}
-          protocol: {type: string, enum: [TCP, UDP]}
-      identity_config_map: {type: string, optional: true}
-      identity_labels:
-        type: list
-        optional: true
-        items:
-          field: {type: string}
-          key: {type: string}
-      identity_annotations:
-        type: list
-        optional: true
-        items:
-          field: {type: string}
-          key: {type: string}
-      quota:
-        type: list
-        items:
-          resource: {type: string}
-          value: {type: string}
-      bindings:
-        type: list
-        items:
-          role: {type: string, optional: true}
-          external_role: {type: string, optional: true}
-          service_account: {type: string}
-          namespace: {type: string, enum: [control, allocated, external, profile]}
-          external_namespace: {type: string, optional: true}
-          subject_profile: {type: string, optional: true}
   source_directories:
     type: list
     items: {type: string}
@@ -165,7 +64,6 @@ config:
       name: {type: string}
       package: {type: string}
       function: {type: string}
-      namespace_allocator: {type: bool, optional: true}
       kubernetes_api: {type: bool, optional: true}
       kubernetes_permissions:
         type: list
@@ -264,10 +162,4 @@ architecture:
     health-endpoint: outbound
     kubernetes-service-deployment: inbound
 
-environment:
-  - name: STEGO_ALLOCATION_NETWORK_ENDPOINTS
-    type: string
-    required: false
-    description: "A JSON object that gives the IP address and port list of each declared network endpoint. The allocator refuses to start when a declared endpoint has no value."
-    secret: false
-    example: "{\"registry\":[\"10.0.0.5:443\"]}"
+environment: []

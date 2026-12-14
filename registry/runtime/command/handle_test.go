@@ -28,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -86,8 +87,8 @@ type env struct {
 	t        *testing.T
 	ctx      context.Context
 	admin    *sql.DB // the superuser on the test database
-	pool     *sql.DB // the main pool, from tenant.Open
-	auditDB  *sql.DB // the audit connections, from tenant.Open
+	pool     *sql.DB // the main pool, from pgconn.Open
+	auditDB  *sql.DB // the audit connections, from pgconn.Open
 	workerDB *sql.DB // the outbox worker role
 	dsn      func(role string) string
 	roles    [3]string // runtime, worker, relay
@@ -272,10 +273,10 @@ func newEnv(t *testing.T, options ...envOption) *env {
 	return e
 }
 
-// openPool opens a pool of the runtime role with tenant.Open.
+// openPool opens a pool of the runtime role with pgconn.Open.
 func (e *env) openPool(dsn string) *sql.DB {
 	e.t.Helper()
-	db, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: dsn})
+	db, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: dsn})
 	if err != nil {
 		e.t.Fatal(err)
 	}

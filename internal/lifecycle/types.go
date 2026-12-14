@@ -17,7 +17,14 @@ const (
 	ComponentPackage = "component"
 	// RuntimePackage is the runtime library, pinned by its tagged version.
 	RuntimePackage = "runtime"
+	// DeclarationPackage is the format of the service declaration, pinned by the declaration version a
+	// declaration states (ST-GEN-UC10, ST-DIS-TM17).
+	DeclarationPackage = "declaration"
 )
+
+// DeclarationName is the package name of an advisory about a declaration version: a declaration version is a
+// subject with this name and the version as its digest.
+const DeclarationName = "stego-declaration"
 
 // Subject is the identity of one lifecycle: the kind of package, the component name or the runtime library's
 // module path, and the component digest or the runtime version.
@@ -35,6 +42,7 @@ func (s Subject) String() string {
 var (
 	componentDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	runtimeVersion  = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	declVersion     = regexp.MustCompile(`^[1-9][0-9]{0,5}$`)
 	packageName     = regexp.MustCompile(`^[a-z0-9][a-z0-9./_-]*$`)
 )
 
@@ -62,8 +70,15 @@ func (s Subject) check(role string) error {
 		if !runtimeVersion.MatchString(s.Digest) {
 			return fmt.Errorf("%s: %q is not a tagged runtime version such as v1.2.3", role, s.Digest)
 		}
+	case DeclarationPackage:
+		if s.Name != DeclarationName {
+			return fmt.Errorf("%s: a declaration version is named %s, not %q", role, DeclarationName, s.Name)
+		}
+		if !declVersion.MatchString(s.Digest) {
+			return fmt.Errorf("%s: %q is not a declaration version, a whole number from 1", role, s.Digest)
+		}
 	default:
-		return fmt.Errorf("%s: the kind %q is neither %s nor %s", role, s.Kind, ComponentPackage, RuntimePackage)
+		return fmt.Errorf("%s: the kind %q is neither %s, %s nor %s", role, s.Kind, ComponentPackage, RuntimePackage, DeclarationPackage)
 	}
 	return nil
 }

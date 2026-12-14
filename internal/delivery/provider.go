@@ -6,11 +6,8 @@ import "fmt"
 // (ST-INT01) or Konflux (ST-INT02), and nothing else (ST-VO51-C01).
 type Provider string
 
-// The CI providers of ST-VO51.
-const (
-	GitHubActions = "github-actions"
-	Konflux       = "konflux"
-)
+// The hosted CI provider of ST-VO51; Konflux is in konflux.go.
+const GitHubActions = "github-actions"
 
 // ParseProvider reads a CI provider and refuses any text that is not exactly github-actions or konflux, with a
 // reason that names the value and the two providers (ST-VO51-C01).

@@ -24,3 +24,15 @@ func ParseStage(value string) (Stage, error) {
 	}
 	return "", fmt.Errorf("maturity stage %q is not valid; it must be %s, %s or %s", value, StageAlpha, StageBeta, StageGA)
 }
+
+// Successor gives the stage that comes after the stage on the maturity ladder: beta after alpha, ga after beta. It
+// gives "" for ga, the last stage, and for a value that is not a stage.
+func (s Stage) Successor() Stage {
+	switch s {
+	case StageAlpha:
+		return StageBeta
+	case StageBeta:
+		return StageGA
+	}
+	return ""
+}

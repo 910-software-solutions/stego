@@ -184,7 +184,7 @@ func TestNew(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = svc.Close() })
 		if !tenant.Opened(svc.pool) || !tenant.Opened(svc.auditDB) || svc.pool == svc.auditDB || calls != 1 {
-			t.Fatalf("New opened its pools %v %v from %d adapter configurations, want two pools of tenant.Open from one", tenant.Opened(svc.pool), tenant.Opened(svc.auditDB), calls)
+			t.Fatalf("New opened its pools %v %v from %d adapter configurations, want two pools of pgconn.Open from one", tenant.Opened(svc.pool), tenant.Opened(svc.auditDB), calls)
 		}
 		if svc.Verifier() == nil || svc.Commands() == nil || svc.Collections() != nil || svc.Queries() == nil || svc.Probes() == nil ||
 			svc.Authz() == nil || svc.Writer() == nil || svc.Queue() == nil || svc.Telemetry() == nil {

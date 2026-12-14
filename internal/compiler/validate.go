@@ -132,6 +132,7 @@ func validateSource(input ReconcilerInput, source *compilationSource) (*Validati
 		result.Errors = append(result.Errors, ValidationError{Category: "target", Rule: "build-target", Path: "build target", Found: input.ModuleName + " go" + input.GoVersion, Message: err.Error()})
 	}
 	svcDecl, reg := source.Service, source.Registry
+	result.Errors = append(result.Errors, validateDeclarationVersion(svcDecl, reg)...)
 
 	// Validate archetype exists.
 	archetype := reg.Archetype(svcDecl.Archetype)

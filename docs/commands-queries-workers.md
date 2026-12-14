@@ -2309,7 +2309,7 @@ Runtime v0.219.0 holds each change of runtime v0.218.0 too.
   200 `pending` when the request found no place of a waiter limit, so it did
   not wait. Before, it answered 200 `pending` at once with no `Retry-After`
   (ST-SUP-RP06-LC26, review of PR #63).
-- `tenant.Open`, `tenant.OpenOwner` and `tenant.Guard` refuse a connection
+- `pgconn.Open`, `pgconn.OpenOwner` and `pgconn.Guard` refuse a connection
   string that does not parse with the error `tenant: the connection string
   does not parse`, which holds no part of the string and wraps no error.
   Before, the error wrapped the `*pgconn.ParseConfigError` of pgx, whose
@@ -2378,8 +2378,8 @@ Runtime v0.217.0 holds each change of runtime v0.216.0 too.
 
 ### Release notes for runtime v0.216.0
 
-- `tenant.ConnectFailure` gives the error of a failed connect of the runtime
-  library's connectors: the pools of `tenant.Open` and `tenant.OpenOwner`,
+- `pgconn.ConnectFailure` gives the error of a failed connect of the runtime
+  library's connectors: the pools of `pgconn.Open` and `pgconn.OpenOwner`,
   and the listener session of `pgconn.Listen` (ST-SUP-RC01-OC13). Its text is
   `tenant: the database connection failed`, with `: SQLSTATE <code>` when
   the server refused the connection. It keeps no part of the pgx error: the
@@ -2848,7 +2848,7 @@ Runtime v0.217.0 holds each change of runtime v0.216.0 too.
   `connection_closed` for a connection that ended in the middle of a message,
   as when the database server restarts, else the class of the SQLSTATE or the
   network, or `invalid_setting`, `refused` or `connection_failed`. New
-  `tenant.ErrRuntimeRole` (walkthrough 21, U-F).
+  `pgconn.ErrRuntimeRole` (walkthrough 21, U-F).
 
 ### Release notes for runtime v0.182.0
 
