@@ -279,9 +279,8 @@ type Function struct {
 	Volatility string
 }
 
-// argsText is the grammar of the argument types of a function of the manifest, such as timestamptz, integer or
-// text, text[].
-var argsText = regexp.MustCompile(`^[a-z0-9_ ,\[\]]{0,512}$`)
+// argsText is the grammar of the argument types of a function of the manifest, such as timestamptz, integer.
+var argsText = regexp.MustCompile(`^[a-z0-9_ ,]{0,512}$`)
 
 // Join gives one manifest with the tables of each manifest, in order.
 func Join(manifests ...Manifest) Manifest {

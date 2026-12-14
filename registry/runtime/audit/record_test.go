@@ -149,7 +149,20 @@ func (f *pgFixture) maintainAll() int {
 	for ; calls < 64; calls++ {
 		var more bool
 		err := f.inTx(f.runtime, "", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, maintainCall("public")).Scan(&more)
+			rows, err := tx.QueryContext(f.ctx, maintainCall("public"))
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var tenant sql.NullString
+				var seq sql.NullInt64
+				var hash []byte
+				if err := rows.Scan(&more, &tenant, &seq, &hash); err != nil {
+					return err
+				}
+			}
+			return rows.Err()
 		})
 		if err != nil {
 			f.t.Fatalf("audit_maintain: %v", err)
@@ -285,14 +298,13 @@ func (r *recordingTx) QueryContext(ctx context.Context, q string, args ...any) (
 type standInOutbox struct {
 	mu        sync.Mutex
 	fail      bool
-	failFor   string
 	onEnqueue func()
 	onTx      func(ctx context.Context, tx Tx) error
 }
 
 func (o *standInOutbox) Enqueue(ctx context.Context, tx Tx, tenant, destination, key string, payload []byte) error {
 	o.mu.Lock()
-	fail, hook, inTx := o.fail || (o.failFor != "" && o.failFor == tenant), o.onEnqueue, o.onTx
+	fail, hook, inTx := o.fail, o.onEnqueue, o.onTx
 	o.mu.Unlock()
 	if hook != nil {
 		hook()
