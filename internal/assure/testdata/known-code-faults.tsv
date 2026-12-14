@@ -13,23 +13,12 @@
 # One fault per line, sorted, each fault once: the rule, the key, the file or package, and the reason, with a tab
 # between them.
 ST-STD-CODE-R03	internal/generator/browserbackend imports internal/compiler	internal/generator/browserbackend	the package imports internal/compiler against the domain order: Supplying (ST-SUP) may not import Generating (ST-GEN)
-ST-STD-CODE-R04	examples/user-management-rhsso/fills/admin-creation-policy/policy_test.go	examples/user-management-rhsso/fills/admin-creation-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management-rhsso/fills/org-name-validator/validator_test.go	examples/user-management-rhsso/fills/org-name-validator/validator_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management-rhsso/fills/org-provisioner/provisioner_test.go	examples/user-management-rhsso/fills/org-provisioner/provisioner_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management-rhsso/fills/rbac-policy/policy_test.go	examples/user-management-rhsso/fills/rbac-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management/fills/admin-creation-policy/policy_test.go	examples/user-management/fills/admin-creation-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management/fills/check-dependencies/checker_test.go	examples/user-management/fills/check-dependencies/checker_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management/fills/org-name-validator/validator_test.go	examples/user-management/fills/org-name-validator/validator_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management/fills/org-provisioner/provisioner_test.go	examples/user-management/fills/org-provisioner/provisioner_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management/fills/rbac-policy/policy_test.go	examples/user-management/fills/rbac-policy/policy_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	examples/user-management/fills/send-welcome/welcome_test.go	examples/user-management/fills/send-welcome/welcome_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/gen/go_models_test.go	internal/gen/go_models_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/browserbackend/testdata/fixture_test.go	internal/generator/browserbackend/testdata/fixture_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/controller/testdata/admission_test.go	internal/generator/controller/testdata/admission_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/controller/testdata/helper_telemetry_test.go	internal/generator/controller/testdata/helper_telemetry_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/grpcapplication/overlay_test.go	internal/generator/grpcapplication/overlay_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/grpcapplication/process_test.go	internal/generator/grpcapplication/process_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	internal/generator/httpclient/testdata/local_test.go	internal/generator/httpclient/testdata/local_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/httpclient/testdata/options_test.go	internal/generator/httpclient/testdata/options_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/keycloakprovider/testdata/access_lifecycle_test.go	internal/generator/keycloakprovider/testdata/access_lifecycle_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/generator/keycloakprovider/testdata/client_roles_live_test.go	internal/generator/keycloakprovider/testdata/client_roles_live_test.go	the test file names no test record's ID in a test or subtest name
@@ -51,4 +40,3 @@ ST-STD-CODE-R04	internal/responsemapping/json_objects_test.go	internal/responsem
 ST-STD-CODE-R04	internal/responsemapping/json_strings_test.go	internal/responsemapping/json_strings_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/slot/operators_test.go	internal/slot/operators_test.go	the test file names no test record's ID in a test or subtest name
 ST-STD-CODE-R04	internal/slot/proto_test.go	internal/slot/proto_test.go	the test file names no test record's ID in a test or subtest name
-ST-STD-CODE-R04	scripts/test_capture_image_ca.py	scripts/test_capture_image_ca.py	the test file names no test record's ID in a test or subtest name

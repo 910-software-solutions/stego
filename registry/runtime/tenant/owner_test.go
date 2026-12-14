@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/connector"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -317,4 +319,37 @@ func TestValidateForeignKey(t *testing.T) {
 			t.Errorf("after the validation the owner role reads orders %v, with the column grants %q, want none", k.ownerReads(t), columns())
 		}
 	})
+}
+
+// TestConnectorConfig checks that the copy into the configuration of the leaf package connector keeps every field:
+// both types have the same fields, and a configuration with each field set comes through equal.
+func TestConnectorConfig(t *testing.T) {
+	for _, pair := range [][2]reflect.Type{
+		{reflect.TypeFor[Config](), reflect.TypeFor[connector.Config]()},
+		{reflect.TypeFor[PoolBounds](), reflect.TypeFor[connector.PoolBounds]()},
+	} {
+		if pair[0].NumField() != pair[1].NumField() {
+			t.Fatalf("%v has %d fields and %v %d", pair[0], pair[0].NumField(), pair[1], pair[1].NumField())
+		}
+		for i := range pair[0].NumField() {
+			a, b := pair[0].Field(i), pair[1].Field(i)
+			if a.Name != b.Name || (a.Type != b.Type && !a.Type.ConvertibleTo(b.Type)) {
+				t.Fatalf("field %d of %v is %s %v, and of %v %s %v", i, pair[0], a.Name, a.Type, pair[1], b.Name, b.Type)
+			}
+		}
+	}
+	cfg := Config{Conn: &connector.ConnConfig{}, Pool: PoolBounds{MaxOpen: 1, MaxIdle: 2, MaxLifetime: 3, MaxIdleTime: 4},
+		DSN: "dsn", Params: map[string]string{"application_name": "a"}, AfterConnect: []string{"s"},
+		InsecureLoopback: true, Claims: true}
+	got := reflect.ValueOf(cfg.connector())
+	want := reflect.ValueOf(cfg)
+	for i := range want.NumField() {
+		w, g := want.Field(i), got.Field(i)
+		if g.Type() != w.Type() {
+			g = g.Convert(w.Type())
+		}
+		if w.IsZero() || !reflect.DeepEqual(g.Interface(), w.Interface()) {
+			t.Fatalf("field %s is %v after the copy, want %v (set)", want.Type().Field(i).Name, g, w)
+		}
+	}
 }

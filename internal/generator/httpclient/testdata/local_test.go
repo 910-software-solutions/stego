@@ -29,31 +29,33 @@ func TestLocalApplicationContracts(t *testing.T) {
 }
 
 func TestLocalApplicationCannotChangeDestination(t *testing.T) {
-	c := NewLocalApplication()
-	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	for _, path := range []string{"http://example.com/", "https://example.com/", "//example.com/", "/../escape", "/%2e%2e/escape", "/%2f%2fexample.com/", "/redirect"} {
-		if _, err := c.Do(ctx, "GET", path, nil, nil); err == nil {
-			t.Fatalf("accepted destination %q", path)
+	t.Run("ST-SUP-RC02-OC36-T03 The local application client cannot reach another destination", func(t *testing.T) {
+		c := NewLocalApplication()
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, path := range []string{"http://example.com/", "https://example.com/", "//example.com/", "/../escape", "/%2e%2e/escape", "/%2f%2fexample.com/", "/redirect"} {
+			if _, err := c.Do(ctx, "GET", path, nil, nil); err == nil {
+				t.Fatalf("accepted destination %q", path)
+			}
 		}
-	}
-	for _, address := range []string{"localhost:8080", "127.0.0.2:8080", "[::1]:8080", "192.0.2.1:8080"} {
-		if conn, err := c.transport.DialContext(ctx, "tcp", address); err == nil {
+		for _, address := range []string{"localhost:8080", "127.0.0.2:8080", "[::1]:8080", "192.0.2.1:8080"} {
+			if conn, err := c.transport.DialContext(ctx, "tcp", address); err == nil {
+				conn.Close()
+				t.Fatalf("accepted dial address %q", address)
+			}
+		}
+		if conn, err := c.transport.DialContext(ctx, "udp", c.base.Host); err == nil {
 			conn.Close()
-			t.Fatalf("accepted dial address %q", address)
+			t.Fatal("accepted UDP")
 		}
-	}
-	if conn, err := c.transport.DialContext(ctx, "udp", c.base.Host); err == nil {
-		conn.Close()
-		t.Fatal("accepted UDP")
-	}
-	if _, err := New(Options{BaseURL: c.base.String()}); err == nil {
-		t.Fatal("ordinary constructor accepted plaintext")
-	}
-	if _, err := c.Do(ctx, "GET", "/", http.Header{"Host": {"example.com"}}, nil); err == nil {
-		t.Fatal("accepted host override")
-	}
+		if _, err := New(Options{BaseURL: c.base.String()}); err == nil {
+			t.Fatal("ordinary constructor accepted plaintext")
+		}
+		if _, err := c.Do(ctx, "GET", "/", http.Header{"Host": {"example.com"}}, nil); err == nil {
+			t.Fatal("accepted host override")
+		}
+	})
 }
 
 func TestLocalApplicationCloseCancelsRequest(t *testing.T) {

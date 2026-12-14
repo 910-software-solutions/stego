@@ -30,6 +30,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/connector"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -656,13 +657,13 @@ func TestOpener(t *testing.T) {
 				q := u.Query()
 				q.Set("sslmode", mode)
 				u.RawQuery = q.Encode()
-				if db, err := Open(ctx, Config{DSN: u.String()}); !errors.Is(err, errNoVerifiedTLS) {
+				if db, err := Open(ctx, Config{DSN: u.String()}); !errors.Is(err, connector.ErrNoVerifiedTLS) {
 					if db != nil {
 						db.Close()
 					}
 					t.Errorf("Open of %s with sslmode %s gave %v, want the refusal of TLS that does not verify the server", role, mode, err)
 				}
-				if db, err := OpenOwner(ctx, tenant.MigrationJob, Config{DSN: u.String()}); !errors.Is(err, errNoVerifiedTLS) {
+				if db, err := OpenOwner(ctx, tenant.MigrationJob, Config{DSN: u.String()}); !errors.Is(err, connector.ErrNoVerifiedTLS) {
 					if db != nil {
 						db.Close()
 					}
@@ -687,7 +688,7 @@ func TestOpener(t *testing.T) {
 		for _, host := range []string{"db.example:5432", "localhost:" + port} {
 			remote := *plain
 			remote.Host = host
-			if _, err := Open(ctx, Config{DSN: remote.String(), InsecureLoopback: true}); !errors.Is(err, errNoVerifiedTLS) {
+			if _, err := Open(ctx, Config{DSN: remote.String(), InsecureLoopback: true}); !errors.Is(err, connector.ErrNoVerifiedTLS) {
 				t.Errorf("Open of the host %s, which is not a loopback IP address, with the exception gave %v, want the refusal", host, err)
 			}
 		}
@@ -695,7 +696,7 @@ func TestOpener(t *testing.T) {
 		socket.Set("host", "/var/run/postgresql")
 		viaSocket := *plain
 		viaSocket.RawQuery = socket.Encode()
-		if _, err := Open(ctx, Config{DSN: viaSocket.String(), InsecureLoopback: true}); !errors.Is(err, errNoVerifiedTLS) {
+		if _, err := Open(ctx, Config{DSN: viaSocket.String(), InsecureLoopback: true}); !errors.Is(err, connector.ErrNoVerifiedTLS) {
 			t.Errorf("Open of a socket path with the exception gave %v, want the refusal", err)
 		}
 	})
@@ -772,7 +773,7 @@ func TestOpener(t *testing.T) {
 		fallback.Fallbacks = []*pgdriver.FallbackConfig{{Host: "127.0.0.1", Port: fallback.Port}}
 		for name, c := range map[string]*pgx.ConnConfig{"no TLS": plain, "TLS that skips the check": insecure,
 			"a fallback without TLS": fallback} {
-			if _, err := Open(ctx, Config{Conn: c}); !errors.Is(err, errNoVerifiedTLS) {
+			if _, err := Open(ctx, Config{Conn: c}); !errors.Is(err, connector.ErrNoVerifiedTLS) {
 				t.Errorf("a configuration with %s gave %v, want a refusal", name, err)
 			}
 		}
@@ -969,7 +970,7 @@ func TestConnectionStringError(t *testing.T) {
 			_, ownerErr := OpenOwner(ctx, tenant.MigrationJob, Config{DSN: dsn})
 			for _, err := range []error{openErr, ownerErr, Guard(Config{DSN: dsn})} {
 				var parse *pgdriver.ParseConfigError
-				if !errors.Is(err, errDSN) || errors.As(err, &parse) || errors.Unwrap(err) != nil ||
+				if !errors.Is(err, connector.ErrDSN) || errors.As(err, &parse) || errors.Unwrap(err) != nil ||
 					strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "db.example") {
 					t.Errorf("the connection string %d gave %v, want the error of a connection string that does not parse and no part of it", len(dsn), err)
 				}
@@ -983,3 +984,36 @@ type sqlStateError string
 
 func (e sqlStateError) Error() string    { return "sqlstate " + string(e) }
 func (e sqlStateError) SQLState() string { return string(e) }
+
+// TestConnectorConfig checks that the copy into the configuration of the leaf package connector keeps every field:
+// both types have the same fields, and a configuration with each field set comes through equal.
+func TestConnectorConfig(t *testing.T) {
+	for _, pair := range [][2]reflect.Type{
+		{reflect.TypeFor[Config](), reflect.TypeFor[connector.Config]()},
+		{reflect.TypeFor[PoolBounds](), reflect.TypeFor[connector.PoolBounds]()},
+	} {
+		if pair[0].NumField() != pair[1].NumField() {
+			t.Fatalf("%v has %d fields and %v %d", pair[0], pair[0].NumField(), pair[1], pair[1].NumField())
+		}
+		for i := range pair[0].NumField() {
+			a, b := pair[0].Field(i), pair[1].Field(i)
+			if a.Name != b.Name || (a.Type != b.Type && !a.Type.ConvertibleTo(b.Type)) {
+				t.Fatalf("field %d of %v is %s %v, and of %v %s %v", i, pair[0], a.Name, a.Type, pair[1], b.Name, b.Type)
+			}
+		}
+	}
+	cfg := Config{Conn: &connector.ConnConfig{}, Pool: PoolBounds{MaxOpen: 1, MaxIdle: 2, MaxLifetime: 3, MaxIdleTime: 4},
+		DSN: "dsn", Params: map[string]string{"application_name": "a"}, AfterConnect: []string{"s"},
+		InsecureLoopback: true, Claims: true}
+	got := reflect.ValueOf(connectorConfig(cfg))
+	want := reflect.ValueOf(cfg)
+	for i := range want.NumField() {
+		w, g := want.Field(i), got.Field(i)
+		if g.Type() != w.Type() {
+			g = g.Convert(w.Type())
+		}
+		if w.IsZero() || !reflect.DeepEqual(g.Interface(), w.Interface()) {
+			t.Fatalf("field %s is %v after the copy, want %v (set)", want.Type().Field(i).Name, g, w)
+		}
+	}
+}
