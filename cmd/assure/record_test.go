@@ -664,7 +664,7 @@ func runPredicateCheck(t *testing.T, commit, about string) error {
 // of one package run top-level tests of other names.
 var partPackages = map[string]string{"rest": "root/a", "generators": "root/b", "stego-build": "root/stego",
 	"stego-scaffold": "root/stego", "stego": "root/stego", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
-	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure"}
+	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure", "runtime": "runtime"}
 
 // partLists are the parts that write the go test -list output of a package that runs in parts, each with the
 // parts that run its top-level tests.
@@ -726,6 +726,7 @@ var partCommands = []string{
 	`if [ "$module" = internal/assure ]; then select=(-skip "$ASSURE_LOCAL_A_TESTS|$ASSURE_LOCAL_B_TESTS"); fi`,
 	`go test -C "$module" -json -race -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true`,
 	`go test -C "$module" -json -race -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true`,
+	`go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m ./... > "$out" || true`,
 	`select=()`,
 	`stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;`,
 	`stego-scaffold) select=(-run "$STEGO_SCAFFOLD_TESTS") ;;`,

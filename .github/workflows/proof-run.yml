@@ -1,6 +1,6 @@
 name: Proof run
 
-# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in ten parts at once,
+# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in eleven parts at once,
 # and in the suites job assure record writes an outcome for every automated test record in the spec at that commit.
 # The attest job runs no code of the repository: it names the commit as the subject, and GitHub's attestation action
 # signs the proof run with this workflow's keyless identity, the trusted signer of a proof run, and keeps it. Only
@@ -45,7 +45,7 @@ env:
   LATHE_REF: c9a591d85abc350f0d9854f6e7af11e4a1b5f777
 
 jobs:
-  # The Go and Python suites run in ten parts at once, each on a runner of its own, so the proof run takes about as
+  # The Go and Python suites run in eleven parts at once, each on a runner of its own, so the proof run takes about as
   # long as its slowest part, not the sum of all. A part holds a fixed set of Go packages. The three longest packages
   # are each in parts by the names of their top-level tests, so each part stays well under the 20 minutes of a
   # package on a slow runner (main a5343e3eb and f4bc3326b failed at 20 minutes with the packages in one part each):
@@ -55,6 +55,8 @@ jobs:
   #   other one;
   # - internal/assure: assure-local-a and assure-local-b run the tests that match ASSURE_LOCAL_A_TESTS and
   #   ASSURE_LOCAL_B_TESTS, and assure every other one, with cmd/assure and the Python suites.
+  # runtime is the runtime library, registry/runtime, a module of its own that go test ./... at the root does not
+  # reach: every package from go list at the commit, so a new package always runs.
   # The part that runs every other test skips exactly the patterns of the other parts of its package, so each test
   # runs in exactly one part, and a new test always runs; the suites job also refuses a top-level test that two parts
   # ran, and a top-level test that go test -list gives for the package and that none of its parts ran. A pattern has no slash, so it selects only by the name of a top-level test. generators is the six generator
@@ -72,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stego-build, stego-scaffold, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure]
+        part: [stego-build, stego-scaffold, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime]
     services:
       postgres:
         image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
@@ -179,7 +181,9 @@ jobs:
         # gets 20 minutes, under the step's 25, so a slow package is a test outcome and not a cancelled step. The
         # assure part runs its two modules one after the other in the same step, and each module has one test
         # package, so each gets 11 minutes: the two together end before the step's 25 minutes, with 3 minutes for
-        # the go list and go test -list runs, which use the test builds in the build cache. In a part that runs
+        # the go list and go test -list runs, which use the test builds in the build cache. The runtime part runs
+        # the runtime library's module, registry/runtime, also a go.mod of its own, against the part's PostgreSQL
+        # service, with the 20 minutes of each package of the root module's parts. In a part that runs
         # many packages in one go test run (rest, generators), the packages together can take more than the step.
         # A cancelled step writes no artifact, and the join then fails.
         # The part writes the import paths of the packages it runs to packages-<part>.txt, and the rest part also
@@ -221,6 +225,10 @@ jobs:
                 go test -C "$module" -json -race -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true
                 go test -C "$module" -json -race -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true
               done
+              exit 0 ;;
+            runtime)
+              go list -C registry/runtime -mod=readonly ./... > "$list"
+              go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m ./... > "$out" || true
               exit 0 ;;
             *) echo "::error::Unknown part $PART"; exit 1 ;;
           esac
@@ -265,11 +273,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The suites job records the proof run from the ten parts. It runs no code of the change: it builds assure record
+  # The suites job records the proof run from the eleven parts. It runs no code of the change: it builds assure record
   # from the first parent of the run's commit (on a pull request, the base of the merge commit; on a push, the commit
   # before the one pushed), with a Go setup that restores no cache, and
   # runs it in a checkout of the commit on the outputs of the parts, the root module's parts first, then Assuring's
-  # modules, as one run. A part whose output is missing fails the job, so nothing is attested.
+  # modules and the runtime library, as one run. A part whose output is missing fails the job, so nothing is attested.
   suites:
     name: suites
     needs: tests
@@ -320,7 +328,7 @@ jobs:
           pattern: tests-*
           path: ${{ runner.temp }}/parts
       # A part that is missing, cut short or not whole fails the job, so nothing is attested: the folders must be
-      # exactly those of the ten parts; each file must be there; each line of a go test output, of a test list and
+      # exactly those of the eleven parts; each file must be there; each line of a go test output, of a test list and
       # the Python output must be JSON; each package of the root module must be in a part; each package that a part
       # lists must have its result (pass, fail or skip) in that part's output; no top-level test of a package may
       # run in two parts; and for each package that runs in parts (cmd/stego, internal/compiler, and the modules
@@ -342,7 +350,7 @@ jobs:
             echo "::error::$1 (listed above). Nothing is attested."
             exit 1
           }
-          all_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure"
+          all_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime"
           root_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest"
           expected="$(for part in $all_parts; do echo "tests-$part"; done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           found="$(cd "$parts" && ls -A | LC_ALL=C sort | tr '\n' ' ')"
@@ -400,7 +408,7 @@ jobs:
               refuse "The parts $split_parts ran top-level tests that go test -list does not give" "$unlisted"
             fi
           done
-          for part in rest generators compiler-runtime compiler stego-build stego-scaffold stego assure-local-a assure-local-b assure; do
+          for part in rest generators compiler-runtime compiler stego-build stego-scaffold stego assure-local-a assure-local-b assure runtime; do
             cat "$parts/tests-$part/go-test-$part.json"
           done > "$RUNNER_TEMP/go-test.json"
       - name: Record the proof run
@@ -438,7 +446,7 @@ jobs:
           printf 'part\tpackage\ttest\tresult\tseconds\n' > "$times"
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           echo "## Times of the parts" >> "$summary"
-          for part in stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure; do
+          for part in stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime; do
             file="$parts/tests-$part/go-test-$part.json"
             jq -r --arg part "$part" 'select((.Action == "pass" or .Action == "fail" or .Action == "skip") and (.Test == null or (.Test | contains("/") | not))) | [$part, .Package, (.Test // "(package)"), .Action, (.Elapsed // 0)] | @tsv' \
               "$file" >> "$times"
