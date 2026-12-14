@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -250,7 +251,7 @@ type Workers struct {
 }
 
 // Start starts the components of the selected modes (ST-SUP-RP14-LC04), each in its own goroutine, and returns once
-// they run. In the worker mode it opens the pool of the worker role through tenant.Open, builds the outbox worker on
+// they run. In the worker mode it opens the pool of the worker role through pgconn.Open, builds the outbox worker on
 // it with the service's destinations, and the relay on the relay role's pool with its watch; in the controller mode
 // it holds the controller lease on the runtime role's pool and runs the audit anchor job at the anchor period and
 // the maintenance loop at MaintainInterval under it, so two replicas never run the same job. The api mode starts no
@@ -397,7 +398,7 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	}
 	// The worker role is the one role that runs the outbox relay functions (ST-SUP-RP01-LC19).
 	cfg.Claims = true
-	if w.workerDB, err = tenant.Open(ctx, cfg); err != nil {
+	if w.workerDB, err = pgconn.Open(ctx, cfg); err != nil {
 		return nil, err
 	}
 	// Each step in flight holds one connection, and the claims and the purge timer one more each.
@@ -510,7 +511,7 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		if err != nil {
 			return nil, err
 		}
-		if w.relayDB, err = tenant.Open(ctx, relayCfg); err != nil {
+		if w.relayDB, err = pgconn.Open(ctx, relayCfg); err != nil {
 			return nil, err
 		}
 		if w.relay, err = p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider()); err != nil {

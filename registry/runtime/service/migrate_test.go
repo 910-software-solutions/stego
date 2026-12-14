@@ -42,6 +42,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -479,7 +480,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 					t.Fatal(err)
 				}
 				u.User = url.UserPassword(f.runtime, rolePassword)
-				if pool, err = tenant.Open(ctx, tenant.Config{InsecureLoopback: true, DSN: u.String()}); err != nil {
+				if pool, err = pgconn.Open(ctx, pgconn.Config{InsecureLoopback: true, DSN: u.String()}); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = pool.Close() })
@@ -2151,12 +2152,12 @@ func (f *fixture) runtimeURL() string {
 
 // tenantConfig is the connection configuration of the adapter in the tests: the local server, without TLS on the
 // loopback address, as the adapter's loopback test mode allows.
-func tenantConfig(calls *int) func(string) (tenant.Config, error) {
-	return func(dsn string) (tenant.Config, error) {
+func tenantConfig(calls *int) func(string) (pgconn.Config, error) {
+	return func(dsn string) (pgconn.Config, error) {
 		if calls != nil {
 			*calls++
 		}
-		return tenant.Config{DSN: dsn, InsecureLoopback: true}, nil
+		return pgconn.Config{DSN: dsn, InsecureLoopback: true}, nil
 	}
 }
 
@@ -3057,12 +3058,12 @@ func relateAsWorker(t *testing.T, f *fixture, endpoint, key string) {
 	u := mustURL(t, f.database)
 	u.User = url.UserPassword(f.worker, rolePassword)
 	// The worker role runs the outbox relay functions, as the worker mode opens its pool (ST-SUP-RP01-LC19).
-	workerDB, err := tenant.Open(ctx, tenant.Config{DSN: u.String(), InsecureLoopback: true, Claims: true})
+	workerDB, err := pgconn.Open(ctx, pgconn.Config{DSN: u.String(), InsecureLoopback: true, Claims: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer workerDB.Close()
-	runtimeDB, err := tenant.Open(ctx, tenant.Config{DSN: f.runtimeURL(), InsecureLoopback: true})
+	runtimeDB, err := pgconn.Open(ctx, pgconn.Config{DSN: f.runtimeURL(), InsecureLoopback: true})
 	if err != nil {
 		t.Fatal(err)
 	}

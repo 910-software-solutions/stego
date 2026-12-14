@@ -1077,7 +1077,7 @@ func TestRunCommit(t *testing.T) {
 		}
 		defer plain.Close()
 		cfg := Config{DB: plain, AuditDB: e.auditDB, Authz: e.authz, Audit: e.writer, Outbox: e.queue, Probes: e.probes, Service: "orders"}
-		if _, err := New(e.ctx, cfg); err == nil || !strings.Contains(err.Error(), "tenant.Open") {
+		if _, err := New(e.ctx, cfg); err == nil || !strings.Contains(err.Error(), "pgconn.Open") {
 			t.Fatalf("a pool from sql.Open gave %v, want it refused", err)
 		}
 		cfg.DB, cfg.AuditDB = e.auditDB, plain
@@ -1086,7 +1086,7 @@ func TestRunCommit(t *testing.T) {
 		}
 		cfg.DB, cfg.AuditDB = e.pool, e.auditDB
 		if _, err := New(e.ctx, cfg); err != nil {
-			t.Fatalf("pools from tenant.Open were refused: %v", err)
+			t.Fatalf("pools from pgconn.Open were refused: %v", err)
 		}
 	})
 }

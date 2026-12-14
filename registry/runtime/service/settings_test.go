@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // secretValue is in the value of each setting of the test, so a refusal that shows a value shows it.
@@ -416,7 +416,7 @@ func TestStartStages(t *testing.T) {
 			t.Fatalf("New on a closed database port gave %v at the stage %q, want service.start.database", err, stage)
 		}
 		refused := roles()
-		refused.TenantConfig = func(string) (tenant.Config, error) { return tenant.Config{}, errors.New("no configuration") }
+		refused.TenantConfig = func(string) (pgconn.Config, error) { return pgconn.Config{}, errors.New("no configuration") }
 		if _, err := New(context.Background(), settings, refused); StartStage(err) != "service.start.database" {
 			t.Fatalf("New with a refused connection configuration gave %v at the stage %q", err, StartStage(err))
 		}
@@ -475,12 +475,12 @@ func TestStartStages(t *testing.T) {
 		_, err = New(context.Background(), settings, roles())
 		check("a server that closes the connection", err, DatabaseConnectionFault, "connection_closed")
 		refused := roles()
-		refused.TenantConfig = func(string) (tenant.Config, error) {
-			return tenant.Config{}, errors.New("no configuration " + secretValue)
+		refused.TenantConfig = func(string) (pgconn.Config, error) {
+			return pgconn.Config{}, errors.New("no configuration " + secretValue)
 		}
 		_, err = New(context.Background(), settings, refused)
 		check("a refused connection configuration", err, DatabaseSettingsFault, "invalid_setting")
-		check("a runtime role that fails a check", &databaseError{err: fmt.Errorf("open: %w", tenant.ErrRuntimeRole)}, DatabaseRuntimeRoleFault, "refused")
+		check("a runtime role that fails a check", &databaseError{err: fmt.Errorf("open: %w", pgconn.ErrRuntimeRole)}, DatabaseRuntimeRoleFault, "refused")
 		check("another cause of the connection", &databaseError{err: errors.New("tenant: open the database: " + secretValue)}, DatabaseConnectionFault, "connection_failed")
 	})
 }

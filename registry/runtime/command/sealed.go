@@ -320,7 +320,7 @@ type Reseal struct {
 }
 
 // NewReseal makes the re-seal job of the columns over each tenant of the tenant list of schema, retired too, on db, a pool that
-// tenant.Open returned, with the key ring.
+// pgconn.Open returned, with the key ring.
 func NewReseal(db *sql.DB, schema string, ring *sealed.Ring, columns []ResealColumn) (*Reseal, error) {
 	switch {
 	case db == nil || ring == nil:

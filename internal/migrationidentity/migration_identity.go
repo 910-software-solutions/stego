@@ -99,6 +99,10 @@ var partsClassifiedFor = map[string]string{
 	// query.CallerGone) and of the otel package (the completion log of 499 is INFO), which read no field of Parts:
 	// Parts and WorkerParts are those of v0.237.0.
 	"v0.238.0": "h1:HlZ/U2VvYev4K7hQHMqbzJd9iKuHvb/l2AM/6l8OCJ4=",
+	// v0.239.0 moves the tenant runtime's connector to the package pgconn (ST-STD-RUNTIME-R06): Parts.TenantConfig
+	// gives a pgconn.Config, not a tenant.Config, and Migrate opens the owner pool with pgconn.OpenOwner. No field of
+	// Parts or WorkerParts is added, removed or read in another way: Parts and WorkerParts are those of v0.238.0.
+	"v0.239.0": "h1:ZnC2d5KJtv1cvO/oqAVA1zLFcCYqRw6YAb7O/SG2U5E=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

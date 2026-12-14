@@ -76,13 +76,13 @@ type Probes interface {
 
 // Config is what the command runtime of a service needs.
 type Config struct {
-	// DB is the main pool, which tenant.Open returned (ST-SUP-RP10-LC30).
+	// DB is the main pool, which pgconn.Open returned (ST-SUP-RP10-LC30).
 	DB *sql.DB
 	// AuditDB is the pool of the audit connections, apart from DB, which only the short audit transactions use
-	// (ST-SUP-RP10-LC29). tenant.Open returned it too.
+	// (ST-SUP-RP10-LC29). pgconn.Open returned it too.
 	AuditDB *sql.DB
 	// ChargeDB is the small pool of the charges of checks of counted values, apart from DB, which only the short
-	// charge transactions use (ST-SUP-RP10-LC54; security review of PR #451, L2). tenant.Open returned it too. Nil
+	// charge transactions use (ST-SUP-RP10-LC54; security review of PR #451, L2). pgconn.Open returned it too. Nil
 	// makes the charges use AuditDB.
 	ChargeDB *sql.DB
 	// Authz binds the authorization handle of each transaction (ST-SUP-RP10-LC04).
@@ -220,9 +220,9 @@ func (rt *Runtime) clock() runClock {
 }
 
 // New checks cfg and returns the command runtime. It refuses a configuration that lacks a part, a main pool or an
-// audit pool that does not close a connection that comes back with a tenant set, as a pool that tenant.Open
+// audit pool that does not close a connection that comes back with a tenant set, as a pool that pgconn.Open
 // returned does, which tenant.Opened tells (ST-SUP-RP10-LC30, ST-SUP-RP04-LC08), an audit pool that is the main pool or holds fewer than two connections
-// (ST-SUP-RP10-LC29), a pool of the charges that is the main pool or that tenant.Open did not return, and a telemetry
+// (ST-SUP-RP10-LC29), a pool of the charges that is the main pool or that pgconn.Open did not return, and a telemetry
 // runtime that does not register the names of SpanNames.
 func New(ctx context.Context, cfg Config) (*Runtime, error) {
 	switch {
@@ -237,10 +237,10 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		return nil, err
 	}
 	if !tenant.Opened(cfg.DB) || !tenant.Opened(cfg.AuditDB) {
-		return nil, errors.New("command: the main pool and the audit pool must be pools that tenant.Open returned")
+		return nil, errors.New("command: the main pool and the audit pool must be pools that pgconn.Open returned")
 	}
 	if cfg.ChargeDB != nil && (cfg.ChargeDB == cfg.DB || !tenant.Opened(cfg.ChargeDB)) {
-		return nil, errors.New("command: the pool of the charges must be a pool of its own, apart from the main pool, that tenant.Open returned")
+		return nil, errors.New("command: the pool of the charges must be a pool of its own, apart from the main pool, that pgconn.Open returned")
 	}
 	if cfg.Telemetry != nil {
 		for _, name := range SpanNames() {
