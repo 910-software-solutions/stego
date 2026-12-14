@@ -1,0 +1,4 @@
+# The build context of ci/Containerfile. Only its seed stage copies the tree, for the dependency locks and the
+# localtest fill; the history and installed packages are not inputs of the image.
+.git
+**/node_modules

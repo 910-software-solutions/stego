@@ -1,0 +1,38 @@
+#!/bin/sh
+# Load the download caches that STEGO's CI image seeds in /opt/stego-seed (ci/Containerfile) into the cache folders of
+# the user that runs the checks: the first step of sdlc.yaml's setup. A cold run in the image then downloads no Go
+# module, checksum database entry, localtest module or npm tarball that the locks name; a module that the seed lacks
+# still comes from its proxy or registry as before.
+#
+# It only copies. The go command checks each module against go.sum or the checksum database when it extracts it,
+# internal/localtest checks every module it takes from its cache (ST-STD-LOCAL-R03), and npm checks each tarball
+# against the integrity of its lock, so a seeded file is held to the same checks as a downloaded one. A file that is
+# already in a cache folder is kept.
+#
+# Where there is no seed (the gateway's workspace, GitHub's runners), it does nothing.
+set -eu
+
+seed="/opt/stego-seed"
+if [ ! -d "$seed" ]; then
+	echo "seed-caches: no $seed, so nothing to load"
+	exit 0
+fi
+
+# copy FROM TO: each file of the folder FROM into the folder TO, keeping a file that TO already holds.
+copy() {
+	if [ -d "$1" ]; then
+		mkdir -p "$2"
+		cp -R --update=none "$1/." "$2/"
+		echo "seed-caches: $1 -> $2"
+	fi
+}
+
+gopath="$(go env GOPATH)"
+copy "$seed/go/pkg/mod/cache/download" "$(go env GOMODCACHE)/cache/download"
+copy "$seed/go/pkg/sumdb" "$gopath/pkg/sumdb"
+copy "$seed/npm" "$(npm config get cache)"
+# internal/localtest keeps its module cache in STEGO_TEST_RUNS, else in the user cache folder (os.UserCacheDir), and
+# its checksum database state in localtest-gopath beside it.
+runs="${STEGO_TEST_RUNS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
+copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
+copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"

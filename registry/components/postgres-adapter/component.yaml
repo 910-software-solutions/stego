@@ -103,7 +103,9 @@ name: postgres-adapter
 # the lookup index after the unique index is built; a build that meets duplicates of a tenant that the tenant list
 # does not hold says so (security review of PR #98). No runtime change: the runtime library already writes and
 # reports the duplicate groups of a backfill.
-version: 6.42.0
+# Version 6.43.0 emits TenantConfig with the type pgconn.Config of the runtime's connector package, which holds the
+# connectors of the tenant runtime from runtime v0.239.0 on (ST-STD-RUNTIME-R06). It needs runtime v0.239.0.
+version: 6.43.0
 stage: ga
 output_namespace: internal/storage
 

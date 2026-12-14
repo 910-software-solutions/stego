@@ -48,6 +48,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/service"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -371,14 +372,14 @@ func newTracedEnv(t *testing.T, telemetry *otel.Runtime, runtimeTrace, auditTrac
 	runtimeDSN := u.String()
 	open := func(tracer *txTracer) *sql.DB {
 		if tracer == nil {
-			db, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, DSN: runtimeDSN})
+			db, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 			must(t, err)
 			return db
 		}
 		conn, err := pgx.ParseConfig(runtimeDSN)
 		must(t, err)
 		conn.Tracer = tracer
-		db, err := tenant.Open(e.ctx, tenant.Config{InsecureLoopback: true, Conn: conn})
+		db, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, Conn: conn})
 		must(t, err)
 		return db
 	}

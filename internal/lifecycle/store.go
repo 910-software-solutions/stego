@@ -31,6 +31,8 @@ const osvSchemaVersion = "1.6.0"
 const (
 	componentEcosystem = "STEGO"
 	runtimeEcosystem   = "Go"
+	// declarationEcosystem is the ecosystem of an advisory about a declaration version.
+	declarationEcosystem = "STEGO-declaration"
 )
 
 // The kinds of advisory, under database_specific.
@@ -339,8 +341,10 @@ func (a Advisory) entry() (advisoryEntry, error) {
 		subject.Kind = ComponentPackage
 	case runtimeEcosystem:
 		subject.Kind = RuntimePackage
+	case declarationEcosystem:
+		subject.Kind = DeclarationPackage
 	default:
-		return advisoryEntry{}, fmt.Errorf("its ecosystem %q is neither %s nor %s", affected.Package.Ecosystem, componentEcosystem, runtimeEcosystem)
+		return advisoryEntry{}, fmt.Errorf("its ecosystem %q is neither %s, %s nor %s", affected.Package.Ecosystem, componentEcosystem, runtimeEcosystem, declarationEcosystem)
 	}
 	fields := a.DatabaseSpecific.Stego
 	failsAfter, err := ParseDate(fields.FailsAfter)
@@ -405,8 +409,11 @@ func (a Advisory) entry() (advisoryEntry, error) {
 }
 
 func ecosystem(kind string) string {
-	if kind == RuntimePackage {
+	switch kind {
+	case RuntimePackage:
 		return runtimeEcosystem
+	case DeclarationPackage:
+		return declarationEcosystem
 	}
 	return componentEcosystem
 }

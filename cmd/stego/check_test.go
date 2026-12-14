@@ -291,6 +291,10 @@ func acceptedReport(t *testing.T) string {
 	for _, name := range names {
 		want += "  current " + name + " " + state.LastApplied.Components[name].SHA + "\n"
 	}
+	// After the components, the runtime library version that the archetype pins (ST-DIS-UC04-R05).
+	if archetype := state.LastApplied.Archetype; archetype != nil && archetype.Runtime != nil && archetype.Runtime.Version != "" {
+		want += "  current " + archetype.Runtime.Module + " " + archetype.Runtime.Version + "\n"
+	}
 	return want
 }
 

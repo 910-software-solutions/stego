@@ -1,6 +1,7 @@
 package appbuild
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -8,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"io"
 	"log"
@@ -19,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -494,6 +497,110 @@ func TestRetrievalRefusesInputsBeforeAnyConnection(t *testing.T) {
 					t.Fatal("a refused retrieval wrote the image", err)
 				}
 			})
+		}
+	})
+}
+
+func TestRegistryCallsReachOnlyNamedOrigins(t *testing.T) {
+	t.Run("ST-STD-TRUST-R03-T01 A registry call reaches only the origins its access names, over TLS with the explicit CA, with no ambient credential, and refuses a response over its limit", func(t *testing.T) {
+		_, record := imageFixture(t, imageTestCA(t, true))
+		// An origin that the access does not name. It must receive no request.
+		var unnamedCalls atomic.Int64
+		unnamed, _ := registryTLSFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			unnamedCalls.Add(1)
+			w.WriteHeader(200)
+		}))
+		var authorizations []string
+		var mutex sync.Mutex
+		server, ca := registryTLSFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mutex.Lock()
+			authorizations = append(authorizations, r.Header.Get("Authorization"))
+			mutex.Unlock()
+			if r.Header.Get("Authorization") == "" {
+				w.Header().Set("WWW-Authenticate", `Basic realm="registry"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			switch r.URL.Path {
+			case "/v2/":
+				w.WriteHeader(200)
+			case "/v2/test/application/manifests/redirect":
+				http.Redirect(w, r, unnamed.URL+"/v2/test/application/manifests/elsewhere", http.StatusTemporaryRedirect)
+			case "/v2/test/application/manifests/large":
+				w.Write(bytes.Repeat([]byte("x"), imageMetadataLimit+1))
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		// An ambient credential and an ambient proxy that a call must not use.
+		ambient := t.TempDir()
+		put(t, ambient, "config.json", `{"auths":{"`+strings.TrimPrefix(server.URL, "https://")+`":{"auth":"YW1iaWVudDphbWJpZW50"}}}`)
+		t.Setenv("DOCKER_CONFIG", ambient)
+		t.Setenv("HTTPS_PROXY", unnamed.URL)
+		t.Setenv("SSL_CERT_FILE", filepath.Join(ambient, "config.json"))
+		access := registryFixtureAccess(t, server, ca)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		connection, err := connectRegistry(ctx, access, record, false)
+		if err != nil {
+			t.Fatalf("the named origin with the explicit CA gave %v", err)
+		}
+		defer connection.close()
+		get := func(reference string) (*http.Response, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v2/test/application/manifests/"+reference, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return connection.client.Do(request)
+		}
+		if response, err := get("redirect"); err == nil || !strings.Contains(err.Error(), "registry destination is not approved") {
+			if err == nil {
+				response.Body.Close()
+			}
+			t.Errorf("a redirect to an origin that the access does not name gave %v, want the refusal of the boundary", err)
+		}
+		response, err := get("large")
+		if err == nil {
+			_, err = io.ReadAll(response.Body)
+			response.Body.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "limit") {
+			t.Errorf("a response of %d bytes, over the limit of %d, gave %v, want a refusal for its size", imageMetadataLimit+1, imageMetadataLimit, err)
+		}
+		if calls := unnamedCalls.Load(); calls != 0 {
+			t.Errorf("the origin that the access does not name received %d requests", calls)
+		}
+		explicit := "Basic " + base64.StdEncoding.EncodeToString([]byte("test:fixture-credential"))
+		mutex.Lock()
+		sent := false
+		for _, value := range authorizations {
+			if strings.Contains(value, "YW1iaWVudDphbWJpZW50") {
+				t.Error("a request carried the ambient credential")
+			}
+			sent = sent || value == explicit
+		}
+		mutex.Unlock()
+		if !sent {
+			t.Error("no request carried the explicit credential of the access")
+		}
+		// Without the explicit CA, or without the explicit credential, no call is made.
+		other := imageTestCA(t, true)
+		root := t.TempDir()
+		put(t, root, "other.pem", string(other))
+		for name, change := range map[string]func(*RegistryAccess){
+			"a CA that is not the server's": func(a *RegistryAccess) { a.CAFile, a.CASHA256 = filepath.Join(root, "other.pem"), digest(other) },
+			"no CA":                         func(a *RegistryAccess) { a.CAFile, a.CASHA256 = "", "" },
+			"no explicit credential":        func(a *RegistryAccess) { a.Credentials = "" },
+		} {
+			changed := access
+			change(&changed)
+			if connection, err := connectRegistry(ctx, changed, record, false); err == nil {
+				connection.close()
+				t.Errorf("registry access with %s was accepted", name)
+			}
+		}
+		if calls := unnamedCalls.Load(); calls != 0 {
+			t.Errorf("the origin that the access does not name received %d requests", calls)
 		}
 	})
 }

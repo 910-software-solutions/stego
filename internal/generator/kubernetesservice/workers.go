@@ -20,7 +20,7 @@ type worker struct {
 
 var functionName = regexp.MustCompile(`^[A-Z][A-Za-z0-9_]{0,63}$`)
 
-func workers(ctx gen.Context) ([]worker, error) {
+func (g *Generator) workers(ctx gen.Context) ([]worker, error) {
 	entries, err := configList(ctx, "workers")
 	if err != nil {
 		return nil, err
@@ -78,10 +78,6 @@ func workers(ctx gen.Context) ([]worker, error) {
 		for key, value := range values {
 			switch key {
 			case "name", "package", "function":
-			case "namespace_allocator":
-				if _, ok := value.(bool); !ok {
-					return nil, fmt.Errorf("namespace_allocator must be a boolean")
-				}
 			case "env_secret", "files_secret":
 				s, ok := value.(string)
 				if !ok || !label.MatchString(s) {
@@ -107,7 +103,7 @@ func workers(ctx gen.Context) ([]worker, error) {
 				return nil, fmt.Errorf("workers permit only egress network peers")
 			}
 		}
-		if _, err := networkRulesForPorts(child, map[int]bool{}, ctx); err != nil {
+		if _, err := g.networkRulesForPorts(child, map[int]bool{}, ctx); err != nil {
 			return nil, err
 		}
 		declaration := worker{Name: name, Package: pkg, Function: function, Context: child}
@@ -147,12 +143,12 @@ func imageFiles(ctx gen.Context, namespace, target, entrypoint string) []gen.Fil
 	return []gen.File{{Path: path.Join(namespace, "Containerfile"), Content: []byte(docker.String())}, {Path: path.Join(namespace, "Containerfile.dockerignore"), Content: []byte(ignore.String())}}
 }
 
-func workerFiles(ctx gen.Context) ([]gen.File, error) {
-	declarations, err := workers(ctx)
+func (g *Generator) workerFiles(ctx gen.Context) ([]gen.File, error) {
+	declarations, err := g.workers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	allocation, err := allocationConfig(ctx)
+	declared, err := g.allocated(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -167,14 +163,14 @@ func workerFiles(ctx gen.Context) ([]gen.File, error) {
 		}
 		files = append(files, gen.File{Path: path.Join(namespace, "main.go"), Content: code})
 		env := []any{object{"name": "GOMEMLIMIT", "value": "384MiB"}, object{"name": "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "value": "0"}, object{"name": "STEGO_CONTROLLER_MONITOR_ADDR", "value": "127.0.0.1:9081"}, object{"name": "OTEL_SERVICE_NAME", "value": w.Context.ServiceName}}
-		endpointRefs := ""
-		if allocationWorkerNeedsEndpoints(allocation, w.Context.ServiceName) {
-			encoded, err := json.Marshal(allocationEndpointReferences(allocation))
-			if err != nil {
+		var protected []any
+		var annotations map[string]any
+		if declared {
+			var added []any
+			if protected, added, annotations, err = g.Allocation.Worker(ctx, w.Context.ServiceName); err != nil {
 				return nil, err
 			}
-			endpointRefs = string(encoded)
-			env = append(env, object{"name": allocationEndpointEnvironment, "value": allocationEndpointPlaceholder})
+			env = append(env, added...)
 		}
 		pod, container := workloadPod(w.Context, env)
 		container["name"] = "worker"
@@ -184,25 +180,19 @@ func workerFiles(ctx gen.Context) ([]gen.File, error) {
 		container["startupProbe"], container["readinessProbe"], container["livenessProbe"] = probe("live", 2, 30), probe("ready", 3, 2), probe("live", 10, 3)
 		metadata := object{"name": w.Context.ServiceName, "namespace": "{{.Namespace}}"}
 		labels := object{"app.kubernetes.io/name": w.Context.ServiceName}
-		rules, _ := networkRulesForPorts(w.Context, map[int]bool{}, ctx)
+		rules, _ := g.networkRulesForPorts(w.Context, map[int]bool{}, ctx)
 		items := []any{
 			object{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": metadata, "automountServiceAccountToken": false},
 			object{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": metadata, "spec": rules},
 			object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": metadata, "spec": object{"replicas": 1, "revisionHistoryLimit": 2, "progressDeadlineSeconds": 180, "strategy": object{"type": "Recreate"}, "selector": object{"matchLabels": labels}, "template": object{"metadata": object{"labels": labels}, "spec": pod}}},
 		}
-		if endpointRefs != "" {
+		if len(annotations) != 0 {
 			deployment := items[2].(object)
-			deployment["metadata"] = object{"name": w.Context.ServiceName, "namespace": "{{.Namespace}}", "annotations": object{allocationEndpointAnnotation: endpointRefs}}
+			deployment["metadata"] = object{"name": w.Context.ServiceName, "namespace": "{{.Namespace}}", "annotations": annotations}
 		}
 		access, _ := kubernetesAccess(w.Context)
 		items = append(access, items...)
-		if allocation.Allocator == w.Context.ServiceName {
-			protected, err := allocationObjects(allocation)
-			if err != nil {
-				return nil, err
-			}
-			items = append(protected, items...)
-		}
+		items = append(protected, items...)
 		manifest, err := json.MarshalIndent(object{"apiVersion": "v1", "kind": "List", "items": items}, "", "  ")
 		if err != nil {
 			return nil, err

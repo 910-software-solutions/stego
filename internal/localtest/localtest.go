@@ -161,18 +161,71 @@ var (
 const checkedSumsFile = "checked-sums.txt"
 
 // Main runs the tests of m, removes each container that a test started, if any, and gives the exit code
-// for os.Exit. It watches no signal: tests of the root module send SIGINT and SIGTERM to their own process, as the
-// interrupt tests of stego build download do, and a handler would end the binary. A binary that a signal ends is
-// covered by the reaper of the container, in its own process group, and by the time limit of the container.
+// for os.Exit. When a test changed the global Git configuration of the environment (globalGitConfigs), Main names
+// the file on standard error and gives 1: a test that runs git config --global sets GIT_CONFIG_GLOBAL to a file of
+// its own, as GIT_CONFIG_GLOBAL of the environment wins over HOME and XDG_CONFIG_HOME. It watches no signal: tests
+// of the root module send SIGINT and SIGTERM to their own process, as the interrupt tests of stego build download
+// do, and a handler would end the binary. A binary that a signal ends is covered by the reaper of the container, in
+// its own process group, and by the time limit of the container.
 //
 //	func TestMain(m *testing.M) { os.Exit(localtest.Main(m)) }
 func Main(m *testing.M) int {
+	before := readGitConfigs()
 	code := m.Run()
 	remove()
 	if emptyDir != "" {
 		_ = os.RemoveAll(emptyDir)
 	}
+	for name, state := range before {
+		if readGitConfig(name) != state {
+			fmt.Fprintln(os.Stderr, "localtest: a test changed the global Git configuration "+name+"; a test that runs git config --global must set GIT_CONFIG_GLOBAL to a file of its own")
+			code = 1
+		}
+	}
 	return code
+}
+
+// globalGitConfigs gives the files that git config --global reads and writes in the environment of the test binary:
+// the file that GIT_CONFIG_GLOBAL names when it is set, else ~/.gitconfig and the git/config file of
+// XDG_CONFIG_HOME, or of ~/.config when XDG_CONFIG_HOME is not set.
+func globalGitConfigs() []string {
+	if name := os.Getenv("GIT_CONFIG_GLOBAL"); name != "" {
+		return []string{name}
+	}
+	var names []string
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		names = append(names, filepath.Join(home, ".gitconfig"))
+	}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		names = append(names, filepath.Join(xdg, "git", "config"))
+	} else if home != "" {
+		names = append(names, filepath.Join(home, ".config", "git", "config"))
+	}
+	return names
+}
+
+// readGitConfigs gives the state of each file of globalGitConfigs, by its name.
+func readGitConfigs() map[string]string {
+	states := map[string]string{}
+	for _, name := range globalGitConfigs() {
+		states[name] = readGitConfig(name)
+	}
+	return states
+}
+
+// readGitConfig gives the state of the file name: the SHA-256 of its bytes, "absent" when it does not exist, or the
+// error that stopped the read, so a file that becomes readable or unreadable is a change too.
+func readGitConfig(name string) string {
+	data, err := os.ReadFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "absent"
+	}
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // MainModules is Main for a package whose tests run go commands with GoEnv: it fills the module cache of localtest

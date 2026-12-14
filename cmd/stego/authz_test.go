@@ -508,6 +508,33 @@ func TestNoBypass(t *testing.T) {
 			t.Errorf("no fault names skip_check:\n%s", run.stdout)
 		}
 	})
+	t.Run("ST-STD-TXN-R09-T02 Generation refuses a bypass flag in a setting or a slot, and a system principal that is not a subject the schema grants relations to", func(t *testing.T) {
+		// A bypass flag in a setting is refused, naming the component and the setting; the same component with an
+		// unmarked setting is accepted, so the refusal is of the flag.
+		flagged := td03Project(t, settings("skip_authz: true"))
+		putFile(t, flagged, ".stego/config.yaml", marked)
+		if fault := expectRefusal(t, flagged, "no-bypass", "spicedb-authz", "skip_authz"); fault.Path != "overrides.spicedb-authz.skip_authz" {
+			t.Errorf("the fault of the bypass setting is not at the setting: %+v", fault)
+		}
+		plain := td03Project(t, settings("cache_ttl: 30s"))
+		putFile(t, plain, ".stego/config.yaml", marked)
+		expectAcceptance(t, plain)
+		// A bypass flag in a slot binding is refused: no slot takes an input, so no binding can carry one.
+		document, run := validateJSON(t, td03Project(t, td03+"slots:\n  - collection: todos\n    slot: before_create\n    gate: [policy]\n    skip_authz: true\n"))
+		if run.code == 0 || document.Accepted {
+			t.Fatalf("stego validate accepted a slot binding with the flag skip_authz:\n%s", run.stdout)
+		}
+		// A binding that runs as the system needs a system subject type that the schema grants relations to: with
+		// none, with one the schema does not define, and with one that no relation grants, it is refused; with
+		// service_account, which the schema grants relations to, it is accepted.
+		expectRefusal(t, td03WithFills(t, td03+systemBinding), "no-bypass", "runs as system", "names no system subject type")
+		for subject, reason := range map[string]string{"robot": "does not define", "folder": "no relation of the schema"} {
+			service := edit(t, td03, "  subject_from_identity: user\n", "  subject_from_identity: user\n  system_subject_type: "+subject+"\n") + systemBinding
+			expectRefusal(t, td03WithFills(t, service), "no-bypass", subject, reason)
+		}
+		granted := edit(t, td03, "  subject_from_identity: user\n", "  subject_from_identity: user\n  system_subject_type: service_account\n") + systemBinding
+		expectAcceptance(t, td03WithFills(t, granted))
+	})
 }
 
 // registryWithout gives the project configuration of a copy of the registry of ST-DECL-TD01 without the component,

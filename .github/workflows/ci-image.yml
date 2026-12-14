@@ -1,12 +1,21 @@
 name: CI image
 
-# STEGO's CI image (ci/Containerfile): the tools that the checks of sdlc.yaml need, for the Kubernetes Job in which
-# Conveyor runs them (checks_run_in: cluster). The build job builds the image and checks its tools on a ready pull
-# request and on a push to main; it can only read the repository. Only on a push to main does the publish job get
-# packages: write: it pushes the image that the build job built to ghcr.io/910-software-solutions/stego-ci, tagged
-# lock-<hash>, and writes the digest to the job summary, so that a later commit pins it in sdlc.yaml's cluster.image
-# (pinned by digest only, conveyor#38). The hash is over the files that make the image and the dependency locks of the
-# checks, so a change to any of them gives a new tag. The image is not a check of a change: no job here gates.
+# STEGO's CI image (ci/Containerfile): the tools that the checks of sdlc.yaml need, with their download caches seeded,
+# for the Kubernetes Job in which Conveyor runs them (checks_run_in: cluster) and for the runners of SDLC Runners:
+# Intel AWS runners (linux/amd64) and Jared's Arm Macs (linux/arm64, Request 01a27196). The build-amd64 job
+# (ubuntu-24.04) and the build-arm64 job (ubuntu-24.04-arm) each build the image natively for their platform and check
+# it with ci/check-image.sh: its tools, and every dependency of the checks resolved offline as uid 65532 with a
+# read-only root, from the seeds. They can only read the repository, and run on a ready pull request, on a push to main
+# and on a manual run.
+#
+# Only on a push to main, or a manual run on main, does the publish job get packages: write and id-token: write: it
+# pushes the two builds to ghcr.io/910-software-solutions/stego-ci as lock-<hash>-amd64 and lock-<hash>-arm64, makes
+# the multi-arch index of the two under lock-<hash>, checks that the index holds exactly linux/amd64 and linux/arm64,
+# signs the index digest with cosign (keyless: the GitHub OIDC identity of this workflow at refs/heads/main), verifies
+# that signature, and writes the index digest to the job summary, so that a later commit pins it in sdlc.yaml's
+# cluster.image (pinned by digest only, conveyor#38). The hash is over the files that make the image and the dependency
+# locks that it seeds, so a change to any of them gives a new tag. The image is not a check of a change: no job here
+# gates.
 
 on:
   workflow_dispatch:
@@ -14,6 +23,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/ci-image.yml'
+      - '.github/workflows/proof-run.yml'
       - 'ci/**'
       - 'scripts/prepare-compiler-toolchain.py'
       - 'scripts/check-compiler-artifact.py'
@@ -22,6 +32,10 @@ on:
       - 'internal/assure/go.sum'
       - 'cmd/assure/go.sum'
       - 'registry/runtime/go.sum'
+      - 'examples/user-management/go.sum'
+      - 'examples/user-management-rhsso/go.sum'
+      - 'internal/localtest/testdata/modules/go.sum'
+      - 'internal/localtest/testdata/modules-other/go.sum'
       - 'package-lock.json'
       - 'internal/generator/typescriptsdk/testdata/package-lock.json'
       - 'internal/generator/browsertelemetry/testdata/package-lock.json'
@@ -29,6 +43,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/ci-image.yml'
+      - '.github/workflows/proof-run.yml'
       - 'ci/**'
       - 'scripts/prepare-compiler-toolchain.py'
       - 'scripts/check-compiler-artifact.py'
@@ -37,6 +52,10 @@ on:
       - 'internal/assure/go.sum'
       - 'cmd/assure/go.sum'
       - 'registry/runtime/go.sum'
+      - 'examples/user-management/go.sum'
+      - 'examples/user-management-rhsso/go.sum'
+      - 'internal/localtest/testdata/modules/go.sum'
+      - 'internal/localtest/testdata/modules-other/go.sum'
       - 'package-lock.json'
       - 'internal/generator/typescriptsdk/testdata/package-lock.json'
       - 'internal/generator/browsertelemetry/testdata/package-lock.json'
@@ -52,14 +71,28 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/910-software-solutions/stego-ci
+  # The files that make the image and the locks that it seeds; their hash names the tag.
+  INPUTS: >-
+    ci/Containerfile ci/Containerfile.dockerignore ci/seed-caches.sh ci/check-image.sh ci/check-offline.sh
+    scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py .github/workflows/proof-run.yml
+    go.mod go.sum internal/assure/go.sum cmd/assure/go.sum registry/runtime/go.sum
+    examples/user-management/go.sum examples/user-management-rhsso/go.sum
+    internal/localtest/testdata/modules/go.sum internal/localtest/testdata/modules-other/go.sum
+    package-lock.json internal/generator/typescriptsdk/testdata/package-lock.json
+    internal/generator/browsertelemetry/testdata/package-lock.json
 
 jobs:
-  build:
+  # build-amd64 and build-arm64 are the same steps on the runner of each platform (scripts/test_sdlc_signed_pass.py
+  # names each runner a job may take, and check-workflow-triggers.py refuses YAML anchors, so the steps are written
+  # twice).
+  build-amd64:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
+    env:
+      ARCH: amd64
     outputs:
       tag: ${{ steps.hash.outputs.tag }}
     steps:
@@ -70,76 +103,132 @@ jobs:
         id: hash
         run: |
           set -euo pipefail
-          hash="$(sha256sum ci/Containerfile scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py \
-            go.mod go.sum internal/assure/go.sum cmd/assure/go.sum registry/runtime/go.sum package-lock.json \
-            internal/generator/typescriptsdk/testdata/package-lock.json \
-            internal/generator/browsertelemetry/testdata/package-lock.json | sha256sum | cut -c1-16)"
-          echo "tag=lock-$hash" >> "$GITHUB_OUTPUT"
+          # shellcheck disable=SC2086 # INPUTS is a list of paths with no space in any of them
+          echo "tag=lock-$(sha256sum $INPUTS | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Build the image
         env:
           TAG: ${{ steps.hash.outputs.tag }}
         run: |
-          docker build --pull --no-cache --file ci/Containerfile \
+          docker build --platform "linux/$ARCH" --pull --no-cache --file ci/Containerfile \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --tag "$IMAGE:$TAG" .
-      - name: Check the tools in the image
+            --tag "$IMAGE:$TAG-$ARCH" .
+      - name: Check the tools and the offline run as uid 65532
         env:
           TAG: ${{ steps.hash.outputs.tag }}
-        run: |
-          docker run --rm --network=none --user 12345 "$IMAGE:$TAG" bash -euo pipefail -c '
-            go version | grep -F "go1.26.12 linux/amd64"
-            test "$STEGO_TEST_PINNED_GO" = /opt/go/bin/go
-            node --version | grep -x v24.18.1
-            npm --version
-            python3 -c "import yaml"
-            git --version
-            gcc --version
-            govulncheck -version
-            touch "$HOME/writable"'
+        run: bash ci/check-image.sh "$IMAGE:$TAG-$ARCH" "$ARCH"
       - name: Save the image for the publish job
         env:
           TAG: ${{ steps.hash.outputs.tag }}
-        run: docker save "$IMAGE:$TAG" | gzip > "$RUNNER_TEMP/stego-ci.tar.gz"
+        run: docker save "$IMAGE:$TAG-$ARCH" | gzip > "$RUNNER_TEMP/stego-ci-$ARCH.tar.gz"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: stego-ci-image
-          path: ${{ runner.temp }}/stego-ci.tar.gz
+          name: stego-ci-image-amd64
+          path: ${{ runner.temp }}/stego-ci-amd64.tar.gz
+          retention-days: 3
+          if-no-files-found: error
+
+  build-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      ARCH: arm64
+    outputs:
+      tag: ${{ steps.hash.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Hash the inputs of the image
+        id: hash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # INPUTS is a list of paths with no space in any of them
+          echo "tag=lock-$(sha256sum $INPUTS | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Build the image
+        env:
+          TAG: ${{ steps.hash.outputs.tag }}
+        run: |
+          docker build --platform "linux/$ARCH" --pull --no-cache --file ci/Containerfile \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$IMAGE:$TAG-$ARCH" .
+      - name: Check the tools and the offline run as uid 65532
+        env:
+          TAG: ${{ steps.hash.outputs.tag }}
+        run: bash ci/check-image.sh "$IMAGE:$TAG-$ARCH" "$ARCH"
+      - name: Save the image for the publish job
+        env:
+          TAG: ${{ steps.hash.outputs.tag }}
+        run: docker save "$IMAGE:$TAG-$ARCH" | gzip > "$RUNNER_TEMP/stego-ci-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stego-ci-image-arm64
+          path: ${{ runner.temp }}/stego-ci-arm64.tar.gz
           retention-days: 3
           if-no-files-found: error
 
   publish:
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-amd64, build-arm64]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: stego-ci-image
+          pattern: stego-ci-image-*
+          merge-multiple: true
           path: ${{ runner.temp }}/image
-      - name: Push the image and name its digest
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+      - name: Push the two builds, make, sign and verify their index, and name its digest
         env:
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.build-amd64.outputs.tag }}
+          TAG_ARM64: ${{ needs.build-arm64.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          docker load --input "$RUNNER_TEMP/image/stego-ci.tar.gz"
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:$TAG"
-          reference="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:$TAG" | grep -m1 "^$IMAGE@sha256:")"
-          docker logout ghcr.io
-          if ! printf '%s' "$reference" | grep -Eqx "$IMAGE@sha256:[0-9a-f]{64}"; then
-            echo "::error::The pushed image has no digest of $IMAGE"
+          if [ "$TAG" != "$TAG_ARM64" ]; then
+            echo "::error::The two builds hashed different inputs ($TAG, $TAG_ARM64)"
             exit 1
           fi
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for arch in amd64 arm64; do
+            docker load --input "$RUNNER_TEMP/image/stego-ci-$arch.tar.gz"
+            docker push "$IMAGE:$TAG-$arch"
+          done
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
+          digest="$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$IMAGE:$TAG" | jq -r .digest)"
+          reference="$IMAGE@$digest"
+          if ! printf '%s' "$reference" | grep -Eqx "$IMAGE@sha256:[0-9a-f]{64}"; then
+            echo "::error::The pushed index has no digest of $IMAGE"
+            exit 1
+          fi
+          platforms="$(docker buildx imagetools inspect --raw "$reference" |
+            jq -r '[.manifests[].platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(" ")')"
+          if [ "$platforms" != "linux/amd64 linux/arm64" ]; then
+            echo "::error::$reference is not an index of linux/amd64 and linux/arm64 ($platforms)"
+            exit 1
+          fi
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-image.yml@refs/heads/main"
+          cosign sign --yes "$reference"
+          cosign verify --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$reference" >/dev/null
           {
             echo "## STEGO CI image"
             echo
-            echo "Tag: \`$IMAGE:$TAG\`"
+            echo "Tag: \`$IMAGE:$TAG\` (linux/amd64 and linux/arm64)"
+            echo
+            echo "Signed keyless by \`$identity\`."
             echo
             echo "Pin in sdlc.yaml's cluster.image:"
             echo

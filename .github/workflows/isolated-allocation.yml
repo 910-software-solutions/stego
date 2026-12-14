@@ -11,8 +11,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/isolated-allocation.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
+      - 'internal/generator/namespaceallocation/**'
       - 'registry/components/kubernetes-service/component.yaml'
+      - 'registry/components/namespace-allocation/component.yaml'
       - 'scripts/check-allocation-pods.py'
       - 'scripts/test_allocation_pods.py'
       - 'scripts/check-isolated-allocation.py'
@@ -21,13 +22,14 @@ on:
       - 'scripts/test_network_metadata.py'
       - 'scripts/check-allocation-account-identity.py'
       - 'scripts/test_allocation_setup.py'
-      - 'internal/generator/kubernetesservice/testdata/allocation_isolated_test.go'
+      - 'internal/generator/namespaceallocation/testdata/allocation_isolated_test.go'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/isolated-allocation.yml'
-      - 'internal/generator/kubernetesservice/allocation*'
+      - 'internal/generator/namespaceallocation/**'
       - 'registry/components/kubernetes-service/component.yaml'
+      - 'registry/components/namespace-allocation/component.yaml'
       - 'scripts/check-allocation-pods.py'
       - 'scripts/test_allocation_pods.py'
       - 'scripts/check-isolated-allocation.py'
@@ -36,7 +38,7 @@ on:
       - 'scripts/test_network_metadata.py'
       - 'scripts/check-allocation-account-identity.py'
       - 'scripts/test_allocation_setup.py'
-      - 'internal/generator/kubernetesservice/testdata/allocation_isolated_test.go'
+      - 'internal/generator/namespaceallocation/testdata/allocation_isolated_test.go'
 
 permissions:
   contents: read
@@ -86,7 +88,7 @@ jobs:
           cp go.mod go.sum "$STEGO_ALLOCATION_ARTIFACTS/"
           git diff --binary -- go.mod go.sum > "$STEGO_ALLOCATION_ARTIFACTS/dependencies.patch"
           go mod verify
-          go test -v -race -count=1 -mod=readonly -timeout=5m ./internal/generator/kubernetesservice \
+          go test -v -race -count=1 -mod=readonly -timeout=5m ./internal/generator/namespaceallocation \
             -run '^(TestAllocationPodRule.*|TestAllocationPodPolicy|TestAllocationNetworkMetadata(Validation|StatusPolicy|CEL)|TestAllocationIsolated(Validation|Policy|Manifests)|TestGeneratedIsolatedAllocationRuntime)$' \
             | tee "$STEGO_ALLOCATION_ARTIFACTS/tests.log"
           if [[ "${{ inputs.refresh_dependencies }}" != true ]]; then git diff --exit-code; fi
@@ -94,7 +96,7 @@ jobs:
         env:
           STEGO_ALLOCATION_ARTIFACTS: ${{ runner.temp }}/isolated-allocation/network-metadata
         run: |
-          go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/kubernetesservice \
+          go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/namespaceallocation \
             -run '^TestAllocationNetworkMetadataManifests$'
       - name: Check related network peers and restart
         env:
@@ -102,21 +104,21 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$STEGO_ALLOCATION_ARTIFACTS"
-          go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/generator/kubernetesservice \
+          go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/generator/namespaceallocation \
             -run '^(TestAllocationNetwork(ProfileValidation|Peer.*)|TestGeneratedAllocationNetworkRuntime)$' \
             | tee "$STEGO_ALLOCATION_ARTIFACTS/tests.log"
       - name: Render the second installation
         env:
           STEGO_ALLOCATION_NAMESPACE: stego-isolated-peer-ci
           STEGO_ALLOCATION_ARTIFACTS: ${{ runner.temp }}/isolated-allocation/peer
-        run: go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/kubernetesservice -run '^TestAllocationIsolatedManifests$'
+        run: go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/namespaceallocation -run '^TestAllocationIsolatedManifests$'
       - name: Render application rules in two installations
         run: |
           STEGO_ALLOCATION_ARTIFACTS="$RUNNER_TEMP/isolated-allocation/application" \
-            go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/kubernetesservice -run '^TestApplicationAllocationManifests$'
+            go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/namespaceallocation -run '^TestApplicationAllocationManifests$'
           STEGO_ALLOCATION_NAMESPACE=stego-isolated-peer-ci \
           STEGO_ALLOCATION_ARTIFACTS="$RUNNER_TEMP/isolated-allocation/application/peer" \
-            go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/kubernetesservice -run '^TestApplicationAllocationManifests$'
+            go test -v -count=1 -mod=readonly -timeout=2m ./internal/generator/namespaceallocation -run '^TestApplicationAllocationManifests$'
       - name: Save Pod restriction evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

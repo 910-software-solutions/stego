@@ -114,6 +114,18 @@ type Component struct {
 	// References are the best-in-field references the component is compared and benchmarked against; a benchmark
 	// of the component gives a figure for each (ST-SUP-UC05-R07).
 	References []string `yaml:"references,omitempty"`
+	// Outcome is the business outcome the component exists for, by its ID, stated when the component is introduced
+	// and before its generator is written (ST-SUP-EN09 field Outcome served, ST-SUP-UC04-R03).
+	Outcome string `yaml:"outcome,omitempty"`
+	// NoReferenceReason is why no best-in-field reference exists, for a component that names no reference
+	// (ST-SUP-UC04-R03).
+	NoReferenceReason string `yaml:"no_reference_reason,omitempty"`
+	// ReferencePromises are the promises each reference makes, by the reference's name; each one is adopted or
+	// declined in Promises (ST-SUP-UC04-R03).
+	ReferencePromises map[string][]string `yaml:"reference_promises,omitempty"`
+	// Promises judge each promise of ReferencePromises: adopted as an output contract under contracts/, or declined
+	// with a reason (ST-SUP-UC04-R03).
+	Promises []ComparedPromise `yaml:"promises,omitempty"`
 	// AlternativeTo names the components this one is an alternative to: a service composes at most one of them, and
 	// two components of one registry may claim overlapping output namespaces only when each names the other here
 	// (ST-SUP-EN09 field Alternative to, ST-SUP-UC01-R02, ST-SUP-Q247 (a)).
@@ -252,6 +264,9 @@ type Mixin struct {
 type Policy struct {
 	Kind    string         `yaml:"kind"`
 	Windows map[string]int `yaml:"windows"`
+	// DeclarationVersions are the declaration versions the registry accepts, with the rewrites between them
+	// (ST-SUP-EN01, Accepted declaration versions; AcceptedDeclarationVersions reads them).
+	DeclarationVersions *DeclarationVersions `yaml:"declaration_versions,omitempty"`
 }
 
 // RegistrySource describes a single registry origin in .stego/config.yaml.

@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // ProbeTimeout bounds the wait for the session's own notice when the listener checks the session.
@@ -38,15 +37,15 @@ var _ outbox.Listener = (*Listener)(nil)
 
 // Listen opens the listener session from cfg, a direct DSN or the connection configuration of the PostgreSQL
 // adapter's opener, and checks that it is one direct backend (ST-SUP-RP01-LC20). Before it connects it makes the
-// checks of tenant.Open with tenant.Connection: the pooler guard refuses a session setting, and the transport check
+// checks of Open with Connection: the pooler guard refuses a session setting, and the transport check
 // refuses a configuration or a DSN whose TLS does not verify the server, such as sslmode disable, prefer or
 // require, unless cfg.InsecureLoopback holds and every target is a loopback IP address; so no startup message and no
 // password go to a server that is not verified. On the session it runs the pooler guard's check of app.tenant
-// (tenant.CheckSession). Then the process ID of the startup must be the process ID that the server reports, which a
+// (CheckSession). Then the process ID of the startup must be the process ID that the server reports, which a
 // pooler that gives the client a key of its own does not keep. Listener.Listen then proves the session with a
 // notice of its own.
-func Listen(ctx context.Context, cfg tenant.Config) (*Listener, error) {
-	config, err := tenant.Connection(cfg)
+func Listen(ctx context.Context, cfg Config) (*Listener, error) {
+	config, err := Connection(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pgconn: the listener connection: %w", err)
 	}
@@ -55,10 +54,10 @@ func Listen(ctx context.Context, cfg tenant.Config) (*Listener, error) {
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		// The error of pgx holds the configuration with the password and names the user and the database; the
-		// error of tenant.ConnectFailure keeps only the SQLSTATE and the class of the cause (ST-SUP-RC01-OC13).
-		return nil, fmt.Errorf("pgconn: open the listener session: %w", tenant.ConnectFailure(ctx, err))
+		// error of ConnectFailure keeps only the SQLSTATE and the class of the cause (ST-SUP-RC01-OC13).
+		return nil, fmt.Errorf("pgconn: open the listener session: %w", ConnectFailure(ctx, err))
 	}
-	if err := tenant.CheckSession(ctx, conn); err != nil {
+	if err := CheckSession(ctx, conn); err != nil {
 		_ = conn.Close(ctx)
 		return nil, fmt.Errorf("pgconn: the listener session: %w", err)
 	}

@@ -12,13 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -125,7 +124,7 @@ type conflictError struct {
 	// which the entity takes its statements after the contract (ST-SUP-RP10-LC49).
 	sealSwitch bool
 	// stalePlan is true for a statement that the server refused because a change of its table made the prepared
-	// statement of the connection stale (tenant.StalePlan); the pools drop their prepared statements (ST-SUP-RP04-LC11).
+	// statement of the connection stale (pgconn.StalePlan); the pools drop their prepared statements (ST-SUP-RP04-LC11).
 	stalePlan bool
 	// key is the declared fields of the unique key that a unique violation broke, or empty when the entity does not
 	// declare the index (ST-SUP-RP10-LC48). It names no value.
@@ -1405,24 +1404,24 @@ func (r *Repository[T]) failWrite(ctx context.Context, step string, err error) e
 	if refused := r.failConstraint(err); refused != nil && !r.withinConstraint(err) {
 		return s.breakWith(refused)
 	}
-	var pg *pgconn.PgError
+	pg, _ := pgconn.ViolationOf(err)
 	// A CHECK of the within field (SQLSTATE 23514) refuses a set reference with no within field, as from a worker
 	// that writes the row outside the collection of the scope (ST-SUP-RC01-OC46).
-	if sqlState(err) == "23514" && errors.As(err, &pg) && pg.ConstraintName != "" {
+	if sqlState(err) == "23514" && pg.Constraint != "" {
 		for _, ref := range e.spec.Parent {
-			if ref.Within != "" && ref.Check == pg.ConstraintName {
+			if ref.Within != "" && ref.Check == pg.Constraint {
 				return s.breakWith(&invalidError{field: ref.Field, reason: reasonWithin(ref.Within)})
 			}
 		}
 	}
-	if sqlState(err) == "23503" && errors.As(err, &pg) && pg.ConstraintName != "" {
+	if sqlState(err) == "23503" && pg.Constraint != "" {
 		for _, ref := range e.spec.Parent {
-			if ref.Key == pg.ConstraintName {
+			if ref.Key == pg.Constraint {
 				return s.breakWith(&invalidError{field: ref.Field, reason: reasonWithin(ref.Within)})
 			}
 		}
 		for _, k := range e.spec.Referrers {
-			if k.Key == pg.ConstraintName {
+			if k.Key == pg.Constraint {
 				return s.breakWith(&invalidError{field: k.Within, reason: reasonReferred(k.Field)})
 			}
 		}
@@ -1435,12 +1434,11 @@ func (r *Repository[T]) failWrite(ctx context.Context, step string, err error) e
 // (ST-SUP-RP10-LC48). The first conflict of the transaction is the one that Run returns, so only it takes the key.
 func (r *Repository[T]) failUnique(ctx context.Context, step string, err error) error {
 	failed := r.st.failOf(ctx, r.entity, step, err)
-	var pg *pgconn.PgError
 	var c *conflictError
-	if sqlState(err) == "23505" && errors.As(err, &pg) && errors.As(failed, &c) && c.unique && c.key == "" {
+	if pg, ok := pgconn.ViolationOf(err); ok && sqlState(err) == "23505" && errors.As(failed, &c) && c.unique && c.key == "" {
 		var declared bool
-		if c.key, declared = r.entity.spec.Unique[pg.ConstraintName]; !declared {
-			c.key = r.entity.uniqueFields(pg.TableName, pg.ConstraintName)
+		if c.key, declared = r.entity.spec.Unique[pg.Constraint]; !declared {
+			c.key = r.entity.uniqueFields(pg.Table, pg.Constraint)
 		}
 	}
 	return failed
@@ -1547,17 +1545,17 @@ func (r *Repository[T]) checkFields(value T) error {
 // withinConstraint reports whether err is the violation of a key or a CHECK of a reference held within a field,
 // which failWrite answers with its own reason (ST-SUP-RP10-LC37).
 func (r *Repository[T]) withinConstraint(err error) bool {
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) || pg.ConstraintName == "" {
+	pg, ok := pgconn.ViolationOf(err)
+	if !ok || pg.Constraint == "" {
 		return false
 	}
 	for _, ref := range r.entity.spec.Parent {
-		if ref.Within != "" && (ref.Check == pg.ConstraintName || ref.Key == pg.ConstraintName) {
+		if ref.Within != "" && (ref.Check == pg.Constraint || ref.Key == pg.Constraint) {
 			return true
 		}
 	}
 	for _, k := range r.entity.spec.Referrers {
-		if k.Key == pg.ConstraintName {
+		if k.Key == pg.Constraint {
 			return true
 		}
 	}
@@ -1573,14 +1571,14 @@ func (r *Repository[T]) failConstraint(err error) error {
 	if code != "23514" && code != "23502" && code != "23503" {
 		return nil
 	}
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) {
+	pg, ok := pgconn.ViolationOf(err)
+	if !ok {
 		return nil
 	}
 	constraints := r.entity.spec.Constraints
-	field := constraints[pg.ConstraintName]
+	field := constraints[pg.Constraint]
 	if field == "" && code == "23502" {
-		field = constraints[pg.ColumnName]
+		field = constraints[pg.Column]
 	}
 	if field == "" {
 		// A constraint that the declaration does not give a field, such as a key that a release added by hand,
@@ -1848,8 +1846,8 @@ func (s *state) fail(ctx context.Context, step string, err error) error {
 		return s.breakWith(err)
 	}
 	code := sqlState(err)
-	if tenant.StalePlan(err) {
-		tenant.ResetStatements()
+	if pgconn.StalePlan(err) {
+		pgconn.ResetStatements()
 		if s.conflict == nil {
 			s.conflict = &conflictError{text: step + " ran a prepared statement that a change of its table made stale", stalePlan: true}
 		}
