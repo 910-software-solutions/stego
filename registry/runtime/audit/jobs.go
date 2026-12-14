@@ -42,7 +42,7 @@ const (
 	RetentionTenantsFunction    = "audit_retention_tenants"
 	RetentionCheckpointFunction = "audit_retention_checkpoint"
 	RetentionDropFunction       = "audit_retention_drop"
-	partitionPrefix  = EventsTable + "_p"
+	partitionPrefix             = EventsTable + "_p"
 )
 
 var plainName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
