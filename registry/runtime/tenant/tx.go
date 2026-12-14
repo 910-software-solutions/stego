@@ -3,20 +3,17 @@ package tenant
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"strings"
-	"syscall"
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/txhold"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/connector"
 )
 
 // SettingName is the transaction-local setting that holds the tenant of a transaction. The row-level security
 // policy of every tenant-owned table reads it with current_setting('app.tenant', true).
-const SettingName = "app.tenant"
+const SettingName = connector.SettingName
 
 // setTenantStatement is the first statement of every transaction that Begin opens (ST-SUP-RP04-LC03). Its third
 // argument true makes the setting transaction-local, so it ends with the transaction. The function is named with
@@ -35,40 +32,7 @@ const readTenantStatement = "SELECT pg_catalog.current_setting('app.tenant', tru
 // through a method Unavailable() bool, counts too. A statement that the server refuses for its values or its schema,
 // a 55000 of a statement, a conflict and a cancel of the caller are not unavailable. A handler answers it 503 with
 // Retry-After, or Unavailable over gRPC (walkthrough 10, B7).
-func Unavailable(err error) bool {
-	if err == nil {
-		return false
-	}
-	var marked interface{ Unavailable() bool }
-	if errors.As(err, &marked) {
-		return marked.Unavailable()
-	}
-	var coded interface{ SQLState() string }
-	if errors.As(err, &coded) {
-		code := coded.SQLState()
-		switch {
-		case strings.HasPrefix(code, "08"), code == "57P01", code == "57P02", code == "57P03", code == "57P05",
-			code == "53000", code == "53100", code == "53200", code == "53300":
-			return true
-		case code != "":
-			return false
-		}
-	}
-	if errors.Is(err, context.Canceled) {
-		return false
-	}
-	var opError *net.OpError
-	var dnsError *net.DNSError
-	switch {
-	case errors.Is(err, driver.ErrBadConn), errors.Is(err, sql.ErrConnDone), errors.Is(err, net.ErrClosed),
-		errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF),
-		errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE),
-		errors.Is(err, syscall.ECONNABORTED), errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH),
-		errors.As(err, &opError), errors.As(err, &dnsError):
-		return true
-	}
-	return false
-}
+func Unavailable(err error) bool { return unavailable.Is(err) }
 
 // Begin opens a transaction on db and sets its tenant with SELECT set_config('app.tenant', $1, true) as the first
 // statement, before the caller's first statement (ST-SUP-RP04-LC03). It refuses the zero tenant before it sends a

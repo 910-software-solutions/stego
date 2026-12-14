@@ -6,13 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/opened"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/connector"
 )
 
 // MigrationJob is the name of the process run that migrates the schema. Only that run may open the owner
 // connector (ST-SUP-RP04-LC06); the modes api, worker, controller and all may not.
-const MigrationJob = "migrate"
+const MigrationJob = connector.MigrationJob
 
 // Opened reports whether db is a pool that Open or OpenOwner returned and that is not closed (ST-SUP-RP04-LC08): a
 // pool whose connections the pooler guard checks each time they come back, so a connection with a tenant set is
@@ -143,3 +145,119 @@ WHERE k.conrelid = pg_catalog.to_regclass($1::pg_catalog.text) AND k.conname = $
 func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(name, "\x00", ""), `"`, `""`) + `"`
 }
+
+// The connectors below moved to the connector package pgconn in runtime v0.239.0 (ST-STD-RUNTIME-R06). Each forwards
+// to the leaf package pgconn/connector, which imports no package of tenant, and keeps the API of v0.238.0
+// (ST-STD-RUNTIME-R03).
+
+// Config is what a connector needs to open a database: the connection string, the extra startup parameters and the
+// statements that run on each new connection. Guard checks it before a connector opens anything.
+//
+// pgconn.Config is the same type. It is defined here, where runtime v0.238.0 defined it, so the API of v0.238.0 stays
+// (ST-STD-RUNTIME-R03); the connector of pgconn takes it.
+type Config struct {
+	// Conn is the connection configuration that the PostgreSQL adapter's opener builds, with its verified TLS
+	// policy (ST-SUP-RP04-LC09, ST-SUP-RC01-OC01 to OC04). Open and OpenOwner open the pool with it as it is and
+	// parse no DSN; they refuse a Conn whose TLS is not verified. Give Conn or DSN, not both.
+	Conn *connector.ConnConfig
+	// Pool are the bounds of the pool (ST-SUP-RC01-OC12), which Open sets on the pool it returns. A zero bound
+	// keeps the default of database/sql.
+	Pool PoolBounds
+	// DSN is a PostgreSQL connection string, in URL or key=value form, for a connector with no opener, such as a
+	// test. The PG* environment values apply as pgx reads them, and Guard checks the result.
+	DSN string
+	// Params are startup parameters to add to those of the DSN.
+	Params map[string]string
+	// AfterConnect are statements to run on each new connection. Guard refuses every one: a statement can set a
+	// session value in more ways than a check of its text finds.
+	AfterConnect []string
+	// InsecureLoopback lets Conn or DSN connect without verified TLS when the host and every fallback is a loopback
+	// IP address, for a local test only, as the PostgreSQL adapter's loopback test mode does. Without
+	// it, Open and OpenOwner refuse a configuration or a connection string whose TLS does not verify the server,
+	// such as sslmode disable, prefer or require (ST-SUP-RP04-LC09).
+	InsecureLoopback bool
+	// Claims is true for the pool of the worker mode, whose role may run the outbox relay functions, such as
+	// stego_outbox.claim (ST-SUP-RP01-LC19). Open refuses a role of any other pool that may run them itself.
+	Claims bool
+}
+
+// connector gives cfg as the configuration of the leaf package connector, which cannot import tenant. Each field
+// is copied; TestConnectorConfig checks that the two types have the same fields.
+func (cfg Config) connector() connector.Config {
+	return connector.Config{Conn: cfg.Conn, Pool: connector.PoolBounds(cfg.Pool), DSN: cfg.DSN, Params: cfg.Params,
+		AfterConnect: cfg.AfterConnect, InsecureLoopback: cfg.InsecureLoopback, Claims: cfg.Claims}
+}
+
+// PoolBounds are the bounds of a pool.
+// pgconn.PoolBounds is the same type.
+type PoolBounds struct {
+	MaxOpen, MaxIdle         int
+	MaxLifetime, MaxIdleTime time.Duration
+}
+
+// ErrRuntimeRole matches the error of Open whose runtime role fails a check of ST-SUP-RP04-LC06: see
+// connector.ErrRuntimeRole.
+//
+// Deprecated: use pgconn.ErrRuntimeRole, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+var ErrRuntimeRole = connector.ErrRuntimeRole
+
+// OpenOwner opens the database as the owner role, for the migration job only (ST-SUP-RP04-LC06): see
+// connector.OpenOwner.
+//
+// Deprecated: use pgconn.OpenOwner, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func OpenOwner(ctx context.Context, run string, cfg Config) (*sql.DB, error) {
+	return connector.OpenOwner(ctx, run, cfg.connector())
+}
+
+// Open opens the database as the runtime role, for the api, worker and controller modes: see connector.Open.
+//
+// Deprecated: use pgconn.Open, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func Open(ctx context.Context, cfg Config) (*sql.DB, error) {
+	return connector.Open(ctx, cfg.connector())
+}
+
+// Connection gives the connection configuration that Open and OpenOwner open with, after their checks: see
+// connector.Connection.
+//
+// Deprecated: use pgconn.Connection, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func Connection(cfg Config) (*connector.ConnConfig, error) {
+	return connector.Connection(cfg.connector())
+}
+
+// CheckSession is the pooler guard's check of one session (ST-SUP-RP04-LC04): see connector.CheckSession.
+//
+// Deprecated: use pgconn.CheckSession, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func CheckSession(ctx context.Context, conn *connector.Conn) error {
+	return connector.CheckSession(ctx, conn)
+}
+
+// ConnectFailure gives the error of a failed connect with no text of the connection: see connector.ConnectFailure.
+//
+// Deprecated: use pgconn.ConnectFailure, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func ConnectFailure(ctx context.Context, err error) error { return connector.ConnectFailure(ctx, err) }
+
+// StalePlan reports whether err is the server's refusal of a stale prepared statement (ST-SUP-RP04-LC11): see
+// connector.StalePlan.
+//
+// Deprecated: use pgconn.StalePlan, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func StalePlan(err error) bool { return connector.StalePlan(err) }
+
+// ResetStatements makes each connection of each pool of Open and OpenOwner drop its prepared statements at its next
+// use (ST-SUP-RP04-LC11): see connector.ResetStatements.
+//
+// Deprecated: use pgconn.ResetStatements, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func ResetStatements() { connector.ResetStatements() }
+
+// Guard refuses a configuration that can set a session-scoped value (ST-SUP-RP04-LC04): see connector.Guard.
+//
+// Deprecated: use pgconn.Guard, where it moved in runtime v0.239.0 (ST-STD-RUNTIME-R06). This forward
+// keeps the API of v0.238.0 (ST-STD-RUNTIME-R03).
+func Guard(cfg Config) error { return connector.Guard(cfg.connector()) }
