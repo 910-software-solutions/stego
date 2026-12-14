@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'internal/generator/browserbackend/**'
+      - 'internal/compiler/browser_runtime_test.go'
       - '.github/workflows/browser-logout.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'internal/generator/browserbackend/**'
+      - 'internal/compiler/browser_runtime_test.go'
       - '.github/workflows/browser-logout.yml'
   workflow_dispatch:
 
@@ -58,7 +60,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$STEGO_BROWSER_LOGOUT_ARTIFACTS"
-          go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/generator/browserbackend \
+          go test -v -race -count=1 -mod=readonly -timeout=4m ./internal/compiler \
             -run '^TestGeneratedBrowserLogout$' | tee "$STEGO_BROWSER_LOGOUT_ARTIFACTS/tests.log"
           python3 - "$STEGO_BROWSER_LOGOUT_ARTIFACTS/tests.log" <<'PY'
           import re, sys
