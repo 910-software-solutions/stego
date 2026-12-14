@@ -19,17 +19,17 @@ last_applied:
                 mode: 420
             go.mod:
                 exists: true
-                sha256: b2c13dabcdc97013920a872dd4c99645ce85afb824b1b3927b83f4fc72dccd19
+                sha256: c4cd19540b6ca4afd901a0c62cea9554e7204a2b9ab9119a0038c0fec473d695
                 mode: 420
             go.sum:
                 exists: true
-                sha256: 51e3ca967ac8eef86172d071fe4f494d971448729fc304ab6e052357ef007b15
+                sha256: d61f463b504898766a47e0386dcee543fbccac66703914a054460adc9f7b1e3d
                 mode: 420
             service.yaml:
                 exists: true
                 sha256: 3b74bac2eb47f2c92dffad1e4bfabb14df7e01eb05f8ad77a13cb32750b5d2fb
                 mode: 420
-        sha256: 896acec6ec3e8f43c44e0d59fdb3771f6b9a6f8e8d744fd1f24b4e550ba4d146
+        sha256: 7986acf4121aa593a62b03a910c8faddd09eabcf435e53794a18adb75e85e108
     compiler_build:
         go_version: go1.26.12
         goos: linux
@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 3b74bac2eb47f2c92dffad1e4bfabb14df7e01eb05f8ad77a13cb32750b5d2fb
     registry_sha: env-override
-    registry_content_sha256: 2b008b40b5082136eac36bf799fa73a4549c1ed4ddb54399d341acd16c543a16
+    registry_content_sha256: c6b36312351254351be5205028db21d6e802cfcf3e7103dd189b4879c55e7fd2
     components:
         audit-log:
             version: 1.2.0
@@ -213,11 +213,11 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
-        architecture/architecture.json: 7ef8756cf02b226e00b4117f030c7b8e4e209bc076985a974f10094c64f2b725
-        architecture/index.html: f27b7e006fc810fb5f0e3772eee52922a366ab9f9228bb4421e844602e770101
+        architecture/architecture.json: e72fa604796df3c2ad3bafd40611d6e62366cec8c633b6c37c04e20082fcbdc7
+        architecture/index.html: 959374849823d7fd4fb3f973eb2068bc3bb27de7240335d4057db895c82b6407
         deploy/base/deployment.yaml: 4c02284480b1642e8b09aa9eee8b7206d3d80f9583bc470dc3da98ae908b3d05
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
-        deploy/base/migration-job.yaml: b4dd5acd198753fbdf4b0364e864bdbac1c738f87dece3aa169fa3fe36ff2e2a
+        deploy/base/migration-job.yaml: dccd0ddee751ce7f7ed6dc930259732e6a9e892caa3e37e0401a63ae05c726bf
         deploy/base/network-policy.yaml: 5355b73cdd6091b8b8f4b0300ada1490d8a2dcaf661b4aa72a94c5ab566c0232
         deploy/base/service-account.yaml: 0d2b6d1b569463cae25b85eb2d9cc3dda50f28f9da57d1fd5ced3a729494686b
         deploy/base/service.yaml: dd7e3ab0ae398676abd0458c7a5d66c2d290bedab3a6235223256f7136d7f411
@@ -225,24 +225,24 @@ last_applied:
         deploy/base/worker-network-policy.yaml: 4c5f1f9dc1cad654855b5b7a0c35aa566119442931e5cd55205dce5b823f9613
         deploy/base/worker-service-account.yaml: c3ff4f18d2f1abd6b90c278a754031f60df8796f79b31f78907104e42622a827
         deploy/components/fs-group/deployment-fs-group.yaml: 9a4f92991ebab2ead72ab1a3129ebf94f44fa63249b337e6e6ce8fa11944d667
-        deploy/components/fs-group/job-fs-group.yaml: c426470118cdd7c354576567470ed4086603283918be79700bdc0f7550fe618b
+        deploy/components/fs-group/job-fs-group.yaml: 2d93c94457864401bc93e93729847ebdba07b2d2c71793337ee3906fbfdb3eaf
         deploy/components/fs-group/kustomization.yaml: a2d4d6333b32022bd78ae60a4b33c580e49299b925218db208ce70b461690839
         deploy/components/fs-group/worker-deployment-fs-group.yaml: 688d28f419abab3a00b555f03d007885eb54a8c687275d46a291491f627760ee
         deploy/components/secret-files/kustomization.yaml: 17d9606eb43a3083fea20cf3ecf178c9dc1eb6369f5df7fb5af92f644c7c600d
         deploy/components/secret-files/mount-files.yaml: d7ce2a2f91934db433fd17d67e1b84900d42f1f20e2db3023d2ff8f3e284bb4f
-        deploy/components/secret-files/mount-job-files.yaml: f3b702dd01e584b6f211889144c4292567aa5c0aeac1746bf8696f0a0c353940
+        deploy/components/secret-files/mount-job-files.yaml: 8b7156c0d7400dc2d0404a4297ab5930833e80991e94326545efb5255134da46
         deploy/components/secret-files/mount-worker-files.yaml: 2255037cd8bb971e12ccc5f714cfe2557582a9f3e539d81cbdd61fe6a532cd34
         deploy/components/secret-files/remove-env.yaml: a60c4392c97e190ccb6a164f0ccf5e79c018239ed2223baefcff29d4e17a3260
-        deploy/components/secret-files/remove-job-env.yaml: ff5c327da8db3a26c6a6ec51f5696a9a8d723c8308e9c618e3f42a1b8d01cce4
+        deploy/components/secret-files/remove-job-env.yaml: 90c7c3bb4fb010dcabc22c183bde8a3a7a54afc72f2e5309c1e23ae49139d8a3
         deploy/components/secret-files/remove-worker-env.yaml: 89d5ed9887d7f954348c74b2cf12f1460086420d6680de5c033ca160036129f6
         deploy/environment-variables.md: 1b631dce545b899fcd316f2e6211014266bbe8134a664eb3e9c150aca7ef9ff0
         deploy/platform-requirements.yaml: 9fae65320543e2f216b38d1f5cc0af3dd82015a8f73938cac9b21b1b3d0cc104
     archetype:
         name: rest-crud
-        version: 3.333.0
+        version: 3.334.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
-            version: v0.242.0
-            sum: h1:au/CFRgpQamecY2cMC/4aCm475608BKGcS3GYY6pE7A=
+            version: v0.243.0
+            sum: h1:AGh67oxWcKTvkzdJInfNYVWPB4m/CPegG6aECzQ0XNM=
         imports_runtime: true
-record_sha256: 432101e1bfef33220f4e562e765f1400815be310507fa3f88f9d1a2c16d78843
+record_sha256: a19535ba6a23cd0cb6dd642e58cd8237842162d720b4b651b4adcd4f937f95ab

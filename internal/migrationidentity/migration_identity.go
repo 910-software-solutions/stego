@@ -113,6 +113,9 @@ var partsClassifiedFor = map[string]string{
 	// v0.242.0 changes only a test of the package manifest (the case-insensitive tenant red-team change runs on
 	// PostgreSQL 18); no package source changes. Parts and WorkerParts are those of v0.241.0.
 	"v0.242.0": "h1:au/CFRgpQamecY2cMC/4aCm475608BKGcS3GYY6pE7A=",
+	// v0.243.0 changes only a test of the package audit/auditoutbox (ST-STD-TXN-R06-T03 compares the sink's events
+	// as a set); no package source changes. Parts and WorkerParts are those of v0.242.0.
+	"v0.243.0": "h1:AGh67oxWcKTvkzdJInfNYVWPB4m/CPegG6aECzQ0XNM=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

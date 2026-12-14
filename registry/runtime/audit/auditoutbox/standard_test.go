@@ -237,10 +237,20 @@ FROM stego_outbox.messages WHERE id = $1::uuid`, stored.ID.String()).Scan(&key, 
 		if len(got) != len(events) {
 			t.Fatalf("the sink got %d events, want %d", len(got), len(events))
 		}
-		for i, stored := range events {
-			if got[i].ID != stored.ID {
-				t.Errorf("the sink got the event %s, want %s", got[i].ID, stored.ID)
+		// Each message is keyed by its own event ID and the worker claims across keys in parallel, so the order
+		// at the sink is not defined: the rule asks for each event once, so compare the IDs as a set.
+		delivered := map[audit.UUID]int{}
+		for _, event := range got {
+			delivered[event.ID]++
+		}
+		for _, stored := range events {
+			if n := delivered[stored.ID]; n != 1 {
+				t.Errorf("the sink got the event %s %d times, want once", stored.ID, n)
 			}
+			delete(delivered, stored.ID)
+		}
+		for id, n := range delivered {
+			t.Errorf("the sink got the event %s %d times, which the audit table does not hold", id, n)
 		}
 		if err := s.Deliver(ctx, nil, outbox.Delivery{Tenant: t1, Message: outbox.Message{Payload: sinkPayload(t, got[0])}}); err != nil {
 			t.Fatalf("a second delivery of the event %s gave %v, want a success", got[0].ID, err)
