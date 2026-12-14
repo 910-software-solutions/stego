@@ -97,6 +97,38 @@ func Begin(ctx context.Context, db *sql.DB, t Tenant, opts *sql.TxOptions) (*sql
 	return tx, nil
 }
 
+// TxBeginner is what BeginOn opens a transaction on: *sql.DB and *sql.Conn satisfy it.
+type TxBeginner interface {
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+// BeginOn opens a transaction on db, such as one *sql.Conn of a job that holds its session, and sets its tenant as
+// Begin does: SELECT set_config('app.tenant', $1, true) is the first statement, before the caller's first statement
+// (ST-SUP-RP04-LC03, ST-STD-TXN-R02). It refuses the zero tenant before it sends a statement. The caller commits the
+// transaction with Commit, or rolls it back.
+func BeginOn(ctx context.Context, db TxBeginner, t Tenant, opts *sql.TxOptions) (*sql.Tx, error) {
+	if t.IsZero() {
+		return nil, ErrZero
+	}
+	if db == nil {
+		return nil, errors.New("tenant: no database")
+	}
+	tx, err := db.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("tenant: begin the transaction of tenant %s: %w", t.id, err)
+	}
+	var set string
+	if err := tx.QueryRowContext(ctx, setTenantStatement, t.id).Scan(&set); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("tenant: set the tenant %s of the transaction: %w", t.id, err)
+	}
+	if set != t.id {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("tenant: the transaction holds the tenant %q, not %s", set, t.id)
+	}
+	return tx, nil
+}
+
 // Querier is the part of a transaction that a worker function or a provisioning hook gets: it can run statements
 // in the transaction, and it cannot commit or roll it back. The tenant runtime commits.
 type Querier interface {

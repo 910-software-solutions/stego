@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The defaults of ST-SUP-RP09-LC09: a batch moves at most 1,000 rows, waits at most 2 s for a lock, and runs each
@@ -329,7 +331,19 @@ type BackfillSettings struct {
 	// orchestrator under the owner's delegation, 2026-11-14).
 	Schema, Table string
 	Triggers      map[string]string
+	// Tenants, when set, is the qualified tenant list, such as public.stego_tenants, of a backfill of an owned table
+	// whose key is composite, with the tenant as its first part, a text, and the row ID as its second, a uuid. Each
+	// batch then runs in a transaction of one tenant, which tenant.BeginOn opens with the tenant set as its first
+	// statement, and its step gets that tenant in its context (tenant.FromContext) and reads the rows of that tenant
+	// alone; no batch reads or writes the rows of two tenants (ST-STD-TXN-R02, ST-STD-TXN-R04). When the step of a
+	// tenant reads no row, the checkpoint key becomes the tenant and TenantDone, and the next batch runs for the next
+	// tenant of the list in tenant ID order; after the last tenant, the change is drained as when a batch reads no row.
+	Tenants string
 }
+
+// TenantDone is the row ID of the checkpoint key of a tenant whose rows a backfill of Tenants passed over: the
+// highest UUID, after which no row ID comes.
+const TenantDone = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 
 // Backfill moves the rows of one schema change in short fenced batches under the lease of the change.
 type Backfill struct {
@@ -351,6 +365,7 @@ type Backfill struct {
 	schema      string
 	table       string
 	triggers    map[string]string
+	tenants     string
 
 	mu         sync.Mutex
 	limit      int
@@ -388,7 +403,10 @@ func NewBackfill(change string, step Step, settings BackfillSettings) (*Backfill
 	b := &Backfill{change: change, step: step, fillDigest: settings.FillDigest, key: settings.Key, keyParts: append([]KeyType(nil), settings.KeyParts...), batchSize: settings.BatchSize, lockTimeout: settings.LockTimeout, observer: settings.Observer,
 		statement: settings.StatementTimeout, pause: settings.Pause, target: settings.TargetBatchTime, maxLag: settings.MaxReplicaLag,
 		validate: settings.Validate, check: settings.Check, validateFor: settings.ValidateTimeout, schema: settings.Schema, table: settings.Table,
-		triggers: maps.Clone(settings.Triggers)}
+		triggers: maps.Clone(settings.Triggers), tenants: settings.Tenants}
+	if b.tenants != "" && (b.key != KeyComposite || len(b.keyParts) != 2 || b.keyParts[0] != KeyText || b.keyParts[1] != KeyUUID) {
+		return nil, fmt.Errorf("backfill %s: a backfill of a tenant list needs a composite key of a text and a uuid", change)
+	}
 	if (b.validate == "") != (b.check == "") {
 		return nil, fmt.Errorf("backfill %s: the validate statement and the name of its CHECK go together", change)
 	}
@@ -579,20 +597,71 @@ func (b *Backfill) batch(ctx context.Context) error {
 	limit := b.limit
 	b.mu.Unlock()
 	started := b.held.client.clock.Now()
-	err := b.inTx(ctx, func(ctx context.Context, tx *sql.Tx, row checkpoint) (checkpoint, bool, error) {
+	// A backfill of a tenant list runs the batch in a transaction of the tenant of the checkpoint key.
+	var batchTenant *tenant.Tenant
+	var at *Key
+	if b.tenants != "" {
+		b.mu.Lock()
+		at = b.state.lastKey
+		b.mu.Unlock()
+		t, ok, err := b.tenantOf(ctx, at)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			// Every tenant of the list is passed over: the change is drained.
+			if b.validate != "" {
+				return b.finish(ctx)
+			}
+			return b.inTx(ctx, func(_ context.Context, _ *sql.Tx, row checkpoint) (checkpoint, bool, error) {
+				if row.completed || !sameKey(row.lastKey, at) {
+					return row, false, nil
+				}
+				row.completed = true
+				return row, true, nil
+			})
+		}
+		batchTenant = &t
+	}
+	moved := false
+	err := b.inTenantTx(ctx, batchTenant, func(ctx context.Context, tx *sql.Tx, row checkpoint) (checkpoint, bool, error) {
 		if row.completed {
+			return row, false, nil
+		}
+		if batchTenant != nil && !sameKey(row.lastKey, at) {
+			// Another holder moved the checkpoint since the tenant was chosen: the next batch chooses again.
+			moved = true
 			return row, false, nil
 		}
 		if err := b.guard(ctx, tx); err != nil {
 			return row, false, err
 		}
+		stepCtx := ctx
+		if batchTenant != nil {
+			var err error
+			if stepCtx, err = tenant.WithTenant(ctx, *batchTenant); err != nil {
+				return row, false, err
+			}
+		}
 		var err error
-		result, err = b.step(ctx, tx, row.lastKey, limit)
+		result, err = b.step(stepCtx, tx, row.lastKey, limit)
 		if err != nil {
 			return row, false, fmt.Errorf("backfill %s: step: %w", b.change, err)
 		}
 		if result.Read < 0 || result.Read > limit {
 			return row, false, fmt.Errorf("backfill %s: the step read %d rows, more than the batch size %d", b.change, result.Read, limit)
+		}
+		if batchTenant != nil {
+			if result.Read > 0 && (len(result.LastKey.Parts) != 2 || result.LastKey.Parts[0].Value != batchTenant.ID()) {
+				return row, false, fmt.Errorf("backfill %s: the step's last key is not of the tenant of the batch", b.change)
+			}
+			if result.Read == 0 {
+				// The rows of this tenant are passed over: the next batch runs for the next tenant of the list.
+				done := CompositeKey(TextKey(batchTenant.ID()), UUIDKey(TenantDone))
+				row.lastKey = &done
+				row.duplicates += result.Duplicates
+				return row, true, nil
+			}
 		}
 		if result.Read == 0 {
 			if b.validate != "" {
@@ -614,6 +683,9 @@ func (b *Backfill) batch(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	if moved {
+		return nil
 	}
 	if drained {
 		if err := b.finish(ctx); err != nil {
@@ -783,6 +855,12 @@ func (b *Backfill) validateCheck(ctx context.Context) error {
 // checkpoint row locked FOR UPDATE, and writes
 // the row change gives with the fenced checkpoint statement when it asks to, then commits.
 func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx *sql.Tx, row checkpoint) (checkpoint, bool, error)) error {
+	return b.inTenantTx(ctx, nil, change)
+}
+
+// inTenantTx runs change as inTx does; with a tenant t, in a transaction of t that tenant.BeginOn opens with the
+// tenant set as its first statement, and which tenant.Commit commits.
+func (b *Backfill) inTenantTx(ctx context.Context, t *tenant.Tenant, change func(ctx context.Context, tx *sql.Tx, row checkpoint) (checkpoint, bool, error)) error {
 	held := b.held
 	held.act.RLock()
 	defer held.act.RUnlock()
@@ -791,7 +869,13 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 	}
 	ctx, cancel := held.deadline(ctx)
 	defer cancel()
-	tx, err := b.db.BeginTx(ctx, nil)
+	var tx *sql.Tx
+	var err error
+	if t != nil {
+		tx, err = tenant.BeginOn(ctx, b.db, *t, nil)
+	} else {
+		tx, err = b.db.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return fmt.Errorf("backfill %s: begin: %w", b.change, err)
 	}
@@ -836,7 +920,12 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if t != nil {
+		err = tenant.Commit(ctx, tx, *t)
+	} else {
+		err = tx.Commit()
+	}
+	if err != nil {
 		return fmt.Errorf("backfill %s: commit: %w", b.change, err)
 	}
 	b.mu.Lock()
@@ -946,9 +1035,10 @@ func (b *Backfill) watch(ctx context.Context, held *Held) {
 // schema (ST-STD-TXN-R19).
 //
 // The batch runs as the owner role, which row-level security binds to the tenant of the transaction, so a batch of
-// an owned table reads the rows of one tenant: it sets app.tenant to the tenant of the checkpoint key and reads the
-// rows of that tenant after the key; when there is none, it goes on with the next tenant of the tenant list, in the
-// order of the key. It sets BackfillSetting first, so the sync trigger of the change passes the batch's rows
+// an owned table reads the rows of one tenant: it runs in the transaction of the tenant of the checkpoint key, which
+// the backfill opens with that tenant set first (BackfillSettings.Tenants, the list Tenants), and reads the rows of
+// that tenant after the key; when there is none, the backfill goes on with the next tenant of the tenant list in its
+// next batch, in the order of the key (ST-STD-TXN-R02, ST-STD-TXN-R04). It sets BackfillSetting first, so the sync trigger of the change passes the batch's rows
 // (ST-SUP-RC01-OC32). Check is the completeness CHECK of the step on the table, which Validate validates before the
 // change is marked complete, since the walk over the tenant list does not read a row of a tenant that the list does
 // not hold (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14). The batch updates
@@ -971,8 +1061,9 @@ func (c Copy) Validate() string {
 	return "ALTER TABLE public." + quoteName(c.Table) + " VALIDATE CONSTRAINT " + quoteName(c.Check)
 }
 
-// copySettingStatement sets the backfill setting and the tenant of the batch's transaction only.
-const copySettingStatement = `SELECT pg_catalog.set_config('stego.backfill_change', $1, true), pg_catalog.set_config('app.tenant', $2, true)`
+// copySettingStatement sets the backfill setting of the batch's transaction only. The tenant of the transaction is
+// its first statement, which tenant.BeginOn sends (ST-STD-TXN-R02).
+const copySettingStatement = `SELECT pg_catalog.set_config('stego.backfill_change', $1, true)`
 
 // Settings gives the key type of the batches of c.
 func (c Copy) Settings() (KeyType, []KeyType) {
@@ -1012,63 +1103,97 @@ moved AS (UPDATE ONLY ` + table + ` t SET ` + to + ` = ` + value + ` FROM batch 
 failed AS (SELECT 1 FROM ONLY ` + table + ` t JOIN batch b ON t.id = b.id WHERE t.` + to + ` IS NULL AND t.` + from + ` IS NOT NULL AND ` + fails + `)
 SELECT (SELECT pg_catalog.count(*) FROM batch), (SELECT pg_catalog.count(*) FROM moved), (SELECT pg_catalog.count(*) FROM failed), (SELECT id::text FROM batch ORDER BY id DESC LIMIT 1)`
 	return func(ctx context.Context, tx *sql.Tx, after *Key, limit int) (Batch, error) {
-		var schema, name string
-		if c.TenantColumn != "" {
-			err := tx.QueryRowContext(ctx, tenantListStatement, c.Tenants).Scan(&schema, &name)
-			if errors.Is(err, sql.ErrNoRows) {
-				return Batch{}, fmt.Errorf("backfill: the tenant list %s is not there", c.Tenants)
-			}
-			if err != nil {
-				return Batch{}, err
-			}
-		}
-		next := `SELECT pg_catalog.min(tenant_id) FROM ` + quoteName(schema) + `.` + quoteName(name) + ` WHERE $1::text IS NULL OR tenant_id > $1::text`
-		var tenant, id sql.NullString
-		if after != nil {
-			if c.TenantColumn == "" {
+		var id sql.NullString
+		args := []any{&id, limit}
+		var t tenant.Tenant
+		if c.TenantColumn == "" {
+			if after != nil {
 				id = sql.NullString{String: after.Value, Valid: true}
-			} else if len(after.Parts) == 2 {
-				tenant = sql.NullString{String: after.Parts[0].Value, Valid: true}
+			}
+		} else {
+			// The batch reads the rows of the tenant of its transaction alone, which the backfill gives in ctx; a key
+			// of another tenant, or of a tenant that is done, starts at its first row.
+			var err error
+			if t, err = tenant.FromContext(ctx); err != nil {
+				return Batch{}, fmt.Errorf("backfill: the copy of an owned table runs in a transaction of one tenant: %w", err)
+			}
+			if after != nil && len(after.Parts) == 2 && after.Parts[0].Value == t.ID() && after.Parts[1].Value != TenantDone {
 				id = sql.NullString{String: after.Parts[1].Value, Valid: true}
 			}
+			args = append(args, t.ID())
 		}
-		if c.TenantColumn != "" && !tenant.Valid {
-			if err := tx.QueryRowContext(ctx, next, nil).Scan(&tenant); err != nil {
-				return Batch{}, err
-			}
+		args[0] = id
+		if _, err := tx.ExecContext(ctx, copySettingStatement, c.Change); err != nil {
+			return Batch{}, err
 		}
-		for {
-			if c.TenantColumn != "" && !tenant.Valid {
-				return Batch{}, nil
-			}
-			if _, err := tx.ExecContext(ctx, copySettingStatement, c.Change, tenant.String); err != nil {
-				return Batch{}, err
-			}
-			args := []any{id, limit}
-			if c.TenantColumn != "" {
-				args = append(args, tenant.String)
-			}
-			var read, moved, failed int64
-			var last sql.NullString
-			if err := tx.QueryRowContext(ctx, batch, args...).Scan(&read, &moved, &failed, &last); err != nil {
-				return Batch{}, err
-			}
-			if read > 0 {
-				key := UUIDKey(last.String)
-				if c.TenantColumn != "" {
-					key = CompositeKey(TextKey(tenant.String), key)
-				}
-				return Batch{Read: int(read), LastKey: key, Moved: moved, Failed: failed}, nil
-			}
-			if c.TenantColumn == "" {
-				return Batch{}, nil
-			}
-			if err := tx.QueryRowContext(ctx, next, tenant.String).Scan(&tenant); err != nil {
-				return Batch{}, err
-			}
-			id = sql.NullString{}
+		var read, moved, failed int64
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, batch, args...).Scan(&read, &moved, &failed, &last); err != nil {
+			return Batch{}, err
 		}
+		if read == 0 {
+			return Batch{}, nil
+		}
+		key := UUIDKey(last.String)
+		if c.TenantColumn != "" {
+			key = CompositeKey(TextKey(t.ID()), key)
+		}
+		return Batch{Read: int(read), LastKey: key, Moved: moved, Failed: failed}, nil
 	}, nil
+}
+
+// tenantOf gives the tenant of the next batch of a backfill of a tenant list after the checkpoint key at: the first
+// tenant of the list for no key, the tenant of the key, or, for a key of a tenant that is done (TenantDone), the
+// next tenant of the list in tenant ID order; and false when no tenant is left. It reads the tenant list, which holds
+// no tenant data, in a transaction with no tenant, and builds each tenant from its column (tenant.ScanRows).
+func (b *Backfill) tenantOf(ctx context.Context, at *Key) (tenant.Tenant, bool, error) {
+	var after any
+	from := ">="
+	if at != nil {
+		if len(at.Parts) != 2 {
+			return tenant.Tenant{}, false, fmt.Errorf("backfill %s: the checkpoint key is not a key of a tenant and a row", b.change)
+		}
+		after = at.Parts[0].Value
+		if at.Parts[1].Value == TenantDone {
+			from = ">"
+		}
+	}
+	tx, err := b.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return tenant.Tenant{}, false, fmt.Errorf("backfill %s: begin: %w", b.change, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var schema, name string
+	switch err := tx.QueryRowContext(ctx, tenantListStatement, b.tenants).Scan(&schema, &name); {
+	case errors.Is(err, sql.ErrNoRows):
+		return tenant.Tenant{}, false, fmt.Errorf("backfill %s: the tenant list %s is not there", b.change, b.tenants)
+	case err != nil:
+		return tenant.Tenant{}, false, fmt.Errorf("backfill %s: the tenant list: %w", b.change, err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT tenant_id FROM `+quoteName(schema)+`.`+quoteName(name)+` WHERE $1::text IS NULL OR tenant_id `+from+` $1::text ORDER BY tenant_id LIMIT 1`, after)
+	if err != nil {
+		return tenant.Tenant{}, false, fmt.Errorf("backfill %s: the tenant list: %w", b.change, err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return tenant.Tenant{}, false, fmt.Errorf("backfill %s: the tenant list: %w", b.change, err)
+		}
+		return tenant.Tenant{}, false, nil
+	}
+	t, err := tenant.ScanRows(rows)
+	if err != nil {
+		return tenant.Tenant{}, false, fmt.Errorf("backfill %s: a tenant of the tenant list: %w", b.change, err)
+	}
+	return t, true, nil
+}
+
+// sameKey tells whether two checkpoint keys are both absent or hold the same parts.
+func sameKey(a, b *Key) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return string(encodeKey(*a)) == string(encodeKey(*b))
 }
 
 // tenantListStatement gives the schema and the name of the tenant list that SQL text names.

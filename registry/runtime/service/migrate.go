@@ -1191,8 +1191,12 @@ func CopyBackfills(copies []lease.Copy, tenantSchema string) ([]Backfill, error)
 			return nil, err
 		}
 		key, parts := c.Settings()
-		out = append(out, Backfill{Change: c.Change, Step: step, Settings: lease.BackfillSettings{FillDigest: c.FillDigest, Key: key, KeyParts: parts, Pause: BackfillPause,
-			Validate: c.Validate(), Check: c.Check}, Table: c.Table})
+		settings := lease.BackfillSettings{FillDigest: c.FillDigest, Key: key, KeyParts: parts, Pause: BackfillPause, Validate: c.Validate(), Check: c.Check}
+		if c.TenantColumn != "" {
+			// Each batch of an owned table runs in a transaction of one tenant of the list (ST-STD-TXN-R04).
+			settings.Tenants = c.Tenants
+		}
+		out = append(out, Backfill{Change: c.Change, Step: step, Settings: settings, Table: c.Table})
 	}
 	return out, nil
 }
