@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"encoding/json"
@@ -19,7 +19,7 @@ func TestAllocationPodRuleValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := isolatedAllocationContext()
 			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = raw
-			files, wiring, err := new(Generator).Generate(c)
+			files, wiring, err := generate(c)
 			if err == nil || files != nil || wiring != nil {
 				t.Fatal("invalid rule emitted output")
 			}
@@ -35,7 +35,7 @@ func TestAllocationPodRuleValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := isolatedAllocationContext()
 			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{object{"expression": expression, "message": "Application rule denied this Pod"}}
-			files, wiring, err := new(Generator).Generate(c)
+			files, wiring, err := generate(c)
 			if err == nil || files != nil || wiring != nil {
 				t.Fatal("invalid CEL emitted output")
 			}
@@ -44,13 +44,13 @@ func TestAllocationPodRuleValidation(t *testing.T) {
 	for _, message := range []any{"", "line\nbreak", "{{.Namespace}}", strings.Repeat("x", 257), true} {
 		c := isolatedAllocationContext()
 		c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{object{"expression": "true", "message": message}}
-		if files, wiring, err := new(Generator).Generate(c); err == nil || files != nil || wiring != nil {
+		if files, wiring, err := generate(c); err == nil || files != nil || wiring != nil {
 			t.Fatal("invalid message emitted output")
 		}
 	}
 	c := allocationContext()
 	c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{object{"expression": "true", "message": "Denied"}}
-	if _, _, err := new(Generator).Generate(c); err == nil {
+	if _, _, err := generate(c); err == nil {
 		t.Fatal("rule without a Pod policy was accepted")
 	}
 }
@@ -88,7 +88,7 @@ func TestAllocationPodRulesKeepCommonGuards(t *testing.T) {
 			t.Fatal("worker interprets application admission code")
 		}
 		p["pod_validations"] = []any{rule, rule}
-		if _, _, err := new(Generator).Generate(c); err == nil {
+		if _, _, err := generate(c); err == nil {
 			t.Fatal("duplicate rule was accepted")
 		}
 	})
@@ -167,12 +167,12 @@ func TestAllocationPodRuleBounds(t *testing.T) {
 	t.Run("ST-SUP-RC26-OC08-T03 A profile with seventeen Pod rules is refused, and sixteen is accepted", func(t *testing.T) {
 		c := isolatedAllocationContext()
 		c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = rules(16)
-		if _, _, err := new(Generator).Generate(c); err != nil {
+		if _, _, err := generate(c); err != nil {
 			t.Fatalf("sixteen Pod rules: %v", err)
 		}
 		c = isolatedAllocationContext()
 		c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = rules(17)
-		files, _, err := new(Generator).Generate(c)
+		files, _, err := generate(c)
 		if err == nil || !strings.Contains(err.Error(), "Pod rule limit is 16") || files != nil {
 			t.Fatalf("seventeen Pod rules: err %v, want a refusal that names the Pod rule limit", err)
 		}
@@ -186,7 +186,7 @@ func TestAllocationPodRuleBounds(t *testing.T) {
 		} {
 			c := isolatedAllocationContext()
 			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{rule}
-			if _, _, err := new(Generator).Generate(c); err != nil {
+			if _, _, err := generate(c); err != nil {
 				t.Fatalf("a rule at its bound: %v", err)
 			}
 		}
@@ -199,7 +199,7 @@ func TestAllocationPodRuleBounds(t *testing.T) {
 		} {
 			c := isolatedAllocationContext()
 			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_validations"] = []any{over.rule}
-			files, _, err := new(Generator).Generate(c)
+			files, _, err := generate(c)
 			if err == nil || !strings.Contains(err.Error(), "Pod rule 1 "+over.bound) || files != nil {
 				t.Fatalf("err %v, want a refusal that names Pod rule 1 and %q", err, over.bound)
 			}

@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	_ "embed"
@@ -64,7 +64,7 @@ func TestAllocationIsolatedValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := isolatedAllocationContext()
 			mutate(c.ComponentConfig["allocation_profiles"].([]any)[0].(object))
-			files, wiring, err := new(Generator).Generate(c)
+			files, wiring, err := generate(c)
 			if err == nil || files != nil || wiring != nil {
 				t.Fatal("invalid isolated profile emitted output")
 			}

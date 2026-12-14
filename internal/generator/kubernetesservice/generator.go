@@ -20,7 +20,9 @@ import (
 //go:embed render.go.tmpl
 var renderer []byte
 
-type Generator struct{}
+// Generator emits the kubernetes-service deployment. Allocation is the namespace-allocation extension, which only a
+// service that declares that component uses.
+type Generator struct{ Allocation Allocation }
 type object = map[string]any
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -109,7 +111,7 @@ func setting(ctx gen.Context, key, fallback string) string {
 	return s
 }
 
-func (*Generator) ValidateContext(ctx gen.Context) error {
+func (g *Generator) ValidateContext(ctx gen.Context) error {
 	if err := gen.ValidateNamespace(ctx.OutputNamespace, nil); err != nil {
 		return err
 	}
@@ -127,7 +129,7 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	}
 	for key, value := range ctx.ComponentConfig {
 		switch key {
-		case "local_applications", "allocation_roles", "allocation_profiles", "source_directories", "network_peers", "workers", "rpc_processes", "external_endpoints", "optional_external_endpoints", "kubernetes_api", "kubernetes_permissions":
+		case "local_applications", "source_directories", "network_peers", "workers", "rpc_processes", "external_endpoints", "optional_external_endpoints", "kubernetes_api", "kubernetes_permissions":
 		case "env_secret", "files_secret", "dns_namespace":
 			s, ok := value.(string)
 			if !ok || !label.MatchString(s) {
@@ -145,8 +147,12 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	if _, err := browserapplication.Resolve(ctx, ctx.ComponentConfig); err != nil {
 		return err
 	}
-	if _, err := allocationConfig(ctx); err != nil {
+	if declared, err := g.allocated(ctx); err != nil {
 		return err
+	} else if declared {
+		if err := g.Allocation.Validate(ctx); err != nil {
+			return err
+		}
 	}
 	if _, err := kubernetesAccess(ctx); err != nil {
 		return err
@@ -154,25 +160,25 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	if _, err := sources(ctx); err != nil {
 		return err
 	}
-	if _, err := networkRules(ctx); err != nil {
+	if _, err := g.networkRules(ctx); err != nil {
 		return err
 	}
-	if _, err := workers(ctx); err != nil {
+	if _, err := g.workers(ctx); err != nil {
 		return err
 	}
-	_, err := rpcProcesses(ctx)
+	_, err := g.rpcProcesses(ctx)
 	return err
 }
 
-func networkRules(ctx gen.Context) (object, error) {
+func (g *Generator) networkRules(ctx gen.Context) (object, error) {
 	ports := map[int]bool{8443: true}
 	if ctx.PeerNamespaces["grpc-application"] != "" {
 		ports[9090] = true
 	}
-	return networkRulesForPorts(ctx, ports, ctx)
+	return g.networkRulesForPorts(ctx, ports, ctx)
 }
 
-func networkRulesForPorts(ctx gen.Context, ports map[int]bool, installation gen.Context) (object, error) {
+func (g *Generator) networkRulesForPorts(ctx gen.Context, ports map[int]bool, installation gen.Context) (object, error) {
 	peers, err := configList(ctx, "network_peers")
 	if err != nil {
 		return nil, err
@@ -210,20 +216,16 @@ func networkRulesForPorts(ctx gen.Context, ports map[int]bool, installation gen.
 		}
 		namespaceLabels := object{"kubernetes.io/metadata.name": namespace}
 		if allocated {
-			config, err := allocationConfig(installation)
+			declared, err := g.allocated(installation)
 			if err != nil {
 				return nil, err
 			}
-			found := false
-			for _, p := range config.Profiles {
-				if p.Name == profile {
-					found = true
-				}
+			if !declared {
+				return nil, fmt.Errorf("network peer allocation_profile requires the namespace-allocation component")
 			}
-			if !found {
-				return nil, fmt.Errorf("network peer requires a declared allocation profile")
+			if namespaceLabels, err = g.Allocation.PeerNamespace(installation, profile); err != nil {
+				return nil, err
 			}
-			namespaceLabels = object{KeyPrefix + "allocator": allocationMarker(config), KeyPrefix + "allocation-profile": profile}
 		}
 		selector := object{"namespaceSelector": object{"matchLabels": namespaceLabels}, "podSelector": object{"matchLabels": object{key: value}}}
 		rule := object{"ports": []any{object{"protocol": protocol, "port": port}}}
@@ -256,7 +258,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		return nil, nil, err
 	}
 	files := imageFiles(ctx, ctx.OutputNamespace, ctx.OutDirName, "service")
-	rules, _ := networkRules(ctx)
+	rules, _ := g.networkRules(ctx)
 	metadata := func(name string) object { return object{"name": name, "namespace": "{{.Namespace}}"} }
 	labels := object{"app.kubernetes.io/name": ctx.ServiceName}
 	env := []any{object{"name": "GOMEMLIMIT", "value": "384MiB"}, object{"name": "PORT", "value": "8443"}, object{"name": "STEGO_HTTP_REQUIRE_TLS", "value": "1"}, object{"name": "STEGO_HTTP_TLS_CERT", "value": "/var/run/stego/tls.crt"}, object{"name": "STEGO_HTTP_TLS_KEY", "value": "/var/run/stego/tls.key"}, object{"name": "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "value": "0"}}
@@ -302,17 +304,21 @@ func main(){if err:=render(os.Args[1:],os.Stdout);err!=nil{fmt.Fprintln(os.Stder
 		return nil, nil, err
 	}
 	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "resources.go"), Content: code}, gen.File{Path: path.Join(ctx.OutputNamespace, "render/main.go"), Content: command}, gen.File{Path: path.Join(ctx.OutputNamespace, "render/manifest.json.tmpl"), Content: manifest})
-	extra, err := workerFiles(ctx)
+	extra, err := g.workerFiles(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	files = append(files, extra...)
-	allocated, err := allocationFiles(ctx)
-	if err != nil {
+	if declared, err := g.allocated(ctx); err != nil {
 		return nil, nil, err
+	} else if declared {
+		extension, err := g.Allocation.RenderFiles(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		files = append(files, extension...)
 	}
-	files = append(files, allocated...)
-	rpcFiles, err := rpcProcessFiles(ctx)
+	rpcFiles, err := g.rpcProcessFiles(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -331,4 +337,54 @@ func workloadPod(ctx gen.Context, env []any) (object, object) {
 	container := pod["containers"].([]any)[0].(object)
 	kubernetesIdentity(ctx, pod, container)
 	return pod, container
+}
+
+// Allocation is what the namespace-allocation component adds to the base for a service that declares it: the
+// allocator objects and settings of one worker, the namespace labels of an allocation profile, and the render
+// extension. The base carries none of it itself (ST-SUP-RC15-OC38); cmd/stego gives it the extension.
+type Allocation interface {
+	// Validate checks the allocation of the service whose kubernetes-service context is ctx.
+	Validate(ctx gen.Context) error
+	// Worker returns the objects that go first in the manifest of the worker, the environment it adds and the
+	// annotations of its Deployment. A worker that is not the allocator and needs no endpoints gets none.
+	Worker(ctx gen.Context, worker string) (items, env []any, annotations map[string]any, err error)
+	// PeerNamespace returns the namespace labels that select the namespaces of an allocation profile.
+	PeerNamespace(ctx gen.Context, profile string) (map[string]any, error)
+	// RenderFiles returns the files that the allocation adds to the renderer package.
+	RenderFiles(ctx gen.Context) ([]gen.File, error)
+}
+
+// AllocationComponent is the name of the component whose declaration selects the allocation extension.
+const AllocationComponent = "namespace-allocation"
+
+// allocated tells whether the service declares namespace allocation, and refuses it when the base has no extension.
+func (g *Generator) allocated(ctx gen.Context) (bool, error) {
+	if ctx.PeerNamespaces[AllocationComponent] == "" {
+		return false, nil
+	}
+	if g.Allocation == nil {
+		return false, fmt.Errorf("kubernetes-service has no namespace allocation extension")
+	}
+	return true, nil
+}
+
+// Label, LabelValue and the functions below give the namespace-allocation component the checks of the base, so that
+// both read a declaration the same way.
+var Label, LabelValue, ResourceName = label, labelValue, resourceName
+
+// ConfigList reads a list setting of at most 32 entries.
+func ConfigList(ctx gen.Context, key string) ([]any, error) { return configList(ctx, key) }
+
+// ValidLabelKey tells whether key is a valid Kubernetes label key.
+func ValidLabelKey(key string) bool { return validLabelKey(key) }
+
+// ReservedKeyPrefix tells whether key is under the STEGO key prefix.
+func ReservedKeyPrefix(key string) bool { return reservedKeyPrefix(key) }
+
+// KubernetesAccess returns the RBAC objects of the declared Kubernetes permissions.
+func KubernetesAccess(ctx gen.Context) ([]any, error) { return kubernetesAccess(ctx) }
+
+// EndpointDeclarations returns the required and optional external endpoint names.
+func EndpointDeclarations(ctx gen.Context) (required, optional []string, err error) {
+	return endpointDeclarations(ctx)
 }

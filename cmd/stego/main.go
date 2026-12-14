@@ -45,6 +45,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesservice"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesworkload"
 	"github.com/910-software-solutions/stego/internal/generator/ledger"
+	"github.com/910-software-solutions/stego/internal/generator/namespaceallocation"
 	"github.com/910-software-solutions/stego/internal/generator/oidcauth"
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/generator/outbox"
@@ -1587,7 +1588,8 @@ func productGenerators() map[string]gen.Generator {
 		"kubernetes-workload":   &kubernetesworkload.Generator{},
 		"runtime-configuration": &runtimeconfig.Generator{},
 		"keycloak-provider":     &keycloakprovider.Generator{},
-		"kubernetes-service":    &kubernetesservice.Generator{},
+		"kubernetes-service":    &kubernetesservice.Generator{Allocation: namespaceallocation.Extension{}},
+		"namespace-allocation":  &namespaceallocation.Generator{},
 		"postgres-client":       &postgresclient.Generator{},
 		"controller":            &controller.Generator{},
 		"grpc-application":      &grpcapplication.Generator{},

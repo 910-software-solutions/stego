@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"bytes"
@@ -119,7 +119,7 @@ func TestAllocationNetworkIsolationManifest(t *testing.T) {
 					t.Fatal("legacy profile gained network permissions")
 				}
 			})
-			files, err := allocationFiles(c)
+			files, err := generatedAllocator(c)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 const ovnPodNetworks = "k8s.ovn.org/pod-networks"
 const multusNetworkStatus = "k8s.v1.cni.cncf.io/network-status"

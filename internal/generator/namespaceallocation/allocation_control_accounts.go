@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"slices"

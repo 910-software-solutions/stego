@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ func TestAllocationPodValidation(t *testing.T) {
 		t.Run("runtime/"+name, func(t *testing.T) {
 			c := allocationContext()
 			c.ComponentConfig["allocation_profiles"].([]any)[0].(object)["pod_runtime_class"] = value
-			files, wiring, err := new(Generator).Generate(c)
+			files, wiring, err := generate(c)
 			if err == nil || files != nil || wiring != nil {
 				t.Fatal("invalid runtime returned generated output")
 			}
@@ -29,7 +29,7 @@ func TestAllocationPodValidation(t *testing.T) {
 			p := c.ComponentConfig["allocation_profiles"].([]any)[0].(object)
 			p["service_accounts"] = []any{"gateway"}
 			p["pod_service_account"] = value
-			files, wiring, err := new(Generator).Generate(c)
+			files, wiring, err := generate(c)
 			if err == nil || files != nil || wiring != nil {
 				t.Fatal("invalid account returned generated output")
 			}

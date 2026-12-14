@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"os"
@@ -123,14 +123,14 @@ func TestAllocationPeerBindingRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.id+" "+c.title, func(t *testing.T) {
-			if _, _, err := new(Generator).Generate(peerAllocationContext()); err != nil {
+			if _, _, err := generate(peerAllocationContext()); err != nil {
 				t.Fatal("the unchanged declaration is refused:", err)
 			}
 			ctx := peerAllocationContext()
 			profiles := ctx.ComponentConfig["allocation_profiles"].([]any)
 			p, peer := profiles[0].(object), profiles[1].(object)
 			c.change(p, peer, peer["bindings"].([]any)[0].(object))
-			files, _, err := new(Generator).Generate(ctx)
+			files, _, err := generate(ctx)
 			if err == nil || files != nil {
 				t.Fatalf("err %v and %d files, want a refusal and no files", err, len(files))
 			}

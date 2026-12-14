@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"strings"
@@ -71,7 +71,7 @@ func TestAllocationNetworkPeerValidation(t *testing.T) {
 	if len(config.Profiles[0].NetworkPeers) != 1 {
 		t.Fatal("configuration lost peers")
 	}
-	files, err := allocationFiles(c)
+	files, err := generatedAllocator(c)
 	if err != nil {
 		t.Fatal(err)
 	}

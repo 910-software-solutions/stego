@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"bytes"
@@ -487,11 +487,8 @@ func allocationConfig(ctx gen.Context) (allocationConfiguration, error) {
 //go:embed allocation.go.tmpl
 var allocationSource string
 
-func allocationFiles(ctx gen.Context) ([]gen.File, error) {
-	config, err := allocationConfig(ctx)
-	if err != nil || len(config.Profiles) == 0 {
-		return nil, err
-	}
+// allocationFiles renders the allocator package into the output namespace of the namespace-allocation context ctx.
+func allocationFiles(ctx gen.Context, config allocationConfiguration) ([]gen.File, error) {
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return nil, err
@@ -509,5 +506,5 @@ func allocationFiles(ctx gen.Context) ([]gen.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []gen.File{{Path: path.Join(ctx.OutputNamespace, "allocation/allocation.go"), Content: code}}, nil
+	return []gen.File{{Path: path.Join(ctx.OutputNamespace, "allocation.go"), Content: code}}, nil
 }

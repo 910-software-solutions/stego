@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"encoding/json"
@@ -28,7 +28,7 @@ func TestAllocationNetworkMetadataValidation(t *testing.T) {
 			p := c.ComponentConfig["allocation_profiles"].([]any)[0].(object)
 			p["pod_network_provider"] = "openshift-ovn-node-identity"
 			change(p)
-			files, wiring, err := new(Generator).Generate(c)
+			files, wiring, err := generate(c)
 			if err == nil || files != nil || wiring != nil {
 				t.Fatal("invalid network metadata configuration emitted output")
 			}

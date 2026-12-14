@@ -355,6 +355,7 @@ archetype does not have the change.
 | the next stego release | the next stego release | the next stego release | grpc-application 2.6.0, grpc-processes 1.9.0, jwt-auth 2.7.0, oidc-auth 0.3.0 and rh-sso-auth 2.3.0 state `alternative_to`: the gRPC components name each other, and each auth provider names the other two (decision ST-SUP-Q247 (a)). Their emitted code does not change. A registry may hold two components whose output namespaces overlap only when each names the other in `alternative_to`; the load of every registry refuses any other overlap inside one registry, naming both components and both namespaces, as it refused an overlap across two registries before. `stego validate`, `plan` and `apply` refuse a service that composes two components of which one names the other, also when `component_namespaces` gives one of them another folder; before, a service could list grpc-application and grpc-processes with `component_namespaces`. | A service that lists both grpc-application and grpc-processes keeps one of them. A local registry whose components share a namespace gives one of them another namespace, or states each as the alternative of the other in `alternative_to` when a service never needs both. |
 | the next stego release | the next stego release | the next stego release | grpc-application 2.7.0 removes the hooks of the 1.x registration factory from the emitted transport runtime (`out/grpcapi/transport/runtime.go`): `PrepareRegistrar`, `OnClose`, `SetCleanupObservations`, `ResourceVersion`, `SetResourceVersion`, `RetainedResourceRead` and `SetResourceState`. No emitted code called them (ST-SUP-RC07-OC18). The transport runtime of grpc-processes does not change. | None: hand-written code cannot call the transport runtime of grpc-application, because only fills run hand-written code. |
 | the next stego release | the next stego release | the next stego release | jwt-auth 2.9.0 takes the optional setting `algorithms`, as oidc-auth has it (decision ST-SUP-Q259 (a), ST-SUP-RC11-OC34): the accepted signing algorithms, each once, from `RS256` and `ES256`; with no setting, or an empty list, it is `RS256` alone, as before. On the runtime data path the verifier accepts a token only when its `alg` is in the list and is the one algorithm of the key that its `kid` selects (an RSA key `RS256`, a P-256 key `ES256`), and refuses `none`, every HMAC algorithm and every other algorithm, such as `HS256` with the RSA public key as the secret. Generation refuses any other name, a name twice and a value that is not a list; with `public_key_file`, which holds one RSA key, the list must hold `RS256`. The jwt-auth package that a service off the runtime data path gets checks `RS256` alone, so generation refuses another list there. The generated code of a service that states no `algorithms`, or `RS256` alone, does not change; the runtime library does not change. | None. To accept ES256 tokens of a key set with P-256 keys (`STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE`), set `algorithms: [RS256, ES256]` under `jwt-auth` in `service.yaml`. |
+| the next stego release | the next stego release | the next stego release | kubernetes-service 2.0.0 and namespace-allocation 0.1.0 (alpha). Namespace allocation is its own component (ST-SUP-RC26, ST-SUP-RC15-OC38). kubernetes-service no longer takes the settings `allocation_roles` and `allocation_profiles` or the worker setting `namespace_allocator`, and a service that does not declare namespace-allocation gets no admission policy, no allocation quota and no allocator. The allocator package moves from `out/deploy/allocation` to `out/allocation`. For a service that declares none of these settings, the rendered manifests do not change; the emitted renderer loses only the code of the allocation endpoints. | [Move namespace allocation to its component](#move-namespace-allocation-to-its-component) |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -1150,6 +1151,34 @@ reads that row, so each run of the job logs `command.seal.clear_left` with
 `first_null` `false` and starts the seal pass again, and the contract step
 refuses, until you build the release with postgres-adapter 6.33.0 and deploy
 it (see [The contract step of a seal](schema-changes.md#the-contract-step-of-a-seal)).
+
+## Move namespace allocation to its component
+
+Do this action only when `service.yaml` sets `allocation_roles`,
+`allocation_profiles` or `namespace_allocator` under `kubernetes-service`.
+
+1. Move `allocation_roles` and `allocation_profiles` from the
+   `kubernetes-service` settings to the settings of `namespace-allocation`,
+   with no change.
+2. Remove `namespace_allocator: true` from the worker that allocates. Set
+   `allocator` under `namespace-allocation` to the name of that worker.
+3. Bind the component and accept it while it is alpha:
+
+   ```yaml
+   experimental_acceptances:
+     - {component: namespace-allocation, accepted_until: 2027-06-30, reason: <why the service hands out namespaces>}
+   overrides:
+     namespace-allocator: namespace-allocation
+     namespace-allocation:
+       allocator: <worker>
+       allocation_roles: [...]
+       allocation_profiles: [...]
+   ```
+
+4. Change each import of `<module>/out/deploy/allocation` to
+   `<module>/out/allocation`. The package name stays `allocation`.
+5. Run `stego apply`. The manifests of the allocator worker and the admission
+   policies do not change.
 
 ## Upgrade over the old label keys
 

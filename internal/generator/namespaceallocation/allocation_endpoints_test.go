@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"bytes"
@@ -62,11 +62,11 @@ func TestGeneratedAllocationEndpointRenderer(t *testing.T) {
 			object{"direction": "egress", "namespace": "external", "external_namespace": "cluster-dns", "pod_label": "app", "pod_value": "dns", "port": 53, "protocol": "UDP"},
 		}
 		c.ComponentConfig["workers"] = append(c.ComponentConfig["workers"].([]any), object{"name": "data", "package": "internal/task", "function": "Run", "kubernetes_api": true, "external_endpoints": []any{"kubernetes"}}, object{"name": "other", "package": "internal/task", "function": "Run"})
-		files, _, err := new(Generator).Generate(c)
+		files, _, err := generate(c)
 		if err != nil {
 			t.Fatal(err)
 		}
-		repeated, _, err := new(Generator).Generate(c)
+		repeated, _, err := generate(c)
 		if err != nil || len(files) != len(repeated) {
 			t.Fatal("repeat generation failed", err)
 		}
@@ -75,7 +75,7 @@ func TestGeneratedAllocationEndpointRenderer(t *testing.T) {
 			if file.Path != repeated[i].Path || !bytes.Equal(file.Bytes(), repeated[i].Bytes()) {
 				t.Fatal("endpoint generation differs")
 			}
-			if file.Path != "deploy/resources.go" && !strings.HasPrefix(file.Path, "deploy/render/") {
+			if file.Path != "deploy/resources.go" && file.Path != "deploy/allocation_render.go" && !strings.HasPrefix(file.Path, "deploy/render/") {
 				continue
 			}
 			target := filepath.Join(dir, "out", file.Path)

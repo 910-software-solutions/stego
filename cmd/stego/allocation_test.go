@@ -42,13 +42,16 @@ func Run(ctx context.Context, metrics *runtime.Metrics) error { <-ctx.Done(); re
 name: widget
 archetype: rest-crud
 language: go
+experimental_acceptances:
+  - {component: namespace-allocation, accepted_until: 2027-06-30, reason: the service hands out tenant namespaces}
 overrides:
+  namespace-allocator: namespace-allocation
   jwt-auth: {mode: verifier}
   http-application: {factory_package: internal/worker}
   controller: {}
   kubernetes-client: {}
-  kubernetes-service:
-    source_directories: [internal]
+  namespace-allocation:
+    allocator: allocator
     allocation_roles:
       - name: data
         scope: namespace
@@ -67,11 +70,12 @@ overrides:
           - {resource: requests.storage, value: 1Gi}
         bindings:
           - {role: data, service_account: operator, namespace: external, external_namespace: operator-system}
+  kubernetes-service:
+    source_directories: [internal]
     workers:
       - name: allocator
         package: internal/worker
         function: Run
-        namespace_allocator: true
         kubernetes_api: true
         external_endpoints: [kubernetes]
       - name: data
@@ -101,14 +105,16 @@ overrides:
 			if err != nil {
 				t.Fatal(err)
 			}
-			found := false
+			found := map[string]bool{}
 			for _, f := range plan.Files {
-				if strings.HasSuffix(f.Path, "deploy/render/worker-data.json.tmpl") {
-					found = true
+				for _, want := range []string{"deploy/render/worker-data.json.tmpl", "deploy/allocation_render.go", "allocation/allocation.go"} {
+					if strings.HasSuffix(f.Path, want) {
+						found[want] = true
+					}
 				}
 			}
-			if !found {
-				t.Fatal("allocation worker manifest missing")
+			if len(found) != 3 {
+				t.Fatalf("the allocation worker manifest, the render extension or the allocator is missing: %v", found)
 			}
 		})
 	}

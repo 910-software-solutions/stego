@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"bytes"
@@ -24,8 +24,121 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/httpapplication"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesclient"
+	"github.com/910-software-solutions/stego/internal/generator/kubernetesservice"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
+
+// serviceContext and workerContext are the kubernetes-service contexts of the base tests, which the allocation tests
+// extend with their settings.
+func serviceContext() gen.Context {
+	return gen.Context{ModuleName: "example.com/widget", GoVersion: "1.26.12", ServiceName: "widget", OutDirName: "out", OutputNamespace: "deploy", PeerNamespaces: map[string]string{"rest-api": "api", "health-check": "health"}, ComponentConfig: map[string]any{"source_directories": []any{"internal"}, "network_peers": []any{map[string]any{"direction": "ingress", "namespace": "self", "pod_label": "app.kubernetes.io/name", "pod_value": "client", "port": 8443, "protocol": "TCP"}}}}
+}
+
+func workerContext() gen.Context {
+	c := serviceContext()
+	c.PeerNamespaces["controller"] = "controller"
+	c.ComponentConfig["workers"] = []any{map[string]any{"name": "queue", "package": "internal/task", "function": "Run"}}
+	c.Inputs = map[string][]byte{"internal/task/worker.go": []byte(`package task
+import("context"; engine "example.com/widget/out/controller")
+func Run(ctx context.Context, metrics *engine.Metrics) error { return nil }
+`)}
+	return c
+}
+
+// split moves the allocation settings of a test context, which the tests write in the shape allocationConfig reads,
+// to the namespace-allocation component: its roles, profiles and allocator worker. A context with no allocation
+// settings stays as it is. A worker flag that is not true, or a second allocator, stays on the worker, so that the base
+// refuses it as an unknown setting.
+func split(c gen.Context) gen.Context {
+	settings := map[string]any{}
+	config := map[string]any{}
+	for key, value := range c.ComponentConfig {
+		if key == "allocation_roles" || key == "allocation_profiles" {
+			settings[key] = value
+			continue
+		}
+		config[key] = value
+	}
+	if workers, ok := config["workers"].([]any); ok {
+		copies := make([]any, len(workers))
+		for i, entry := range workers {
+			copies[i] = entry
+			w, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			if flag, exists := w["namespace_allocator"]; exists && flag == true && settings["allocator"] == nil {
+				copy := map[string]any{}
+				for key, value := range w {
+					if key != "namespace_allocator" {
+						copy[key] = value
+					}
+				}
+				copies[i] = copy
+				settings["allocator"], _ = w["name"].(string)
+			}
+		}
+		config["workers"] = copies
+	}
+	if len(settings) == 0 {
+		return c
+	}
+	result := c
+	result.ComponentConfig = config
+	result.PeerNamespaces = map[string]string{}
+	for key, value := range c.PeerNamespaces {
+		result.PeerNamespaces[key] = value
+	}
+	result.PeerNamespaces["namespace-allocation"] = "allocation"
+	result.PeerConfigs = map[string]map[string]any{}
+	for key, value := range c.PeerConfigs {
+		result.PeerConfigs[key] = value
+	}
+	result.PeerConfigs["namespace-allocation"] = settings
+	return result
+}
+
+// component returns the namespace-allocation context of the kubernetes-service context c, as the compiler gives it.
+func component(c gen.Context) gen.Context {
+	result := c
+	result.OutputNamespace = c.PeerNamespaces["namespace-allocation"]
+	result.ComponentConfig = c.PeerConfigs["namespace-allocation"]
+	result.PeerConfigs = map[string]map[string]any{"kubernetes-service": c.ComponentConfig}
+	for key, value := range c.PeerConfigs {
+		if key != "namespace-allocation" {
+			result.PeerConfigs[key] = value
+		}
+	}
+	result.PeerNamespaces = map[string]string{"kubernetes-service": c.OutputNamespace}
+	for key, value := range c.PeerNamespaces {
+		result.PeerNamespaces[key] = value
+	}
+	return result
+}
+
+// generate runs the kubernetes-service base with the allocation extension and, when the context declares
+// allocation, the namespace-allocation generator, as the compiler does, and returns the files of both.
+func generate(c gen.Context) ([]gen.File, *gen.Wiring, error) {
+	c = split(c)
+	files, wiring, err := (&kubernetesservice.Generator{Allocation: Extension{}}).Generate(c)
+	if err != nil || c.PeerNamespaces["namespace-allocation"] == "" {
+		return files, wiring, err
+	}
+	allocated, _, err := new(Generator).Generate(component(c))
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(files, allocated...), wiring, nil
+}
+
+// generatedAllocator returns the allocator files of a test context in the shape allocationConfig reads.
+func generatedAllocator(c gen.Context) ([]gen.File, error) {
+	config, err := allocationConfig(c)
+	if err != nil {
+		return nil, err
+	}
+	return allocationFiles(component(split(c)), config)
+}
 
 func allocationContext() gen.Context {
 	c := workerContext()
@@ -136,7 +249,7 @@ func TestAllocationValidation(t *testing.T) {
 			p := c.ComponentConfig["allocation_profiles"].([]any)[0].(object)
 			w := c.ComponentConfig["workers"].([]any)[0].(object)
 			mutate(&c, p, w)
-			if _, _, err := new(Generator).Generate(c); err == nil {
+			if _, _, err := generate(c); err == nil {
 				t.Fatal("invalid allocation accepted")
 			}
 		})
@@ -174,11 +287,11 @@ func testAllocationManifests(t *testing.T, c gen.Context) {
 		p["bindings"] = p["bindings"].([]any)[:1]
 		p["bindings"].([]any)[0].(object)["service_account"] = "replacement"
 	}
-	files, _, err := new(Generator).Generate(c)
+	files, _, err := generate(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeat, _, err := new(Generator).Generate(c)
+	repeat, _, err := generate(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +405,7 @@ func testGeneratedAllocationRuntime(t *testing.T, filter string) {
 		p["network_isolation"] = true
 		p["network_endpoints"] = []any{"kubernetes", "provider"}
 	}
-	files, err := allocationFiles(c)
+	files, err := generatedAllocator(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,16 +428,16 @@ func testGeneratedAllocationRuntime(t *testing.T, filter string) {
 			files = append(files, f)
 		}
 	}
-	files = append(files, gen.File{Path: "deploy/allocation/allocation_test.go", Content: allocationRuntimeTests})
-	files = append(files, gen.File{Path: "deploy/allocation/allocation_uid_test.go", Content: allocationUIDTests})
+	files = append(files, gen.File{Path: "allocation/allocation_test.go", Content: allocationRuntimeTests})
+	files = append(files, gen.File{Path: "allocation/allocation_uid_test.go", Content: allocationUIDTests})
 	if filter == "^TestIsolatedAllocation" {
-		files = append(files, gen.File{Path: "deploy/allocation/allocation_isolated_test.go", Content: allocationIsolatedTests})
+		files = append(files, gen.File{Path: "allocation/allocation_isolated_test.go", Content: allocationIsolatedTests})
 	}
-	files = append(files, gen.File{Path: "deploy/allocation/allocation_network_deny_test.go", Content: allocationNetworkDenyTests})
-	files = append(files, gen.File{Path: "deploy/allocation/allocation_network_peers_test.go", Content: allocationNetworkPeersTests})
-	files = append(files, gen.File{Path: "deploy/allocation/allocation_service_accounts_test.go", Content: allocationServiceAccountTests})
+	files = append(files, gen.File{Path: "allocation/allocation_network_deny_test.go", Content: allocationNetworkDenyTests})
+	files = append(files, gen.File{Path: "allocation/allocation_network_peers_test.go", Content: allocationNetworkPeersTests})
+	files = append(files, gen.File{Path: "allocation/allocation_service_accounts_test.go", Content: allocationServiceAccountTests})
 	if filter == "^TestAllocationEndpoint" {
-		files = append(files, gen.File{Path: "deploy/allocation/allocation_endpoint_runtime_test.go", Content: allocationEndpointRuntimeTests})
+		files = append(files, gen.File{Path: "allocation/allocation_endpoint_runtime_test.go", Content: allocationEndpointRuntimeTests})
 	}
 	dir := t.TempDir()
 	for _, f := range files {
@@ -369,7 +482,7 @@ func TestAllocationCanDenyPodsAndStorage(t *testing.T) {
 			q["value"] = "0"
 		}
 	}
-	files, _, err := new(Generator).Generate(c)
+	files, _, err := generate(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +501,7 @@ func TestAllocationCanDenyPodsAndStorage(t *testing.T) {
 func allocationPackage(t *testing.T) (*types.Package, string) {
 	t.Helper()
 	c := allocationContext()
-	files, err := allocationFiles(c)
+	files, err := generatedAllocator(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +542,7 @@ func allocationPackage(t *testing.T) (*types.Package, string) {
 		}
 		return std.Import(path)
 	})
-	allocation, err := (&types.Config{Importer: imports}).Check("allocation", fset, parse(files, "deploy/allocation"), nil)
+	allocation, err := (&types.Config{Importer: imports}).Check("allocation", fset, parse(files, "allocation"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,7 +718,7 @@ func TestAllocationAllocatorPermissions(t *testing.T) {
 	t.Run("ST-SUP-RC26-OC07-T02 A declaration that adds Kubernetes permissions to the allocator worker is refused", func(t *testing.T) {
 		c := allocationContext()
 		c.ComponentConfig["workers"].([]any)[0].(map[string]any)["kubernetes_permissions"] = []any{}
-		files, _, err := new(Generator).Generate(c)
+		files, _, err := generate(c)
 		if err == nil || !strings.Contains(err.Error(), "queue") || !strings.Contains(err.Error(), "kubernetes_permissions") || len(files) != 0 {
 			t.Fatalf("err %v and %d files, want a refusal that names the allocator worker and kubernetes_permissions, and no files", err, len(files))
 		}
@@ -613,7 +726,7 @@ func TestAllocationAllocatorPermissions(t *testing.T) {
 	t.Run("ST-SUP-RC26-OC07-T03 An allocator without profiles is refused", func(t *testing.T) {
 		c := allocationContext()
 		delete(c.ComponentConfig, "allocation_profiles")
-		files, _, err := new(Generator).Generate(c)
+		files, _, err := generate(c)
 		if err == nil || !strings.Contains(err.Error(), "allocation_profiles") || len(files) != 0 {
 			t.Fatalf("err %v and %d files, want a refusal that names the missing allocation_profiles, and no files", err, len(files))
 		}
@@ -645,10 +758,10 @@ func minimalProfilesContext(n int) gen.Context {
 
 func TestAllocationDeclarationLimits(t *testing.T) {
 	t.Run("ST-SUP-RC26-OC08-T02 A declaration with thirteen profiles is refused, and twelve is accepted", func(t *testing.T) {
-		if _, _, err := new(Generator).Generate(minimalProfilesContext(12)); err != nil {
+		if _, _, err := generate(minimalProfilesContext(12)); err != nil {
 			t.Fatalf("twelve profiles: %v", err)
 		}
-		files, _, err := new(Generator).Generate(minimalProfilesContext(13))
+		files, _, err := generate(minimalProfilesContext(13))
 		if err == nil || !strings.Contains(err.Error(), "profile limit is 12") || files != nil {
 			t.Fatalf("thirteen profiles: err %v, want a refusal that names the profile limit of 12, and no files", err)
 		}
@@ -673,7 +786,7 @@ func TestAllocationDeclarationLimits(t *testing.T) {
 			roles = append(roles, object{"name": fmt.Sprintf("extra%d", i), "scope": "namespace", "rules": []any{object{"api_group": "", "resources": []any{"configmaps", "secrets", "services", "endpoints", "events"}, "verbs": []any{"get", "list", "watch"}}}})
 		}
 		c.ComponentConfig["allocation_roles"] = roles
-		files, _, err := new(Generator).Generate(c)
+		files, _, err := generate(c)
 		if err == nil || !strings.Contains(err.Error(), "200000 bytes") || files != nil {
 			t.Fatalf("err %v and %d files, want a refusal that names the 200000-byte size limit, and no files", err, len(files))
 		}
@@ -688,10 +801,10 @@ func TestAllocationDeclarationLimits(t *testing.T) {
 			c.ComponentConfig["allocation_roles"] = roles
 			return c
 		}
-		if _, _, err := new(Generator).Generate(withRoles(16)); err != nil {
+		if _, _, err := generate(withRoles(16)); err != nil {
 			t.Fatalf("sixteen roles: %v", err)
 		}
-		files, _, err := new(Generator).Generate(withRoles(17))
+		files, _, err := generate(withRoles(17))
 		if err == nil || !strings.Contains(err.Error(), "role limit") || files != nil {
 			t.Fatalf("seventeen roles: err %v, want a refusal that names the role limit", err)
 		}

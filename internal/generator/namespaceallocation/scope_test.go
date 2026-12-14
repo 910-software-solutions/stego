@@ -1,4 +1,4 @@
-package kubernetesservice
+package namespaceallocation
 
 import (
 	"bytes"
@@ -21,6 +21,13 @@ var deploymentScopeTests []byte
 //go:embed testdata/render_configuration_test.go
 var deploymentConfigurationTests []byte
 
+// permission is a namespace permission of the base tests.
+func permission() map[string]any {
+	return map[string]any{"scope": "namespace", "api_group": "", "resources": []any{"configmaps"}, "verbs": []any{"get"}, "resource_names": []any{"settings"}}
+}
+
+// TestGeneratedDeploymentScopes renders the deployment of a service that declares namespace allocation, so that the
+// scope checks see every kind the renderer emits, the admission policies included.
 func TestGeneratedDeploymentScopes(t *testing.T) {
 	ctx := allocationContext()
 	rpc := rpcContext()
@@ -38,11 +45,11 @@ func TestGeneratedDeploymentScopes(t *testing.T) {
 		"external_endpoints":     []any{"kubernetes"},
 		"kubernetes_permissions": []any{object{"scope": "cluster", "api_group": "", "resources": []any{"nodes"}, "verbs": []any{"get"}}},
 	})
-	files, _, err := new(Generator).Generate(ctx)
+	files, _, err := generate(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	repeated, _, err := new(Generator).Generate(ctx)
+	repeated, _, err := generate(ctx)
 	if err != nil || len(files) != len(repeated) {
 		t.Fatal("repeat generation failed", err)
 	}
@@ -51,7 +58,7 @@ func TestGeneratedDeploymentScopes(t *testing.T) {
 		if file.Path != repeated[i].Path || !bytes.Equal(file.Bytes(), repeated[i].Bytes()) {
 			t.Fatal("deployment generation differs")
 		}
-		if file.Path != "deploy/resources.go" && !strings.HasPrefix(file.Path, "deploy/render/") {
+		if file.Path != "deploy/resources.go" && file.Path != "deploy/allocation_render.go" && !strings.HasPrefix(file.Path, "deploy/render/") {
 			continue
 		}
 		path := filepath.Join(dir, "out", file.Path)
