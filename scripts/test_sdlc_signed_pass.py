@@ -499,7 +499,12 @@ class Workflow(unittest.TestCase):
                         self.assertNotIn("runs-on", job, where)
                     else:
                         self.assertIn("runs-on", job, f"{where} names no runner")
-                        self.assertIn(job["runs-on"], ["ubuntu-24.04", "ubuntu-latest"], where)
+                        runners = ["ubuntu-24.04", "ubuntu-latest"]
+                        if path.name == "ci-image.yml":
+                            # The CI image is built natively for linux/arm64 too, on GitHub's hosted Arm runner, for
+                            # the Arm Macs of SDLC Runners (Request 01a27196).
+                            runners.append("ubuntu-24.04-arm")
+                        self.assertIn(job["runs-on"], runners, where)
 
     def test_vendored_verifier_is_unchanged(self):
         with self.subTest("ST-ASR-UC02-R10-T08 Conveyor's batch run checks the signed pass before a batch lands, and"

@@ -39,8 +39,11 @@ cluster:
   services: [postgres]
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
 # checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
-# Go SDK that stego build accepts (the script checks its digests).
+# Go SDK that stego build accepts (the script checks its digests). In the CI image, ci/seed-caches.sh first copies its
+# seeded download caches (Go modules, the checksum database, localtest's modules, npm) into the cache folders of the
+# user, so a cold run downloads nothing the locks name; anywhere else it does nothing.
 setup: |
+  sh ci/seed-caches.sh
   ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)"
   test -n "$ref"
   rm -rf ../lathe
