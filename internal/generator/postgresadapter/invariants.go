@@ -662,7 +662,7 @@ func generateDuplicateCounts(ctx gen.Context) (gen.File, bool, error) {
 	if entries.Len() == 0 {
 		return gen.File{}, false, nil
 	}
-	source := fmt.Sprintf(duplicatesSource, path.Base(ctx.OutputNamespace), leaseImport, entries.String())
+	source := fmt.Sprintf(duplicatesSource, path.Base(ctx.OutputNamespace), leaseImport, entries.String(), runtimeTenantImport)
 	formatted, err := format.Source([]byte(source))
 	if err != nil {
 		return gen.File{}, false, fmt.Errorf("formatting %s: %w", duplicatesFile, err)
@@ -671,7 +671,7 @@ func generateDuplicateCounts(ctx gen.Context) (gen.File, bool, error) {
 }
 
 // duplicatesSource is the source of backfill_duplicates.go: %[1]s is the package, %[2]s the import of the lease
-// runtime and %[3]s the entries of BackfillDuplicates.
+// runtime, %[3]s the entries of BackfillDuplicates and %[4]s the import of the tenant runtime.
 const duplicatesSource = `package %[1]s
 
 import (
@@ -683,6 +683,7 @@ import (
 	"time"
 
 	%[2]q
+	runtimetenant %[4]q
 )
 
 // DuplicateCount is the batch of the backfill of a unique change of a declared invariant at expand
@@ -692,7 +693,8 @@ import (
 // group counts once, at its first row. It writes no row and changes no table, so it refuses no write. The key of the
 // batches is (TenantColumn, id) for an owned table, and id for a shared one. The batch runs as the owner role, which
 // row-level security binds to the tenant of the transaction, so a batch of an owned table reads the rows of one
-// tenant of the tenant list, as the copy of a rename does (lease.Copy). The checkpoint row of the change sums the
+// tenant of the tenant list, in a transaction of that tenant that the backfill opens with the tenant set first, as the
+// copy of a rename does (lease.Copy). The checkpoint row of the change sums the
 // counts, and the probe reports them as schema.backfill.duplicate_groups: counts only, never a row value.
 type DuplicateCount struct {
 	Change, Table, TenantColumn string
@@ -724,15 +726,12 @@ func duplicateQuote(n string) string { return "\"" + strings.ReplaceAll(n, "\"",
 // duplicateTenantList gives the schema and the name of the tenant list that SQL text names.
 const duplicateTenantList = "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass($1::pg_catalog.text)"
 
-// Step gives the step of d over the tenant list stego_tenants of the schema tenantSchema, empty for public.
+// Step gives the step of d. The backfill of an owned table runs it over the tenant list of Tenants(tenantSchema), one
+// tenant per transaction.
 func (d DuplicateCount) Step(tenantSchema string) (lease.Step, error) {
 	if d.Change == "" || d.Table == "" || len(d.Key) == 0 {
 		return nil, errors.New("backfill: a duplicate count needs its change, its table and the columns of its key")
 	}
-	if tenantSchema == "" {
-		tenantSchema = "public"
-	}
-	tenants := duplicateQuote(tenantSchema) + ".stego_tenants"
 	table := "public." + duplicateQuote(d.Table)
 	where, own, same := "", "", []string{}
 	if d.Where != "" {
@@ -752,62 +751,53 @@ func (d DuplicateCount) Step(tenantSchema string) (lease.Step, error) {
 		" AND EXISTS (SELECT 1 FROM ONLY " + table + " o WHERE " + group + where + " AND o.id > r.id)" +
 		" AND NOT EXISTS (SELECT 1 FROM ONLY " + table + " o WHERE " + group + where + " AND o.id < r.id)), (SELECT id::text FROM batch ORDER BY id DESC LIMIT 1)"
 	return func(ctx context.Context, tx *sql.Tx, after *lease.Key, limit int) (lease.Batch, error) {
-		var schema, name string
-		if d.TenantColumn != "" {
-			err := tx.QueryRowContext(ctx, duplicateTenantList, tenants).Scan(&schema, &name)
-			if errors.Is(err, sql.ErrNoRows) {
-				return lease.Batch{}, fmt.Errorf("backfill: the tenant list %%s is not there", tenants)
-			}
-			if err != nil {
-				return lease.Batch{}, err
-			}
-		}
-		next := "SELECT pg_catalog.min(tenant_id) FROM " + duplicateQuote(schema) + "." + duplicateQuote(name) + " WHERE $1::text IS NULL OR tenant_id > $1::text"
-		var tenant, id sql.NullString
-		if after != nil {
-			if d.TenantColumn == "" {
+		var id sql.NullString
+		args := []any{&id, limit}
+		var t runtimetenant.Tenant
+		if d.TenantColumn == "" {
+			if after != nil {
 				id = sql.NullString{String: after.Value, Valid: true}
-			} else if len(after.Parts) == 2 {
-				tenant = sql.NullString{String: after.Parts[0].Value, Valid: true}
+			}
+		} else {
+			// The batch reads the rows of the tenant of its transaction alone, which the backfill of the tenant list
+			// gives in ctx (lease.BackfillSettings.Tenants); a key of another tenant, or of a tenant that is done,
+			// starts at its first row (ST-STD-TXN-R02, ST-STD-TXN-R04).
+			var err error
+			if t, err = runtimetenant.FromContext(ctx); err != nil {
+				return lease.Batch{}, fmt.Errorf("backfill: the duplicate count of an owned table runs in a transaction of one tenant: %%w", err)
+			}
+			if after != nil && len(after.Parts) == 2 && after.Parts[0].Value == t.ID() && after.Parts[1].Value != lease.TenantDone {
 				id = sql.NullString{String: after.Parts[1].Value, Valid: true}
 			}
+			args = append(args, t.ID())
 		}
-		if d.TenantColumn != "" && !tenant.Valid {
-			if err := tx.QueryRowContext(ctx, next, nil).Scan(&tenant); err != nil {
-				return lease.Batch{}, err
-			}
+		args[0] = id
+		var read, groups int64
+		var last sql.NullString
+		if err := tx.QueryRowContext(ctx, batch, args...).Scan(&read, &groups, &last); err != nil {
+			return lease.Batch{}, err
 		}
-		for {
-			if d.TenantColumn != "" && !tenant.Valid {
-				return lease.Batch{}, nil
-			}
-			if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('app.tenant', $1, true)", tenant.String); err != nil {
-				return lease.Batch{}, err
-			}
-			args := []any{id, limit}
-			if d.TenantColumn != "" {
-				args = append(args, tenant.String)
-			}
-			var read, groups int64
-			var last sql.NullString
-			if err := tx.QueryRowContext(ctx, batch, args...).Scan(&read, &groups, &last); err != nil {
-				return lease.Batch{}, err
-			}
-			if read > 0 {
-				key := lease.UUIDKey(last.String)
-				if d.TenantColumn != "" {
-					key = lease.CompositeKey(lease.TextKey(tenant.String), key)
-				}
-				return lease.Batch{Read: int(read), LastKey: key, Duplicates: groups}, nil
-			}
-			if d.TenantColumn == "" {
-				return lease.Batch{}, nil
-			}
-			if err := tx.QueryRowContext(ctx, next, tenant.String).Scan(&tenant); err != nil {
-				return lease.Batch{}, err
-			}
-			id = sql.NullString{}
+		if read == 0 {
+			return lease.Batch{}, nil
 		}
+		key := lease.UUIDKey(last.String)
+		if d.TenantColumn != "" {
+			key = lease.CompositeKey(lease.TextKey(t.ID()), key)
+		}
+		return lease.Batch{Read: int(read), LastKey: key, Duplicates: groups}, nil
 	}, nil
+}
+
+// Tenants gives the qualified tenant list of the backfill of d, the list stego_tenants of the schema tenantSchema,
+// empty for public, which the migration job gives the backfill as its lease.BackfillSettings.Tenants: each batch of
+// an owned table then runs in a transaction of one tenant. A shared table has none.
+func (d DuplicateCount) Tenants(tenantSchema string) string {
+	if d.TenantColumn == "" {
+		return ""
+	}
+	if tenantSchema == "" {
+		tenantSchema = "public"
+	}
+	return duplicateQuote(tenantSchema) + ".stego_tenants"
 }
 `

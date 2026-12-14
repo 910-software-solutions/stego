@@ -716,7 +716,8 @@ func Migrate(ctx context.Context) error {
 		}
 		key, parts := d.Settings()
 		backfills = append(backfills, service.Backfill{Change: d.Change, Step: step, Table: d.Table,
-			Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause, TargetBatchTime: svcstorage.DuplicateBatchTime}})
+			Settings: lease.BackfillSettings{Key: key, KeyParts: parts, Pause: service.BackfillPause, TargetBatchTime: svcstorage.DuplicateBatchTime,
+				Tenants: d.Tenants(tenantSchema)}})
 	}
 {{- end}}
 	// The job refuses at its end a database that does not hold the schema manifest of the parts that New checks

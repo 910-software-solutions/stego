@@ -3062,32 +3062,67 @@ CREATE EVENT TRIGGER fail_drop ON ddl_command_start WHEN TAG IN ('DROP INDEX') E
 		if err != nil {
 			t.Fatal(err)
 		}
+		if got := count.Tenants(""); got != `"public".stego_tenants` {
+			t.Fatalf("the tenant list of the duplicate count is %q, want \"public\".stego_tenants", got)
+		}
 		was = rowVersions(t, unique, "sites")
-		tx, err := unique.Begin()
+		// The backfill runs each batch in a transaction of one tenant of the list, with the tenant set first and the
+		// tenant in the context of the step (lease.BackfillSettings.Tenants); a step with no tenant in its context is
+		// refused.
+		if _, err := step(context.Background(), nil, nil, 2); err == nil {
+			t.Fatal("the step of an owned table with no tenant in its context gave no error")
+		}
+		listed, err := unique.Query("SELECT tenant_id FROM public.stego_tenants ORDER BY tenant_id")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback()
-		if _, err := tx.Exec("SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize()); err != nil {
-			t.Fatal(err)
-		}
-		var groups int64
-		var read int
-		var after *lease.Key
-		for {
-			batch, err := step(context.Background(), tx, after, 2)
+		var tenants []runtimetenant.Tenant
+		for listed.Next() {
+			tn, err := runtimetenant.ScanRows(listed)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if batch.Read == 0 {
-				break
-			}
-			read, groups = read+batch.Read, groups+batch.Duplicates
-			key := batch.LastKey
-			after = &key
+			tenants = append(tenants, tn)
 		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
+		listed.Close()
+		var groups int64
+		var read int
+		perTenant := map[string]int{}
+		for _, tn := range tenants {
+			var after *lease.Key
+			ctx, err := runtimetenant.WithTenant(context.Background(), tn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for {
+				tx, err := runtimetenant.BeginOn(ctx, unique, tn, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec("SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize()); err != nil {
+					t.Fatal(err)
+				}
+				batch, err := step(ctx, tx, after, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				if batch.Read == 0 {
+					break
+				}
+				if batch.LastKey.Parts[0].Value != tn.ID() {
+					t.Fatalf("a batch of %s ends at a key of %s", tn.ID(), batch.LastKey.Parts[0].Value)
+				}
+				read, groups = read+batch.Read, groups+batch.Duplicates
+				perTenant[tn.ID()] += batch.Read
+				key := batch.LastKey
+				after = &key
+			}
+		}
+		if perTenant["tenant-a"] != 10 || perTenant["tenant-b"] != 2 {
+			t.Errorf("the batches read %v rows by tenant, want 10 of tenant-a and 2 of tenant-b, each in its own transactions", perTenant)
 		}
 		if read != 12 || groups != 2 {
 			t.Errorf("the batches of the duplicate count read %d rows and count %d duplicate groups, want 12 and 2", read, groups)
