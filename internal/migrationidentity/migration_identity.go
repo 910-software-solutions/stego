@@ -110,6 +110,10 @@ var partsClassifiedFor = map[string]string{
 	// wrappers over pgconn/connector) so that apidiff against v0.238.0 passes. No field of Parts or WorkerParts is
 	// added, removed or read in another way: Parts and WorkerParts are those of v0.240.0.
 	"v0.241.0": "h1:46HQouKtZLtcyihhasT/xkNechfGmA2khAOx8+HE4JU=",
+	// v0.242.0 puts the default audit sink table under row-level security and writes it per tenant, adds tenant.BeginOn
+	// and runs the backfill of an owned table one tenant per batch transaction (lease.BackfillSettings.Tenants). No field
+	// of Parts or WorkerParts is added, removed or read in another way: Parts and WorkerParts are those of v0.241.0.
+	"v0.242.0": "h1:2lUDW7RtW4l9kMEQsfTZDil8UV3+xxeicW59bxJTuD4=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
