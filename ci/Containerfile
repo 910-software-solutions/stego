@@ -88,6 +88,13 @@ RUN GOBIN=/usr/local/bin GOPATH=/tmp/gopath GOCACHE=/tmp/gocache XDG_CONFIG_HOME
  && XDG_CONFIG_HOME=/tmp/build-config govulncheck -version \
  && rm -rf /tmp/gopath /tmp/gocache /tmp/build-config
 
+# The pinned Buf binary that stego registry release and declare-slot run on slot contracts (ST-SUP-INV14): the version
+# and the sha256 of each platform's release asset in internal/registry/buf.pin, which ci/install-buf.sh checks.
+COPY ci/install-buf.sh /opt/stego-ci/install-buf.sh
+COPY internal/registry/buf.pin /opt/stego-ci/buf.pin
+RUN BUF_PIN=/opt/stego-ci/buf.pin sh /opt/stego-ci/install-buf.sh /usr/local/bin \
+ && rm -rf /opt/stego-ci
+
 # The seed stage: the download caches of the checks, from the tree (ci/Containerfile.dockerignore leaves out .git and
 # node_modules) and from Lathe at proof-run.yml's LATHE_REF. Only /opt/stego-seed goes on to the image.
 # - go: the module downloads (cache/download, with the checksum database's tiles and lookups) and GOPATH/pkg/sumdb of

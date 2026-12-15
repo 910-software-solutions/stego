@@ -41,7 +41,8 @@ cluster:
   services: [postgres]
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
 # checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
-# Go SDK that stego build accepts (the script checks its digests). In the CI image, ci/seed-caches.sh first copies its
+# Go SDK that stego build accepts (the script checks its digests); the pinned Buf binary of
+# internal/registry/buf.pin as ../buf/buf, checked by its sha256 (ci/install-buf.sh), for the slot contract tests. In the CI image, ci/seed-caches.sh first copies its
 # seeded download caches (Go modules, the checksum database, localtest's modules, npm) into the cache folders of the
 # user, so a cold run downloads nothing the locks name; anywhere else it does nothing.
 setup: |
@@ -56,6 +57,7 @@ setup: |
   npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
   python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
+  sh ci/install-buf.sh ../buf
 # Lint and typecheck first, then every test but end-to-end. The go test checks are the parts of proof-run.yml's tests
 # matrix, split further by the same kind of patterns, so each part's tests are a subset of one CI part. A test that needs PostgreSQL gets the
 # checker's throwaway database (needs: postgres sets DATABASE_URL) as STEGO_TEST_POSTGRES_DSN.

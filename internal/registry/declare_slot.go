@@ -37,11 +37,13 @@ type DeclaredSlot struct {
 // template data invokes it; DeclareSlot puts the contract at slots/<slot>.proto of the component's folder
 // (Registry.checkSlots, ST-SUP-CMD10-H). It refuses a contract that holds no service (ST-SUP-INV11), a slot that
 // component.yaml does not state, and a slot that the component's own generator never invokes, naming the slot and the
-// component (ST-SUP-INV06, ST-SUP-UC08-R03). It refuses a contract that differs from the one the slot holds already:
-// a change of a contract under the same slot name must pass Buf's FILE breaking rules (ST-SUP-UC08-R02), which this
-// build does not run (ST-SUP-Q270), so it does not accept such a change unchecked. It writes through os.Root, refuses
-// a symbolic link, loads the checkout again with the contract, and removes the contract when the checkout does not
-// load or a check refuses the slot, so a refused slot leaves the checkout as it was.
+// component (ST-SUP-INV06, ST-SUP-UC08-R03). A contract that changes the one the slot holds must pass Buf's FILE
+// breaking rules against the contract of the component's last release, run by the pinned Buf binary
+// (slotContractFaults, ST-SUP-INV14, ST-SUP-UC08-R02); it refuses one that fails a rule, naming the slot and each
+// rule, and refuses when the pinned buf is missing or not the pinned one. It writes through os.Root, refuses a
+// symbolic link, loads the checkout again with the contract, and puts back the contract the slot held (or removes the
+// new one) when the checkout does not load or a check refuses the slot, so a refused slot leaves the checkout as it
+// was.
 func DeclareSlot(root, component, slot string, contract []byte, generators map[string]gen.Generator) (*DeclaredSlot, error) {
 	refuse := func(format string, args ...any) error {
 		return &SlotError{Component: component, Slot: slot, Reason: fmt.Sprintf(format, args...)}
@@ -76,13 +78,11 @@ func DeclareSlot(root, component, slot string, contract []byte, generators map[s
 		return nil, refuse("components/%s/component.yaml states no slot %s; state its entry with its proto, phase and operations, and invoke it from the generator's template data, before the contract is declared", component, slot)
 	}
 	previous, err := folder.ReadFile(file)
-	switch {
-	case err == nil && !bytes.Equal(previous, contract):
-		return nil, refuse("the slot holds the contract components/%s/%s already, and the new contract differs from it; a change of the contract under the same slot name must pass Buf's FILE breaking rules, which this build does not run, so give the changed contract a new slot name", component, file)
-	case err != nil && !errors.Is(err, fs.ErrNotExist):
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, refuse("the contract components/%s/%s cannot be read: %v", component, file, err)
 	}
-	written := err != nil
+	held := err == nil
+	written := !held || !bytes.Equal(previous, contract)
 	if written {
 		if err := folder.MkdirAll("slots", 0o755); err != nil {
 			return nil, err
@@ -98,7 +98,16 @@ func DeclareSlot(root, component, slot string, contract []byte, generators map[s
 		}
 	}
 	restore := func(cause error) error {
-		if written {
+		if written && held {
+			slots, err := folder.OpenRoot("slots")
+			if err == nil {
+				err = replaceFile(slots, slot+".proto", previous)
+				slots.Close()
+			}
+			if err != nil {
+				return fmt.Errorf("%w; the contract components/%s/%s the slot held could not be put back: %v", cause, component, file, err)
+			}
+		} else if written {
 			if err := folder.Remove(file); err != nil {
 				return fmt.Errorf("%w; the contract components/%s/%s could not be removed: %v", cause, component, file, err)
 			}
@@ -111,6 +120,9 @@ func DeclareSlot(root, component, slot string, contract []byte, generators map[s
 	}
 	if err := slotInvoked(reg, component, slot, generators); err != nil {
 		return nil, restore(refuse("%v", err))
+	}
+	if faults := slotContractFaults(reg, component, slot); len(faults) > 0 {
+		return nil, restore(refuse("%s", strings.Join(faults, "; ")))
 	}
 	return &DeclaredSlot{Component: component, Slot: parsed.Slots[index], Contract: path.Join("components", component, file)}, nil
 }

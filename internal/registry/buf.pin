@@ -1,0 +1,13 @@
+# The pinned Buf binary of STEGO (ST-SUP-INV14, ST-SUP-UC08-R02, ST-SUP-TD05). stego registry release and stego
+# registry declare-slot run Buf's FILE breaking rules on slot contracts with this binary, as a separate process. They
+# take buf from STEGO_BUF or else from PATH, and refuse a buf whose sha256 or version is not the one here. The stego
+# binary embeds this file (internal/registry/slot_compat.go); ci/install-buf.sh installs from it, for the setup step
+# of sdlc.yaml and for the CI image (ci/Containerfile).
+#
+# Source: https://github.com/bufbuild/buf/releases/tag/v1.76.0, the file sha256.txt of the release. Each line
+# "sha256 <platform> <hex>" is the sha256 of the release asset buf-<platform>.
+version 1.76.0
+sha256 Linux-x86_64 a5207dc47826c273d84ce310b803e802c44d5de7d00e999ab3f240905696a0b8
+sha256 Linux-aarch64 fdb1d5ab6aedbc5b87974e6266ac45c34335fc68675682809871185d0df8ed49
+sha256 Darwin-x86_64 53ebb24b13a1d9073c1b0880d4becf506409188d5a7292c1b093c5fc51e2c4a6
+sha256 Darwin-arm64 e911a56bc976944429e4435e754a7bcd2431354e797be622eeed891611f2664c

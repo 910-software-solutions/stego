@@ -203,6 +203,7 @@
 {"id":"ST-SUP-INV10-RL","title":"registry.checkRuntimePin","invariant_id":"ST-SUP-INV10","file":"internal/registry/runtime.go"}
 {"id":"ST-SUP-INV12-RL","title":"registry.componentFaults","invariant_id":"ST-SUP-INV12","file":"internal/registry/release.go"}
 {"id":"ST-SUP-INV13-RL","title":"registry.checkNamespace","invariant_id":"ST-SUP-INV13","file":"internal/registry/namespace.go"}
+{"id":"ST-SUP-INV14-RL","title":"registry.slotContractFaults","invariant_id":"ST-SUP-INV14","file":"internal/registry/slot_compat.go"}
 {"id":"ST-SUP-INV16-RL","title":"registry.Registry.RequiredMixins","invariant_id":"ST-SUP-INV16","file":"internal/registry/mixin.go"}
 {"id":"ST-SUP-INV17-RL","title":"registry.Registry.checkAliases","invariant_id":"ST-SUP-INV17","file":"internal/registry/registry.go"}
 {"id":"ST-SUP-INV18-RL","title":"registry.Registry.correctnessFaults","invariant_id":"ST-SUP-INV18","file":"internal/registry/ports.go"}

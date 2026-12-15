@@ -26,6 +26,7 @@ on:
       - '.github/workflows/proof-run.yml'
       - 'ci/**'
       - 'scripts/prepare-compiler-toolchain.py'
+      - 'internal/registry/buf.pin'
       - 'scripts/check-compiler-artifact.py'
       - 'go.mod'
       - 'go.sum'
@@ -46,6 +47,7 @@ on:
       - '.github/workflows/proof-run.yml'
       - 'ci/**'
       - 'scripts/prepare-compiler-toolchain.py'
+      - 'internal/registry/buf.pin'
       - 'scripts/check-compiler-artifact.py'
       - 'go.mod'
       - 'go.sum'
@@ -74,7 +76,8 @@ env:
   # The files that make the image and the locks that it seeds; their hash names the tag.
   INPUTS: >-
     ci/Containerfile ci/Containerfile.dockerignore ci/seed-caches.sh ci/check-image.sh ci/check-offline.sh
-    scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py .github/workflows/proof-run.yml
+    scripts/prepare-compiler-toolchain.py scripts/check-compiler-artifact.py internal/registry/buf.pin
+    .github/workflows/proof-run.yml
     go.mod go.sum internal/assure/go.sum cmd/assure/go.sum registry/runtime/go.sum
     examples/user-management/go.sum examples/user-management-rhsso/go.sum
     internal/localtest/testdata/modules/go.sum internal/localtest/testdata/modules-other/go.sum

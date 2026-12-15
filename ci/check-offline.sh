@@ -18,6 +18,7 @@ python3 -c "import yaml"
 git --version
 gcc --version | head -1
 govulncheck -version
+test "$(buf --version)" = "$(sed -n 's/^version //p' internal/registry/buf.pin)"
 test "$(id -u)" = 65532
 touch "$HOME/writable"
 

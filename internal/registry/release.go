@@ -495,8 +495,9 @@ func CheckAdd(reg *Registry, name string, generators map[string]gen.Generator) (
 }
 
 // CheckRelease is the check of stego registry release (ST-SUP-CMD02): the component, with its new version, passes
-// every check of componentFaults, and a change of its emitted code comes with a new version, later than each version
-// it was released at (ST-SUP-UC01-R03). It gives the release record with the new release last, whether the version
+// every check of componentFaults, each slot contract passes Buf's FILE breaking rules against the contract of the
+// component's last release (slotContractFaults, ST-SUP-INV14, ST-SUP-UC08-R02), and a change of its emitted code
+// comes with a new version, later than each version it was released at (ST-SUP-UC01-R03). It gives the release record with the new release last, whether the version
 // was released already with the same emitted code, so that nothing changes, and each warning.
 func CheckRelease(reg *Registry, name, version string, generators map[string]gen.Generator) (*ReleaseRecord, bool, []string, error) {
 	component := reg.Component(name)
@@ -517,6 +518,7 @@ func CheckRelease(reg *Registry, name, version string, generators map[string]gen
 		return nil, false, nil, refuse(fmt.Sprintf("the component %s has no release record; add it first with stego registry add", name))
 	}
 	faults, emitted, warnings := componentFaults(reg, component, generators)
+	faults = append(faults, slotContractFaults(reg, name, "")...)
 	if len(faults) > 0 {
 		return nil, false, warnings, refuse(faults...)
 	}
