@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"example.com/widget/out/tracing"
+	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	traces "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -116,7 +116,7 @@ func rotationTelemetry(t *testing.T, ctx context.Context) (context.Context, func
 	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", ca)
 	t.Setenv("OTEL_TRACES_SAMPLER_ARG", "1")
 	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "10000")
-	runtime, err := tracing.NewRuntime()
+	runtime, err := tracing.NewRuntime("widget")
 	if err != nil {
 		t.Fatal("cannot start generated telemetry")
 	}

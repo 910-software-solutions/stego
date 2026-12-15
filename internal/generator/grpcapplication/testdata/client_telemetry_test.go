@@ -17,7 +17,7 @@ import (
 
 	client "example.com/grpc-test/out/grpcapi/client"
 	pb "example.com/grpc-test/out/grpcapi/pb/sample/v1"
-	tracing "example.com/grpc-test/out/telemetry"
+	tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/grpc"
@@ -106,7 +106,7 @@ func TestGeneratedClientTracesCompleteCallsAndStreams(t *testing.T) {
 		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "1")
 		t.Setenv("OTEL_LOGS_EXPORTER", "none")
 		t.Setenv("OTEL_METRICS_EXPORTER", "none")
-		runtime, err := tracing.NewRuntime()
+		runtime, err := tracing.NewRuntime("records")
 		if err != nil {
 			t.Fatal(err)
 		}

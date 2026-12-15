@@ -5,7 +5,10 @@
 # components with no conflict of the variables (security review of PR #465, I1).
 kind: component
 name: grpc-processes
-version: 1.9.0
+# Version 1.10.0: the process, its transport runtime and its client import the telemetry runtime of the runtime
+# library, registry/runtime/tracing, and give NewTracingRuntime the declared service name, not the generated tracing
+# package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
+version: 1.10.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).

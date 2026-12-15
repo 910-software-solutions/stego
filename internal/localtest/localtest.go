@@ -791,6 +791,61 @@ func RuntimeWorkspace(t testing.TB, module string) string {
 	return "GOWORK=" + work
 }
 
+// TracingRuntimeCopy gives a copy of the telemetry runtime of this checkout, registry/runtime/tracing, as the files of
+// the folder dir of a generated module, by their paths in the module, for a test that needs the unexported parts of
+// the runtime, such as a span recorder in place of the provider, from code in the package. importPath is the import
+// path of dir. With tests, the copy holds the test files and testdata of the package too, and the line form of
+// registry/runtime/internal/logline that they import, at dir/internal/logline: a module outside the runtime library
+// cannot import an internal package of it.
+func TracingRuntimeCopy(t testing.TB, dir, importPath string, tests bool) map[string][]byte {
+	t.Helper()
+	const logline = "github.com/910-software-solutions/stego/registry/runtime/internal/logline"
+	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..", "registry", "runtime")
+	source := filepath.Join(root, "tracing")
+	files := map[string][]byte{}
+	err := filepath.WalkDir(source, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		relative, err := filepath.Rel(source, name)
+		if err != nil {
+			return err
+		}
+		if !tests && (strings.HasSuffix(name, "_test.go") || strings.HasPrefix(relative, "testdata"+string(filepath.Separator))) {
+			return nil
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		files[filepath.ToSlash(filepath.Join(dir, relative))] = bytes.ReplaceAll(data, []byte(`"`+logline+`"`), []byte(`"`+importPath+`/internal/logline"`))
+		return nil
+	})
+	if err != nil {
+		t.Fatal("localtest: copy the telemetry runtime: " + err.Error())
+	}
+	if tests {
+		form, err := os.ReadFile(filepath.Join(root, "internal", "logline", "logline.go"))
+		if err != nil {
+			t.Fatal("localtest: copy the line form: " + err.Error())
+		}
+		files[filepath.ToSlash(filepath.Join(dir, "internal", "logline", "logline.go"))] = form
+	}
+	return files
+}
+
+// RuntimeRequirement gives the lines of a go.mod of a generated module that require the runtime library and replace
+// it with this checkout's registry/runtime folder, for a module whose code imports a package of the runtime library,
+// such as the telemetry runtime registry/runtime/tracing.
+func RuntimeRequirement(t testing.TB) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..", "registry", "runtime"))
+	if err != nil {
+		t.Fatal("localtest: " + err.Error())
+	}
+	return "require github.com/910-software-solutions/stego/registry/runtime v0.2.0\nreplace github.com/910-software-solutions/stego/registry/runtime => " + root + "\n"
+}
+
 // runtimeWork writes the work file with scripts/runtime-workspace.sh of root and checks it with checkRuntimeWork.
 func runtimeWork(root, module, work string) error {
 	script := exec.Command(filepath.Join(root, "scripts", "runtime-workspace.sh"), module, work)

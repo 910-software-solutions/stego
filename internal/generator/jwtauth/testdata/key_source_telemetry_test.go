@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/auth-test/tracing"
+	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -36,7 +36,7 @@ func TestKeySourceTelemetry(t *testing.T) {
 			previous := os.Stderr
 			os.Stderr = output
 			defer func() { os.Stderr = previous }()
-			runtime, err := tracing.NewRuntime()
+			runtime, err := tracing.NewRuntime("auth-test")
 			if err != nil {
 				t.Fatal(err)
 			}

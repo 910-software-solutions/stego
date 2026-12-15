@@ -10,7 +10,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	telemetry "github.com/example/service/out/tracing"
+	telemetry "github.com/910-software-solutions/stego/registry/runtime/tracing"
 	pgx "github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"

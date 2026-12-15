@@ -38,10 +38,10 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/kafkatest"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkaoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 
 	"github.com/example/service/out/internal/stegoruntime"
 	"github.com/example/service/out/internal/tenancy"
-	"github.com/example/service/out/tracing"
 )
 
 const (

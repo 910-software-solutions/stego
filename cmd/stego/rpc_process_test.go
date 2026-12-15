@@ -79,7 +79,9 @@ func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
 			}
 		}
 		build := exec.Command("go", "build", "-mod=readonly", "./...")
-		build.Env = localtest.GoEnv()
+		// The process and the jwt-auth telemetry import the telemetry runtime of the runtime library
+		// (registry/runtime/tracing), which the build takes from this checkout, as the other project builds do.
+		build.Env = localtest.GoEnv(localtest.RuntimeWorkspace(t, project))
 		if data, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("standalone project build: %v\n%s", err, data)
 		}

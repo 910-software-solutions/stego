@@ -14,7 +14,14 @@ name: otel-tracing
 # fixed error code that the runtime gave the request (stego.error_code, through registry/runtime/otel), also for an
 # answer before the router, such as a 401 of the authentication or a 403 tenant.not_provisioned (erp-demo production
 # run, ST-SUP-RC17-OC20).
-version: 1.26.0
+# Version 2.0.0 emits only runtime.go: the declared service name (Service) and NewTracingRuntime, which the compiler
+# wires into the process. The telemetry runtime, which is the same for every declaration, is the runtime library's
+# package registry/runtime/tracing (ST-STD-RUNTIME-R05); NewRuntime and NewTracingRuntime there take the declared
+# service name. The generated package no longer holds Runtime, the signal helpers (TraceClientHTTP, TraceClientRPC,
+# TraceDatabase, TracePostgresOperation, TraceAuthKeyRefresh, TraceStartup, ObserveHTTP, RelayBrowserTelemetry,
+# BrowserSettings, ExportEnvironment) or their types, so code that imports it moves to the runtime package and the
+# major version changes.
+version: 2.0.0
 stage: ga
 output_namespace: tracing
 
@@ -24,6 +31,9 @@ requires: []
 
 provides:
   - tracing
+# The provider of the port is the telemetry runtime of the runtime library, the same for every service; the
+# component emits only runtime.go, which gives it the declared service name (ST-SUP-UC11-R01, ST-STD-RUNTIME-R05).
+runtime_provider: github.com/910-software-solutions/stego/registry/runtime/tracing
 
 slots: []
 

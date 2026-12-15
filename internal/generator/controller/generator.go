@@ -41,6 +41,9 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 		if ctx.ModuleName == "" {
 			return fmt.Errorf("controller telemetry requires a module name")
 		}
+		if err := gen.ValidateTracingService(ctx.ServiceName); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -52,7 +55,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	var files []gen.File
 	tracing := ""
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		tracing = gen.TracingRuntimePackage
 	}
 	entries := []struct{ name, source string }{{"process.go", processSource + gen.EnvironmentGuardSource}}
 	if tracing != "" {

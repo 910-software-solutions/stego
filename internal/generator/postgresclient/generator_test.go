@@ -89,6 +89,7 @@ func testGeneratedPostgresClient(t *testing.T, pattern string) {
 	for name, version := range wiring.GoModRequires {
 		fmt.Fprintf(&mod, "%s %s\n", name, version)
 	}
+	// The client and its telemetry import pgconn/pgclient and the telemetry runtime of this checkout's runtime library.
 	mod.WriteString("github.com/910-software-solutions/stego/registry/runtime v0.2.0\n)\n")
 	mod.WriteString("replace github.com/910-software-solutions/stego/registry/runtime => " + runtime + "\n")
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod.String()), 0644); err != nil {
@@ -177,8 +178,8 @@ func TestTracingPeer(t *testing.T) {
 			if !strings.Contains(source, "o.Trace = telemetry.TracePostgresOperation") || !strings.Contains(source, `"github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient"`) {
 				t.Fatal("client does not use its declared telemetry peer")
 			}
-			if !strings.Contains(source, `"example.com/records/out/tracing"`) {
-				t.Fatal("client lost the peer module path")
+			if !strings.Contains(source, `"`+gen.TracingRuntimePackage+`"`) {
+				t.Fatal("client does not import the telemetry runtime")
 			}
 		}
 	})

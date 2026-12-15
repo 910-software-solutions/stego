@@ -524,8 +524,15 @@ func TestRegistryComposeClaims(t *testing.T) {
 // missing generator (no generator). Each is a fault of the release gate, not a pass: TestShippedComponentsRender
 // fails when a component has a fault that is not listed here, and when a listed fault is gone, so that the list is
 // made shorter in the change that removes the fault.
+//
+// The owners of the faults that the move of otel-tracing's code into the runtime library (C2) left or made: the
+// httpclient template, which renders application/client/client.go of http-application and browser/client/client.go
+// of browser-backend, moves in L2 01a27760-08f9-7e08-962c-1edee2b96a8a; browser/telemetry.go of browser-backend
+// moves in 01a27760-0dcd-797d-9a0f-8491b7657bca. Those three became static when their tracing import became the
+// runtime library's. tracing/runtime.go of otel-tracing differs only by the declared service name, which the check
+// of static files normalises; it goes in 01a2797e-f51e-75ba-963d-7e18a1fe620a.
 var shippedKnownFaults = map[string][]string{
-	"browser-backend":     {"static browser/keys.go", "static browser/schema.sql", "static browser/sessionclient/index.d.ts", "static browser/sessionclient/package.json"},
+	"browser-backend":     {"static browser/client/client.go", "static browser/keys.go", "static browser/schema.sql", "static browser/sessionclient/index.d.ts", "static browser/sessionclient/package.json", "static browser/telemetry.go"},
 	"browser-telemetry":   {"static browsertelemetry/index.d.ts", "static browsertelemetry/package.json"},
 	"ci-pipeline":         {"no generator"},
 	"cli-application":     {"static cli/buildidentity/runtime.go", "static cli/client/client.go", "static cli/command/apply_input.go", "static cli/command/browser.go", "static cli/command/output.go", "static cli/command/session.go"},
@@ -535,7 +542,7 @@ var shippedKnownFaults = map[string][]string{
 	"grpc-application":    {"static grpcapi/transport/runtime.go"},
 	"grpc-processes":      {"static grpcapi/client/stream_headers.go", "static grpcapi/process/health.go", "static grpcapi/transport/conversion.go", "static grpcapi/transport/runtime.go"},
 	"health-check":        {"static health/health.go"},
-	"http-application":    {"static application/transport/endpoint.go", "static application/transport/fields.go"},
+	"http-application":    {"static application/client/client.go", "static application/transport/endpoint.go", "static application/transport/fields.go"},
 	"https-destination":   {"static internal/partners/client.go"},
 	"idempotency":         {"static internal/idempotency/fingerprint.go", "static internal/idempotency/purge.go", "static internal/idempotency/schema.go"},
 	"jwt-auth":            {"static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
@@ -544,7 +551,7 @@ var shippedKnownFaults = map[string][]string{
 	"kubernetes-service":  {"static deploy/resources.go"},
 	"kubernetes-workload": {"static workload/workload.go"},
 	"ledger":              {"static internal/ledger/openapi.json"},
-	"otel-tracing":        {"static tracing/auth_keys.go", "static tracing/browser.go", "static tracing/client.go", "static tracing/command.go", "static tracing/config.go", "static tracing/controller.go", "static tracing/database.go", "static tracing/http_client.go", "static tracing/http_observation.go", "static tracing/identity.go", "static tracing/outbox.go", "static tracing/runtime.go", "static tracing/service.go", "static tracing/signals.go", "static tracing/startup.go"},
+	"otel-tracing":        {"static tracing/runtime.go"},
 	"outbox":              {"static internal/outbox/outbox.go"},
 	"postgres-adapter":    {"static internal/storage/database.go", "static internal/storage/runtime_access.go"},
 	"rh-sso-auth":         {"static internal/auth/context.go", "static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},

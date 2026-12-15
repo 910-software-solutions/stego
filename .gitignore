@@ -35,3 +35,6 @@ Thumbs.db
 
 # Python bytecode
 __pycache__/
+
+# Build output of go build -C cmd/assure (sdlc.yaml build check); 30bc3899b committed it by mistake
+/cmd/assure/assure

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	tracing "example.com/records/telemetry"
+	tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
 	"go.opentelemetry.io/otel/trace"
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"

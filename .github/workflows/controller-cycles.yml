@@ -8,6 +8,7 @@ on:
       - '.github/workflows/controller-cycles.yml'
       - 'internal/generator/controller/**'
       - 'internal/generator/oteltracing/**'
+      - 'registry/runtime/tracing/**'
       - 'go.mod'
       - 'go.sum'
   pull_request:
@@ -16,6 +17,7 @@ on:
       - '.github/workflows/controller-cycles.yml'
       - 'internal/generator/controller/**'
       - 'internal/generator/oteltracing/**'
+      - 'registry/runtime/tracing/**'
       - 'go.mod'
       - 'go.sum'
 
@@ -60,6 +62,10 @@ jobs:
           go test -json -race -count=1 -mod=readonly -timeout=4m ./internal/generator/oteltracing \
             -run '^TestGeneratedControllerTelemetry$' \
             | tee "$RUNNER_TEMP/controller-cycles/telemetry.jsonl"
+          # The controller signals of the telemetry runtime, which moved to the runtime library (ST-STD-RUNTIME-R05).
+          go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=4m ./tracing \
+            -run '^TestController' \
+            | tee -a "$RUNNER_TEMP/controller-cycles/telemetry.jsonl"
       - name: Retain cycle check results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

@@ -181,11 +181,15 @@ func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetr
 		peer := c
 		peer.OutputNamespace = "tracing"
 		peer.ServiceName = "provider-test"
-		generated, wiring, err := new(oteltracing.Generator).Generate(peer)
+		_, wiring, err := new(oteltracing.Generator).Generate(peer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, generated...)
+		// The fixture below reads the unexported parts of the telemetry runtime, so the module holds a copy of the
+		// runtime library's package registry/runtime/tracing of this commit at tracing, which the client imports.
+		for name, data := range localtest.TracingRuntimeCopy(t, "tracing", tracingImport, false) {
+			files = append(files, gen.File{Path: name, Content: data})
+		}
 		// The live native login fixture parses Keycloak HTML forms.
 		wiring.GoModRequires["golang.org/x/net"] = "v0.64.0"
 		for key, value := range wiring.GoModRequires {

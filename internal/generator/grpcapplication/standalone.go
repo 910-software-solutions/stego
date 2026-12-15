@@ -2,7 +2,6 @@ package grpcapplication
 
 import (
 	"fmt"
-	"path"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 )
@@ -61,7 +60,7 @@ func (*ProcessGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, err
 		Tracing string
 		Methods []string
 		Hooks   bool
-	}{path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]), methods, true}
+	}{gen.TracingRuntimePackage, methods, true}
 	runtimeFiles, err := renderFiles(ctx, data, []templateSource{{"transport/runtime.go", runtimeSource}, {"transport/conversion.go", conversionSource}, {"client/client.go", clientSource}, {"client/stream_headers.go", streamHeadersSource}})
 	if err != nil {
 		return nil, nil, err

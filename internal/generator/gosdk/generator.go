@@ -32,6 +32,9 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 		if err := gen.ValidateGoPackageNamespace(peer); err != nil {
 			return err
 		}
+		if err := gen.ValidateTracingService(ctx.ServiceName); err != nil {
+			return err
+		}
 	}
 	_, err := loadDocument(ctx)
 	return err
@@ -62,9 +65,9 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	}
 	tracing := ""
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		tracing = gen.TracingRuntimePackage
 	}
-	data := struct{ Package, Wire, Transport, Tracing string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/transport"), tracing}
+	data := struct{ Package, Wire, Transport, Tracing, Service string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/transport"), tracing, ctx.ServiceName}
 	tmpl, err := template.New("client").Parse(clientSource)
 	if err != nil {
 		return nil, nil, err

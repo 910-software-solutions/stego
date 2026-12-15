@@ -156,7 +156,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		RolesClaim: rolesClaim,
 	}
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		data.Tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		data.Tracing = gen.TracingRuntimePackage
 	}
 	tmpl, err := template.New("middleware").Parse(middlewareTemplate)
 	if err != nil {

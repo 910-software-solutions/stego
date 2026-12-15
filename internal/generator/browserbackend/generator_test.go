@@ -352,6 +352,9 @@ func testGeneratedRuntime(t *testing.T, g *Generator, ctx gen.Context, local boo
 		name := filepath.Join(project, "out", file.Path)
 		if file.Path == "go.mod" {
 			name = filepath.Join(project, file.Path)
+			// The backend and the emitted telemetry constructor import the telemetry runtime of this checkout's
+			// runtime library.
+			file.Content = append(file.Bytes(), localtest.RuntimeRequirement(t)...)
 		}
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)

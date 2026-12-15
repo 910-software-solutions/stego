@@ -3,6 +3,7 @@ package compiler_test
 import (
 	_ "embed"
 	"fmt"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,6 +271,9 @@ func makeGRPCApplication(t *testing.T, project string, watch bool) {
 	ctx.PeerNamespaces["grpc-processes"] = "grpcapi"
 	var files []gen.File
 	var wirings []compiler.ComponentWiring
+	// The project's Go version is the highest minimum of its generators, as the compiler gives it: the telemetry
+	// runtime that otel-tracing wires is the runtime library, whose go.mod states a later Go than grpc-processes.
+	goVersion := new(grpcapplication.Generator).MinimumGoVersion()
 	for _, item := range []struct {
 		name, namespace string
 		generator       gen.Generator
@@ -279,6 +283,9 @@ func makeGRPCApplication(t *testing.T, project string, watch bool) {
 		{"jwt-auth", "auth", new(jwtauth.Generator), map[string]any{"mode": "verifier"}},
 		{"grpc-processes", "grpcapi", new(grpcapplication.ProcessGenerator), ctx.ComponentConfig},
 	} {
+		if requirement, ok := item.generator.(gen.GoVersionRequirement); ok && version.Compare("go"+requirement.MinimumGoVersion(), "go"+goVersion) > 0 {
+			goVersion = requirement.MinimumGoVersion()
+		}
 		current := ctx
 		current.OutputNamespace = item.namespace
 		current.ComponentConfig = item.config
@@ -290,7 +297,7 @@ func makeGRPCApplication(t *testing.T, project string, watch bool) {
 		wirings = append(wirings, compiler.ComponentWiring{Name: item.name, Wiring: wiring})
 	}
 	files = append(files, gen.File{Path: "../factory/rpc.go", Content: ctx.Inputs["factory/rpc.go"]})
-	shared, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, OutDirName: "out", GoVersion: new(grpcapplication.Generator).MinimumGoVersion(), Wirings: wirings})
+	shared, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, OutDirName: "out", GoVersion: goVersion, Wirings: wirings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,6 +306,8 @@ func makeGRPCApplication(t *testing.T, project string, watch bool) {
 		name := filepath.Join(project, "out", file.Path)
 		if file.Path == "go.mod" {
 			name = filepath.Join(project, file.Path)
+			// The telemetry and the process import the telemetry runtime of this checkout's runtime library.
+			file.Content = append(file.Bytes(), localtest.RuntimeRequirement(t)...)
 		}
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)
@@ -327,7 +336,7 @@ func makeGRPCApplication(t *testing.T, project string, watch bool) {
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{{"mod", "tidy", "-go=" + new(grpcapplication.Generator).MinimumGoVersion()}, {"vet", "-mod=readonly", "./..."}} {
+	for _, args := range [][]string{{"mod", "tidy", "-go=" + goVersion}, {"vet", "-mod=readonly", "./..."}} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = project
 		cmd.Env = localtest.GoEnv()
@@ -412,7 +421,7 @@ func makeGRPCProcesses(t *testing.T, project string) {
 		name := map[string]string{"auth": "jwt-auth", "telemetry": "otel-tracing", "grpcapi": "grpc-processes"}[item.namespace]
 		wirings = append(wirings, compiler.ComponentWiring{Name: name, Wiring: wiring})
 	}
-	shared, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, OutDirName: "out", GoVersion: "1.26.0", Wirings: wirings})
+	shared, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, OutDirName: "out", GoVersion: "1.26.12", Wirings: wirings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,6 +429,9 @@ func makeGRPCProcesses(t *testing.T, project string) {
 		name := "out/" + file.Path
 		if file.Path == "go.mod" {
 			name = file.Path
+			// The telemetry, the process and its factory import the telemetry runtime of this checkout's runtime
+			// library.
+			file.Content = append(file.Bytes(), localtest.RuntimeRequirement(t)...)
 		}
 		write(name, file.Bytes())
 	}

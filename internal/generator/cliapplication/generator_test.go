@@ -31,6 +31,7 @@ func testGeneratedCLI(t *testing.T, enabled bool) {
 	ctx := gen.Context{ModuleName: "example.com/cli-test", OutDirName: "out", OutputNamespace: "cli", ComponentConfig: map[string]any{"factory_package": "app"}}
 	if enabled {
 		ctx.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
+		ctx.ServiceName = "records"
 	}
 	files, wiring, err := new(cliapplication.Generator).Generate(ctx)
 	if err != nil {
@@ -64,7 +65,7 @@ func Commands()command.Application{return command.Application{VersionCommand:tru
 `
 	version := requirement.MinimumGoVersion()
 	if enabled {
-		version = "1.26.0"
+		version = new(oteltracing.Generator).MinimumGoVersion()
 	}
 	var module strings.Builder
 	fmt.Fprintf(&module, "module example.com/cli-test\ngo %s\nrequire (\n", version)
@@ -77,6 +78,10 @@ func Commands()command.Application{return command.Application{VersionCommand:tru
 		fmt.Fprintf(&module, "%s %s\n", name, wiring.GoModRequires[name])
 	}
 	module.WriteString(")\n")
+	if enabled {
+		// The CLI and the emitted constructor import the telemetry runtime of this checkout's runtime library.
+		module.WriteString(localtest.RuntimeRequirement(t))
+	}
 	for name, data := range map[string][]byte{"go.mod": []byte(module.String()), "app/app.go": []byte(factory)} {
 		if err := os.WriteFile(filepath.Join(project, name), data, 0644); err != nil {
 			t.Fatal(err)

@@ -148,6 +148,9 @@ func testGeneratedKubernetesClient(t *testing.T, telemetry bool, selected string
 			fmt.Fprintf(&module, "%s %s\n", name, wiring.GoModRequires[name])
 		}
 		module.WriteString(")\n")
+		// The emitted constructor and the rotation test import the telemetry runtime of this checkout's runtime
+		// library.
+		module.WriteString(localtest.RuntimeRequirement(t))
 	} else {
 		files = append(files, gen.File{Path: "kubernetes/rotation_telemetry_test.go", Content: []byte("package kubernetes\nimport (\"context\";\"testing\")\nconst rotationTelemetryEnabled=false\nfunc rotationTelemetry(t *testing.T,ctx context.Context)(context.Context,func()){return ctx,func(){}}\n")})
 	}

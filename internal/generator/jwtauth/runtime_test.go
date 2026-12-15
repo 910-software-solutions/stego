@@ -92,6 +92,11 @@ func testGeneratedAuthenticationRuntime(t *testing.T, telemetry bool) {
 		module += name + " " + wiring.GoModRequires[name] + "\n"
 	}
 	module += ")\n"
+	if telemetry {
+		// The key source telemetry and the emitted constructor import the telemetry runtime of this checkout's
+		// runtime library.
+		module += localtest.RuntimeRequirement(t)
+	}
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module), 0644); err != nil {
 		t.Fatal(err)
 	}

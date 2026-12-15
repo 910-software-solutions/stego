@@ -66,6 +66,9 @@ func validateProcesses(ctx gen.Context) error {
 	if ctx.PeerNamespaces["otel-tracing"] == "" {
 		return fmt.Errorf("RPC processes require otel-tracing")
 	}
+	if err := gen.ValidateTracingService(ctx.ServiceName); err != nil {
+		return err
+	}
 	for _, p := range entries {
 		if p.Factory == ctx.OutDirName || strings.HasPrefix(p.Factory, ctx.OutDirName+"/") {
 			return fmt.Errorf("RPC factory must be outside generated output")
@@ -136,7 +139,7 @@ func processFiles(ctx gen.Context) ([]gen.File, error) {
 	if len(entries) == 0 {
 		return nil, nil
 	}
-	data := struct{ Auth, Transport, Tracing, Service string }{ctx.AuthPackage, path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "transport"), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]), ctx.ServiceName}
+	data := struct{ Auth, Transport, Tracing, Service string }{ctx.AuthPackage, path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "transport"), gen.TracingRuntimePackage, ctx.ServiceName}
 	tmpl, err := template.New("process").Parse(processSource + gen.EnvironmentGuardSource)
 	if err != nil {
 		return nil, err

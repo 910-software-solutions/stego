@@ -56,6 +56,8 @@ func TestLibraryGeneratorsCheckGoPackageNames(t *testing.T) {
 				ctx.ComponentConfig["proto_files"] = []any{map[string]any{"path": "api.proto", "import_path": "api.proto"}}
 				ctx.ComponentConfig["processes"] = []any{map[string]any{"name": "records", "factory_package": "factory"}}
 				ctx.PeerNamespaces["otel-tracing"] = "telemetry"
+				// An RPC process gives the telemetry runtime the declared service name, which the compiler supplies.
+				ctx.ServiceName = "records"
 				ctx.Inputs = map[string][]byte{"api.proto": []byte(`syntax="proto3";package sample;message Record{}`),
 					"factory/rpc.go": []byte("package factory\nimport (\n\t\"context\"\n\tprocess \"example.com/names/out/go-services/worker/process\"\n)\nfunc Open(ctx context.Context) (process.Application, error) { return nil, nil }\n")}
 			}

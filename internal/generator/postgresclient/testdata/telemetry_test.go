@@ -15,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	telemetry "example.com/sql-client/tracing"
 	pgclient "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient"
+	telemetry "github.com/910-software-solutions/stego/registry/runtime/tracing"
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	traces "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -73,7 +73,7 @@ func TestClientPrivateTelemetry(t *testing.T) {
 		t.Setenv("OTEL_TRACES_SAMPLER_ARG", "1")
 		t.Setenv("OTEL_LOGS_EXPORTER", "otlp")
 		t.Setenv("OTEL_METRICS_EXPORTER", "otlp")
-		runtime, err := telemetry.NewRuntime()
+		runtime, err := telemetry.NewRuntime("sql-client")
 		if err != nil {
 			t.Fatal(err)
 		}

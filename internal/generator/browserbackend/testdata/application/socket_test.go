@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	client "example.com/browser-test/out/browser/client"
-	tracing "example.com/browser-test/out/tracing"
+	tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
 	"github.com/coder/websocket"
 	"net"
 	"net/http"

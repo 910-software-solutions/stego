@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	tracing "example.com/records/telemetry"
+	tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
 )
 
 // Formatting a callback error is not part of the telemetry contract.

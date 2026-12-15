@@ -21,112 +21,94 @@ import (
 // TestMain fills the checked module cache of localtest first and runs no test without it (ST-STD-LOCAL-R03).
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 
-//go:embed testdata/http_diagnostics_test.go
-var httpDiagnosticTests []byte
-
-//go:embed testdata/config_test.go
-var configTests []byte
-
-//go:embed testdata/runtime_test.go
-var runtimeTests []byte
-
-//go:embed testdata/signals_test.go
-var signalTests []byte
-
-//go:embed testdata/service_test.go
-var serviceTests []byte
-
-//go:embed testdata/controller_trace_test.go
-var controllerTraceTests []byte
-
-//go:embed testdata/controller_test.go
-var controllerTests []byte
-
-//go:embed testdata/identity_test.go
-var identityTests []byte
-
-//go:embed testdata/client_test.go
-var clientTests []byte
-
-//go:embed testdata/http_client_test.go
-var httpClientTests []byte
-
+// httpClientTransportTests is the wire test of the HTTPS client that httpclient emits with the telemetry runtime
+// (ST-SUP-RC17-OC27-T02). It needs the emitted client, so it runs in a generated module, not in the runtime library.
+//
 //go:embed testdata/http_client_transport_test.go
 var httpClientTransportTests []byte
 
-//go:embed testdata/command_test.go
-var commandTests []byte
-
-//go:embed testdata/database_test.go
-var databaseTests []byte
-
-//go:embed testdata/browser_test.go
-var browserTests []byte
-
-// browserSamplerVectors are the shared vectors of the TraceIdRatio rule that the browser test reads
-// (ST-SUP-RC17-OC15-T03).
+// controllerTraceTests and outboxTests are fixtures of the telemetry runtime that name no test record yet (ST-SUP-Q267
+// asks which design record each proves), so they stay here and run on a copy of the runtime package, as tests of
+// the package, until the question is answered.
 //
-//go:embed testdata/browser_sampler_vectors.json
-var browserSamplerVectors []byte
-
-//go:embed testdata/startup_test.go
-var startupTests []byte
+//go:embed testdata/controller_trace_test.go
+var controllerTraceTests []byte
 
 //go:embed testdata/outbox_test.go
 var outboxTests []byte
 
-func TestGeneratedAuthKeyTelemetry(t *testing.T) { testGeneratedTracing(t, "^TestAuthKeyRefresh") }
+// emittedConstructorTest runs the constructor that the generator emits: it gives a runtime of the declared service,
+// and the declared name reaches the telemetry when OTEL_SERVICE_NAME has no value.
+const emittedConstructorTest = `package tracing_test
 
-func TestGeneratedStartupTelemetry(t *testing.T) { testGeneratedTracing(t, "^TestStartup") }
+import (
+	"os"
+	"strings"
+	"testing"
 
-func TestGeneratedHTTPFinalStatus(t *testing.T) {
-	testGeneratedTracing(t, "^TestHTTPFinalStatusObservation$")
+	"example.com/records/tracing"
+)
+
+func TestEmittedConstructor(t *testing.T) {
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "OTEL_") || name == "STEGO_OTEL_TOKEN_FILE" || name == "STEGO_LOG_LEVEL" {
+			t.Setenv(name, "")
+		}
+	}
+	if tracing.Service != "records" {
+		t.Fatalf("the declared service name is %q", tracing.Service)
+	}
+	runtime, err := tracing.NewTracingRuntime()
+	if err != nil || runtime == nil || runtime.Instance() == "" {
+		t.Fatalf("the emitted constructor gave no runtime: %v", err)
+	}
+	runtime.Close()
+	if _, err := tracing.NewTracingRuntime(nil, nil); err == nil {
+		t.Fatal("the emitted constructor took two database pools")
+	}
+}
+`
+
+// runtimeDir is this checkout's registry/runtime folder, which holds the telemetry runtime (registry/runtime/tracing)
+// and which the generated module requires by a replace.
+func runtimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
-func TestGeneratedTelemetryConfiguration(t *testing.T) {
-	testGeneratedTracing(t, "^Test(Telemetry|DisabledAndInvalidSettings|TLSExportContextAndPrivacy)")
-}
-
-func TestGeneratedTracing(t *testing.T) { testGeneratedTracing(t, "") }
-
-func TestGeneratedControllerTelemetry(t *testing.T) { testGeneratedTracing(t, "^TestController") }
-
-func TestGeneratedBrowserRelay(t *testing.T) { testGeneratedTracing(t, "^TestBrowser") }
-
-func TestGeneratedPostgresOperationTelemetry(t *testing.T) {
-	testGeneratedTracing(t, "^(TestPostgresOperation|TestDatabaseSignals)")
-}
-
-func TestGeneratedDatabasePoolTelemetry(t *testing.T) {
-	testGeneratedTracing(t, "^TestDatabasePoolMetrics")
-}
-
-func TestGeneratedCommandRoute(t *testing.T) {
-	testGeneratedTracing(t, "^TestLocalCommandRoute")
-}
-
-// TestGeneratedRefusalCode runs ST-SUP-RC17-OC20-T06 of the generated tracing, with the runtime library of this
-// commit: the access line of a refusal before the router holds its fixed problem code.
-func TestGeneratedRefusalCode(t *testing.T) {
-	t.Run("ST-SUP-RC17-OC20-T06 The access line of a refusal before the router holds its fixed problem code and no value", func(t *testing.T) {
-		testGeneratedTracing(t, "^TestLocalAccessLineEdges$/^ST-SUP-RC17-OC20-T06")
-	})
-}
-
-// TestGeneratedAccessLineHostileInput runs ST-SUP-RC17-OC20-T07 of the generated tracing, with the runtime library
-// of this commit (security review of PR #14, I1).
-func TestGeneratedAccessLineHostileInput(t *testing.T) {
-	t.Run("ST-SUP-RC17-OC20-T07 The access line holds only a fixed code of the charset for hostile Authorization values, a forged or shadowed place, long codes and a panic, in the local and the OTLP modes", func(t *testing.T) {
-		testGeneratedTracing(t, "^TestAccessLineHostileInput$")
-	})
-}
-
-func TestGeneratedOutboxTelemetry(t *testing.T) {
-	testGeneratedTracing(t, "^TestOutboxMetrics")
-}
-
-func testGeneratedTracing(t *testing.T, pattern string) {
+// TestGeneratedTracing generates the component and builds, vets and tests the emitted constructor in a module that
+// requires this checkout's runtime library. The tests of the telemetry runtime itself are those of
+// registry/runtime/tracing, where the code moved (ST-STD-RUNTIME-R05).
+func TestGeneratedTracing(t *testing.T) {
 	files, wiring, err := new(oteltracing.Generator).Generate(gen.Context{OutputNamespace: "tracing", ServiceName: "records"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Path != "tracing/runtime.go" {
+		t.Fatalf("the generator emits %d files, not tracing/runtime.go alone", len(files))
+	}
+	if !bytes.Contains(files[0].Content, []byte(`const Service = "records"`)) || !bytes.Contains(files[0].Content, []byte(`"`+gen.TracingRuntimePackage+`"`)) {
+		t.Fatalf("runtime.go does not hold the declared service name and the import of the runtime:\n%s", files[0].Content)
+	}
+	again, _, err := new(oteltracing.Generator).Generate(gen.Context{OutputNamespace: "tracing", ServiceName: "records"})
+	if err != nil || len(again) != 1 || !bytes.Equal(again[0].Content, files[0].Content) {
+		t.Fatal("repeat generation changed", err)
+	}
+	files = append(files, gen.File{Path: "tracing/runtime_test.go", Content: []byte(emittedConstructorTest)})
+	project := writeModule(t, files, wiring)
+	runGo(t, project, []string{"vet", "./..."}, []string{"test", "-race", "-count=1", "-timeout=60s", "./..."})
+}
+
+// TestGeneratedHTTPClientWire runs ST-SUP-RC17-OC27-T02 on the HTTPS client that httpclient emits with the
+// telemetry runtime. The wire test reads the spans of the request through HTTPClientTestRuntime, a helper of the
+// tests of the runtime package, so the module holds a copy of registry/runtime/tracing of this commit, with its
+// tests, at example.com/records/tracing, and the client imports that copy.
+func TestGeneratedHTTPClientWire(t *testing.T) {
+	_, wiring, err := new(oteltracing.Generator).Generate(gen.Context{OutputNamespace: "tracing", ServiceName: "records"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,34 +116,72 @@ func testGeneratedTracing(t *testing.T, pattern string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = append(files, gen.File{Path: "tracing/startup_test.go", Content: startupTests}, gen.File{Path: "tracing/config_test.go", Content: configTests}, gen.File{Path: "tracing/browser_test.go", Content: browserTests}, gen.File{Path: "tracing/testdata/browser_sampler_vectors.json", Content: browserSamplerVectors}, gen.File{Path: "tracing/database_test.go", Content: databaseTests}, gen.File{Path: "tracing/command_test.go", Content: commandTests}, client, gen.File{Path: "tracing/http_client_test.go", Content: httpClientTests}, gen.File{Path: "tracing/http_client_transport_test.go", Content: httpClientTransportTests})
-	files = append(files, gen.File{Path: "tracing/controller_trace_test.go", Content: controllerTraceTests}, gen.File{Path: "tracing/client_test.go", Content: clientTests}, gen.File{Path: "tracing/http_diagnostics_test.go", Content: httpDiagnosticTests}, gen.File{Path: "tracing/runtime_test.go", Content: runtimeTests}, gen.File{Path: "tracing/signals_test.go", Content: signalTests}, gen.File{Path: "tracing/service_test.go", Content: serviceTests}, gen.File{Path: "tracing/controller_test.go", Content: controllerTests}, gen.File{Path: "tracing/identity_test.go", Content: identityTests}, gen.File{Path: "tracing/outbox_test.go", Content: outboxTests})
-	// The one form of the lines of the runtime: the checks read each local line with a copy of its Check
-	// (registry/runtime/internal/logline; walkthrough 25, L-1).
-	form, err := os.ReadFile(filepath.Join("..", "..", "..", "registry", "runtime", "internal", "logline", "logline.go"))
+	files := []gen.File{client, {Path: "tracing/http_client_transport_test.go", Content: httpClientTransportTests}}
+	for name, data := range localtest.TracingRuntimeCopy(t, "tracing", "example.com/records/tracing", true) {
+		files = append(files, gen.File{Path: name, Content: data})
+	}
+	project := writeModule(t, files, wiring)
+	runGo(t, project, []string{"vet", "./web/"}, []string{"test", "-race", "-count=1", "-timeout=60s", "-run", "^TestHTTPClientWireCompletion$", "-v", "./tracing/"})
+}
+
+// TestGeneratedControllerTelemetry runs the controller trace fixture on a copy of the telemetry runtime: each piece of
+// controller work gets its own root trace, its provider calls are its children, and its context stays whole. The
+// required results must pass, with no case skipped.
+func TestGeneratedControllerTelemetry(t *testing.T) {
+	output := testRuntimeCopy(t, gen.File{Path: "tracing/controller_trace_test.go", Content: controllerTraceTests}, "^TestControllerTraceBoundaries$")
+	for _, name := range []string{"TestControllerTraceBoundaries", "TestControllerTraceBoundaries/0", "TestControllerTraceBoundaries/1"} {
+		if !strings.Contains(output, "--- PASS: "+name+" ") {
+			t.Fatalf("required trace result is absent: %s\n%s", name, output)
+		}
+	}
+	if strings.Contains(output, "--- SKIP:") {
+		t.Fatalf("controller trace check skipped a case: %s", output)
+	}
+}
+
+// TestGeneratedOutboxTelemetry runs the outbox metric fixture on a copy of the telemetry runtime.
+func TestGeneratedOutboxTelemetry(t *testing.T) {
+	testRuntimeCopy(t, gen.File{Path: "tracing/outbox_test.go", Content: outboxTests}, "^TestOutboxMetrics")
+}
+
+// testRuntimeCopy runs the tests of pattern of the fixture in a module that holds a copy of registry/runtime/tracing of
+// this commit, with its tests, at example.com/records/tracing, and gives the verbose output.
+func testRuntimeCopy(t *testing.T, fixture gen.File, pattern string) string {
+	t.Helper()
+	_, wiring, err := new(oteltracing.Generator).Generate(gen.Context{OutputNamespace: "tracing", ServiceName: "records"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	form = bytes.Replace(form, []byte("\npackage logline\n"), []byte("\npackage tracing\n"), 1)
-	form = bytes.Replace(form, []byte("\nfunc Check(line []byte) error {"), []byte("\nfunc CheckLine(line []byte) error {"), 1)
-	files = append(files, gen.File{Path: "tracing/logline_test.go", Content: form})
-	runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
-	if err != nil {
-		t.Fatal(err)
+	files := []gen.File{fixture}
+	for name, data := range localtest.TracingRuntimeCopy(t, "tracing", "example.com/records/tracing", true) {
+		files = append(files, gen.File{Path: name, Content: data})
 	}
+	project := writeModule(t, files, wiring)
+	command := exec.Command("go", "test", "-race", "-count=1", "-timeout=60s", "-run", pattern, "-v", "./tracing/")
+	command.Dir = project
+	command.Env = localtest.GoEnv()
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go test %s: %v\n%s", pattern, err, output)
+	}
+	return string(output)
+}
+
+// writeModule writes files and a go.mod with the requirements of wiring and this checkout's runtime library, at the go
+// version of the runtime library, into a temporary folder, and gives the folder.
+func writeModule(t *testing.T, files []gen.File, wiring *gen.Wiring) string {
+	t.Helper()
+	runtimeDir := runtimeDir(t)
 	runtimeMod, err := os.ReadFile(filepath.Join(runtimeDir, "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtimeGo := modfile.ModulePath(runtimeMod)
-	if file, err := modfile.ParseLax("go.mod", runtimeMod, nil); err != nil || file.Go == nil {
+	file, err := modfile.ParseLax("go.mod", runtimeMod, nil)
+	if err != nil || file.Go == nil {
 		t.Fatalf("the go.mod of the runtime library has no go version: %v", err)
-	} else {
-		runtimeGo = file.Go.Version
 	}
 	var module strings.Builder
-	// The go version of the runtime library, which a service requires.
-	module.WriteString("module example.com/records\ngo " + runtimeGo + "\nrequire (\n")
+	module.WriteString("module example.com/records\ngo " + file.Go.Version + "\nrequire (\n")
 	var names []string
 	for name := range wiring.GoModRequires {
 		names = append(names, name)
@@ -170,10 +190,8 @@ func testGeneratedTracing(t *testing.T, pattern string) {
 	for _, name := range names {
 		fmt.Fprintf(&module, "%s %s\n", name, wiring.GoModRequires[name])
 	}
-	// The generated access line reads the fixed error code through the otel package of the runtime library, which a
-	// service requires at its archetype pin; the test takes the runtime of this commit.
-	module.WriteString("github.com/910-software-solutions/stego/registry/runtime v0.0.0\n)\n")
-	module.WriteString("replace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n")
+	module.WriteString(file.Module.Mod.Path + " v0.0.0\n)\n")
+	module.WriteString("replace " + file.Module.Mod.Path + " => " + runtimeDir + "\n")
 	files = append(files, gen.File{Path: "go.mod", Content: []byte(module.String())})
 	project := t.TempDir()
 	for _, file := range files {
@@ -185,77 +203,29 @@ func testGeneratedTracing(t *testing.T, pattern string) {
 			t.Fatal(err)
 		}
 	}
-	commands := [][]string{{"mod", "tidy", "-go=" + runtimeGo}}
-	if pattern == "" {
-		commands = append(commands, []string{"vet", "./..."})
+	command := exec.Command("go", "mod", "tidy", "-go="+file.Go.Version)
+	command.Dir = project
+	command.Env = localtest.GoEnv()
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("go mod tidy: %v\n%s", err, output)
 	}
-	testArgs := []string{"test", "-race", "-count=1", "-timeout=60s"}
-	if pattern != "" {
-		testArgs = append(testArgs, "-run", pattern)
-	}
-	controllerCheck := pattern == "^TestController"
-	// A pattern of one subtest must run it: the output must show that it passed.
-	parent, subtest, oneSubtest := strings.Cut(pattern, "/^")
-	parent = strings.Trim(parent, "^$")
-	if controllerCheck || oneSubtest {
-		testArgs = append(testArgs, "-v")
-	}
-	commands = append(commands, append(testArgs, "./..."))
+	localtest.CheckSums(t, project)
+	return project
+}
+
+// runGo runs each go command in project and fails the test with its output when one fails.
+func runGo(t *testing.T, project string, commands ...[]string) {
+	t.Helper()
 	for _, args := range commands {
 		command := exec.Command("go", args...)
 		command.Dir = project
 		command.Env = localtest.GoEnv()
 		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("generated tracing %v: %v\n%s", args, err, output)
-		} else if controllerCheck && args[0] == "test" {
-			for _, name := range []string{"TestControllerTraceBoundaries", "TestControllerTraceBoundaries/0", "TestControllerTraceBoundaries/1"} {
-				if !strings.Contains(string(output), "--- PASS: "+name+" ") {
-					t.Fatalf("required trace result is absent: %s\n%s", name, output)
-				}
-			}
-			if strings.Contains(string(output), "--- SKIP:") {
-				t.Fatalf("controller trace check skipped a case: %s", output)
-			}
-			t.Logf("generated controller trace results:\n%s", output)
-		} else if oneSubtest && args[0] == "test" && (!strings.Contains(string(output), "--- PASS: "+parent+"/"+subtest) || strings.Contains(string(output), "--- SKIP:")) {
-			t.Fatalf("the subtest %s of %s did not run and pass:\n%s", subtest, parent, output)
-		}
-		if args[0] == "mod" {
-			localtest.CheckSums(t, project)
+			t.Fatalf("go %v: %v\n%s", args, err, output)
 		}
 	}
-	if os.Getenv("STEGO_BENCH_DATABASE") == "1" {
-		command := exec.Command("go", "test", "-run=^$", "-bench=^BenchmarkDatabaseSignals$", "-benchtime=200ms", "-count=3", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("database benchmark: %v %s", err, output)
-		}
-		t.Logf("%s", output)
-	}
-	if os.Getenv("STEGO_BENCH_CLIENT") == "1" {
-		command := exec.Command("go", "test", "-run=^$", "-bench=^Benchmark(ClientSignals|HTTPClientSignals|HTTPTracing|CommandSignals)$", "-benchtime=200ms", "-count=3", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("client benchmark: %v %s", err, output)
-		}
-		t.Logf("%s", output)
-	}
-	if os.Getenv("STEGO_BENCH_TRACING") == "1" {
-		command := exec.Command("go", "test", "-run=^$", "-bench=^Benchmark(HTTPTracing|RequestSignals|ServiceLogs|ControllerSignals)$", "-benchtime=200ms", "-count=3", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("tracing benchmark: %v %s", err, output)
-		}
-		t.Logf("%s", output)
-	}
-
 }
+
 func TestInvalidTracingInput(t *testing.T) {
 	for _, ctx := range []gen.Context{{}, {OutputNamespace: "../escape", ServiceName: "records"}, {OutputNamespace: "tracing", ServiceName: "records", ComponentConfig: map[string]any{"enabled": true}}} {
 		g := new(oteltracing.Generator)
@@ -266,4 +236,23 @@ func TestInvalidTracingInput(t *testing.T) {
 			t.Fatal("invalid input rendered")
 		}
 	}
+	t.Run("ST-SUP-RC17-OC30-T02 The generator refuses an invalid declared service name and does not echo it", func(t *testing.T) {
+		for _, name := range []string{"", "records\nforged", strings.Repeat("r", 129), "records=forged"} {
+			ctx := gen.Context{OutputNamespace: "tracing", ServiceName: name}
+			g := new(oteltracing.Generator)
+			err := g.ValidateContext(ctx)
+			if err == nil {
+				t.Fatalf("the service name %q was accepted", name)
+			}
+			files, _, generateErr := g.Generate(ctx)
+			if generateErr == nil || len(files) != 0 {
+				t.Fatalf("the service name %q was rendered", name)
+			}
+			for _, refusal := range []error{err, generateErr} {
+				if name != "" && strings.Contains(refusal.Error(), name) {
+					t.Fatalf("the refusal echoes the service name: %v", refusal)
+				}
+			}
+		}
+	})
 }

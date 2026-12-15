@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"example.com/sso-test/tracing"
+	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 )
 
 func TestSSOStartupTelemetry(t *testing.T) {
@@ -29,7 +29,7 @@ func TestSSOStartupTelemetry(t *testing.T) {
 	previous := os.Stderr
 	os.Stderr = output
 	defer func() { os.Stderr = previous }()
-	runtime, err := tracing.NewRuntime()
+	runtime, err := tracing.NewRuntime("sso-test")
 	if err != nil {
 		t.Fatal(err)
 	}

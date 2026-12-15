@@ -1,4 +1,8 @@
-// Package oteltracing generates bounded HTTP and gRPC tracing and OTLP export.
+// Package oteltracing generates the part of the otel-tracing component that varies with the declaration: runtime.go,
+// the constructor of the service's telemetry runtime with the declared service name, which the compiler wires into
+// the process. The telemetry runtime itself (bounded HTTP and gRPC tracing, the client, command, database,
+// controller, startup, outbox and browser-relay signals, OTLP export and the local lines) is the same for every
+// declaration, so it is the runtime library's package registry/runtime/tracing (ST-SUP-RC17, ST-STD-RUNTIME-R05).
 package oteltracing
 
 import (
@@ -8,58 +12,16 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"go/format"
 	"path"
-	"strings"
 	"text/template"
 )
 
 //go:embed runtime.go.tmpl
 var source string
 
-//go:embed config.go.tmpl
-var configSource string
-
-//go:embed signals.go.tmpl
-var signalsSource string
-
-//go:embed service.go.tmpl
-var serviceSource string
-
-//go:embed controller.go.tmpl
-var controllerSource string
-
-//go:embed identity.go.tmpl
-var identitySource string
-
-//go:embed client.go.tmpl
-var clientSource string
-
-//go:embed http_observation.go.tmpl
-var httpObservationSource string
-
-//go:embed http_client.go.tmpl
-var httpClientSource string
-
-//go:embed command.go.tmpl
-var commandSource string
-
-//go:embed database.go.tmpl
-var databaseSource string
-
-//go:embed browser.go.tmpl
-var browserSource string
-
-//go:embed startup.go.tmpl
-var startupSource string
-
-//go:embed auth_keys.go.tmpl
-var authKeysSource string
-
-//go:embed outbox.go.tmpl
-var outboxSource string
-
 type Generator struct{}
 
-func (*Generator) MinimumGoVersion() string { return "1.26.0" }
+// MinimumGoVersion is the Go version of the runtime library, whose package tracing the emitted runtime.go imports.
+func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 func (*Generator) ValidateContext(ctx gen.Context) error {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
 		return err
@@ -67,31 +29,25 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	if len(ctx.ComponentConfig) != 0 {
 		return fmt.Errorf("otel-tracing has no component settings")
 	}
-	if len(ctx.ServiceName) == 0 || len(ctx.ServiceName) > 128 || strings.Trim(ctx.ServiceName, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != "" {
-		return fmt.Errorf("otel-tracing requires a service name")
-	}
-	return nil
+	return gen.ValidateTracingService(ctx.ServiceName)
 }
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, nil, err
 	}
-	var files []gen.File
-	for _, item := range []struct{ name, source string }{{"auth_keys.go", authKeysSource}, {"runtime.go", source}, {"config.go", configSource}, {"signals.go", signalsSource}, {"service.go", serviceSource}, {"controller.go", controllerSource}, {"identity.go", identitySource}, {"client.go", clientSource}, {"http_client.go", httpClientSource}, {"http_observation.go", httpObservationSource}, {"command.go", commandSource}, {"startup.go", startupSource}, {"database.go", databaseSource}, {"browser.go", browserSource}, {"outbox.go", outboxSource}} {
-		tmpl, err := template.New(item.name).Parse(item.source)
-		if err != nil {
-			return nil, nil, err
-		}
-		var output bytes.Buffer
-		if err := tmpl.Execute(&output, struct{ Package, Service string }{path.Base(ctx.OutputNamespace), ctx.ServiceName}); err != nil {
-			return nil, nil, err
-		}
-		code, err := format.Source(output.Bytes())
-		if err != nil {
-			return nil, nil, err
-		}
-		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, item.name), Content: code})
+	tmpl, err := template.New("runtime.go").Parse(source)
+	if err != nil {
+		return nil, nil, err
 	}
+	var output bytes.Buffer
+	if err := tmpl.Execute(&output, struct{ Package, Service string }{path.Base(ctx.OutputNamespace), ctx.ServiceName}); err != nil {
+		return nil, nil, err
+	}
+	code, err := format.Source(output.Bytes())
+	if err != nil {
+		return nil, nil, err
+	}
+	files := []gen.File{{Path: path.Join(ctx.OutputNamespace, "runtime.go"), Content: code}}
 	if err := gen.ValidateNamespace(ctx.OutputNamespace, files); err != nil {
 		return nil, nil, err
 	}

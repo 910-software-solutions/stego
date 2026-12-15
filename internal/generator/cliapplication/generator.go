@@ -71,6 +71,9 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 		if err := gen.ValidateGoPackageNamespace(tracing); err != nil {
 			return err
 		}
+		if err := gen.ValidateTracingService(ctx.ServiceName); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -95,9 +98,9 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	data := struct{ Client, Runtime, Factory, BuildIdentity, CompilerBuild, Tracing string }{root + "/client", root + "/command", path.Join(ctx.ModuleName, factory), root + "/buildidentity", string(record), ""}
+	data := struct{ Client, Runtime, Factory, BuildIdentity, CompilerBuild, Tracing, Service string }{root + "/client", root + "/command", path.Join(ctx.ModuleName, factory), root + "/buildidentity", string(record), "", ctx.ServiceName}
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		data.Tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		data.Tracing = gen.TracingRuntimePackage
 	}
 	main := `package main
 import (
@@ -116,7 +119,7 @@ func main(){
 func run()error{
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  {{if .Tracing}}
- telemetry,err:=tracing.NewRuntime();if err!=nil{return err};defer telemetry.Close()
+ telemetry,err:=tracing.NewRuntime({{printf "%q" .Service}});if err!=nil{return err};defer telemetry.Close()
  ctx,finish:=telemetry.TraceCommand(ctx)
  outcome:="aborted";defer func(){finish(outcome)}()
  result:=command.Run(ctx,app.Commands(),os.Args[1:],os.Stdout)

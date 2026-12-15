@@ -229,6 +229,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	ctx := fixture()
 	if traced {
 		ctx.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
+		ctx.ServiceName = "sdk-probe"
 	}
 
 	g := new(Generator)
@@ -269,7 +270,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 		}
 	}
 	var mod strings.Builder
-	mod.WriteString("module example.com/sdkprobe\ngo 1.26.0\nrequire(\n")
+	mod.WriteString("module example.com/sdkprobe\ngo 1.26.12\nrequire(\n")
 	names := make([]string, 0, len(requires))
 	for name := range requires {
 		names = append(names, name)
@@ -279,6 +280,10 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 		fmt.Fprintf(&mod, "%s %s\n", name, requires[name])
 	}
 	mod.WriteString(")\n")
+	if traced {
+		// The SDK and the emitted constructor import the telemetry runtime of this checkout's runtime library.
+		mod.WriteString(localtest.RuntimeRequirement(t))
+	}
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod.String()), 0644); err != nil {
 		t.Fatal(err)
 	}

@@ -21,7 +21,9 @@ name: browser-backend
 # (at least one); a request past that limit is answered as a request with no slot, and the state read takes an answer
 # only for the revocation that the request names (security review of PR #63, L5 and I6; ST-SUP-RC02-OC07); the
 # requests that share a slot keep a waiting place for each free place of the wait pool (security review of PR #72, L7).
-version: 4.22.0
+# Version 4.23.0: the backend, its telemetry and its client import the telemetry runtime of the runtime library,
+# registry/runtime/tracing, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
+version: 4.23.0
 stage: ga
 output_namespace: browser
 config:

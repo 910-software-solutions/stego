@@ -469,7 +469,7 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	data := struct {
 		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage string
 		LocalApplication, EmbeddedAssets                                                  bool
-	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]), root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), g.LocalApplicationPort != 0, len(s.Assets) != 0}
+	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), g.LocalApplicationPort != 0, len(s.Assets) != 0}
 	schemaSQL, err := sources.ReadFile("schema.sql.tmpl")
 	if err != nil {
 		return nil, nil, err
@@ -510,13 +510,13 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, name), Content: content})
 	}
 	// The client of the API proxy sends the Idempotency-Key of a command (W8-B3).
-	client, err := httpclient.RenderProxy(path.Join(ctx.OutputNamespace, "client"), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]), g.LocalApplicationPort, httpclient.FollowLinks)
+	client, err := httpclient.RenderProxy(path.Join(ctx.OutputNamespace, "client"), gen.TracingRuntimePackage, g.LocalApplicationPort, httpclient.FollowLinks)
 	if err != nil {
 		return nil, nil, err
 	}
 	files = append(files, client)
 	if g.LocalApplicationPort != 0 {
-		socket, err := httpclient.RenderWebSocket(path.Join(ctx.OutputNamespace, "client"), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["otel-tracing"]))
+		socket, err := httpclient.RenderWebSocket(path.Join(ctx.OutputNamespace, "client"), gen.TracingRuntimePackage)
 		if err != nil {
 			return nil, nil, err
 		}

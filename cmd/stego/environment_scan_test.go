@@ -80,6 +80,7 @@ var (
 		"outbox/kafkaoutbox": {"kafka-producer", "kafka-consumer"},
 		"outbox/kafkainbox":  {"kafka-consumer"},
 		"pgconn/pgclient":    {"postgres-client"},
+		"tracing":            {"otel-tracing"},
 	}
 	// emitsAlso are the generator packages whose generator emits the code of another generator package too, such as
 	// rh-sso-auth, which emits the jwt-auth middleware.

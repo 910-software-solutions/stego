@@ -39,7 +39,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	}
 	tracing := ""
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		tracing = gen.TracingRuntimePackage
 	}
 	var files []gen.File
 	if tracing != "" {

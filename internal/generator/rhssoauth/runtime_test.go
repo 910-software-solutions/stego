@@ -73,6 +73,11 @@ func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 	for _, name := range names {
 		module += fmt.Sprintf("require %s %s\n", name, wiring.GoModRequires[name])
 	}
+	if telemetry {
+		// The startup telemetry and the emitted constructor import the telemetry runtime of this checkout's runtime
+		// library.
+		module += localtest.RuntimeRequirement(t)
+	}
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module), 0600); err != nil {
 		t.Fatal(err)
 	}

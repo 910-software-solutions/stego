@@ -1,5 +1,14 @@
-This component generates HTTP and gRPC request spans, metrics, and OpenTelemetry
-request logs through one shared runtime. Export is enabled when
+This component gives a service HTTP and gRPC request spans, metrics, and OpenTelemetry
+request logs through one shared runtime. The runtime is the runtime library's package
+`github.com/910-software-solutions/stego/registry/runtime/tracing`, at the version
+that the archetype pins. Since version 2.0.0 the component emits only `runtime.go`:
+the declared service name `Service` and `NewTracingRuntime`, which the compiler wires
+into the process and which calls `NewTracingRuntime` of the runtime package with the
+declared name. Code of the service that uses the telemetry (`Runtime`,
+`TraceClientHTTP`, `TraceDatabase`, `ExportEnvironment` and the others) imports the
+runtime package, and gives `NewRuntime` the declared service name. See
+[Move an otel-tracing fill to the runtime library](../../../docs/upgrade.md#move-an-otel-tracing-fill-to-the-runtime-library).
+Export is enabled when
 `OTEL_EXPORTER_OTLP_ENDPOINT` names an HTTPS collector. The collector certificate
 must be trusted. Configuration errors prevent startup; collector failure does
 not prevent application requests.

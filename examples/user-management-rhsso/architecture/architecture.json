@@ -7,7 +7,7 @@
     "id": "system:user-management",
     "name": "user-management",
     "archetype": "rest-crud",
-    "archetype_version": "3.340.0",
+    "archetype_version": "3.341.0",
     "language": "go",
     "base_path": "/api/user-mgmt/v1",
     "source": {
@@ -57,7 +57,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -116,7 +116,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -130,7 +130,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "needs"
         }
       }
@@ -158,7 +158,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "needs"
         }
       }
@@ -172,7 +172,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "architecture.layer"
         }
       }
@@ -237,7 +237,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -253,7 +253,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "needs"
         }
       }
@@ -285,7 +285,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "needs"
         }
       }
@@ -301,7 +301,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "architecture.layer"
         }
       }
@@ -328,7 +328,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -494,7 +494,7 @@
     {
       "id": "component:otel-tracing",
       "name": "otel-tracing",
-      "version": "1.26.0",
+      "version": "2.0.0",
       "stage": "ga",
       "layer": "outside call",
       "flow_part": "Exports a trace span of each request to the OpenTelemetry collector.",
@@ -512,7 +512,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "architecture"
         }
       }
@@ -546,7 +546,7 @@
     {
       "id": "component:postgres-adapter",
       "name": "postgres-adapter",
-      "version": "6.43.0",
+      "version": "6.44.0",
       "stage": "ga",
       "layer": "repository",
       "flow_part": "Reads and writes the rows of each entity in PostgreSQL in one transaction.",
@@ -564,7 +564,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "architecture"
         }
       }
@@ -710,7 +710,7 @@
     {
       "id": "component:rh-sso-auth",
       "name": "rh-sso-auth",
-      "version": "2.3.0",
+      "version": "2.4.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks the Red Hat SSO token of the request and puts the caller's identity on it.",
@@ -728,7 +728,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "architecture"
         }
       }
@@ -1083,7 +1083,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "provides"
         }
       }
@@ -1099,7 +1099,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.340.0",
+          "version": "3.341.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1113,7 +1113,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.340.0",
+          "version": "3.341.0",
           "field": "bindings.durable-outbox"
         }
       }
@@ -1127,7 +1127,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.340.0",
+          "version": "3.341.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1150,7 +1150,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.340.0",
+          "version": "3.341.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1709,7 +1709,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -1785,7 +1785,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -1801,7 +1801,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -1816,7 +1816,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -1853,7 +1853,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -1929,7 +1929,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -1945,7 +1945,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -1960,7 +1960,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -1997,7 +1997,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2073,7 +2073,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -2089,7 +2089,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -2138,7 +2138,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2196,7 +2196,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2272,7 +2272,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -2288,7 +2288,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -2348,7 +2348,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2406,7 +2406,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2482,7 +2482,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -2498,7 +2498,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -2558,7 +2558,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2603,7 +2603,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2679,7 +2679,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -2695,7 +2695,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -2710,7 +2710,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2747,7 +2747,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2823,7 +2823,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -2839,7 +2839,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -2899,7 +2899,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -2957,7 +2957,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3033,7 +3033,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -3049,7 +3049,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -3064,7 +3064,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3109,7 +3109,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3185,7 +3185,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -3201,7 +3201,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -3261,7 +3261,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3319,7 +3319,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3395,7 +3395,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -3411,7 +3411,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -3460,7 +3460,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3518,7 +3518,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3594,7 +3594,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -3610,7 +3610,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -3659,7 +3659,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3704,7 +3704,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3780,7 +3780,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -3796,7 +3796,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -3811,7 +3811,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3848,7 +3848,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3924,7 +3924,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture"
             }
           }
@@ -3940,7 +3940,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "architecture.store"
             }
           }
@@ -3955,7 +3955,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -3987,7 +3987,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -4053,7 +4053,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -4070,7 +4070,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "needs"
         }
       }
@@ -4103,7 +4103,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "needs"
         }
       }
@@ -4154,7 +4154,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -4171,7 +4171,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "needs"
         }
       }
@@ -4276,7 +4276,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -4350,7 +4350,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -4368,7 +4368,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -4478,7 +4478,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4496,7 +4496,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4514,7 +4514,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4532,7 +4532,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4550,7 +4550,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4568,7 +4568,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4586,7 +4586,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4604,7 +4604,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4622,7 +4622,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4640,7 +4640,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4658,7 +4658,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4676,7 +4676,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4694,7 +4694,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4712,7 +4712,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4730,7 +4730,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4748,7 +4748,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4766,7 +4766,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4784,7 +4784,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4802,7 +4802,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4820,7 +4820,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4838,7 +4838,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4856,7 +4856,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4874,7 +4874,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4892,7 +4892,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4910,7 +4910,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4928,7 +4928,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4946,7 +4946,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4964,7 +4964,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -4982,7 +4982,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5001,7 +5001,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5020,7 +5020,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5038,7 +5038,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5056,7 +5056,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5074,7 +5074,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5092,7 +5092,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5110,7 +5110,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5128,7 +5128,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5146,7 +5146,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5164,7 +5164,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -5182,7 +5182,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -5201,7 +5201,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -5219,7 +5219,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5237,7 +5237,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5256,7 +5256,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5275,7 +5275,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5294,7 +5294,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5313,7 +5313,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5331,7 +5331,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5350,7 +5350,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -5368,7 +5368,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5386,7 +5386,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5404,7 +5404,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5422,7 +5422,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5440,7 +5440,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5458,7 +5458,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5476,7 +5476,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5494,7 +5494,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5512,7 +5512,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5530,7 +5530,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5548,7 +5548,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5566,7 +5566,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5584,7 +5584,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5602,7 +5602,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5620,7 +5620,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5638,7 +5638,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5656,7 +5656,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5674,7 +5674,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5692,7 +5692,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5710,7 +5710,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5728,7 +5728,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5746,7 +5746,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5764,7 +5764,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5782,7 +5782,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -5964,7 +5964,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -5982,7 +5982,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6001,7 +6001,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6019,7 +6019,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6037,7 +6037,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6056,7 +6056,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6075,7 +6075,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6093,7 +6093,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6111,7 +6111,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "environment"
         }
       }
@@ -6130,7 +6130,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6149,7 +6149,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6168,7 +6168,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6186,7 +6186,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6205,7 +6205,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6570,7 +6570,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6588,7 +6588,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6625,7 +6625,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "1.26.0",
+          "version": "2.0.0",
           "field": "environment"
         }
       }
@@ -6698,7 +6698,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6716,7 +6716,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6825,7 +6825,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -6843,7 +6843,7 @@
         "registry": {
           "part": "component",
           "name": "postgres-adapter",
-          "version": "6.43.0",
+          "version": "6.44.0",
           "field": "environment"
         }
       }
@@ -7238,7 +7238,7 @@
         "registry": {
           "part": "component",
           "name": "rh-sso-auth",
-          "version": "2.3.0",
+          "version": "2.4.0",
           "field": "architecture"
         }
       }
@@ -8060,7 +8060,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "architecture"
             }
           }
@@ -8355,7 +8355,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -8370,7 +8370,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -8385,7 +8385,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -8400,7 +8400,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -8580,7 +8580,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -8595,7 +8595,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -8610,7 +8610,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -8625,7 +8625,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -8640,7 +8640,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -8655,7 +8655,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -8925,7 +8925,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -8940,7 +8940,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -8955,7 +8955,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -8970,7 +8970,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -8985,7 +8985,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9000,7 +9000,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9015,7 +9015,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9030,7 +9030,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9045,7 +9045,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9060,7 +9060,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9075,7 +9075,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9090,7 +9090,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9105,7 +9105,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9120,7 +9120,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9135,7 +9135,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9150,7 +9150,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9165,7 +9165,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9180,7 +9180,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9195,7 +9195,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9210,7 +9210,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9225,7 +9225,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9240,7 +9240,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9255,7 +9255,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9270,7 +9270,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9285,7 +9285,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9300,7 +9300,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9315,7 +9315,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9330,7 +9330,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9345,7 +9345,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9360,7 +9360,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9375,7 +9375,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9390,7 +9390,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9405,7 +9405,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9420,7 +9420,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9435,7 +9435,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9450,7 +9450,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9465,7 +9465,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9480,7 +9480,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9495,7 +9495,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9510,7 +9510,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9525,7 +9525,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9540,7 +9540,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9555,7 +9555,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9570,7 +9570,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9585,7 +9585,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9600,7 +9600,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9615,7 +9615,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9630,7 +9630,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9645,7 +9645,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9660,7 +9660,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9675,7 +9675,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9690,7 +9690,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9705,7 +9705,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9720,7 +9720,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9735,7 +9735,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9750,7 +9750,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9765,7 +9765,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9780,7 +9780,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9795,7 +9795,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9810,7 +9810,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9825,7 +9825,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9840,7 +9840,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9855,7 +9855,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9870,7 +9870,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9885,7 +9885,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9900,7 +9900,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9915,7 +9915,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9930,7 +9930,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9945,7 +9945,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9960,7 +9960,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9975,7 +9975,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -9990,7 +9990,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10005,7 +10005,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10020,7 +10020,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10035,7 +10035,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10050,7 +10050,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10065,7 +10065,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10080,7 +10080,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10095,7 +10095,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10110,7 +10110,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10125,7 +10125,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10140,7 +10140,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10155,7 +10155,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10170,7 +10170,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10185,7 +10185,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10200,7 +10200,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10215,7 +10215,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10230,7 +10230,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10245,7 +10245,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10260,7 +10260,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10275,7 +10275,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10290,7 +10290,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10305,7 +10305,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10320,7 +10320,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10335,7 +10335,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10350,7 +10350,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10365,7 +10365,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10380,7 +10380,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10395,7 +10395,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10410,7 +10410,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10425,7 +10425,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10440,7 +10440,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10455,7 +10455,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10470,7 +10470,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10485,7 +10485,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10500,7 +10500,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10515,7 +10515,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10530,7 +10530,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10545,7 +10545,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10560,7 +10560,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10575,7 +10575,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10590,7 +10590,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10605,7 +10605,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10620,7 +10620,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -10635,7 +10635,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -10650,7 +10650,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -10665,7 +10665,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10680,7 +10680,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10695,7 +10695,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10710,7 +10710,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10725,7 +10725,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10740,7 +10740,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10755,7 +10755,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10770,7 +10770,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10785,7 +10785,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10800,7 +10800,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -10815,7 +10815,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10830,7 +10830,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10845,7 +10845,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10860,7 +10860,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10875,7 +10875,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10890,7 +10890,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10905,7 +10905,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10920,7 +10920,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10935,7 +10935,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10950,7 +10950,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10965,7 +10965,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10980,7 +10980,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -10995,7 +10995,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11010,7 +11010,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11025,7 +11025,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11040,7 +11040,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11055,7 +11055,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11070,7 +11070,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11085,7 +11085,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11100,7 +11100,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11115,7 +11115,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11130,7 +11130,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11145,7 +11145,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11160,7 +11160,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11175,7 +11175,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11190,7 +11190,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11205,7 +11205,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11220,7 +11220,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11235,7 +11235,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -11250,7 +11250,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11265,7 +11265,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11280,7 +11280,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11295,7 +11295,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11310,7 +11310,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11325,7 +11325,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11340,7 +11340,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11355,7 +11355,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11370,7 +11370,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11385,7 +11385,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11400,7 +11400,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11415,7 +11415,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11430,7 +11430,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11445,7 +11445,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11460,7 +11460,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11475,7 +11475,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11490,7 +11490,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11505,7 +11505,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11520,7 +11520,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11535,7 +11535,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11550,7 +11550,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11565,7 +11565,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11580,7 +11580,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11595,7 +11595,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11610,7 +11610,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11625,7 +11625,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11640,7 +11640,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11655,7 +11655,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11670,7 +11670,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11685,7 +11685,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11700,7 +11700,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11715,7 +11715,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11730,7 +11730,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11745,7 +11745,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11760,7 +11760,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11775,7 +11775,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11790,7 +11790,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11805,7 +11805,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11820,7 +11820,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11835,7 +11835,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11850,7 +11850,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11865,7 +11865,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11880,7 +11880,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11895,7 +11895,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11910,7 +11910,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11925,7 +11925,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11940,7 +11940,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11955,7 +11955,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11970,7 +11970,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -11985,7 +11985,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12000,7 +12000,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12015,7 +12015,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12030,7 +12030,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12045,7 +12045,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12060,7 +12060,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12075,7 +12075,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12090,7 +12090,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12105,7 +12105,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12120,7 +12120,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12135,7 +12135,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12150,7 +12150,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12165,7 +12165,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12180,7 +12180,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12195,7 +12195,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12210,7 +12210,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12225,7 +12225,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12240,7 +12240,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12255,7 +12255,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12270,7 +12270,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12285,7 +12285,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12300,7 +12300,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12315,7 +12315,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -12750,7 +12750,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12765,7 +12765,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12780,7 +12780,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12795,7 +12795,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12810,7 +12810,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12825,7 +12825,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12840,7 +12840,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12855,7 +12855,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12870,7 +12870,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12885,7 +12885,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12900,7 +12900,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12915,7 +12915,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12930,7 +12930,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12945,7 +12945,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12960,7 +12960,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12975,7 +12975,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -12990,7 +12990,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13005,7 +13005,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13020,7 +13020,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13035,7 +13035,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13050,7 +13050,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13065,7 +13065,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13080,7 +13080,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13095,7 +13095,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13110,7 +13110,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13125,7 +13125,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13140,7 +13140,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13155,7 +13155,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13170,7 +13170,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13185,7 +13185,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13200,7 +13200,7 @@
             "registry": {
               "part": "component",
               "name": "rh-sso-auth",
-              "version": "2.3.0",
+              "version": "2.4.0",
               "field": "environment"
             }
           }
@@ -13215,7 +13215,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13230,7 +13230,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13245,7 +13245,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13260,7 +13260,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13275,7 +13275,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13290,7 +13290,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13305,7 +13305,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13320,7 +13320,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13335,7 +13335,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13350,7 +13350,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13365,7 +13365,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13380,7 +13380,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13395,7 +13395,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13410,7 +13410,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13425,7 +13425,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13440,7 +13440,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13455,7 +13455,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13470,7 +13470,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -13485,7 +13485,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14400,7 +14400,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14415,7 +14415,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14430,7 +14430,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14445,7 +14445,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14460,7 +14460,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14475,7 +14475,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14550,7 +14550,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -14565,7 +14565,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -14580,7 +14580,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "1.26.0",
+              "version": "2.0.0",
               "field": "environment"
             }
           }
@@ -14745,7 +14745,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14760,7 +14760,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14775,7 +14775,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14790,7 +14790,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14805,7 +14805,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -14820,7 +14820,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -15075,7 +15075,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -15090,7 +15090,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -15105,7 +15105,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -15120,7 +15120,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -15135,7 +15135,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }
@@ -15150,7 +15150,7 @@
             "registry": {
               "part": "component",
               "name": "postgres-adapter",
-              "version": "6.43.0",
+              "version": "6.44.0",
               "field": "environment"
             }
           }

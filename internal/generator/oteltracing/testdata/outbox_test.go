@@ -10,7 +10,7 @@ import (
 
 func TestOutboxMetricsAggregation(t *testing.T) {
 	sink := collectorFixture(t, false)
-	runtime, err := newRuntime(io.Discard)
+	runtime, err := newRuntime(testService, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestOutboxMetricsAggregation(t *testing.T) {
 
 func TestOutboxMetricsLimitAndRelease(t *testing.T) {
 	traceEnvironment(t)
-	runtime, err := newRuntime(io.Discard)
+	runtime, err := newRuntime(testService, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestOutboxMetricsLimitAndRelease(t *testing.T) {
 func TestOutboxMetricsDisabled(t *testing.T) {
 	collectorFixture(t, false)
 	t.Setenv("OTEL_METRICS_EXPORTER", "none")
-	runtime, err := newRuntime(io.Discard)
+	runtime, err := newRuntime(testService, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

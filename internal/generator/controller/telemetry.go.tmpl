@@ -16,7 +16,7 @@ var controllerTelemetryOwner struct{sync.Mutex;runtime *tracing.Runtime;telemetr
 func startControllerTelemetry(ctx context.Context)(context.Context,func(),error){
  owner:=&controllerTelemetryOwner;owner.Lock();defer owner.Unlock()
  if owner.runtime==nil{
-  runtime,err:=tracing.NewTracingRuntime();if err!=nil{return ctx,nil,err}
+  runtime,err:=tracing.NewTracingRuntime({{printf "%q" .Service}});if err!=nil{return ctx,nil,err}
   telemetry,err:=runtime.ControllerTelemetry();if err!=nil{runtime.Close();return ctx,nil,err}
   owner.runtime=runtime;owner.telemetry=telemetry
  }
@@ -27,7 +27,7 @@ func startControllerTelemetry(ctx context.Context)(context.Context,func(),error)
 }
 
 // controllerRecorder records the controller work of this process through the
-// tracing package of the service. Main passes it to stegocontroller.UseRecorder
+// telemetry runtime of the runtime library (registry/runtime/tracing). Main passes it to stegocontroller.UseRecorder
 // before any work, so the runtime library records the same signals as before.
 // The fixed failure event never formats the callback error or a panic value.
 type controllerRecorder struct{}

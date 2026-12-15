@@ -113,7 +113,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		setting("jwk_cert_file", ""), setting("jwk_ca_file", ""), "", paths,
 	}
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		data.Tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		data.Tracing = gen.TracingRuntimePackage
 	}
 	tmpl, err := template.New("sso").Parse(ssoTemplate)
 	if err != nil {

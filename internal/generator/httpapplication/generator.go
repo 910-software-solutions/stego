@@ -125,7 +125,7 @@ func NewHandler(verifier *auth.Verifier) (*Runtime,error) {
 	}
 	tracing := ""
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		tracing = gen.TracingRuntimePackage
 	}
 	client, err := httpclient.Render(path.Join(ctx.OutputNamespace, "client"), tracing, httpclient.FollowLinks)
 	if err != nil {

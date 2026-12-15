@@ -36,6 +36,11 @@ func standalone(t *testing.T, ctx gen.Context) gen.Context {
 	delete(ctx.ComponentConfig, "factory_package")
 	ctx.ComponentConfig["processes"] = []any{map[string]any{"name": "records", "factory_package": "factory"}}
 	ctx.PeerNamespaces["otel-tracing"] = "telemetry"
+	// An RPC process gives the telemetry runtime the declared service name, which the generator checks
+	// (gen.ValidateTracingService); the compiler always supplies one, so the standalone context does too.
+	if ctx.ServiceName == "" {
+		ctx.ServiceName = "records"
+	}
 	return ctx
 }
 func TestGRPCProcessValidation(t *testing.T) {

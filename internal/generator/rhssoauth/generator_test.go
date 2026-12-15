@@ -218,8 +218,8 @@ func localImporter(t *testing.T, fset *token.FileSet) gotypes.Importer {
 	var tracing *gotypes.Package
 	return importerFunc(func(importPath string) (*gotypes.Package, error) {
 		if importPath == tracingPath {
-			// The tracing package of otel-tracing, as far as the SSO files reach it: the type Runtime with its method
-			// Context, and TraceAuthKeyRefresh, with the signatures that otel-tracing emits.
+			// The telemetry runtime, as far as the SSO files reach it: the type Runtime with its method Context, and
+			// TraceAuthKeyRefresh, with the signatures of registry/runtime/tracing.
 			if tracing == nil {
 				stub, err := goparser.ParseFile(fset, "tracing.go", tracingStub, 0)
 				if err != nil {
@@ -270,8 +270,9 @@ func jwtVersion(t *testing.T) string {
 	return wiring.GoModRequires["github.com/golang-jwt/jwt/v5"]
 }
 
-// tracingPath is the import path of the tracing package in the variant with the otel-tracing peer.
-const tracingPath = "example.com/sso/out/tracing"
+// tracingPath is the import path of the tracing package in the variant with the otel-tracing peer: the telemetry
+// runtime of the runtime library.
+const tracingPath = gen.TracingRuntimePackage
 
 // tracingStub states the part of the tracing package that the SSO files and the shared runtime use.
 const tracingStub = "package tracing\nimport \"context\"\ntype Runtime struct{}\nfunc (r *Runtime) Context(ctx context.Context) context.Context { return ctx }\nfunc TraceAuthKeyRefresh(ctx context.Context, source string) (context.Context, func(string)) { return ctx, func(string) {} }\n"

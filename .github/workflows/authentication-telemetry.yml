@@ -9,6 +9,7 @@ on:
       - 'internal/generator/jwtauth/**'
       - 'internal/generator/rhssoauth/**'
       - 'internal/generator/oteltracing/**'
+      - 'registry/runtime/tracing/**'
       - 'registry/components/jwt-auth/**'
       - 'registry/components/rh-sso-auth/**'
       - 'registry/components/otel-tracing/**'
@@ -21,6 +22,7 @@ on:
       - 'internal/generator/jwtauth/**'
       - 'internal/generator/rhssoauth/**'
       - 'internal/generator/oteltracing/**'
+      - 'registry/runtime/tracing/**'
       - 'registry/components/jwt-auth/**'
       - 'registry/components/rh-sso-auth/**'
       - 'registry/components/otel-tracing/**'
@@ -58,9 +60,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/authentication-telemetry"
           go mod verify
           go test -json -race -count=1 -mod=readonly -timeout=8m \
-            ./internal/generator/jwtauth ./internal/generator/rhssoauth ./internal/generator/oteltracing \
-            -run '^(TestGeneratedAuthenticationRuntime|TestAuthenticationTelemetryPeerValidation|TestGeneratedAuthKeyTelemetry|TestGeneratedSSOTrustPolicy)$' \
+            ./internal/generator/jwtauth ./internal/generator/rhssoauth \
+            -run '^(TestGeneratedAuthenticationRuntime|TestAuthenticationTelemetryPeerValidation|TestGeneratedSSOTrustPolicy)$' \
             | tee "$RUNNER_TEMP/authentication-telemetry/tests.jsonl"
+          # The key refresh signals of the telemetry runtime, which moved to the runtime library (ST-STD-RUNTIME-R05).
+          go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=4m ./tracing \
+            -run '^TestAuthKeyRefresh' \
+            | tee -a "$RUNNER_TEMP/authentication-telemetry/tests.jsonl"
           git rev-parse HEAD > "$RUNNER_TEMP/authentication-telemetry/source-commit"
           git archive HEAD | sha256sum > "$RUNNER_TEMP/authentication-telemetry/source-archive.sha256"
       - name: Retain key telemetry results

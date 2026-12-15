@@ -20,7 +20,7 @@ func generateDatabaseOpener(ctx gen.Context) (gen.File, error) {
 	var output bytes.Buffer
 	tracing := ""
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
+		tracing = gen.TracingRuntimePackage
 	}
 	err = t.Execute(&output, struct{ Package, Tracing string }{path.Base(ctx.OutputNamespace), tracing})
 	if err != nil {

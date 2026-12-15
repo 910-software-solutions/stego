@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	telemetry "example.com/browser-test/out/tracing"
+	telemetry "github.com/910-software-solutions/stego/registry/runtime/tracing"
 )
 
 func TestBrowserStartupDiagnostics(t *testing.T) {
@@ -28,7 +28,7 @@ func TestBrowserStartupDiagnostics(t *testing.T) {
 					t.Setenv(name, "")
 				}
 			}
-			r, err := telemetry.NewRuntime()
+			r, err := telemetry.NewRuntime("browser")
 			if err != nil {
 				t.Fatal(err)
 			}

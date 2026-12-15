@@ -105,7 +105,9 @@ name: postgres-adapter
 # reports the duplicate groups of a backfill.
 # Version 6.43.0 emits TenantConfig with the type pgconn.Config of the runtime's connector package, which holds the
 # connectors of the tenant runtime from runtime v0.239.0 on (ST-STD-RUNTIME-R06). It needs runtime v0.239.0.
-version: 6.43.0
+# Version 6.44.0: with otel-tracing, the database opener imports the telemetry runtime of the runtime library,
+# registry/runtime/tracing, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
+version: 6.44.0
 stage: ga
 output_namespace: internal/storage
 

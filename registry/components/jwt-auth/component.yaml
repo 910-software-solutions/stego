@@ -11,7 +11,9 @@
 # internal/auth: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)).
 kind: component
 name: jwt-auth
-version: 2.9.0
+# Version 2.10.0: with otel-tracing, the key refresh telemetry imports the telemetry runtime of the runtime library,
+# registry/runtime/tracing, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
+version: 2.10.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).

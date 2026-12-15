@@ -142,6 +142,12 @@ var partsClassifiedFor = map[string]string{
 	// internal/pgtest. Additions only (apidiff compatible). The package service and the migration job import no
 	// pgclient, so Parts and WorkerParts are those of v0.247.0.
 	"v0.248.0": "h1:by8Wg7AjQbP+qa2FHtiLJa9Xbxz/aeevf7mRqJWnMp4=",
+	// v0.249.0 is v0.248.0 with the new package tracing, the telemetry runtime that otel-tracing emitted the same for
+	// every declaration (Runtime, NewRuntime and NewTracingRuntime with the declared service name, the signal helpers
+	// and their types, errors and limits), which otel-tracing 2.0.0 and its callers import. Additions only (apidiff compatible). No other package of the
+	// runtime imports tracing, and the package service and the migration job don't, so Parts and WorkerParts are
+	// those of v0.248.0.
+	"v0.249.0": "h1:AnjdV/scf4CI5uO/qXh0DjAon4RYIq3Ia2+zWcfqC9A=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

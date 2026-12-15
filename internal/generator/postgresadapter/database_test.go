@@ -1,6 +1,7 @@
 package postgresadapter
 
 import (
+	"bytes"
 	_ "embed"
 	"go/ast"
 	"go/parser"
@@ -65,6 +66,9 @@ func testDatabaseModule(t *testing.T, traced bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The emitted opener imports the telemetry runtime of the runtime library; the test gives it a stub package
+	// in its place that records each call.
+	file.Content = bytes.ReplaceAll(file.Content, []byte(`"`+gen.TracingRuntimePackage+`"`), []byte(`"example.com/dbprobe/tracing"`))
 	project := t.TempDir()
 	files := []gen.File{file, {Path: "storage/database_tls_test.go", Content: databaseTLSTests}, {Path: "storage/database_pool_test.go", Content: databasePoolTests}, {Path: "tracing/tracing.go", Content: []byte(`package tracing
 import("context";"sync";"time")
@@ -199,7 +203,7 @@ func TestDatabasePoolWiring(t *testing.T) {
 				t.Fatal("pool factory missing from wiring")
 			}
 			source := findFile(t, files, ctx.OutputNamespace+"/database.go")
-			if strings.Contains(string(source.Bytes()), "example.com/pool/tracing") != traced {
+			if strings.Contains(string(source.Bytes()), `"`+gen.TracingRuntimePackage+`"`) != traced {
 				t.Fatal("optional telemetry import differs")
 			}
 		}

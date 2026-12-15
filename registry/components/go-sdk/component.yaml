@@ -17,7 +17,10 @@ name: go-sdk
 # Version 3.0.0 (after 2.4.0 of PR #63), the major version that decision ST-SUP-Q214 names: from rest-api 4.49.0 the
 # patch request marks each optional patchable member nullable (decision ST-SUP-Q243 (a)), so the client gives such a
 # member the type nullable.Nullable[T] in place of *T, and a caller clears the field with SetNull.
-version: 3.0.0
+# Version 3.1.0: the SDK client and its transport import the telemetry runtime of the runtime library,
+# registry/runtime/tracing, and give NewRuntime the declared service name, not the generated tracing package
+# (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
+version: 3.1.0
 stage: ga
 output_namespace: sdk
 config:

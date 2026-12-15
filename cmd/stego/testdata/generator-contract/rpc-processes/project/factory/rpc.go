@@ -5,7 +5,7 @@ import (
 	"errors"
 	pb "example.com/grpc-test/out/grpcapi/pb/sample/v1"
 	process "example.com/grpc-test/out/grpcapi/process"
-	tracing "example.com/grpc-test/out/tracing"
+	tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"

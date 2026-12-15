@@ -103,7 +103,7 @@ func run(ctx context.Context,open Open,startup time.Duration,ready,stopping chan
   }
  }()
  var err error
- telemetry,err=tracing.NewTracingRuntime();if err!=nil{return 1}
+ telemetry,err=tracing.NewTracingRuntime({{printf "%q" .Service}});if err!=nil{return 1}
  ctx=telemetry.Context(ctx)
  verifier,err:=auth.NewVerifierFromEnvironment();if err!=nil{return 1}
  initialization,cancel:=context.WithTimeout(ctx,startup);defer cancel()
