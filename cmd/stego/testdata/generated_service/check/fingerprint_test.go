@@ -111,6 +111,14 @@ func startWith(t *testing.T, endpoint string, extra ...string) *service {
 	must(t, err)
 	t.Cleanup(func() { root.Close() })
 	roles := []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole}
+	// The roles belong to the whole server, and the role migration makes each one NOLOGIN. A check of a service with the
+	// same name that runs at the same time would thus take the login of this check away, so one check at a time holds
+	// the roles. The lock ends with its connection, after the cleanup below drops the roles.
+	lock, err := root.Conn(context.Background())
+	must(t, err)
+	t.Cleanup(func() { _ = lock.Close() })
+	_, err = lock.ExecContext(context.Background(), "SELECT pg_advisory_lock(hashtextextended($1, 0))", stegoruntime.OwnerRole)
+	must(t, err)
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
 	name := "service_" + hex.EncodeToString(suffix)
