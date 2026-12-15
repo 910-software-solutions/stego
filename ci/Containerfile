@@ -31,10 +31,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     GOFLAGS=-modcacherw
 
 # git for the work item check and the module and Lathe checkouts; gcc and libc6-dev for go test -race (cgo); python3
-# with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads.
+# with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads; openssh-client for
+# ssh-keygen, which the fill sign-off tests of cmd/stego use to make keys and sign and verify (-Y sign, -Y verify).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git gcc libc6-dev make python3 python3-yaml xz-utils \
+      bash ca-certificates curl git gcc libc6-dev make openssh-client python3 python3-yaml xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 FROM base AS go-amd64
