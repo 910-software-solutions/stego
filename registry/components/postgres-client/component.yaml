@@ -3,6 +3,7 @@ name: postgres-client
 version: 1.5.1
 stage: ga
 output_namespace: postgres
+config: {}
 requires: []
 provides:
   - postgres-reads

@@ -5,6 +5,7 @@ name: controller
 version: 1.28.0
 stage: ga
 output_namespace: controller
+config: {}
 requires: []
 provides:
   - reconciliation-runtime

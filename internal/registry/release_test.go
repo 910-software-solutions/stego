@@ -3,11 +3,15 @@ package registry
 import (
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -224,6 +228,115 @@ func TestComponentEmitsNoStaticFile(t *testing.T) {
 		record, _, err = CheckAdd(reg, "varying-gen", generators)
 		if err != nil || record == nil || record.Component != "varying-gen" || len(record.Releases) != 1 {
 			t.Fatalf("varying-gen: record %+v, error %v; want it accepted with a first release", record, err)
+		}
+	})
+}
+
+// generatorReads gives the keys of the settings that the Go sources of a generator package read from the settings of
+// its component (gen.Context.ComponentConfig), and each read whose key the sources do not name. A read by a key that
+// is not a string literal, a pass of the whole settings to other code, a use in a template or an InputFiles method
+// (which takes the settings) is such a read. len of the settings reads no setting.
+func generatorReads(t *testing.T, folder string) (keys, unnamed []string) {
+	t.Helper()
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileSet := token.NewFileSet()
+	for _, entry := range entries {
+		name := entry.Name()
+		file := filepath.Join(folder, name)
+		if strings.HasSuffix(name, ".tmpl") {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "ComponentConfig") {
+				unnamed = append(unnamed, name+": a template reads the settings")
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		parsed, err := parser.ParseFile(fileSet, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stack []ast.Node
+		ast.Inspect(parsed, func(node ast.Node) bool {
+			if node == nil {
+				stack = stack[:len(stack)-1]
+				return false
+			}
+			if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil && function.Name.Name == "InputFiles" {
+				unnamed = append(unnamed, fileSet.Position(function.Pos()).String()+": InputFiles takes the settings")
+			}
+			if selector, ok := node.(*ast.SelectorExpr); ok && selector.Sel.Name == "ComponentConfig" && len(stack) > 0 {
+				switch parent := stack[len(stack)-1].(type) {
+				case *ast.IndexExpr:
+					if key, ok := parent.Index.(*ast.BasicLit); ok && key.Kind == token.STRING && parent.X == selector {
+						value, err := strconv.Unquote(key.Value)
+						if err != nil {
+							t.Fatal(err)
+						}
+						keys = append(keys, value)
+						break
+					}
+					unnamed = append(unnamed, fileSet.Position(selector.Pos()).String()+": a read by a key that is not a string literal")
+				case *ast.CallExpr:
+					if function, ok := parent.Fun.(*ast.Ident); ok && function.Name == "len" {
+						break
+					}
+					unnamed = append(unnamed, fileSet.Position(selector.Pos()).String()+": the settings are passed to a call")
+				default:
+					unnamed = append(unnamed, fileSet.Position(selector.Pos()).String()+": the settings are used other than by a key")
+				}
+			}
+			stack = append(stack, node)
+			return true
+		})
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys), unnamed
+}
+
+func TestShippedConfigSchemas(t *testing.T) {
+	t.Run("ST-SUP-UC01-R01-T06 Each shipped component declares a config schema, and the schemas of controller, kubernetes-client, kubernetes-workload and postgres-client hold exactly the settings their generators read", func(t *testing.T) {
+		reg, err := Load(filepath.Join("..", "..", "registry"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		components := reg.Components()
+		if len(components) < 30 {
+			t.Fatalf("the shipped registry holds %d components, want each shipped component", len(components))
+		}
+		for name, component := range components {
+			if component.Config == nil {
+				t.Errorf("the shipped component %s declares no config schema (config)", name)
+			}
+		}
+		// The generators that do not declare their reads (gen.ReadsDeclarer), so that stego registry add cannot
+		// compare them with the schema: the folder of each generator package, by component.
+		for name, folder := range map[string]string{
+			"controller":          "controller",
+			"kubernetes-client":   "kubernetesclient",
+			"kubernetes-workload": "kubernetesworkload",
+			"postgres-client":     "postgresclient",
+		} {
+			component, ok := components[name]
+			if !ok {
+				t.Errorf("the shipped registry holds no component %s", name)
+				continue
+			}
+			reads, unnamed := generatorReads(t, filepath.Join("..", "generator", folder))
+			for _, read := range unnamed {
+				t.Errorf("the generator of %s reads a setting that this test cannot name: %s", name, read)
+			}
+			declared := slices.Sorted(maps.Keys(component.Config))
+			if !slices.Equal(declared, reads) {
+				t.Errorf("the config schema of %s declares the settings %v, but its generator reads %v; the schema holds exactly the settings that the generator reads", name, declared, reads)
+			}
 		}
 	})
 }
