@@ -26,13 +26,19 @@ merge: squash
 # found no Job: CONVEYOR_BATCHCHECK_ITEMS is off). A work item's local run is the checks the gateway can run; the
 # runs_in: batch ones run in the batch. Was cluster (decision 13). Rollback: checks_run_in: cluster.
 checks_run_in: workspace
+# proof: signed and runner_passes (John 2026-12-15): agents run every check remotely (sdlc-check --where cloud) and
+# finish with a full signed run, runs_in: batch checks included (they run on the runners' spokes). Check locally
+# takes only a signed pass; a full sdlc-agent-runner item pass counts (Cockpit 01a277d7, Conveyor 01a275c3) and
+# stands in for the batch Job on a one-item batch. Rollback: remove both lines (proof falls back to local).
+proof: signed
+runner_passes: true
 # Conveyor's batch Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110),
 # pinned by digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres]. The batch Job takes
 # cluster.image, cpu and memory whatever checks_run_in says (conveyor internal/batchcheck plan). The digest is the
-# multi-arch index (linux/amd64 and linux/arm64, download caches seeded) of ci-image.yml's run 49194726924 on 568a13755,
-# signed keyless by ci-image.yml on main.
+# multi-arch index (linux/amd64 and linux/arm64, download caches seeded; ssh-keygen for the fill sign-off tests) of
+# ci-image.yml's run 49540758442 on 1ce4ca421, signed keyless by ci-image.yml on main.
 cluster:
-  image: ghcr.io/910-software-solutions/stego-ci@sha256:8468c8e84890bee3866bfea1beb1cc49a1c8bdaa0b3b4bf8e1b9f3ee0dbb5bde
+  image: ghcr.io/910-software-solutions/stego-ci@sha256:8bbf492f1300a9625b445a9762f3f2c961d27463809318f37fec000a493a2760
   cpu: "6"
   # 8Gi: Conveyor's batch Job refuses more (CONVEYOR_BATCHCHECK_MAX_MEMORY, 8Gi) and quota 910 has no room for 12Gi of
   # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, modules, vulnerabilities, ...);
