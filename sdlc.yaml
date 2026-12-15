@@ -88,6 +88,14 @@ checks:
     # testdata holds sources that tests compare or copy as they are.
     run: test -z "$(gofmt -l cmd internal registry scripts | grep -v '/testdata/' || true)"
     timeout: 5m
+  # The h1 of registry/runtime, from the files git tracks, is the sum that the archetypes pin, and appbuild and
+  # migrationidentity give that version the same sum. A change to registry/runtime, also to a test of it, needs a new
+  # runtime version (scripts/runtime-bump.sh); before this check, the batch found a missed bump only at the end of a
+  # long run (batches 943, 967, 971, 980).
+  - id: runtime-h1
+    run: go run -mod=readonly scripts/runtime-h1.go -check
+    env: {GOWORK: 'off'}
+    timeout: 5m
   - id: modules
     run: |
       go mod verify

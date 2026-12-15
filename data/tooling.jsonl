@@ -44,3 +44,5 @@
 {"id":"ST-SUP-TOOL15","title":"kafkatest.go","domain_id":"ST-SUP","file":"registry/runtime/kafkatest/kafkatest.go"}
 {"id":"ST-SUP-TOOL16","title":"localtest.go","domain_id":"ST-SUP","file":"internal/localtest/localtest.go"}
 {"id":"ST-SUP-TOOL17","title":"runtime-apidiff.sh","domain_id":"ST-SUP","file":"scripts/runtime-apidiff.sh"}
+{"id":"ST-SUP-TOOL18","title":"runtime-h1.go","domain_id":"ST-SUP","file":"scripts/runtime-h1.go"}
+{"id":"ST-SUP-TOOL19","title":"runtime-bump.sh","domain_id":"ST-SUP","file":"scripts/runtime-bump.sh"}

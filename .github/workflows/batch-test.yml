@@ -93,7 +93,7 @@ jobs:
         # the same package, which reuse its test build; and the examples with the two short PostgreSQL suites.
         run: >-
           /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids
-          --lane 'gofmt modules workflow-triggers lathe-check python-tests build vet vulnerabilities'
+          --lane 'gofmt runtime-h1 modules workflow-triggers lathe-check python-tests build vet vulnerabilities'
           --lane 'go-test-compiler database-access'
           --lane 'examples postgres-provisioning outbox-claims'
           --github-output "$GITHUB_OUTPUT"
