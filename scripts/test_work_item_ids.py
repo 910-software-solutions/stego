@@ -412,7 +412,7 @@ class Output(unittest.TestCase):
 
 
 FIELDS = {"schema", "repo", "project", "engineer", "review", "reviewer", "go_live", "merge", "checks_run_in", "setup",
-          "checks", "inputs", "e2e", "nightly", "cluster", "batch"}
+          "checks", "inputs", "e2e", "nightly", "cluster", "batch", "proof", "runner_passes"}
 REQUIRED = {"schema", "repo", "project", "engineer", "review", "go_live", "checks_run_in", "checks"}
 CHECK_FIELDS = {"id", "run", "cwd", "env", "timeout", "needs", "optional", "runs_in", "runs_in_reason"}
 E2E_FIELDS = {"id", "run", "workflow", "job", "runs"}
@@ -436,6 +436,10 @@ class OwnSettings(unittest.TestCase):
             # workspace (Request 01a26b85): no item-level Conveyor Job; the cluster section stays as the batch Job's
             # image, limits and PostgreSQL (work_items.trust: signed_pass), which it reads whatever checks_run_in says.
             self.assertEqual(settings["checks_run_in"], "workspace")
+            # proof: signed and runner_passes (John, 2026-12-15): check locally takes only a signed pass, and a
+            # full sdlc-agent-runner item pass stands in for the batch Job on a one-item batch.
+            self.assertEqual(settings.get("proof"), "signed")
+            self.assertIs(settings.get("runner_passes"), True)
             self.assertIn("cluster", settings)
             if "cluster" in settings:
                 self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
