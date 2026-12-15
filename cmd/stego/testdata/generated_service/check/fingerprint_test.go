@@ -84,7 +84,10 @@ type service struct {
 	spice *grpc.ClientConn
 	key   *authntest.Key
 	base  string
-	log   *lockedBuffer
+	// log holds both output streams of the binary, and stdout and stderr each one.
+	log, stdout, stderr *lockedBuffer
+	// stop stops the binary as an operator does and waits until it ended.
+	stop func()
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary on
@@ -95,8 +98,9 @@ func start(t *testing.T) *service {
 }
 
 // startWith is start with the service and the check reaching SpiceDB at endpoint, such as a proxy in front of the
-// server of STEGO_TEST_SPICEDB.
-func startWith(t *testing.T, endpoint string) *service {
+// server of STEGO_TEST_SPICEDB, and with the settings extra, each NAME=value. The console sink of the domain probes is
+// on, so the signals of the service show on its standard output with no collector (ST-STD-OBS-R02).
+func startWith(t *testing.T, endpoint string, extra ...string) *service {
 	dsn, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_SERVICE_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
 		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB and STEGO_SERVICE_BINARY: a missing result is not a pass")
@@ -121,7 +125,7 @@ func startWith(t *testing.T, endpoint string) *service {
 	})
 	u := *server
 	u.Path = "/" + name
-	s := &service{t: t, log: &lockedBuffer{}, key: authntest.NewKey(t, "k1")}
+	s := &service{t: t, log: &lockedBuffer{}, stdout: &lockedBuffer{}, stderr: &lockedBuffer{}, key: authntest.NewKey(t, "k1")}
 	s.admin, err = sql.Open("pgx", u.String())
 	must(t, err)
 	t.Cleanup(func() { s.admin.Close() })
@@ -146,7 +150,8 @@ func startWith(t *testing.T, endpoint string) *service {
 	must(t, err)
 	t.Cleanup(func() { s.spice.Close() })
 	env := append(serviceEnviron(), "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1", "STEGO_SPICEDB_ENDPOINT="+endpoint,
-		"STEGO_SPICEDB_KEY_FILE="+writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1")
+		"STEGO_SPICEDB_KEY_FILE="+writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json")
+	env = append(env, extra...)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	migrate := exec.CommandContext(ctx, binary, "migrate")
@@ -164,17 +169,24 @@ func startWith(t *testing.T, endpoint string) *service {
 		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
 		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0")
-	process.Stdout, process.Stderr = s.log, s.log
+	process.Stdout, process.Stderr = io.MultiWriter(s.log, s.stdout), io.MultiWriter(s.log, s.stderr)
 	must(t, process.Start())
 	exited := make(chan struct{})
 	go func() { _ = process.Wait(); close(exited) }()
+	var once sync.Once
+	s.stop = func() {
+		once.Do(func() {
+			_ = process.Process.Signal(os.Interrupt)
+			select {
+			case <-exited:
+			case <-time.After(20 * time.Second):
+				_ = process.Process.Kill()
+				<-exited
+			}
+		})
+	}
 	t.Cleanup(func() {
-		_ = process.Process.Signal(os.Interrupt)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = process.Process.Kill()
-		}
+		s.stop()
 		if t.Failed() {
 			t.Logf("service log:\n%s", s.log)
 		}
