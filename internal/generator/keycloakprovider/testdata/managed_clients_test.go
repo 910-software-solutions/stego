@@ -3,6 +3,8 @@ package keycloak
 import (
 	"errors"
 	"testing"
+
+	keycloak "github.com/910-software-solutions/stego/registry/runtime/keycloak"
 )
 
 // The fixture declares three kinds: service-account (two ids, legacy form,
@@ -45,10 +47,10 @@ func TestManagedClientIdentity(t *testing.T) {
 		if console.ClientID != "hs-console-gw-1" || console.LegacyAttributes != nil || console.LegacyRenames != nil {
 			t.Fatal(console)
 		}
-		if _, err := ServiceAccountClientIdentity("", "acct-1"); !errors.Is(err, ErrOwnership) {
+		if _, err := ServiceAccountClientIdentity("", "acct-1"); !errors.Is(err, keycloak.ErrOwnership) {
 			t.Fatal(err)
 		}
-		if _, err := GatewayClientIdentity(""); !errors.Is(err, ErrOwnership) {
+		if _, err := GatewayClientIdentity(""); !errors.Is(err, keycloak.ErrOwnership) {
 			t.Fatal(err)
 		}
 	})
@@ -56,8 +58,8 @@ func TestManagedClientIdentity(t *testing.T) {
 
 func TestManagedClientBinding(t *testing.T) {
 	t.Run("ST-SUP-RC13-OC16-T01 The emitted binding helpers refuse a foreign or partly owned client with ErrOwnership", func(t *testing.T) {
-		live := func(clientID string, attributes map[string]string) *ClientRepresentation {
-			return &ClientRepresentation{ID: "uuid-1", ClientID: clientID, Attributes: attributes}
+		live := func(clientID string, attributes map[string]string) *keycloak.ClientRepresentation {
+			return &keycloak.ClientRepresentation{ID: "uuid-1", ClientID: clientID, Attributes: attributes}
 		}
 		current := map[string]string{
 			"stego.owner.hypershell.service-account":    "true",
@@ -92,7 +94,7 @@ func TestManagedClientBinding(t *testing.T) {
 		} {
 			if _, err := ServiceAccountClientBinding(live(rejected.clientID, rejected.attributes), rejected.ids[0], rejected.ids[1]); err == nil {
 				t.Fatal(name + " accepted")
-			} else if !errors.Is(err, ErrOwnership) {
+			} else if !errors.Is(err, keycloak.ErrOwnership) {
 				t.Fatalf("%s: %v", name, err)
 			}
 		}
@@ -102,12 +104,12 @@ func TestManagedClientBinding(t *testing.T) {
 		}), "gw-1"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ConsoleClientBinding(live("hs-console-gw-1", nil), "gw-1"); !errors.Is(err, ErrOwnership) {
+		if _, err := ConsoleClientBinding(live("hs-console-gw-1", nil), "gw-1"); !errors.Is(err, keycloak.ErrOwnership) {
 			t.Fatal("console client without ownership keys accepted")
 		}
 		if _, err := ConsoleClientBinding(live("hs-console-gw-1", map[string]string{
 			"stego.owner.hypershell.console": "true",
-		}), "gw-1"); !errors.Is(err, ErrOwnership) {
+		}), "gw-1"); !errors.Is(err, keycloak.ErrOwnership) {
 			t.Fatal("console client with foreign owner key accepted")
 		}
 	})
@@ -123,12 +125,12 @@ func TestManagedAudienceBinding(t *testing.T) {
 			"stego.owner.hypershell.gateway":    "true",
 			"stego.owner.hypershell.gateway-id": "gw-1",
 		}
-		live := &ClientRepresentation{ID: "uuid-2", ClientID: "old-public-name", Attributes: legacy}
+		live := &keycloak.ClientRepresentation{ID: "uuid-2", ClientID: "old-public-name", Attributes: legacy}
 		if _, err := GatewayAudienceBinding(live, "gw-1", "old-public-name"); err != nil {
 			t.Fatal(err)
 		}
-		migrated := &ClientRepresentation{ID: "uuid-2", ClientID: "hs-gateway-gw-1", Attributes: current}
-		if _, err := GatewayAudienceBinding(migrated, "gw-1", "old-public-name"); !errors.Is(err, ErrOwnership) {
+		migrated := &keycloak.ClientRepresentation{ID: "uuid-2", ClientID: "hs-gateway-gw-1", Attributes: current}
+		if _, err := GatewayAudienceBinding(migrated, "gw-1", "old-public-name"); !errors.Is(err, keycloak.ErrOwnership) {
 			t.Fatal("current ownership accepted a legacy stored name")
 		}
 		if _, err := GatewayClientBinding(migrated, "gw-1"); err != nil {

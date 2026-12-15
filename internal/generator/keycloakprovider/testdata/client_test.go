@@ -15,7 +15,37 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	transport "example.com/provider/out/application/client"
+	jwtauth "example.com/provider/out/auth"
 )
+
+// testPlatform is the Platform of the generated module of the test: its generated HTTPS client and JWT verifier,
+// as the client.go that keycloak-provider emits gives them to New.
+type testPlatform struct{}
+
+func (testPlatform) Connect(serverURL, caFile string) (Transport, error) {
+	client, err := transport.New(transport.Options{BaseURL: serverURL, CAFile: caFile})
+	if err != nil {
+		return nil, err
+	}
+	return testTransport{client}, nil
+}
+func (testPlatform) ReadPrivateFile(name string) ([]byte, error) {
+	return transport.ReadPrivateFile(name)
+}
+func (testPlatform) VerifyToken(issuer, audience, token string, keys []byte) error {
+	_, err := jwtauth.VerifyWithJWKS(jwtauth.Config{Issuer: issuer, Audience: audience}, token, keys)
+	return err
+}
+
+type testTransport struct{ client *transport.Client }
+
+func (t testTransport) Do(ctx context.Context, method, relative string, headers http.Header, body []byte) (Response, error) {
+	response, err := t.client.Do(ctx, method, relative, headers, body)
+	return Response{StatusCode: response.StatusCode, Body: response.Body}, err
+}
+func (t testTransport) Close() { t.client.Close() }
 
 func testClient(t *testing.T, handler http.HandlerFunc) (*Client, Options) {
 	t.Helper()
@@ -29,7 +59,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) (*Client, Options) {
 	if err := os.WriteFile(secret, []byte("private-admin-secret"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	options := Options{ServerURL: server.URL, Realm: "tenant", ClientID: "operator", SecretFile: secret, CAFile: ca}
+	options := Options{ServerURL: server.URL, Realm: "tenant", ClientID: "operator", SecretFile: secret, CAFile: ca, Platform: testPlatform{}}
 	c, err := New(options)
 	if err != nil {
 		t.Fatal(err)

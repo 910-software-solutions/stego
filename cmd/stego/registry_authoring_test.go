@@ -546,7 +546,6 @@ var shippedKnownFaults = map[string][]string{
 	"https-destination":   {"static internal/partners/client.go"},
 	"idempotency":         {"static internal/idempotency/fingerprint.go", "static internal/idempotency/purge.go", "static internal/idempotency/schema.go"},
 	"jwt-auth":            {"static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
-	"keycloak-provider":   {"static keycloak/access_lifecycle.go", "static keycloak/browser_access.go", "static keycloak/browser_clients.go", "static keycloak/client_configuration.go", "static keycloak/clients.go", "static keycloak/mappers.go", "static keycloak/models.go", "static keycloak/native_access.go", "static keycloak/native_clients.go", "static keycloak/ownership_migration.go", "static keycloak/roles.go", "static keycloak/scopes.go", "static keycloak/service_account_access.go", "static keycloak/service_accounts.go"},
 	"kubernetes-client":   {"static kubernetes/discovery.go", "static kubernetes/observe.go", "static kubernetes/readiness.go", "static kubernetes/route.go", "static kubernetes/secret_set.go", "static kubernetes/secret_state.go", "static kubernetes/tls_secret.go", "static kubernetes/watch_set.go"},
 	"kubernetes-service":  {"static deploy/resources.go"},
 	"kubernetes-workload": {"static workload/workload.go"},
