@@ -160,13 +160,21 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	// name.
 	collections := gen.StoredCollections(svcDecl.Collections, schemaChanges)
 	droppedCollections := gen.StoredCollections(svcDecl.DroppedCollections, schemaChanges)
+	// The ledger component alone serves the entities of kind ledger and the collections over them: the other
+	// components get the data entities only, so no plain table, CRUD route or command of a ledger is made
+	// (ST-SUP-RC31-OC14).
+	dataEntities, dataCollections := withoutLedgers(entities, collections)
 	for _, compName := range componentNames {
 		comp := components[compName]
 		generator := input.Generators[compName]
+		componentEntities, componentCollections := dataEntities, dataCollections
+		if compName == ledgerComponent {
+			componentEntities, componentCollections = entities, collections
+		}
 		ctx := gen.Context{
 			Conventions:     conventions,
-			Entities:        entities,
-			Collections:     collections,
+			Entities:        componentEntities,
+			Collections:     componentCollections,
 			SchemaChanges:   schemaChanges,
 			SchemaHistory:   schemaHistory,
 			Invariants:      invariants,
@@ -454,6 +462,30 @@ func unmountedLedgers(svcDecl *types.ServiceDeclaration) error {
 	}
 	return fmt.Errorf("the service does not mount the ledger component yet, so it would hold the ledger entity %s half wired: no ledger tables, no ledger endpoints and no ledger jobs; remove the entities of kind ledger until the service wiring of the ledger lands (ST-SUP-RC31-OC14)",
 		strings.Join(names, ", "))
+}
+
+// withoutLedgers gives the entities that are not of kind ledger and the collections that are not over a ledger
+// entity, in their order.
+func withoutLedgers(entities []types.Entity, collections []types.Collection) ([]types.Entity, []types.Collection) {
+	ledgers := map[string]bool{}
+	var data []types.Entity
+	for _, e := range entities {
+		if e.Kind == types.EntityKindLedger {
+			ledgers[e.Name] = true
+			continue
+		}
+		data = append(data, e)
+	}
+	if len(ledgers) == 0 {
+		return entities, collections
+	}
+	var over []types.Collection
+	for _, c := range collections {
+		if !ledgers[c.Entity] {
+			over = append(over, c)
+		}
+	}
+	return data, over
 }
 
 // storedEntities gives the live entities and the entities with dropped_by of the declaration with the stored names of

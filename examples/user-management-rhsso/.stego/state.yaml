@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: f4e877c6c1762a4d2cb24ca41616cafe91c1fa49b2af862ea85e590780e05b87
+    registry_content_sha256: a436d554338f4c1d12618299def7985a33eca0c99ffd898d5716d4cddf59419f
     components:
         audit-log:
             version: 1.2.0
@@ -198,8 +198,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
-        architecture/architecture.json: 4226d32d19811bf701a6838fbaf9d2adb630eba335534f810fe4aad13656d963
-        architecture/index.html: 7734b96281f1996cd9d511828abb2c45f07c6b9968aca33959fbe5601adb2222
+        architecture/architecture.json: 042da4d6c6a316915ce47f73c7b94ca81516fc715f1eda3681084642270c0636
+        architecture/index.html: 2cc92c0bfa4a1ac0fa1ef14fe03429b05a6d1ad40ef121d3c4ed0b434cec7b36
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: 0338951191ec5731c4d30df611b888544c0e5c42d5072c5efc8751eab0c9a1ed
@@ -230,4 +230,4 @@ last_applied:
             version: v0.245.0
             sum: h1:eI1IxxvV2sPFXS3oNNNTqr32aGx84OgV9KV3lsLBkRs=
         imports_runtime: true
-record_sha256: 0a1bbdea7df006d665a6e1c50fa44ab42900935e4b29506a76ffbfac28d37db7
+record_sha256: 9185742b8913abed89cd59cb01b2b732391eac6c246dc5fe6ca2cd00cbad418c

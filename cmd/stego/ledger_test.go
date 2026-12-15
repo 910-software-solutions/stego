@@ -129,41 +129,43 @@ func TestLedgerNotMounted(t *testing.T) {
 	t.Run("ST-SUP-RC31-OC14-T01 Generation refuses a ledger entity while the service does not mount the ledger", func(t *testing.T) {
 		collection := "  transfers:\n    entity: Wallet\n    operations: [create, post, void, reverse, read, list]\n"
 		acceptance := acceptanceOf("ledger", "the ledger of ST-DECL-TD04")
-		// Checking accepts the ledger with no collection over it, an alpha component that the declaration accepts by
-		// name: only generation refuses it, naming the entity and the contract.
-		project := td02Project(t, td04Changed(t, collection, "")+acceptance)
-		if run := stegoIn(t, project, nil, "validate"); run.code != 0 {
-			t.Fatalf("stego validate refused the ledger declaration:\n%s%s", run.stdout, run.stderr)
-		}
-		run := stegoIn(t, project, nil, "apply")
-		if run.code == 0 {
-			t.Fatalf("stego apply generated a service with a ledger entity that it does not mount:\n%s", run.stdout)
-		}
-		if text := run.stdout + run.stderr; !strings.Contains(text, `ledger entity "Wallet"`) || !strings.Contains(text, "ST-SUP-RC31-OC14") {
-			t.Fatalf("the refusal does not name the ledger entity Wallet and ST-SUP-RC31-OC14:\n%s", text)
-		}
-		// The refusal comes before generation: no plain table of Wallet, no grants, no access contract.
-		if _, err := os.Stat(filepath.Join(project, "out")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("stego apply wrote out/ for a declaration that it refused: %v", err)
-		}
-		// A collection over the ledger is refused already by checking (rest-api serves only data entities), and
-		// generation writes nothing for it either.
+		// Checking accepts the ledger, an alpha component that the declaration accepts by name, with no collection
+		// over it, with its collection transfers of the six ledger operations and with a collection of read only: the
+		// ledger component serves a collection over a ledger, and rest-api serves only the data entities. The strict
+		// check derives the architecture model, whose schema holds the ledger verbs. Only generation refuses, naming
+		// the entity and the contract, and writes nothing.
 		for name, service := range map[string]string{
+			"with no collection":   td04Changed(t, collection, ""),
 			"with its collection":  td04Changed(t),
 			"with a read-only one": td04Changed(t, "operations: [create, post, void, reverse, read, list]", "operations: [read]"),
 		} {
 			project := td02Project(t, service+acceptance)
-			if run := stegoIn(t, project, nil, "validate"); run.code == 0 {
-				t.Fatalf("%s: stego validate accepted a REST collection over the ledger:\n%s", name, run.stdout)
+			committed(t, project)
+			if run := stegoIn(t, project, nil, "validate", "--strict", "--base", "trunk"); run.code != 0 {
+				t.Fatalf("%s: stego validate --strict refused the ledger declaration:\n%s%s", name, run.stdout, run.stderr)
 			}
-			if run := stegoIn(t, project, nil, "apply"); run.code == 0 {
-				t.Fatalf("%s: stego apply generated a REST collection over the ledger:\n%s", name, run.stdout)
+			run := stegoIn(t, project, nil, "apply", "--base", "trunk")
+			if run.code == 0 {
+				t.Fatalf("%s: stego apply generated a service with a ledger entity that it does not mount:\n%s", name, run.stdout)
 			}
+			if text := run.stdout + run.stderr; !strings.Contains(text, `ledger entity "Wallet"`) || !strings.Contains(text, "ST-SUP-RC31-OC14") {
+				t.Fatalf("%s: the refusal does not name the ledger entity Wallet and ST-SUP-RC31-OC14:\n%s", name, text)
+			}
+			// The refusal comes before generation: no plain table of Wallet, no grants, no access contract.
 			if _, err := os.Stat(filepath.Join(project, "out")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("%s: stego apply wrote out/ for a declaration that it refused: %v", name, err)
 			}
 		}
 	})
+}
+
+// committed makes the project folder a Git repository whose branch trunk holds one commit of all its files, the base
+// that the strict check of SIGNERS reads.
+func committed(t *testing.T, project string) {
+	t.Helper()
+	git(t, project, "init", "-q", "-b", "trunk")
+	git(t, project, "add", "-A")
+	git(t, project, "commit", "-q", "-m", "ST-DECL-TD04")
 }
 
 // TestMoneyStandard proves the parts of ST-STD-TXN-R12 that the scan of ST-STD-TXN-R12-T01 cannot see: checking
