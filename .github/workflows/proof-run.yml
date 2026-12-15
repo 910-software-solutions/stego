@@ -170,6 +170,13 @@ jobs:
       # not the toolchain setup-go installs. Without it they skip, and a skipped test is no proof.
       - name: Prepare the pinned official SDK for the build tests
         run: python3 -B scripts/prepare-compiler-toolchain.py --download --output "$RUNNER_TEMP/pinned-sdk"
+      # The slot contract tests (TestSlotContractChanges, ST-SUP-INV14 and ST-SUP-UC08-R02) run stego with the pinned
+      # Buf of internal/registry/buf.pin and fail without it. ci/install-buf.sh fetches it from Buf's release and checks
+      # its sha256, as the setup step of sdlc.yaml and the CI image do; it goes on PATH for the parts' Go suites.
+      - name: Install the pinned Buf for the slot contract tests
+        run: |
+          sh ci/install-buf.sh "$RUNNER_TEMP/buf"
+          echo "$RUNNER_TEMP/buf" >> "$GITHUB_PATH"
       - name: Run the Go suites of the part
         if: matrix.part != 'compiler-builds'
         timeout-minutes: 25
