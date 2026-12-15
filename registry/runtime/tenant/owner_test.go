@@ -35,8 +35,7 @@ func newKeyTable(t *testing.T, rows int, clean bool, extra ...string) *keyTable 
 	}
 	k := &keyTable{db: db, owner: "key_owner_" + randomSuffix(t)}
 	t.Cleanup(func() {
-		_, _ = db.Exec("DROP OWNED BY " + k.owner)
-		_, _ = db.Exec("DROP ROLE " + k.owner)
+		pgtest.DropRole(t, db, k.owner)
 		_ = db.Close()
 	})
 	statements := []string{

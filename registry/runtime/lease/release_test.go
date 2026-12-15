@@ -58,8 +58,7 @@ func TestReleaseReports(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-release'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		if _, err := Releases("Bad-Role"); err == nil {
 			t.Error("Releases accepts a role that is not a lower-case SQL name")
@@ -183,8 +182,7 @@ func TestReleaseHeldRow(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-release'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		text, err := Releases(role)
 		if err != nil {
@@ -315,8 +313,7 @@ func TestReleaseQuiet(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-quiet'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		config := mustConfig(t, d.dsn)
 		config.User, config.Password = role, "lease-quiet"
@@ -394,8 +391,7 @@ func TestReleaseFirstBeat(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-first'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		config, err := pgx.ParseConfig(d.dsn)
 		if err != nil {
@@ -564,8 +560,7 @@ func TestReleaseStall(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-stall'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		text, err := Releases(role)
 		if err != nil {
@@ -711,8 +706,7 @@ func TestReleaseStall(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-cancel'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		config := mustConfig(t, d.dsn)
 		config.User, config.Password = role, "lease-cancel"
@@ -876,8 +870,7 @@ func TestReleaseHalfOpen(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-hole'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		text, err := Releases(role)
 		if err != nil {

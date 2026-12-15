@@ -311,6 +311,39 @@ func TakeRole(t testing.TB, admin *sql.DB, role string) {
 	}
 }
 
+// DropRole drops role, as written in SQL, with what it owns in the database that db opens, in 30 seconds, and logs
+// a step that fails on t: the cleanup alone never fails the test. DROP OWNED BY needs the privileges of role, so an
+// admin that is not a superuser first takes the role (TakeRole) when it has ADMIN on it. A role that is not there
+// is left.
+func DropRole(t testing.TB, db *sql.DB, role string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var take bool
+	err := db.QueryRowContext(ctx, `SELECT pg_catalog.current_setting('server_version_num')::int >= 160000
+ AND NOT (SELECT a.rolsuper FROM pg_catalog.pg_roles AS a WHERE a.rolname = CURRENT_USER)
+ AND pg_catalog.pg_has_role(CURRENT_USER, r.oid, 'MEMBER WITH ADMIN OPTION') AND NOT pg_catalog.pg_has_role(CURRENT_USER, r.oid, 'USAGE')
+ FROM pg_catalog.pg_roles AS r WHERE r.oid = pg_catalog.to_regrole($1)`, role).Scan(&take)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
+		return
+	}
+	if take {
+		if _, err := db.ExecContext(ctx, "GRANT "+role+" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"); err != nil {
+			t.Logf("pgtest: cleanup: take the role %s: %v", role, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "DROP OWNED BY "+role); err != nil {
+		t.Logf("pgtest: cleanup failed: drop what the role %s owns: %v", role, err)
+	}
+	if _, err := db.ExecContext(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
+		t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
+	}
+}
+
 // quoteIdent quotes a name for PostgreSQL.
 func quoteIdent(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
