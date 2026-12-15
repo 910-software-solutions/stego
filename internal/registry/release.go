@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -117,11 +118,12 @@ func parseReleaseRecord(data []byte, file, name string) (*ReleaseRecord, error) 
 }
 
 // The two contrast declarations differ in every input that a component reads (ST-SUP-TD04, ST-SUP-SP06): the module
-// path, the service name, which is the Go package name of the service, the entities and their fields, each setting
-// of the config schema and the component that answers each port.
+// path, the service name, which is the Go package name of the service, the output folder, the entities and their
+// fields, each setting of the config schema and the component that answers each port.
 var (
 	contrastModules  = [2]string{"example.com/alpha/orders", "example.org/beta/tickets"}
 	contrastServices = [2]string{"orders", "tickets"}
+	contrastOutDirs  = [2]string{"out", "gen"}
 	contrastWords    = [2]string{"alpha", "beta"}
 	contrastEntities = [2][]types.Entity{
 		{{Name: "Order", Fields: []types.Field{{Name: "total", Type: "integer"}}}},
@@ -129,30 +131,79 @@ var (
 	}
 )
 
-// ContrastContexts gives the contexts of the two contrast declarations for a component, with its template data.
-func ContrastContexts(component *Component, templates map[string][]byte) [2]gen.Context {
+// ContrastContexts gives the contexts of the two contrast declarations for a component of the registry, with its
+// template data. A setting takes the value of contrastValue by its type, unless the contrast declaration of the
+// component (contrastDeclarations) gives the setting two values that its generator accepts. The companion
+// components of that declaration are in the service too, each with its output namespace and its own contrast
+// settings, and the parts of the declaration that the component reads are declared.
+func ContrastContexts(reg *Registry, component *Component, templates map[string][]byte) [2]gen.Context {
 	var contexts [2]gen.Context
+	declaration := contrastDeclarations[component.Name]
 	for i := range contexts {
-		config := map[string]any{}
-		for key, field := range component.Config {
-			config[key] = contrastValue(key, field, i)
-		}
 		bindings := map[string]string{}
 		for _, port := range slices.Concat(component.Requires, component.Provides) {
 			bindings[port.Name] = contrastWords[i] + "-" + port.Name
 		}
+		namespaces := map[string]string{}
+		configs := map[string]map[string]any{component.Name: contrastConfig(component, i)}
+		if component.OutputNamespace != "" {
+			namespaces[component.Name] = component.OutputNamespace
+		}
+		authPackage := ""
+		for _, name := range declaration.peers {
+			peer := reg.Component(name)
+			if peer == nil {
+				continue
+			}
+			configs[name] = contrastConfig(peer, i)
+			if peer.OutputNamespace == "" {
+				continue
+			}
+			namespaces[name] = peer.OutputNamespace
+			if authPackage == "" && slices.ContainsFunc(peer.Provides, func(port Port) bool { return port.Name == "auth-provider" }) {
+				authPackage = contrastModules[i] + "/" + contrastOutDirs[i] + "/" + peer.OutputNamespace
+			}
+		}
 		contexts[i] = gen.Context{
 			ModuleName:      contrastModules[i],
 			ServiceName:     contrastServices[i],
-			GoVersion:       "1.26",
+			GoVersion:       "1.26.12",
 			Entities:        contrastEntities[i],
-			ComponentConfig: config,
+			ComponentConfig: configs[component.Name],
 			PortBindings:    bindings,
 			OutputNamespace: component.OutputNamespace,
+			OutDirName:      contrastOutDirs[i],
+			AuthPackage:     authPackage,
+			PeerNamespaces:  namespaces,
+			PeerConfigs:     configs,
 			Templates:       templates,
+		}
+		if declaration.declare != nil {
+			declaration.declare(i, &contexts[i])
+		}
+		for name, text := range declaration.inputs[i] {
+			if contexts[i].Inputs == nil {
+				contexts[i].Inputs = map[string][]byte{}
+			}
+			contexts[i].Inputs[name] = []byte(text)
 		}
 	}
 	return contexts
+}
+
+// contrastConfig gives the settings of a component in the contrast declaration i.
+func contrastConfig(component *Component, i int) map[string]any {
+	config := map[string]any{}
+	for key, field := range component.Config {
+		if values, ok := contrastDeclarations[component.Name].settings[key]; ok {
+			if values[i] != nil {
+				config[key] = values[i]
+			}
+			continue
+		}
+		config[key] = contrastValue(key, field, i)
+	}
+	return config
 }
 
 // contrastValue gives the value of a setting in the contrast declaration i, by the type of the setting.
@@ -177,9 +228,9 @@ func contrastValue(key string, field types.ConfigField, i int) any {
 
 // render runs the generator of the component for both contrast declarations and gives the bytes of each file it
 // emits, by its path.
-func render(component *Component, generator gen.Generator, templates map[string][]byte) ([2]map[string][]byte, error) {
+func render(reg *Registry, component *Component, generator gen.Generator, templates map[string][]byte) ([2]map[string][]byte, error) {
 	var renders [2]map[string][]byte
-	for i, ctx := range ContrastContexts(component, templates) {
+	for i, ctx := range ContrastContexts(reg, component, templates) {
 		files, _, err := generator.Generate(ctx)
 		if err != nil {
 			return renders, fmt.Errorf("the generator of %s refused the %s contrast declaration: %v", component.Name, [2]string{"first", "second"}[i], err)
@@ -305,7 +356,7 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 	if len(faults) > 0 {
 		return faults, nil, warnings
 	}
-	renders, err := render(component, generator, templates)
+	renders, err := render(reg, component, generator, templates)
 	if err != nil {
 		return []string{err.Error()}, nil, warnings
 	}
@@ -430,7 +481,7 @@ func CheckReleases(reg *Registry, generators map[string]gen.Generator) error {
 		if index < 0 {
 			return fmt.Errorf("the component %s is at version %s, which its release record does not hold; release it with stego registry release %s --version %s", name, component.Version, name, component.Version)
 		}
-		renders, err := render(component, generator, reg.ComponentTemplates(name))
+		renders, err := render(reg, component, generator, reg.ComponentTemplates(name))
 		if err != nil {
 			return fmt.Errorf("the component %s %s: %w", name, component.Version, err)
 		}
@@ -709,4 +760,596 @@ func deadSlots(component *Component, reads gen.Reads) []string {
 		}
 	}
 	return faults
+}
+
+// contrastDeclaration is what the two contrast declarations of a shipped component hold beyond what ContrastContexts
+// derives from its config schema, so that its generator accepts both and renders what it emits for a service: two
+// values of a setting whose generator takes only some values of its type (nil leaves the setting out), the companion
+// components that the service holds with it, and the parts of the declaration that it reads. Each part has a
+// different value in the two declarations, so that a file that is the same in both is still static (ST-SUP-TD04).
+// Limit: a setting with nil in both declarations is left out of both, so a file that varies only with it is not seen
+// to vary; such a setting is optional, and its generator takes the declaration without it.
+type contrastDeclaration struct {
+	settings map[string][2]any
+	peers    []string
+	inputs   [2]map[string]string
+	declare  func(i int, ctx *gen.Context)
+}
+
+// contrastDeclarations holds the contrast declaration of each shipped component that needs more than its schema.
+var contrastDeclarations = map[string]contrastDeclaration{
+	"audit-log": {settings: map[string][2]any{"anchor_period": {"1h", "15m"}}},
+	"jwt-auth": {settings: map[string][2]any{
+		"issuer":          {"https://alpha.example.com/", "https://beta.example.org/realms/tickets"},
+		"header":          {"Authorization", "X-Ticket-Token"},
+		"roles_claim":     {"roles", "realm_access.roles"},
+		"key_id":          {"alpha-key", "beta-key"},
+		"algorithms":      {[]any{"RS256"}, nil},
+		"public_key_file": {"/etc/alpha/key.pem", "/var/run/beta/key.pem"},
+	}},
+	"oidc-auth": {settings: map[string][2]any{
+		"issuer":        {"https://alpha.example.com/", "https://beta.example.org/realms/tickets"},
+		"header":        {"Authorization", "X-Ticket-Token"},
+		"roles_claim":   {"roles", "realm_access.roles"},
+		"subject_claim": {"sub", "oid"},
+		"algorithms":    {[]any{"RS256"}, []any{"ES256", "RS256"}},
+		"ca_file":       {nil, "/etc/beta/ca.pem"},
+	}},
+	"rh-sso-auth": {settings: map[string][2]any{
+		"issuer":        {"https://alpha.example.com/auth/realms/orders", "https://beta.example.org/auth/realms/tickets"},
+		"jwk_cert_url":  {"https://alpha.example.com/certs", "https://beta.example.org/certs"},
+		"jwk_ca_file":   {nil, "/etc/beta/ca.pem"},
+		"jwk_cert_file": {nil, "/etc/beta/certs.json"},
+		"public_paths":  {[]any{"/healthcheck"}, []any{"/healthz", "/metrics"}},
+	}},
+	"command": {
+		settings: map[string][2]any{"proto_files": {
+			[]any{map[string]any{"path": "proto/orders.proto", "import_path": "orders/v1/orders.proto"}},
+			[]any{map[string]any{"path": "api/tickets.proto", "import_path": "tickets/v2/tickets.proto"}},
+		}},
+		peers:   contrastDataPath,
+		declare: contrastService,
+	},
+	"query":       {peers: contrastDataPath, declare: contrastService},
+	"idempotency": {peers: contrastDataPath, declare: contrastService},
+	"postgres-adapter": {
+		settings: map[string][2]any{"schema_generation": {"alpha", "beta"}, "writer_lease": {nil, "off"}},
+		peers:    contrastDataPath,
+		declare:  contrastService,
+	},
+	"spicedb-authz": {
+		settings: map[string][2]any{"alert_bound": {"5s", "7s"}, "watch_interval": {"1s", "2s"}, "wait_cap": {"10s", "20s"}},
+		peers:    contrastDataPath,
+		declare:  contrastService,
+	},
+	"tenancy": {
+		settings: map[string][2]any{"runtime_role": {"orders_runtime", "tickets_runtime"}, "owner_role": {"orders_owner", "tickets_owner"}},
+		peers:    contrastDataPath,
+		declare:  contrastService,
+	},
+	"http-application": {
+		settings: map[string][2]any{"factory_package": {"app", "cmd/tickets/factory"}, "document": {nil, nil}, "references": {nil, nil}, "response_mappings": {nil, nil}},
+		peers:    append([]string{"jwt-auth", "otel-tracing", "health-check"}, contrastDataPath...),
+		declare:  contrastService,
+	},
+	"browser-backend": {
+		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
+		peers:    append([]string{"otel-tracing", "health-check"}, contrastDataPath...),
+		inputs: [2]map[string]string{
+			{"web/index.html": "<!doctype html><html><head><title>Orders</title></head><body></body></html>"},
+			{"dist/index.html": "<!doctype html><html><head><title>Tickets</title><script src=\"/assets/app.js\"></script></head><body></body></html>", "dist/app.js": "console.log(\"tickets\")"},
+		},
+		declare: contrastService,
+	},
+	"grpc-application": {
+		settings: map[string][2]any{"proto_files": {
+			[]any{map[string]any{"path": "proto/orders.proto", "import_path": "orders/v1/orders.proto"}, map[string]any{"path": "proto/orders_service.proto", "import_path": "orders/v1/orders_service.proto"}},
+			[]any{map[string]any{"path": "api/tickets.proto", "import_path": "tickets/v2/tickets.proto"}, map[string]any{"path": "api/desk.proto", "import_path": "tickets/v2/desk.proto"}},
+		}},
+		peers: append([]string{"jwt-auth", "otel-tracing", "health-check"}, contrastDataPath...),
+		inputs: [2]map[string]string{{"proto/orders_service.proto": `syntax = "proto3";
+
+package orders.v1;
+
+import "orders/v1/orders.proto";
+
+service Orders {
+  rpc PlaceOrder(PlaceOrderRequest) returns (PlaceOrderResponse);
+  rpc GetOrder(GetOrderRequest) returns (OrderView);
+}
+
+message GetOrderRequest {
+  string order_id = 1;
+}
+
+message OrderView {
+  string id = 1;
+  int64 total = 2;
+}
+`}, {"api/desk.proto": `syntax = "proto3";
+
+package tickets.v2;
+
+import "tickets/v2/tickets.proto";
+
+service Desk {
+  rpc CloseTicket(CloseTicketRequest) returns (CloseTicketResponse);
+  rpc ReadTicket(ReadTicketRequest) returns (TicketView);
+}
+
+message ReadTicketRequest {
+  string ticket_id = 1;
+  bool with_history = 2;
+}
+
+message TicketView {
+  string id = 1;
+  string subject = 2;
+  string status = 3;
+}
+`}},
+		declare: contrastService,
+	},
+	"go-sdk": {
+		settings: map[string][2]any{"document": {"api/openapi.yaml", "spec/tickets.yaml"}, "references": {nil, nil}},
+		inputs:   contrastDocuments,
+	},
+	"typescript-sdk": {
+		settings: map[string][2]any{"document": {"api/openapi.yaml", "spec/tickets.yaml"}, "references": {nil, nil}, "error_codes": {[]any{"order.unknown"}, []any{"ticket.closed", "ticket.locked"}}},
+		inputs:   contrastDocuments,
+	},
+	"runtime-configuration": {settings: map[string][2]any{"groups": {
+		contrastJSON(`[{"name":"Orders","fields":[{"name":"Address","env":"ORDERS_ADDRESS","type":"string","min_length":1,"max_length":256,"required":true,"description":"The address of the order store."}]}]`),
+		contrastJSON(`[{"name":"Desk","fields":[{"name":"Resync","env":"DESK_RESYNC","type":"duration","min":"1ms","max":"1h","default":"30s","required":false,"description":"The time between two reads."},{"name":"Enabled","env":"DESK_ENABLED","type":"boolean","default":"false","required":false,"description":"Turns the desk on."}]}]`),
+	}}},
+	"keycloak-provider": {
+		settings: map[string][2]any{"managed_clients": {
+			[]any{map[string]any{"kind": "gateway", "client_id": "orders-gateway-{gateway}", "ids": []any{"gateway"}, "attributes": []any{map[string]any{"key": "orders.gateway", "value": "{gateway}"}}}},
+			[]any{map[string]any{"kind": "service-account", "client_id": "desk-sa-{desk}-{account}", "ids": []any{"desk", "account"}, "attributes": []any{map[string]any{"key": "tickets.account", "value": "{account}"}, map[string]any{"key": "tickets.desk", "value": "{desk}"}}, "legacy": true, "legacy_client_id": true}},
+		}},
+		peers: []string{"http-application", "jwt-auth"},
+	},
+	"kubernetes-client": {peers: []string{"http-application", "jwt-auth"}},
+	"ledger":            {declare: contrastLedger},
+	"kubernetes-service": {
+		settings: map[string][2]any{
+			"source_directories": {[]any{"internal"}, []any{"cmd", "pkg"}},
+			"network_peers": {
+				[]any{map[string]any{"direction": "ingress", "namespace": "self", "pod_label": "app.kubernetes.io/name", "pod_value": "client", "port": 8443, "protocol": "TCP"}},
+				[]any{map[string]any{"direction": "egress", "namespace": "self", "pod_label": "app.kubernetes.io/component", "pod_value": "store", "port": 5432, "protocol": "TCP"}},
+			},
+			"local_applications": {nil, nil}, "kubernetes_api": {nil, nil}, "kubernetes_permissions": {nil, nil}, "env_secret": {nil, nil},
+			"files_secret": {nil, nil}, "dns_namespace": {nil, nil}, "dns_port": {nil, nil}, "external_endpoints": {nil, nil},
+			"optional_external_endpoints": {nil, nil}, "workers": {nil, nil}, "rpc_processes": {nil, nil},
+		},
+		peers: []string{"rest-api", "health-check"},
+	},
+	"grpc-processes": {
+		settings: map[string][2]any{
+			"proto_files": {
+				[]any{map[string]any{"path": "api/records.proto", "import_path": "records/v1/records.proto"}},
+				[]any{map[string]any{"path": "rpc/desk.proto", "import_path": "desk/v3/desk.proto"}},
+			},
+			"processes":         {[]any{map[string]any{"name": "records", "factory_package": "factory"}}, []any{map[string]any{"name": "desk", "factory_package": "cmd/desk/open"}}},
+			"response_mappings": {nil, nil},
+		},
+		peers: []string{"jwt-auth", "otel-tracing"},
+		inputs: [2]map[string]string{{
+			"api/records.proto": `syntax = "proto3";
+package records.v1;
+message EchoRequest { string text = 1; }
+message EchoResponse { string text = 1; }
+service Records { rpc Echo(EchoRequest) returns (EchoResponse); }
+`,
+			"factory/rpc.go": `package factory
+
+import (
+	"context"
+
+	process "example.com/alpha/orders/out/grpcapi/process"
+)
+
+func Open(ctx context.Context) (process.Application, error) { return nil, nil }
+`,
+		}, {
+			"rpc/desk.proto": `syntax = "proto3";
+package desk.v3;
+message Lookup { string ticket_id = 1; bool full = 2; }
+message Entry { string id = 1; repeated string notes = 2; }
+service Desk {
+  rpc Find(Lookup) returns (Entry);
+  rpc Follow(Lookup) returns (stream Entry);
+}
+`,
+			"cmd/desk/open/rpc.go": `package open
+
+import (
+	"context"
+
+	rpcprocess "example.org/beta/tickets/gen/grpcapi/process"
+)
+
+// Open opens the desk process.
+func Open(ctx context.Context) (rpcprocess.Application, error) { return nil, nil }
+`,
+		}},
+	},
+	"namespace-allocation": {
+		settings: map[string][2]any{
+			"allocator": {"allocator", "tenants"},
+			"allocation_roles": {
+				[]any{map[string]any{"name": "data", "scope": "namespace", "rules": []any{map[string]any{"api_group": "", "resources": []any{"secrets"}, "verbs": []any{"get"}}}}},
+				[]any{
+					map[string]any{"name": "reader", "scope": "namespace", "rules": []any{map[string]any{"api_group": "", "resources": []any{"configmaps"}, "verbs": []any{"get", "list"}}}},
+					map[string]any{"name": "review", "scope": "cluster", "rules": []any{map[string]any{"api_group": "authentication.k8s.io", "resources": []any{"tokenreviews"}, "verbs": []any{"create"}}}},
+				},
+			},
+			"allocation_profiles": {
+				[]any{map[string]any{"name": "tenant", "namespace_prefix": "tenant-", "suffix_length": 8, "owner_label": "example.com/owner", "manager": "orders",
+					"quota":    contrastQuota(0),
+					"bindings": []any{map[string]any{"role": "data", "service_account": "orders-data", "namespace": "control"}}}},
+				[]any{map[string]any{"name": "desk", "namespace_prefix": "desk-", "suffix_length": 12, "owner_label": "example.org/team", "manager": "tickets",
+					"quota":    contrastQuota(1),
+					"bindings": []any{map[string]any{"role": "reader", "service_account": "tickets-reader", "namespace": "control"}, map[string]any{"role": "review", "service_account": "gateway", "namespace": "allocated"}}}},
+			},
+		},
+		peers: []string{"kubernetes-service", "controller", "kubernetes-client", "http-application", "health-check"},
+		inputs: [2]map[string]string{
+			{"internal/task/worker.go": "package task\nimport(\"context\"; engine \"example.com/alpha/orders/out/controller\")\nfunc Run(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
+			{"cmd/tenants/run.go": "package tenants\nimport(\"context\"; engine \"example.org/beta/tickets/gen/controller\")\nfunc Allocate(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
+		},
+		declare: contrastAllocator,
+	},
+	"rest-api":       {peers: append([]string{"jwt-auth", "otel-tracing", "health-check"}, contrastDataPath...), declare: contrastCollections},
+	"worker":         {peers: append([]string{"outbox"}, contrastDataPath...), declare: contrastService},
+	"kafka-consumer": {peers: append([]string{"outbox", "worker"}, contrastDataPath...), declare: contrastService},
+	"kafka-producer": {peers: append([]string{"outbox"}, contrastDataPath...), declare: contrastService},
+	"https-destination": {
+		settings: map[string][2]any{"destinations": {
+			[]any{map[string]any{"name": "billing", "origin": "https://billing.example.com", "path": "/charges", "must_land": true, "idempotent": false, "credential": "billing-token"}},
+			[]any{map[string]any{"name": "crm", "origin": "https://crm.example.org", "path": "/v2/events", "method": "PUT", "must_land": false, "idempotent": true, "accepts_idempotency_key": true, "timeout": "10s", "credential": "crm-key"}},
+		}},
+		peers:   append([]string{"outbox"}, contrastDataPath...),
+		declare: contrastService,
+	},
+}
+
+// contrastDocuments are the OpenAPI documents that the SDK components of the two contrast declarations name.
+var contrastDocuments = [2]map[string]string{{"api/openapi.yaml": `openapi: 3.0.3
+info: {title: Orders, version: '1'}
+paths:
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Order
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Order'}
+components:
+  schemas:
+    Order:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        total: {type: integer, format: int64}
+`}, {"spec/tickets.yaml": `openapi: 3.0.3
+info: {title: Tickets, version: '2'}
+paths:
+  /tickets:
+    post:
+      operationId: openTicket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Ticket'}
+      responses:
+        '201':
+          description: Ticket
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Ticket'}
+        '409': {description: Conflict}
+components:
+  schemas:
+    Ticket:
+      type: object
+      required: [subject]
+      properties:
+        id: {type: string}
+        subject: {type: string}
+        open: {type: boolean}
+`}}
+
+// contrastJSON gives the value of a JSON text, as a declaration read from YAML holds it: numbers are float64.
+func contrastJSON(text string) any {
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		panic(fmt.Sprintf("a contrast setting does not parse: %v", err))
+	}
+	return value
+}
+
+// contrastLedgers are the ledger entities of the two contrast declarations of the ledger component.
+var contrastLedgers = [2]string{`- name: Wallet
+  kind: ledger
+  ledger:
+    currency: EUR
+    transfer_codes: [topup, purchase]
+    two_phase: true
+    pending_timeout: 15m
+    snapshot_every: 3
+    accounts:
+      - {name: customer_wallet, normal: credit}
+      - {name: settlement, normal: debit, hot: true}
+`, `- name: Points
+  kind: ledger
+  ledger:
+    currency: USD
+    transfer_codes: [earn]
+    pending_timeout: 1h
+    accounts:
+      - {name: points, normal: credit}
+      - {name: issued, normal: debit, hot: true}
+      - {name: fees, normal: credit}
+`}
+
+// contrastLedger adds the ledger entity of the contrast declaration i to its entities.
+func contrastLedger(i int, ctx *gen.Context) {
+	var entities []types.Entity
+	if err := yaml.Unmarshal([]byte(contrastLedgers[i]), &entities); err != nil {
+		panic(fmt.Sprintf("the contrast ledger %d does not parse: %v", i, err))
+	}
+	ctx.Entities = append(slices.Clone(ctx.Entities), entities...)
+}
+
+// contrastAllocators are the allocator workers of kubernetes-service in the two contrast declarations of
+// namespace-allocation, which the setting allocator names.
+var contrastAllocators = [2]map[string]any{
+	{"name": "allocator", "package": "internal/task", "function": "Run", "kubernetes_api": true, "external_endpoints": []any{"kubernetes"}},
+	{"name": "tenants", "package": "cmd/tenants", "function": "Allocate", "kubernetes_api": true, "external_endpoints": []any{"kubernetes"}},
+}
+
+// contrastAllocator gives kubernetes-service, in the contrast declaration i of namespace-allocation, the allocator
+// worker that the setting allocator names.
+func contrastAllocator(i int, ctx *gen.Context) {
+	service := maps.Clone(ctx.PeerConfigs["kubernetes-service"])
+	service["workers"] = []any{contrastAllocators[i]}
+	ctx.PeerConfigs["kubernetes-service"] = service
+}
+
+// contrastQuota gives the five resource bounds of an allocated namespace in the contrast declaration i.
+func contrastQuota(i int) []any {
+	values := [2][5]string{{"1", "1", "256Mi", "128Mi", "1Gi"}, {"4", "2", "1Gi", "512Mi", "8Gi"}}[i]
+	var quota []any
+	for n, resource := range []string{"pods", "limits.cpu", "limits.memory", "limits.ephemeral-storage", "requests.storage"} {
+		quota = append(quota, map[string]any{"resource": resource, "value": values[n]})
+	}
+	return quota
+}
+
+// contrastCollections gives the contrast service i with one collection over its entity.
+func contrastCollections(i int, ctx *gen.Context) {
+	contrastService(i, ctx)
+	ctx.Collections = [2][]types.Collection{
+		{{Name: "orders", Entity: "Order", Operations: []types.Operation{types.OpRead, types.OpList}}},
+		{{Name: "open-tickets", Entity: "Ticket", Operations: []types.Operation{types.OpRead}}},
+	}[i]
+}
+
+// contrastYes is the true of a declared delivery property.
+var contrastYes = true
+
+// contrastDataPath holds the components of a service on the runtime data path, which the contrast declaration of a
+// component that serves or stores its data holds with it.
+var contrastDataPath = []string{"command", "query", "postgres-adapter", "tenancy", "spicedb-authz", "domain-probe"}
+
+// contrastServiceYAML holds the two contrast declarations of a service on the runtime data path: pooled tenancy,
+// authorization by SpiceDB, an entity with a resource type, one command, one query, one worker with the subscription
+// that it consumes and the idempotency of creates, with the proto file of the command messages and the authorization
+// schema that the compiler captures for them. They differ in every name, field, route, permission and message.
+var contrastServiceYAML = [2]string{`name: orders
+base_path: /api/orders/v1
+error_type_base: https://errors.example.com/orders/
+tenancy: {kind: pooled}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+entities:
+  - name: Order
+    resource_type: order
+    permissions: {read: view, list: view}
+    fields:
+      - {name: total, type: int64}
+commands:
+  - name: place-order
+    writes: [Order]
+    resource_type: order
+    permission: place
+    resource_member: orderId
+    route: POST /orders/{orderId}/placements
+    method: orders.v1.Orders/PlaceOrder
+    fill: place-order
+queries:
+  - name: get-order
+    reads: [Order]
+    resource_type: order
+    permission: view
+    resource_member: orderId
+    route: GET /orders/{orderId}
+    method: orders.v1.Orders/GetOrder
+    fill: get-order
+workers:
+  - name: settle-orders
+    trigger: consumes order-payments
+    writes: [Order]
+    resource_type: order
+    permission: settle
+    fill: settle-orders
+subscriptions:
+  - name: order-payments
+    source: payments
+    events: [payments.payment.created]
+idempotency:
+  required_on: [create]
+  retention: 24h
+`, `name: tickets
+base_path: /tickets
+error_type_base: https://example.org/problems/
+tenancy: {kind: pooled}
+authorization: {provider: spicedb, schema_path: policy/tickets.zed, subject_from_identity: member}
+entities:
+  - name: Ticket
+    resource_type: ticket
+    permissions: {read: read, list: read}
+    fields:
+      - {name: subject, type: string}
+      - {name: status, type: string}
+commands:
+  - name: close-ticket
+    writes: [Ticket]
+    resource_type: ticket
+    permission: close
+    resource_member: ticketId
+    route: POST /tickets/{ticketId}/closures
+    method: tickets.v2.Desk/CloseTicket
+    fill: close-ticket
+queries:
+  - name: read-ticket
+    reads: [Ticket]
+    resource_type: ticket
+    permission: read
+    resource_member: ticketId
+    route: GET /tickets/{ticketId}
+    method: tickets.v2.Desk/ReadTicket
+    fill: read-ticket
+workers:
+  - name: escalate-tickets
+    trigger: consumes ticket-escalations
+    writes: [Ticket]
+    resource_type: ticket
+    permission: escalate
+    fill: escalate-tickets
+subscriptions:
+  - name: ticket-escalations
+    source: support
+    events: [support.case.updated, support.case.closed]
+idempotency:
+  required_on: [create]
+  retention: 72h
+`}
+
+// contrastProtos and contrastSchemas are the captured proto file of the command messages and the authorization
+// schema of each contrast service.
+var (
+	contrastProtos = [2][2]string{{"proto/orders.proto", `syntax = "proto3";
+
+package orders.v1;
+
+message PlaceOrderRequest {
+  string order_id = 1;
+  int64 total = 2;
+}
+
+message PlaceOrderResponse {
+  string placement_id = 1;
+}
+`}, {"api/tickets.proto", `syntax = "proto3";
+
+package tickets.v2;
+
+message CloseTicketRequest {
+  string ticket_id = 1;
+  string reason = 2;
+  bool notify = 3;
+}
+
+message CloseTicketResponse {
+  bool closed = 1;
+}
+`}}
+	contrastSchemas = [2][2]string{{"authz/schema.zed", `definition user {}
+
+definition service_account {}
+
+definition tenant {
+	relation worker_settle_orders: service_account
+	permission settle = worker_settle_orders
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition order {
+	relation owner: user
+	permission place = owner
+	permission view = owner
+}
+`}, {"policy/tickets.zed", `definition member {}
+
+definition service_account {}
+
+definition tenant {
+	relation worker_escalate_tickets: service_account
+	permission escalate = worker_escalate_tickets
+}
+
+definition outbox_destination {
+	relation operator: member
+	permission resolve = operator
+}
+
+definition ticket {
+	relation assignee: member
+	relation reader: member
+	permission close = assignee
+	permission read = assignee + reader
+}
+`}}
+)
+
+// contrastService gives the contrast service i on the runtime data path to the context: its entities, tenancy,
+// authorization and commands, and the captured files they name.
+func contrastService(i int, ctx *gen.Context) {
+	var service types.ServiceDeclaration
+	if err := yaml.Unmarshal([]byte(contrastServiceYAML[i]), &service); err != nil {
+		panic(fmt.Sprintf("the contrast service %d does not parse: %v", i, err))
+	}
+	ctx.ServiceName, ctx.BasePath, ctx.ErrorTypeBase = service.Name, service.BasePath, service.ErrorTypeBase
+	ctx.Entities, ctx.Authorization = service.Entities, service.Authorization
+	key := "tenant_id"
+	if service.Tenancy != nil && service.Tenancy.Key != "" {
+		key = service.Tenancy.Key
+	}
+	ctx.Tenancy = &gen.Tenancy{Key: key}
+	ctx.Queries, ctx.Subscriptions, ctx.Idempotency = service.Queries, service.Subscriptions, service.Idempotency
+	ctx.Commands, ctx.Workers, ctx.Emitters, ctx.Destinations = nil, nil, nil, nil
+	ctx.FillSlots = map[string]string{}
+	for _, command := range service.Commands {
+		ctx.Commands = append(ctx.Commands, gen.Command{Command: command, FillSlot: "command.command"})
+		ctx.FillSlots[command.Fill[0]] = "command.command"
+		ctx.Emitters = append(ctx.Emitters, gen.Emitter{Name: command.Name, Kind: gen.EmitterCommand})
+	}
+	for _, query := range service.Queries {
+		ctx.FillSlots[query.Fill[0]] = "query.query"
+		ctx.Emitters = append(ctx.Emitters, gen.Emitter{Name: query.Name, Kind: gen.EmitterQuery})
+	}
+	for _, worker := range service.Workers {
+		ctx.Workers = append(ctx.Workers, gen.Worker{Worker: worker, FillSlot: "worker.worker"})
+		ctx.FillSlots[worker.Fill[0]] = "worker.worker"
+		ctx.Emitters = append(ctx.Emitters, gen.Emitter{Name: worker.Name, Kind: gen.EmitterWorker})
+	}
+	for _, subscription := range service.Subscriptions {
+		ctx.Destinations = append(ctx.Destinations, gen.Destination{Name: subscription.Name, Component: "worker", MustLand: &contrastYes, Idempotent: &contrastYes})
+	}
+	if ctx.Inputs == nil {
+		ctx.Inputs = map[string][]byte{}
+	}
+	ctx.Inputs[contrastProtos[i][0]] = []byte(contrastProtos[i][1])
+	ctx.Inputs[contrastSchemas[i][0]] = []byte(contrastSchemas[i][1])
 }

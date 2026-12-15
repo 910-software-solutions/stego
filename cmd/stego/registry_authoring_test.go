@@ -5,13 +5,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/910-software-solutions/stego/internal/registry"
 )
 
 // The registry authoring commands stego registry add and stego registry release (ST-SUP-UC01), in the compiled-in
@@ -508,4 +514,138 @@ func TestRegistryComposeClaims(t *testing.T) {
 		registryProject(t, f.project, "", pinned(f.common, f.commonSHA), pinned(f.local, f.localSHA))
 		f.compose(t).refused(t, "local-a", "store-a", "internal/store", f.common, f.local)
 	})
+}
+
+// shippedKnownFaults is each fault that the check of stego registry add still finds in a component of the shipped
+// registry, by the component's name: a static file (static <path>), a missing config schema (no config schema) or a
+// missing generator (no generator). Each is a fault of the release gate, not a pass: TestShippedComponentsRender
+// fails when a component has a fault that is not listed here, and when a listed fault is gone, so that the list is
+// made shorter in the change that removes the fault.
+var shippedKnownFaults = map[string][]string{
+	"browser-backend":     {"static browser/keys.go", "static browser/schema.sql", "static browser/sessionclient/index.d.ts", "static browser/sessionclient/package.json"},
+	"browser-telemetry":   {"static browsertelemetry/index.d.ts", "static browsertelemetry/package.json"},
+	"ci-pipeline":         {"no generator"},
+	"cli-application":     {"static cli/buildidentity/runtime.go", "static cli/client/client.go", "static cli/command/apply_input.go", "static cli/command/browser.go", "static cli/command/output.go", "static cli/command/session.go"},
+	"controller":          {"no config schema"},
+	"domain-probe":        {"static probes/observations.json", "static probes/probes.go"},
+	"go-sdk":              {"static sdk/internal/transport/client.go"},
+	"grpc-application":    {"static grpcapi/transport/runtime.go"},
+	"grpc-processes":      {"static grpcapi/client/stream_headers.go", "static grpcapi/process/health.go", "static grpcapi/transport/conversion.go", "static grpcapi/transport/runtime.go"},
+	"health-check":        {"static health/health.go"},
+	"http-application":    {"static application/transport/endpoint.go", "static application/transport/fields.go"},
+	"https-destination":   {"static internal/partners/client.go"},
+	"idempotency":         {"static internal/idempotency/fingerprint.go", "static internal/idempotency/purge.go", "static internal/idempotency/schema.go"},
+	"jwt-auth":            {"static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
+	"keycloak-provider":   {"static keycloak/access_lifecycle.go", "static keycloak/browser_access.go", "static keycloak/browser_clients.go", "static keycloak/client_configuration.go", "static keycloak/clients.go", "static keycloak/mappers.go", "static keycloak/models.go", "static keycloak/native_access.go", "static keycloak/native_clients.go", "static keycloak/ownership_migration.go", "static keycloak/roles.go", "static keycloak/scopes.go", "static keycloak/service_account_access.go", "static keycloak/service_accounts.go"},
+	"kubernetes-client":   {"no config schema"},
+	"kubernetes-service":  {"static deploy/resources.go"},
+	"kubernetes-workload": {"no config schema"},
+	"ledger":              {"static internal/ledger/openapi.json"},
+	"otel-tracing":        {"static tracing/auth_keys.go", "static tracing/browser.go", "static tracing/client.go", "static tracing/command.go", "static tracing/config.go", "static tracing/controller.go", "static tracing/database.go", "static tracing/http_client.go", "static tracing/http_observation.go", "static tracing/identity.go", "static tracing/outbox.go", "static tracing/runtime.go", "static tracing/service.go", "static tracing/signals.go", "static tracing/startup.go"},
+	"outbox":              {"static internal/outbox/outbox.go"},
+	"postgres-adapter":    {"static internal/storage/database.go", "static internal/storage/runtime_access.go"},
+	"postgres-client":     {"no config schema"},
+	"rh-sso-auth":         {"static internal/auth/context.go", "static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
+	"tenancy":             {"static internal/tenancy/isolation.go", "static internal/tenancy/migrations/row_security.sql"},
+	"typescript-sdk":      {"static tssdk/package.json"},
+}
+
+// shippedFault gives the short form of a fault of the check of stego registry add, as shippedKnownFaults holds it.
+func shippedFault(fault string) string {
+	if match := regexp.MustCompile(`emits the static file (\S+), which`).FindStringSubmatch(fault); match != nil {
+		return "static " + match[1]
+	}
+	if strings.Contains(fault, "is missing its config schema (config)") {
+		return "no config schema"
+	}
+	if strings.Contains(fault, "this stego binary holds no generator for the component") {
+		return "no generator"
+	}
+	return fault
+}
+
+// TestShippedComponentsRender renders each component of the shipped registry that has a generator in this binary
+// for the two contrast declarations of the release check (registry.ContrastContexts), and runs the check of stego
+// registry add (or of stego registry release, for a component with a release record) on each component. Each
+// generator must accept both declarations. Each component must be accepted, or refused with exactly its faults in
+// shippedKnownFaults.
+func TestShippedComponentsRender(t *testing.T) {
+	reg, err := registry.LoadDirectories(filepath.Join("..", "..", "registry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generators := productGenerators()
+	names := []string{}
+	for name := range generators {
+		if reg.Component(name) == nil {
+			t.Errorf("the generator table holds %s, which the shipped registry does not hold", name)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join("..", "..", "registry", "components"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && reg.Component(entry.Name()) != nil {
+			names = append(names, entry.Name())
+		}
+	}
+	for name := range shippedKnownFaults {
+		if !slices.Contains(names, name) {
+			t.Errorf("shippedKnownFaults names %s, which the shipped registry does not hold", name)
+		}
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			component := reg.Component(name)
+			if generator := generators[name]; generator != nil {
+				contexts := registry.ContrastContexts(reg, component, reg.ComponentTemplates(name))
+				for i, ctx := range contexts {
+					if _, _, err := generator.Generate(ctx); err != nil {
+						t.Errorf("the generator of %s refuses the contrast declaration %d: %v", name, i, err)
+					}
+				}
+				// The two declarations differ in each setting that both give (ST-SUP-TD04).
+				for key, first := range contexts[0].ComponentConfig {
+					if second, both := contexts[1].ComponentConfig[key]; both && reflect.DeepEqual(first, second) {
+						t.Errorf("the two contrast declarations of %s give the setting %s the same value %v", name, key, first)
+					}
+				}
+			}
+			record, err := reg.ReleaseRecordOf(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record == nil {
+				_, _, err = registry.CheckAdd(reg, name, generators)
+			} else {
+				_, _, _, err = registry.CheckRelease(reg, name, component.Version, generators)
+			}
+			var faults []string
+			if err != nil {
+				var refused *registry.AuthoringError
+				if !errors.As(err, &refused) {
+					t.Fatalf("the check of %s failed: %v", name, err)
+				}
+				for _, fault := range refused.Faults {
+					faults = append(faults, shippedFault(fault))
+				}
+			}
+			slices.Sort(faults)
+			known := slices.Sorted(slices.Values(shippedKnownFaults[name]))
+			for _, fault := range faults {
+				if !slices.Contains(known, fault) {
+					t.Errorf("the component %s has the fault %q, which shippedKnownFaults does not list", name, fault)
+				}
+			}
+			for _, fault := range known {
+				if !slices.Contains(faults, fault) {
+					t.Errorf("the component %s no longer has the fault %q: remove it from shippedKnownFaults", name, fault)
+				}
+			}
+			if len(faults) > 0 {
+				t.Logf("known faults of %s, which the release gate still refuses: %s", name, strings.Join(faults, "; "))
+			}
+		})
+	}
 }
