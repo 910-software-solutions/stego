@@ -1,0 +1,9 @@
+# The release record of the component runtime-configuration, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: runtime-configuration
+releases:
+    - version: 2.0.0
+      emitted:
+        first:configuration/configuration.go: sha256:7eb207c829ff6358f331602e49ae72dabe2d47935fcb9af705caa373e52f1436
+        second:configuration/configuration.go: sha256:026fb775950be4874cd3295d2d08ff6247e0866859d81ec390e1b6c982242dcf

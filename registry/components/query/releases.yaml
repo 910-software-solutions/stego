@@ -1,0 +1,11 @@
+# The release record of the component query, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: query
+releases:
+    - version: 1.11.0
+      emitted:
+        first:queries/queries.go: sha256:c24299d1258199e7405aabf6b422fc5e1ed4d7978e2c63fb8b02f6be372d82e9
+        first:queries/serve/serve.go: sha256:64a893d27cc59071f6f41f97d876d9ce43bdb966a0aede269a845d54178617d4
+        second:queries/queries.go: sha256:9069def78e7756389829f9a2a93601f7a7c4e2e7e9c8a3c2a655a3b4edb04c16
+        second:queries/serve/serve.go: sha256:1eab0cc2e5389d0eb8a723c12c89720bd85337cc84db7da615f84a9111a1f0c1

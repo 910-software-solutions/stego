@@ -152,8 +152,13 @@ COPY --from=seed /opt/stego-seed /opt/stego-seed
 # in /usr/sbin, which this image's PATH leaves out (run 47365194508: "useradd: not found"); the entries are written
 # directly instead, with no dependency on the shadow tools.
 # HOME is set only here, so no earlier step wrote into it; anything that did is removed all the same.
+# uid 65532 is the user Conveyor's batch Job (internal/batchcheck: defaultUID) and the SDLC runners (agent.JobUID) run
+# the checks as. Programs that look the user up, such as ssh-keygen in the fill sign-off tests ("No user exists for uid
+# 65532"), need an entry for it; it shares HOME with ci.
 RUN echo 'ci:x:10001:10001:STEGO CI:/home/ci:/bin/bash' >> /etc/passwd \
  && echo 'ci:x:10001:' >> /etc/group \
+ && echo 'checks:x:65532:65532:STEGO checks (batch Job, SDLC runners):/home/ci:/bin/bash' >> /etc/passwd \
+ && echo 'checks:x:65532:' >> /etc/group \
  && mkdir -p /home/ci \
  && find /home/ci -mindepth 1 -delete \
  && chown -R 10001:10001 /home/ci \

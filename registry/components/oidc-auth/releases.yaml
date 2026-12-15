@@ -1,0 +1,7 @@
+# The release record of the component oidc-auth, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: oidc-auth
+releases:
+    - version: 0.3.0
+      emitted: {}

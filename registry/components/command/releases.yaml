@@ -1,0 +1,15 @@
+# The release record of the component command, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: command
+releases:
+    - version: 1.36.0
+      emitted:
+        first:commands/commands.go: sha256:2fdeac437bb3bc761d495de3ae697bc66de59696aae44c2e0d58189b95dd846f
+        first:commands/handlers/fills.go: sha256:b31c9477048d9a974be2ed712e7cad240d53253a4677a72377e3b94aa784bc1b
+        first:commands/handlers/handlers.go: sha256:7bdfb13b02923df8d8996c640f6fd91082c7af1ae7b0a9ca4d3d0d5900bb7b06
+        first:commands/orders_v1_orders.pb.go: sha256:b6f17da2d51a37ebcb72b9b660f0e960c7c868de871a4a833c36a7699b0e22b4
+        second:commands/commands.go: sha256:16a79560919138fa8fcbe9cba1cd6acfa2c0aec70eca130f9e593a0c6bb2d79a
+        second:commands/handlers/fills.go: sha256:56d2f89d0060d51372fafa1235f98cec20f7e6763b04042b22bf60af39b66ff0
+        second:commands/handlers/handlers.go: sha256:8fc615375a0053ca0090712b1553767ad62c0b812f43fa297259a5848625dce0
+        second:commands/tickets_v2_tickets.pb.go: sha256:94e3abfc141baa2366ef67b7279019ec1e46ec5f654e325f1c89bd60c4cc0109

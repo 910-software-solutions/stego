@@ -1,0 +1,9 @@
+# The release record of the component audit-log, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: audit-log
+releases:
+    - version: 1.2.0
+      emitted:
+        first:internal/auditlog/audit.go: sha256:49b47ab514f05f214afb31eb155d4f931886d0aeaec9ba5971c4dcdfbbc0074a
+        second:internal/auditlog/audit.go: sha256:c5bafb7c07a9a8a198ae00237479dc4f802968709ef2f537fb625b3f4e091ff4

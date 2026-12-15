@@ -19,6 +19,9 @@ git --version
 # ssh-keygen: the fill sign-off tests of cmd/stego (TestBuildRefusesUnqualifiedFill and the others) make SSH keys and
 # sign and verify with it.
 command -v ssh-keygen
+# As the checks' uid (65532), ssh-keygen finds its user and makes a key (it exits 255 for a uid with no passwd entry).
+ssh-keygen -q -t ed25519 -N '' -C check-image -f "$TMPDIR/check-image-key"
+rm -f "$TMPDIR/check-image-key" "$TMPDIR/check-image-key.pub"
 gcc --version | head -1
 govulncheck -version
 test "$(buf --version)" = "$(sed -n 's/^version //p' internal/registry/buf.pin)"
