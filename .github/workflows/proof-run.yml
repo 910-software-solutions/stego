@@ -1,6 +1,6 @@
 name: Proof run
 
-# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in eleven parts at once,
+# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in twelve parts at once,
 # and in the suites job assure record writes an outcome for every automated test record in the spec at that commit.
 # The attest job runs no code of the repository: it names the commit as the subject, and GitHub's attestation action
 # signs the proof run with this workflow's keyless identity, the trusted signer of a proof run, and keeps it. Only
@@ -45,7 +45,7 @@ env:
   LATHE_REF: c9a591d85abc350f0d9854f6e7af11e4a1b5f777
 
 jobs:
-  # The Go and Python suites run in eleven parts at once, each on a runner of its own, so the proof run takes about as
+  # The Go and Python suites run in twelve parts at once, each on a runner of its own, so the proof run takes about as
   # long as its slowest part, not the sum of all. A part holds a fixed set of Go packages. The three longest packages
   # are each in parts by the names of their top-level tests, so each part stays well under the 20 minutes of a
   # package on a slow runner (main a5343e3eb and f4bc3326b failed at 20 minutes with the packages in one part each):
@@ -57,6 +57,11 @@ jobs:
   #   ASSURE_LOCAL_B_TESTS, and assure every other one, with cmd/assure and the Python suites.
   # runtime is the runtime library, registry/runtime, a module of its own that go test ./... at the root does not
   # reach: every package from go list at the commit, so a new package always runs.
+  # compiler-builds runs no Go suite: it runs only ST-DIS-INV09-T (scripts/test_compiler_artifact.py IsolatedBuilds),
+  # which builds the compiler twice with the pinned Go SDK and takes minutes, more than the assure part's Python step
+  # holds. The test skips unless STEGO_RUN_COMPILER_BUILDS=1, which only this part (and sdlc.yaml's compiler-builds
+  # check) sets, so the Python suites of the assure part leave it out, and the suites job joins the Python outputs
+  # of the two parts.
   # The part that runs every other test skips exactly the patterns of the other parts of its package, so each test
   # runs in exactly one part, and a new test always runs; the suites job also refuses a top-level test that two parts
   # ran, and a top-level test that go test -list gives for the package and that none of its parts ran. A pattern has no slash, so it selects only by the name of a top-level test. generators is the six generator
@@ -74,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stego-build, stego-scaffold, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime]
+        part: [stego-build, stego-scaffold, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime, compiler-builds]
     services:
       postgres:
         image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
@@ -166,6 +171,7 @@ jobs:
       - name: Prepare the pinned official SDK for the build tests
         run: python3 -B scripts/prepare-compiler-toolchain.py --download --output "$RUNNER_TEMP/pinned-sdk"
       - name: Run the Go suites of the part
+        if: matrix.part != 'compiler-builds'
         timeout-minutes: 25
         env:
           STEGO_TEST_PINNED_GO: ${{ runner.temp }}/pinned-sdk/go/bin/go
@@ -248,6 +254,17 @@ jobs:
         if: matrix.part == 'assure'
         timeout-minutes: 5
         run: python3 -B scripts/run-python-tests.py --output "$RUNNER_TEMP/part/python-tests.json"
+      # ST-DIS-INV09-T alone, with the pinned official SDK; STEGO_REQUIRE_PINNED_GO=1 (the job's) makes it fail, not
+      # skip, without that SDK. The two builds take about two minutes on a runner (compiler-artifact.yml).
+      - name: Build the compiler twice
+        if: matrix.part == 'compiler-builds'
+        timeout-minutes: 15
+        env:
+          STEGO_TEST_PINNED_GO: ${{ runner.temp }}/pinned-sdk/go/bin/go
+          STEGO_RUN_COMPILER_BUILDS: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/part"
+          python3 -B scripts/run-python-tests.py --test test_compiler_artifact.IsolatedBuilds --output "$RUNNER_TEMP/part/python-tests-compiler-builds.json"
       - name: Save the Go caches of the part
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -273,7 +290,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The suites job records the proof run from the eleven parts. It runs no code of the change: it builds assure record
+  # The suites job records the proof run from the twelve parts. It runs no code of the change: it builds assure record
   # from the first parent of the run's commit (on a pull request, the base of the merge commit; on a push, the commit
   # before the one pushed), with a Go setup that restores no cache, and
   # runs it in a checkout of the commit on the outputs of the parts, the root module's parts first, then Assuring's
@@ -328,7 +345,7 @@ jobs:
           pattern: tests-*
           path: ${{ runner.temp }}/parts
       # A part that is missing, cut short or not whole fails the job, so nothing is attested: the folders must be
-      # exactly those of the eleven parts; each file must be there; each line of a go test output, of a test list and
+      # exactly those of the twelve parts; each file must be there; each line of a go test output, of a test list and
       # the Python output must be JSON; each package of the root module must be in a part; each package that a part
       # lists must have its result (pass, fail or skip) in that part's output; no top-level test of a package may
       # run in two parts; and for each package that runs in parts (cmd/stego, internal/compiler, and the modules
@@ -352,15 +369,20 @@ jobs:
           }
           all_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime"
           root_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest"
-          expected="$(for part in $all_parts; do echo "tests-$part"; done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+          expected="$(for part in $all_parts compiler-builds; do echo "tests-$part"; done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           found="$(cd "$parts" && ls -A | LC_ALL=C sort | tr '\n' ' ')"
           if [ "$found" != "$expected " ]; then
             refuse "The parts are not exactly $expected" "$found"
           fi
-          for file in tests-rest/packages-root.txt tests-assure/python-tests.json tests-stego/list-stego.json tests-compiler/list-compiler.json tests-assure/list-assure.json; do
+          for file in tests-rest/packages-root.txt tests-assure/python-tests.json tests-compiler-builds/python-tests-compiler-builds.json tests-stego/list-stego.json tests-compiler/list-compiler.json tests-assure/list-assure.json; do
             test -s "$parts/$file" || { echo "::error::The parts wrote no $file. Nothing is attested."; exit 1; }
           done
-          jq -e . "$parts/tests-assure/python-tests.json" > /dev/null
+          # The Python outputs of the assure and compiler-builds parts, as one document for assure record: the tests
+          # of both, from the first start to the last end.
+          jq -e -s 'if length == 2 and all(.[]; .format == 1 and (.tests | type) == "array") then
+              {format: 1, started: (map(.started) | min), finished: (map(.finished) | max), tests: (map(.tests) | add)}
+            else error("a Python output is not a document of format 1") end' \
+            "$parts/tests-assure/python-tests.json" "$parts/tests-compiler-builds/python-tests-compiler-builds.json" > "$RUNNER_TEMP/python-tests.json"
           for part in $all_parts; do
             for file in "go-test-$part.json" "packages-$part.txt"; do
               test -s "$parts/tests-$part/$file" || { echo "::error::The part $part wrote no $file. Nothing is attested."; exit 1; }
@@ -417,7 +439,7 @@ jobs:
           "$RUNNER_TEMP/record/assure" record
           --commit "$COMMIT"
           --go-json "$RUNNER_TEMP/go-test.json"
-          --python-json "$RUNNER_TEMP/parts/tests-assure/python-tests.json"
+          --python-json "$RUNNER_TEMP/python-tests.json"
           --predicate "$RUNNER_TEMP/proof-run/proof-run.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -494,7 +516,7 @@ jobs:
         run: |
           parts="$RUNNER_TEMP/parts"
           go_failed="$(jq -r 'select(.Action == "fail") | "\(.Package) \(.Test // "(package)")"' "$RUNNER_TEMP/go-test.json")"
-          python_failed="$(jq -r '.tests[] | select(.result == "failed") | .test' "$parts/tests-assure/python-tests.json")"
+          python_failed="$(jq -r '.tests[] | select(.result == "failed") | .test' "$RUNNER_TEMP/python-tests.json")"
           if [ -n "$go_failed$python_failed" ]; then
             # The output of each failed Go test, at most its last 60 lines, so the cause is in the run log (#212). The
             # output is the change's text, so workflow commands in it are stopped with a token that it cannot know.

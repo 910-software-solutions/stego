@@ -531,6 +531,7 @@ type workflowStep struct {
 	ID               string            `yaml:"id"`
 	Name             string            `yaml:"name"`
 	Uses             string            `yaml:"uses"`
+	If               string            `yaml:"if"`
 	Run              string            `yaml:"run"`
 	With             map[string]string `yaml:"with"`
 	Env              map[string]string `yaml:"env"`
@@ -666,6 +667,10 @@ var partPackages = map[string]string{"rest": "root/a", "generators": "root/b", "
 	"stego-scaffold": "root/stego", "stego": "root/stego", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
 	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure", "runtime": "runtime"}
 
+// pythonParts are the parts of the tests jobs that run no Go suite: compiler-builds runs only ST-DIS-INV09-T, a
+// Python test of minutes, and writes its Python output, which the suites job joins with the assure part's.
+var pythonParts = []string{"compiler-builds"}
+
 // partLists are the parts that write the go test -list output of a package that runs in parts, each with the
 // parts that run its top-level tests.
 var partLists = map[string][]string{"stego": {"stego-build", "stego-scaffold", "stego"},
@@ -682,14 +687,15 @@ func listOutput(pkg, line string) string {
 
 // partFiles is the artifact folders of the tests jobs, as the suites job downloads them: each part's go test -json
 // output and the packages it lists; the rest part also lists every package of the root module, and the assure
-// part writes the Python output. Each Go package passes and the Python test passes. Each part runs one top-level
+// and compiler-builds parts write the Python outputs. Each Go package passes and each Python test passes. Each part runs one top-level
 // test, TestX followed by the name of the part, and its subtest. The parts stego, compiler and assure also write
 // the go test -list output of their package: the top-level tests of its parts and a benchmark, which runs in no
 // part.
 func partFiles() map[string]string {
 	files := map[string]string{
-		"tests-rest/packages-root.txt":   "example.test/root/a\nexample.test/root/b\nexample.test/root/compiler\nexample.test/root/stego\n",
-		"tests-assure/python-tests.json": `{"format": 1, "tests": [{"test": "t.T.test_x", "name": "test_x", "result": "passed"}]}` + "\n",
+		"tests-rest/packages-root.txt":                            "example.test/root/a\nexample.test/root/b\nexample.test/root/compiler\nexample.test/root/stego\n",
+		"tests-assure/python-tests.json":                          `{"format": 1, "tests": [{"test": "t.T.test_x", "name": "test_x", "result": "passed"}]}` + "\n",
+		"tests-compiler-builds/python-tests-compiler-builds.json": `{"format": 1, "tests": [{"test": "t.B.test_b", "name": "test_b", "result": "passed"}]}` + "\n",
 	}
 	for part, pkg := range partPackages {
 		test := "TestX" + strings.ReplaceAll(part, "-", "")
@@ -912,6 +918,10 @@ func TestSuitesJob(t *testing.T) {
 		if step.Run == "" || step.TimeoutMinutes <= 0 {
 			t.Fatalf("the tests job has no step that runs the Go suites with a timeout: %+v", step)
 		}
+		// The parts that run no Go suite skip the step, and only those.
+		if want := "matrix.part != 'compiler-builds'"; len(pythonParts) != 1 || step.If != want {
+			t.Errorf("the step that runs the Go suites has the condition %q, want %q for the parts %v", step.If, want, pythonParts)
+		}
 		limit := time.Duration(step.TimeoutMinutes) * time.Minute
 		bin := t.TempDir()
 		writeFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GO_CALLS\"\nif [ \"$1\" = list ]; then echo example.test/a; fi\n")
@@ -920,6 +930,9 @@ func TestSuitesJob(t *testing.T) {
 		}
 		timeoutFlag := regexp.MustCompile(`(?:^| )-timeout=(\S+)`)
 		for _, part := range tests.Strategy.Matrix.Part {
+			if slices.Contains(pythonParts, part) {
+				continue
+			}
 			runnerTemp := t.TempDir()
 			calls := filepath.Join(runnerTemp, "go-calls.txt")
 			command := exec.Command("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.Run)
@@ -1003,8 +1016,13 @@ func TestSuitesJob(t *testing.T) {
 				t.Errorf("the tests job has no part %s: its parts are %s", part, matrix)
 			}
 		}
-		if len(tests.Strategy.Matrix.Part) != len(partPackages) {
-			t.Errorf("the tests job has the parts %s, not the %d parts of the test", matrix, len(partPackages))
+		for _, part := range pythonParts {
+			if !slices.Contains(tests.Strategy.Matrix.Part, part) {
+				t.Errorf("the tests job has no part %s: its parts are %s", part, matrix)
+			}
+		}
+		if len(tests.Strategy.Matrix.Part) != len(partPackages)+len(pythonParts) {
+			t.Errorf("the tests job has the parts %s, not the %d parts of the test", matrix, len(partPackages)+len(pythonParts))
 		}
 		run := func(change func(files map[string]string)) (joinOut string, joinErr, failErr error) {
 			files := partFiles()
@@ -1048,7 +1066,13 @@ func TestSuitesJob(t *testing.T) {
 			"a part with no packages file": func(f map[string]string) {
 				delete(f, "tests-assure-local-b/packages-assure-local-b.txt")
 			},
-			"no Python output":                func(f map[string]string) { delete(f, "tests-assure/python-tests.json") },
+			"no Python output": func(f map[string]string) { delete(f, "tests-assure/python-tests.json") },
+			"no Python output of compiler-builds": func(f map[string]string) {
+				delete(f, "tests-compiler-builds/python-tests-compiler-builds.json")
+			},
+			"a Python output of another format": func(f map[string]string) {
+				f["tests-compiler-builds/python-tests-compiler-builds.json"] = `{"format": 2, "tests": []}` + "\n"
+			},
 			"no test list of a split package": func(f map[string]string) { delete(f, "tests-stego/list-stego.json") },
 			"a cut test list":                 func(f map[string]string) { f["tests-compiler/list-compiler.json"] += `{"Action":"out` },
 			// A test that a part with -run no longer selects, as when its pattern is cut, and that the part with
@@ -1111,6 +1135,9 @@ func TestSuitesJob(t *testing.T) {
 			},
 			"a failed Python test whose name has no ID": func(f map[string]string) {
 				f["tests-assure/python-tests.json"] = `{"format": 1, "tests": [{"test": "t.T.test_y", "name": "test_y", "result": "failed"}]}` + "\n"
+			},
+			"a failed Python test of compiler-builds": func(f map[string]string) {
+				f["tests-compiler-builds/python-tests-compiler-builds.json"] = `{"format": 1, "tests": [{"test": "t.B.test_b", "name": "test_b", "result": "failed"}]}` + "\n"
 			},
 		} {
 			_, joinErr, failErr := run(change)

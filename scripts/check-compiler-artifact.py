@@ -41,6 +41,10 @@ SETTINGS = {
     "LANG": "C", "LC_ALL": "C", "TZ": "UTC",
 }
 BUILD_FLAGS = ["build", "-mod=readonly", "-trimpath", "-buildvcs=true", "-p=2"]
+# CI downloads the modules from the public proxy. A workstation may name a local module source instead: a file URL of
+# a folder in the layout of a module proxy, such as the download cache of a Go module cache (ST-STD-LOCAL). The build
+# still verifies every module against go.sum and the checksum database, and builds with the proxy off.
+DEFAULT_MODULE_PROXY = SETTINGS["GOPROXY"]
 
 
 class CheckError(Exception):
@@ -92,9 +96,21 @@ def inventory(root, *, skip_git=False, max_files=100000, max_bytes=2 << 30):
             "files": len(records), "bytes": total}
 
 
-def environment(root, goroot):
+def module_source(proxy):
+    """Accept the public proxy, or the file URL of a local folder in the layout of a module proxy."""
+    if proxy == DEFAULT_MODULE_PROXY:
+        return proxy
+    if not isinstance(proxy, str) or not proxy.startswith("file:///") or any(c in proxy for c in ",|%\n\r"):
+        raise CheckError("The module source must be the public proxy or the file URL of a local folder")
+    folder = Path(proxy.removeprefix("file://"))
+    if folder.resolve() != folder or not folder.is_dir():
+        raise CheckError("The local module source must be an existing folder named by its resolved path")
+    return proxy
+
+
+def environment(root, goroot, proxy=DEFAULT_MODULE_PROXY):
     # Do not inherit credentials, Go settings, compiler flags, or user Git config.
-    return dict(SETTINGS, PATH=f"{goroot / 'bin'}:/usr/bin:/bin", GOROOT=str(goroot),
+    return dict(SETTINGS, GOPROXY=proxy, PATH=f"{goroot / 'bin'}:/usr/bin:/bin", GOROOT=str(goroot),
                 HOME=str(root / "home"), GOPATH=str(root / "gopath"),
                 GOMODCACHE=str(root / "modules"), GOCACHE=str(root / "cache"),
                 TMPDIR=str(root / "tmp"))
@@ -184,7 +200,8 @@ def clean_source(git, source, revision, env):
         raise CheckError("The compiler source contains changed or extra files")
 
 
-def build(source, revision, work, output, go):
+def build(source, revision, work, output, go, module_proxy=DEFAULT_MODULE_PROXY):
+    module_proxy = module_source(module_proxy)
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise CheckError("The source revision must be a full Git commit ID")
     source, work, output, go = (p.resolve() for p in [source, work, output, go])
@@ -215,7 +232,7 @@ def build(source, revision, work, output, go):
         for directory in ["source", "home", "tmp", "modules", "cache", "gopath"]:
             (root / directory).mkdir(parents=True, mode=0o700)
         checkout = root / "source"
-        settings = environment(root, goroot)
+        settings = environment(root, goroot, module_proxy)
         command([git, "init", "-q"], checkout, settings)
         command([git, "-c", "protocol.file.allow=always", "fetch", "-q", "--depth=1", str(source), revision], checkout, settings)
         command([git, "-c", "core.autocrlf=false", "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", "FETCH_HEAD"], checkout, settings)
@@ -262,7 +279,7 @@ def build(source, revision, work, output, go):
               "go_version": GO_VERSION, "toolchain": toolchain,
               "toolchain_release": GO_RELEASE, "git_sha256": git_digest,
               "build_flags": BUILD_FLAGS + ["-o", "<artifact>", "./cmd/stego"],
-              "environment": SETTINGS, "isolated_source_trees_and_caches": 2,
+              "environment": dict(SETTINGS, GOPROXY=module_proxy), "isolated_source_trees_and_caches": 2,
               "build_module_proxy": "off", "telemetry_mode": "off", "modules": first["modules"],
               "version": first["version"], "artifact": {"name": artifact.name,
               "sha256": first["sha256"], "size": first["size"]}}
@@ -277,6 +294,8 @@ def main():
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--go", required=True, type=Path)
+    parser.add_argument("--module-proxy", default=DEFAULT_MODULE_PROXY,
+                        help="The module source: the public proxy (default) or the file URL of a local folder")
     args = parser.parse_args()
     if os.environ.get("CI") != "true" or platform.system() != "Linux" or platform.machine() != "x86_64":
         raise CheckError("This bounded build check requires Linux amd64 CI")
@@ -285,7 +304,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     os.umask(0o077)
-    build(args.source, args.revision, args.work, args.output, args.go)
+    build(args.source, args.revision, args.work, args.output, args.go, args.module_proxy)
     print("Both isolated compiler builds match. The artifact and checksum record are saved.")
 
 

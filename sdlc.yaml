@@ -123,6 +123,19 @@ checks:
       python3 -B scripts/run-python-tests.py --output ../python-tests.json
       python3 -B -c 'import json, sys; bad = [t["test"] for t in json.load(open(sys.argv[1]))["tests"] if t["result"] == "failed"]; print("\n".join(bad)); sys.exit(1 if bad else 0)' ../python-tests.json
     timeout: 10m
+  # ST-DIS-INV09-T alone (scripts/test_compiler_artifact.py IsolatedBuilds): it builds the compiler twice with the
+  # pinned Go SDK of the setup, which takes minutes, more than python-tests holds. The test skips unless
+  # STEGO_RUN_COMPILER_BUILDS=1, which only this check (and proof-run.yml's compiler-builds part) sets, so
+  # python-tests leaves it out. batch-test gives it a lane of its own, at the same time as the others. The same two
+  # builds take about two minutes on a runner (compiler-artifact.yml); the lane with the setup about five to seven.
+  - id: compiler-builds
+    run: |
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" python3 -B scripts/run-python-tests.py --test test_compiler_artifact.IsolatedBuilds --output ../compiler-builds.json
+      python3 -B -c 'import json, sys; tests = json.load(open(sys.argv[1]))["tests"]; bad = [t["test"] for t in tests if t["result"] != "passed"]; print("\n".join(bad)); sys.exit(1 if bad or not tests else 0)' ../compiler-builds.json
+    env: {GOWORK: 'off', STEGO_RUN_COMPILER_BUILDS: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    timeout: 15m
+    runs_in: batch
+    runs_in_reason: the two compiler builds take 13 to 16 minutes on the shared gateway, about two on a runner
   # The go test checks split the long packages by the names of their top-level tests, so each check runs in about
   # ten minutes on a runner of four CPUs and the batch test (.github/workflows/batch-test.yml) ends in 15 minutes. In
   # each package the checks that run the rest skip exactly the patterns of the others, so every top-level test runs in

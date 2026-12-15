@@ -66,6 +66,47 @@ class RunnerChecks(unittest.TestCase):
             for entry in document["tests"]:
                 self.assertIn(entry["result"], ("passed", "failed", "skipped"))
 
+    def test_selection(self):
+        with self.subTest("ST-ASR-DS01-T05 The Python runner runs only the tests it is given by name, and a name that does not load fails"):
+            with tempfile.TemporaryDirectory() as folder:
+                suite = Path(folder) / "suite"
+                suite.mkdir()
+                (suite / "test_fixture_chosen.py").write_text(SELECTED)
+                (suite / "test_fixture_other.py").write_text(SELECTED.replace("Chosen", "Other"))
+                output = Path(folder) / "results.json"
+                with contextlib.redirect_stderr(io.StringIO()):
+                    code = runner.main(["--start", str(suite), "--output", str(output),
+                                        "--test", "test_fixture_chosen.Chosen",
+                                        "--test", "test_fixture_chosen.Missing"])
+                for module in ("test_fixture_chosen", "test_fixture_other"):
+                    sys.modules.pop(module, None)
+                self.assertEqual(0, code)
+                document = json.loads(output.read_text())
+            results = {entry["test"]: entry["result"] for entry in document["tests"]}
+            self.assertEqual("passed", results.pop("test_fixture_chosen.Chosen.test_runs"))
+            self.assertEqual("passed", results.pop("test_fixture_chosen.Chosen.test_also_runs"))
+            # The name that does not load is a failed test; no test of the other file or class runs.
+            self.assertEqual(["failed"], list(results.values()), results)
+            self.assertTrue(all("Other" not in test for test in results), results)
+
+
+SELECTED = '''
+import unittest
+
+
+class Chosen(unittest.TestCase):
+    def test_runs(self):
+        pass
+
+    def test_also_runs(self):
+        pass
+
+
+class Left(unittest.TestCase):
+    def test_left_out(self):
+        pass
+'''
+
 
 if __name__ == "__main__":
     unittest.main()

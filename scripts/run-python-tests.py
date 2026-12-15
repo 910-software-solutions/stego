@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Run STEGO's Python suites and write each test's result as JSON for assure record.
 
-Usage: run-python-tests.py --output <file> [--start <folder>]
+Usage: run-python-tests.py --output <file> [--start <folder>] [--test <name>]...
 
 The runner finds every test_*.py file in the start folder (scripts by default), runs it with unittest, and
-writes one JSON document to the output file:
+writes one JSON document to the output file. With --test it runs only the tests of each name it is given, as
+unittest names them from the start folder (a module, a class or a method, such as
+test_compiler_artifact.IsolatedBuilds); a name that does not load is a failed test, never a pass:
 
   {"format": 1, "started": "<UTC time>", "finished": "<UTC time>",
    "tests": [{"test": "<unittest ID>", "name": "<own name>", "result": "passed|failed|skipped",
@@ -119,12 +121,19 @@ def main(argv):
     parser.add_argument("--output", required=True, help="the JSON file to write")
     parser.add_argument("--start", default=str(Path(__file__).resolve().parent),
                         help="the folder that holds the test_*.py files")
+    parser.add_argument("--test", action="append", default=[],
+                        help="run only the tests of this unittest name in the start folder (repeatable)")
     arguments = parser.parse_args(argv)
     sys.dont_write_bytecode = True
     start = os.path.abspath(arguments.start)
     results = Results()
     started = now()
-    for path in sorted(Path(start).glob("test_*.py")):
+    if arguments.test:
+        if start not in sys.path:
+            sys.path.insert(0, start)
+        for name in arguments.test:
+            unittest.defaultTestLoader.loadTestsFromName(name).run(results)
+    for path in [] if arguments.test else sorted(Path(start).glob("test_*.py")):
         suite = unittest.defaultTestLoader.discover(start, pattern=path.name, top_level_dir=start)
         suite.run(results)
     document = {"format": FORMAT, "started": started, "finished": now(), "tests": results.entries}

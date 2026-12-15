@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check artifact input rejection and process bounds without building Go code."""
+"""Check artifact input rejection and process bounds, and build the compiler twice with the pinned Go SDK."""
 
 import importlib.util
 import base64
@@ -263,6 +263,94 @@ class OnlyTheMainBranchSigningJobSigns(unittest.TestCase):
                 self.assertNotEqual(status, 0, changed)
             status, log, _ = self.guard("0" * 64, record)
             self.assertIn("The downloaded bytes differ from the checked build", log)
+
+
+def pinned_go():
+    """The pinned Go SDK that the setup of the checks puts beside the checkout, or the one a developer names."""
+    named = os.environ.get("STEGO_TEST_PINNED_GO")
+    go = Path(named) if named else Path(__file__).resolve().parents[2] / "pinned-sdk" / "go" / "bin" / "go"
+    return go.resolve() if go.is_file() else None
+
+
+class IsolatedBuilds(unittest.TestCase):
+    """Build the compiler twice from one commit on the workstation (ST-STD-LOCAL), as the CI job does.
+
+    The two builds take minutes, more than the Python suites' own step and check hold. So the test runs only where
+    STEGO_RUN_COMPILER_BUILDS=1: in the compiler-builds part of proof-run.yml and the compiler-builds check of
+    sdlc.yaml, each with a timeout of its own. Everywhere else it skips; the method's name carries no test record
+    ID, so the skip gives ST-DIS-INV09-T no outcome, and the outcome comes from that part.
+    """
+
+    def setUp(self):
+        if os.environ.get("STEGO_RUN_COMPILER_BUILDS") != "1":
+            self.skipTest("builds the compiler twice: runs only with STEGO_RUN_COMPILER_BUILDS=1 (the compiler-builds "
+                          "part of proof-run.yml and check of sdlc.yaml)")
+        self.go = pinned_go()
+        if self.go is None:
+            message = "no pinned Go SDK: run the setup of sdlc.yaml or set STEGO_TEST_PINNED_GO"
+            if os.environ.get("STEGO_REQUIRE_PINNED_GO") == "1":
+                self.fail(message)
+            self.skipTest(message)
+        temporary = tempfile.TemporaryDirectory(prefix="stego-artifact-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.git = shutil.which("git", path="/usr/bin:/bin")
+        repository = Path(__file__).resolve().parents[1]
+        self.revision = subprocess.run([self.git, "-C", str(repository), "rev-parse", "HEAD"], check=True,
+                                       stdout=subprocess.PIPE, text=True).stdout.strip()
+        # A clean copy of the commit: the build refuses a tree with changed or extra files.
+        self.source = self.root / "source"
+        for args in [["init", "-q", str(self.source)],
+                     ["-C", str(self.source), "fetch", "-q", "--depth=1", str(repository), self.revision],
+                     ["-C", str(self.source), "checkout", "-q", "--detach", "FETCH_HEAD"]]:
+            subprocess.run([self.git, *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        # The local module source is the download cache of the developer's module cache. go mod download fills it
+        # for the commit first; it reaches the network only for a module the cache does not hold yet.
+        settings = dict(os.environ, GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="")
+        cache = subprocess.run([str(self.go), "env", "GOMODCACHE"], cwd=self.source, env=settings, check=True,
+                               stdout=subprocess.PIPE, text=True).stdout.strip()
+        subprocess.run([str(self.go), "mod", "download"], cwd=self.source, env=settings, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=600)
+        self.proxy = "file://" + str((Path(cache) / "cache" / "download").resolve())
+        # The SDK inventory, the commit's source and the build records are checked as in CI.
+
+    def test_two_isolated_builds_agree_or_nothing_is_saved(self):
+        with self.subTest("ST-DIS-INV09-T A compiler artifact exists only when two isolated builds agree"):
+            # The module source is the public proxy or the file URL of a local folder, nothing else.
+            self.assertEqual(artifact.module_source(artifact.DEFAULT_MODULE_PROXY), "https://proxy.golang.org")
+            for refused in ["https://proxy.example.com", "file://relative", "file:///missing-folder",
+                            self.proxy + ",direct", self.proxy + "|off", "direct", "off"]:
+                with self.assertRaises(artifact.CheckError, msg=refused):
+                    artifact.module_source(refused)
+            output = self.root / "artifact"
+            artifact.build(self.source, self.revision, self.root / "work", output, self.go, self.proxy)
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["SHA256SUMS", "build.json", "stego-linux-amd64"])
+            report = json.loads((output / "build.json").read_text())
+            self.assertEqual(report["isolated_source_trees_and_caches"], 2)
+            self.assertEqual(report["environment"]["GOPROXY"], self.proxy)
+            self.assertEqual(report["artifact"]["sha256"], hashlib.sha256(
+                (output / "stego-linux-amd64").read_bytes()).hexdigest())
+            self.assertEqual(report["version"]["build"]["revision"], self.revision)
+            built = (output / "stego-linux-amd64").read_bytes()
+
+            # A planted difference: the second tree's build gives other bytes. Each go build gives the bytes just
+            # built above, and the second tree's one more byte; every other step runs as it is. Nothing is saved.
+            real = artifact.command
+
+            def planted(args, cwd, env, **keyword):
+                if Path(args[0]).name == "go" and args[1] == "build":
+                    binary = Path(args[args.index("-o") + 1])
+                    binary.write_bytes(built + (b"\0" if "second-with-a-different-path" in binary.parts else b""))
+                    binary.chmod(0o755)
+                    return b""
+                return real(args, cwd, env, **keyword)
+
+            output = self.root / "planted"
+            with patch.object(artifact, "command", planted):
+                with self.assertRaisesRegex(artifact.CheckError, "The isolated compiler builds do not match"):
+                    artifact.build(self.source, self.revision, self.root / "planted-work", output, self.go,
+                                   self.proxy)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
