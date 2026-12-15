@@ -1,14 +1,14 @@
 kind: archetype
 name: rpc-service
 language: go
-version: 1.335.0
+version: 1.336.0
 # The runtime library that every service of this archetype imports (ST-SUP-INV10). It is the module in
 # registry/runtime, released with the common registry by the tag registry/runtime/<version>; sum is the go.sum hash
 # of that folder at the version. A new runtime version moves it in a new archetype version.
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
-  version: v0.244.0
-  sum: h1:YjAptL5yjFZdbC68qzmcuWtJyUFse3H8il8I3sZsOR8=
+  version: v0.245.0
+  sum: h1:eI1IxxvV2sPFXS3oNNNTqr32aGx84OgV9KV3lsLBkRs=
 components:
   - postgres-adapter
   - domain-probe
