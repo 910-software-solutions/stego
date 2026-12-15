@@ -80,7 +80,8 @@ func (s receivedSpans) Export(_ context.Context, request *tracecollector.ExportT
 	return &tracecollector.ExportTraceServiceResponse{}, nil
 }
 
-// startReceiver starts the receiver and stops it when the test ends. Its env points a service at it.
+// startReceiver starts the receiver and stops it when the test ends. Its env points a service at it, with the sample
+// ratio 1, so the span of each request arrives.
 func startReceiver(t *testing.T) *receiver {
 	t.Helper()
 	// The certificate is the one that httptest makes for the loopback address.
@@ -96,17 +97,19 @@ func startReceiver(t *testing.T) *receiver {
 	tracecollector.RegisterTraceServiceServer(server, receivedSpans{r: r})
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	r.env = []string{"OTEL_EXPORTER_OTLP_ENDPOINT=https://" + listener.Addr().String(), "OTEL_EXPORTER_OTLP_CERTIFICATE=" + writeFile(t, "collector.pem", authority)}
+	r.env = []string{"OTEL_EXPORTER_OTLP_ENDPOINT=https://" + listener.Addr().String(), "OTEL_EXPORTER_OTLP_CERTIFICATE=" + writeFile(t, "collector.pem", authority),
+		"OTEL_TRACES_SAMPLER_ARG=1"}
 	return r
 }
 
-// TestFillDebugLog sends one create request to org-users, whose before_create fill writes with log.Printf and
-// slog.Info, and reads where the two lines go once the service stopped, so each signal is exported.
+// TestFillDebugLog sends one create request to the collection org-users, at /users of its entity User. Its
+// before_create fill writes with log.Printf and slog.Info. The test reads where the two lines go once the service
+// stopped, so each signal is exported.
 func TestFillDebugLog(t *testing.T) {
 	t.Run("ST-EXT-UC01-R06-T01 A fill's standard logger output reaches standard error only, and no signal", func(t *testing.T) {
 		collector := startReceiver(t)
 		s := startWith(t, os.Getenv("STEGO_TEST_SPICEDB"), collector.env...)
-		created := s.send(s.as("u1", "tenant-debug-log"), http.MethodPost, "/org-users", "", `{"email":"u1@example.com"}`)
+		created := s.send(s.as("u1", "tenant-debug-log"), http.MethodPost, "/users", "", `{"email":"u1@example.com"}`)
 		if created.status != http.StatusCreated {
 			t.Fatalf("the create gave %s, want 201", created)
 		}
