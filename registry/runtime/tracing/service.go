@@ -15,6 +15,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/910-software-solutions/stego/registry/runtime/probe"
 )
 
 // ServiceEvent permits fixed common events. It cannot carry user data or errors.
@@ -49,12 +51,52 @@ func (event ServiceEvent) description() (string, string, string, otellog.Severit
 	}
 }
 
+// probeEvent is the built-in observation of the probe runtime that is the service event (ST-SUP-RP12-LC21).
+func (event ServiceEvent) probeEvent() probe.ServiceEvent {
+	switch event {
+	case RuntimeStarted:
+		return probe.TelemetryStarted
+	case RuntimeStopped:
+		return probe.TelemetryStopped
+	case ServiceReady:
+		return probe.ServiceReady
+	case ServiceStopping:
+		return probe.ServiceStopping
+	case ServiceFailed:
+		return probe.ServiceFailed
+	case HTTPServerDiagnostic:
+		return probe.HTTPDiagnostic
+	}
+	return 0
+}
+
+// serviceProbe is what the service events go through once they are routed: the probe runtime of the process, or a
+// probe.Recorder in a test. Its Service sends one built-in observation and does not block.
+type serviceProbe interface {
+	Service(ctx context.Context, event probe.ServiceEvent)
+}
+
+// HeldLimit is the most service events that a routed runtime holds before RouteServiceEvents; one over it is dropped
+// and counted with the local drops.
+const HeldLimit = 16
+
+// heldEvent is a service event that a routed runtime holds, with the span context of its call.
+type heldEvent struct {
+	event ServiceEvent
+	span  trace.SpanContext
+}
+
 type serviceLogs struct {
 	mu        sync.Mutex
 	service   string
 	logger    otellog.Logger
 	local     *localLogs
 	lifecycle bool
+	// routed holds the service events until probe is set (NewRoutedTracingRuntime); probe is the probe runtime that
+	// RouteServiceEvents gave, which then takes each service event (ST-SUP-RC17-OC31).
+	routed bool
+	probe  serviceProbe
+	held   []heldEvent
 	// windows are the budgets of the WARN and ERROR access lines, and now their clock, under mu.
 	windows map[accessBudget]*accessWindow
 	now     func() time.Time
@@ -319,11 +361,74 @@ func (r *Runtime) LogServiceEvent(ctx context.Context, event ServiceEvent) bool 
 	return r.emitServiceEvent(ctx, event)
 }
 
+// Ready sends service.ready, when the process serves.
+func (r *Runtime) Ready(ctx context.Context) { r.LogServiceEvent(ctx, ServiceReady) }
+
+// Stopping sends service.stopping, when the process begins to stop.
+func (r *Runtime) Stopping(ctx context.Context) { r.LogServiceEvent(ctx, ServiceStopping) }
+
+// RouteServiceEvents sends each service event from now on only through the probe runtime p, as its built-in
+// observation: to its console sink on standard output in every setting of STEGO_PROBE_CONSOLE, and to OTLP when a
+// collector endpoint is set (ST-SUP-RC17-OC31, ST-SUP-RP12-LC22). The events that the runtime holds go first, in
+// order. Close then sends no telemetry.runtime.stopped of its own, as the Close of p sends it. A nil p, a second call
+// and a call after Close do nothing.
+func (r *Runtime) RouteServiceEvents(p *probe.Runtime) {
+	if p == nil {
+		return
+	}
+	r.routeServiceEvents(p)
+}
+
+func (r *Runtime) routeServiceEvents(p serviceProbe) {
+	r.service.mu.Lock()
+	defer r.service.mu.Unlock()
+	if r.closed.Load() || r.service.probe != nil {
+		return
+	}
+	r.service.probe = p
+	for _, held := range r.service.held {
+		p.Service(trace.ContextWithSpanContext(context.Background(), held.span), held.event.probeEvent())
+	}
+	r.service.held = nil
+}
+
+// stopServiceEvents ends the service events at Close; the caller holds service.mu. A runtime that the probe runtime
+// took sends nothing, as the probe runtime's Close sends telemetry.runtime.stopped. A routed runtime that no probe
+// runtime took writes what it holds, and each lifecycle runtime that the probe runtime did not take writes
+// telemetry.runtime.stopped, on its own path.
+func (r *Runtime) stopServiceEvents() {
+	if r.service.probe != nil {
+		return
+	}
+	r.service.routed = false
+	for _, held := range r.service.held {
+		r.emitServiceEvent(trace.ContextWithSpanContext(context.Background(), held.span), held.event)
+	}
+	r.service.held = nil
+	if r.service.lifecycle {
+		r.emitServiceEvent(context.Background(), RuntimeStopped)
+	}
+}
+
 // The caller holds service.mu. The record retains no context or application data.
 func (r *Runtime) emitServiceEvent(ctx context.Context, event ServiceEvent) bool {
 	name, message, severity, level := event.description()
 	if name == "" {
 		return false
+	}
+	if r.service.probe != nil {
+		r.service.probe.Service(ctx, event.probeEvent())
+		return true
+	}
+	if r.service.routed {
+		if len(r.service.held) >= HeldLimit {
+			if r.service.local != nil {
+				r.service.local.dropped.Add(1)
+			}
+			return true
+		}
+		r.service.held = append(r.service.held, heldEvent{event: event, span: trace.SpanContextFromContext(ctx)})
+		return true
 	}
 	now := time.Now()
 	local := localRecord{Time: now, Severity: severity, Service: r.service.service, Instance: r.instance, Event: name, Message: message}

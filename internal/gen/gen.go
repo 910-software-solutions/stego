@@ -184,6 +184,10 @@ type Context struct {
 	// Conventions from the archetype (layout, error handling, logging, etc.).
 	Conventions types.Convention
 
+	// RuntimeData is true when the compiler wires the runtime library into the service: its NewService starts the
+	// probe runtime and takes the telemetry runtime of the process (ST-SUP-RC20-OC39, ST-SUP-RC17-OC31).
+	RuntimeData bool
+
 	// Entities defined in the service declaration.
 	Entities []types.Entity
 
@@ -1335,6 +1339,13 @@ type Wiring struct {
 	// The assembler uses this logger for HTTP server diagnostics. Only one
 	// component can provide it. The constructor is consumed when HTTP routes exist.
 	HTTPErrorLogger *int
+
+	// ServiceEvents selects the constructor whose value sends the service
+	// events of the process: Ready(context.Context) and
+	// Stopping(context.Context). The assembler calls Ready once the HTTP
+	// server listens and Stopping when the process is told to stop
+	// (ST-SUP-RC17-OC31). Only one component can provide it.
+	ServiceEvents *int
 
 	// DatabaseOpener selects a generated function with signature
 	// func(string) (*sql.DB, error). The argument is the resolved database URL.

@@ -22,6 +22,7 @@ func validateConstructorMetadata(wirings []ComponentWiring) error {
 	primarySeen := false
 	primaryName := ""
 	loggerSeen, loggerName := false, ""
+	eventsSeen, eventsName := false, ""
 	for _, component := range wirings {
 		w := component.Wiring
 		if w == nil {
@@ -41,6 +42,15 @@ func validateConstructorMetadata(wirings []ComponentWiring) error {
 				return fmt.Errorf("components %q and %q both declare an HTTP error logger", loggerName, component.Name)
 			}
 			loggerSeen, loggerName = true, component.Name
+		}
+		if w.ServiceEvents != nil {
+			if err := check(*w.ServiceEvents, "service events"); err != nil {
+				return err
+			}
+			if eventsSeen {
+				return fmt.Errorf("components %q and %q both declare the service events", eventsName, component.Name)
+			}
+			eventsSeen, eventsName = true, component.Name
 		}
 		for _, index := range constructorMetadataIndexes(w.ConstructorResources) {
 			if err := check(index, "resource"); err != nil {

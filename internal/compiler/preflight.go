@@ -173,6 +173,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 		}
 		ctx := gen.Context{
 			Conventions:     conventions,
+			RuntimeData:     runtimeData,
 			Entities:        componentEntities,
 			Collections:     componentCollections,
 			SchemaChanges:   schemaChanges,

@@ -1,10 +1,15 @@
 package compiler
 
-import "fmt"
+import (
+	"bytes"
+	"fmt"
+
+	"github.com/910-software-solutions/stego/internal/generator/httpapplication"
+)
 
 var httpLifecycleImports = []string{"context", "errors", "net", "net/http", "sync", "sync/atomic", "os/signal", "syscall", "time"}
 
-const httpLifecycleSource = `
+var httpLifecycleSource = `
 
 // stegoHTTPServer sets limits for the generated request-response API.
 func stegoHTTPServer(handler http.Handler) *http.Server {
@@ -12,7 +17,7 @@ func stegoHTTPServer(handler http.Handler) *http.Server {
 }
 
 func stegoHTTPServerWithErrorLog(handler http.Handler, errorLog *log.Logger) *http.Server {
- if errorLog==nil {errorLog=stegoNewHTTPErrorLog(os.Stderr)}
+ if errorLog==nil {errorLog=` + httpapplication.ServerErrorLog("") + `}
 	return &http.Server{
 		Handler: handler,
         ErrorLog: errorLog,
@@ -92,9 +97,31 @@ func httpServerExpression(input AssemblerInput, renames map[int][]constructorRen
 				break
 			}
 		}
-		return fmt.Sprintf("stegoHTTPServerWithErrorLog(%s, %s.HTTPErrorLog())", handler, name)
+		return fmt.Sprintf("stegoHTTPServerWithErrorLog(%s, %s)", handler, httpapplication.ServerErrorLog(name))
 	}
 	return fmt.Sprintf("stegoHTTPServer(%s)", handler)
+}
+
+// writeServiceEvents writes the service events of the process once the HTTP server listens, when a component sends
+// them (gen.Wiring.ServiceEvents): service.ready now, and service.stopping when the process is told to stop, before
+// the server drains (ST-SUP-RC17-OC31).
+func writeServiceEvents(buf *bytes.Buffer, input AssemblerInput, renames map[int][]constructorRename) {
+	for i, component := range input.Wirings {
+		if component.Wiring == nil || component.Wiring.ServiceEvents == nil {
+			continue
+		}
+		index := *component.Wiring.ServiceEvents
+		name := rawConstructorVarName(component.Wiring.Constructors[index])
+		for _, rename := range renames[i] {
+			if rename.ConstructorIndex == index {
+				name = rename.FinalVar
+				break
+			}
+		}
+		fmt.Fprintf(buf, "\t%s.Ready(ctx)\n", name)
+		fmt.Fprintf(buf, "\tcontext.AfterFunc(ctx, func() { %s.Stopping(context.WithoutCancel(ctx)) })\n", name)
+		return
+	}
 }
 
 // startStagesSource times the stages of the start of a process with an HTTP server: main marks each stage when it

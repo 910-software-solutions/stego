@@ -30,9 +30,9 @@ func TestControllerCleanupWorkTelemetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer output.Close()
-			saved := os.Stderr
-			os.Stderr = output
-			defer func() { os.Stderr = saved }()
+			saved := os.Stdout
+			os.Stdout = output
+			defer func() { os.Stdout = saved }()
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -112,9 +112,9 @@ func TestPendingResultTelemetryPreservesFailurePriority(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer output.Close()
-		saved := os.Stderr
-		os.Stderr = output
-		defer func() { os.Stderr = saved }()
+		saved := os.Stdout
+		os.Stdout = output
+		defer func() { os.Stdout = saved }()
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 		ctx, closeTelemetry, err := startControllerTelemetry(context.Background())
 		if err != nil {
@@ -162,9 +162,9 @@ func TestMonitorOwnsSetupAndCleanupTelemetry(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer output.Close()
-				saved := os.Stderr
-				os.Stderr = output
-				defer func() { os.Stderr = saved }()
+				saved := os.Stdout
+				os.Stdout = output
+				defer func() { os.Stdout = saved }()
 				t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 				failure := new(privateProcessError)
 				cleaned := false
@@ -311,9 +311,9 @@ func TestSweepOwnsCommonTelemetryAndPreservesRetryPolicy(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer output.Close()
-				saved := os.Stderr
-				os.Stderr = output
-				defer func() { os.Stderr = saved }()
+				saved := os.Stdout
+				os.Stdout = output
+				defer func() { os.Stdout = saved }()
 				t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()

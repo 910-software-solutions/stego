@@ -70,6 +70,18 @@ type Runtime struct {
 // service, which the telemetry names when OTEL_SERVICE_NAME has no value; the otel-tracing component passes it
 // from the declaration, because it varies with the declaration (ST-STD-RUNTIME-R05).
 func NewTracingRuntime(service string, pools ...*sql.DB) (*Runtime, error) {
+	return newTracingRuntime(service, false, pools...)
+}
+
+// NewRoutedTracingRuntime is NewTracingRuntime for a process whose service runtime starts the probe runtime
+// (ST-SUP-RP12): it holds its service events, telemetry.runtime.started first, until RouteServiceEvents gives it the
+// probe runtime, and then sends each of them only through the probe runtime (ST-SUP-RC17-OC31). The otel-tracing
+// component emits it for a service on the runtime data path, whose NewService routes the events.
+func NewRoutedTracingRuntime(service string, pools ...*sql.DB) (*Runtime, error) {
+	return newTracingRuntime(service, true, pools...)
+}
+
+func newTracingRuntime(service string, routed bool, pools ...*sql.DB) (*Runtime, error) {
 	if len(pools) > 1 {
 		return nil, errors.New("telemetry accepts one process database pool")
 	}
@@ -84,14 +96,16 @@ func NewTracingRuntime(service string, pools ...*sql.DB) (*Runtime, error) {
 		}
 	}
 	runtime.service.lifecycle = true
+	runtime.service.routed = routed
 	runtime.LogServiceEvent(context.Background(), RuntimeStarted)
 	return runtime, nil
 }
 
 // NewRuntime gives a runtime of the service with the declared name service, which the telemetry names when
 // OTEL_SERVICE_NAME has no value. A name that is empty, longer than 128 bytes or holds a byte other than a letter,
-// a digit, '.', '_' or '-' is refused.
-func NewRuntime(service string) (*Runtime, error) { return newRuntime(service, os.Stderr) }
+// a digit, '.', '_' or '-' is refused. Its local lines go to standard output, and it writes nothing of its own to
+// standard error, which stays the debug hatch of the fills (ST-SUP-RC17-OC32, ST-EXT-UC01-R06).
+func NewRuntime(service string) (*Runtime, error) { return newRuntime(service, os.Stdout) }
 func newRuntime(declared string, localOutput io.Writer) (*Runtime, error) {
 	if !validServiceName(declared) {
 		return nil, errors.New("invalid declared telemetry service name")
@@ -204,9 +218,7 @@ func (r *Runtime) Close() {
 		r.service.mu.Lock()
 		r.closed.Store(true)
 		r.closeAccessWindows(true)
-		if r.service.lifecycle {
-			r.emitServiceEvent(context.Background(), RuntimeStopped)
-		}
+		r.stopServiceEvents()
 		r.service.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), ShutdownTimeout)
 		defer cancel()

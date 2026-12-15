@@ -1537,6 +1537,7 @@ func writeServerStart(buf *bytes.Buffer, input AssemblerInput, wiringRenames map
 	buf.WriteString("\tslog.InfoContext(ctx, \"the server listens\", \"event.name\", \"service.listening\", \"server\", \"http\", \"address\", listener.Addr().String())\n")
 	// The duration of each stage of the start, once the server listens (startStagesSource).
 	buf.WriteString("\tstegoLogStartStages(ctx)\n")
+	writeServiceEvents(buf, input, wiringRenames)
 	if hasBackgroundTasks(input) {
 		buf.WriteString("\tdefer listener.Close()\n")
 		writeBackgroundStart(buf, input, wiringRenames, handlerExpr)

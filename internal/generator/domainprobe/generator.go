@@ -516,6 +516,10 @@ func mixedCase(name string) string {
 	return b.String()
 }
 
+// BindFunc is the name of the generated function that binds the probe of the slot binding emitter, such as
+// BindOrgUsersBeforeCreate for org-users.before_create, which the slot's component calls (ST-SUP-RC34-OC04).
+func BindFunc(emitter string) string { return "Bind" + mixedCase(emitter) }
+
 // lowerMixedCase is mixedCase with a lower first letter, for a parameter.
 func lowerMixedCase(name string) string {
 	s := mixedCase(name)

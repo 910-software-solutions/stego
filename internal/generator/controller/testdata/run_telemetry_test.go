@@ -118,9 +118,9 @@ func TestRunOwnsLogsMetricsAndIndependentTraces(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer output.Close()
-				saved := os.Stderr
-				os.Stderr = output
-				defer func() { os.Stderr = saved }()
+				saved := os.Stdout
+				os.Stdout = output
+				defer func() { os.Stdout = saved }()
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()
 				release := make(chan struct{})

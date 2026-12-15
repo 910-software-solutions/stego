@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// helperTelemetryCapture redirects stderr to a temporary file so local JSON
-// log records can be inspected. The test process restores stderr on cleanup.
+// helperTelemetryCapture redirects stdout to a temporary file so local JSON
+// log records can be inspected. The test process restores stdout on cleanup.
 type helperTelemetryCapture struct{ output *os.File }
 
 func newHelperTelemetryCapture(t *testing.T) *helperTelemetryCapture {
@@ -23,10 +23,10 @@ func newHelperTelemetryCapture(t *testing.T) *helperTelemetryCapture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := os.Stderr
-	os.Stderr = output
+	saved := os.Stdout
+	os.Stdout = output
 	t.Cleanup(func() {
-		os.Stderr = saved
+		os.Stdout = saved
 		output.Close()
 	})
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")

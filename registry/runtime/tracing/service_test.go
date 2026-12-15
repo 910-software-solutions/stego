@@ -26,6 +26,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/logline"
 	rtotel "github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/probe"
 )
 
 func TestServiceLogsLocalAndOTLP(t *testing.T) {
@@ -915,4 +916,70 @@ func TestAccessLineHostileInput(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestRoutedServiceEvents(t *testing.T) {
+	t.Run("ST-SUP-RC17-OC31-T02 A routed runtime sends its service events only through the probe runtime and writes none itself", testRoutedServiceEvents)
+}
+
+func testRoutedServiceEvents(t *testing.T) {
+	traceEnvironment(t)
+	names := func(r *probe.Recorder) []string {
+		var out []string
+		for _, e := range r.All() {
+			out = append(out, e.Name)
+		}
+		return out
+	}
+	// A routed runtime holds telemetry.runtime.started until the probe runtime takes its events, then sends each
+	// event, the diagnostic of the HTTP server too, only through it, and its Close sends no event of its own.
+	var output bytes.Buffer
+	runtime, err := newRuntime(testService, formOf(&output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.service.lifecycle, runtime.service.routed = true, true
+	traceID, _ := trace.TraceIDFromHex("11111111111111111111111111111111")
+	spanID, _ := trace.SpanIDFromHex("2222222222222222")
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID}))
+	runtime.LogServiceEvent(ctx, RuntimeStarted)
+	recorder := probe.NewRecorder(nil)
+	if len(recorder.All()) != 0 {
+		t.Fatal("the recorder holds an event before the route")
+	}
+	runtime.routeServiceEvents(recorder)
+	runtime.routeServiceEvents(probe.NewRecorder(nil))
+	runtime.Ready(context.Background())
+	runtime.HTTPErrorLog().Print("private-http-fault")
+	runtime.Stopping(context.Background())
+	runtime.Close()
+	runtime.Ready(context.Background())
+	want := []string{"telemetry.runtime.started", "service.ready", "http.server.diagnostic", "service.stopping"}
+	if got := names(recorder); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the probe runtime got %v, not %v", got, want)
+	}
+	if started := recorder.Emissions("telemetry.runtime.started")[0]; started.TraceID != traceID.String() || started.SpanID != spanID.String() {
+		t.Fatalf("the held event lost its span context: %+v", started)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("the routed runtime wrote lines of its own:\n%s", output.String())
+	}
+	// A routed runtime that no probe runtime took writes what it holds and telemetry.runtime.stopped on its own path
+	// at Close, so no event is lost.
+	output.Reset()
+	runtime, err = newRuntime(testService, formOf(&output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.service.lifecycle, runtime.service.routed = true, true
+	runtime.LogServiceEvent(context.Background(), RuntimeStarted)
+	if output.Len() != 0 {
+		t.Fatal("the routed runtime wrote an event before Close")
+	}
+	runtime.Close()
+	runtime.RouteServiceEvents(nil)
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"event.name":"telemetry.runtime.started"`) || !strings.Contains(lines[1], `"event.name":"telemetry.runtime.stopped"`) {
+		t.Fatalf("the runtime that no probe took did not write its held event and its stop:\n%s", output.String())
+	}
 }

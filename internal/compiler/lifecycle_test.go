@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
 
@@ -27,6 +28,40 @@ var httpTLSTests []byte
 
 //go:embed testdata/start_stages_test.go
 var startStagesTests []byte
+
+//go:embed testdata/http_diagnostic_probe_test.go
+var httpDiagnosticProbeTests []byte
+
+// probeStartSource is the component of the probe service of TestGeneratedServiceProbe: it starts the probe runtime
+// on a telemetry runtime of the runtime library and routes the service events of the HTTP telemetry through it, as the
+// NewService of the runtime data path does (ST-SUP-RC17-OC31).
+const probeStartSource = `package probestart
+
+import (
+	"context"
+
+	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	stegotracing "github.com/910-software-solutions/stego/registry/runtime/tracing"
+)
+
+type Probes struct{ runtime *probe.Runtime }
+
+func Route(telemetry *stegotracing.Runtime) (*Probes, error) {
+	t, err := otel.New("records", probe.SpanNames()...)
+	if err != nil {
+		return nil, err
+	}
+	p, err := probe.Start(t, nil)
+	if err != nil {
+		return nil, err
+	}
+	telemetry.RouteServiceEvents(p)
+	return &Probes{runtime: p}, nil
+}
+
+func (p *Probes) Close() { _ = p.runtime.Close(context.Background()) }
+`
 
 func TestGeneratedHTTPLifecycle(t *testing.T) {
 	t.Parallel()
@@ -243,5 +278,90 @@ func TestWiringReferencesUseGoSyntax(t *testing.T) {
 		if got := replaceIdentRef(test.source, "handler", "handler2"); got != test.want {
 			t.Errorf("rename = %s, want %s", got, test.want)
 		}
+	}
+}
+
+// TestGeneratedServiceProbe builds the emitted main of a service on the runtime data path with the otel-tracing
+// component, whose service events go through the probe runtime, and a route that panics, and runs the checks of
+// testdata/http_diagnostic_probe_test.go on its process: the service events and the server diagnostic are on standard
+// output, and on OTLP with a collector, and standard error holds no line of the runtime.
+func TestGeneratedServiceProbe(t *testing.T) {
+	t.Parallel()
+	tracingFiles, tracingWiring, err := new(oteltracing.Generator).Generate(gen.Context{OutputNamespace: "tracing", ServiceName: "records", RuntimeData: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Assemble(AssemblerInput{
+		ModuleName: "example.com/probe-service", GoVersion: "1.26.12",
+		Wirings: []ComponentWiring{
+			{Name: "otel-tracing", Wiring: tracingWiring},
+			{Name: "probes", Wiring: &gen.Wiring{
+				Imports:                 []string{"probestart"},
+				Constructors:            []string{"probestart.Route(tracingRuntime)"},
+				ConstructorDeps:         map[int][]string{0: {"tracingRuntime"}},
+				ConstructorReturnsError: map[int]bool{0: true},
+				ConstructorDeferCalls:   map[int]string{0: "Close()"},
+			}},
+			{Name: "api", Wiring: &gen.Wiring{
+				Routes: []string{`mux.HandleFunc("/panic", func(http.ResponseWriter, *http.Request) { panic("private-http-fault") })`, `mux.Handle("/", http.NotFoundHandler())`},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(project, name)), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, name), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range append(files, tracingFiles...) {
+		if file.Path == "go.mod" {
+			runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "registry", "runtime"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			module := string(file.Bytes()) + "\nrequire github.com/910-software-solutions/stego/registry/runtime v0.0.0\n" +
+				"replace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n"
+			write(file.Path, []byte(module))
+			continue
+		}
+		write(file.Path, file.Bytes())
+	}
+	write("probestart/probestart.go", []byte(probeStartSource))
+	write("probe_test.go", httpDiagnosticProbeTests)
+	form, err := os.ReadFile(filepath.Join("..", "..", "registry", "runtime", "internal", "logline", "logline.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form = bytes.Replace(form, []byte("\npackage logline\n"), []byte("\npackage main\n"), 1)
+	form = bytes.Replace(form, []byte("\nfunc Check(line []byte) error {"), []byte("\nfunc CheckLine(line []byte) error {"), 1)
+	write("logline_test.go", form)
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = project
+	tidy.Env = localtest.GoEnv("GOFLAGS=-mod=mod")
+	if output, err := tidy.CombinedOutput(); err != nil {
+		t.Fatalf("go mod tidy: %v\n%s", err, output)
+	}
+	localtest.CheckSums(t, project)
+	command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=3m", "-count=1", "-run", "^TestProbeServiceEvents$", "-v", ".")
+	command.Dir = project
+	command.Env = localtest.GoEnv()
+	output, runErr := command.CombinedOutput()
+	for _, name := range []string{
+		"ST-SUP-RC17-OC31-T01 The service events of the emitted runtime are always on standard output, and on OTLP with a collector",
+		"ST-SUP-RC17-OC32-T01 The emitted runtime writes nothing of its own to standard error",
+		"ST-SUP-RC10-OC34-T01 A server diagnostic is one built-in event on standard output and nothing on standard error",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(string(output), "--- PASS: TestProbeServiceEvents/"+strings.ReplaceAll(name, " ", "_")+" ") {
+				t.Fatalf("the check did not run and pass (go test: %v):\n%s", runErr, output)
+			}
+		})
 	}
 }
