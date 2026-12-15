@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 )
 
@@ -23,7 +22,7 @@ func TestManifest(t *testing.T) {
 		if err := db.QueryRowContext(ctx, "SELECT current_schema(), pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'idempotency_keys'::regclass").Scan(&schema, &owner); err != nil {
 			t.Fatal(err)
 		}
-		const runtimeRole = "idem_test_runtime"
+		runtimeRole := testRuntimeRole
 		// The grants of the runtime role give it the key table, after the migration (ST-SUP-RP14-LC03).
 		if _, err := db.ExecContext(ctx, "GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO "+runtimeRole); err != nil {
 			t.Fatal(err)
@@ -136,7 +135,7 @@ func TestManifest(t *testing.T) {
 			}
 		}
 		t.Cleanup(func() { _, _ = admin.ExecContext(context.Background(), "DROP SCHEMA "+earlier+" CASCADE") })
-		cfg, err := pgx.ParseConfig(pgtest.DSN(t))
+		cfg, err := pgx.ParseConfig(testURL(t, admin))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +188,7 @@ func TestAttemptsDecayColumn(t *testing.T) {
 		if checks != 5 || at.Valid || failures.Valid {
 			t.Fatalf("the migration left the count %d, the time %v and the failures %v, want 5, no time and no failures", checks, at, failures)
 		}
-		const runtimeRole = "idem_test_runtime"
+		runtimeRole := testRuntimeRole
 		if _, err := db.ExecContext(ctx, "GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO "+runtimeRole); err != nil {
 			t.Fatal(err)
 		}

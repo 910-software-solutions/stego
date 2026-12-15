@@ -32,7 +32,7 @@ func TestEncoding(t *testing.T) {
 		if _, err := admin.Exec("CREATE DATABASE " + name + " ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _, _ = admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+		t.Cleanup(func() { pgtest.DropDatabase(t, admin, name) })
 		u, err := url.Parse(server)
 		if err != nil {
 			t.Fatal(err)
