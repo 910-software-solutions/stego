@@ -14,7 +14,8 @@ import (
 const Service = "user-management"
 
 // NewTracingRuntime gives the telemetry runtime of the service, which observes the process database pool when it is
-// given one. The compiler wires it into the process.
+// given one. The compiler wires it into the process. It holds its service events until the runtime of the
+// service routes them through its probe runtime.
 func NewTracingRuntime(pools ...*sql.DB) (*stegotracing.Runtime, error) {
-	return stegotracing.NewTracingRuntime(Service, pools...)
+	return stegotracing.NewRoutedTracingRuntime(Service, pools...)
 }

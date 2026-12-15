@@ -110,6 +110,57 @@ func slotHalt(status int) (idempotency.Response, error) {
 // halted tells whether a before slot halted the command of result with no write, also in a replay.
 func halted(result command.Result) bool { return result.Response.Header.Get(haltHeader) != "" }
 
+// slotProbeCalls are the probe calls of the before slot fills of one write: each fill gets the probe of its slot
+// binding in its context, bound to the call's span context, tenant, principal and binding name (ST-SUP-RC20-OC36),
+// and the calls end with the outcome of the command once Run returns.
+type slotProbeCalls struct {
+	calls []*probe.Call
+	bound map[string]bool
+}
+
+// slotProbeBinder is the generated Bind function of one slot binding of the domain probes.
+type slotProbeBinder = func(ctx context.Context, probes interface {
+	Bind(ctx context.Context, tenant, principal, operation string) *probe.Call
+}, tenant, principal string) (context.Context, *probe.Call)
+
+// bind gives the context that the fill of the slot binding gets, which holds its bound probe. A binding that is bound
+// again begins a new attempt of the command, so the calls of the attempt before end rolled back. With no probe
+// runtime the context stays as it is.
+func (s *slotProbeCalls) bind(ctx context.Context, probes command.Probes, b command.Bound, binding string, bind slotProbeBinder) (context.Context, *probe.Call) {
+	if probes == nil {
+		return ctx, nil
+	}
+	if s.bound[binding] {
+		s.end(false)
+	}
+	if s.bound == nil {
+		s.bound = map[string]bool{}
+	}
+	s.bound[binding] = true
+	ctx, call := bind(ctx, probes, b.Tenant.ID(), b.Principal.Subject().String())
+	s.calls = append(s.calls, call)
+	return ctx, call
+}
+
+// returned marks the fill of call as returned: an emission after it is dropped and counted.
+func returned(call *probe.Call) {
+	if call != nil {
+		call.Returned()
+	}
+}
+
+// end ends each call with the outcome of the command: committed, or rolled back.
+func (s *slotProbeCalls) end(committed bool) {
+	for _, call := range s.calls {
+		if committed {
+			call.Commit()
+		} else {
+			call.Rollback()
+		}
+	}
+	s.calls, s.bound = nil, nil
+}
+
 // afterSlotFailures counts the after slots that failed after their command committed.
 var afterSlotFailures atomic.Int64
 

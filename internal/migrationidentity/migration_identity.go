@@ -148,6 +148,12 @@ var partsClassifiedFor = map[string]string{
 	// runtime imports tracing, and the package service and the migration job don't, so Parts and WorkerParts are
 	// those of v0.248.0.
 	"v0.249.0": "h1:AnjdV/scf4CI5uO/qXh0DjAon4RYIq3Ia2+zWcfqC9A=",
+	// v0.250.0 is v0.249.0 with the telemetry runtime (package tracing) writing its local lines to standard output,
+	// not standard error (ST-SUP-RC17-OC32), and with NewRoutedTracingRuntime, RouteServiceEvents, Ready and Stopping,
+	// which send its service events only through the probe runtime (ST-SUP-RC17-OC31). The package tracing imports
+	// the package probe now. Additions only (apidiff compatible). The package service and the migration job import no
+	// tracing, so Parts and WorkerParts are those of v0.249.0.
+	"v0.250.0": "h1:oTyIlKEpiIjKpWoHeOq+gmV/cjN549DpXA6lhbf4JJ8=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

@@ -212,6 +212,9 @@ type env struct {
 	mu           sync.Mutex
 	orderGate    func(*slots.BeforeCreateRequest) *slots.SlotResult
 	customerGate func(*slots.ValidateRequest) *slots.SlotResult
+	// orderGateContext is the decision of the gate fill of orders.before_create that reads the context the handler
+	// passes the fill: nil, or a nil result, gives the decision to orderGate.
+	orderGateContext func(context.Context, *slots.BeforeCreateRequest) *slots.SlotResult
 	// settingGate is the decision of the gate fill of folder-settings.validate.
 	settingGate func(*slots.ValidateRequest) *slots.SlotResult
 	// todoPatchGate is the decision of the gate fill of todos.before_patch: nil, or a nil result, accepts. todoPatches
@@ -654,10 +657,15 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 // orderGate is the fill of the short-circuit chain of orders.before_create.
 type orderGate struct{ e *env }
 
-func (g orderGate) Evaluate(_ context.Context, req *slots.BeforeCreateRequest) (*slots.SlotResult, error) {
+func (g orderGate) Evaluate(ctx context.Context, req *slots.BeforeCreateRequest) (*slots.SlotResult, error) {
 	g.e.mu.Lock()
-	decide := g.e.orderGate
+	decide, decideContext := g.e.orderGate, g.e.orderGateContext
 	g.e.mu.Unlock()
+	if decideContext != nil {
+		if result := decideContext(ctx, req); result != nil {
+			return result, nil
+		}
+	}
 	if decide != nil {
 		if result := decide(req); result != nil {
 			return result, nil

@@ -7,7 +7,7 @@
     "id": "system:user-management",
     "name": "user-management",
     "archetype": "rest-crud",
-    "archetype_version": "3.341.0",
+    "archetype_version": "3.342.0",
     "language": "go",
     "base_path": "/api/user-mgmt/v1",
     "source": {
@@ -172,7 +172,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "architecture.layer"
         }
       }
@@ -301,7 +301,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "architecture.layer"
         }
       }
@@ -494,7 +494,7 @@
     {
       "id": "component:otel-tracing",
       "name": "otel-tracing",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "stage": "ga",
       "layer": "outside call",
       "flow_part": "Exports a trace span of each request to the OpenTelemetry collector.",
@@ -512,7 +512,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "architecture"
         }
       }
@@ -603,7 +603,7 @@
     {
       "id": "component:rest-api",
       "name": "rest-api",
-      "version": "4.52.0",
+      "version": "4.53.0",
       "stage": "ga",
       "layer": "handler",
       "flow_part": "Decodes the request of a collection operation and calls its command or query.",
@@ -702,7 +702,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "architecture"
         }
       }
@@ -869,7 +869,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "requires"
         }
       }
@@ -999,7 +999,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "provides"
         }
       }
@@ -1015,7 +1015,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "provides"
         }
       }
@@ -1051,7 +1051,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "requires"
         }
       }
@@ -1083,7 +1083,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "provides"
         }
       }
@@ -1099,7 +1099,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.341.0",
+          "version": "3.342.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1113,7 +1113,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.341.0",
+          "version": "3.342.0",
           "field": "bindings.durable-outbox"
         }
       }
@@ -1127,7 +1127,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.341.0",
+          "version": "3.342.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1150,7 +1150,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.341.0",
+          "version": "3.342.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1768,7 +1768,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -1912,7 +1912,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2056,7 +2056,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2159,7 +2159,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2244,7 +2244,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2361,7 +2361,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2465,7 +2465,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2662,7 +2662,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2806,7 +2806,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -2920,7 +2920,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3016,7 +3016,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3168,7 +3168,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3282,7 +3282,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3367,7 +3367,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3473,7 +3473,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3577,7 +3577,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3763,7 +3763,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -3907,7 +3907,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "architecture"
             }
           }
@@ -4295,7 +4295,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "environment"
         }
       }
@@ -4314,7 +4314,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "environment"
         }
       }
@@ -4332,7 +4332,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.52.0",
+          "version": "4.53.0",
           "field": "environment"
         }
       }
@@ -4478,7 +4478,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4496,7 +4496,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4514,7 +4514,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4532,7 +4532,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4550,7 +4550,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4568,7 +4568,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4586,7 +4586,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4604,7 +4604,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4622,7 +4622,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4640,7 +4640,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4658,7 +4658,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4676,7 +4676,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4694,7 +4694,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4712,7 +4712,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4730,7 +4730,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4748,7 +4748,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4766,7 +4766,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4784,7 +4784,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4802,7 +4802,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4820,7 +4820,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4838,7 +4838,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4856,7 +4856,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4874,7 +4874,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4892,7 +4892,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4910,7 +4910,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4928,7 +4928,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4946,7 +4946,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4964,7 +4964,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -4982,7 +4982,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5001,7 +5001,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5020,7 +5020,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5038,7 +5038,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5056,7 +5056,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5074,7 +5074,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5092,7 +5092,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5110,7 +5110,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5128,7 +5128,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5219,7 +5219,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5237,7 +5237,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5256,7 +5256,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5275,7 +5275,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5294,7 +5294,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5313,7 +5313,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5331,7 +5331,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -5350,7 +5350,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -6625,7 +6625,7 @@
         "registry": {
           "part": "component",
           "name": "otel-tracing",
-          "version": "2.0.0",
+          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -8415,7 +8415,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8430,7 +8430,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8445,7 +8445,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8460,7 +8460,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8475,7 +8475,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8490,7 +8490,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8505,7 +8505,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8520,7 +8520,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8535,7 +8535,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8550,7 +8550,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8565,7 +8565,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.52.0",
+              "version": "4.53.0",
               "field": "environment"
             }
           }
@@ -8925,7 +8925,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -8940,7 +8940,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -8955,7 +8955,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -8970,7 +8970,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -8985,7 +8985,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9000,7 +9000,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9015,7 +9015,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9030,7 +9030,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9045,7 +9045,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9060,7 +9060,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9075,7 +9075,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9090,7 +9090,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9105,7 +9105,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9120,7 +9120,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9135,7 +9135,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9150,7 +9150,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9165,7 +9165,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9180,7 +9180,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9195,7 +9195,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9210,7 +9210,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9225,7 +9225,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9240,7 +9240,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9255,7 +9255,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9270,7 +9270,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9285,7 +9285,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9300,7 +9300,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9315,7 +9315,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9330,7 +9330,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9345,7 +9345,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9360,7 +9360,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9375,7 +9375,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9390,7 +9390,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9405,7 +9405,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9420,7 +9420,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9435,7 +9435,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9450,7 +9450,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9465,7 +9465,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9480,7 +9480,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9495,7 +9495,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9510,7 +9510,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9525,7 +9525,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9540,7 +9540,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9555,7 +9555,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9570,7 +9570,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9585,7 +9585,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9600,7 +9600,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9615,7 +9615,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9630,7 +9630,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9645,7 +9645,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9660,7 +9660,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9675,7 +9675,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9690,7 +9690,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9705,7 +9705,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9720,7 +9720,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9735,7 +9735,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9750,7 +9750,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9765,7 +9765,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9780,7 +9780,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9795,7 +9795,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9810,7 +9810,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9825,7 +9825,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9840,7 +9840,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9855,7 +9855,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9870,7 +9870,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9885,7 +9885,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9900,7 +9900,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9915,7 +9915,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9930,7 +9930,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9945,7 +9945,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9960,7 +9960,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9975,7 +9975,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -9990,7 +9990,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10005,7 +10005,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10020,7 +10020,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10035,7 +10035,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10050,7 +10050,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10065,7 +10065,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10080,7 +10080,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10095,7 +10095,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10110,7 +10110,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10125,7 +10125,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10140,7 +10140,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10155,7 +10155,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10170,7 +10170,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10185,7 +10185,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10200,7 +10200,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10215,7 +10215,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10230,7 +10230,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10245,7 +10245,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10260,7 +10260,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10275,7 +10275,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10290,7 +10290,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10305,7 +10305,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10320,7 +10320,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10335,7 +10335,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10350,7 +10350,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10365,7 +10365,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10380,7 +10380,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10395,7 +10395,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10410,7 +10410,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10425,7 +10425,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10440,7 +10440,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10455,7 +10455,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10470,7 +10470,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10485,7 +10485,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10500,7 +10500,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10515,7 +10515,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10530,7 +10530,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10545,7 +10545,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10560,7 +10560,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10575,7 +10575,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10590,7 +10590,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10605,7 +10605,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10815,7 +10815,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10830,7 +10830,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10845,7 +10845,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10860,7 +10860,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10875,7 +10875,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10890,7 +10890,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10905,7 +10905,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10920,7 +10920,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10935,7 +10935,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10950,7 +10950,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10965,7 +10965,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10980,7 +10980,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -10995,7 +10995,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11010,7 +11010,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11025,7 +11025,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11040,7 +11040,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11055,7 +11055,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11070,7 +11070,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11085,7 +11085,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11100,7 +11100,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11115,7 +11115,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11130,7 +11130,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11145,7 +11145,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11160,7 +11160,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11175,7 +11175,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11190,7 +11190,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11205,7 +11205,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11220,7 +11220,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -11235,7 +11235,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14550,7 +14550,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14565,7 +14565,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -14580,7 +14580,7 @@
             "registry": {
               "part": "component",
               "name": "otel-tracing",
-              "version": "2.0.0",
+              "version": "2.1.0",
               "field": "environment"
             }
           }

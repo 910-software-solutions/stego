@@ -196,6 +196,8 @@ func run() (stegoErr error) {
 	}
 	slog.InfoContext(ctx, "the server listens", "event.name", "service.listening", "server", "http", "address", listener.Addr().String())
 	stegoLogStartStages(ctx)
+	tracingRuntime.Ready(ctx)
+	context.AfterFunc(ctx, func() { tracingRuntime.Stopping(context.WithoutCancel(ctx)) })
 	defer listener.Close()
 	stegoStage = "service.run"
 	return stegoRunTasks(ctx, []stegoTask{
@@ -493,7 +495,7 @@ func stegoHTTPServer(handler http.Handler) *http.Server {
 
 func stegoHTTPServerWithErrorLog(handler http.Handler, errorLog *log.Logger) *http.Server {
 	if errorLog == nil {
-		errorLog = stegoNewHTTPErrorLog(os.Stderr)
+		errorLog = stegoNewHTTPErrorLog(os.Stdout)
 	}
 	return &http.Server{
 		Handler:           handler,

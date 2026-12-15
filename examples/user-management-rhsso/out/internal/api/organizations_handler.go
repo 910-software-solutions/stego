@@ -17,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 
 	data "github.com/example/service/out/internal/api/data"
+	probes "github.com/example/service/out/probes"
 	slots "github.com/example/service/out/slots"
 )
 
@@ -171,6 +172,7 @@ func (h *OrganizationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		answerWaitFailure(w, r, err)
 		return
 	}
+	var slotCalls slotProbeCalls
 	result, err := command.Run(r.Context(), h.rt.Commands, organizationsCreateCommand, req, decodeOrganizations, func(ctx context.Context, organization Organization, ch *command.Handle[struct{}]) (idempotency.Response, error) {
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -192,7 +194,9 @@ func (h *OrganizationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 				},
 				Caller: callerIdentity(r.Context()),
 			}
-			slotResult, slotErr := h.beforeCreateChain.Evaluate(ctx, slotReq)
+			slotCtx, slotCall := slotCalls.bind(ctx, h.rt.Probes, b, "organizations.before_create", probes.BindOrganizationsBeforeCreate)
+			slotResult, slotErr := h.beforeCreateChain.Evaluate(slotCtx, slotReq)
+			returned(slotCall)
 			if slotErr != nil {
 				return idempotency.Response{}, slotErr
 			}
@@ -219,6 +223,7 @@ func (h *OrganizationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		return jsonResponse(http.StatusCreated, response), nil
 	})
+	slotCalls.end(err == nil && !halted(result))
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "create", "organization", "Organization", false, err)
 		return

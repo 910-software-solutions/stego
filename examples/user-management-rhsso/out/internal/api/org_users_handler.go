@@ -17,6 +17,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 
 	data "github.com/example/service/out/internal/api/data"
+	probes "github.com/example/service/out/probes"
 	slots "github.com/example/service/out/slots"
 )
 
@@ -319,6 +320,7 @@ func (h *OrgUsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		answerWaitFailure(w, r, err)
 		return
 	}
+	var slotCalls slotProbeCalls
 	result, err := command.Run(r.Context(), h.rt.Commands, orgUsersCreateCommand, req, decodeOrgUsers, func(ctx context.Context, user User, ch *command.Handle[struct{}]) (idempotency.Response, error) {
 		// The parent is the deepest resource that the path names: it is read with the read permission of its entity,
 		// which decides it (ST-SUP-RC20-OC24).
@@ -357,7 +359,9 @@ func (h *OrgUsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 				},
 				Caller: callerIdentity(r.Context()),
 			}
-			slotResult, slotErr := h.beforeCreateGate.Evaluate(ctx, slotReq)
+			slotCtx, slotCall := slotCalls.bind(ctx, h.rt.Probes, b, "org-users.before_create", probes.BindOrgUsersBeforeCreate)
+			slotResult, slotErr := h.beforeCreateGate.Evaluate(slotCtx, slotReq)
+			returned(slotCall)
 			if slotErr != nil {
 				return idempotency.Response{}, slotErr
 			}
@@ -404,6 +408,7 @@ func (h *OrgUsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 		return jsonResponse(http.StatusCreated, response), nil
 	})
+	slotCalls.end(err == nil && !halted(result))
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "create", "member", "User", false, err)
 		return

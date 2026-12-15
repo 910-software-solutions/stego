@@ -25,6 +25,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/cliapplication"
+	"github.com/910-software-solutions/stego/internal/generator/domainprobe"
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/slot"
@@ -48,6 +49,9 @@ func TestMain(m *testing.M) {
 
 //go:embed testdata/crud_test.go
 var crudChecks []byte
+
+//go:embed testdata/slot_probe_test.go
+var slotProbeChecks []byte
 
 // crudModule is the module of the generated test service.
 const crudModule = "example.com/crud"
@@ -1984,6 +1988,59 @@ func TestUnavailableAnswer(t *testing.T) {
 		p.write("out/api/unavailable_test.go", []byte(unavailableCheck))
 		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestUnavailable$", "./out/api"); err != nil {
 			t.Fatalf("the generated answer of an unavailable read: %v\n%s", err, output)
+		}
+	})
+}
+
+// withSlotProbe adds the domain-probe component to the test service: the probes of its slot bindings, and the event
+// stock_short (warn, field reason: enum(short | expired)), which orders.before_create emits.
+func withSlotProbe(c *gen.Context) {
+	c.PeerNamespaces = maps.Clone(c.PeerNamespaces)
+	c.PeerNamespaces["domain-probe"] = "probes"
+	c.Emitters = nil
+	for _, b := range c.SlotBindings {
+		c.Emitters = append(c.Emitters, gen.Emitter{Name: b.Collection + "." + b.Slot, Kind: gen.EmitterSlotBinding})
+	}
+	c.Observations = []types.Observation{{Name: "stock_short", Kind: "event", Severity: "warn", EmittedBy: []string{"orders.before_create"},
+		Fields: []types.ObservationField{{Name: "reason", Type: "enum(short | expired)"}}}}
+}
+
+// TestSlotProbe generates the test service with the domain-probe component and runs the check of
+// testdata/slot_probe_test.go on it, against PostgreSQL and a local SpiceDB container: the fill of orders.before_create
+// reports through the probe of its binding, which the handler bound in the context it passed the fill.
+func TestSlotProbe(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC36-T01 A before_create fill reports through its binding's probe", func(t *testing.T) {
+		ctx := crudContext()
+		withSlotProbe(&ctx)
+		files := crudFiles(t, ctx)
+		source := string(files["api/orders_handler.go"])
+		if !strings.Contains(source, "probes.BindOrdersBeforeCreate") || !strings.Contains(source, "h.beforeCreateChain.Evaluate(slotCtx, slotReq)") {
+			t.Fatalf("the create handler of orders does not bind the probe of orders.before_create in the context of its fill:\n%s", source)
+		}
+		// The slot contract stays as it is: the slot package of the bindings is the same with and without the probes
+		// (ST-SUP-INV14).
+		plain := crudContext()
+		if !maps.EqualFunc(slotFiles(t, ctx), slotFiles(t, plain), bytes.Equal) {
+			t.Fatal("binding the probes changed the slot contract")
+		}
+		probeCtx := ctx
+		probeCtx.OutputNamespace, probeCtx.ComponentConfig = "probes", nil
+		probeFiles, _, err := new(domainprobe.Generator).Generate(probeCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range probeFiles {
+			files[f.Path] = f.Bytes()
+		}
+		p := newCrudProject(t, ctx, files)
+		p.write("check/slot_probe_test.go", slotProbeChecks)
+		p.mustGo("vet", "./...")
+		endpoint, key := startCrudSpiceDB(t)
+		postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
+		output, err := p.goCommand([]string{postgres, "STEGO_TEST_SPICEDB=" + endpoint, "STEGO_TEST_SPICEDB_KEY=" + key},
+			"test", "-count=1", "-timeout=300s", "-v", "-run", "^TestSlotProbe$", "./check")
+		if !ownPass(output, "TestSlotProbe", "ST-SUP-RC20-OC36-T01") {
+			t.Fatalf("the check of the generated service did not run and pass (go test: %v):\n%s", err, output)
 		}
 	})
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/service"
 
 	api "github.com/example/service/out/internal/api"
@@ -302,8 +303,12 @@ func Modes() ([]string, error) {
 	return names, nil
 }
 
-// Telemetry is the HTTP telemetry of the process, whose instance identity the runtime of the service takes.
-type Telemetry interface{ Instance() string }
+// Telemetry is the HTTP telemetry of the process, whose instance identity the runtime of the service takes, and
+// whose service events it routes through its probe runtime (ST-SUP-RC17-OC31).
+type Telemetry interface {
+	Instance() string
+	RouteServiceEvents(*probe.Runtime)
+}
 
 // NewService builds the runtime of the service through the service runtime, from the settings of the deployment and
 // the declaration (ST-SUP-RP14), and makes the command and query handlers, which Routes serves. It reads the settings
@@ -343,6 +348,9 @@ func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err erro
 	if err != nil {
 		return nil, err
 	}
+	// The service events of the telemetry runtime go only through the probe runtime of the service from now on, to
+	// its console sink on standard output and to OTLP with a collector (ST-SUP-RC17-OC31).
+	telemetry.RouteServiceEvents(svc.Probes())
 	rt = &Runtime{svc: svc, routes: http.NewServeMux(), selection: selection, workerSettings: workerSettings, afterSlots: afterSlots}
 	if err = afterSlots.Meter(svc.Telemetry().MeterProvider()); err != nil {
 		_ = rt.Close()
