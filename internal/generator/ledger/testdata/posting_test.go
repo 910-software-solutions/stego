@@ -390,6 +390,35 @@ func (f *fixture) awaitLockWait() {
 	}
 }
 
+// awaitOthers waits until no transaction of another database of the server, such as one of a test of another
+// package or job, that began before now is still running. A hand-written snapshot takes its through_xid from the
+// oldest running transaction of the whole server (pg_snapshot_xmin), so such a transaction would put the entries
+// of this test above the snapshot; the transactions of the test's own database are left as the test makes them.
+// It is the wait of awaitOthers in registry/runtime/ledger/transfer_test.go, called before each hand-written
+// snapshot row.
+func (f *fixture) awaitOthers() {
+	f.t.Helper()
+	var next int64
+	if err := f.super.QueryRowContext(f.ctx, `SELECT pg_catalog.pg_current_xact_id()::text::bigint & 4294967295`).Scan(&next); err != nil {
+		f.t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Minute)
+	for {
+		var older int
+		if err := f.super.QueryRowContext(f.ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
+ WHERE datname IS DISTINCT FROM $1 AND backend_xid IS NOT NULL AND backend_xid::text::bigint < $2`, f.db, next).Scan(&older); err != nil {
+			f.t.Fatal(err)
+		}
+		if older == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%d transactions of other databases began before the snapshot and still run after a minute", older)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestAppendOnlyLedger(t *testing.T) {
 	t.Run("ST-STD-TXN-R13-T01 A transfer and its entries go in one balanced statement, posted rows never change, and a balance starts at the latest snapshot", func(t *testing.T) {
 		f := newFixture(t)
@@ -456,6 +485,7 @@ func TestAppendOnlyLedger(t *testing.T) {
 		if got := f.balance("cw"); got != 300 {
 			t.Fatalf("the balance of cw is %d, want 300", got)
 		}
+		f.awaitOthers()
 		if _, err := f.super.ExecContext(f.ctx, `INSERT INTO balance_snapshots (tenant_id, ledger_id, account_id, through_xid, amount, entry_count, fence_token)
  VALUES ($1, $2, 'cw', pg_snapshot_xmin(pg_current_snapshot()), 1000, 4, 1)`, acme, ledgerID); err != nil {
 			t.Fatal(err)
