@@ -1,0 +1,15 @@
+# The release record of the component worker, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: worker
+releases:
+    - version: 0.8.0
+      emitted:
+        first:workers/entities.go: sha256:02f362358e73e8e94b2d0ad47c5fb37da6a1478cfe150e6295231587d3103a8e
+        first:workers/runners/fills.go: sha256:24c193be3a95b59393e97aee8edac71e27fb4eef2c644dbe50f7bf1b5b6b71a1
+        first:workers/runners/runners.go: sha256:6b855bebe04b5cb36233b157e9ecea513c707a7819a432725a76922f4e9e0244
+        first:workers/workers.go: sha256:b6b5b0b1d743d0deef6e2b4bdd89ab6ff2a2de3a8369adb804de4baa1a306916
+        second:workers/entities.go: sha256:d9d37139b9da13bf1874148e9e3767f8ce69d13a29a23cb2331fed821bb3cdc6
+        second:workers/runners/fills.go: sha256:968e8a1faea4055ab0aeb2c9348ecab3508562a217019fc8a0bd493e1e641a5c
+        second:workers/runners/runners.go: sha256:ff53bfbcefdba59eff6a712db257b0eae0ddbda95c621c121b33c89a7eb68d6c
+        second:workers/workers.go: sha256:ba598abc12024f99b322fa7ea7866b762e1e8961e6bcd7db5f807a18b1f62c56

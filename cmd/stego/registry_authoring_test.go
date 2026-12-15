@@ -745,6 +745,11 @@ func TestRegistryRuntimeProvider(t *testing.T) {
 	})
 	t.Run("ST-SUP-UC11-R01-T02 A component with a runtime provider emits only files that vary with the declaration", func(t *testing.T) {
 		shipped := shippedRegistryCopy(t)
+		// The shipped registry holds spicedb-authz's first release record (registry curation, 01a2778e), and add
+		// refuses a component that has one; the test's copy drops it, so add runs on the component as it was before.
+		if err := os.Remove(filepath.Join(shipped, "components", "spicedb-authz", "releases.yaml")); err != nil {
+			t.Fatal(err)
+		}
 		f := &authoringFixture{root: shipped, cache: filepath.Join(t.TempDir(), "cache"), marker: filepath.Join(t.TempDir(), "marker")}
 		// stego registry add renders spicedb-authz for both declarations of ST-SUP-TD04 and refuses each file that is
 		// the same in both after the module path and the package name are normalised.

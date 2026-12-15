@@ -1,0 +1,9 @@
+# The release record of the component namespace-allocation, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: namespace-allocation
+releases:
+    - version: 0.1.0
+      emitted:
+        first:allocation/allocation.go: sha256:dbb6f8ea47cc723218b485255db334e513e52364a1ca46179fbfeca4c4e0e268
+        second:allocation/allocation.go: sha256:85eaddb0addab648e3cdd88af4e0f0d55465f7f8876b088539ecb8c1e2fb9c9a

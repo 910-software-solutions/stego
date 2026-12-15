@@ -1,0 +1,9 @@
+# The release record of the component kafka-consumer, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: kafka-consumer
+releases:
+    - version: 0.5.0
+      emitted:
+        first:internal/subscriptions/subscriptions.go: sha256:a5a475876233b320d2bca830f47dd63f1385a4b5f2a9745a2f779c53ff837a1c
+        second:internal/subscriptions/subscriptions.go: sha256:c76cddfc312f9fd24b2b7b16b5910aafabf29819bb8a2b1df399ae23e5a7d266

@@ -1,0 +1,11 @@
+# The release record of the component spicedb-authz, which stego registry add and stego registry
+# release write: for each version, the digest of each file it emits for the two contrast declarations.
+kind: releases
+component: spicedb-authz
+releases:
+    - version: 1.7.0
+      emitted:
+        first:internal/authz/authz.go: sha256:fcf83ac8b328bdca6a0c1606f7c237534f8e70b82e010fd0c09023ae1ebfbfd4
+        first:internal/authz/schema.zed: sha256:d174b2fff37180f61eb7024088d95fad66b38f8ad91edb9e74044f072df2892c
+        second:internal/authz/authz.go: sha256:a9da4f70adeff4c5533ac566218234d9bab411cc90a43b866ee992daf214e4dd
+        second:internal/authz/schema.zed: sha256:c71e0674806a6d0b61dde9758ba3bbc9616efe074cc607210c0c176126ffd797
