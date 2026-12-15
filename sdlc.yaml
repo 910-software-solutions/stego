@@ -26,6 +26,12 @@ merge: squash
 # found no Job: CONVEYOR_BATCHCHECK_ITEMS is off). A work item's local run is the checks the gateway can run; the
 # runs_in: batch ones run in the batch. Was cluster (decision 13). Rollback: checks_run_in: cluster.
 checks_run_in: workspace
+# proof: signed and runner_passes (John 2026-12-15): agents run every check remotely (sdlc-check --where cloud) and
+# finish with a full signed run, runs_in: batch checks included (they run on the runners' spokes). Check locally
+# takes only a signed pass; a full sdlc-agent-runner item pass counts (Cockpit 01a277d7, Conveyor 01a275c3) and
+# stands in for the batch Job on a one-item batch. Rollback: remove both lines (proof falls back to local).
+proof: signed
+runner_passes: true
 # Conveyor's batch Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110),
 # pinned by digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres]. The batch Job takes
 # cluster.image, cpu and memory whatever checks_run_in says (conveyor internal/batchcheck plan). The digest is the
