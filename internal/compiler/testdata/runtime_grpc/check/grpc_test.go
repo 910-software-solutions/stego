@@ -234,7 +234,7 @@ func start(t *testing.T) *service {
 	t.Cleanup(func() { conn.Close() })
 	s.spice = conn
 	spice := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)),
-		"STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
+		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	migrate := exec.Command(binary, "migrate")
 	migrate.Env = append(append(os.Environ(), spice...), "STEGO_MIGRATION_DATABASE_URL="+withTLS(&u, stegoruntime.OwnerRole, ca),
 		"STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=0")

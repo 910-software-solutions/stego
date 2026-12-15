@@ -166,7 +166,7 @@ func start(t *testing.T, binary string, extra ...string) *service {
 		return u.String()
 	}
 	common := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(key)),
-		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1"}
+		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	if output, err := run(binary, append(common, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole)), "migrate"); err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", err, output)
 	}

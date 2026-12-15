@@ -610,6 +610,8 @@ policy. Network deadlines do not stop application code that ignores cancellation
 
 The service of this quick start is on the runtime data path. Before you start
 it, set the `STEGO_AUTHN_` settings above. Incomplete settings stop startup.
+On your workstation, also set `STEGO_PROBE_CONSOLE=json` (or `logfmt`), so the
+domain observations of the service show on standard output without a collector.
 
 Add business logic via fills:
 

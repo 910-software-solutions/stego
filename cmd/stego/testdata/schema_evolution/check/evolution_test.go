@@ -153,7 +153,7 @@ func preparedWith(t *testing.T, seed bool) *database {
 	must(t, err)
 	t.Cleanup(func() { d.spice.Close() })
 	d.env = []string{"STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1", "STEGO_SPICEDB_ENDPOINT=" + endpoint,
-		"STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
+		"STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	d.key = authntest.NewKey(t, "k1")
 	if j := d.migrate("v1"); j.wait(time.Minute) != nil {
 		t.Fatalf("the migration job of v1 failed:\n%s", j.out)
@@ -187,7 +187,7 @@ func (d *database) migrate(release string) *job {
 	t := d.t
 	j := &job{out: &buffer{}, done: make(chan struct{})}
 	j.cmd = exec.Command(binary(release), "migrate")
-	j.cmd.Env = append(append(os.Environ(), d.env...), "STEGO_MIGRATION_DATABASE_URL="+d.as(stegoruntime.OwnerRole), "STEGO_PROBE_CONSOLE=json")
+	j.cmd.Env = append(append(os.Environ(), d.env...), "STEGO_MIGRATION_DATABASE_URL="+d.as(stegoruntime.OwnerRole))
 	j.cmd.Stdout, j.cmd.Stderr = j.out, j.out
 	must(t, j.cmd.Start())
 	go func() { j.err = j.cmd.Wait(); close(j.done) }()

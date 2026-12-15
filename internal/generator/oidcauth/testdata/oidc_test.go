@@ -150,7 +150,7 @@ func start(t *testing.T) *service {
 	s.spice = conn
 	// The database is a loopback server with no TLS, which the adapter takes only in its loopback test mode.
 	common := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(key)),
-		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1"}
+		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	if r := run(binary, append(common, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole)), "migrate"); r.err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", r.err, r.output)
 	}

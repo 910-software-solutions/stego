@@ -339,11 +339,11 @@ func start(t *testing.T) *service {
 	_, err = v1.NewSchemaServiceClient(conn).ReadSchema(context.Background(), &v1.ReadSchemaRequest{})
 	s.schemaBeforeMigration = status.Code(err)
 	keyFile := writeFile(t, "spicedb.key", []byte(spiceKey))
-	spice := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + keyFile, "STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
+	spice := []string{"STEGO_SPICEDB_ENDPOINT=" + endpoint, "STEGO_SPICEDB_KEY_FILE=" + keyFile, "STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	// The service reaches SpiceDB through the recording proxy, so a check can count its decisions, as the fake
 	// provider of ST-DECL-TD05 records them.
 	s.checks = startRecorder(t, endpoint)
-	serviceSpice := []string{"STEGO_SPICEDB_ENDPOINT=" + s.checks.addr, "STEGO_SPICEDB_KEY_FILE=" + keyFile, "STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
+	serviceSpice := []string{"STEGO_SPICEDB_ENDPOINT=" + s.checks.addr, "STEGO_SPICEDB_KEY_FILE=" + keyFile, "STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	migration := func(mode string, target *url.URL) []string {
 		return append(append([]string{}, spice...), "STEGO_MIGRATION_DATABASE_URL="+withTLS(target, migratorRole, mode, ca))
 	}

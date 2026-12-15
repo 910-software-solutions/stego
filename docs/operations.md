@@ -13,9 +13,15 @@ Secret reaches a process only when its pod restarts, also with the Component
 ## Read the logs
 
 Each process of a service writes one JSON object on each line. The telemetry
-runtime and the failure record of the process write on standard error. The
-probe runtime and the console of the log provider write on standard output.
+runtime, the probe runtime and the console of the log provider write on
+standard output. The `log/slog` lines and the failure record of the process
+write on standard error, and so do the logs of a controller with no collector.
 `kubectl logs` shows both.
+
+Before runtime v0.251.0 (rest-crud 3.343.0, rpc-service and browser-service
+1.343.0), the telemetry runtime wrote its lines, such as the access lines and
+`service.ready`, on standard error. A log collection that reads them there must
+read standard output.
 
 From runtime v0.195.0 (rest-crud 3.261.0, rpc-service and browser-service
 1.261.0), each line of the runtime has one form. A query that reads one

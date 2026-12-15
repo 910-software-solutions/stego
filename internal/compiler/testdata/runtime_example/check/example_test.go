@@ -154,7 +154,7 @@ func migrated(t *testing.T) *service {
 	t.Cleanup(func() { conn.Close() })
 	s.spice = conn
 	env := []string{"STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1", "STEGO_SPICEDB_ENDPOINT=" + endpoint,
-		"STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
+		"STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_PROBE_CONSOLE=json"}
 	s.migrateJob = func() ([]byte, error) {
 		ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 		defer cancel()

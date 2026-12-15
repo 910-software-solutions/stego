@@ -1524,8 +1524,9 @@ Thus write a fill in two parts:
 1. Put the business rules in plain Go functions that read no handle, such as
    `Withdraw` above. Test them with `go test`, with all the cases.
 2. Keep the code that uses the handle short, and prove it through the running
-   service: start the service with a local PostgreSQL and a local SpiceDB,
-   provision a tenant, and send the requests.
+   service: start the service with a local PostgreSQL, a local SpiceDB and
+   `STEGO_PROBE_CONSOLE=json`, which shows the domain observations on standard
+   output, provision a tenant, and send the requests.
 
 A test of a rule:
 

@@ -518,7 +518,7 @@ func start(t *testing.T) *service {
 	// The fake provider listens on a loopback address without TLS, which the loopback setting admits; the database
 	// connections all verify TLS, so the loopback test mode of the adapter is off.
 	common := []string{"STEGO_SPICEDB_ENDPOINT=" + listener.Addr().String(), "STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)),
-		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=0"}
+		"STEGO_SPICEDB_INSECURE_LOOPBACK=1", "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=0", "STEGO_PROBE_CONSOLE=json"}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
