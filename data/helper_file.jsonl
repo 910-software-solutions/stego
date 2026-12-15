@@ -24,6 +24,9 @@
 {"record_id":"ST-GEN-CMD05-H","file":"internal/compiler/architecture_view.js"}
 {"record_id":"ST-GEN-CMD05-H","file":"internal/compiler/architecture_view_layout.go"}
 {"record_id":"ST-GEN-CMD05-H","file":"internal/compiler/architecture_view_trust.go"}
+{"record_id":"ST-GEN-DS02-SV","file":"cmd/stego/testdata/generator-contract/data-path/project/fills/record-orders/fill.go"}
+{"record_id":"ST-GEN-DS02-SV","file":"cmd/stego/testdata/generator-contract/platform/project/internal/worker/worker.go"}
+{"record_id":"ST-GEN-DS02-SV","file":"cmd/stego/testdata/generator-contract/rpc-processes/project/factory/rpc.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/constructor_references.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/database_opener.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/lifecycle.go"}

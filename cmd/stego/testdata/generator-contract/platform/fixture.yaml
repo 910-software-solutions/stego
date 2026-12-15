@@ -1,0 +1,8 @@
+# rest-crud with http-application in place of rest-api, and with controller, kubernetes-client, kubernetes-service,
+# kubernetes-workload, postgres-client, runtime-configuration and keycloak-provider added. The declaration brings
+# namespace-allocation by its port, accepted to its sunset.
+archetype: rest-crud
+module: example.com/platform
+replace: {rest-api: http-application}
+components: [controller, kubernetes-client, kubernetes-service, kubernetes-workload, postgres-client, runtime-configuration, keycloak-provider]
+bindings: {application-http: http-application, health-endpoint: health-check}

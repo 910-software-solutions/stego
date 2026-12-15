@@ -1,0 +1,10 @@
+kind: service
+name: records
+archetype: rpc-service
+language: go
+overrides:
+  jwt-auth:
+    mode: verifier
+  grpc-processes:
+    processes: [{name: records, factory_package: factory}]
+    proto_files: [{path: api.proto, import_path: sample/v1/records.proto}]

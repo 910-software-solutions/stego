@@ -1,0 +1,6 @@
+# rpc-service with grpc-processes in place of grpc-application: the service runs each declared gRPC process from
+# the factory of the project.
+archetype: rpc-service
+module: example.com/grpc-test
+replace: {grpc-application: grpc-processes}
+bindings: {application-grpc-processes: grpc-processes}

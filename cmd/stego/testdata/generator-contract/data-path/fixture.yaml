@@ -1,0 +1,4 @@
+# rest-crud as it ships. The declaration selects worker, kafka-consumer and https-destination by their settings, and
+# binds the auth provider to oidc-auth. Each experimental acceptance runs to the sunset of its component.
+archetype: rest-crud
+module: example.com/datapath

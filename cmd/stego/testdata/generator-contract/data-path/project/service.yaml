@@ -1,0 +1,37 @@
+kind: service
+name: datapath
+archetype: rest-crud
+language: go
+tenancy: {kind: pooled, key: tenant_id, claim: tenant, provisioning: {resource_type: service, provision: provision, retire: retire}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+experimental_acceptances:
+  - {component: worker, accepted_until: 2027-04-30, reason: the test reaches the worker generator}
+  - {component: kafka-consumer, accepted_until: 2027-05-31, reason: the test reaches the kafka-consumer generator}
+  - {component: https-destination, accepted_until: 2027-04-30, reason: the test reaches the https-destination generator}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+  auth-provider: oidc-auth
+  oidc-auth: {issuer: https://id.example.com, audience: datapath}
+  https-destination:
+    destinations:
+      - {name: partner-orders, origin: https://partner.test, path: /v1/orders, method: POST, must_land: true, idempotent: true, accepts_idempotency_key: true, status_path: /v1/orders/status, settle: 1s, timeout: 2s, credential: partner-token}
+entities:
+  - name: Greeting
+    resource_type: greeting
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new greeting has no resource to decide on before it exists}
+    fields: [{name: text, type: string}]
+collections:
+  greetings: {entity: Greeting, operations: [create, read, list]}
+subscriptions:
+  - name: order-changes
+    source: orders
+    events: [orders.order.created]
+workers:
+  - name: record-orders
+    trigger: consumes order-changes
+    writes: [Greeting]
+    resource_type: greeting
+    permission: edit
+    fill: record-orders

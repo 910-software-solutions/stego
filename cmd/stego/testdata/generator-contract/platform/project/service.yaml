@@ -1,0 +1,51 @@
+kind: service
+name: platform
+archetype: rest-crud
+language: go
+experimental_acceptances:
+  - {component: namespace-allocation, accepted_until: 2027-06-30, reason: the service hands out tenant namespaces}
+overrides:
+  namespace-allocator: namespace-allocation
+  jwt-auth: {mode: verifier}
+  http-application: {factory_package: internal/worker}
+  controller: {}
+  kubernetes-client: {}
+  runtime-configuration:
+    groups:
+      - name: Worker
+        fields:
+          - {name: Address, env: PLATFORM_ADDRESS, type: string, min_length: 1, max_length: 256, required: true, description: "The address of the platform service."}
+          - {name: Resync, env: PLATFORM_RESYNC, type: duration, min: 1s, max: 1h, default: 30s, required: false, description: "The time between two full reads. When it has no value, it is 30 seconds."}
+  namespace-allocation:
+    allocator: allocator
+    allocation_roles:
+      - name: data
+        scope: namespace
+        rules: [{api_group: "", resources: [secrets], verbs: [get]}]
+    allocation_profiles:
+      - name: tenant
+        namespace_prefix: tenant-
+        suffix_length: 8
+        owner_label: example.test/owner
+        manager: platform
+        quota:
+          - {resource: pods, value: "1"}
+          - {resource: limits.cpu, value: "1"}
+          - {resource: limits.memory, value: 256Mi}
+          - {resource: limits.ephemeral-storage, value: 128Mi}
+          - {resource: requests.storage, value: 1Gi}
+        bindings:
+          - {role: data, service_account: operator, namespace: external, external_namespace: operator-system}
+  kubernetes-service:
+    source_directories: [internal]
+    workers:
+      - name: allocator
+        package: internal/worker
+        function: Run
+        kubernetes_api: true
+        external_endpoints: [kubernetes]
+      - name: data
+        package: internal/worker
+        function: Run
+        network_peers:
+          - {direction: egress, allocation_profile: tenant, pod_label: app, pod_value: database, port: 5432, protocol: TCP}

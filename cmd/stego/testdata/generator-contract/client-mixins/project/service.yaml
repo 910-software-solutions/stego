@@ -1,0 +1,20 @@
+kind: service
+name: clients
+archetype: rest-crud
+language: go
+mixins: [durable-events, kafka-events, go-sdk, cli-application, typescript-sdk]
+tenancy: {kind: pooled, key: tenant_id, claim: org_id, provisioning: {resource_type: service, provision: provision, retire: retire}}
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}
+  auth-provider: rh-sso-auth
+  rh-sso-auth: {issuer: https://sso.example.com/auth/realms/example, audience: clients}
+entities:
+  - name: Todo
+    resource_type: todo
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new todo has no resource to decide on before it exists}
+    fields: [{name: title, type: string}]
+collections:
+  todos: {entity: Todo, operations: [create, read, list]}

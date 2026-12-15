@@ -1,0 +1,4 @@
+# rest-crud as it ships, with every mixin that adds a component: go-sdk, cli-application, typescript-sdk and, through
+# kafka-events, kafka-producer. The declaration binds the auth provider to rh-sso-auth.
+archetype: rest-crud
+module: example.com/clients
