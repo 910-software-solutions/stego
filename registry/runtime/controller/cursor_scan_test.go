@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func scanOptions() ScanOptions {
+func genScanOptions() ScanOptions {
 	return ScanOptions{PageSize: 2, MaxPages: 3, PageTimeout: time.Second}
 }
 
@@ -25,7 +25,7 @@ func TestScanChecksWholePageBeforeDispatch(t *testing.T) {
 			{More: true},
 		} {
 			calls := 0
-			err := Scan(context.Background(), func(context.Context, string, int) (CursorPage[int], error) { return page, nil }, func(int) error { calls++; return nil }, scanOptions())
+			err := Scan(context.Background(), func(context.Context, string, int) (CursorPage[int], error) { return page, nil }, func(int) error { calls++; return nil }, genScanOptions())
 			if !errors.Is(err, ErrScanContract) || calls != 0 {
 				t.Fatalf("invalid page caused effects: %d, %v", calls, err)
 			}
@@ -53,7 +53,7 @@ func TestScanFollowsOpaqueCursorsAndRestarts(t *testing.T) {
 				return CursorPage[int]{}, nil
 			}
 		}
-		if err := Scan(context.Background(), source, func(v int) error { values = append(values, v); return nil }, scanOptions()); err != nil {
+		if err := Scan(context.Background(), source, func(v int) error { values = append(values, v); return nil }, genScanOptions()); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(cursors, []string{"", "z"}) || !reflect.DeepEqual(values, []int{1, 2, 3}) {
@@ -72,7 +72,7 @@ func TestScanBoundsFaultyContinuation(t *testing.T) {
 				cursor = after
 			}
 			return CursorPage[int]{Items: []CursorItem[int]{{Cursor: cursor}}, More: true}, nil
-		}, func(int) error { emitted++; return nil }, scanOptions())
+		}, func(int) error { emitted++; return nil }, genScanOptions())
 		if !errors.Is(err, ErrScanContract) {
 			t.Fatal(err)
 		}
@@ -89,7 +89,7 @@ func TestScanStopsOnFailureAndCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			calls, emitted := 0, 0
-			options := scanOptions()
+			options := genScanOptions()
 			options.PageTimeout = time.Millisecond
 			err := Scan(ctx, func(operation context.Context, _ string, _ int) (CursorPage[int], error) {
 				calls++
@@ -141,18 +141,18 @@ func TestScanRejectsInvalidOptionsBeforeCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Scan[int](nil, source, emit, scanOptions()); !errors.Is(err, ErrScanContract) {
+	if err := Scan[int](nil, source, emit, genScanOptions()); !errors.Is(err, ErrScanContract) {
 		t.Fatal(err)
 	}
-	if err := Scan[int](context.Background(), nil, emit, scanOptions()); !errors.Is(err, ErrScanContract) {
+	if err := Scan[int](context.Background(), nil, emit, genScanOptions()); !errors.Is(err, ErrScanContract) {
 		t.Fatal(err)
 	}
-	if err := Scan(context.Background(), source, nil, scanOptions()); !errors.Is(err, ErrScanContract) {
+	if err := Scan(context.Background(), source, nil, genScanOptions()); !errors.Is(err, ErrScanContract) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := Scan(ctx, source, emit, scanOptions()); !errors.Is(err, context.Canceled) {
+	if err := Scan(ctx, source, emit, genScanOptions()); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -195,7 +195,7 @@ func TestScanFromResumesPartialPages(t *testing.T) {
 				return ctx.Err()
 			}
 			return nil
-		}, scanOptions())
+		}, genScanOptions())
 		want := "z"
 		if fail {
 			want = ""
@@ -204,7 +204,7 @@ func TestScanFromResumesPartialPages(t *testing.T) {
 			t.Fatal(progress, err)
 		}
 		var values []int
-		progress, err = ScanFrom(context.Background(), progress.After, source, func(v int) error { values = append(values, v); return nil }, scanOptions())
+		progress, err = ScanFrom(context.Background(), progress.After, source, func(v int) error { values = append(values, v); return nil }, genScanOptions())
 		expected := []int{2}
 		if fail {
 			expected = []int{1, 2}
@@ -220,7 +220,7 @@ func TestScanFromPageBudgetRetainsProgress(t *testing.T) {
 		next := after + "x"
 		return CursorPage[string]{Items: []CursorItem[string]{{Cursor: next, Value: next}}, More: len(next) < 7}, nil
 	}
-	options := scanOptions()
+	options := genScanOptions()
 	options.MaxPages = 2
 	var progress ScanProgress
 	var values []string
@@ -246,12 +246,12 @@ func TestScanFromRejectsInvalidContinuationBeforeEffects(t *testing.T) {
 		return CursorPage[int]{Items: []CursorItem[int]{{Cursor: "z"}, {Cursor: "saved"}}}, nil
 	}
 	for _, after := range []string{strings.Repeat("x", 1025), "\xff"} {
-		_, err := ScanFrom(context.Background(), after, source, func(int) error { t.Fatal("invalid scan caused effects"); return nil }, scanOptions())
+		_, err := ScanFrom(context.Background(), after, source, func(int) error { t.Fatal("invalid scan caused effects"); return nil }, genScanOptions())
 		if !errors.Is(err, ErrScanContract) || calls != 0 {
 			t.Fatal(err, calls)
 		}
 	}
-	progress, err := ScanFrom(context.Background(), "saved", source, func(int) error { t.Fatal("invalid page caused effects"); return nil }, scanOptions())
+	progress, err := ScanFrom(context.Background(), "saved", source, func(int) error { t.Fatal("invalid page caused effects"); return nil }, genScanOptions())
 	if !errors.Is(err, ErrScanContract) || progress.After != "saved" || progress.Complete {
 		t.Fatal(progress, err)
 	}

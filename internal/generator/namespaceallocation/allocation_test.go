@@ -39,7 +39,7 @@ func workerContext() gen.Context {
 	c.PeerNamespaces["controller"] = "controller"
 	c.ComponentConfig["workers"] = []any{map[string]any{"name": "queue", "package": "internal/task", "function": "Run"}}
 	c.Inputs = map[string][]byte{"internal/task/worker.go": []byte(`package task
-import("context"; engine "example.com/widget/out/controller")
+import("context"; engine "github.com/910-software-solutions/stego/registry/runtime/controller")
 func Run(ctx context.Context, metrics *engine.Metrics) error { return nil }
 `)}
 	return c

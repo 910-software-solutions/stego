@@ -362,7 +362,26 @@ func Monitor[V any](parent context.Context, address string, telemetry *Telemetry
 	if err != nil {
 		return zero, err
 	}
-	return monitorListener(parent, listener, telemetry, run)
+	return monitorListener(parent, listener, telemetry, metricsHandler, run)
+}
+
+// metricsHandler is the handler of the endpoint of Monitor: the collector alone.
+func metricsHandler(_ context.Context, metrics *Metrics) http.Handler { return metrics }
+
+// MonitorListener runs one controller callback as Monitor does, on a listener that the caller opened and that
+// MonitorListener closes, with the handler of the endpoint made by handler from the context of the run, which ends
+// when MonitorListener stops, and its collector. The generated controller package of a service passes its health
+// handler, which answers the probe paths and gives every other request to the collector, so its probes ask the same
+// address as its metrics (ST-SUP-RC05). It checks no address.
+func MonitorListener[V any](parent context.Context, listener net.Listener, telemetry *Telemetry, handler func(context.Context, *Metrics) http.Handler, run func(context.Context, *Metrics) (V, error)) (V, error) {
+	var zero V
+	if parent == nil || listener == nil || handler == nil || run == nil {
+		if listener != nil {
+			_ = listener.Close()
+		}
+		return zero, errors.New("controller monitoring requires context, listener, handler and action")
+	}
+	return monitorListener(parent, listener, telemetry, handler, run)
 }
 
 type runResult[V any] struct {
@@ -389,11 +408,11 @@ func monitorServer(handler http.Handler) *http.Server {
 	return &http.Server{Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
 }
 
-func monitorListener[V any](parent context.Context, listener net.Listener, telemetry *Telemetry, run func(context.Context, *Metrics) (V, error)) (V, error) {
+func monitorListener[V any](parent context.Context, listener net.Listener, telemetry *Telemetry, handler func(context.Context, *Metrics) http.Handler, run func(context.Context, *Metrics) (V, error)) (V, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	metrics := new(Metrics)
-	server := monitorServer(metrics)
+	server := monitorServer(handler(ctx, metrics))
 	served, completed := make(chan error, 1), make(chan runResult[V], 1)
 	go func() { served <- server.Serve(listener) }()
 	go completeControllerRun(ctx, telemetry, metrics, run, completed)
@@ -661,6 +680,9 @@ func ownershipOf(ctx context.Context) *ownership {
 func startControllerTelemetry(ctx context.Context) (context.Context, func(), error) {
 	o := ownershipOf(ctx)
 	if o == nil {
+		if recorder := currentRecorder(); recorder != nil && ctx != nil {
+			return recorder.Start(ctx)
+		}
 		return ctx, func() {}, nil
 	}
 	return o.owner.Start(ctx)
@@ -670,7 +692,20 @@ func startControllerTelemetry(ctx context.Context) (context.Context, func(), err
 // function sends one service.failed event for an error that is not a cancellation, and never formats the error.
 func startControllerProcessTelemetry(ctx context.Context, telemetry *Telemetry) (context.Context, func(error), error) {
 	if telemetry == nil {
-		return ctx, func(error) {}, nil
+		recorder := currentRecorder()
+		if recorder == nil {
+			return ctx, func(error) {}, nil
+		}
+		ctx, release, err := recorder.Start(ctx)
+		if err != nil {
+			return ctx, nil, err
+		}
+		return ctx, func(err error) {
+			if err != nil && !errors.Is(err, context.Canceled) {
+				recorder.ServiceFailed(ctx)
+			}
+			release()
+		}, nil
 	}
 	ctx, release, err := telemetry.Start(ctx)
 	if err != nil {
@@ -805,6 +840,9 @@ func (s *signals) attach(queue func() QueueMetrics) (func(), error) {
 func attachControllerQueue(ctx context.Context, read func() QueueMetrics) (func(), error) {
 	o := ownershipOf(ctx)
 	if o == nil {
+		if recorder := currentRecorder(); recorder != nil {
+			return recorder.Attach(ctx, read)
+		}
 		return func() {}, nil
 	}
 	return o.signals.attach(read)
@@ -1046,11 +1084,27 @@ func signalsOf(ctx context.Context) *signals {
 
 // beginControllerWork starts one controller operation, or nothing when ctx carries no telemetry.
 func beginControllerWork(ctx context.Context, operation string) (context.Context, func(workResult)) {
-	s := signalsOf(ctx)
-	if s == nil {
-		return ctx, func(workResult) {}
+	return beginWork(ctx, operation, false, false)
+}
+
+// beginWork starts one operation with the Telemetry owner that ctx carries, else with the recorder of the process
+// (UseRecorder), else not at all. result marks a reconcile whose callback gives a ReconcileResult; helper marks a
+// standalone helper pass. Only an operation that started marks ctx, so a helper inside it records nothing more.
+func beginWork(ctx context.Context, operation string, result, helper bool) (context.Context, func(workResult)) {
+	if s := signalsOf(ctx); s != nil {
+		return s.begin(ctx, operation)
 	}
-	return s.begin(ctx, operation)
+	if recorder := currentRecorder(); recorder != nil && ctx != nil {
+		next, end, ok := recorder.Begin(ctx, operation, result, helper)
+		if !ok {
+			return ctx, func(workResult) {}
+		}
+		var once sync.Once
+		return context.WithValue(next, operationKey{}, struct{}{}), func(r workResult) {
+			once.Do(func() { end(Outcome{Err: r.err, Retry: r.retry, Pending: r.pending}) })
+		}
+	}
+	return ctx, func(workResult) {}
 }
 
 // controllerWork runs one operation of a controller loop. A callback panic still propagates; its value cannot enter
@@ -1074,7 +1128,7 @@ func controllerWork(ctx context.Context, operation string, work func(context.Con
 // controllerResultWork runs one reconcile with a result. Context and callback failures discard the result before
 // scheduling or telemetry. A panic still propagates without its value.
 func controllerResultWork(ctx context.Context, work func(context.Context) (ReconcileResult, error)) (result ReconcileResult, err error, finish func(bool)) {
-	ctx, end := beginControllerWork(ctx, "reconcile")
+	ctx, end := beginWork(ctx, "reconcile", true, false)
 	completed := false
 	defer func() {
 		if !completed {
@@ -1105,7 +1159,7 @@ func controllerHelperWork(ctx context.Context, operation string, work func(conte
 	if _, active := ctx.Value(operationKey{}).(struct{}); active {
 		return work(ctx)
 	}
-	ctx, end := beginControllerWork(ctx, operation)
+	ctx, end := beginWork(ctx, operation, false, true)
 	completed := false
 	defer func() {
 		if !completed {
@@ -1122,5 +1176,7 @@ func controllerHelperWork(ctx context.Context, operation string, work func(conte
 func controllerNotice(ctx context.Context, phase string) {
 	if s := signalsOf(ctx); s != nil {
 		s.notice(ctx, phase)
+	} else if recorder := currentRecorder(); recorder != nil && ctx != nil {
+		recorder.Notice(ctx, phase)
 	}
 }

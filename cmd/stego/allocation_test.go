@@ -32,7 +32,7 @@ func TestAllocationCompilation(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker := `package worker
-import("context"; runtime "example.com/widget/out/controller")
+import("context"; runtime "github.com/910-software-solutions/stego/registry/runtime/controller")
 func Run(ctx context.Context, metrics *runtime.Metrics) error { <-ctx.Done(); return nil }
 `
 	if err := os.WriteFile(filepath.Join(project, "internal/worker/worker.go"), []byte(worker), 0644); err != nil {

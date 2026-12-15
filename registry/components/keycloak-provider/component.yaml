@@ -1,6 +1,8 @@
 kind: component
 name: keycloak-provider
-version: 0.19.0
+# Version 0.20.0: the lifecycle files use the controller runtime of the runtime library's package
+# registry/runtime/controller, not the generated controller package (controller 2.0.0, ST-STD-RUNTIME-R05).
+version: 0.20.0
 stage: ga
 output_namespace: keycloak
 config:

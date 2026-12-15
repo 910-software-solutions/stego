@@ -3,9 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"io"
-	"net"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -13,7 +10,7 @@ import (
 	"time"
 )
 
-func awaitMetrics(t *testing.T, m *Metrics, check func(MetricsSnapshot) bool) MetricsSnapshot {
+func genAwaitMetrics(t *testing.T, m *Metrics, check func(MetricsSnapshot) bool) MetricsSnapshot {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for {
@@ -46,7 +43,7 @@ func TestMetricsExposeBackpressureRetryAndCompletion(t *testing.T) {
 			}
 			return nil
 		}}
-		options := keyOptions()
+		options := genKeyOptions()
 		options.Capacity = 2
 		options.Metrics = metrics
 		options.RetryMin = 20 * time.Millisecond
@@ -72,7 +69,7 @@ func TestMetricsExposeBackpressureRetryAndCompletion(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("action did not start")
 		}
-		s := awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Failed == 1 && s.Queue.Waiting == 1 })
+		s := genAwaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Failed == 1 && s.Queue.Waiting == 1 })
 		if !s.Running || !s.Queue.Ready || s.Queue.Capacity != 2 || s.Queue.Active != 1 || s.Queue.Queued != 1 || s.Queue.Retrying != 1 || s.Retries != 1 {
 			t.Fatal(s)
 		}
@@ -83,7 +80,7 @@ func TestMetricsExposeBackpressureRetryAndCompletion(t *testing.T) {
 			t.Fatal("invalid metrics", recorder.Code, body)
 		}
 		close(release)
-		s = awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Succeeded == 3 && s.Queue.Active == 0 && s.Queue.Queued == 0 })
+		s = genAwaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.Succeeded == 3 && s.Queue.Active == 0 && s.Queue.Queued == 0 })
 		if s.Retries != 1 || s.ScansSucceeded != 1 || s.DurationSeconds <= 0 {
 			t.Fatal(s)
 		}
@@ -105,13 +102,13 @@ func TestMetricsOutcomesAndBoundedRoutes(t *testing.T) {
 		terminal bool
 	}{
 		{"timeout", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, false},
-		{"terminal", func(context.Context) error { return denied }, true},
+		{"terminal", func(context.Context) error { return genDenied }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			m := new(Metrics)
-			o := keyOptions()
+			o := genKeyOptions()
 			o.Metrics = m
 			o.Timeout = 5 * time.Millisecond
 			o.RetryMin = time.Second
@@ -129,7 +126,7 @@ func TestMetricsOutcomesAndBoundedRoutes(t *testing.T) {
 			err := RunKeyed(ctx, source, func(ctx context.Context, _ string) error { return tc.action(ctx) }, o)
 			s := m.Snapshot()
 			if tc.terminal {
-				if !errors.Is(err, denied) || s.Failed != 1 || s.Retries != 0 {
+				if !errors.Is(err, genDenied) || s.Failed != 1 || s.Retries != 0 {
 					t.Fatal(err, s)
 				}
 			} else if err != nil || s.TimedOut != 1 || s.Retries != 1 {
@@ -170,72 +167,13 @@ func TestMetricsCancelAndSingleOwner(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}, Scan: func(ctx context.Context, emit func(string) error) error { return emit("private") }}
-	o := keyOptions()
+	o := genKeyOptions()
 	o.Metrics = m
 	if err := RunKeyed(ctx, source, func(ctx context.Context, _ string) error { cancel(); <-ctx.Done(); return ctx.Err() }, o); err != nil {
 		t.Fatal(err)
 	}
 	if s := m.Snapshot(); s.Canceled != 1 || s.Retries != 0 || s.Running {
 		t.Fatal(s)
-	}
-}
-func TestMonitorLifecycleAndAddressBoundary(t *testing.T) {
-	for _, address := range []string{":9090", "0.0.0.0:9090", "[::]:9090", "localhost:9090", "192.0.2.1:9090", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:09090", "[::1%lo]:9090"} {
-		called := false
-		if err := Monitor(context.Background(), address, func(context.Context, *Metrics) error { called = true; return nil }); err == nil || called {
-			t.Fatal("unsafe address accepted", address, err)
-		}
-	}
-	if err := Monitor(context.Background(), "", func(_ context.Context, m *Metrics) error {
-		if m != nil {
-			t.Fatal("disabled metrics allocated a collector")
-		}
-		return denied
-	}); !errors.Is(err, denied) {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err := Monitor(context.Background(), address, func(context.Context, *Metrics) error { t.Error("busy listener started controller"); return nil }); err == nil {
-		t.Fatal("busy listener accepted")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- monitorListener(ctx, listener, func(ctx context.Context, m *Metrics) error {
-			if m == nil {
-				return errors.New("no metrics")
-			}
-			<-ctx.Done()
-			return nil
-		})
-	}()
-	client := http.Client{Timeout: time.Second}
-	response, err := client.Get("http://" + address + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 16384))
-	response.Body.Close()
-	if err != nil || response.StatusCode != 200 || !strings.Contains(string(body), "stego_controller_running 0") {
-		t.Fatal("metrics endpoint", err)
-	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("monitor did not join")
-	}
-	if response, err := client.Get("http://" + address + "/metrics"); err == nil {
-		response.Body.Close()
-		t.Fatal("listener remained open")
 	}
 }
 func BenchmarkControllerMetrics(b *testing.B) {
@@ -258,6 +196,7 @@ func BenchmarkControllerMetrics(b *testing.B) {
 }
 
 func TestMetricsSurviveWatchReconnectAndCountFailedScan(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	m := new(Metrics)
@@ -268,12 +207,12 @@ func TestMetricsSurviveWatchReconnectAndCountFailedScan(t *testing.T) {
 			return nil, errors.New("PRIVATE watch failure")
 		}
 		return func() (string, error) { <-ctx.Done(); return "", ctx.Err() }, nil
-	}, Scan: func(context.Context, func(string) error) error { return denied }}
-	o := watchKeyOptions()
+	}, Scan: func(context.Context, func(string) error) error { return genDenied }}
+	o := genWatchKeyOptions()
 	o.Metrics = m
 	err := RunKeyedWatch(ctx, source, func(context.Context, string) error { return nil }, o)
 	s := m.Snapshot()
-	if !errors.Is(err, denied) || s.Running || s.Reconnects != 1 || s.ScansFailed != 1 || s.ScansSucceeded != 0 {
+	if !errors.Is(err, genDenied) || s.Running || s.Reconnects != 1 || s.ScansFailed != 1 || s.ScansSucceeded != 0 {
 		t.Fatal(err, s)
 	}
 	// A later run can reuse the collector and keeps its process counters.
@@ -299,7 +238,7 @@ func TestCleanupMetricsRefreshWhileScanIsBlocked(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		m := new(Metrics)
-		o := keyOptions()
+		o := genKeyOptions()
 		o.Metrics = m
 		o.ResyncInterval = 5 * time.Millisecond
 		release := make(chan struct{})
@@ -327,12 +266,12 @@ func TestCleanupMetricsRefreshWhileScanIsBlocked(t *testing.T) {
 		}, Scan: func(ctx context.Context, emit func(string) error) error { <-ctx.Done(); return ctx.Err() }}
 		done := make(chan error, 1)
 		go func() { done <- RunKeyed(ctx, source, func(context.Context, string) error { return nil }, o) }()
-		failed := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupReadsFailed == 1 })
+		failed := genAwaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupReadsFailed == 1 })
 		if !failed.CleanupEnabled || failed.CleanupAvailable || failed.CleanupPending != 2 || !failed.CleanupOldest.Equal(oldest) || failed.CleanupSampleAt.IsZero() {
 			t.Fatal(failed)
 		}
 		close(release)
-		current := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupAvailable && s.CleanupPending == 1 })
+		current := genAwaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.CleanupAvailable && s.CleanupPending == 1 })
 		if current.CleanupReadsSucceeded < 2 || current.ScansSucceeded != 0 || !current.CleanupSampleAt.After(failed.CleanupSampleAt) {
 			t.Fatal(current)
 		}
@@ -354,7 +293,7 @@ func TestCleanupMetricsRejectContradictorySamples(t *testing.T) {
 	now := time.Now()
 	for _, sample := range []CleanupSample{{Pending: -1}, {Pending: 1}, {Pending: 0, OldestPending: &now}, {Pending: 1, OldestPending: new(time.Time)}} {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		o := keyOptions()
+		o := genKeyOptions()
 		o.Metrics = new(Metrics)
 		o.Cleanup = func(context.Context) (CleanupSample, error) { return sample, nil }
 		source := KeyedSource[string]{Observe: func(ctx context.Context, sink *KeySink[string]) error {
@@ -372,7 +311,7 @@ func TestCleanupMetricsRejectContradictorySamples(t *testing.T) {
 func TestDisabledMetricsDoNotReadCleanup(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	o := keyOptions()
+	o := genKeyOptions()
 	o.Cleanup = func(context.Context) (CleanupSample, error) {
 		t.Error("disabled collector read cleanup")
 		return CleanupSample{}, nil

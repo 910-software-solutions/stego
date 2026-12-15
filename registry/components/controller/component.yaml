@@ -1,8 +1,13 @@
 kind: component
 name: controller
-# Version 1.28.0 writes the line controller.process.failed in the one form of the lines of the runtime, with the
-# timestamp and the service name (walkthrough 25, L-1).
-version: 1.28.0
+# Version 2.0.0 emits only process.go (Main, its probes and Monitor) and, with otel-tracing, telemetry.go (the
+# recorder of UseRecorder). The reconciliation runtime, which is the same for every declaration, is the runtime
+# library's package registry/runtime/controller (ST-STD-RUNTIME-R05). Code that calls it without the generated Main
+# records no controller telemetry. Fills import registry/runtime/controller for Run, Metrics and the rest; the
+# generated package keeps Main and Monitor only, so the major version changes. Version 1.28.0 wrote the line
+# controller.process.failed in the one form of the lines of the runtime, with the timestamp and the service name
+# (walkthrough 25, L-1).
+version: 2.0.0
 stage: ga
 output_namespace: controller
 config: {}

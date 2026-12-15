@@ -3,7 +3,7 @@ package worker
 import (
 	"context"
 
-	runtime "example.com/platform/out/controller"
+	runtime "github.com/910-software-solutions/stego/registry/runtime/controller"
 )
 
 func Run(ctx context.Context, metrics *runtime.Metrics) error { <-ctx.Done(); return nil }

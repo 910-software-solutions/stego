@@ -17,6 +17,10 @@ var ErrOverflow = errors.New("controller watch queue exceeded its limit")
 // ErrWatch reports a watch that returned no receiver.
 var ErrWatch = errors.New("controller watch did not return a receiver")
 
+// ErrNotReady reports an observation that is not complete yet. The controller of a generated service exported it
+// before this package held it; the package keeps it so that code which names it still builds.
+var ErrNotReady = errors.New("controller observation is incomplete")
+
 // ErrSourceStopped reports an observer that returned without an error while its context was still active.
 var ErrSourceStopped = errors.New("controller observation stopped")
 
@@ -967,12 +971,34 @@ func RunKeyedWatchesWithResult[K ~string](ctx context.Context, sources []Source[
 		if options.Observe != nil {
 			options.Observe(Event{Phase: "reconnect", Err: err})
 		}
-		if err := drainDuringReconnect(ctx, q, reconcile, options); err != nil {
-			return err
+		if !reconnectDrainOff.Load() {
+			if err := drainDuringReconnect(ctx, q, reconcile, options); err != nil {
+				return err
+			}
+			continue
+		}
+		// With the drain off (UseReconnectDrain), the watch only waits for its reconnect delay, as the generated
+		// controller of a service did (ST-SUP-RC05).
+		timer := time.NewTimer(options.ReconnectDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
 		}
 	}
 	return nil
 }
+
+// reconnectDrainOff is true after UseReconnectDrain(false).
+var reconnectDrainOff atomic.Bool
+
+// UseReconnectDrain sets for the process whether a keyed watch runs the keys already queued during its reconnect
+// delay (ST-SUP-RP02-LC10). It is on by default. The generated Main of the controller component turns it off once,
+// before any work, so a generated service keeps the behaviour of its controller output contracts (ST-SUP-RC05): no
+// action runs between a failed watch session and the next. It is safe for concurrent use; a watch reads it at each
+// reconnect.
+func UseReconnectDrain(enabled bool) { reconnectDrainOff.Store(!enabled) }
 
 // drainDuringReconnect runs the keys already queued while the watch waits for its reconnect delay, so a failed
 // connection attempt does not delay them (ST-SUP-RP02-LC10). At the end of the delay it takes no new key, lets each

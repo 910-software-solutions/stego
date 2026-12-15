@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	stegocontroller "github.com/910-software-solutions/stego/registry/runtime/controller"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -106,6 +107,7 @@ func runTelemetryCollector(t *testing.T) (*runTraceSink, *runLogSink, *runMetric
 }
 
 func TestRunOwnsLogsMetricsAndIndependentTraces(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	t.Run("ST-SUP-RC05-OC16-T01 Run owns its telemetry and excludes private data", func(t *testing.T) {
 		for _, sample := range []string{"1", "0"} {
 			t.Run(sample, func(t *testing.T) {
@@ -151,7 +153,7 @@ func TestRunOwnsLogsMetricsAndIndependentTraces(t *testing.T) {
 				o.QueueCapacity = 2
 				o.ReconcileTimeout = 4 * time.Second
 				o.ResyncInterval = time.Hour
-				source := Source[string]{Watch: func(ctx context.Context) (func() (string, error), error) {
+				source := stegocontroller.Source[string]{Watch: func(ctx context.Context) (func() (string, error), error) {
 					opened++
 					record(ctx, "watch")
 					if opened == 1 {
@@ -174,7 +176,7 @@ func TestRunOwnsLogsMetricsAndIndependentTraces(t *testing.T) {
 				}}
 				done := make(chan error, 1)
 				go func() {
-					done <- Run(ctx, source, func(ctx context.Context, _ string) error {
+					done <- stegocontroller.Run(ctx, source, func(ctx context.Context, _ string) error {
 						actions++
 						record(ctx, "reconcile")
 						if actions == 1 {
@@ -352,6 +354,7 @@ func TestRunOwnsLogsMetricsAndIndependentTraces(t *testing.T) {
 }
 
 func TestRunTelemetryFailureStopsBeforeSource(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	for _, mode := range []string{"invalid exporter", "queue limit"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
@@ -366,7 +369,7 @@ func TestRunTelemetryFailureStopsBeforeSource(t *testing.T) {
 				}
 				defer closeOwner()
 				for range 64 {
-					detach, err := attachControllerQueue(owner, func() QueueMetrics { return QueueMetrics{} })
+					detach, err := attachControllerQueue(owner, func() stegocontroller.QueueMetrics { return stegocontroller.QueueMetrics{} })
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -374,14 +377,14 @@ func TestRunTelemetryFailureStopsBeforeSource(t *testing.T) {
 				}
 			}
 			opened := 0
-			source := Source[string]{Watch: func(ctx context.Context) (func() (string, error), error) { opened++; return idle[string](ctx) }, Scan: func(context.Context, func(string) error) error { return nil }}
+			source := stegocontroller.Source[string]{Watch: func(ctx context.Context) (func() (string, error), error) { opened++; return idle[string](ctx) }, Scan: func(context.Context, func(string) error) error { return nil }}
 			run, stop := context.WithTimeout(ctx, time.Second)
 			defer stop()
-			err := Run(run, source, func(context.Context, string) error { return nil }, options())
+			err := stegocontroller.Run(run, source, func(context.Context, string) error { return nil }, options())
 			if err == nil || opened != 0 {
 				t.Fatal("invalid telemetry opened a source", opened)
 			}
-			if mode == "queue limit" && !errors.Is(err, ErrTelemetryInUse) {
+			if mode == "queue limit" && !errors.Is(err, stegocontroller.ErrTelemetryInUse) {
 				t.Fatal("queue registration failure was lost")
 			}
 		})

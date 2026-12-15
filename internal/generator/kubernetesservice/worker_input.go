@@ -13,6 +13,11 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
+// controllerRuntime is the package of the controller runtime whose *Metrics a worker function takes: the runtime
+// library's package, since the static controller code moved there (ST-STD-RUNTIME-R05). The generated controller
+// package's Main passes it.
+const controllerRuntime = "github.com/910-software-solutions/stego/registry/runtime/controller"
+
 // InputFiles gives the compiler ownership of reading and hashing each callback
 // declaration. Domain packages keep their source outside generated output.
 func (*Generator) InputFiles(config map[string]any) ([]gen.InputFile, error) {
@@ -97,10 +102,10 @@ func validateWorkerFunction(ctx gen.Context, w worker) error {
 		if valid {
 			metrics, ok := f.Type.Params.List[1].Type.(*ast.StarExpr)
 			result, resultOK := f.Type.Results.List[0].Type.(*ast.Ident)
-			valid = matches(f.Type.Params.List[0].Type, "context", "Context") && ok && matches(metrics.X, path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["controller"]), "Metrics") && resultOK && result.Name == "error"
+			valid = matches(f.Type.Params.List[0].Type, "context", "Context") && ok && matches(metrics.X, controllerRuntime, "Metrics") && resultOK && result.Name == "error"
 		}
 		if !valid {
-			return fmt.Errorf("worker function must accept context.Context and *controller.Metrics and return error")
+			return fmt.Errorf("worker function must accept context.Context and *%s.Metrics and return error", controllerRuntime)
 		}
 	}
 	if count != 1 {

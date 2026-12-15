@@ -529,7 +529,7 @@ var shippedKnownFaults = map[string][]string{
 	"browser-telemetry":   {"static browsertelemetry/index.d.ts", "static browsertelemetry/package.json"},
 	"ci-pipeline":         {"no generator"},
 	"cli-application":     {"static cli/buildidentity/runtime.go", "static cli/client/client.go", "static cli/command/apply_input.go", "static cli/command/browser.go", "static cli/command/output.go", "static cli/command/session.go"},
-	"controller":          {"static controller/checkpoint.go", "static controller/cycle.go", "static controller/cycle_parallel.go", "static controller/keyed.go", "static controller/metrics.go", "static controller/monitor.go", "static controller/observation.go", "static controller/process.go", "static controller/runtime.go", "static controller/scan.go", "static controller/sequence.go", "static controller/state_journal.go", "static controller/state_protection.go", "static controller/stream.go", "static controller/sweep.go", "static controller/telemetry.go", "static controller/watch_keyed.go"},
+	"controller":          {"static controller/process.go"},
 	"domain-probe":        {"static probes/observations.json", "static probes/probes.go"},
 	"go-sdk":              {"static sdk/internal/transport/client.go"},
 	"grpc-application":    {"static grpcapi/transport/runtime.go"},

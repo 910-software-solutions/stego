@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func retryCycle(parallel bool, ctx context.Context, access CheckpointAccess, count int, emit func(context.Context, int) error, allow func(error) bool, budget ObservationOptions, timeout time.Duration, retry CycleRetryOptions) (CycleState, error) {
+func genRetryCycle(parallel bool, ctx context.Context, access CheckpointAccess, count int, emit func(context.Context, int) error, allow func(error) bool, budget ObservationOptions, timeout time.Duration, retry CycleRetryOptions) (CycleState, error) {
 	scan := ScanOptions{PageSize: count, MaxPages: 1, PageTimeout: time.Second}
 	if parallel {
 		return ScanCycleParallel(ctx, "input", access, budgetSource(count), emit, allow, scan, budget, ParallelCycleOptions[int]{Workers: 1, ActionTimeout: timeout, Retry: retry, Key: func(n int) string { return fmt.Sprint(n) }})
@@ -37,7 +37,7 @@ func TestCycleRetryResolvesCurrentFailureBeforeCursorAdvance(t *testing.T) {
 					called := []int{}
 					var previous context.Context
 					var ended time.Time
-					state, err := retryCycle(parallel, context.Background(), budgetCheckpoint(t, &saved), 2, func(ctx context.Context, n int) error {
+					state, err := genRetryCycle(parallel, context.Background(), budgetCheckpoint(t, &saved), 2, func(ctx context.Context, n int) error {
 						called = append(called, n)
 						end, ok := ctx.Deadline()
 						if !ok || time.Until(end) != 20*time.Millisecond {
@@ -81,7 +81,7 @@ func TestCycleRetryLimitsAndErrorSelection(t *testing.T) {
 			t.Run(fmt.Sprintf("parallel=%t/%s", parallel, row.name), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					saved, calls := Checkpoint{}, 0
-					state, err := retryCycle(parallel, context.Background(), budgetCheckpoint(t, &saved), 1, func(context.Context, int) error { calls++; return row.actionError }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, row.policy)
+					state, err := genRetryCycle(parallel, context.Background(), budgetCheckpoint(t, &saved), 1, func(context.Context, int) error { calls++; return row.actionError }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, row.policy)
 					if !state.Failed || !errors.Is(err, row.actionError) || !errors.Is(err, ErrCycleFailed) || calls != row.attempts {
 						t.Fatal(state, err, calls)
 					}
@@ -101,7 +101,7 @@ func TestCycleRetryDeadlineRequiresFullReserve(t *testing.T) {
 					if enough {
 						work = 100 * time.Millisecond
 					}
-					state, err := retryCycle(parallel, context.Background(), budgetCheckpoint(t, &saved), 1, func(ctx context.Context, _ int) error {
+					state, err := genRetryCycle(parallel, context.Background(), budgetCheckpoint(t, &saved), 1, func(ctx context.Context, _ int) error {
 						calls++
 						if calls == 1 {
 							<-ctx.Done()
@@ -131,7 +131,7 @@ func TestCycleRetryCancellationStopsDelayAndSave(t *testing.T) {
 					defer cancel()
 					calls, saves := 0, 0
 					access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { saves++; return nil }}
-					_, err := retryCycle(parallel, ctx, access, 1, func(context.Context, int) error {
+					_, err := genRetryCycle(parallel, ctx, access, 1, func(context.Context, int) error {
 						calls++
 						time.AfterFunc(time.Millisecond, cancel)
 						return errors.New("retry")
@@ -152,7 +152,7 @@ func TestCycleRetryDoesNotRetryCheckpointConflict(t *testing.T) {
 				conflict := errors.New("checkpoint conflict")
 				calls, saves := 0, 0
 				access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { saves++; return conflict }}
-				_, err := retryCycle(parallel, context.Background(), access, 1, func(context.Context, int) error { calls++; return nil }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, CycleRetryOptions{MaxAttempts: 2, Delay: time.Millisecond, Retryable: func(error) bool { return true }})
+				_, err := genRetryCycle(parallel, context.Background(), access, 1, func(context.Context, int) error { calls++; return nil }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, CycleRetryOptions{MaxAttempts: 2, Delay: time.Millisecond, Retryable: func(error) bool { return true }})
 				if !errors.Is(err, conflict) || calls != 1 || saves != 1 {
 					t.Fatal(err, calls, saves)
 				}
@@ -176,7 +176,7 @@ func TestCycleRetryRejectsInvalidPolicyBeforeStorage(t *testing.T) {
 				t.Run(fmt.Sprintf("parallel=%t/%d", parallel, i), func(t *testing.T) {
 					calls := 0
 					access := CheckpointAccess{Load: func(context.Context) (Checkpoint, error) { calls++; return Checkpoint{}, nil }, Save: func(context.Context, int64, string) error { calls++; return nil }}
-					_, err := retryCycle(parallel, context.Background(), access, 1, func(context.Context, int) error { calls++; return nil }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, policy)
+					_, err := genRetryCycle(parallel, context.Background(), access, 1, func(context.Context, int) error { calls++; return nil }, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}, 20*time.Millisecond, policy)
 					if !errors.Is(err, ErrScanContract) || calls != 0 {
 						t.Fatal(err, calls)
 					}

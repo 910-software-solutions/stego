@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	runtime "example.com/provider/out/controller"
+	runtime "github.com/910-software-solutions/stego/registry/runtime/controller"
 )
 
 func TestClientCursorResumesAfterEveryItem(t *testing.T) {

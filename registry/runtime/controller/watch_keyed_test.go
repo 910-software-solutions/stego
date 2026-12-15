@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-func watchKeyOptions() KeyedWatchOptions {
-	o := keyOptions()
+func genWatchKeyOptions() KeyedWatchOptions {
+	o := genKeyOptions()
 	o.Workers = 2
 	return KeyedWatchOptions{KeyedOptions: o, ReconnectDelay: time.Millisecond}
 }
@@ -44,7 +44,7 @@ func TestKeyedWorkersKeepIndependentProgressAndSerializeEachKey(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}, Scan: func(context.Context, func(string) error) error { return nil }}
-		o := keyOptions()
+		o := genKeyOptions()
 		o.Workers = 2
 		o.Capacity = 2
 		err := RunKeyed(ctx, source, func(ctx context.Context, key string) error {
@@ -65,15 +65,16 @@ func TestKeyedWorkersKeepIndependentProgressAndSerializeEachKey(t *testing.T) {
 					return ctx.Err()
 				}
 			}
-			return denied
+			return genDenied
 		}, o)
-		if !errors.Is(err, denied) || calls.Load() != 2 || overlap.Load() != 0 {
+		if !errors.Is(err, genDenied) || calls.Load() != 2 || overlap.Load() != 0 {
 			t.Fatal("key exclusion or independent progress failed", err, calls.Load(), overlap.Load())
 		}
 	})
 }
 
 func TestKeyedWatchReconnectJoinsActionsAndRepeatsDiscovery(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	actionStarted := make(chan struct{})
@@ -122,14 +123,15 @@ func TestKeyedWatchReconnectJoinsActionsAndRepeatsDiscovery(t *testing.T) {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		return denied
-	}, watchKeyOptions())
-	if !errors.Is(err, denied) || watches.Load() != 2 || scans.Load() != 2 || !actionStopped.Load() {
+		return genDenied
+	}, genWatchKeyOptions())
+	if !errors.Is(err, genDenied) || watches.Load() != 2 || scans.Load() != 2 || !actionStopped.Load() {
 		t.Fatal("recovery failed", err, watches.Load(), scans.Load())
 	}
 }
 
 func TestKeyedWatchTerminalScanCancelsReceiver(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var stopped atomic.Bool
@@ -139,23 +141,24 @@ func TestKeyedWatchTerminalScanCancelsReceiver(t *testing.T) {
 	}, Scan: func(ctx context.Context, _ func(string) error) error {
 		select {
 		case <-started:
-			return denied
+			return genDenied
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}}
-	err := RunKeyedWatch(ctx, source, func(context.Context, string) error { t.Error("unexpected action"); return nil }, watchKeyOptions())
-	if !errors.Is(err, denied) || !stopped.Load() {
+	err := RunKeyedWatch(ctx, source, func(context.Context, string) error { t.Error("unexpected action"); return nil }, genWatchKeyOptions())
+	if !errors.Is(err, genDenied) || !stopped.Load() {
 		t.Fatal("terminal scan did not stop receiver", err)
 	}
 }
 
 func TestKeyedWatchRejectsInvalidOptionsBeforeOpening(t *testing.T) {
+	genNoReconnectDrain(t)
 	for _, change := range []func(*KeyedWatchOptions){
 		func(o *KeyedWatchOptions) { o.Workers = -1 }, func(o *KeyedWatchOptions) { o.Workers = 65 },
 		func(o *KeyedWatchOptions) { o.Workers = o.Capacity + 1 }, func(o *KeyedWatchOptions) { o.ReconnectDelay = 0 },
 	} {
-		o := watchKeyOptions()
+		o := genWatchKeyOptions()
 		change(&o)
 		source := Source[string]{Watch: func(context.Context) (func() (string, error), error) {
 			t.Error("invalid options opened source")
@@ -168,12 +171,13 @@ func TestKeyedWatchRejectsInvalidOptionsBeforeOpening(t *testing.T) {
 }
 
 func TestKeyedWatchPreservesDelayedKeysAcrossReconnect(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	failed := make(chan struct{})
 	var watches, calls atomic.Int32
 	var first time.Time
-	options := watchKeyOptions()
+	options := genWatchKeyOptions()
 	options.RetryMin = 150 * time.Millisecond
 	options.RetryMax = time.Second
 	options.Observe = func(event Event) {
@@ -204,20 +208,21 @@ func TestKeyedWatchPreservesDelayedKeysAcrossReconnect(t *testing.T) {
 		if time.Since(first) < options.RetryMin {
 			t.Error("reconnect bypassed the key retry delay")
 		}
-		return denied
+		return genDenied
 	}, options)
-	if !errors.Is(err, denied) || watches.Load() != 2 || calls.Load() != 2 {
+	if !errors.Is(err, genDenied) || watches.Load() != 2 || calls.Load() != 2 {
 		t.Fatal("retry recovery failed", err, watches.Load(), calls.Load())
 	}
 }
 
 func TestKeyedWatchPreservesFailedScanDelayAcrossReconnect(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	failed, acted := make(chan struct{}), make(chan struct{})
 	var watches, scans atomic.Int32
 	var first time.Time
-	options := watchKeyOptions()
+	options := genWatchKeyOptions()
 	options.RetryMin = 150 * time.Millisecond
 	options.RetryMax = time.Second
 	options.Observe = func(event Event) {
@@ -257,20 +262,21 @@ func TestKeyedWatchPreservesFailedScanDelayAcrossReconnect(t *testing.T) {
 		default:
 			t.Error("scan backoff blocked a resource action")
 		}
-		return denied
+		return genDenied
 	}}
 	err := RunKeyedWatch(ctx, source, func(context.Context, string) error { close(acted); return nil }, options)
-	if !errors.Is(err, denied) || watches.Load() != 2 || scans.Load() != 2 {
+	if !errors.Is(err, genDenied) || watches.Load() != 2 || scans.Load() != 2 {
 		t.Fatal("scan recovery failed", err, watches.Load(), scans.Load())
 	}
 }
 
 func TestKeyedWatchSuccessfulScanPermitsImmediateRediscovery(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	scanned := make(chan struct{})
 	var watches, scans atomic.Int32
-	options := watchKeyOptions()
+	options := genWatchKeyOptions()
 	options.Observe = func(event Event) {
 		if event.Phase == "scan_completed" {
 			close(scanned)
@@ -294,16 +300,16 @@ func TestKeyedWatchSuccessfulScanPermitsImmediateRediscovery(t *testing.T) {
 		if scans.Add(1) == 1 {
 			return nil
 		}
-		return denied
+		return genDenied
 	}}
 	err := RunKeyedWatch(ctx, source, func(context.Context, string) error { t.Error("unexpected action"); return nil }, options)
-	if !errors.Is(err, denied) || scans.Load() != 2 {
+	if !errors.Is(err, genDenied) || scans.Load() != 2 {
 		t.Fatal("successful scan delayed fresh discovery", err, scans.Load())
 	}
 }
 
 func TestScanScheduleRetainsFailureAndResetsAfterSuccess(t *testing.T) {
-	options := watchKeyOptions().KeyedOptions
+	options := genWatchKeyOptions().KeyedOptions
 	options.RetryMin = time.Second
 	options.RetryMax = 4 * time.Second
 	now := time.Now()
@@ -348,6 +354,7 @@ func TestScanScheduleRetainsFailureAndResetsAfterSuccess(t *testing.T) {
 }
 
 func TestMultipleKeyedWatchesOpenBeforeDiscoveryAndJoin(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var opened, stopped atomic.Int32
@@ -380,7 +387,7 @@ func TestMultipleKeyedWatchesOpenBeforeDiscoveryAndJoin(t *testing.T) {
 		}})
 	}
 	seen := map[string]bool{}
-	o := watchKeyOptions()
+	o := genWatchKeyOptions()
 	o.Workers = 1
 	err := RunKeyedWatches(ctx, sources, func(_ context.Context, key string) error {
 		if opened.Load() != 2 {
@@ -404,6 +411,7 @@ func TestMultipleKeyedWatchesOpenBeforeDiscoveryAndJoin(t *testing.T) {
 	}
 }
 func TestMultipleKeyedWatchesPreserveFailureAndJoinReceivers(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	started := make(chan struct{})
@@ -414,7 +422,7 @@ func TestMultipleKeyedWatchesPreserveFailureAndJoinReceivers(t *testing.T) {
 			return func() (string, error) {
 				select {
 				case <-started:
-					return "", denied
+					return "", genDenied
 				case <-ctx.Done():
 					return "", ctx.Err()
 				}
@@ -424,12 +432,13 @@ func TestMultipleKeyedWatchesPreserveFailureAndJoinReceivers(t *testing.T) {
 			return func() (string, error) { close(started); <-ctx.Done(); joined.Store(true); return "", ctx.Err() }, nil
 		}, Scan: scan},
 	}
-	err := RunKeyedWatches(ctx, sources, func(context.Context, string) error { t.Error("unexpected action"); return nil }, watchKeyOptions())
-	if !errors.Is(err, denied) || !joined.Load() {
+	err := RunKeyedWatches(ctx, sources, func(context.Context, string) error { t.Error("unexpected action"); return nil }, genWatchKeyOptions())
+	if !errors.Is(err, genDenied) || !joined.Load() {
 		t.Fatal("source failure lost or receiver not joined", err)
 	}
 }
 func TestMultipleKeyedWatchSetupFailureCancelsOpenedSources(t *testing.T) {
+	genNoReconnectDrain(t)
 	var opened context.Context
 	scan := func(context.Context, func(string) error) error { t.Error("scan followed failed setup"); return nil }
 	sources := []Source[string]{
@@ -437,21 +446,31 @@ func TestMultipleKeyedWatchSetupFailureCancelsOpenedSources(t *testing.T) {
 			opened = ctx
 			return func() (string, error) { t.Error("receive followed failed setup"); return "", nil }, nil
 		}, Scan: scan},
-		{Watch: func(context.Context) (func() (string, error), error) { return nil, denied }, Scan: scan},
+		{Watch: func(context.Context) (func() (string, error), error) { return nil, genDenied }, Scan: scan},
 	}
-	err := RunKeyedWatches(context.Background(), sources, func(context.Context, string) error { t.Error("unexpected action"); return nil }, watchKeyOptions())
-	if !errors.Is(err, denied) || opened == nil || opened.Err() != context.Canceled {
+	err := RunKeyedWatches(context.Background(), sources, func(context.Context, string) error { t.Error("unexpected action"); return nil }, genWatchKeyOptions())
+	if !errors.Is(err, genDenied) || opened == nil || opened.Err() != context.Canceled {
 		t.Fatal("setup did not cancel earlier source", err)
 	}
 }
 func TestMultipleKeyedWatchesValidateBeforeOpening(t *testing.T) {
+	genNoReconnectDrain(t)
 	valid := Source[string]{Watch: func(context.Context) (func() (string, error), error) {
 		t.Error("invalid sources opened a watch")
 		return nil, nil
 	}, Scan: func(context.Context, func(string) error) error { return nil }}
 	for _, sources := range [][]Source[string]{nil, make([]Source[string], 17), {valid, {}}, {valid, {Watch: valid.Watch}}} {
-		if err := RunKeyedWatches(context.Background(), sources, func(context.Context, string) error { return nil }, watchKeyOptions()); err == nil {
+		if err := RunKeyedWatches(context.Background(), sources, func(context.Context, string) error { return nil }, genWatchKeyOptions()); err == nil {
 			t.Fatal("invalid sources accepted")
 		}
 	}
+}
+
+// genNoReconnectDrain turns the reconnect drain of ST-SUP-RP02-LC10 off for one test, as the generated Main of the
+// controller component does, because these tests prove the controller output contracts of the generated controller
+// (ST-SUP-RC05), whose keyed watch ran no action between a failed session and the next.
+func genNoReconnectDrain(t *testing.T) {
+	t.Helper()
+	UseReconnectDrain(false)
+	t.Cleanup(func() { UseReconnectDrain(true) })
 }

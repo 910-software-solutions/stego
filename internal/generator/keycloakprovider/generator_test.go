@@ -211,6 +211,14 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		fmt.Fprintf(&module, "%s %s\n", key, requires[key])
 	}
 	module.WriteString(")\n")
+	if withLifecycle {
+		// The lifecycle files use the controller runtime of the runtime library, from this checkout.
+		runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		module.WriteString("require github.com/910-software-solutions/stego/registry/runtime v0.2.0\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n")
+	}
 	h, err := httpclient.Render("application/client", tracingImport, httpclient.FollowLinks)
 	if err != nil {
 		t.Fatal(err)

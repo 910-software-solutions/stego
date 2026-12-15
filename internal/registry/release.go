@@ -1088,8 +1088,8 @@ func Open(ctx context.Context) (rpcprocess.Application, error) { return nil, nil
 		},
 		peers: []string{"kubernetes-service", "controller", "kubernetes-client", "http-application", "health-check"},
 		inputs: [2]map[string]string{
-			{"internal/task/worker.go": "package task\nimport(\"context\"; engine \"example.com/alpha/orders/out/controller\")\nfunc Run(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
-			{"cmd/tenants/run.go": "package tenants\nimport(\"context\"; engine \"example.org/beta/tickets/gen/controller\")\nfunc Allocate(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
+			{"internal/task/worker.go": "package task\nimport(\"context\"; engine \"github.com/910-software-solutions/stego/registry/runtime/controller\")\nfunc Run(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
+			{"cmd/tenants/run.go": "package tenants\nimport(\"context\"; engine \"github.com/910-software-solutions/stego/registry/runtime/controller\")\nfunc Allocate(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
 		},
 		declare: contrastAllocator,
 	},

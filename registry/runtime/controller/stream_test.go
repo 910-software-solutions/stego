@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func streamOptions() StreamScanOptions {
+func genStreamOptions() StreamScanOptions {
 	return StreamScanOptions{MaxItems: 2, OpenTimeout: time.Second, ReceiveTimeout: time.Second}
 }
 
@@ -27,7 +27,7 @@ func TestStreamScanBoundsAndCloses(t *testing.T) {
 				}
 				return calls, nil
 			}, nil
-		}, func(value int) error { values = append(values, value); return nil }, streamOptions())
+		}, func(value int) error { values = append(values, value); return nil }, genStreamOptions())
 		if size <= 2 && err != nil || size > 2 && !errors.Is(err, ErrScanContract) {
 			t.Fatal("stream bound", size, err)
 		}
@@ -60,7 +60,7 @@ func TestStreamScanTimeoutJoinsCallbacks(t *testing.T) {
 				case <-parent.Done():
 				}
 			}
-			options := streamOptions()
+			options := genStreamOptions()
 			options.OpenTimeout = 20 * time.Millisecond
 			options.ReceiveTimeout = 20 * time.Millisecond
 			go func() {
@@ -96,7 +96,7 @@ func TestStreamScanTimeoutJoinsCallbacks(t *testing.T) {
 }
 
 func TestStreamScanDoesNotTimeQueueAdmission(t *testing.T) {
-	options := streamOptions()
+	options := genStreamOptions()
 	options.ReceiveTimeout = 30 * time.Millisecond
 	calls := 0
 	var stream context.Context
@@ -146,7 +146,7 @@ func TestStreamScanErrorsAndCancellation(t *testing.T) {
 				return nil
 			}
 			return sentinel
-		}, streamOptions())
+		}, genStreamOptions())
 		cancel()
 		want := sentinel
 		if phase == "cancel" {
@@ -161,7 +161,7 @@ func TestStreamScanErrorsAndCancellation(t *testing.T) {
 	err := ScanStream(parent, func(context.Context) (func() (int, error), error) {
 		t.Error("cancelled source opened")
 		return nil, nil
-	}, func(int) error { return nil }, streamOptions())
+	}, func(int) error { return nil }, genStreamOptions())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestStreamScanErrorsAndCancellation(t *testing.T) {
 
 func TestStreamScanRejectsInvalidOptions(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC05-T06 Invalid stream options open no stream", func(t *testing.T) {
-		valid := streamOptions()
+		valid := genStreamOptions()
 		for _, options := range []StreamScanOptions{
 			{}, {MaxItems: -1, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: valid.ReceiveTimeout},
 			{MaxItems: 1000001, OpenTimeout: valid.OpenTimeout, ReceiveTimeout: valid.ReceiveTimeout},

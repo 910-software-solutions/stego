@@ -9,15 +9,15 @@ import (
 	"time"
 )
 
-var denied = errors.New("denied")
+var genDenied = errors.New("denied")
 
-func options() Options {
-	return Options{QueueCapacity: 4, ResyncInterval: 5 * time.Millisecond, ReconcileTimeout: 100 * time.Millisecond, ReconnectDelay: time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, denied) }}
+func genOptions() Options {
+	return Options{QueueCapacity: 4, ResyncInterval: 5 * time.Millisecond, ReconcileTimeout: 100 * time.Millisecond, ReconnectDelay: time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, genDenied) }}
 }
-func idle[T any](ctx context.Context) (func() (T, error), error) {
+func genIdle[T any](ctx context.Context) (func() (T, error), error) {
 	return func() (T, error) { <-ctx.Done(); var zero T; return zero, ctx.Err() }, nil
 }
-func run[T any](t *testing.T, source Source[T], action func(context.Context, T) error, o Options) (context.CancelFunc, <-chan error) {
+func genRun[T any](t *testing.T, source Source[T], action func(context.Context, T) error, o Options) (context.CancelFunc, <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	t.Cleanup(cancel)
@@ -25,7 +25,7 @@ func run[T any](t *testing.T, source Source[T], action func(context.Context, T) 
 	go func() { done <- Run(ctx, source, action, o) }()
 	return cancel, done
 }
-func result(t *testing.T, done <-chan error) error {
+func genResult(t *testing.T, done <-chan error) error {
 	t.Helper()
 	select {
 	case err := <-done:
@@ -40,14 +40,14 @@ func TestWatchBeforeScanAndSerialActions(t *testing.T) {
 	proof := func(t *testing.T) {
 		var opened, active atomic.Bool
 		var scanned atomic.Int32
-		o := options()
+		o := genOptions()
 		type record struct {
 			ID      string
 			Deleted bool
 		}
 		source := Source[record]{Watch: func(ctx context.Context) (func() (record, error), error) {
 			opened.Store(true)
-			return idle[record](ctx)
+			return genIdle[record](ctx)
 		}, Scan: func(ctx context.Context, emit func(record) error) error {
 			if !opened.Load() {
 				t.Error("scan started before watch")
@@ -61,7 +61,7 @@ func TestWatchBeforeScanAndSerialActions(t *testing.T) {
 			return nil
 		}}
 		count := 0
-		stop, done := run(t, source, func(ctx context.Context, item record) error {
+		stop, done := genRun(t, source, func(ctx context.Context, item record) error {
 			if active.Swap(true) {
 				t.Error("parallel action")
 			}
@@ -71,12 +71,12 @@ func TestWatchBeforeScanAndSerialActions(t *testing.T) {
 				t.Error("item order or content changed")
 			}
 			if count == 2 {
-				return denied
+				return genDenied
 			}
 			return nil
 		}, o)
 		defer stop()
-		if !errors.Is(result(t, done), denied) || count != 2 {
+		if !errors.Is(genResult(t, done), genDenied) || count != 2 {
 			t.Fatal("typed actions did not finish")
 		}
 	}
@@ -86,16 +86,16 @@ func TestWatchBeforeScanAndSerialActions(t *testing.T) {
 
 func TestTransientFailureIsRecoveredByScan(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC19-T01 A transient action failure is recovered by the next scan", func(t *testing.T) {
-		source := Source[string]{Watch: idle[string], Scan: func(ctx context.Context, emit func(string) error) error { return emit("record") }}
+		source := Source[string]{Watch: genIdle[string], Scan: func(ctx context.Context, emit func(string) error) error { return emit("record") }}
 		attempts := 0
-		_, done := run(t, source, func(ctx context.Context, id string) error {
+		_, done := genRun(t, source, func(ctx context.Context, id string) error {
 			attempts++
 			if attempts == 1 {
 				return io.ErrUnexpectedEOF
 			}
-			return denied
-		}, options())
-		if !errors.Is(result(t, done), denied) || attempts != 2 {
+			return genDenied
+		}, genOptions())
+		if !errors.Is(genResult(t, done), genDenied) || attempts != 2 {
 			t.Fatal("failed work was not retried through retained state")
 		}
 	})
@@ -104,7 +104,7 @@ func TestTransientFailureIsRecoveredByScan(t *testing.T) {
 func TestSlowScanCompletesWithoutOverlap(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC18-T01 A slow scan finishes without an overlapping scan", func(t *testing.T) {
 		var scanning atomic.Bool
-		source := Source[string]{Watch: idle[string], Scan: func(ctx context.Context, emit func(string) error) error {
+		source := Source[string]{Watch: genIdle[string], Scan: func(ctx context.Context, emit func(string) error) error {
 			if scanning.Swap(true) {
 				t.Error("overlapping scan")
 			}
@@ -118,8 +118,8 @@ func TestSlowScanCompletesWithoutOverlap(t *testing.T) {
 				return emit("late")
 			}
 		}}
-		_, done := run(t, source, func(context.Context, string) error { return denied }, options())
-		if !errors.Is(result(t, done), denied) {
+		_, done := genRun(t, source, func(context.Context, string) error { return genDenied }, genOptions())
+		if !errors.Is(genResult(t, done), genDenied) {
 			t.Fatal("resync interval canceled a slow scan")
 		}
 	})
@@ -130,7 +130,7 @@ func TestOverflowCancelsActionJoinsWorkersAndRescans(t *testing.T) {
 		var sessions, scans atomic.Int32
 		var live atomic.Int32
 		actionStarted := make(chan struct{})
-		o := options()
+		o := genOptions()
 		o.QueueCapacity = 1
 		source := Source[int]{Watch: func(ctx context.Context) (func() (int, error), error) {
 			if live.Load() != 0 {
@@ -138,7 +138,7 @@ func TestOverflowCancelsActionJoinsWorkersAndRescans(t *testing.T) {
 			}
 			n := sessions.Add(1)
 			if n > 1 {
-				return idle[int](ctx)
+				return genIdle[int](ctx)
 			}
 			i := 0
 			return func() (int, error) {
@@ -160,7 +160,7 @@ func TestOverflowCancelsActionJoinsWorkersAndRescans(t *testing.T) {
 			return ctx.Err()
 		}}
 		attempts := 0
-		_, done := run(t, source, func(ctx context.Context, item int) error {
+		_, done := genRun(t, source, func(ctx context.Context, item int) error {
 			attempts++
 			if attempts == 1 {
 				close(actionStarted)
@@ -170,9 +170,9 @@ func TestOverflowCancelsActionJoinsWorkersAndRescans(t *testing.T) {
 			if item != 99 {
 				t.Errorf("stale queue item survived reconnect: %d", item)
 			}
-			return denied
+			return genDenied
 		}, o)
-		if !errors.Is(result(t, done), denied) || sessions.Load() != 2 || scans.Load() < 1 {
+		if !errors.Is(genResult(t, done), genDenied) || sessions.Load() != 2 || scans.Load() < 1 {
 			t.Fatal("overflow did not recover")
 		}
 	})
@@ -186,17 +186,17 @@ func TestPermissionFailureIsNotHiddenByCancellation(t *testing.T) {
 				source := Source[string]{Watch: func(ctx context.Context) (func() (string, error), error) {
 					opens.Add(1)
 					if where == "watch" {
-						return nil, denied
+						return nil, genDenied
 					}
-					return idle[string](ctx)
+					return genIdle[string](ctx)
 				}, Scan: func(ctx context.Context, emit func(string) error) error {
 					if where == "scan" {
-						return denied
+						return genDenied
 					}
 					return emit("x")
 				}}
-				_, done := run(t, source, func(context.Context, string) error { return denied }, options())
-				if !errors.Is(result(t, done), denied) || opens.Load() != 1 {
+				_, done := genRun(t, source, func(context.Context, string) error { return genDenied }, genOptions())
+				if !errors.Is(genResult(t, done), genDenied) || opens.Load() != 1 {
 					t.Fatal("permission failure retried or hidden")
 				}
 			})
@@ -206,7 +206,7 @@ func TestPermissionFailureIsNotHiddenByCancellation(t *testing.T) {
 
 func TestActionDeadlineAndCancellationJoin(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC07-T01 An action deadline is reported and its workers are joined", func(t *testing.T) {
-		o := options()
+		o := genOptions()
 		o.ReconcileTimeout = 5 * time.Millisecond
 		var scansStopped atomic.Int32
 		var calls atomic.Int32
@@ -215,7 +215,7 @@ func TestActionDeadlineAndCancellationJoin(t *testing.T) {
 				t.Error("action timeout was lost")
 			}
 		}
-		source := Source[string]{Watch: idle[string], Scan: func(ctx context.Context, emit func(string) error) error {
+		source := Source[string]{Watch: genIdle[string], Scan: func(ctx context.Context, emit func(string) error) error {
 			defer scansStopped.Add(1)
 			if err := emit("x"); err != nil {
 				return err
@@ -241,7 +241,7 @@ func TestDisconnectRecoversBeforeRetry(t *testing.T) {
 		if opens.Add(1) == 1 {
 			return func() (string, error) { return "", io.EOF }, nil
 		}
-		return idle[string](ctx)
+		return genIdle[string](ctx)
 	}, Scan: func(ctx context.Context, emit func(string) error) error {
 		if opens.Load() > 1 {
 			return emit("retained")
@@ -249,15 +249,15 @@ func TestDisconnectRecoversBeforeRetry(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}}
-	_, done := run(t, source, func(context.Context, string) error { return denied }, options())
-	if !errors.Is(result(t, done), denied) || opens.Load() != 2 {
+	_, done := genRun(t, source, func(context.Context, string) error { return genDenied }, genOptions())
+	if !errors.Is(genResult(t, done), genDenied) || opens.Load() != 2 {
 		t.Fatal("disconnect did not rescan")
 	}
 }
 
 func TestInvalidOptionsDoNotOpenSource(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC05-T01 Invalid options open no source", func(t *testing.T) {
-		valid := options()
+		valid := genOptions()
 		cases := []Options{valid, valid, valid, valid, valid, valid}
 		cases[0].QueueCapacity = 0
 		cases[1].QueueCapacity = 65537
@@ -278,7 +278,7 @@ func TestInvalidOptionsDoNotOpenSource(t *testing.T) {
 }
 
 func TestActionTimeoutSchedulesAnotherPass(t *testing.T) {
-	o := options()
+	o := genOptions()
 	o.ReconcileTimeout = 5 * time.Millisecond
 	notices := 0
 	o.Observe = func(e Event) {
@@ -289,36 +289,36 @@ func TestActionTimeoutSchedulesAnotherPass(t *testing.T) {
 			}
 		}
 	}
-	source := Source[string]{Watch: idle[string], Scan: func(ctx context.Context, emit func(string) error) error { return emit("x") }}
+	source := Source[string]{Watch: genIdle[string], Scan: func(ctx context.Context, emit func(string) error) error { return emit("x") }}
 	attempts := 0
-	_, done := run(t, source, func(ctx context.Context, _ string) error {
+	_, done := genRun(t, source, func(ctx context.Context, _ string) error {
 		attempts++
 		if attempts == 1 {
 			<-ctx.Done()
 			return nil
 		}
-		return denied
+		return genDenied
 	}, o)
-	if !errors.Is(result(t, done), denied) || attempts != 2 || notices != 1 {
+	if !errors.Is(genResult(t, done), genDenied) || attempts != 2 || notices != 1 {
 		t.Fatal("timeout did not retain retry")
 	}
 }
 
 func TestWatchSetupHasDeadline(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC06-T01 Watch setup has the operation deadline", func(t *testing.T) {
-		o := options()
+		o := genOptions()
 		o.ReconcileTimeout = 5 * time.Millisecond
 		opens := 0
 		source := Source[string]{Watch: func(ctx context.Context) (func() (string, error), error) {
 			opens++
 			if opens == 2 {
-				return nil, denied
+				return nil, genDenied
 			}
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}, Scan: func(context.Context, func(string) error) error { t.Error("scan after failed setup"); return nil }}
-		_, done := run(t, source, func(context.Context, string) error { return nil }, o)
-		if !errors.Is(result(t, done), denied) || opens != 2 {
+		_, done := genRun(t, source, func(context.Context, string) error { return nil }, o)
+		if !errors.Is(genResult(t, done), genDenied) || opens != 2 {
 			t.Fatal("watch setup did not time out")
 		}
 	})
@@ -326,8 +326,8 @@ func TestWatchSetupHasDeadline(t *testing.T) {
 func TestEmptyReceiverStops(t *testing.T) {
 	opens := 0
 	source := Source[string]{Watch: func(context.Context) (func() (string, error), error) { opens++; return nil, nil }, Scan: func(context.Context, func(string) error) error { t.Error("invalid watch scanned"); return nil }}
-	_, done := run(t, source, func(context.Context, string) error { return nil }, options())
-	if !errors.Is(result(t, done), ErrWatch) || opens != 1 {
+	_, done := genRun(t, source, func(context.Context, string) error { return nil }, genOptions())
+	if !errors.Is(genResult(t, done), ErrWatch) || opens != 1 {
 		t.Fatal("empty watch was retried")
 	}
 }

@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-func keyOptions() KeyedOptions {
-	return KeyedOptions{Capacity: 8, ResyncInterval: time.Hour, Timeout: time.Second, RetryMin: 5 * time.Millisecond, RetryMax: 20 * time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, denied) }}
+func genKeyOptions() KeyedOptions {
+	return KeyedOptions{Capacity: 8, ResyncInterval: time.Hour, Timeout: time.Second, RetryMin: 5 * time.Millisecond, RetryMax: 20 * time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, genDenied) }}
 }
-func keyTake(t *testing.T, q *keyQueue[string]) string {
+func genKeyTake(t *testing.T, q *keyQueue[string]) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -35,7 +35,7 @@ func TestKeysCombineAndRetainChangesDuringAction(t *testing.T) {
 	if len(q.pending) != 1 || len(q.entries) != 1 {
 		t.Fatal("duplicates consumed queue space")
 	}
-	if keyTake(t, q) != "record" {
+	if genKeyTake(t, q) != "record" {
 		t.Fatal("wrong key")
 	}
 	if !errors.Is(q.add("other"), ErrOverflow) {
@@ -45,7 +45,7 @@ func TestKeysCombineAndRetainChangesDuringAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.finish("record", false, time.Millisecond, time.Second)
-	if keyTake(t, q) != "record" {
+	if genKeyTake(t, q) != "record" {
 		t.Fatal("change during action was lost")
 	}
 	q.finish("record", false, time.Millisecond, time.Second)
@@ -62,7 +62,7 @@ func TestKeyRetryDelayCannotBeBypassed(t *testing.T) {
 		q := newKeyQueue[string](2)
 		q.setReady(true)
 		_ = q.add("failed")
-		keyTake(t, q)
+		genKeyTake(t, q)
 		q.finish("failed", true, 40*time.Millisecond, 80*time.Millisecond)
 		due := q.entries["failed"].due
 		for i := 0; i < 1000; i++ {
@@ -72,11 +72,11 @@ func TestKeyRetryDelayCannotBeBypassed(t *testing.T) {
 			t.Fatal("new event bypassed retry delay")
 		}
 		_ = q.add("healthy")
-		if keyTake(t, q) != "healthy" {
+		if genKeyTake(t, q) != "healthy" {
 			t.Fatal("failed key blocked healthy work")
 		}
 		q.finish("healthy", false, time.Millisecond, time.Second)
-		if keyTake(t, q) != "failed" || time.Now().Before(due) {
+		if genKeyTake(t, q) != "failed" || time.Now().Before(due) {
 			t.Fatal("retry ran early")
 		}
 		q.finish("failed", true, 40*time.Millisecond, 80*time.Millisecond)
@@ -94,12 +94,12 @@ func TestDueRetryPrecedesNewKeys(t *testing.T) {
 		q := newKeyQueue[string](2)
 		q.setReady(true)
 		_ = q.add("retry")
-		keyTake(t, q)
+		genKeyTake(t, q)
 		q.finish("retry", true, time.Millisecond, time.Millisecond)
 		// Make the retry due without relying on scheduler timing.
 		q.entries["retry"].due = time.Now().Add(-time.Second)
 		_ = q.add("new")
-		if keyTake(t, q) != "retry" {
+		if genKeyTake(t, q) != "retry" {
 			t.Fatal("new traffic starved a due retry")
 		}
 	})
@@ -115,7 +115,7 @@ func TestKeyQueueStartsPausedAndPreservesPendingWork(t *testing.T) {
 		}
 		cancel()
 		q.setReady(true)
-		if keyTake(t, q) != "record" {
+		if genKeyTake(t, q) != "record" {
 			t.Fatal("baseline lost work")
 		}
 		_ = q.add("record")
@@ -127,7 +127,7 @@ func TestKeyQueueStartsPausedAndPreservesPendingWork(t *testing.T) {
 		}
 		cancel()
 		q.setReady(true)
-		if keyTake(t, q) != "record" {
+		if genKeyTake(t, q) != "record" {
 			t.Fatal("reset lost pending work")
 		}
 	})
@@ -181,13 +181,13 @@ func TestKeyedLatestStateAndSerializedRetry(t *testing.T) {
 			if current.Load() != 2 {
 				t.Error("retry used stale data")
 			}
-			return denied
+			return genDenied
 		default:
 			t.Fatal("unexpected attempt")
 			return nil
 		}
-	}, keyOptions())
-	if !errors.Is(err, denied) || attempts != 2 || !stopped.Load() {
+	}, genKeyOptions())
+	if !errors.Is(err, genDenied) || attempts != 2 || !stopped.Load() {
 		t.Fatal("keyed lifecycle failed", err)
 	}
 }
@@ -200,9 +200,9 @@ func TestKeyedScanWakesWithBaselineAndRepairsZeroState(t *testing.T) {
 		if key != "zero" {
 			t.Error("wrong scan key")
 		}
-		return denied
-	}, keyOptions())
-	if !errors.Is(err, denied) || scans.Load() != 1 {
+		return genDenied
+	}, genKeyOptions())
+	if !errors.Is(err, genDenied) || scans.Load() != 1 {
 		t.Fatal("scan did not wake with action worker", err)
 	}
 }
@@ -216,7 +216,7 @@ func TestKeyedSourceFailureStopsAndJoins(t *testing.T) {
 				s.SetReady(true)
 				close(started)
 				if stage == "observe" {
-					return denied
+					return genDenied
 				}
 				if stage == "overflow" {
 					for i := 0; i < 20; i++ {
@@ -230,11 +230,11 @@ func TestKeyedSourceFailureStopsAndJoins(t *testing.T) {
 			}, Scan: func(ctx context.Context, emit func(string) error) error {
 				<-started
 				if stage == "scan" {
-					return denied
+					return genDenied
 				}
 				return nil
 			}}
-			o := keyOptions()
+			o := genKeyOptions()
 			o.Capacity = 1
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -243,7 +243,7 @@ func TestKeyedSourceFailureStopsAndJoins(t *testing.T) {
 				if !errors.Is(err, ErrOverflow) {
 					t.Fatal(err)
 				}
-			} else if !errors.Is(err, denied) {
+			} else if !errors.Is(err, genDenied) {
 				t.Fatal(err)
 			}
 			if !stopped.Load() {
@@ -253,7 +253,7 @@ func TestKeyedSourceFailureStopsAndJoins(t *testing.T) {
 	}
 }
 func TestKeyedActionDeadlineRetries(t *testing.T) {
-	o := keyOptions()
+	o := genKeyOptions()
 	o.Timeout = 5 * time.Millisecond
 	source := KeyedSource[string]{Observe: func(ctx context.Context, s *KeySink[string]) error {
 		_ = s.Add("x")
@@ -270,15 +270,15 @@ func TestKeyedActionDeadlineRetries(t *testing.T) {
 			<-ctx.Done()
 			return nil
 		}
-		return denied
+		return genDenied
 	}, o)
-	if !errors.Is(err, denied) || attempts != 2 {
+	if !errors.Is(err, genDenied) || attempts != 2 {
 		t.Fatal("action timeout lost work", err)
 	}
 }
 func TestInvalidKeyedOptionsHaveNoEffects(t *testing.T) {
 	for _, change := range []func(*KeyedOptions){func(o *KeyedOptions) { o.Capacity = 0 }, func(o *KeyedOptions) { o.Capacity = 65537 }, func(o *KeyedOptions) { o.Terminal = nil }, func(o *KeyedOptions) { o.RetryMax = o.RetryMin - 1 }, func(o *KeyedOptions) { o.Timeout = 0 }, func(o *KeyedOptions) { o.ResyncInterval = 0 }} {
-		o := keyOptions()
+		o := genKeyOptions()
 		change(&o)
 		source := KeyedSource[string]{Observe: func(context.Context, *KeySink[string]) error { t.Error("invalid options opened observer"); return nil }, Scan: func(context.Context, func(string) error) error { return nil }}
 		if RunKeyed(context.Background(), source, func(context.Context, string) error { return nil }, o) == nil {
@@ -310,7 +310,7 @@ func BenchmarkKeyQueue(b *testing.B) {
 }
 
 func TestKeyedScanRetriesAndReportsFailure(t *testing.T) {
-	o := keyOptions()
+	o := genKeyOptions()
 	var notices atomic.Int32
 	o.Observe = func(event Event) {
 		if event.Phase == "scan_failed" {
@@ -327,8 +327,8 @@ func TestKeyedScanRetriesAndReportsFailure(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	err := RunKeyed(ctx, source, func(context.Context, string) error { return denied }, o)
-	if !errors.Is(err, denied) || attempts != 2 || notices.Load() != 1 {
+	err := RunKeyed(ctx, source, func(context.Context, string) error { return genDenied }, o)
+	if !errors.Is(err, genDenied) || attempts != 2 || notices.Load() != 1 {
 		t.Fatal("scan failure was hidden or not retried", err)
 	}
 }
@@ -380,12 +380,12 @@ func TestReconnectRetainsCapacityAndInterruptedWork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if keyTake(t, q) != "delayed" {
+	if genKeyTake(t, q) != "delayed" {
 		t.Fatal("wrong first key")
 	}
 	q.finish("delayed", true, time.Second, time.Minute)
 	due := q.entries["delayed"].due
-	if keyTake(t, q) != "active" {
+	if genKeyTake(t, q) != "active" {
 		t.Fatal("wrong active key")
 	}
 	before := time.Now()
@@ -408,7 +408,7 @@ func TestReconnectRetainsCapacityAndInterruptedWork(t *testing.T) {
 		t.Fatal("failed reconnect duplicated or postponed pending work")
 	}
 	q.setReady(true)
-	if keyTake(t, q) != "pending" {
+	if genKeyTake(t, q) != "pending" {
 		t.Fatal("a delayed key blocked independent pending work")
 	}
 }

@@ -70,7 +70,8 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		names = append(names, "managed_clients.go")
 	}
 	if ns := ctx.PeerNamespaces["controller"]; ns != "" {
-		data.Controller = path.Join(ctx.ModuleName, ctx.OutDirName, ns)
+		// The controller runtime that the lifecycle files use is the runtime library's package (ST-STD-RUNTIME-R05).
+		data.Controller = "github.com/910-software-solutions/stego/registry/runtime/controller"
 		names = append(names, "client_cursor.go", "client_lifecycle.go", "lifecycle_gate.go", "native_lifecycle.go", "browser_lifecycle.go", "service_account_lifecycle.go")
 	}
 	for _, name := range names {

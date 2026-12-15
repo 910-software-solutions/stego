@@ -7,19 +7,32 @@ import (
  "io"
  "net"
  "net/http"
+ "net/netip"
  "os"
  "os/signal"
  "encoding/json"
+ "strconv"
  "syscall"
  "time"
+
+ stegocontroller "github.com/910-software-solutions/stego/registry/runtime/controller"
 )
+
+// The controller code that is the same for every service is in the runtime library,
+// package registry/runtime/controller (ST-STD-RUNTIME-R05). This file holds what varies
+// with the declaration: the service name, the telemetry recorder when the service
+// declares otel-tracing, and the process of Main with its probes and health endpoint.
 
 // Main owns process signals, local probes, and the controller callback. Call it
 // only from main. The callback must join its work and close its dependencies
 // when the context ends. Probe commands never call the application callback.
-func Main(run func(context.Context,*Metrics)error) {
+func Main(run func(context.Context,*stegocontroller.Metrics)error) {
  stegoRefuseEnvironment()
- address:=os.Getenv("STEGO_CONTROLLER_MONITOR_ADDR")
+ // The keyed watches of this service run no action between a failed session
+ // and the next, as the controller output contracts say (ST-SUP-RC05).
+ stegocontroller.UseReconnectDrain(false)
+ {{if .Tracing}}stegocontroller.UseRecorder(controllerRecorder{})
+ {{end}} address:=os.Getenv("STEGO_CONTROLLER_MONITOR_ADDR")
  if address==""{address="127.0.0.1:9081"}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
  code:=controllerProcess(ctx,os.Args[1:],address,run)
@@ -45,7 +58,7 @@ func controllerService()string{
  return "unknown_service"
 }
 
-func controllerProcess(ctx context.Context,args []string,address string,run func(context.Context,*Metrics)error)int {
+func controllerProcess(ctx context.Context,args []string,address string,run func(context.Context,*stegocontroller.Metrics)error)int {
  if err:=monitorAddress(address);err!=nil{return 2}
  if len(args)!=0 {
   if len(args)!=1{return 2}
@@ -69,14 +82,39 @@ func controllerProbe(parent context.Context,address,path string)error {
  return nil
 }
 
-func controllerHealth(ctx context.Context,metrics *Metrics)http.Handler {
- return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
-  if r.URL.Path!="/livez"&&r.URL.Path!="/readyz"{metrics.ServeHTTP(w,r);return}
-  w.Header().Set("Cache-Control","no-store");w.Header().Set("X-Content-Type-Options","nosniff")
-  if r.Method!=http.MethodGet{w.Header().Set("Allow","GET");http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return}
-  ready:=ctx.Err()==nil
-  if r.URL.Path=="/readyz"{snapshot:=metrics.Snapshot();ready=ready&&snapshot.Running&&snapshot.Queue.Ready}
-  if !ready{http.Error(w,"not ready",http.StatusServiceUnavailable);return}
-  w.Header().Set("Content-Type","text/plain; charset=utf-8");_,_=io.WriteString(w,"ok\n")
- })
+// Monitor supplies an optional loopback metrics endpoint for a controller.
+// An empty address disables collection. Otherwise, use a literal loopback IP
+// and a port from 1 through 65535. It does not use the default HTTP mux.
+// The endpoint also answers /livez and /readyz, which the probes of Main ask.
+// Both HTTP serving and the controller stop and join before Monitor returns.
+// The controller callback must stop when its context ends. A callback abort
+// returns stegocontroller.ErrRunAborted after its defers finish.
+// With telemetry, setup, nested controllers, and cleanup share a private runtime.
+// Telemetry closes after the callback returns and before Monitor returns.
+func Monitor(parent context.Context,address string,run func(context.Context,*stegocontroller.Metrics)error)error{
+ if parent==nil||run==nil{return errors.New("controller monitoring requires context and action")}
+ if parent.Err()!=nil{return nil}
+ if address==""{_,err:=stegocontroller.Monitor(parent,"",nil,controllerRun(run));return err}
+ if err:=monitorAddress(address);err!=nil{return err}
+ listener,err:=net.Listen("tcp",address)
+ if err!=nil{return err}
+ return monitorListener(parent,listener,run)
+}
+
+func monitorAddress(address string)error{
+ host,port,err:=net.SplitHostPort(address)
+ if err!=nil{return errors.New("controller metrics require a loopback IP and port")}
+ ip,err:=netip.ParseAddr(host)
+ number,portErr:=strconv.Atoi(port)
+ if err!=nil||!ip.IsLoopback()||ip.Zone()!=""||portErr!=nil||number<1||number>65535||strconv.Itoa(number)!=port{return errors.New("controller metrics require a loopback IP and port")}
+ return nil
+}
+
+func monitorListener(parent context.Context,listener net.Listener,run func(context.Context,*stegocontroller.Metrics)error)error{
+ _,err:=stegocontroller.MonitorListener(parent,listener,nil,stegocontroller.HealthHandler,controllerRun(run))
+ return err
+}
+
+func controllerRun(run func(context.Context,*stegocontroller.Metrics)error)func(context.Context,*stegocontroller.Metrics)(struct{},error){
+ return func(ctx context.Context,metrics *stegocontroller.Metrics)(struct{},error){return struct{}{},run(ctx,metrics)}
 }

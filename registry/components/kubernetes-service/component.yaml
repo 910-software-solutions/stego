@@ -1,9 +1,11 @@
 kind: component
 name: kubernetes-service
+# Version 3.0.0: a worker function takes *Metrics of the runtime library's package registry/runtime/controller, not
+# of the generated controller package, which no longer holds it (controller 2.0.0, ST-STD-RUNTIME-R05).
 # Version 2.0.0: namespace allocation is its own component, namespace-allocation (ST-SUP-RC26). The settings
 # allocation_roles and allocation_profiles and the worker setting namespace_allocator move to it, and the base emits
 # no admission policy, no allocation quota and no allocator for a service that does not declare it (ST-SUP-RC15-OC38).
-version: 2.0.0
+version: 3.0.0
 stage: ga
 output_namespace: deploy
 config:

@@ -932,7 +932,7 @@ func TestTelemetryMonitor(t *testing.T) {
 				var cancelled, returned atomic.Bool
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				_, err = monitorListener(ctx, failing, nil, func(ctx context.Context, _ *Metrics) (int, error) {
+				_, err = monitorListener(ctx, failing, nil, metricsHandler, func(ctx context.Context, _ *Metrics) (int, error) {
 					defer returned.Store(true)
 					if mode == "callback" {
 						return 0, sentinel

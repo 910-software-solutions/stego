@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -17,60 +18,6 @@ import (
 
 // TestMain fills the checked module cache of localtest first and runs no test without it (ST-STD-LOCAL-R03).
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
-
-//go:embed testdata/runtime_test.go
-var runtimeTests []byte
-
-//go:embed testdata/pending_test.go
-var pendingTests []byte
-
-//go:embed testdata/keyed_test.go
-var keyedTests []byte
-
-//go:embed testdata/admission_test.go
-var admissionTests []byte
-
-//go:embed testdata/watch_keyed_test.go
-var watchKeyedTests []byte
-
-//go:embed testdata/sweep_test.go
-var sweepTests []byte
-
-//go:embed testdata/scan_test.go
-var scanTests []byte
-
-//go:embed testdata/sequence_test.go
-var sequenceTests []byte
-
-//go:embed testdata/stream_test.go
-var streamTests []byte
-
-//go:embed testdata/observation_test.go
-var observationTests []byte
-
-//go:embed testdata/metrics_test.go
-var metricsTests []byte
-
-//go:embed testdata/state_journal_test.go
-var stateJournalTests []byte
-
-//go:embed testdata/state_protection_test.go
-var stateProtectionTests []byte
-
-//go:embed testdata/checkpoint_test.go
-var checkpointTests []byte
-
-//go:embed testdata/cycle_test.go
-var cycleTests []byte
-
-//go:embed testdata/cycle_budget_test.go
-var cycleBudgetTests []byte
-
-//go:embed testdata/cycle_parallel_test.go
-var cycleParallelTests []byte
-
-//go:embed testdata/cycle_retry_test.go
-var cycleRetryTests []byte
 
 //go:embed testdata/telemetry_test.go
 var telemetryTests []byte
@@ -83,6 +30,47 @@ var runTelemetryTests []byte
 
 //go:embed testdata/process_test.go
 var processTests []byte
+
+//go:embed testdata/monitor_test.go
+var monitorTests []byte
+
+// movedTestFiles are the test files of the controller runtime that moved from this generator's testdata to the
+// runtime library's package registry/runtime/controller with the code that they test (ST-STD-RUNTIME-R05). A pattern
+// of testGeneratedController runs their tests there too, at the runtime library that the generated module requires.
+var movedTestFiles = []string{"admission_test.go", "checkpoint_test.go", "cursor_scan_test.go", "cycle_budget_test.go", "cycle_parallel_test.go", "cycle_retry_test.go", "cycle_test.go", "health_test.go", "keyed_test.go", "metrics_test.go", "observation_test.go", "pending_test.go", "runtime_test.go", "sequence_test.go", "state_journal_test.go", "state_protection_test.go", "stream_test.go", "sweep_test.go", "watch_keyed_test.go"}
+
+// runtimeDir is this checkout's registry/runtime folder, which the generated module requires by a replace.
+func runtimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// movedTests gives the names of the test functions of movedTestFiles, as one -run pattern.
+func movedTests(t *testing.T) string {
+	t.Helper()
+	var names []string
+	for _, name := range movedTestFiles {
+		data, err := os.ReadFile(filepath.Join(runtimeDir(t), "controller", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if rest, ok := strings.CutPrefix(line, "func Test"); ok {
+				if name, _, ok := strings.Cut(rest, "("); ok {
+					names = append(names, "Test"+name)
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		t.Fatal("no moved controller test found")
+	}
+	return "^(" + strings.Join(names, "|") + ")$"
+}
 
 func TestGeneratedCycleParallel(t *testing.T) {
 	for _, telemetry := range []bool{false, true} {
@@ -186,23 +174,13 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = append(files, gen.File{Path: "controller/runtime_test.go", Content: runtimeTests}, gen.File{Path: "controller/keyed_test.go", Content: keyedTests}, gen.File{Path: "controller/sweep_test.go", Content: sweepTests})
-	files = append(files, gen.File{Path: "controller/admission_test.go", Content: admissionTests}, gen.File{Path: "controller/pending_test.go", Content: pendingTests})
-	files = append(files, gen.File{Path: "controller/stream_test.go", Content: streamTests}, gen.File{Path: "controller/observation_test.go", Content: observationTests})
-	files = append(files, gen.File{Path: "controller/scan_test.go", Content: scanTests}, gen.File{Path: "controller/sequence_test.go", Content: sequenceTests}, gen.File{Path: "controller/watch_keyed_test.go", Content: watchKeyedTests})
-	files = append(files, gen.File{Path: "controller/metrics_test.go", Content: metricsTests}, gen.File{Path: "controller/checkpoint_test.go", Content: checkpointTests})
-	files = append(files, gen.File{Path: "controller/state_protection_test.go", Content: stateProtectionTests}, gen.File{Path: "controller/state_journal_test.go", Content: stateJournalTests})
-	files = append(files, gen.File{Path: "controller/cycle_budget_test.go", Content: cycleBudgetTests})
-	files = append(files, gen.File{Path: "controller/cycle_parallel_test.go", Content: cycleParallelTests})
-	files = append(files, gen.File{Path: "controller/cycle_retry_test.go", Content: cycleRetryTests})
-	files = append(files, gen.File{Path: "controller/cycle_test.go", Content: cycleTests}, gen.File{Path: "controller/process_test.go", Content: processTests})
+	files = append(files, gen.File{Path: "controller/process_test.go", Content: processTests}, gen.File{Path: "controller/monitor_test.go", Content: monitorTests})
 	var module strings.Builder
+	runtime := runtimeDir(t)
 	module.WriteString("module example.com/records\n")
-	if telemetry {
-		module.WriteString("go 1.26.0\n")
-	} else {
-		module.WriteString("go 1.25.0\n")
-	}
+	module.WriteString("go " + new(Generator).MinimumGoVersion() + "\n")
+	module.WriteString("require github.com/910-software-solutions/stego/registry/runtime v0.2.0\n")
+	module.WriteString("replace github.com/910-software-solutions/stego/registry/runtime => " + runtime + "\n")
 	if telemetry {
 		ctx.OutputNamespace = "telemetry"
 		generated, wiring, err := new(oteltracing.Generator).Generate(ctx)
@@ -236,15 +214,20 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module.String()), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if telemetry {
-		cmd := exec.Command("go", "mod", "tidy")
-		cmd.Dir = project
-		cmd.Env = localtest.GoEnv()
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("resolve telemetry modules: %v %s", err, output)
-		}
-		localtest.CheckSums(t, project)
+	sums, err := os.ReadFile(filepath.Join(runtime, "go.sum"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(project, "go.sum"), sums, 0644); err != nil {
+		t.Fatal(err)
+	}
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = project
+	tidy.Env = localtest.GoEnv("GOFLAGS=-mod=mod")
+	if output, err := tidy.CombinedOutput(); err != nil {
+		t.Fatalf("resolve modules: %v %s", err, output)
+	}
+	localtest.CheckSums(t, project)
 	cmd := exec.Command("go", "test", "-race", "-count=1", "-timeout=45s", "./...")
 	if len(patterns) != 0 {
 		cmd.Args = append(cmd.Args, "-run="+strings.Join(patterns, "|"))
@@ -257,9 +240,28 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 	}
 	cmd.Dir = project
 	cmd.Env = localtest.GoEnv()
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated controller: %v\n%s", err, output)
-	} else if runCheck {
+	generated, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("generated controller: %v\n%s", err, generated)
+	}
+	// The same pattern, or every moved test, runs on the runtime library's controller package that the module
+	// requires, with the flags of the generated module's run.
+	pattern := movedTests(t)
+	if len(patterns) != 0 {
+		pattern = strings.Join(patterns, "|")
+	}
+	moved := exec.Command("go", "test", "-race", "-count=1", "-timeout=45s", "-run="+pattern, "./controller")
+	if retryCheck || traceCheck || runCheck {
+		moved.Args = append(moved.Args, "-v")
+	}
+	moved.Dir = runtime
+	moved.Env = localtest.GoEnv()
+	runtimeOutput, err := moved.CombinedOutput()
+	if err != nil {
+		t.Fatalf("controller runtime: %v\n%s", err, runtimeOutput)
+	}
+	output := append(generated, runtimeOutput...)
+	if runCheck {
 		required := []string{"TestWatchBeforeScanAndSerialActions", "TestTransientFailureIsRecoveredByScan", "TestSlowScanCompletesWithoutOverlap", "TestOverflowCancelsActionJoinsWorkersAndRescans", "TestPermissionFailureIsNotHiddenByCancellation", "TestActionDeadlineAndCancellationJoin", "TestDisconnectRecoversBeforeRetry", "TestInvalidOptionsDoNotOpenSource", "TestActionTimeoutSchedulesAnotherPass", "TestWatchSetupHasDeadline", "TestEmptyReceiverStops"}
 		if telemetry {
 			required = append(required, "TestRunOwnsLogsMetricsAndIndependentTraces", "TestRunOwnsLogsMetricsAndIndependentTraces/ST-SUP-RC05-OC16-T01_Run_owns_its_telemetry_and_excludes_private_data", "TestRunOwnsLogsMetricsAndIndependentTraces/ST-SUP-RC05-OC16-T01_Run_owns_its_telemetry_and_excludes_private_data/1", "TestRunOwnsLogsMetricsAndIndependentTraces/ST-SUP-RC05-OC16-T01_Run_owns_its_telemetry_and_excludes_private_data/0", "TestRunTelemetryFailureStopsBeforeSource", "TestRunTelemetryFailureStopsBeforeSource/invalid_exporter", "TestRunTelemetryFailureStopsBeforeSource/queue_limit")
@@ -294,7 +296,7 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 	if os.Getenv("STEGO_STRESS_CONTROLLER") == "1" {
 		for _, procs := range []string{"1", "4"} {
 			stress := exec.Command("go", "test", "-race", "-count=100", "-timeout=30s", "-run=^TestKeyedWatchReconnectJoinsActionsAndRepeatsDiscovery$", "./controller")
-			stress.Dir = project
+			stress.Dir = runtime
 			stress.Env = localtest.GoEnv("GOMAXPROCS=" + procs)
 			if output, err := stress.CombinedOutput(); err != nil {
 				t.Fatalf("reconnect stress with GOMAXPROCS=%s: %v\n%s", procs, err, output)
@@ -303,8 +305,8 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 		}
 	}
 	if os.Getenv("STEGO_BENCH_CONTROLLER") == "1" {
-		bench := exec.Command("go", "test", "-run=^$", "-bench=^Benchmark(KeyQueueWorkers|KeyAdmission|StreamScan|ControllerMetrics|KeyReconnect)$", "-benchtime=200ms", "-count=3", "./...")
-		bench.Dir = project
+		bench := exec.Command("go", "test", "-run=^$", "-bench=^Benchmark(KeyQueueWorkers|KeyAdmission|StreamScan|ControllerMetrics|KeyReconnect)$", "-benchtime=200ms", "-count=3", "./controller")
+		bench.Dir = runtime
 		bench.Env = localtest.GoEnv()
 		output, err := bench.CombinedOutput()
 		if err != nil {
@@ -313,8 +315,8 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 		t.Logf("generated controller benchmark:\n%s", output)
 	}
 	if os.Getenv("STEGO_BENCH_OBSERVATION") == "1" {
-		bench := exec.Command("go", "test", "-run=^$", "-bench=^BenchmarkObservation$", "-benchtime=200ms", "-count=3", "./...")
-		bench.Dir = project
+		bench := exec.Command("go", "test", "-run=^$", "-bench=^BenchmarkObservation$", "-benchtime=200ms", "-count=3", "./controller")
+		bench.Dir = runtime
 		bench.Env = localtest.GoEnv()
 		output, err := bench.CombinedOutput()
 		if err != nil {
@@ -339,7 +341,12 @@ func TestNestedControllerLibraryCanBeImported(t *testing.T) {
 				t.Fatal(err)
 			}
 			project := t.TempDir()
-			files = append(files, gen.File{Path: "go.mod", Content: []byte("module example.com/controllernamespace\ngo 1.26.12\n")}, gen.File{Path: "main.go", Content: []byte("package main\nimport runtime \"example.com/controllernamespace/" + namespace + "\"\nfunc main(){_=runtime.ErrScanContract}\n")})
+			runtime := runtimeDir(t)
+			sums, err := os.ReadFile(filepath.Join(runtime, "go.sum"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, gen.File{Path: "go.mod", Content: []byte("module example.com/controllernamespace\ngo 1.26.12\nrequire github.com/910-software-solutions/stego/registry/runtime v0.2.0\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtime + "\n")}, gen.File{Path: "go.sum", Content: sums}, gen.File{Path: "main.go", Content: []byte("package main\nimport runtime \"example.com/controllernamespace/" + namespace + "\"\nfunc main(){_=runtime.Main}\n")})
 			for _, file := range files {
 				name := filepath.Join(project, file.Path)
 				if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
@@ -349,6 +356,12 @@ func TestNestedControllerLibraryCanBeImported(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			tidy := exec.Command("go", "mod", "tidy")
+			tidy.Dir = project
+			tidy.Env = localtest.GoEnv("GOFLAGS=-mod=mod")
+			if output, err := tidy.CombinedOutput(); err != nil {
+				t.Fatalf("resolve modules: %v\n%s", err, output)
+			}
 			command := exec.Command("go", "build", "-mod=readonly", "./...")
 			command.Dir = project
 			command.Env = localtest.GoEnv()
@@ -356,5 +369,70 @@ func TestNestedControllerLibraryCanBeImported(t *testing.T) {
 				t.Fatalf("nested library import failed: %v\n%s", err, output)
 			}
 		})
+	}
+}
+
+// TestGeneratedFilesVaryWithTheDeclaration renders two declarations that differ in each input that the generator
+// reads (module, service name, otel-tracing peer or none) and fails when a Go file that both emit is the same once
+// the module path and the package name are normalised, as registry.fileIsStatic does (ST-STD-RUNTIME-R05). The code
+// that is the same for every declaration is in registry/runtime/controller.
+func TestGeneratedFilesVaryWithTheDeclaration(t *testing.T) {
+	declarations := [2]gen.Context{
+		{OutputNamespace: "controller", ModuleName: "example.com/alpha", ServiceName: "alpha"},
+		{OutputNamespace: "reconcile", ModuleName: "example.com/beta", ServiceName: "beta", PeerNamespaces: map[string]string{"otel-tracing": "telemetry"}},
+	}
+	var renders [2]map[string][]byte
+	for i, ctx := range declarations {
+		files, _, err := new(Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		renders[i] = map[string][]byte{}
+		for _, file := range files {
+			renders[i][strings.TrimPrefix(file.Path, ctx.OutputNamespace+"/")] = file.Content
+		}
+	}
+	normalise := func(data []byte, ctx gen.Context) string {
+		text := strings.ReplaceAll(string(data), ctx.ModuleName, "\x00module\x00")
+		return regexp.MustCompile(`\b`+regexp.QuoteMeta(ctx.OutputNamespace)+`\b`).ReplaceAllString(text, "\x00package\x00")
+	}
+	compared := 0
+	for name, first := range renders[0] {
+		second, ok := renders[1][name]
+		if !ok || !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		compared++
+		if normalise(first, declarations[0]) == normalise(second, declarations[1]) {
+			t.Errorf("%s is the same for both declarations; it belongs in registry/runtime/controller", name)
+		}
+	}
+	if compared == 0 {
+		t.Fatal("the two declarations emit no common Go file")
+	}
+	if _, ok := renders[0]["telemetry.go"]; ok {
+		t.Fatal("telemetry.go is emitted without an otel-tracing peer")
+	}
+}
+
+// TestGeneratedMainTurnsTheReconnectDrainOff checks that the generated Main turns the reconnect drain of the runtime
+// library off before it starts the process, with and without otel-tracing, so the keyed watches of a generated service
+// run no action between a failed session and the next (ST-SUP-RC05, ST-SUP-RP02-LC10).
+func TestGeneratedMainTurnsTheReconnectDrainOff(t *testing.T) {
+	for _, peers := range []map[string]string{nil, {"otel-tracing": "telemetry"}} {
+		files, _, err := new(Generator).Generate(gen.Context{OutputNamespace: "controller", ModuleName: "example.com/records", ServiceName: "records", PeerNamespaces: peers})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if file.Path != "controller/process.go" {
+				continue
+			}
+			code := string(file.Content)
+			drain, process := strings.Index(code, "stegocontroller.UseReconnectDrain(false)"), strings.Index(code, "controllerProcess(ctx, os.Args[1:]")
+			if drain < 0 || process < 0 || drain > process {
+				t.Fatalf("Main does not turn the reconnect drain off before the process starts:\n%s", code)
+			}
+		}
 	}
 }

@@ -3,7 +3,7 @@ package keycloak
 import (
 	"context"
 	"errors"
-	runtime "example.com/provider/out/controller"
+	runtime "github.com/910-software-solutions/stego/registry/runtime/controller"
 	"fmt"
 	"testing"
 	"time"

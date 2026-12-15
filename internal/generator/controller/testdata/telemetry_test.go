@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stegocontroller "github.com/910-software-solutions/stego/registry/runtime/controller"
 	"os"
 	"runtime"
 	"sync/atomic"
@@ -21,6 +22,7 @@ type privateProcessError struct{}
 func (*privateProcessError) Error() string { panic("private-process-error") }
 
 func TestControllerCleanupWorkTelemetry(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprint(invalid), func(t *testing.T) {
 			output, err := os.CreateTemp(t.TempDir(), "cleanup-logs")
@@ -34,22 +36,22 @@ func TestControllerCleanupWorkTelemetry(t *testing.T) {
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			metrics := new(Metrics)
+			metrics := new(stegocontroller.Metrics)
 			options := keyOptions()
 			options.Metrics = metrics
 			options.ResyncInterval = 5 * time.Millisecond
 			var calls atomic.Int32
-			options.Cleanup = func(ctx context.Context) (CleanupSample, error) {
+			options.Cleanup = func(ctx context.Context) (stegocontroller.CleanupSample, error) {
 				if invalid {
-					return CleanupSample{Pending: -1}, nil
+					return stegocontroller.CleanupSample{Pending: -1}, nil
 				}
 				if calls.Add(1) == 1 {
-					return CleanupSample{}, new(privateProcessError)
+					return stegocontroller.CleanupSample{}, new(privateProcessError)
 				}
-				return CleanupSample{}, nil
+				return stegocontroller.CleanupSample{}, nil
 			}
-			source := KeyedSource[string]{
-				Observe: func(ctx context.Context, sink *KeySink[string]) error {
+			source := stegocontroller.KeyedSource[string]{
+				Observe: func(ctx context.Context, sink *stegocontroller.KeySink[string]) error {
 					sink.SetReady(true)
 					<-ctx.Done()
 					return ctx.Err()
@@ -57,14 +59,16 @@ func TestControllerCleanupWorkTelemetry(t *testing.T) {
 				Scan: func(context.Context, func(string) error) error { return nil },
 			}
 			done := make(chan error, 1)
-			go func() { done <- RunKeyed(ctx, source, func(context.Context, string) error { return nil }, options) }()
+			go func() {
+				done <- stegocontroller.RunKeyed(ctx, source, func(context.Context, string) error { return nil }, options)
+			}()
 			if !invalid {
-				awaitMetrics(t, metrics, func(s MetricsSnapshot) bool { return s.CleanupReadsSucceeded > 0 })
+				awaitMetrics(t, metrics, func(s stegocontroller.MetricsSnapshot) bool { return s.CleanupReadsSucceeded > 0 })
 				cancel()
 			}
 			select {
 			case err := <-done:
-				if invalid && !errors.Is(err, ErrMetricsContract) || !invalid && err != nil {
+				if invalid && !errors.Is(err, stegocontroller.ErrMetricsContract) || !invalid && err != nil {
 					t.Fatal("cleanup result changed", err)
 				}
 			case <-time.After(4 * time.Second):
@@ -101,6 +105,7 @@ func TestControllerCleanupWorkTelemetry(t *testing.T) {
 }
 
 func TestPendingResultTelemetryPreservesFailurePriority(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	t.Run("ST-SUP-RC05-OC16-T03 Controller work and process telemetry hold no callback error text", func(t *testing.T) {
 		output, err := os.CreateTemp(t.TempDir(), "pending-logs")
 		if err != nil {
@@ -117,13 +122,11 @@ func TestPendingResultTelemetryPreservesFailurePriority(t *testing.T) {
 		}
 		defer closeTelemetry()
 		for _, failure := range []error{nil, new(privateProcessError), context.DeadlineExceeded, context.Canceled} {
-			result, got, finish := controllerResultWork(ctx, func(context.Context) (ReconcileResult, error) {
-				return ReconcileResult{RecheckAfter: time.Second}, failure
-			})
-			if got != failure || (got != nil && result != (ReconcileResult{})) {
-				t.Fatal("result hid the callback failure")
-			}
-			finish(got != nil)
+			// A reconcile that asks for a recheck and fails. The runtime library gives the recorder this outcome for it,
+			// and keeps the failure and drops the result: TestResultWorkGivesTheRecorderTheFailure in
+			// registry/runtime/controller proves that half with a recording Recorder.
+			_, end, _ := controllerRecorder{}.Begin(ctx, "reconcile", true, false)
+			end(stegocontroller.Outcome{Err: failure, Retry: failure != nil, Pending: failure == nil})
 		}
 		closeTelemetry()
 		body, err := os.ReadFile(output.Name())
@@ -150,6 +153,7 @@ func TestPendingResultTelemetryPreservesFailurePriority(t *testing.T) {
 }
 
 func TestMonitorOwnsSetupAndCleanupTelemetry(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	t.Run("ST-SUP-RC05-OC16-T03 Controller work and process telemetry hold no callback error text", func(t *testing.T) {
 		for _, mode := range []string{"success", "failure", "canceled", "panic", "goexit"} {
 			t.Run(mode, func(t *testing.T) {
@@ -166,7 +170,7 @@ func TestMonitorOwnsSetupAndCleanupTelemetry(t *testing.T) {
 				cleaned := false
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				err = Monitor(ctx, "", func(ctx context.Context, _ *Metrics) error {
+				err = Monitor(ctx, "", func(ctx context.Context, _ *stegocontroller.Metrics) error {
 					_, done := tracing.TracePostgresOperation(ctx, "server-identity")
 					done("success")
 					defer func() {
@@ -213,7 +217,7 @@ func TestMonitorOwnsSetupAndCleanupTelemetry(t *testing.T) {
 						t.Fatal("callback cancellation was lost")
 					}
 				default:
-					if !errors.Is(err, ErrRunAborted) {
+					if !errors.Is(err, stegocontroller.ErrRunAborted) {
 						t.Fatal("callback abort was lost")
 					}
 				}
@@ -258,6 +262,7 @@ func TestMonitorOwnsSetupAndCleanupTelemetry(t *testing.T) {
 }
 
 func TestOverlappingControllersShareProviderOwnership(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	first, closeFirst, err := startControllerTelemetry(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -272,11 +277,11 @@ func TestOverlappingControllersShareProviderOwnership(t *testing.T) {
 		t.Fatal("overlapping controllers created separate metric streams")
 	}
 	provider := controllerTelemetryOwner.runtime
-	detachFirst, err := attachControllerQueue(first, func() QueueMetrics { return QueueMetrics{Capacity: 2} })
+	detachFirst, err := attachControllerQueue(first, func() stegocontroller.QueueMetrics { return stegocontroller.QueueMetrics{Capacity: 2} })
 	if err != nil {
 		t.Fatal(err)
 	}
-	detachSecond, err := attachControllerQueue(second, func() QueueMetrics { return QueueMetrics{Capacity: 3} })
+	detachSecond, err := attachControllerQueue(second, func() stegocontroller.QueueMetrics { return stegocontroller.QueueMetrics{Capacity: 3} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +302,7 @@ func TestOverlappingControllersShareProviderOwnership(t *testing.T) {
 }
 
 func TestSweepOwnsCommonTelemetryAndPreservesRetryPolicy(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	t.Run("ST-SUP-RC05-OC16-T04 Sweep telemetry holds no group, stream, cursor, resource or error text", func(t *testing.T) {
 		for _, mode := range []string{"failure", "timeout", "canceled", "invalid-page", "peer-canceled"} {
 			t.Run(mode, func(t *testing.T) {
@@ -312,21 +318,21 @@ func TestSweepOwnsCommonTelemetryAndPreservesRetryPolicy(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
 				reads, actions := 0, 0
-				groups := []SweepGroup[string]{{Name: "private-group", Streams: []SweepStream[string]{{Name: "private-stream", Page: func(context.Context, string, int) (SweepPage[string], error) {
+				groups := []stegocontroller.SweepGroup[string]{{Name: "private-group", Streams: []stegocontroller.SweepStream[string]{{Name: "private-stream", Page: func(context.Context, string, int) (stegocontroller.SweepPage[string], error) {
 					reads++
 					if reads == 1 {
-						return SweepPage[string]{}, errors.New("private-source-error")
+						return stegocontroller.SweepPage[string]{}, errors.New("private-source-error")
 					}
 					if mode == "invalid-page" {
-						return SweepPage[string]{More: true}, nil
+						return stegocontroller.SweepPage[string]{More: true}, nil
 					}
 					if mode == "peer-canceled" {
-						return SweepPage[string]{Items: []SweepItem[string]{{Cursor: "a", Value: "first"}, {Cursor: "b", Value: "second"}}}, nil
+						return stegocontroller.SweepPage[string]{Items: []stegocontroller.SweepItem[string]{{Cursor: "a", Value: "first"}, {Cursor: "b", Value: "second"}}}, nil
 					}
-					return SweepPage[string]{Items: []SweepItem[string]{{Cursor: "private-cursor", Value: "private-resource"}}}, nil
+					return stegocontroller.SweepPage[string]{Items: []stegocontroller.SweepItem[string]{{Cursor: "private-cursor", Value: "private-resource"}}}, nil
 				}}}}}
 				peerStarted := make(chan struct{})
-				err = RunSweep(ctx, groups, func(ctx context.Context, value string) error {
+				err = stegocontroller.RunSweep(ctx, groups, func(ctx context.Context, value string) error {
 					if mode == "peer-canceled" {
 						if value == "first" {
 							<-peerStarted
@@ -355,7 +361,7 @@ func TestSweepOwnsCommonTelemetryAndPreservesRetryPolicy(t *testing.T) {
 					return denied
 				}, sweepOptions())
 				if mode == "invalid-page" {
-					if !errors.Is(err, ErrSweepContract) || actions != 0 {
+					if !errors.Is(err, stegocontroller.ErrSweepContract) || actions != 0 {
 						t.Fatal("invalid page caused an action", err, actions)
 					}
 				} else if mode == "peer-canceled" {
@@ -424,4 +430,16 @@ func TestSweepOwnsCommonTelemetryAndPreservesRetryPolicy(t *testing.T) {
 func lineAttr(record map[string]any, key string) any {
 	attrs, _ := record["attributes"].(map[string]any)
 	return attrs[key]
+}
+
+// beginControllerWork and attachControllerQueue are the telemetry steps that the generated telemetry.go held before
+// the controller runtime moved to registry/runtime/controller; they now go through the recorder of this package.
+
+func beginControllerWork(ctx context.Context, operation string) (context.Context, func(error, bool)) {
+	ctx, end, _ := controllerRecorder{}.Begin(ctx, operation, false, false)
+	return ctx, func(err error, retry bool) { end(stegocontroller.Outcome{Err: err, Retry: retry}) }
+}
+
+func attachControllerQueue(ctx context.Context, read func() stegocontroller.QueueMetrics) (func(), error) {
+	return controllerRecorder{}.Attach(ctx, read)
 }

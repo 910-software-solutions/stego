@@ -16,7 +16,7 @@ func TestSweepIntervalPlacementAndRetry(t *testing.T) {
 	for _, mode := range []SweepIntervalMode{SweepIntervalAfterGroup, SweepIntervalAfterRound} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				options := sweepOptions()
+				options := genSweepOptions()
 				options.Interval = time.Second
 				options.IntervalMode = mode
 				start := time.Now()
@@ -43,11 +43,11 @@ func TestSweepIntervalPlacementAndRetry(t *testing.T) {
 						return errors.New("temporary provider failure")
 					}
 					if item == "last" && attempts[item] == 2 {
-						return denied
+						return genDenied
 					}
 					return nil
 				}, options)
-				if !errors.Is(err, denied) || strings.Join(order, ",") != "empty,retry,last,empty,retry,last" || attempts["retry"] != 2 || attempts["last"] != 2 {
+				if !errors.Is(err, genDenied) || strings.Join(order, ",") != "empty,retry,last,empty,retry,last" || attempts["retry"] != 2 || attempts["last"] != 2 {
 					t.Fatal("group order, retry, or terminal behavior changed", order, attempts, err)
 				}
 				for i, elapsed := range times {
@@ -66,7 +66,7 @@ func TestSweepIntervalPlacementAndRetry(t *testing.T) {
 
 func TestSweepRoundWaitsWhenEmptyAndCancels(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		options := sweepOptions()
+		options := genSweepOptions()
 		options.IntervalMode = SweepIntervalAfterRound
 		options.Interval = time.Second
 		calls := 0
@@ -91,7 +91,7 @@ func TestSweepRoundWaitsWhenEmptyAndCancels(t *testing.T) {
 }
 
 func TestSweepRejectsUnknownIntervalModeBeforeReads(t *testing.T) {
-	options := sweepOptions()
+	options := genSweepOptions()
 	options.IntervalMode = SweepIntervalMode(2)
 	groups := []SweepGroup[int]{{Name: "one", Streams: []SweepStream[int]{{Name: "live", Page: func(context.Context, string, int) (SweepPage[int], error) {
 		t.Error("invalid options reached the source")
@@ -103,8 +103,8 @@ func TestSweepRejectsUnknownIntervalModeBeforeReads(t *testing.T) {
 	}
 }
 
-func sweepOptions() SweepOptions {
-	return SweepOptions{Workers: 2, PageSize: 10, MaxPagesPerCycle: 100, PassTimeout: 20 * time.Millisecond, Interval: time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, denied) }}
+func genSweepOptions() SweepOptions {
+	return SweepOptions{Workers: 2, PageSize: 10, MaxPagesPerCycle: 100, PassTimeout: 20 * time.Millisecond, Interval: time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, genDenied) }}
 }
 func TestSweepResumesShortPageAfterDeadline(t *testing.T) {
 	var mu sync.Mutex
@@ -143,11 +143,11 @@ func TestSweepResumesShortPageAfterDeadline(t *testing.T) {
 		all := len(completed) == 3
 		mu.Unlock()
 		if all {
-			return denied
+			return genDenied
 		}
 		return nil
-	}, sweepOptions())
-	if !errors.Is(err, denied) || len(completed) != 3 || maximum.Load() > 2 || active.Load() != 0 {
+	}, genSweepOptions())
+	if !errors.Is(err, genDenied) || len(completed) != 3 || maximum.Load() > 2 || active.Load() != 0 {
 		t.Fatal("partial page did not progress or workers remained active", err)
 	}
 	if len(cursors) < 2 || cursors[1] == "" {
@@ -164,7 +164,7 @@ func TestSweepValidatesWholePageBeforeEffects(t *testing.T) {
 		{Items: make([]SweepItem[int], 11)},
 	} {
 		groups := []SweepGroup[int]{{Name: "records", Streams: []SweepStream[int]{{Name: "live", Page: func(context.Context, string, int) (SweepPage[int], error) { return page, nil }}}}}
-		if err := RunSweep(context.Background(), groups, func(context.Context, int) error { t.Error("invalid page caused effects"); return nil }, sweepOptions()); !errors.Is(err, ErrSweepContract) {
+		if err := RunSweep(context.Background(), groups, func(context.Context, int) error { t.Error("invalid page caused effects"); return nil }, genSweepOptions()); !errors.Is(err, ErrSweepContract) {
 			t.Fatal("invalid page accepted", err)
 		}
 	}
@@ -182,11 +182,11 @@ func TestSweepRotatesGroupsAndOrdersStreams(t *testing.T) {
 	defer cancel()
 	err := RunSweep(ctx, groups, func(_ context.Context, item string) error {
 		if item == "two-live" {
-			return denied
+			return genDenied
 		}
 		return nil
-	}, sweepOptions())
-	if !errors.Is(err, denied) || strings.Join(order, ",") != "one-live,one-history,two-live" {
+	}, genSweepOptions())
+	if !errors.Is(err, genDenied) || strings.Join(order, ",") != "one-live,one-history,two-live" {
 		t.Fatal("group fairness or stream order changed", order, err)
 	}
 }
@@ -205,16 +205,16 @@ func TestSweepRetriesFailedWorkOnNextCycle(t *testing.T) {
 		if attempts == 1 {
 			return errors.New("temporary")
 		}
-		return denied
-	}, sweepOptions())
-	if !errors.Is(err, denied) || attempts != 2 {
+		return genDenied
+	}, genSweepOptions())
+	if !errors.Is(err, genDenied) || attempts != 2 {
 		t.Fatal("failed retained work did not receive another turn", err)
 	}
 }
 func TestSweepRejectsRepeatedCursorAndExcessPages(t *testing.T) {
 	for _, repeat := range []bool{false, true} {
 		t.Run(fmt.Sprint(repeat), func(t *testing.T) {
-			options := sweepOptions()
+			options := genSweepOptions()
 			options.MaxPagesPerCycle = 2
 			calls, actions := 0, 0
 			group := SweepGroup[string]{Name: "records", Streams: []SweepStream[string]{{Name: "live", Page: func(_ context.Context, after string, _ int) (SweepPage[string], error) {
@@ -233,7 +233,7 @@ func TestSweepRejectsRepeatedCursorAndExcessPages(t *testing.T) {
 	}
 }
 func TestSweepCancellationJoinsWorkers(t *testing.T) {
-	options := sweepOptions()
+	options := genSweepOptions()
 	options.Workers = 4
 	options.PassTimeout = time.Second
 	group := SweepGroup[int]{Name: "records", Streams: []SweepStream[int]{{Name: "live", Page: func(context.Context, string, int) (SweepPage[int], error) {
@@ -265,12 +265,12 @@ func TestInvalidSweepDefinitionsHaveNoEffects(t *testing.T) {
 	}
 	group := SweepGroup[int]{Name: "records", Streams: []SweepStream[int]{{Name: "live", Page: source}}}
 	for _, groups := range [][]SweepGroup[int]{nil, {group, group}, {{Name: "invalid name", Streams: group.Streams}}, {{Name: "records"}}, {{Name: "records", Streams: []SweepStream[int]{{Name: "live"}}}}} {
-		if err := RunSweep(context.Background(), groups, func(context.Context, int) error { return nil }, sweepOptions()); !errors.Is(err, ErrSweepContract) {
+		if err := RunSweep(context.Background(), groups, func(context.Context, int) error { return nil }, genSweepOptions()); !errors.Is(err, ErrSweepContract) {
 			t.Fatal("invalid definition accepted", err)
 		}
 	}
 	for _, change := range []func(*SweepOptions){func(o *SweepOptions) { o.Workers = 0 }, func(o *SweepOptions) { o.Workers = 65 }, func(o *SweepOptions) { o.PageSize = 1001 }, func(o *SweepOptions) { o.MaxPagesPerCycle = 0 }, func(o *SweepOptions) { o.PassTimeout = 0 }, func(o *SweepOptions) { o.Interval = 0 }, func(o *SweepOptions) { o.Terminal = nil }} {
-		options := sweepOptions()
+		options := genSweepOptions()
 		change(&options)
 		if err := RunSweep(context.Background(), []SweepGroup[int]{group}, func(context.Context, int) error { return nil }, options); !errors.Is(err, ErrSweepContract) {
 			t.Fatal("invalid options accepted", err)
@@ -293,9 +293,9 @@ func TestSweepSlowStreamCannotStarveHistory(t *testing.T) {
 				<-ctx.Done()
 				return ctx.Err()
 			}
-			return denied
-		}, sweepOptions())
-		if !errors.Is(err, denied) {
+			return genDenied
+		}, genSweepOptions())
+		if !errors.Is(err, genDenied) {
 			t.Fatal("slow first stream starved retained history", err)
 		}
 	})
@@ -308,7 +308,7 @@ func BenchmarkSweepDispatch(b *testing.B) {
 	}
 	for _, workers := range []int{1, 8, 32} {
 		b.Run(fmt.Sprint(workers), func(b *testing.B) {
-			options := sweepOptions()
+			options := genSweepOptions()
 			options.Workers = workers
 			action := func(context.Context, int) error { return nil }
 			b.ReportAllocs()
@@ -323,7 +323,7 @@ func BenchmarkSweepDispatch(b *testing.B) {
 }
 
 func TestSweepDeadlineAfterSuccessfulPagePreservesTerminalPolicy(t *testing.T) {
-	options := sweepOptions()
+	options := genSweepOptions()
 	calls, classified := 0, 0
 	options.Terminal = func(error) bool { classified++; return true }
 	groups := []SweepGroup[int]{{Name: "records", Streams: []SweepStream[int]{{Name: "live", Page: func(ctx context.Context, _ string, _ int) (SweepPage[int], error) {
@@ -332,12 +332,12 @@ func TestSweepDeadlineAfterSuccessfulPagePreservesTerminalPolicy(t *testing.T) {
 			<-ctx.Done()
 			return SweepPage[int]{}, nil
 		}
-		return SweepPage[int]{}, denied
+		return SweepPage[int]{}, genDenied
 	}}}}}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	err := RunSweep(ctx, groups, func(context.Context, int) error { t.Error("empty page started an action"); return nil }, options)
-	if !errors.Is(err, denied) || calls != 2 || classified != 1 {
+	if !errors.Is(err, genDenied) || calls != 2 || classified != 1 {
 		t.Fatal("telemetry changed the source terminal policy", err, calls, classified)
 	}
 }

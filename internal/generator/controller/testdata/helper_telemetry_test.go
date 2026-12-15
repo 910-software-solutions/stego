@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	stegocontroller "github.com/910-software-solutions/stego/registry/runtime/controller"
 	"io"
 	"os"
 	"testing"
@@ -64,18 +65,18 @@ func (c *helperTelemetryCapture) workOutcomes(t *testing.T, operation string) []
 	return outcomes
 }
 
-func helperTestSource(after string) func(context.Context, string, int) (CursorPage[string], error) {
-	return func(_ context.Context, from string, _ int) (CursorPage[string], error) {
+func helperTestSource(after string) func(context.Context, string, int) (stegocontroller.CursorPage[string], error) {
+	return func(_ context.Context, from string, _ int) (stegocontroller.CursorPage[string], error) {
 		if from == "a" {
-			return CursorPage[string]{}, nil
+			return stegocontroller.CursorPage[string]{}, nil
 		}
-		return CursorPage[string]{Items: []CursorItem[string]{{"a", "a"}}}, nil
+		return stegocontroller.CursorPage[string]{Items: []stegocontroller.CursorItem[string]{{"a", "a"}}}, nil
 	}
 }
 
-func helperTestCheckpointAccess() CheckpointAccess {
-	return CheckpointAccess{
-		Load: func(context.Context) (Checkpoint, error) { return Checkpoint{}, nil },
+func helperTestCheckpointAccess() stegocontroller.CheckpointAccess {
+	return stegocontroller.CheckpointAccess{
+		Load: func(context.Context) (stegocontroller.Checkpoint, error) { return stegocontroller.Checkpoint{}, nil },
 		Save: func(context.Context, int64, string) error { return nil },
 	}
 }
@@ -83,6 +84,7 @@ func helperTestCheckpointAccess() CheckpointAccess {
 // Each public helper called directly with a telemetry context records exactly
 // one controller.work.completed record with the correct operation and outcome.
 func TestHelperTelemetryRecordsStandaloneCalls(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	capture := newHelperTelemetryCapture(t)
 	ctx, closeTelemetry, err := startControllerTelemetry(context.Background())
 	if err != nil {
@@ -90,28 +92,28 @@ func TestHelperTelemetryRecordsStandaloneCalls(t *testing.T) {
 	}
 
 	source := helperTestSource("a")
-	opts := ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}
-	budget := ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}
+	opts := stegocontroller.ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}
+	budget := stegocontroller.ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}
 	access := helperTestCheckpointAccess()
 	emit := func(context.Context, string) error { return nil }
 
-	if _, err := ScanFrom(ctx, "", source, func(string) error { return nil }, opts); err != nil {
+	if _, err := stegocontroller.ScanFrom(ctx, "", source, func(string) error { return nil }, opts); err != nil {
 		t.Fatal(err)
 	}
 	failure := errors.New("scan emit failed")
-	if _, err := ScanFrom(ctx, "", source, func(string) error { return failure }, opts); err == nil {
+	if _, err := stegocontroller.ScanFrom(ctx, "", source, func(string) error { return failure }, opts); err == nil {
 		t.Fatal("emit failure expected")
 	}
-	if _, err := ScanCheckpointed(ctx, access, source, emit, opts, budget); err != nil {
+	if _, err := stegocontroller.ScanCheckpointed(ctx, access, source, emit, opts, budget); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ScanCycle(ctx, "v1", access, source, emit, nil, opts, budget); err != nil {
+	if _, err := stegocontroller.ScanCycle(ctx, "v1", access, source, emit, nil, opts, budget); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunObservation(ctx, func(context.Context) error { return nil }, func(context.Context, error) error { return nil }, budget); err != nil {
+	if err := stegocontroller.RunObservation(ctx, func(context.Context) error { return nil }, func(context.Context, error) error { return nil }, budget); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunObservation(ctx, func(context.Context) error { return failure }, func(context.Context, error) error { return nil }, budget); err == nil {
+	if err := stegocontroller.RunObservation(ctx, func(context.Context) error { return failure }, func(context.Context, error) error { return nil }, budget); err == nil {
 		t.Fatal("work failure expected")
 	}
 	closeTelemetry()
@@ -129,16 +131,17 @@ func TestHelperTelemetryRecordsStandaloneCalls(t *testing.T) {
 // A helper inside an enclosing controller operation records nothing; the
 // enclosing operation owns the record.
 func TestHelperTelemetrySkipsInsideControllerWork(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	capture := newHelperTelemetryCapture(t)
 	ctx, closeTelemetry, err := startControllerTelemetry(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := helperTestSource("a")
-	opts := ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}
+	opts := stegocontroller.ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}
 
 	work, finish := beginControllerWork(ctx, "scan")
-	if _, err := ScanFrom(work, "", source, func(string) error { return nil }, opts); err != nil {
+	if _, err := stegocontroller.ScanFrom(work, "", source, func(string) error { return nil }, opts); err != nil {
 		t.Fatal(err)
 	}
 	finish(nil, false)
@@ -153,6 +156,7 @@ func TestHelperTelemetrySkipsInsideControllerWork(t *testing.T) {
 // ScanCheckpointed delegates to RunObservation and ScanFrom. A standalone call
 // records exactly one operation.
 func TestHelperTelemetryRecordsOnceAcrossDelegation(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	capture := newHelperTelemetryCapture(t)
 	ctx, closeTelemetry, err := startControllerTelemetry(context.Background())
 	if err != nil {
@@ -160,10 +164,10 @@ func TestHelperTelemetryRecordsOnceAcrossDelegation(t *testing.T) {
 	}
 	source := helperTestSource("a")
 	access := helperTestCheckpointAccess()
-	opts := ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}
-	budget := ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}
+	opts := stegocontroller.ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}
+	budget := stegocontroller.ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}
 
-	if _, err := ScanCheckpointed(ctx, access, source, func(context.Context, string) error { return nil }, opts, budget); err != nil {
+	if _, err := stegocontroller.ScanCheckpointed(ctx, access, source, func(context.Context, string) error { return nil }, opts, budget); err != nil {
 		t.Fatal(err)
 	}
 	closeTelemetry()
@@ -176,24 +180,25 @@ func TestHelperTelemetryRecordsOnceAcrossDelegation(t *testing.T) {
 
 // Standalone ScanStream calls record a scan operation with the correct outcome.
 func TestHelperTelemetryRecordsStreamScans(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	capture := newHelperTelemetryCapture(t)
 	ctx, closeTelemetry, err := startControllerTelemetry(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := StreamScanOptions{MaxItems: 2, OpenTimeout: time.Second, ReceiveTimeout: time.Second}
+	options := stegocontroller.StreamScanOptions{MaxItems: 2, OpenTimeout: time.Second, ReceiveTimeout: time.Second}
 
-	empty := StreamSource[string](func(context.Context) (func() (string, error), error) {
+	empty := stegocontroller.StreamSource[string](func(context.Context) (func() (string, error), error) {
 		return func() (string, error) { return "", io.EOF }, nil
 	})
-	if err := ScanStream(ctx, empty, func(string) error { return nil }, options); err != nil {
+	if err := stegocontroller.ScanStream(ctx, empty, func(string) error { return nil }, options); err != nil {
 		t.Fatal(err)
 	}
-	blocked := StreamSource[string](func(context.Context) (func() (string, error), error) {
+	blocked := stegocontroller.StreamSource[string](func(context.Context) (func() (string, error), error) {
 		return func() (string, error) { return "", context.DeadlineExceeded }, nil
 	})
 	options.ReceiveTimeout = 10 * time.Millisecond
-	if err := ScanStream(ctx, blocked, func(string) error { return nil }, options); err == nil {
+	if err := stegocontroller.ScanStream(ctx, blocked, func(string) error { return nil }, options); err == nil {
 		t.Fatal("stream timeout expected")
 	}
 	closeTelemetry()
@@ -206,16 +211,17 @@ func TestHelperTelemetryRecordsStreamScans(t *testing.T) {
 
 // Contract violations return contract errors and record a failed operation.
 func TestHelperTelemetryPreservesContractErrors(t *testing.T) {
+	stegocontroller.UseRecorder(controllerRecorder{})
 	capture := newHelperTelemetryCapture(t)
 	ctx, closeTelemetry, err := startControllerTelemetry(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := ScanFrom[string](ctx, "", nil, nil, ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}); !errors.Is(err, ErrScanContract) {
+	if _, err := stegocontroller.ScanFrom[string](ctx, "", nil, nil, stegocontroller.ScanOptions{PageSize: 2, MaxPages: 1, PageTimeout: time.Second}); !errors.Is(err, stegocontroller.ErrScanContract) {
 		t.Fatal("scan contract error expected", err)
 	}
-	if err := RunObservation(ctx, nil, nil, ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}); !errors.Is(err, ErrObservationContract) {
+	if err := stegocontroller.RunObservation(ctx, nil, nil, stegocontroller.ObservationOptions{WorkTimeout: time.Second, CommitTimeout: time.Second}); !errors.Is(err, stegocontroller.ErrObservationContract) {
 		t.Fatal("observation contract error expected", err)
 	}
 	closeTelemetry()

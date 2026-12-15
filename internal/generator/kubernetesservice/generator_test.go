@@ -126,7 +126,17 @@ func TestGeneratedDeploymentRenderer(t *testing.T) {
 	if err := os.MkdirAll(runtimePath, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runtimePath, "process.go"), []byte("package controller\nimport \"context\"\ntype Metrics struct{}\nfunc Main(func(context.Context,*Metrics)error){}\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(runtimePath, "process.go"), []byte("package controller\nimport (\"context\"; stegocontroller \"github.com/910-software-solutions/stego/registry/runtime/controller\")\nfunc Main(func(context.Context,*stegocontroller.Metrics)error){}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// A stub of the runtime library's controller package, whose Metrics the worker functions take.
+	if err := os.MkdirAll(filepath.Join(dir, "stub-runtime", "controller"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stub-runtime", "go.mod"), []byte("module github.com/910-software-solutions/stego/registry/runtime\n\ngo 1.26.12\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stub-runtime", "controller", "metrics.go"), []byte("package controller\ntype Metrics struct{}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	check := `package main
@@ -162,7 +172,7 @@ func TestRenderedPolicy(t *testing.T){
  for _,args:=range [][]string{append(args,"--rpc-process","missing"),append(args,"--rpc-process","../records"),append(args,"--rpc-process","records","--worker","queue"),append(args,"--worker","missing"),append(args,"--worker","../queue"),nil,{"--image","widget:latest","--namespace","test"},{"--image","registry.test/widget@sha256:"+strings.Repeat("a",64),"--namespace","../bad"},{"--image","registry.test/widget@sha256:"+strings.Repeat("a",64),"--namespace","test","--fs-group","0"}}{output.Reset();if err:=render(args,&output);err==nil||output.Len()!=0{t.Fatal("invalid input emitted output")}}
 }
 `
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\n\ngo 1.26.12\n"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\n\ngo 1.26.12\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.0.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => ./stub-runtime\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "out/deploy/render/main_test.go"), []byte(check+optionalExternalRendererTests), 0644); err != nil {
@@ -264,7 +274,7 @@ func workerContext() gen.Context {
 	c.PeerNamespaces["controller"] = "controller"
 	c.ComponentConfig["workers"] = []any{map[string]any{"name": "queue", "package": "internal/task", "function": "Run"}}
 	c.Inputs = map[string][]byte{"internal/task/worker.go": []byte(`package task
-import("context"; engine "example.com/widget/out/controller")
+import("context"; engine "github.com/910-software-solutions/stego/registry/runtime/controller")
 func Run(ctx context.Context, metrics *engine.Metrics) error { return nil }
 `)}
 	return c

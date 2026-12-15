@@ -123,6 +123,15 @@ var partsClassifiedFor = map[string]string{
 	// run as a role with CREATEDB and CREATEROLE that is not a superuser, and drop their roles and databases); no
 	// package source changes. Parts and WorkerParts are those of v0.244.0.
 	"v0.245.0": "h1:eI1IxxvV2sPFXS3oNNNTqr32aGx84OgV9KV3lsLBkRs=",
+	// v0.246.0 is v0.245.0 with additions to the package controller only (ST-STD-RUNTIME-R05, C1): the code that the
+	// controller generator emitted the same for every declaration (sequence, the state journal and state protection,
+	// ErrNotReady, HealthHandler), MonitorListener, Recorder, Outcome and UseRecorder, through which the generated
+	// Main of a service with otel-tracing records the controller work, and UseReconnectDrain, with which the generated
+	// Main turns the reconnect drain of ST-SUP-RP02-LC10 off. The controller generator (component controller 2.0.0)
+	// and the keycloak-provider and kubernetes-service generators import it. No package that service.Migrate reaches
+	// changes (service imports no controller package), and no field of Parts or WorkerParts is added, removed or read
+	// in another way: Parts and WorkerParts are those of v0.245.0.
+	"v0.246.0": "h1:G6hOxyIHJDmKvmFiHcGfA1MX2L3/gp9lLeiNVA9rLDc=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

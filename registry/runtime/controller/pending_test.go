@@ -17,7 +17,7 @@ func TestPendingResultQueueRetainsCapacityAndDelay(t *testing.T) {
 		if err := q.add("pending"); err != nil {
 			t.Fatal(err)
 		}
-		keyTake(t, q)
+		genKeyTake(t, q)
 		q.finishResult("pending", false, time.Hour, time.Millisecond, time.Second)
 		due := q.entries["pending"].due
 		if q.retrying != 0 || len(q.pending) != 1 {
@@ -44,13 +44,13 @@ func TestPendingResultQueueRetainsCapacityAndDelay(t *testing.T) {
 			t.Fatal("reconnect bypassed readiness", err)
 		}
 		q.setReady(true)
-		if keyTake(t, q) != "healthy" {
+		if genKeyTake(t, q) != "healthy" {
 			t.Fatal("pending work blocked another key")
 		}
 		q.finish("healthy", false, time.Millisecond, time.Second)
 		// Make the retained key due without a long sleep. No queue goroutine is active.
 		q.entries["pending"].due = time.Now().Add(-time.Second)
-		if keyTake(t, q) != "pending" {
+		if genKeyTake(t, q) != "pending" {
 			t.Fatal("pending key was lost")
 		}
 		q.finishResult("pending", true, time.Millisecond, 20*time.Millisecond, time.Second)
@@ -76,7 +76,7 @@ func TestPendingResultFailureAndContextTakePrecedence(t *testing.T) {
 		{"too-short", time.Nanosecond, nil, false, ErrReconcileResult},
 		{"too-long", time.Hour + time.Nanosecond, nil, false, ErrReconcileResult},
 		{"provider", time.Second, failure, false, failure},
-		{"failed-commit", time.Second, errors.Join(failure, denied), false, denied},
+		{"failed-commit", time.Second, errors.Join(failure, genDenied), false, genDenied},
 		{"error-with-invalid-delay", -time.Second, failure, false, failure},
 		{"canceled", time.Second, nil, true, context.Canceled},
 	} {
@@ -114,7 +114,7 @@ func TestPendingResultRechecksWithoutFailureAndExportsMetrics(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	m := new(Metrics)
-	options := keyOptions()
+	options := genKeyOptions()
 	options.Metrics = m
 	options.Workers = 1
 	var attempts atomic.Int32
@@ -152,7 +152,7 @@ func TestPendingResultRechecksWithoutFailureAndExportsMetrics(t *testing.T) {
 			t.Error("controller did not join after cancellation")
 		}
 	}()
-	snapshot := awaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.Pending == 2 && s.Succeeded == 2 })
+	snapshot := genAwaitMetrics(t, m, func(s MetricsSnapshot) bool { return s.Pending == 2 && s.Succeeded == 2 })
 	if snapshot.Failed != 0 || snapshot.Retries != 0 || snapshot.Queue.Retrying != 0 || snapshot.Queue.Queued != 0 {
 		t.Fatal("pending work used failure accounting", snapshot)
 	}
@@ -164,6 +164,7 @@ func TestPendingResultRechecksWithoutFailureAndExportsMetrics(t *testing.T) {
 }
 
 func TestPendingResultInvalidWatchActionStopsAndJoins(t *testing.T) {
+	genNoReconnectDrain(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	var stopped atomic.Bool
@@ -180,7 +181,7 @@ func TestPendingResultInvalidWatchActionStopsAndJoins(t *testing.T) {
 	}}
 	err := RunKeyedWatchWithResult(ctx, source, func(context.Context, string) (ReconcileResult, error) {
 		return ReconcileResult{RecheckAfter: -time.Second}, nil
-	}, KeyedWatchOptions{KeyedOptions: keyOptions(), ReconnectDelay: time.Millisecond})
+	}, KeyedWatchOptions{KeyedOptions: genKeyOptions(), ReconnectDelay: time.Millisecond})
 	if !errors.Is(err, ErrReconcileResult) || !stopped.Load() {
 		t.Fatal("invalid result did not stop and join the watch", err)
 	}

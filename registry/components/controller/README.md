@@ -1,6 +1,14 @@
-This component generates a controller runtime without a transport dependency.
-Add `controller` to an archetype. It supplies `reconciliation-runtime` and writes
-`out/controller/*.go`. The component has no generation settings.
+This component gives a service a controller runtime without a transport dependency.
+Add `controller` to an archetype. It supplies `reconciliation-runtime`. The
+reconciliation runtime is the package `registry/runtime/controller` of the
+runtime library (ST-SUP-RP02): `Run`, `RunKeyed`, `RunSweep`, the scans and the
+other types and functions below are there, and application code imports that
+package. The component writes only what varies with the declaration:
+`out/controller/process.go`, with `Main`, its probes and `Monitor`, and, when the
+service declares otel-tracing, `out/controller/telemetry.go`, the recorder that
+`Main` passes to `UseRecorder`. Code that calls the runtime package without the
+generated `Main` records no controller telemetry. The component has no
+generation settings.
 
 An application supplies a typed `Source[T]`, a reconciliation function, and
 validated `Options`. The source opens and confirms a live watch, then returns a

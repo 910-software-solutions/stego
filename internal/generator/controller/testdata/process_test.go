@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	stegocontroller "github.com/910-software-solutions/stego/registry/runtime/controller"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,46 +18,6 @@ import (
 	"time"
 )
 
-func TestProcessHealthTracksQueueAndCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	metrics := new(Metrics)
-	var ready atomic.Bool
-	handler := controllerHealth(ctx, metrics)
-	check := func(path string, want int) {
-		t.Helper()
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
-		if w.Code != want {
-			t.Fatalf("%s: %d", path, w.Code)
-		}
-	}
-	check("/livez", 200)
-	check("/readyz", 503)
-	if err := metrics.attach(func() QueueMetrics { return QueueMetrics{Ready: ready.Load()} }); err != nil {
-		t.Fatal(err)
-	}
-	check("/readyz", 503)
-	ready.Store(true)
-	check("/readyz", 200)
-	ready.Store(false)
-	check("/readyz", 503)
-	ready.Store(true)
-	metrics.detach()
-	check("/readyz", 503)
-	if err := metrics.attach(func() QueueMetrics { return QueueMetrics{Ready: true} }); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	check("/livez", 503)
-	check("/readyz", 503)
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest("POST", "/livez", nil))
-	if w.Code != 405 || w.Header().Get("Allow") != "GET" {
-		t.Fatal("probe method accepted")
-	}
-}
-
 func TestProcessProbesDoNotStartApplication(t *testing.T) {
 	t.Run("ST-SUP-RC05-OC26-T01 Probe commands start no application work", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +28,10 @@ func TestProcessProbesDoNotStartApplication(t *testing.T) {
 		}))
 		defer server.Close()
 		address := strings.TrimPrefix(server.URL, "http://")
-		run := func(context.Context, *Metrics) error { t.Error("probe started application"); return nil }
+		run := func(context.Context, *stegocontroller.Metrics) error {
+			t.Error("probe started application")
+			return nil
+		}
 		for _, arg := range []string{"--stego-probe=live", "--stego-probe=ready"} {
 			if code := controllerProcess(context.Background(), []string{arg}, address, run); code != 0 {
 				t.Fatal("probe failed", code)
@@ -116,7 +80,7 @@ func TestProcessChild(t *testing.T) {
 		return
 	}
 	os.Args = []string{os.Args[0]}
-	Main(func(ctx context.Context, m *Metrics) error {
+	Main(func(ctx context.Context, m *stegocontroller.Metrics) error {
 		defer os.WriteFile(os.Getenv("STEGO_TEST_PROCESS_MARKER"), []byte("closed"), 0600)
 		switch mode {
 		case "panic":
@@ -132,11 +96,20 @@ func TestProcessChild(t *testing.T) {
 		if mode == "failure" {
 			return errors.New("private-domain-credential")
 		}
-		if err := m.attach(func() QueueMetrics { return QueueMetrics{Ready: true} }); err != nil {
+		// A ready keyed queue on the collector until the context ends. The collector's attach is not exported
+		// since the controller runtime moved to registry/runtime/controller, so a keyed controller attaches it.
+		source := stegocontroller.KeyedSource[string]{
+			Observe: func(ctx context.Context, sink *stegocontroller.KeySink[string]) error {
+				sink.SetReady(true)
+				<-ctx.Done()
+				return nil
+			},
+			Scan: func(context.Context, func(string) error) error { return nil },
+		}
+		options := stegocontroller.KeyedOptions{Metrics: m, Capacity: 1, ResyncInterval: time.Hour, Timeout: time.Second, RetryMin: time.Millisecond, RetryMax: time.Millisecond, Terminal: func(error) bool { return false }}
+		if err := stegocontroller.RunKeyed(ctx, source, func(context.Context, string) error { return nil }, options); err != nil {
 			return err
 		}
-		defer m.detach()
-		<-ctx.Done()
 		return os.WriteFile(os.Getenv("STEGO_TEST_PROCESS_MARKER"), []byte("closed"), 0600)
 	})
 }
@@ -226,7 +199,7 @@ func TestMonitorAbortClosesListenerAndPreservesErrors(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				defer cancel()
 				done := make(chan error, 1)
-				run := func(context.Context, *Metrics) error {
+				run := func(context.Context, *stegocontroller.Metrics) error {
 					defer cleaned.Store(true)
 					switch mode {
 					case "panic":
@@ -249,7 +222,7 @@ func TestMonitorAbortClosesListenerAndPreservesErrors(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal("monitor lost the callback result")
 				}
-				want := ErrRunAborted
+				want := stegocontroller.ErrRunAborted
 				if mode == "error" {
 					want = sentinel
 				}
@@ -266,4 +239,40 @@ func TestMonitorAbortClosesListenerAndPreservesErrors(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The test helpers that the tests kept here share with the tests that moved to registry/runtime/controller, as
+// they were in runtime_test.go, keyed_test.go, metrics_test.go and sweep_test.go.
+
+var denied = errors.New("denied")
+
+func options() stegocontroller.Options {
+	return stegocontroller.Options{QueueCapacity: 4, ResyncInterval: 5 * time.Millisecond, ReconcileTimeout: 100 * time.Millisecond, ReconnectDelay: time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, denied) }}
+}
+
+func idle[T any](ctx context.Context) (func() (T, error), error) {
+	return func() (T, error) { <-ctx.Done(); var zero T; return zero, ctx.Err() }, nil
+}
+
+func keyOptions() stegocontroller.KeyedOptions {
+	return stegocontroller.KeyedOptions{Capacity: 8, ResyncInterval: time.Hour, Timeout: time.Second, RetryMin: 5 * time.Millisecond, RetryMax: 20 * time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, denied) }}
+}
+
+func awaitMetrics(t *testing.T, m *stegocontroller.Metrics, check func(stegocontroller.MetricsSnapshot) bool) stegocontroller.MetricsSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for {
+		s := m.Snapshot()
+		if check(s) {
+			return s
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("metrics did not reach expected state", s)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func sweepOptions() stegocontroller.SweepOptions {
+	return stegocontroller.SweepOptions{Workers: 2, PageSize: 10, MaxPagesPerCycle: 100, PassTimeout: 20 * time.Millisecond, Interval: time.Millisecond, Terminal: func(err error) bool { return errors.Is(err, denied) }}
 }
