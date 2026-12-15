@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"github.com/910-software-solutions/stego/internal/buildidentity"
 	"io"
 	"os"
@@ -269,6 +270,21 @@ func BuildImage(ctx context.Context, options ImageOptions) (*ImageRecord, error)
 	if err != nil {
 		return nil, err
 	}
+	// A run that fails before its record is written removes the folder it created, so a result is never partial
+	// and a retry starts from nothing (ST-BLD-A3-SR01).
+	record, err := buildImageIn(ctx, options, root)
+	if err != nil {
+		if removeErr := removeTree(root); removeErr != nil {
+			return nil, fmt.Errorf("%w; the partial image folder %s cannot be removed: %v", err, root, removeErr)
+		}
+		return nil, err
+	}
+	return record, nil
+}
+
+// buildImageIn assembles the image of a trusted build into root, the new folder of the run, and writes its record
+// image.json last.
+func buildImageIn(ctx context.Context, options ImageOptions, root string) (*ImageRecord, error) {
 	build, trust, err := captureTrustedInputs(ctx, options, root)
 	if err != nil {
 		return nil, err

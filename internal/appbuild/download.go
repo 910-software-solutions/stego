@@ -388,7 +388,7 @@ func Download(ctx context.Context, options DownloadOptions) (*ModuleCacheRecord,
 		return nil, err
 	}
 	sdk := filepath.Dir(filepath.Dir(o.Go))
-	if _, err := checkSDK(sdk); err != nil {
+	if _, err := checkSDK(sdk, sdkIdentity); err != nil {
 		return nil, err
 	}
 	git := "/usr/bin/git"

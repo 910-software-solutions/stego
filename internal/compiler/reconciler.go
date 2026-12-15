@@ -728,7 +728,7 @@ func Reconcile(input ReconcilerInput) (*Plan, error) {
 		return nil, err
 	}
 	plan.runtime = runtime
-	plan.NewState.LastApplied.Archetype = &ArchetypeState{Name: archetype.Name, Version: archetype.Version, Runtime: &pin, ImportsRuntime: importsRuntime}
+	plan.NewState.LastApplied.Archetype = &ArchetypeState{Name: archetype.Name, Version: archetype.Version, Runtime: &pin, ImportsRuntime: importsRuntime, GoSDK: archetype.GoSDK}
 	plan.NewState.LastApplied.DeclarationVersion = svcDecl.DeclarationVersion
 	if plan.StateChanged, err = stateDiffers(existingState, plan.NewState); err != nil {
 		return nil, err

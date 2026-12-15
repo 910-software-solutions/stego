@@ -22,7 +22,8 @@ const pinSum = "h1:2jc7mdW5JmAEJw0KYdJKSGW/vx5dqWB1LfkmGdo9GNk="
 
 // pinBlock is the runtime block of an archetype document with the runtime library at version.
 func pinBlock(version, sum string) string {
-	return "runtime:\n  module: github.com/910-software-solutions/stego/registry/runtime\n  version: " + version + "\n  sum: " + sum + "\n"
+	return "runtime:\n  module: github.com/910-software-solutions/stego/registry/runtime\n  version: " + version + "\n  sum: " + sum + "\n" +
+		"go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\n"
 }
 
 // runtimeImporter is a component's generated file that imports the package path given.

@@ -1,7 +1,7 @@
 kind: archetype
 name: rpc-service
 language: go
-version: 1.337.0
+version: 1.338.0
 # The runtime library that every service of this archetype imports (ST-SUP-INV10). It is the module in
 # registry/runtime, released with the common registry by the tag registry/runtime/<version>; sum is the go.sum hash
 # of that folder at the version. A new runtime version moves it in a new archetype version.
@@ -9,6 +9,14 @@ runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
   version: v0.246.0
   sum: h1:G6hOxyIHJDmKvmFiHcGfA1MX2L3/gp9lLeiNVA9rLDc=
+# The official Go SDK that every service of this archetype builds with (ST-SUP-INV08): its release and the inventory
+# of its contents, the SHA-256 digest of its ordered file list with the file count and the byte count. stego build
+# refuses any other SDK (ST-BLD-INV05). A new Go release moves it in a new archetype version.
+go_sdk:
+  version: go1.26.12
+  sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
+  files: 15066
+  bytes: 233167778
 components:
   - postgres-adapter
   - domain-probe

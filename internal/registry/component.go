@@ -70,6 +70,8 @@ type Archetype struct {
 	// Runtime is the one runtime library version that every service of the
 	// archetype imports (ST-SUP-INV10).
 	Runtime *RuntimePin `yaml:"runtime"`
+	// GoSDK is the one official Go SDK that every service of the archetype builds with (ST-SUP-INV08).
+	GoSDK *GoSDKPin `yaml:"go_sdk"`
 	// Example is the archetype's example content (ST-SUP-EN03 field Example content): the files under its example
 	// folder, which stego init writes into a new project. LoadSources reads it from the folder, not from
 	// archetype.yaml. An archetype with no example folder has none.

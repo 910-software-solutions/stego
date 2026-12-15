@@ -28,6 +28,8 @@ import (
 
 const GoVersion = "go1.26.12"
 
+// sdkIdentity is the inventory of the official Go release GoVersion, the one Go SDK that this stego builds with. An
+// archetype's Go SDK pin must name it (ST-VO48-C01).
 var sdkIdentity = Inventory{"7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2", 15066, 233167778}
 var revisionPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
@@ -162,19 +164,6 @@ func offlineCache(o Options) (*ModuleCacheRecord, error) {
 		return nil, fmt.Errorf("the module cache %s serves revision %s, module %s and target %s, not the build's", o.ModuleCache, cache.SourceRevision, cache.Module, cache.Target)
 	}
 	return cache, nil
-}
-
-// checkSDK refuses a Go SDK whose contents differ from the pinned official
-// release, and names the inventory it found and the one it expected.
-func checkSDK(sdk string) (Inventory, error) {
-	toolchain, _, err := inventory(sdk, sdkIdentity.Files, sdkIdentity.Bytes)
-	if err != nil {
-		return Inventory{}, fmt.Errorf("Go SDK %s is not the pinned official release: its inventory cannot be read (%v); expected files=%d bytes=%d SHA-256=%s", sdk, err, sdkIdentity.Files, sdkIdentity.Bytes, sdkIdentity.SHA256)
-	}
-	if toolchain != sdkIdentity {
-		return Inventory{}, fmt.Errorf("Go SDK %s is not the pinned official release: found files=%d bytes=%d SHA-256=%s; expected files=%d bytes=%d SHA-256=%s", sdk, toolchain.Files, toolchain.Bytes, toolchain.SHA256, sdkIdentity.Files, sdkIdentity.Bytes, sdkIdentity.SHA256)
-	}
-	return toolchain, nil
 }
 
 func outside(parent, child string) bool {
@@ -506,12 +495,17 @@ func Build(ctx context.Context, options Options) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSource(ctx, o); err != nil {
+	// The SDK is checked against the archetype's pin before any go command runs, also the one of the source check.
+	pin, err := archetypeSDK(ctx, o.Source, o.Revision, o.Module)
+	if err != nil {
 		return nil, err
 	}
 	sdk := filepath.Dir(filepath.Dir(o.Go))
-	toolchain, err := checkSDK(sdk)
+	toolchain, err := checkSDK(sdk, pin)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSource(ctx, o); err != nil {
 		return nil, err
 	}
 	git := "/usr/bin/git"
@@ -660,7 +654,7 @@ func Build(ctx context.Context, options Options) (*Record, error) {
 			return nil, errors.New("independent application builds differ")
 		}
 	}
-	afterSDK, _, err := inventory(sdk, sdkIdentity.Files, sdkIdentity.Bytes)
+	afterSDK, _, err := inventory(sdk, pin.Files, pin.Bytes)
 	if err != nil || afterSDK != toolchain {
 		return nil, errors.New("Go SDK changed during the build")
 	}

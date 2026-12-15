@@ -48,7 +48,7 @@ func commonRegistryFiles() map[string]string {
 		"components/tenancy/component.yaml":   component("tenancy", "internal/tenancy", "[]", "[]", "[]"),
 		"components/audit-log/component.yaml": component("audit-log", "internal/audit", "[]", "[]", "[]"),
 		"components/extra-a/component.yaml":   component("extra-a", "internal/extra", "[]", "[]", "[]"),
-		"archetypes/svc-arch/archetype.yaml": "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\nname: svc-arch\nlanguage: go\nversion: 1.0.0\n" +
+		"archetypes/svc-arch/archetype.yaml": "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\ngo_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\nname: svc-arch\nlanguage: go\nversion: 1.0.0\n" +
 			"components:\n  - api-a\n  - store-a\n  - auth-a\n  - tenancy\n  - audit-log\n" +
 			"conventions:\n  layout: flat\n  logging: structured-json\n  cors: disabled\n" +
 			"compatible_mixins:\n  - extra-mixin\nbindings:\n  store-port: store-a\n  auth-port: auth-a\n",

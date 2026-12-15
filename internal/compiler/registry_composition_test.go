@@ -50,7 +50,7 @@ func TestComposedRegistryRejectsLocalChangeBeforeApply(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\nname: extension\nlanguage: go\nversion: 1.0.0\ncomponents: [stub-api]\n"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte("kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\ngo_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\nname: extension\nlanguage: go\nversion: 1.0.0\ncomponents: [stub-api]\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		input.RegistryDirs = []string{input.RegistryDir, local}

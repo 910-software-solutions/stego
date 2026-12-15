@@ -204,6 +204,9 @@ type ArchetypeState struct {
 	Version        string               `yaml:"version"`
 	Runtime        *registry.RuntimePin `yaml:"runtime,omitempty"`
 	ImportsRuntime bool                 `yaml:"imports_runtime,omitempty"`
+	// GoSDK is the Go SDK pin of the archetype (ST-SUP-INV08), which stego build reads from the source revision to
+	// check the SDK it builds with (ST-BLD-INV05). A record written before the archetype pinned its SDK omits it.
+	GoSDK *registry.GoSDKPin `yaml:"go_sdk,omitempty"`
 }
 
 // EntityFieldState captures a field's name, type, and a hash of its full

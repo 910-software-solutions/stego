@@ -482,6 +482,33 @@ func commitUserSource(t *testing.T, version, sum, modSum, goSum, imported string
 	return repository, git(t, repository, "rev-parse", "HEAD")
 }
 
+func TestAnArchetypePinsOneGoSDK(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-SUP-INV08-T An archetype whose Go SDK pin is missing, lacks its digest or its version, or is given twice is refused, naming the archetype and the part", func(t *testing.T) {
+		pin := "go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\n"
+		archetype := commonRegistryFiles()["archetypes/svc-arch/archetype.yaml"]
+		if !strings.Contains(archetype, pin) {
+			t.Fatal("the archetype svc-arch of ST-SUP-TD01 pins no Go SDK")
+		}
+		for name, testCase := range map[string]struct{ pin, part string }{
+			"no pin":                  {"", "pins no Go SDK"},
+			"a version and no digest": {"go_sdk: {version: go1.26.12, files: 15066, bytes: 233167778}\n", "go_sdk.sha256 is missing"},
+			"a digest and no version": {"go_sdk: {sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\n", "go_sdk.version is missing"},
+			"two pins":                {pin + pin, `duplicate key "go_sdk"`},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newSupplyingFixture(t)
+				sha := commitRegistry(t, f.common, map[string]string{"archetypes/svc-arch/archetype.yaml": strings.Replace(archetype, pin, testCase.pin, 1)})
+				registryProject(t, f.project, "", pinned(f.common, sha), pinned(f.local, f.localSHA))
+				f.compose(t).refused(t, "svc-arch", testCase.part)
+			})
+		}
+		// The fixture as it is loads.
+		f := newSupplyingFixture(t)
+		f.compose(t).accepted(t)
+	})
+}
+
 func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 	t.Run("ST-BLD-UC02-R05-T10 A user project with no runtime folder takes the pin from --runtime-folder into a clean module cache and builds", func(t *testing.T) {
 		runtimeModuleSources(t)
@@ -842,7 +869,7 @@ func generatedSourceIn(t testing.TB, root, version, sum, imported, require, goSu
 	registry := filepath.Join(root, "registry")
 	files := map[string]string{
 		filepath.Join(project, "service.yaml"):                                "kind: service\nname: tiny\narchetype: tiny-arch\nlanguage: go\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n",
-		filepath.Join(registry, "archetypes", "tiny-arch", "archetype.yaml"):  "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: " + version + ", sum: '" + sum + "'}\nname: tiny-arch\nlanguage: go\nversion: 1.0.0\ncomponents:\n  - tiny-api\n  - tiny-store\nconventions:\n  layout: flat\n  error_handling: problem-details-rfc\n  logging: structured-json\n  test_pattern: table-driven\nbindings:\n  storage-adapter: tiny-store\n",
+		filepath.Join(registry, "archetypes", "tiny-arch", "archetype.yaml"):  "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: " + version + ", sum: '" + sum + "'}\ngo_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\nname: tiny-arch\nlanguage: go\nversion: 1.0.0\ncomponents:\n  - tiny-api\n  - tiny-store\nconventions:\n  layout: flat\n  error_handling: problem-details-rfc\n  logging: structured-json\n  test_pattern: table-driven\nbindings:\n  storage-adapter: tiny-store\n",
 		filepath.Join(registry, "components", "tiny-api", "component.yaml"):   "kind: component\nenvironment: []\narchitecture:\n  layer: handler\n  flow: Serves the test.\n  serves: [collection operations]\n  ports:\n    storage-adapter: outbound\n    http-server: inbound\nname: tiny-api\nversion: 1.0.0\nstage: ga\noutput_namespace: internal/api\nrequires:\n  - storage-adapter\nprovides:\n  - http-server\nslots: []\n",
 		filepath.Join(registry, "components", "tiny-store", "component.yaml"): "kind: component\nenvironment: []\narchitecture:\n  layer: repository\n  flow: Serves the test.\n  store: TestStore\n  ports:\n    storage-adapter: inbound\nname: tiny-store\nversion: 1.0.0\nstage: ga\noutput_namespace: internal/storage\nrequires: []\nprovides:\n  - storage-adapter\nslots: []\n",
 	}
@@ -919,6 +946,50 @@ func recordedSource(t *testing.T) (string, string, error) {
 
 func buildArgs(source, revision, goTool, work, output, cache string) []string {
 	return []string{"--source", source, "--revision", revision, "--target", "out/internal/api/tiny", "--go", goTool, "--work", work, "--output", output, "--module-cache", cache}
+}
+
+// archetypeGoSDK gives the Go SDK pin of the archetype that the generation state of the source records.
+func archetypeGoSDK(t *testing.T, source string) registry.GoSDKPin {
+	t.Helper()
+	state, err := compiler.LoadState(filepath.Join(source, ".stego", "state.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.LastApplied == nil || state.LastApplied.Archetype == nil || state.LastApplied.Archetype.GoSDK == nil {
+		t.Fatal("the generation state records no Go SDK pin of the archetype")
+	}
+	return *state.LastApplied.Archetype.GoSDK
+}
+
+// dirInventory gives the SDK inventory digest of a folder of plain files: the SHA-256 digest of the JSON list of
+// [path, file digest, executable] in path order, as stego build computes it.
+func dirInventory(t *testing.T, root string) string {
+	t.Helper()
+	var tuples [][]any
+	err := filepath.WalkDir(root, func(name string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		tuples = append(tuples, []any{filepath.ToSlash(relative), fileSHA256(t, name), info.Mode().Perm()&0o111 != 0})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(tuples)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func fileSHA256(t *testing.T, name string) string {
@@ -1199,6 +1270,76 @@ func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
 		writeProjectFile(t, copied, duplicate)
 		if err := stegoBuild(t, nil, "verify", "--record", copied, "--record-sha256", fileSHA256(t, copied), "--artifact", application); err == nil || !strings.Contains(err.Error(), "canonical") {
 			t.Fatalf("a record that is not canonical was accepted: %v", err)
+		}
+	})
+	// otherSDK runs stego build, through the binary, with an SDK of the pinned version whose contents differ from the
+	// archetype's pin: it must be refused before anything compiles, naming the digest found and the pin's digest, and
+	// leave no work or result folder.
+	otherSDK := func(t *testing.T) {
+		t.Helper()
+		parent := t.TempDir()
+		writeProjectFile(t, filepath.Join(parent, "sdk", "VERSION"), appbuild.GoVersion+"\n")
+		writeProjectFile(t, filepath.Join(parent, "sdk", "bin", "go"), "#!/bin/sh\nexit 1\n")
+		found := dirInventory(t, filepath.Join(parent, "sdk"))
+		pin := archetypeGoSDK(t, source)
+		err := stegoBuild(t, nil, buildArgs(source, revision, filepath.Join(parent, "sdk", "bin", "go"), filepath.Join(parent, "work"), filepath.Join(parent, "result"), cache)...)
+		if err == nil {
+			t.Fatal("a build with an SDK that is not the archetype's was accepted")
+		}
+		for _, digest := range []string{found, pin.SHA256} {
+			if !strings.Contains(err.Error(), digest) {
+				t.Fatalf("the refusal does not name the digest %s: %v", digest, err)
+			}
+		}
+		if strings.Contains(err.Error(), "application compilation") {
+			t.Fatalf("the SDK was refused only when it compiled: %v", err)
+		}
+		if names := folderNames(t, parent); slices.Contains(names, "work") || slices.Contains(names, "result") {
+			t.Fatalf("a refused SDK left a work or result folder: %v", names)
+		}
+	}
+	t.Run("ST-BLD-UC03-R02-T02 A build refuses an SDK that is not the archetype's, before it compiles, and names both digests", func(t *testing.T) {
+		if sourceErr != nil {
+			t.Fatal(sourceErr)
+		}
+		otherSDK(t)
+	})
+	t.Run("ST-SUP-INV08-T A build with the archetype's pinned SDK passes and records the pin, and a build with another SDK of the same version is refused before it compiles", func(t *testing.T) {
+		ready(t)
+		var recorded appbuild.Record
+		data, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		pin := archetypeGoSDK(t, source)
+		if pin.Version != recorded.GoVersion || (appbuild.Inventory{SHA256: pin.SHA256, Files: pin.Files, Bytes: pin.Bytes}) != recorded.Toolchain {
+			t.Fatalf("the build records the SDK %s %+v, not the archetype's pin %+v", recorded.GoVersion, recorded.Toolchain, pin)
+		}
+		otherSDK(t)
+	})
+	t.Run("ST-BLD-UC03-R02-T01 A record whose SDK digest differs is refused", func(t *testing.T) {
+		ready(t)
+		var recorded appbuild.Record
+		data, err := os.ReadFile(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		recorded.Toolchain.SHA256 = strings.Repeat("0", 64)
+		changed, err := json.MarshalIndent(recorded, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied := filepath.Join(t.TempDir(), "build.json")
+		writeProjectFile(t, copied, string(changed)+"\n")
+		err = stegoBuild(t, nil, "verify", "--record", copied, "--record-sha256", fileSHA256(t, copied), "--artifact", application)
+		if err == nil || !strings.Contains(err.Error(), "violates the build policy") {
+			t.Fatalf("a record whose SDK digest differs was not refused by the build policy: %v", err)
 		}
 	})
 	snapshot := filepath.Join(t.TempDir(), "snapshot")

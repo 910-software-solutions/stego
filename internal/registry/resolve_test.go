@@ -478,7 +478,7 @@ func cloneAndPopulate(t *testing.T, bareRepo, workTree string) {
 	if err := os.MkdirAll(archDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	archYAML := "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\nname: test-arch\nversion: 1.0.0\nlanguage: go\n"
+	archYAML := "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\ngo_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\nname: test-arch\nversion: 1.0.0\nlanguage: go\n"
 	if err := os.WriteFile(filepath.Join(archDir, "archetype.yaml"), []byte(archYAML), 0644); err != nil {
 		t.Fatal(err)
 	}

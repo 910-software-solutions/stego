@@ -613,6 +613,7 @@ func setupMinimalRegistry(t *testing.T, baseDir string) {
 	}
 	archData := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: rest-crud
 language: go
 version: 1.0.0
@@ -730,6 +731,7 @@ func setupRegistryWithDuplicateSlot(t *testing.T, baseDir string) {
 	}
 	archData := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: rest-crud
 language: go
 version: 1.0.0

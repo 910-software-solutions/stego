@@ -176,6 +176,9 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		if err := checkRuntimePin(item); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
+		if err := checkGoSDKPin(item); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
 		if item.Example, err = r.archetypeExample(name); err != nil {
 			return nil, err
 		}

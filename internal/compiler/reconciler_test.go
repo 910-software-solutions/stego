@@ -68,6 +68,7 @@ collections:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -515,6 +516,7 @@ func TestReconcile_ValidatesServiceAgainstRegistry(t *testing.T) {
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -1395,6 +1397,7 @@ slots: []
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -1576,6 +1579,7 @@ slots: []
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -1725,6 +1729,7 @@ slots: []
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -1910,6 +1915,7 @@ func TestCollectComponentNames_IncompatibleMixinRejected(t *testing.T) {
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -1977,6 +1983,7 @@ func TestCollectComponentNames_CompatibleMixinAccepted(t *testing.T) {
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -2035,6 +2042,7 @@ func TestCollectComponentNames_NoCompatibleMixinsFieldAllowsAny(t *testing.T) {
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -2093,6 +2101,7 @@ func TestCollectComponentNames_EmptyCompatibleMixinsRejectsAll(t *testing.T) {
 	archDir := filepath.Join(registryDir, "archetypes", "test-arch")
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -2472,6 +2481,7 @@ collections:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -2563,6 +2573,7 @@ collections:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: rust
 version: 1.0.0
@@ -2657,6 +2668,7 @@ overrides:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -2817,6 +2829,7 @@ collections:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -2970,6 +2983,7 @@ overrides:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0
@@ -3114,6 +3128,7 @@ overrides:
 	}
 	archYAML := `kind: archetype
 runtime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}
+go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}
 name: test-arch
 language: go
 version: 1.0.0

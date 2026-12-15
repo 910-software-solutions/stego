@@ -12,6 +12,7 @@
 {"id":"ST-BLD-INV02-RL","title":"appbuild.runDependencyCommand","invariant_id":"ST-BLD-INV02","file":"internal/appbuild/dependencies.go"}
 {"id":"ST-BLD-INV03-RL","title":"appbuild.checkCachedModules","invariant_id":"ST-BLD-INV03","file":"internal/appbuild/download.go"}
 {"id":"ST-BLD-INV04-RL","title":"appbuild.offlineCache","invariant_id":"ST-BLD-INV04","file":"internal/appbuild/build.go"}
+{"id":"ST-BLD-INV05-RL","title":"appbuild.archetypeSDK","invariant_id":"ST-BLD-INV05","file":"internal/appbuild/sdk.go"}
 {"id":"ST-BLD-INV06-RL","title":"appbuild.Build","invariant_id":"ST-BLD-INV06","file":"internal/appbuild/build.go"}
 {"id":"ST-BLD-INV07-RL","title":"appbuild.validateRecord","invariant_id":"ST-BLD-INV07","file":"internal/appbuild/verify.go"}
 {"id":"ST-BLD-INV08-RL","title":"appbuild.captureTrustedInputs","invariant_id":"ST-BLD-INV08","file":"internal/appbuild/image.go"}
@@ -199,6 +200,7 @@
 {"id":"ST-SUP-INV03-RL","title":"registry.checkExperimentPorts","invariant_id":"ST-SUP-INV03","file":"internal/registry/stage.go"}
 {"id":"ST-SUP-INV04-RL","title":"registry.Registry.CheckExtension","invariant_id":"ST-SUP-INV04","file":"internal/registry/mixin.go"}
 {"id":"ST-SUP-INV06-RL","title":"registry.deadSlots","invariant_id":"ST-SUP-INV06","file":"internal/registry/release.go"}
+{"id":"ST-SUP-INV08-RL","title":"registry.checkGoSDKPin","invariant_id":"ST-SUP-INV08","file":"internal/registry/archetype_sdk.go"}
 {"id":"ST-SUP-INV09-RL","title":"registry.statesPlace","invariant_id":"ST-SUP-INV09","file":"internal/registry/architecture.go"}
 {"id":"ST-SUP-INV10-RL","title":"registry.checkRuntimePin","invariant_id":"ST-SUP-INV10","file":"internal/registry/runtime.go"}
 {"id":"ST-SUP-INV12-RL","title":"registry.componentFaults","invariant_id":"ST-SUP-INV12","file":"internal/registry/release.go"}

@@ -40,6 +40,7 @@ func compiledService(t *testing.T, service string) (compiler.ReconcilerInput, re
 	files := map[string]string{
 		filepath.Join(common, "archetypes/audit-arch/archetype.yaml"): "kind: archetype\nname: audit-arch\nlanguage: go\nversion: 1.0.0\n" +
 			"runtime:\n  module: " + pin.Module + "\n  version: " + pin.Version + "\n  sum: " + pin.Sum + "\n" +
+			"go_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\n" +
 			"components: []\nconventions:\n  layout: flat\n",
 		filepath.Join(common, "components/audit-log/component.yaml"): string(component),
 		filepath.Join(project, "service.yaml"):                       service,

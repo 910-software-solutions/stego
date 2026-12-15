@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/buildidentity"
+	"github.com/910-software-solutions/stego/internal/compiler"
 )
 
 func put(t *testing.T, root, name, value string) {
@@ -53,6 +56,26 @@ func TestInventoryTracksFilesAndRejectsLinks(t *testing.T) {
 		}
 		if _, _, err = inventory(root, 3, 100); err == nil {
 			t.Fatal("link was accepted")
+		}
+		// A folder whose contents differ from a pin is refused, naming both digests.
+		if err := os.Remove(filepath.Join(root, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := checkSDK(root, Inventory{first.SHA256, 2, 11}); err == nil || !strings.Contains(err.Error(), first.SHA256) || !strings.Contains(err.Error(), second.SHA256) {
+			t.Fatalf("an SDK whose contents differ from the pin was not refused with both digests: %v", err)
+		}
+		if found, err := checkSDK(root, second); err != nil || found != second {
+			t.Fatalf("an SDK whose contents equal the pin was refused: %v", err)
+		}
+		// The official release, which scripts/prepare-compiler-toolchain.py extracts from the archive that the release
+		// checksum names, has the inventory that an archetype's pin must name.
+		if pinned := os.Getenv("STEGO_TEST_PINNED_GO"); pinned != "" {
+			official, _, err := inventory(filepath.Dir(filepath.Dir(pinned)), sdkIdentity.Files, sdkIdentity.Bytes)
+			if err != nil || official != sdkIdentity {
+				t.Fatalf("the official release has the inventory %v (%v), not %v", official, err, sdkIdentity)
+			}
+		} else if os.Getenv("STEGO_REQUIRE_PINNED_GO") == "1" {
+			t.Fatal("STEGO_TEST_PINNED_GO is not set (STEGO_REQUIRE_PINNED_GO=1): the official release must be checked")
 		}
 	})
 }
@@ -279,7 +302,8 @@ func TestRecordRejectsChangedBuildPolicyAndInputs(t *testing.T) {
 	t.Run("ST-BLD-UC03-R03-T01 A record of one build is refused", func(t *testing.T) {
 		refused(t, fixtureRecord(), func(r *Record) { r.IndependentBuilds = 1 })
 	})
-	t.Run("ST-BLD-UC03-R02-T01 A record whose SDK digest differs is refused", func(t *testing.T) {
+	// ST-BLD-UC03-R02-T01 runs this check through stego build verify in cmd/stego.
+	t.Run("A record whose SDK digest differs is refused", func(t *testing.T) {
 		refused(t, fixtureRecord(), func(r *Record) { r.Toolchain.SHA256 = strings.Repeat("0", 64) })
 	})
 	t.Run("ST-BLD-UC03-R04-T01 A record whose inputs, modules or build settings changed is refused", func(t *testing.T) {
@@ -328,16 +352,58 @@ func TestRecordVerificationRequiresTrustedCanonicalBytes(t *testing.T) {
 	})
 }
 
+// sdkSource commits the generation state of the user-management example, which records the Go SDK pin of its
+// archetype, into a new Git repository, after change edits it, and gives the repository and the commit.
+func sdkSource(t *testing.T, change func(*compiler.ArchetypeState)) (string, string) {
+	t.Helper()
+	state, err := compiler.LoadState(filepath.Join("..", "..", "examples", "user-management", ".stego", "state.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.LastApplied == nil || state.LastApplied.Archetype == nil || state.LastApplied.Archetype.GoSDK == nil {
+		t.Fatal("the example state records no Go SDK pin of its archetype")
+	}
+	change(state.LastApplied.Archetype)
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".stego"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := compiler.SaveState(filepath.Join(repo, ".stego", "state.yaml"), state); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := func(args ...string) string {
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", slices.Concat(noMaintenance, args)...)
+		cmd.Dir = repo
+		cmd.Env = []string{"HOME=" + repo, "PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test"}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal("Git source fixture failed", err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "--quiet", "--object-format=sha1")
+	run("add", "-A")
+	run("commit", "--quiet", "-m", "state")
+	return repo, run("rev-parse", "HEAD")
+}
+
 func TestBuildPathValidationProtectsExistingDirectories(t *testing.T) {
-	t.Run("ST-BLD-INV05-T ST-BLD-UC03-R02-T02 A build refuses an SDK that is not the verified one", func(t *testing.T) {
+	t.Run("ST-BLD-INV05-T A build refuses an SDK that is not the archetype's pin, and a pin that is missing or not the official release", func(t *testing.T) {
 		root := t.TempDir()
 		put(t, root, "sdk/bin/go", "not executed")
-		for _, name := range []string{"source", "cache"} {
-			if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
-				t.Fatal(err)
-			}
+		put(t, root, "sdk/VERSION", GoVersion+"\n")
+		fake, _, err := inventory(filepath.Join(root, "sdk"), 2, 100)
+		if err != nil {
+			t.Fatal(err)
 		}
-		base := Options{Source: filepath.Join(root, "source"), Revision: strings.Repeat("a", 40), Module: ".", Target: "out", Go: filepath.Join(root, "sdk/bin/go"), Work: filepath.Join(root, "work"), Output: filepath.Join(root, "output"), ModuleCache: filepath.Join(root, "cache")}
+		if err := os.Mkdir(filepath.Join(root, "cache"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		source, revision := sdkSource(t, func(*compiler.ArchetypeState) {})
+		base := Options{Source: source, Revision: revision, Module: ".", Target: "out", Go: filepath.Join(root, "sdk/bin/go"), Work: filepath.Join(root, "work"), Output: filepath.Join(root, "output"), ModuleCache: filepath.Join(root, "cache")}
 		if _, err := prepare(base); err != nil {
 			t.Fatal(err)
 		}
@@ -351,11 +417,60 @@ func TestBuildPathValidationProtectsExistingDirectories(t *testing.T) {
 		if _, err := prepare(bad); err == nil {
 			t.Fatal("source overlap accepted")
 		}
-		if _, err := Build(context.Background(), base); err == nil {
+		// An SDK of the pinned version whose contents differ is refused before any go command runs, and the
+		// refusal names the digest it found and the digest of the archetype's pin.
+		_, err = Build(context.Background(), base)
+		if err == nil {
 			t.Fatal("unverified SDK accepted")
+		}
+		for _, digest := range []string{fake.SHA256, sdkIdentity.SHA256} {
+			if !strings.Contains(err.Error(), digest) {
+				t.Fatalf("the refusal does not name the digest %s: %v", digest, err)
+			}
 		}
 		if _, err := os.Stat(base.Work); !os.IsNotExist(err) {
 			t.Fatal("unverified SDK caused a work directory write", err)
+		}
+		// The pin comes from the archetype in the generation state: a state without one, a pin of another release
+		// and a pin whose digest is not the official release's are each refused before the SDK is read.
+		for name, testCase := range map[string]struct {
+			change func(*compiler.ArchetypeState)
+			words  []string
+		}{
+			"no pin":          {func(a *compiler.ArchetypeState) { a.GoSDK = nil }, []string{"records no Go SDK pin", "rest-crud"}},
+			"another release": {func(a *compiler.ArchetypeState) { a.GoSDK.Version = "go1.26.11" }, []string{"go1.26.11", "builds only with the official release " + GoVersion}},
+			"another digest": {func(a *compiler.ArchetypeState) { a.GoSDK.SHA256 = strings.Repeat("0", 64) },
+				[]string{strings.Repeat("0", 64), sdkIdentity.SHA256, "not the official release"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				options := base
+				options.Source, options.Revision = sdkSource(t, testCase.change)
+				options.Work = filepath.Join(t.TempDir(), "work")
+				_, err := Build(context.Background(), options)
+				if err == nil {
+					t.Fatal("a build with no valid Go SDK pin was accepted")
+				}
+				for _, word := range testCase.words {
+					if !strings.Contains(err.Error(), word) {
+						t.Fatalf("the refusal does not name %q: %v", word, err)
+					}
+				}
+				if _, err := os.Stat(options.Work); !os.IsNotExist(err) {
+					t.Fatal("a refused pin caused a work directory write", err)
+				}
+			})
+		}
+		// The pinned official SDK passes the check against the archetype's pin.
+		if pinned := os.Getenv("STEGO_TEST_PINNED_GO"); pinned != "" {
+			pin, err := archetypeSDK(context.Background(), source, revision, ".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := checkSDK(filepath.Dir(filepath.Dir(pinned)), pin); err != nil {
+				t.Fatalf("the pinned SDK is refused: %v", err)
+			}
+		} else if os.Getenv("STEGO_REQUIRE_PINNED_GO") == "1" {
+			t.Fatal("STEGO_TEST_PINNED_GO is not set (STEGO_REQUIRE_PINNED_GO=1): the pinned SDK must be checked")
 		}
 	})
 }
@@ -402,6 +517,64 @@ func TestBuildFoldersAreNewAndAPartialResultIsRemoved(t *testing.T) {
 		if _, err := os.Lstat(output); !os.IsNotExist(err) {
 			t.Fatalf("a failed save left a result folder: %v", err)
 		}
+	})
+}
+
+func TestAResultFolderIsWrittenOnce(t *testing.T) {
+	t.Run("ST-BLD-A3-SR01-T01 A build, download or image run creates its result folder once, refuses one that exists, and removes it when it fails before its record", func(t *testing.T) {
+		root := t.TempDir()
+		// existing is a folder an earlier run left: each run refuses it and leaves it as it is.
+		existing := filepath.Join(root, "existing")
+		put(t, root, "existing/keep", "an earlier result")
+		kept := func(t *testing.T, run string) {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(existing, "keep"))
+			if err != nil || string(data) != "an earlier result" {
+				t.Fatalf("a %s run changed an existing result folder: %q, %v", run, data, err)
+			}
+		}
+		gone := func(t *testing.T, run, folder string) {
+			t.Helper()
+			if _, err := os.Lstat(folder); !os.IsNotExist(err) {
+				t.Fatalf("a failed %s run left its result folder %s: %v", run, folder, err)
+			}
+		}
+		record := fixtureRecord()
+		put(t, root, "binary", "not the recorded executable")
+		// The build.
+		if err := saveResult(context.Background(), existing, filepath.Join(root, "binary"), &record); err == nil {
+			t.Fatal("a build saved into an existing result folder")
+		}
+		kept(t, "build")
+		output := filepath.Join(root, "build-output")
+		if err := saveResult(context.Background(), output, filepath.Join(root, "binary"), &record); err == nil {
+			t.Fatal("a build saved an executable that differs from its record")
+		}
+		gone(t, "build", output)
+		// The download.
+		put(t, root, "download/cache/download/keep", "a cache")
+		put(t, root, "download/module-cache.json", "{}")
+		if err := publishCache(filepath.Join(root, "download"), existing); err == nil {
+			t.Fatal("a download published into an existing result folder")
+		}
+		kept(t, "download")
+		output = filepath.Join(root, "download-output")
+		if err := publishCache(filepath.Join(root, "no-download"), output); err == nil {
+			t.Fatal("a download published a cache that is not there")
+		}
+		gone(t, "download", output)
+		// The image.
+		options := ImageOptions{BuildRecord: filepath.Join(root, "missing-build.json"), BuildRecordSHA256: strings.Repeat("a", 64), Application: filepath.Join(root, "binary"),
+			TrustStore: filepath.Join(root, "missing-ca.pem"), TrustStoreSHA256: strings.Repeat("b", 64), Entrypoint: "service", Output: existing}
+		if _, err := BuildImage(context.Background(), options); err == nil {
+			t.Fatal("an image run wrote into an existing result folder")
+		}
+		kept(t, "image")
+		options.Output = filepath.Join(root, "image-output")
+		if _, err := BuildImage(context.Background(), options); err == nil {
+			t.Fatal("an image run of a build record that is not there succeeded")
+		}
+		gone(t, "image", options.Output)
 	})
 }
 

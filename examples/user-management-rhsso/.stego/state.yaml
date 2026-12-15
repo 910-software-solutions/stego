@@ -41,7 +41,7 @@ last_applied:
     service_name: user-management
     service_hash: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
     registry_sha: env-override
-    registry_content_sha256: fbe32143f175968e2885a8135b8cb6a31abe770d3b6cad9285465a5bbe3c5087
+    registry_content_sha256: d7f3a14e0c27632b345c40a21d6057509b56fb987cfc648a4508a10d5db39303
     components:
         audit-log:
             version: 1.2.0
@@ -198,8 +198,8 @@ last_applied:
         tracing/startup.go: ba2cc8272fddb2c9c18cf10199b7ffe3df430ea88f3d02a6902e00908d154160
     project_files:
         Containerfile: bb8da27b12e11bac255b4d380aae8d567e0c9f5e7c999be14e3866ea9a3bbb0c
-        architecture/architecture.json: ad7d8a015782942d9f3ba4f51c42ef78e396ea0bd818bac02958a6bf66999d14
-        architecture/index.html: f93d315d234c3a4926198be9a423094f61b5699880a0b27cf92ee440c2712bd7
+        architecture/architecture.json: fa9f7fe9b1dd5ff8e4eaf5fc64e4c73f496a16273c91aff471547de549827dd4
+        architecture/index.html: 5775858a311c5c8d8a8c383504e52823138030d0ae457fb3b91ae948b4fc86d5
         deploy/base/deployment.yaml: 13226d027d0bb9f36d3cda86b47465b4388110eb268533ac18e10a723082a8d6
         deploy/base/kustomization.yaml: b3e84eea2139cecaedd205a615398f202f8e5380db7a3b29ed50ea92e084d8ed
         deploy/base/migration-job.yaml: 0cc5f668df6e1a4aa3e5da7b6323d07f609fd82e2d9e4865d71461b891b7ee05
@@ -224,10 +224,15 @@ last_applied:
         deploy/platform-requirements.yaml: 539d70cd343c515a84275c4f8b04b3b3361bd921f581314885568531083d79a1
     archetype:
         name: rest-crud
-        version: 3.337.0
+        version: 3.338.0
         runtime:
             module: github.com/910-software-solutions/stego/registry/runtime
             version: v0.246.0
             sum: h1:G6hOxyIHJDmKvmFiHcGfA1MX2L3/gp9lLeiNVA9rLDc=
         imports_runtime: true
-record_sha256: e80ba480e2d61a8bdeb795be766865ff0d066a830a9b296b5c69744c2c1856f7
+        go_sdk:
+            version: go1.26.12
+            sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
+            files: 15066
+            bytes: 233167778
+record_sha256: 52116a6838e1ca655387310caf81f6e187c15a45a9e78de932e9489db8ef7e9a

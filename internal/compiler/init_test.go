@@ -31,7 +31,7 @@ func initTestFile(t *testing.T, project, name, content string) {
 
 func initTestRegistry(t *testing.T, project, directory, archetype string) {
 	t.Helper()
-	initTestFile(t, project, directory+"/archetypes/"+archetype+"/archetype.yaml", "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\nname: "+archetype+"\nlanguage: go\nversion: 1.0.0\ncomponents: []\n")
+	initTestFile(t, project, directory+"/archetypes/"+archetype+"/archetype.yaml", "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\ngo_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\nname: "+archetype+"\nlanguage: go\nversion: 1.0.0\ncomponents: []\n")
 }
 
 // initDefaultRegistry puts a registry with the archetype in the default local registry folder of a new home
