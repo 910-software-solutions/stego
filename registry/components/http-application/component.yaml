@@ -1,3 +1,5 @@
+# Version 2.4.0 names, under hands_work_to, the components command and query, which took over the storage work of
+# the application factory at 2.0.0 (ST-SUP-INV21, ST-SUP-RC10-OC31, ST-SUP-RC10-OC32). Its emitted code does not change.
 # Version 2.3.1 takes the boolean OpenAPI marks x-kept and x-stego-opaque of the rest-api document (security
 # review of PR #463, F1).
 kind: component
@@ -9,9 +11,13 @@ name: http-application
 # Version 2.3.0: a handshake or certificate alert from the service on a new connection, such as a refusal of a TLS
 # session with no client certificate, is ErrUntrusted too, not ErrTransport; each other alert, and each alert on a
 # reused connection, stays ErrTransport (security review of PR #456, I1, and of PR #458, L1).
-version: 2.3.1
+version: 2.4.0
 stage: ga
 output_namespace: application
+# The components that take over the work the factory no longer does, each at its lowest version (ST-SUP-INV21).
+hands_work_to:
+  - {name: command, version: 0.1.0}
+  - {name: query, version: 0.1.0}
 config:
   factory_package:
     type: string

@@ -32,3 +32,8 @@ RetainedResourceRead and SetResourceState. No emitted code called them,
 because only the generated servers register (ST-SUP-RC07-OC18). The
 transport runtime of grpc-processes keeps them for its hand-written
 application.
+
+Version 2.8.0 names command, query, worker and domain-probe under
+`hands_work_to`: they took over the work of the registration factory. The
+registry does not load this version while it does not hold all four
+(ST-SUP-INV21). The emitted code does not change.

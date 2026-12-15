@@ -93,3 +93,8 @@ hand-written code reaches storage only through command and query fills
 GORM store, which STEGO no longer generates (ST-SUP-RC20-OC39). The order
 parser of the transport returns its own `OrderByField`. The factory itself
 goes away with ST-SUP-RC10-OC35.
+
+Version 2.4.0 names command and query under `hands_work_to`: they took
+over the storage work of the factory at 2.0.0. The registry does not load
+this version while it does not hold both (ST-SUP-INV21). The emitted code
+does not change.

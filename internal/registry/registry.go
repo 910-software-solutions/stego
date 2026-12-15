@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/types"
@@ -212,6 +214,9 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		}
 		r.components[name] = item
 	}
+	if err := r.checkHandsWork(); err != nil {
+		return nil, err
+	}
 	for _, name := range r.childDirectories("mixins") {
 		file := path.Join("mixins", name, mixinFile)
 		data, err := r.ReadFile(file)
@@ -281,6 +286,88 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// LowestSuccessorVersion is the lowest version at which a component version that takes work away from its factory
+// names each component of requiredSuccessors in hands_work_to (ST-SUP-INV21).
+const LowestSuccessorVersion = "0.1.0"
+
+// requiredSuccessors are the component versions that take work away from their factory, and the components each
+// must name in hands_work_to, each at LowestSuccessorVersion or later (ST-SUP-INV21): every version of component
+// from the version from on. http-application from 2.0.0 gives its factory no storage (ST-SUP-RC10-OC31,
+// ST-SUP-RC10-OC32); http-application from 3.0.0 (ST-SUP-RC10-OC35), grpc-application from 2.0.0 (ST-SUP-RC07-OC18)
+// and grpc-processes from 2.0.0 (ST-SUP-RC08-OC09) have no factory.
+var requiredSuccessors = []struct {
+	component, from string
+	names           []string
+}{
+	{"http-application", "2.0.0", []string{"command", "query"}},
+	{"http-application", "3.0.0", []string{"command", "query", "worker", "domain-probe"}},
+	{"grpc-application", "2.0.0", []string{"command", "query", "worker", "domain-probe"}},
+	{"grpc-processes", "2.0.0", []string{"command", "query", "worker", "domain-probe"}},
+}
+
+// checkHandsWork holds each component version to the components that take over its work (ST-SUP-INV21). It refuses
+// a hands_work_to entry with no name, with the component's own name, with a name given twice, or with a version that
+// is not major.minor.patch; a component that hands_work_to names and that the registry does not hold at that version
+// or later; and a version of requiredSuccessors that does not name each of its components at LowestSuccessorVersion
+// or later. The refusal names each component version and each missing component or missing name, in name order.
+func (r *Registry) checkHandsWork() error {
+	var faults []string
+	for _, name := range slices.Sorted(maps.Keys(r.components)) {
+		component := r.components[name]
+		version := name + " " + component.Version
+		named := map[string]string{}
+		var missing []string
+		for _, successor := range component.HandsWorkTo {
+			switch {
+			case successor.Name == "":
+				faults = append(faults, fmt.Sprintf("the component version %s: hands_work_to holds an entry with no name", version))
+				continue
+			case successor.Name == name:
+				faults = append(faults, fmt.Sprintf("the component version %s: hands_work_to names the component itself", version))
+				continue
+			case named[successor.Name] != "":
+				faults = append(faults, fmt.Sprintf("the component version %s: hands_work_to names %s twice", version, successor.Name))
+				continue
+			case !ReleaseVersion(successor.Version):
+				faults = append(faults, fmt.Sprintf("the component version %s: hands_work_to gives %s the version %q, which is not major.minor.patch", version, successor.Name, successor.Version))
+				continue
+			}
+			named[successor.Name] = successor.Version
+			held := r.components[successor.Name]
+			switch {
+			case held == nil:
+				missing = append(missing, fmt.Sprintf("%s %s (the registry does not hold %s)", successor.Name, successor.Version, successor.Name))
+			case !ReleaseVersion(held.Version) || semver.Compare("v"+held.Version, "v"+successor.Version) < 0:
+				missing = append(missing, fmt.Sprintf("%s %s (the registry holds %s %s)", successor.Name, successor.Version, successor.Name, held.Version))
+			}
+		}
+		if len(missing) > 0 {
+			faults = append(faults, fmt.Sprintf("the component version %s hands work to components that the registry does not hold at that version or later, so it cannot ship before them: %s", version, strings.Join(missing, ", ")))
+		}
+		var unnamed []string
+		for _, rule := range requiredSuccessors {
+			if rule.component != name || !ReleaseVersion(component.Version) || semver.Compare("v"+component.Version, "v"+rule.from) < 0 {
+				continue
+			}
+			for _, successor := range rule.names {
+				if slices.Contains(unnamed, successor) {
+					continue
+				}
+				if lowest := named[successor]; lowest == "" || semver.Compare("v"+lowest, "v"+LowestSuccessorVersion) < 0 {
+					unnamed = append(unnamed, successor)
+				}
+			}
+		}
+		if len(unnamed) > 0 {
+			faults = append(faults, fmt.Sprintf("the component version %s takes work away from its factory and must name in hands_work_to each component that takes it over, at %s or later; it does not name: %s", version, LowestSuccessorVersion, strings.Join(unnamed, ", ")))
+		}
+	}
+	if len(faults) > 0 {
+		return fmt.Errorf("registry refuses component versions whose work has no successor (ST-SUP-INV21):\n  - %s", strings.Join(faults, "\n  - "))
+	}
+	return nil
 }
 
 // policyFile is the registry policy file, at the root of the registry.

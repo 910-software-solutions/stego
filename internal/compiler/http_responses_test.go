@@ -58,7 +58,9 @@ func testHTTPResponseMappingsGateOutput(t *testing.T, lists, prepared, enums, nu
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(input.RegistryDir, "components/stub-api/component.yaml"), strings.Replace(string(metadata), "name: http-application", "name: stub-api", 1))
+	// The stub takes http-application's settings, not its companions: the test registry holds no command or query
+	// component, so the hands_work_to list of http-application would fail the registry load (ST-SUP-INV21).
+	writeFile(t, filepath.Join(input.RegistryDir, "components/stub-api/component.yaml"), withoutHandsWorkTo(strings.Replace(string(metadata), "name: http-application", "name: stub-api", 1)))
 	probe := &modelProbe{models: []gen.GoModel{{Name: "Parcel", GoType: "Parcel", Fields: []gen.GoModelField{{Name: "id", Selection: "ID", Type: types.FieldTypeString}}}}}
 	if lists || objects {
 		probe.models[0].Fields = append(probe.models[0].Fields, gen.GoModelField{Name: "tags", Selection: "Tags", Type: types.FieldTypeJsonb})
@@ -242,4 +244,22 @@ func withoutCollections(t *testing.T, service string) string {
 		t.Fatal("the fixture declaration declares no collections")
 	}
 	return service[:at+1]
+}
+
+// withoutHandsWorkTo drops the hands_work_to list of a component's metadata: its key line and the list items after it.
+func withoutHandsWorkTo(metadata string) string {
+	var out []string
+	skipping := false
+	for _, line := range strings.Split(metadata, "\n") {
+		if line == "hands_work_to:" {
+			skipping = true
+			continue
+		}
+		if skipping && strings.HasPrefix(line, "  - ") {
+			continue
+		}
+		skipping = false
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }

@@ -146,6 +146,17 @@ type Component struct {
 	// the component provides, when that provider is the same for every service and the component emits only what
 	// varies with the declaration (ST-SUP-EN09 field Runtime provider, ST-SUP-UC11-R01).
 	RuntimeProvider string `yaml:"runtime_provider,omitempty"`
+	// HandsWorkTo are the components that take over work this version no longer does, such as the routes and tasks
+	// of a factory, each with the lowest version of it that does that work (ST-SUP-EN09 field Hands work to,
+	// ST-SUP-INV21). The registry does not load this version while one of them is missing at that version or later.
+	HandsWorkTo []HandsWork `yaml:"hands_work_to,omitempty"`
+}
+
+// HandsWork is one component that takes over work of a component version, with its lowest version that does that
+// work (ST-SUP-EN09 field Hands work to).
+type HandsWork struct {
+	Name    string `yaml:"name"`
+	Version string `yaml:"version"`
 }
 
 // checkRuntimeProvider enforces ST-SUP-UC11-R01 at load: the runtime provider of a component is an importable package
