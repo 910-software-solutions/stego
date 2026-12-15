@@ -4,6 +4,10 @@ package ledger
 // server that STEGO_TEST_POSTGRES_DSN names, a superuser URL (ST-STD-LOCAL). Each test makes a database of its own,
 // owned by the owner role, applies the emitted migration there as the owner, opens the accounts of the tenant acme
 // in both declared ledgers, and drops the database at the end.
+//
+// The roles are cluster-wide. Each run of the package gives them a random suffix of its own, so that two runs on one
+// server do not share them, makes them once, and drops them in TestMain after the tests and their databases. The
+// URL can also name a role with CREATEROLE and CREATEDB that is not a superuser.
 
 import (
 	"context"
@@ -29,9 +33,13 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
+var (
+	roleSuffix  = randomSuffix()
+	ownerRole   = "stego_ledger_owner_" + roleSuffix
+	runtimeRole = "stego_ledger_runtime_" + roleSuffix
+)
+
 const (
-	ownerRole    = "stego_ledger_owner"
-	runtimeRole  = "stego_ledger_runtime"
 	rolePassword = "stego-ledger-test"
 	leaseName    = "controller"
 	acme         = "acme"
@@ -46,14 +54,56 @@ var accounts = map[string][][2]string{
 // rtledgerTransfer is the transfer of the runtime ledger, which the ports give.
 type rtledgerTransfer = rtledger.Transfer
 
-var rolesOnce sync.Once
+// TestMain runs the tests of the package, and then drops the roles of the run.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	dropRoles()
+	os.Exit(code)
+}
+
+var (
+	rolesOnce sync.Once
+	rolesDSN  string   // the server on which rolesOnce made the roles
+	rolesMade []string // the roles that rolesOnce made
+)
+
+// randomSuffix gives 12 random hexadecimal digits, as the names of the per-test databases have.
+func randomSuffix() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// dropRoles drops the roles that rolesOnce made. It runs after m.Run, so after each test dropped its database.
+// Each drop gets 30 seconds, and a drop that fails is logged: the cleanup alone never fails the run.
+func dropRoles() {
+	if len(rolesMade) == 0 {
+		return
+	}
+	base, err := pgx.ParseConfig(rolesDSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pgtest: cleanup failed: drop the roles %s: %v\n", strings.Join(rolesMade, ", "), err)
+		return
+	}
+	admin := stdlib.OpenDB(*base)
+	defer admin.Close()
+	for _, role := range rolesMade {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if _, err := admin.ExecContext(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
+			fmt.Fprintf(os.Stderr, "pgtest: cleanup failed: drop the role %s: %v\n", role, err)
+		}
+		cancel()
+	}
+}
 
 type fixture struct {
 	t       *testing.T
 	ctx     context.Context
 	cfg     *pgx.ConnConfig
 	db      string
-	super   *sql.DB // a superuser in the test database, which row-level security does not limit
+	super   *sql.DB // the admin of the URL in the test database, which sees the rows of every tenant (seeAllTenants)
 	owner   *sql.DB
 	runtime *sql.DB
 	trace   *statements
@@ -100,28 +150,38 @@ func newFixture(t *testing.T) *fixture {
 	admin := stdlib.OpenDB(*base)
 	t.Cleanup(func() { admin.Close() })
 	rolesOnce.Do(func() {
+		rolesDSN = dsn
 		for _, role := range []string{ownerRole, runtimeRole} {
-			_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, rolePassword))
-			var pgErr *pgconn.PgError
-			if err != nil && !(errors.As(err, &pgErr) && pgErr.Code == "42710") {
+			if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, rolePassword)); err != nil {
 				t.Fatalf("create the role %s: %v", role, err)
+			}
+			rolesMade = append(rolesMade, role)
+			// A role with CREATEROLE but not SUPERUSER gets only ADMIN on a role that it makes (PostgreSQL 16 and
+			// later). CREATE DATABASE ... OWNER needs SET on the owner role, and DROP DATABASE ... WITH (FORCE) and
+			// the reads of the admin in the test database need the privileges of the owner, so the admin takes both
+			// on each role. DROP ROLE removes the grant. For a superuser the grant changes nothing.
+			if _, err := admin.ExecContext(ctx, "GRANT "+role+" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"); err != nil {
+				t.Fatalf("grant the role %s to the admin: %v", role, err)
 			}
 		}
 	})
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{t: t, ctx: ctx, cfg: base, db: "ledger_" + hex.EncodeToString(suffix[:]), trace: &statements{}}
+	f := &fixture{t: t, ctx: ctx, cfg: base, db: "ledger_" + randomSuffix(), trace: &statements{}}
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+f.db+" OWNER "+ownerRole); err != nil {
 		t.Fatalf("create the database: %v", err)
 	}
 	// The drop gets 30 seconds of its own, and a drop that fails is logged: the cleanup alone never fails the test.
+	// An admin that is not a superuser cannot terminate an autovacuum worker, so FORCE fails while one runs on the
+	// database; the drop without FORCE then cancels the worker itself.
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+f.db+" WITH (FORCE)"); err != nil {
-			t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
+			} else if _, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+f.db); err != nil {
+				t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
+			}
 		}
 	})
 	superCfg := base.Copy()
@@ -139,6 +199,7 @@ GRANT SELECT, UPDATE ON leases TO ` + runtimeRole + `;`
 	if _, err := f.owner.ExecContext(ctx, setup); err != nil {
 		t.Fatalf("apply the emitted migration: %v", err)
 	}
+	f.seeAllTenants()
 	f.runtime = f.open(runtimeRole, nil)
 	f.traced = f.open(runtimeRole, f.trace)
 	ledgers, err := Ledgers()
@@ -156,6 +217,33 @@ GRANT SELECT, UPDATE ON leases TO ` + runtimeRole + `;`
 		return nil
 	})
 	return f
+}
+
+// seeAllTenants lets the admin of the URL read and write the rows of every tenant, as a superuser does. Row-level
+// security does not limit a superuser, so for a superuser it does nothing. An admin that is not a superuser is
+// limited by the tenant wall of each table with FORCE ROW LEVEL SECURITY, and it cannot make a role with BYPASSRLS
+// (PostgreSQL 16 and later), so the owner adds one more permissive policy on each such table, for the admin only.
+// The policies of the owner and runtime roles do not change.
+func (f *fixture) seeAllTenants() {
+	f.t.Helper()
+	var admin string
+	var super bool
+	if err := f.super.QueryRowContext(f.ctx, `SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&admin, &super); err != nil {
+		f.t.Fatalf("read the admin role: %v", err)
+	}
+	if super {
+		return
+	}
+	tables := f.rows(`SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind = 'r' AND c.relforcerowsecurity ORDER BY 1`)
+	for _, table := range tables {
+		schema, name, _ := strings.Cut(table, ".")
+		statement := "CREATE POLICY fixture_admin ON " + pgx.Identifier{schema, name}.Sanitize() + " TO " +
+			pgx.Identifier{admin}.Sanitize() + " USING (true) WITH CHECK (true)"
+		if _, err := f.owner.ExecContext(f.ctx, statement); err != nil {
+			f.t.Fatalf("let the admin read %s: %v", table, err)
+		}
+	}
 }
 
 func (f *fixture) open(role string, tracer pgx.QueryTracer) *sql.DB {
