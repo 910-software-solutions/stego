@@ -1,4 +1,4 @@
-package postgres
+package pgclient
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -995,22 +996,15 @@ func TestSchemaOperationValidation(t *testing.T) {
 }
 
 // lifecycleServer gives the address of one PostgreSQL server of the version tests, by its variable. They run when
-// STEGO_REQUIRE_POSTGRES_VERSIONS=1; the host test then starts each server that no variable names
-// (localtest.PostgresVersionsEnv), and a missing server is a failure.
+// STEGO_REQUIRE_POSTGRES_VERSIONS=1. pgtest.VersionDSN gives the server that the variable names, as the generator
+// test of postgres-client sets it (localtest.PostgresVersionsEnv), else starts a container of its pinned image; a
+// server that cannot start is a failure.
 func lifecycleServer(t *testing.T, variable string) string {
 	t.Helper()
 	if os.Getenv("STEGO_REQUIRE_POSTGRES_VERSIONS") != "1" {
 		t.Skip("set STEGO_REQUIRE_POSTGRES_VERSIONS=1 to run the version tests on three dedicated servers")
 	}
-	servers := map[string]string{
-		"STEGO_TEST_POSTGRES16_DSN":      os.Getenv("STEGO_TEST_POSTGRES16_DSN"),
-		"STEGO_TEST_POSTGRES_NEWEST_DSN": os.Getenv("STEGO_TEST_POSTGRES_NEWEST_DSN"),
-		"STEGO_TEST_POSTGRES15_DSN":      os.Getenv("STEGO_TEST_POSTGRES15_DSN"),
-	}
-	if servers[variable] == "" {
-		t.Fatal(variable + " is required")
-	}
-	return servers[variable]
+	return pgtest.VersionDSN(t, variable)
 }
 
 // lifecycleKeys are the resource keys of the version tests.
@@ -1994,6 +1988,64 @@ func TestDatabaseLifecycleOnEveryServer(t *testing.T) {
 		var changed bool
 		if err := direct(provisioner.Database).QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname='stego_provisioning') OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE starts_with(rolname,'stego_') AND rolname<>$1) OR EXISTS(SELECT 1 FROM pg_catalog.pg_database WHERE starts_with(datname,'stego_') AND datname<>$2)", provisioner.User, provisioner.Database).Scan(&changed); err != nil || changed {
 			t.Fatal("a refused call changed the PostgreSQL 15 server", err)
+		}
+	})
+}
+
+func TestOperationTracer(t *testing.T) {
+	t.Run("ST-SUP-RC19-OC13-T03 Each operation reports its name and outcome only through the tracer of its Options", func(t *testing.T) {
+		type call struct{ operation, outcome string }
+		var calls []call
+		key := struct{}{}
+		trace := func(ctx context.Context, operation string) (context.Context, func(string)) {
+			index := len(calls)
+			calls = append(calls, call{operation: operation})
+			return context.WithValue(ctx, key, operation), func(outcome string) { calls[index].outcome = outcome }
+		}
+		ctx := context.Background()
+		o := Options{Password: "private-administrator", Trace: trace}
+		spec := DatabaseSpec{Key: DatabaseKey{"private-scope", "private-resource"}, Password: strings.Repeat("a", 64), ConnectionLimit: 1, ManagedSchema: true}
+		if _, err := PrepareDatabaseCredentials(ctx, o, spec.Key); err == nil {
+			t.Fatal("invalid credential preparation accepted")
+		}
+		if _, err := EnsureDatabase(ctx, o, spec); err == nil {
+			t.Fatal("invalid identity accepted")
+		}
+		if err := DeleteDatabase(ctx, o, spec.Key); err == nil {
+			t.Fatal("invalid delete accepted")
+		}
+		var result string
+		if err := ReadRow(ctx, o, "SELECT 1", nil, &result); err == nil {
+			t.Fatal("invalid read accepted")
+		}
+		if _, err := DatabaseServerIdentity(ctx, o); err == nil {
+			t.Fatal("invalid server accepted")
+		}
+		pinned := o
+		pinned.ServerIdentity = "not-hex"
+		if err := WithDatabaseOwner(ctx, pinned, spec, func(context.Context, *sql.Conn, DatabaseIdentity) error { return nil }); err == nil {
+			t.Fatal("invalid schema operation accepted")
+		}
+		session := &provisionSession{ctx: ctx, trace: trace}
+		if err := session.quarantine(databaseRecord{}, 0); err == nil {
+			t.Fatal("invalid quarantine bound accepted")
+		}
+		for _, failure := range []error{ErrDatabaseBusy, fmt.Errorf("stage: %w", context.Canceled), context.DeadlineExceeded, nil} {
+			traced, done := databaseSignal(ctx, trace, "ensure")
+			if traced.Value(key) != "ensure" {
+				t.Fatal("the operation does not run in the context of its tracer")
+			}
+			done(failure)
+		}
+		want := []call{{"prepare", "failure"}, {"ensure", "failure"}, {"delete", "failure"}, {"read", "failure"}, {"server-identity", "failure"}, {"schema", "failure"}, {"quarantine", "failure"}, {"ensure", "busy"}, {"ensure", "canceled"}, {"ensure", "deadline"}, {"ensure", "success"}}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("traced calls %v, want %v", calls, want)
+		}
+		before := len(calls)
+		untraced, done := databaseSignal(ctx, nil, "read")
+		done(errors.New("failure"))
+		if untraced != ctx || len(calls) != before {
+			t.Fatal("an operation without a tracer reported a signal")
 		}
 	})
 }

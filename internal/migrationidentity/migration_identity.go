@@ -136,6 +136,12 @@ var partsClassifiedFor = map[string]string{
 	// component (ST-SUP-RC28-OC09). Only the package audit changes, and it only adds a function and a type that read
 	// no field of Parts or WorkerParts: service.Migrate, Parts and WorkerParts are those of v0.246.0.
 	"v0.247.0": "h1:6+WsnrM2VXpeJ/LEvwf5mAwM2K/laoTl9AYOFdZuAPc=",
+	// v0.248.0 is v0.247.0 with the new package pgconn/pgclient, the PostgreSQL client that postgres-client emitted
+	// the same for every declaration (ReadRow, the database lifecycle, WithDatabaseOwner, Options with Trace and
+	// OperationTracer), which postgres-client 2.0.0 imports, and a version-server starter in the test helper
+	// internal/pgtest. Additions only (apidiff compatible). The package service and the migration job import no
+	// pgclient, so Parts and WorkerParts are those of v0.247.0.
+	"v0.248.0": "h1:by8Wg7AjQbP+qa2FHtiLJa9Xbxz/aeevf7mRqJWnMp4=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

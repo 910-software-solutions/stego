@@ -1,6 +1,6 @@
 kind: component
 name: postgres-client
-version: 1.5.1
+version: 2.0.0
 stage: ga
 output_namespace: postgres
 config: {}
@@ -8,6 +8,11 @@ requires: []
 provides:
   - postgres-reads
   - postgres-databases
+# The provider of both ports is the PostgreSQL client runtime, the same for every service; the component emits only
+# telemetry.go, which gives the client the operation tracer of the otel-tracing peer (ST-SUP-UC11-R01,
+# ST-STD-RUNTIME-R05).
+runtime_provider: github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient
+
 slots: []
 
 # The architecture role (ST-SUP-EN09 field Architecture role, ST-SUP-UC01-R05): the layer, the part in a request

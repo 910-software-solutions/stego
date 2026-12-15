@@ -264,7 +264,9 @@ func TestNamespaceIsAGoImportPath(t *testing.T) {
 		}
 		// A component namespace with a hyphen and a library namespace with a package name are accepted, and every
 		// planned file is under exactly the namespace as written.
-		input, marker := namespaced("lib/worker", new(postgresclient.Generator))
+		// postgres-client emits no file without its otel-tracing peer since its client moved to the runtime library
+		// (ST-STD-RUNTIME-R05), so a generator that writes one file in its namespace stands for the library here.
+		input, marker := namespaced("lib/worker", namespaceGenerator{})
 		api := filepath.Join(input.RegistryDir, "components", "stub-api", "component.yaml")
 		data, err := os.ReadFile(api)
 		if err != nil {
@@ -296,4 +298,12 @@ func TestNamespaceIsAGoImportPath(t *testing.T) {
 			t.Fatalf("the plan holds no file under go-services/worker or lib/worker: %v", plan.Files)
 		}
 	})
+}
+
+// namespaceGenerator emits one Go file in its output namespace, with the package name of the last element of the
+// namespace, as a library component does.
+type namespaceGenerator struct{}
+
+func (namespaceGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
+	return []gen.File{{Path: path.Join(ctx.OutputNamespace, "store.go"), Content: []byte("package " + path.Base(ctx.OutputNamespace) + "\n")}}, &gen.Wiring{}, nil
 }

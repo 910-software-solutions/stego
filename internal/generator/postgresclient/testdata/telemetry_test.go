@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"encoding/pem"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	telemetry "example.com/sql-client/tracing"
+	pgclient "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient"
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	traces "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -24,8 +26,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Invalid identities stop before a SQL connection. The real client must still
-// report its operation through the caller's private runtime and TLS exporter.
+// Invalid identities stop before a SQL connection. The client of the runtime
+// library, with the Options that Traced gives, must still report each operation
+// through the caller's private runtime and TLS exporter.
 func TestClientPrivateTelemetry(t *testing.T) {
 	t.Run("ST-SUP-RC19-OC14-T01 Client signals exclude every private input", func(t *testing.T) {
 		for _, entry := range os.Environ() {
@@ -76,32 +79,35 @@ func TestClientPrivateTelemetry(t *testing.T) {
 		}
 		defer runtime.Close()
 		ctx, parentDone := telemetry.TraceDatabase(runtime.Context(context.Background()), "query")
-		options := Options{Password: "private-administrator"}
-		spec := DatabaseSpec{Key: DatabaseKey{"private-scope", "private-resource"}, Password: strings.Repeat("a", 64)}
-		if _, err := PrepareDatabaseCredentials(ctx, options, spec.Key); err == nil {
+		options := Traced(pgclient.Options{Password: "private-administrator"})
+		spec := pgclient.DatabaseSpec{Key: pgclient.DatabaseKey{Scope: "private-scope", Resource: "private-resource"}, Password: strings.Repeat("a", 64), ConnectionLimit: 1, ManagedSchema: true}
+		if _, err := pgclient.PrepareDatabaseCredentials(ctx, options, spec.Key); err == nil {
 			t.Fatal("invalid credential preparation accepted")
 		}
-		if _, err := EnsureDatabase(ctx, options, spec); err == nil {
+		if _, err := pgclient.EnsureDatabase(ctx, options, spec); err == nil {
 			t.Fatal("invalid identity accepted")
 		}
-		if err := DeleteDatabase(ctx, options, spec.Key); err == nil {
+		if err := pgclient.DeleteDatabase(ctx, options, spec.Key); err == nil {
 			t.Fatal("invalid delete accepted")
 		}
 		var result string
-		if err := ReadRow(ctx, options, "SELECT private_value", []any{"private-argument"}, &result); err == nil {
+		if err := pgclient.ReadRow(ctx, options, "SELECT private_value", []any{"private-argument"}, &result); err == nil {
 			t.Fatal("invalid read accepted")
 		}
-		if _, err := DatabaseServerIdentity(ctx, options); err == nil {
+		if _, err := pgclient.DatabaseServerIdentity(ctx, options); err == nil {
 			t.Fatal("invalid server accepted")
 		}
-		session := &provisionSession{ctx: ctx}
-		if err := session.quarantine(databaseRecord{}, 0); err == nil {
-			t.Fatal("invalid quarantine bound accepted")
+		pinned := options
+		pinned.ServerIdentity = "private-server"
+		if err := pgclient.WithDatabaseOwner(ctx, pinned, spec, func(context.Context, *sql.Conn, pgclient.DatabaseIdentity) error { return nil }); err == nil {
+			t.Fatal("invalid schema operation accepted")
 		}
-		for _, failure := range []error{ErrDatabaseBusy, context.Canceled, context.DeadlineExceeded} {
-			_, done := databaseSignal(ctx, "ensure")
-			done(failure)
-			done(nil)
+		// The runtime gives the tracer these outcomes for ErrDatabaseBusy, a canceled context and a deadline
+		// (ST-SUP-RC19-OC13-T03 in the runtime library); here they go through the tracer that Traced sets.
+		for _, outcome := range []string{"busy", "canceled", "deadline"} {
+			_, done := options.Trace(ctx, "ensure")
+			done(outcome)
+			done("success")
 		}
 		parentDone("success")
 		runtime.Close()

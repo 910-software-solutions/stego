@@ -1,9 +1,12 @@
-This component generates explicit PostgreSQL reads and logical database lifecycle
-operations. See [database provisioning](provisioning.md) for ownership, access,
-recovery, and deletion requirements.
+This component gives a service explicit PostgreSQL reads and logical database
+lifecycle operations. See [database provisioning](provisioning.md) for ownership,
+access, recovery, and deletion requirements.
 Add `postgres-client` to the service archetype. It has no entity, storage-adapter,
-controller, or Hypershell dependency. The application supplies `Options`, trusted
-SQL, bound scalar arguments, and scan destinations to `ReadRow`.
+controller, or Hypershell dependency. The client is the runtime library's package
+`github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient`, at the version
+that the archetype pins; the component emits no client code. The application
+imports that package and supplies `Options`, trusted SQL, bound scalar arguments,
+and scan destinations to `ReadRow`.
 
 `ReadRow` opens one connection per call and closes it before return. It has no
 pool or background worker. A read has a six-second limit, or the caller's shorter
@@ -23,8 +26,8 @@ contain only certificate PEM blocks. Private keys and trailing data are rejected
 A query is limited to 16 KiB. Up to 128 scalar arguments share a 64 KiB value
 limit. Supported arguments are nil, booleans, `int`, `int16`, `int32`, `int64`,
 `uint`, `uint16`, `uint32`, `uint64`, finite floating-point values, strings,
-byte slices, and `time.Time`. There can be up to 32 non-nil scan
-pointers. Each PostgreSQL protocol message is limited to 64 KiB. This is a
+byte slices, and `time.Time`. There can be up to 32 scan destinations: each is a non-nil
+pointer to one of those types or to `any`, or a `sql.Scanner`. Each PostgreSQL protocol message is limited to 64 KiB. This is a
 message limit, not a total result-byte limit. The operation deadline also applies
 while the client consumes the response. `ReadRow` returns the first row, as
 `pgx.QueryRow` does. Discard destinations after any error.
@@ -43,9 +46,11 @@ PostgreSQL environment settings. The Hypershell workflow supplies the separate
 operator and application evidence. Production throughput and pool management
 are outside this component's current contract.
 
-With an `otel-tracing` peer, reads and lifecycle operations use the private
-runtime in the caller's context. They emit correlated spans, duration and active
+With an `otel-tracing` peer, the component emits only `telemetry.go`: give each
+`Options` to its `Traced` (for example `postgres.Traced(pgclient.Options{...})`),
+which sets `Options.Trace` to the peer's `TracePostgresOperation`. Reads and
+lifecycle operations then use the private runtime in the caller's context. They emit correlated spans, duration and active
 metrics, and fixed local and OTLP logs. Attributes exclude queries, bound values,
-connection identities, and credentials. Without a peer or runtime context, the
-client emits no signals. It does not use global providers or the default logger.
+connection identities, and credentials. Without a tracer in the `Options` or a runtime
+context, the client emits no signals. It does not use global providers or the default logger.
 See the signal contract (a retired record, in git history).

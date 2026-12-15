@@ -572,9 +572,9 @@ var sessionLock = regexp.MustCompile(`(?i)pg_(try_)?advisory_lock(_shared)?\s*\(
 
 // sessionLockOwners are the files whose session-scoped advisory locks serialize work that claims no outbox or job
 // row, which ST-STD-TXN-R14 names: the migration job on the owner connection (service/migrate.go, the schema steps of
-// postgresadapter), and the provisioning of a database by an administrator (postgresclient/provision.go.tmpl).
+// postgresadapter), and the provisioning of a database by an administrator (the runtime library's pgconn/pgclient/provision.go).
 var sessionLockOwners = []string{runtimeModule + "/service/migrate.go", "internal/generator/postgresadapter/generator.go",
-	"internal/generator/postgresclient/provision.go.tmpl"}
+	runtimeModule + "/pgconn/pgclient/provision.go"}
 
 // pagedRowLocks are the files whose LIMIT ... FOR UPDATE pages application rows of one tenant to change them, not a
 // queue of outbox or job rows that several workers share: the seal job of a sealed field reads a page of the rows of

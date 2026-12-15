@@ -1,4 +1,7 @@
-// Package postgresclient generates verified PostgreSQL reads for external state.
+// Package postgresclient generates the part of the postgres-client component that varies with the declaration: with
+// an otel-tracing peer, telemetry.go, whose Traced gives the client Options the peer's operation tracer. The client
+// itself (verified reads, the database lifecycle, the schema callback and the credential helpers) is the same for every
+// declaration, so it is the runtime library's package registry/runtime/pgconn/pgclient (ST-SUP-RC19, ST-STD-RUNTIME-R05).
 package postgresclient
 
 import (
@@ -10,22 +13,14 @@ import (
 	"text/template"
 )
 
-//go:embed client.go.tmpl
-var source string
-
-//go:embed provision.go.tmpl
-var provisionSource string
-
-//go:embed schema.go.tmpl
-var schemaSource string
-
-//go:embed credentials.go.tmpl
-var credentialsSource string
+//go:embed telemetry.go.tmpl
+var telemetrySource string
 
 type Generator struct{}
 
-// MinimumGoVersion covers the pinned pgx dependency.
-func (*Generator) MinimumGoVersion() string { return "1.25.0" }
+// MinimumGoVersion is the Go version of the runtime library, whose package pgconn/pgclient a service of the
+// component imports (it also covers the pinned pgx dependency).
+func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 
 func (*Generator) ValidateContext(ctx gen.Context) error {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
@@ -47,8 +42,8 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		tracing = path.Join(ctx.ModuleName, ctx.OutDirName, peer)
 	}
 	var files []gen.File
-	for _, entry := range []struct{ name, source string }{{"client.go", source}, {"provision.go", provisionSource}, {"schema.go", schemaSource}, {"credentials.go", credentialsSource}} {
-		tmpl, err := template.New(entry.name).Parse(entry.source)
+	if tracing != "" {
+		tmpl, err := template.New("telemetry.go").Parse(telemetrySource)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -60,7 +55,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, entry.name), Content: code})
+		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "telemetry.go"), Content: code})
 	}
 	if err := gen.ValidateNamespace(ctx.OutputNamespace, files); err != nil {
 		return nil, nil, err

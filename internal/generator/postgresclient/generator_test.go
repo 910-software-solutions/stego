@@ -18,14 +18,19 @@ import (
 // removes the PostgreSQL container that localtest started for the tests of the package, if any (ST-STD-LOCAL-R04, R05).
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 
-//go:embed testdata/client_test.go
-var tests []byte
-
-//go:embed testdata/provision_test.go
-var provisionTests []byte
-
 //go:embed testdata/telemetry_test.go
 var telemetryTests []byte
+
+// runtimeDir is this checkout's registry/runtime folder, which holds the PostgreSQL client (registry/runtime/pgconn/pgclient)
+// and which the generated module requires by a replace.
+func runtimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
 
 func TestGeneratedSchemaValidation(t *testing.T) {
 	testGeneratedPostgresClient(t, "^TestSchemaOperationValidation$")
@@ -35,6 +40,12 @@ func TestGeneratedPostgresClient(t *testing.T) { testGeneratedPostgresClient(t, 
 func TestGeneratedClientPrivateTelemetry(t *testing.T) {
 	testGeneratedPostgresClient(t, "^TestClientPrivateTelemetry$")
 }
+
+// testGeneratedPostgresClient generates the component with its otel-tracing peer into a module that requires this
+// checkout's runtime library, and runs the tests of the pattern there (the telemetry of the generated Traced), and on
+// the runtime library's package registry/runtime/pgconn/pgclient, which holds the client and its tests since the client
+// moved there (ST-STD-RUNTIME-R05), with the PostgreSQL servers of the local test setup. An empty pattern runs every
+// test, and go vet on the generated module.
 func testGeneratedPostgresClient(t *testing.T, pattern string) {
 	ctx := gen.Context{ModuleName: "example.com/sql-client", OutputNamespace: "postgres", PeerNamespaces: map[string]string{"otel-tracing": "tracing"}}
 	files, wiring, err := new(Generator).Generate(ctx)
@@ -72,55 +83,68 @@ func testGeneratedPostgresClient(t *testing.T, pattern string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "postgres/client_test.go"), tests, 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "postgres/provision_test.go"), provisionTests, 0644); err != nil {
-		t.Fatal(err)
-	}
+	runtime := runtimeDir(t)
 	var mod strings.Builder
-	fmt.Fprintf(&mod, "module example.com/sql-client\ngo %s\nrequire (\n", new(oteltracing.Generator).MinimumGoVersion())
+	fmt.Fprintf(&mod, "module example.com/sql-client\ngo %s\nrequire (\n", new(Generator).MinimumGoVersion())
 	for name, version := range wiring.GoModRequires {
 		fmt.Fprintf(&mod, "%s %s\n", name, version)
 	}
-	mod.WriteString(")\n")
+	mod.WriteString("github.com/910-software-solutions/stego/registry/runtime v0.2.0\n)\n")
+	mod.WriteString("replace github.com/910-software-solutions/stego/registry/runtime => " + runtime + "\n")
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod.String()), 0644); err != nil {
 		t.Fatal(err)
 	}
-	commands := [][]string{{"mod", "tidy", "-go=" + new(oteltracing.Generator).MinimumGoVersion()}}
-	if pattern == "" {
-		commands = append(commands, []string{"vet", "-mod=readonly", "./..."})
+	sums, err := os.ReadFile(filepath.Join(runtime, "go.sum"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	args := []string{"test", "-v", "-race", "-count=1", "-mod=readonly", "-timeout=120s"}
-	if pattern != "" {
-		args = append(args, "-run", pattern)
+	if err := os.WriteFile(filepath.Join(dir, "go.sum"), sums, 0644); err != nil {
+		t.Fatal(err)
 	}
-	commands = append(commands, append(args, "./..."))
 	env := localtest.PostgresEnv(t)
 	// The version tests of the lifecycle (ST-SUP-RC19-OC18-T01, T03) need three more servers; they run when asked.
 	versions := os.Getenv("STEGO_REQUIRE_POSTGRES_VERSIONS") == "1"
 	if versions {
 		env = append(env, localtest.PostgresVersionsEnv(t)...)
 	}
-	for _, args := range commands {
+	run := func(dir string, args ...string) string {
+		t.Helper()
 		cmd := exec.Command("go", args...)
 		cmd.Dir = dir
 		cmd.Env = localtest.GoEnv(env...)
+		if args[0] == "mod" {
+			cmd.Env = localtest.GoEnv(append(env, "GOFLAGS=-mod=mod")...)
+		}
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("generated SQL client: %v\n%s", err, output)
 		}
-		if args[0] == "test" {
-			t.Logf("%s", output)
-			// A run that asks for the version tests fails when they skip, so a lost server address is not a pass.
-			// The parent test passes also when its subtests skip, so a skip of any of them is a failure too.
-			if versions && pattern == "" && (!strings.Contains(string(output), "--- PASS: TestDatabaseLifecycleOnEveryServer ") ||
-				strings.Contains(string(output), "--- SKIP: TestDatabaseLifecycleOnEveryServer")) {
-				t.Fatal("STEGO_REQUIRE_POSTGRES_VERSIONS=1, but the version tests of the lifecycle did not pass")
-			}
-		}
+		return string(output)
 	}
+	run(dir, "mod", "tidy", "-go="+new(Generator).MinimumGoVersion())
 	localtest.CheckSums(t, dir)
+	if pattern == "" {
+		run(dir, "vet", "-mod=readonly", "./...")
+	}
+	args := []string{"test", "-v", "-race", "-count=1", "-mod=readonly", "-timeout=120s"}
+	if pattern != "" {
+		args = append(args, "-run", pattern)
+	}
+	generated := run(dir, append(args, "./...")...)
+	// The same pattern, or every test, runs on the client in the runtime library that the module requires.
+	moved := run(runtime, append(args, "./pgconn/pgclient")...)
+	output := generated + moved
+	t.Logf("%s", output)
+	// A run that asks for the version tests fails when they skip, so a lost server address is not a pass.
+	// The parent test passes also when its subtests skip, so a skip of any of them is a failure too.
+	if versions && pattern == "" && (!strings.Contains(output, "--- PASS: TestDatabaseLifecycleOnEveryServer ") ||
+		strings.Contains(output, "--- SKIP: TestDatabaseLifecycleOnEveryServer")) {
+		t.Fatal("STEGO_REQUIRE_POSTGRES_VERSIONS=1, but the version tests of the lifecycle did not pass")
+	}
+	// A pattern that matches no test runs nothing, which is not a pass.
+	if strings.Contains(generated, "testing: warning: no tests to run") && strings.Contains(moved, "testing: warning: no tests to run") {
+		t.Fatalf("the pattern %q runs no test", pattern)
+	}
 }
 
 func TestTracingPeer(t *testing.T) {
@@ -137,17 +161,23 @@ func TestTracingPeer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var source string
-			for _, file := range files {
-				source += string(file.Bytes())
+			if peer == "" {
+				if len(files) != 0 {
+					t.Fatal("the component emitted a file without a telemetry peer; the client is the runtime library's", files)
+				}
+				continue
 			}
+			if len(files) != 1 || files[0].Path != "postgres/telemetry.go" {
+				t.Fatal("the component emitted other files than telemetry.go", files)
+			}
+			source := string(files[0].Bytes())
 			if strings.Contains(source, "otel.Tracer") || strings.Contains(source, "otel.Meter") || strings.Contains(source, "slog.") {
 				t.Fatal("client uses global telemetry")
 			}
-			if strings.Contains(source, "telemetry.TracePostgresOperation") != (peer != "") {
+			if !strings.Contains(source, "o.Trace = telemetry.TracePostgresOperation") || !strings.Contains(source, `"github.com/910-software-solutions/stego/registry/runtime/pgconn/pgclient"`) {
 				t.Fatal("client does not use its declared telemetry peer")
 			}
-			if peer != "" && !strings.Contains(source, `"example.com/records/out/tracing"`) {
+			if !strings.Contains(source, `"example.com/records/out/tracing"`) {
 				t.Fatal("client lost the peer module path")
 			}
 		}

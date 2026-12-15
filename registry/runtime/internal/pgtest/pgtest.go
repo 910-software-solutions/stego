@@ -552,6 +552,162 @@ func command(ctx context.Context, path string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// VersionServer is one server of the version tests of the PostgreSQL client of the runtime library: the variable
+// that names an existing server, the image of its container, pinned by digest, and the arguments of its initdb.
+type VersionServer struct{ Variable, Image, InitdbArgs string }
+
+// versionServers are the servers of the version tests of the PostgreSQL client, package pgconn/pgclient
+// (ST-SUP-RC19-OC18-T01, T03, ST-SUP-Q229): PostgreSQL 16 and the newest major version, with data checksums on and
+// off, and PostgreSQL 15, which the lifecycle refuses. Each image is the alpine image of its version by digest. The
+// list duplicates postgresVersions of internal/localtest/localtest.go in the root module, which gives these servers
+// to the generated module of the postgres-client generator test and which the runtime module cannot import: change
+// both lists together.
+var versionServers = [...]VersionServer{
+	{Variable: "STEGO_TEST_POSTGRES16_DSN", InitdbArgs: "--data-checksums", // postgres:16.16-alpine
+		Image: "docker.io/library/postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d"},
+	{Variable: "STEGO_TEST_POSTGRES_NEWEST_DSN", InitdbArgs: "--no-data-checksums", // postgres:19.0-alpine
+		Image: "docker.io/library/postgres@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f"},
+	{Variable: "STEGO_TEST_POSTGRES15_DSN", // postgres:15.20-alpine
+		Image: "docker.io/library/postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d"},
+}
+
+var (
+	versionsMu sync.Mutex
+	// versionDSNs and versionWhys are the URL, or the reason why there is none, of each version server that a test
+	// asked for, by its variable.
+	versionDSNs = map[string]string{}
+	versionWhys = map[string]string{}
+)
+
+// VersionDSN gives the superuser URL of the version server that the variable names, one of versionServers: the
+// server that the variable names when it is set, else a container of its pinned image, which the first test that
+// asks for it starts and Main removes (through Reap). It fails the test when the server cannot start, as DSN does,
+// and skips it only when NoContainersVariable is 1 and neither podman nor docker is on PATH.
+func VersionDSN(t testing.TB, variable string) string {
+	t.Helper()
+	var server *VersionServer
+	for i := range versionServers {
+		if versionServers[i].Variable == variable {
+			server = &versionServers[i]
+		}
+	}
+	if server == nil {
+		t.Fatalf("pgtest: %s names no version server", variable)
+	}
+	versionsMu.Lock()
+	defer versionsMu.Unlock()
+	if _, done := versionDSNs[variable]; !done {
+		versionDSNs[variable], versionWhys[variable] = startVersion(*server)
+	}
+	if got := versionDSNs[variable]; got != "" {
+		return got
+	}
+	why := versionWhys[variable]
+	if strings.HasPrefix(why, "skip: ") {
+		skipped.Add(1)
+		t.Skip("pgtest: " + strings.TrimPrefix(why, "skip: "))
+	}
+	t.Fatal("pgtest: " + why)
+	return ""
+}
+
+// startVersion finds or starts the server: the variable, else a container of its image with podman, then docker.
+// It gives the URL, or the reason why there is none; a reason that starts with "skip: " skips the test.
+func startVersion(server VersionServer) (string, string) {
+	if v := os.Getenv(server.Variable); v != "" {
+		if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+			return "", server.Variable + " must be a postgres:// URL"
+		}
+		return v, ""
+	}
+	var found []string
+	for _, name := range []string{"podman", "docker"} {
+		if p, err := exec.LookPath(name); err == nil {
+			found = append(found, p)
+		}
+	}
+	if len(found) == 0 {
+		why := "neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one, or set " +
+			server.Variable + " to a local server"
+		if os.Getenv(NoContainersVariable) == "1" {
+			return "", "skip: " + why + " (" + NoContainersVariable + "=1)"
+		}
+		return "", why + ". Set " + NoContainersVariable + "=1 to skip these tests instead"
+	}
+	var errs []string
+	for _, path := range found {
+		got, err := runVersion(path, server)
+		if err == nil {
+			return got, ""
+		}
+		errs = append(errs, err.Error())
+	}
+	return "", "start the PostgreSQL container of " + server.Variable + ": " + strings.Join(errs, "; then: ")
+}
+
+// runVersion starts a container of the server's image with the tool, as localtest starts the servers of the version
+// tests: as the image's user postgres (uid 70), with no capability, its data on a tmpfs, published on 127.0.0.1 at a
+// free port, and with the time limit of run. Reap takes it, so Main removes it and a killed binary leaves none. It
+// waits until the server accepts TCP connections inside it, and gives the superuser URL.
+func runVersion(path string, server VersionServer) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
+	defer cancel()
+	password := suffix() + suffix()
+	life := defaultLife
+	if f := flag.Lookup("test.timeout"); f != nil {
+		if d, err := time.ParseDuration(f.Value.String()); err == nil && d > 0 {
+			life = d + time.Minute
+		}
+	}
+	name := fmt.Sprintf("stego-pgtest-version-%d-%s", os.Getpid(), suffix())
+	args := []string{"run", "--detach", "--rm", "--name", name,
+		"--user", "70:70", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--memory", "2g", "--cpus", "2", "--pids-limit", "1024", "--shm-size", "256m",
+		"--tmpfs", "/var/lib/postgresql:rw,size=1536m,mode=1777",
+		"--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777",
+		"--publish", "127.0.0.1::5432",
+		// The password is in the environment of the tool, not in its arguments, which any local user can read.
+		"--env", "POSTGRES_PASSWORD",
+		"--env", strings.TrimSpace("POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust " + server.InitdbArgs),
+		"--entrypoint", "timeout",
+		server.Image,
+		fmt.Sprintf("%ds", int(life.Seconds())), "docker-entrypoint.sh", "postgres",
+		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"}
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD="+password)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		_, _ = command(context.Background(), path, "rm", "--force", name)
+		return "", fmt.Errorf("%s run: %v: %s", path, err, strings.TrimSpace(stderr.String()))
+	}
+	Reap(path, name)
+	out, err := command(ctx, path, "port", name, "5432/tcp")
+	if err != nil {
+		return "", err
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(strings.SplitN(out, "\n", 2)[0]))
+	if err != nil {
+		return "", fmt.Errorf("read the published port from %q: %w", out, err)
+	}
+	// The image's entrypoint first runs a server for initdb that listens only on its socket; a TCP connection
+	// inside the container reaches only the final server.
+	for {
+		if _, err := command(ctx, path, "exec", name, "pg_isready", "--host", "127.0.0.1", "--username", "postgres", "--timeout", "2"); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			logs, _ := command(context.Background(), path, "logs", "--tail", "40", name)
+			return "", fmt.Errorf("the server is not ready after %v; its last log lines:\n%s", startLimit, logs)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	u := url.URL{Scheme: "postgres", User: url.UserPassword("postgres", password), Host: net.JoinHostPort(host, port),
+		Path: "/postgres", RawQuery: "sslmode=disable"}
+	return u.String(), nil
+}
+
 // suffix is 12 random hexadecimal digits.
 func suffix() string {
 	var b [6]byte

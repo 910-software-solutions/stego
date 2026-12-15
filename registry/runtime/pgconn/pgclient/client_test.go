@@ -1,4 +1,4 @@
-package postgres
+package pgclient
 
 import (
 	"context"
@@ -8,9 +8,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/jackc/pgx/v5"
 	"io"
 	"math/big"
@@ -22,6 +24,9 @@ import (
 	"testing"
 	"time"
 )
+
+// TestMain removes the PostgreSQL container that pgtest started for the tests of the package, if any.
+func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 func certificate(t *testing.T) (tls.Certificate, []byte) {
 	t.Helper()
@@ -114,6 +119,28 @@ func TestInvalidReadDoesNotConnect(t *testing.T) {
 			}
 		}
 		var value bool
+		var (
+			i        int
+			i16      int16
+			i32      int32
+			i64      int64
+			u        uint
+			u16      uint16
+			u32      uint32
+			u64      uint64
+			f32      float32
+			f64      float64
+			str      string
+			raw      []byte
+			at       time.Time
+			anything any
+			null     sql.NullString
+		)
+		for _, destination := range []any{&value, &i, &i16, &i32, &i64, &u, &u16, &u32, &u64, &f32, &f64, &str, &raw, &at, &anything, &null} {
+			if !pointerDestination(destination) {
+				t.Fatalf("the supported destination %T was refused", destination)
+			}
+		}
 		for _, check := range []func() error{
 			func() error { return ReadRow(nil, o, "SELECT true", nil, &value) },
 			func() error {
@@ -124,6 +151,15 @@ func TestInvalidReadDoesNotConnect(t *testing.T) {
 			},
 			func() error { return ReadRow(context.Background(), o, "SELECT $1", []any{map[string]string{}}, &value) },
 			func() error { return ReadRow(context.Background(), o, "SELECT true", nil, (*bool)(nil)) },
+			func() error { return ReadRow(context.Background(), o, "SELECT true", nil, value) },
+			func() error { return ReadRow(context.Background(), o, "SELECT true", nil, nil) },
+			func() error { return ReadRow(context.Background(), o, "SELECT true", nil, map[string]bool{}) },
+			func() error {
+				type named *bool
+				return ReadRow(context.Background(), o, "SELECT true", nil, named(&value))
+			},
+			func() error { return ReadRow(context.Background(), o, "SELECT true", nil, (*sql.NullString)(nil)) },
+			func() error { return ReadRow(context.Background(), o, "SELECT true", nil, &[]string{}) },
 		} {
 			if err := check(); err == nil {
 				t.Fatal("invalid read accepted")
@@ -141,14 +177,7 @@ func TestInvalidReadDoesNotConnect(t *testing.T) {
 // the isolated test service. That service still performs SCRAM authentication.
 func sqlFixture(t *testing.T) Options {
 	t.Helper()
-	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		if os.Getenv("STEGO_REQUIRE_POSTGRES") == "1" {
-			t.Fatal("PostgreSQL is required")
-		}
-		t.Skip("set STEGO_TEST_POSTGRES_DSN")
-	}
-	return sqlProxy(t, dsn, nil)
+	return sqlProxy(t, pgtest.DSN(t), nil)
 }
 
 // statementLog keeps each statement that a client sends through sqlProxy: the text of each simple Query and each

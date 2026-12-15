@@ -21,7 +21,7 @@ func TestPinnedDependenciesGateGoTarget(t *testing.T) {
 			generator gen.Generator
 		}{
 			{"postgres-adapter", "1.25.0", "1.24.9", new(postgresadapter.Generator)},
-			{"postgres-client", "1.25.0", "1.24.9", new(postgresclient.Generator)},
+			{"postgres-client", "1.26.12", "1.26.11", new(postgresclient.Generator)},
 			{"outbox", "1.25.0", "1.24.9", new(outbox.Generator)},
 			{"kafka-producer", "1.25.0", "1.24.9", new(kafkaproducer.Generator)},
 			{"grpc-application", "1.26.0", "1.25.9", new(grpcapplication.Generator)},

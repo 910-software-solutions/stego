@@ -547,7 +547,6 @@ var shippedKnownFaults = map[string][]string{
 	"otel-tracing":        {"static tracing/auth_keys.go", "static tracing/browser.go", "static tracing/client.go", "static tracing/command.go", "static tracing/config.go", "static tracing/controller.go", "static tracing/database.go", "static tracing/http_client.go", "static tracing/http_observation.go", "static tracing/identity.go", "static tracing/outbox.go", "static tracing/runtime.go", "static tracing/service.go", "static tracing/signals.go", "static tracing/startup.go"},
 	"outbox":              {"static internal/outbox/outbox.go"},
 	"postgres-adapter":    {"static internal/storage/database.go", "static internal/storage/runtime_access.go"},
-	"postgres-client":     {"static postgres/client.go", "static postgres/credentials.go", "static postgres/provision.go", "static postgres/schema.go"},
 	"rh-sso-auth":         {"static internal/auth/context.go", "static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
 	"tenancy":             {"static internal/tenancy/isolation.go", "static internal/tenancy/migrations/row_security.sql"},
 	"typescript-sdk":      {"static tssdk/package.json"},
