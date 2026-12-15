@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"testing"
 
@@ -42,8 +43,10 @@ func TestSlotProbe(t *testing.T) {
 		if len(got.Fields) != 1 || got.Fields[0].Name != "reason" || got.Fields[0].Value != "short" {
 			t.Fatalf("stock_short has the fields %+v, want reason=short", got.Fields)
 		}
-		if got.Tenant != "t1" || got.Principal != u1.principal.Subject().String() || got.Principal != "user:u1" || got.Operation != "orders.before_create" {
-			t.Fatalf("stock_short is bound to tenant %q, principal %q and operation %q, want t1, user:u1 and orders.before_create", got.Tenant, got.Principal, got.Operation)
+		// The user ID holds both the issuer and the subject of the token (ST-SUP-RP06-LC07).
+		principal := "user:" + base64.RawURLEncoding.EncodeToString([]byte(issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte("u1"))
+		if got.Tenant != "t1" || got.Principal != u1.principal.Subject().String() || got.Principal != principal || got.Operation != "orders.before_create" {
+			t.Fatalf("stock_short is bound to tenant %q, principal %q and operation %q, want t1, %s and orders.before_create", got.Tenant, got.Principal, got.Operation, principal)
 		}
 		// The refusal rolls the command back, so the call ends rolled back.
 		if got.Outcome != "rolled_back" {
