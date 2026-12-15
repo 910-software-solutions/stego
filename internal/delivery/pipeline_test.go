@@ -322,3 +322,127 @@ func TestDeliveryPipelineInvariants(t *testing.T) {
 		}
 	})
 }
+
+// componentPins are the pins of the ci-pipeline component as ST-SUP-RC25-OC01 gives them: for the hosted CI provider
+// one keyless signer identity and one shared pipeline definition at one commit, for Konflux one Tekton Chains key
+// digest and one standard pipeline bundle at one digest.
+var componentPins = map[string]PipelinePins{
+	GitHubActions: {Pipeline: "platform/pipelines/.github/workflows/stego.yml@" + strings.Repeat("1a", 20),
+		Checks: "platform/stego-checks@" + strings.Repeat("2b", 20), Signer: "https://github.com/platform/pipelines/.github/workflows/stego.yml@refs/heads/main"},
+	Konflux: {Pipeline: "quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:" + strings.Repeat("3c", 32),
+		Checks: "quay.io/platform/stego-checks-bundle@sha256:" + strings.Repeat("4d", 32), Signer: "sha256:" + strings.Repeat("5e", 32)},
+}
+
+// pipelineReferences gives every shared pipeline reference of a CI file: the uses of each hosted job, or the bundle
+// parameter of the Konflux pipelineRef.
+func pipelineReferences(t *testing.T, provider string, data []byte) []string {
+	t.Helper()
+	var file map[string]any
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	var references []string
+	walkValues(file, "", func(at, key string, value any) {
+		if provider != Konflux && key == "uses" {
+			references = append(references, fmt.Sprint(value))
+		}
+		params, ok := value.([]any)
+		if provider == Konflux && key == "params" && ok {
+			for _, p := range params {
+				if p, ok := p.(map[string]any); ok && p["name"] == "bundle" {
+					references = append(references, fmt.Sprint(p["value"]))
+				}
+			}
+		}
+	})
+	return references
+}
+
+// distinct gives the distinct values in their first order.
+func distinct(values []string) []string {
+	var out []string
+	for _, value := range values {
+		if !slices.Contains(out, value) {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func TestCIPipelineComponentOutput(t *testing.T) {
+	other := map[string]string{GitHubActions: Konflux, Konflux: GitHubActions}
+	oneSignerAndPipeline := func(t *testing.T, provider string) {
+		_, data := pipelineOf(t, provider, componentPins)
+		want := componentPins[provider]
+		if got := distinct(signersOf(t, provider, data)); len(got) != 1 || got[0] != want.Signer {
+			t.Errorf("%s: the trusted signers of the CI file are %q, want exactly the component's %q", provider, got, want.Signer)
+		}
+		if got := distinct(pipelineReferences(t, provider, data)); len(got) != 1 || got[0] != want.Pipeline {
+			t.Errorf("%s: the pipeline references of the CI file are %q, want exactly the component's %q", provider, got, want.Pipeline)
+		}
+		for _, value := range pinValues(componentPins[other[provider]]) {
+			if strings.Contains(string(data), value) {
+				t.Errorf("%s: the CI file holds %q of the %s entry", provider, value, other[provider])
+			}
+		}
+	}
+	t.Run("ST-SUP-RC25-OC01-T01 The GitHub Actions CI file names exactly the component's one signer and one pinned pipeline reference", func(t *testing.T) {
+		oneSignerAndPipeline(t, GitHubActions)
+	})
+	t.Run("ST-SUP-RC25-OC01-T02 The Konflux CI file names exactly the component's one Chains key and one pinned bundle", func(t *testing.T) {
+		oneSignerAndPipeline(t, Konflux)
+	})
+	t.Run("ST-SUP-RC25-OC01-T03 A signer or a pipeline reference in the service declaration does not reach the CI file", func(t *testing.T) {
+		// The declaration refuses a delivery.signer or a delivery.pipeline field in every spelling
+		// (ST-DLV-UC04-R01-T02 and T03). Here each value that the declaration does give to the delivery carries a
+		// marker of a signer or a pipeline reference that cannot occur by chance.
+		const signerMarker, pipelineMarker = "signer-marker-6a1f93", "pipeline-marker-c47e02"
+		stanza := ArgoCDStanza{Project: signerMarker, SourceRepo: "https://git.example/" + pipelineMarker + ".git", SourcePath: BaseFolder,
+			EnvironmentRepo: "https://git.example/" + signerMarker + ".git", EnvironmentRevision: pipelineMarker, EnvironmentPath: "environments/" + pipelineMarker + "/*.yaml"}
+		for _, provider := range []string{GitHubActions, Konflux} {
+			written, err := WriteDelivery("orders", testRelease, workerRequirements(t), &healthCheckProbes, nil, WorkerShutdown{}, ContainerSource{OutputDir: "out"}, &stanza, provider, componentPins)
+			if err != nil {
+				t.Fatalf("%s: %v", provider, err)
+			}
+			data, held := written.Files[PipelineFile(provider, "orders")]
+			if !held {
+				t.Fatalf("%s: no CI file is written", provider)
+			}
+			if strings.Contains(string(data), signerMarker) || strings.Contains(string(data), pipelineMarker) {
+				t.Errorf("%s: the CI file holds a marker of the declaration:\n%s", provider, data)
+			}
+			if got := distinct(signersOf(t, provider, data)); len(got) != 1 || got[0] != componentPins[provider].Signer {
+				t.Errorf("%s: the trusted signers are %q, want only the component's", provider, got)
+			}
+			if got := distinct(pipelineReferences(t, provider, data)); len(got) != 1 || got[0] != componentPins[provider].Pipeline {
+				t.Errorf("%s: the pipeline references are %q, want only the component's", provider, got)
+			}
+			// The markers do reach the files that the declaration feeds, so the search above is a real one.
+			found := false
+			for _, file := range written.Files {
+				found = found || strings.Contains(string(file), pipelineMarker)
+			}
+			if !found {
+				t.Errorf("%s: no written file holds the marker, so the test does not reach the declaration's values", provider)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC25-OC01-T04 A provider that the component declaration does not cover gets no CI file", func(t *testing.T) {
+		for _, provider := range []string{GitHubActions, Konflux} {
+			pins := map[string]PipelinePins{other[provider]: componentPins[other[provider]]}
+			written, err := WriteDelivery("orders", testRelease, workerRequirements(t), &healthCheckProbes, nil, WorkerShutdown{}, ContainerSource{OutputDir: "out"}, nil, provider, pins)
+			if err != nil {
+				t.Fatalf("%s: %v", provider, err)
+			}
+			for name := range written.Files {
+				if name == PipelineFile(provider, "orders") || strings.HasPrefix(name, konfluxFolder) || name == GitHubActionsFile {
+					t.Errorf("%s: the component does not cover the provider, but the CI file %s is written", provider, name)
+				}
+			}
+			note := strings.Join(written.Notes, "\n")
+			if !strings.Contains(note, "no CI file is written") || !strings.Contains(note, "ci-pipeline component") || !strings.Contains(note, provider) {
+				t.Errorf("%s: the notes %q do not say that no CI file is written, naming the provider and the ci-pipeline component", provider, written.Notes)
+			}
+		}
+	})
+}

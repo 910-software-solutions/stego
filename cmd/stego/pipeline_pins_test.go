@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io/fs"
 	"maps"
 	"os"
@@ -431,6 +432,89 @@ func TestPipelinePinPatch(t *testing.T) {
 		sum := sha256.Sum256(data)
 		if got := recordedHash(t, dir, delivery.GitHubActionsFile); got != hex.EncodeToString(sum[:]) {
 			t.Errorf("the generation record holds %s for %s, want the hash of the new file %s", got, delivery.GitHubActionsFile, hex.EncodeToString(sum[:]))
+		}
+	})
+}
+
+// writeVerification writes, in the folder, the record of a published compiler release that its verification marks
+// verified, as qualify-compiler-release.py --verify-release writes it (ST-DIS-CMD06, qualification.json).
+func writeVerification(t *testing.T, folder, revision string) {
+	t.Helper()
+	record := map[string]any{"revision": revision, "tag_name": "compiler-" + revision, "immutable": true,
+		"published": map[string]any{"tag_name": "compiler-" + revision, "immutable": true,
+			"verified": map[string]any{"artifact": map[string]any{"sha256": strings.Repeat("5", 64)}, "build_record_sha256": strings.Repeat("6", 64)}}}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, folder, "qualification.json", string(data)+"\n")
+}
+
+func TestPipelinePinFollowsTheRegistry(t *testing.T) {
+	t.Run("ST-DLV-PO02-T A verified compiler release moves the pipeline pin only when a ci-pipeline version names it, as the one change to the CI file", func(t *testing.T) {
+		// The registry's ci-pipeline component pins the STEGO checks at the compiler release R1 (fixtureChecks and
+		// fixtureChecksBundle); R2 is the newer release (otherChecks and otherChecksBundle).
+		r2 := strings.SplitN(otherChecks, "@", 2)[1]
+		for _, provider := range []struct{ name, old, new string }{
+			{delivery.GitHubActions, fixtureChecks, otherChecks},
+			{delivery.Konflux, fixtureChecksBundle, otherChecksBundle},
+		} {
+			registry := pipelineRegistry(t)
+			env := requirementsEnv(registry)
+			dir := appliedAndCommitted(t, provider.name, env)
+			ciFile := delivery.PipelineFile(provider.name, "orders")
+			before, err := os.ReadFile(filepath.Join(dir, ciFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A verification record that marks R2 verified, in the project folder and in the registry copy, and
+			// apply again: the pin stays at R1.
+			writeVerification(t, dir, r2)
+			writeVerification(t, registry, r2)
+			mustRunInProject(t, dir, env, "apply")
+			after, err := os.ReadFile(filepath.Join(dir, ciFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != string(before) {
+				t.Errorf("%s: the verification record alone changed the CI file:\n%s", provider.name, git(t, dir, "diff", "--", ciFile))
+			}
+			if changed := strings.Fields(git(t, dir, "diff", "--name-only")); len(changed) != 0 {
+				t.Errorf("%s: the verification record alone changed %v", provider.name, changed)
+			}
+			// A ci-pipeline version that names R2: the pin moves, as the one change to the CI file.
+			moveCIPins(t, registry, [2]string{fixtureChecks, otherChecks}, [2]string{fixtureChecksBundle, otherChecksBundle})
+			mustRunInProject(t, dir, env, "apply")
+			changed := strings.Fields(git(t, dir, "diff", "--name-only"))
+			if !slices.Equal(changed, []string{".stego/state.yaml", ciFile}) && !slices.Equal(changed, []string{ciFile, ".stego/state.yaml"}) {
+				t.Errorf("%s: apply changed %v, want only %s and the generation record", provider.name, changed, ciFile)
+			}
+			removed, added := changedLines(t, dir, ciFile)
+			if len(removed) == 0 || len(removed) != len(added) {
+				t.Fatalf("%s: the diff of %s removes %q and adds %q, want each line of the pin replaced", provider.name, ciFile, removed, added)
+			}
+			for i := range removed {
+				if !strings.Contains(removed[i], provider.old) || strings.Replace(removed[i], provider.old, provider.new, 1) != added[i] {
+					t.Errorf("%s: the diff of %s replaces %q with %q, want only the pin %s moved to %s", provider.name, ciFile, removed[i], added[i], provider.old, provider.new)
+				}
+			}
+			// The generation record changes in the hash of the CI file, and, as for every registry change, in the
+			// digest of the registry content it read and in its own digest; no other line.
+			removed, added = changedLines(t, dir, ".stego/state.yaml")
+			keys := func(lines []string) []string {
+				var named []string
+				for _, line := range lines {
+					key, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+					named = append(named, key)
+				}
+				slices.Sort(named)
+				return named
+			}
+			want := []string{ciFile, "record_sha256", "registry_content_sha256"}
+			slices.Sort(want)
+			if !slices.Equal(keys(removed), want) || !slices.Equal(keys(added), want) {
+				t.Errorf("%s: the generation record changes the lines %q to %q, want only the hash of %s, the registry content digest and the record digest", provider.name, removed, added, ciFile)
+			}
 		}
 	})
 }
