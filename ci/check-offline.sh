@@ -16,6 +16,9 @@ node --version | grep -x v24.18.1
 npm --version
 python3 -c "import yaml"
 git --version
+# ssh-keygen: the fill sign-off tests of cmd/stego (TestBuildRefusesUnqualifiedFill and the others) make SSH keys and
+# sign and verify with it.
+command -v ssh-keygen
 gcc --version | head -1
 govulncheck -version
 test "$(buf --version)" = "$(sed -n 's/^version //p' internal/registry/buf.pin)"
