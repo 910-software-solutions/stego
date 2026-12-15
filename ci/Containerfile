@@ -32,10 +32,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # git for the work item check and the module and Lathe checkouts; gcc and libc6-dev for go test -race (cgo); python3
 # with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads; openssh-client for
-# ssh-keygen, which the fill sign-off tests of cmd/stego use to make keys and sign and verify (-Y sign, -Y verify).
+# ssh-keygen, which the fill sign-off tests of cmd/stego use to make keys and sign and verify (-Y sign, -Y verify);
+# gnupg and gpgv (gpg, gpgconf, gpgv) for the GPG sign-offs of fills, which internal/fill verifies with gpgv and the tests sign
+# with gpg; strace, which fleet_test watches a run with for network sockets where no network namespace can be made
+# (an unprivileged container: no user namespaces, so no bwrap or unshare -rn).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git gcc libc6-dev make openssh-client python3 python3-yaml xz-utils \
+      bash ca-certificates curl git gcc gnupg gpgv libc6-dev make openssh-client python3 python3-yaml strace xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 FROM base AS go-amd64
@@ -152,8 +155,13 @@ COPY --from=seed /opt/stego-seed /opt/stego-seed
 # in /usr/sbin, which this image's PATH leaves out (run 47365194508: "useradd: not found"); the entries are written
 # directly instead, with no dependency on the shadow tools.
 # HOME is set only here, so no earlier step wrote into it; anything that did is removed all the same.
+# uid 65532 is the user Conveyor's batch Job (internal/batchcheck: defaultUID) and the SDLC runners (agent.JobUID) run
+# the checks as. Programs that look the user up, such as ssh-keygen in the fill sign-off tests ("No user exists for uid
+# 65532"), need an entry for it; it shares HOME with ci.
 RUN echo 'ci:x:10001:10001:STEGO CI:/home/ci:/bin/bash' >> /etc/passwd \
  && echo 'ci:x:10001:' >> /etc/group \
+ && echo 'checks:x:65532:65532:STEGO checks (batch Job, SDLC runners):/home/ci:/bin/bash' >> /etc/passwd \
+ && echo 'checks:x:65532:' >> /etc/group \
  && mkdir -p /home/ci \
  && find /home/ci -mindepth 1 -delete \
  && chown -R 10001:10001 /home/ci \

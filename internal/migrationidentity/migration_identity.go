@@ -148,12 +148,18 @@ var partsClassifiedFor = map[string]string{
 	// runtime imports tracing, and the package service and the migration job don't, so Parts and WorkerParts are
 	// those of v0.248.0.
 	"v0.249.0": "h1:AnjdV/scf4CI5uO/qXh0DjAon4RYIq3Ia2+zWcfqC9A=",
-	// v0.250.0 is v0.249.0 with the telemetry runtime (package tracing) writing its local lines to standard output,
+	// v0.250.0 is v0.249.0 with the new package keycloak, the Keycloak provider that keycloak-provider emitted the same
+	// for every declaration (Options with Platform, New, Client and its operations, the client lifecycles on the
+	// controller runtime, VerifyServiceAccountToken and ManagedClientBinding), which keycloak-provider 1.0.0 imports.
+	// Additions only (apidiff compatible). No other package of the runtime imports keycloak, and the package service
+	// and the migration job don't, so Parts and WorkerParts are those of v0.249.0.
+	"v0.250.0": "h1:mEJUB919pmLM80+CId1LxMj97koJHT08MIGaXuNgGCQ=",
+	// v0.251.0 is v0.250.0 with the telemetry runtime (package tracing) writing its local lines to standard output,
 	// not standard error (ST-SUP-RC17-OC32), and with NewRoutedTracingRuntime, RouteServiceEvents, Ready and Stopping,
 	// which send its service events only through the probe runtime (ST-SUP-RC17-OC31). The package tracing imports
 	// the package probe now. Additions only (apidiff compatible). The package service and the migration job import no
-	// tracing, so Parts and WorkerParts are those of v0.249.0.
-	"v0.250.0": "h1:oTyIlKEpiIjKpWoHeOq+gmV/cjN549DpXA6lhbf4JJ8=",
+	// tracing, so Parts and WorkerParts are those of v0.250.0.
+	"v0.251.0": "h1:EGCd+JQzDsP3i7KuFEWU+vqV7y1031g42qT0c860f4U=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

@@ -123,6 +123,10 @@ func parseManagedKind(path string, entry any) (managedKind, error) {
 		if !ok || !managedIDName.MatchString(name) {
 			return managedKind{}, fmt.Errorf("%s: ids entries must be lowercase parameter names", path)
 		}
+		// The emitted helpers name the runtime package keycloak, which a parameter of that name would hide.
+		if name == "keycloak" {
+			return managedKind{}, fmt.Errorf("%s: ids entry keycloak is the name of the provider package in the emitted helpers", path)
+		}
 		kind.IDs = append(kind.IDs, name)
 	}
 	attributes, ok := object["attributes"].([]any)
