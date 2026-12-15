@@ -61,6 +61,9 @@ type entityPlan struct {
 	Name   string
 	Fields []fieldPlan
 	PII    bool
+	// AuditType is the resource type of the entity's audit rows: its declared resource type, else its name, as the
+	// command runtime writes them.
+	AuditType string
 }
 
 type fieldPlan struct{ Name, Sensitivity string }
@@ -120,7 +123,10 @@ func read(ctx gen.Context) (plan, error) {
 		if !token.IsIdentifier(entity.Name) || !token.IsExported(entity.Name) {
 			return plan{}, fmt.Errorf("audit-log: the entity name %q is not an exported Go name", entity.Name)
 		}
-		e := entityPlan{Name: entity.Name}
+		e := entityPlan{Name: entity.Name, AuditType: entity.ResourceType}
+		if e.AuditType == "" {
+			e.AuditType = entity.Name
+		}
 		for _, field := range entity.Fields {
 			switch field.Sensitivity {
 			case "", "public":
@@ -233,7 +239,12 @@ func render(p plan) []byte {
 	pii := map[string]string{"redact": "audit.PIIRedact", "keep": "audit.PIIKeep"}[p.PII]
 	sensitivity := map[string]string{"pii": "audit.PII", "secret": "audit.Secret"}
 	fmt.Fprintf(&b, "// Package %s is the audit wiring of the service on the audit runtime (ST-SUP-RC28).\n", p.Package)
-	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"database/sql\"\n\t\"time\"\n\n\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n)\n\n", p.Package)
+	// The history functions of the entities need the context and the tenant; a service with no entity emits none.
+	if len(p.Entities) > 0 {
+		fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\t\"database/sql\"\n\t\"time\"\n\n\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/tenant\"\n)\n\n", p.Package)
+	} else {
+		fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"database/sql\"\n\t\"time\"\n\n\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n)\n\n", p.Package)
+	}
 	b.WriteString("// Settings are the audit settings of the service declaration (ST-DECL-EN10). Both pii settings redact the\n// audit record: keep binds the source record only.\n")
 	fmt.Fprintf(&b, "var Settings = audit.Settings{Level: %s, PII: %s}\n\n", level, pii)
 	b.WriteString("// AnchorPeriod is the anchor period of the audit-log component (ST-SUP-RC28-OC08).\n")
@@ -253,6 +264,13 @@ func render(p plan) []byte {
 			parts = append(parts, fmt.Sprintf("%q: %s", f.Name, sensitivity[f.Sensitivity]))
 		}
 		fmt.Fprintf(&b, "var %sFields = audit.Fields{%s}\n\n", e.Name, strings.Join(parts, ", "))
+	}
+	for _, e := range p.Entities {
+		fmt.Fprintf(&b, "// %sHistory is the entity history of one %s of the tenant t (ST-SUP-RC28-OC09).\n", e.Name, e.Name)
+		b.WriteString("// It reads the rows of the local audit table with the resource type of the entity and the id, ordered by\n")
+		b.WriteString("// occurred_at, each as its redacted before, after and patch only. It runs in tx, which the caller opens with\n// the tenant of t.\n")
+		fmt.Fprintf(&b, "func %sHistory(ctx context.Context, tx audit.Tx, t tenant.Tenant, id string) ([]audit.Change, error) {\n", e.Name)
+		fmt.Fprintf(&b, "\treturn audit.History(ctx, tx, t, %q, id)\n}\n\n", e.AuditType)
 	}
 	b.WriteString("// PII tells, by entity name, whether the entity holds a pii field: each read of such an entity is audited\n// (ST-SUP-RC28-OC04).\n")
 	b.WriteString("var PII = map[string]bool{\n")

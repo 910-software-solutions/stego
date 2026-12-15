@@ -132,6 +132,10 @@ var partsClassifiedFor = map[string]string{
 	// changes (service imports no controller package), and no field of Parts or WorkerParts is added, removed or read
 	// in another way: Parts and WorkerParts are those of v0.245.0.
 	"v0.246.0": "h1:G6hOxyIHJDmKvmFiHcGfA1MX2L3/gp9lLeiNVA9rLDc=",
+	// v0.247.0 is v0.246.0 with History and Change in the package audit, the entity history query of the audit-log
+	// component (ST-SUP-RC28-OC09). Only the package audit changes, and it only adds a function and a type that read
+	// no field of Parts or WorkerParts: service.Migrate, Parts and WorkerParts are those of v0.246.0.
+	"v0.247.0": "h1:6+WsnrM2VXpeJ/LEvwf5mAwM2K/laoTl9AYOFdZuAPc=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
