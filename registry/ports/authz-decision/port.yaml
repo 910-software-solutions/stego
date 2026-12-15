@@ -1,0 +1,28 @@
+# The decision port of authorization (ST-SUP-RP06): the provider decides whether a subject may do an action on a
+# resource, in the shape of OpenID AuthZEN 1.0. spicedb-authz provides it from the runtime library
+# (registry/runtime/authz). A change to a meaning is a new port name, never an edit of this file (ST-SUP-UC07-R03).
+kind: port
+name: authz-decision
+undertakes: >-
+  Decides whether a subject may do an action on a resource of one tenant, at least as fresh as the consistency the
+  request asks for, and answers a deny as a decision, never as an error.
+fields:
+  - name: subject
+    meaning: The caller that asks, by its type and ID, as the identity-to-subject mapping gives it.
+  - name: action
+    meaning: The permission the caller asks for on the resource, such as view.
+  - name: resource
+    meaning: The resource the caller acts on, by its type and its tenant-qualified ID; the same key in two tenants is two resources.
+  - name: context
+    meaning: The caveat context of the request, the values a conditional relation reads.
+  - name: consistency
+    meaning: How fresh the decision must be; at least as fresh as a token means after every write that token covers, so a removed relation no longer allows.
+  - name: allowed
+    meaning: True when the subject may do the action on the resource at the consistency asked for; false is a deny.
+  - name: token
+    meaning: The token of the state the provider decided at, at least as fresh as the consistency asked for.
+conformance: conformance/authz-decision
+# The correctness tests of the port as a whole (ST-SUP-EN06 field Correctness tests, ST-SUP-INV18): the suite must
+# include each by name.
+correctness_tests:
+  - new-enemy

@@ -411,6 +411,105 @@ func TestRegistryGraduate(t *testing.T) {
 	})
 }
 
+// newBetaAuthzB is the checkout of ST-SUP-TD01 with authz-b (beta, a sunset 30 days after today), which provides
+// authz-decision from the runtime library, added by stego registry add.
+func newBetaAuthzB(t *testing.T) *authoringFixture {
+	t.Helper()
+	f := newAuthoringFixture(t)
+	f.putAuthz(t, "authz-b", "internal/authzb", map[string]string{"decide.go.tmpl": authzTemplate})
+	beta := strings.Replace(authzComponent("authz-b", "internal/authzb"), "\nstage: ga\n", "\nstage: beta\nsunset: "+daysFromToday(30)+"\n", 1)
+	if !strings.Contains(beta, "\nstage: beta\n") {
+		t.Fatal("authz-b states no stage ga to change to beta")
+	}
+	f.putFiles(t, map[string]string{"components/authz-b/component.yaml": beta})
+	f.addComponent(t, "authz-b").accepted(t)
+	return f
+}
+
+func TestRegistryRuntimeProviderConformance(t *testing.T) {
+	t.Run("ST-SUP-UC11-R03-T01 A runtime provider with a conformance pass at the component's digest graduates", func(t *testing.T) {
+		f := newBetaAuthzB(t)
+		reg, err := registry.LoadDirectories(f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := compiler.ComponentDigest(reg.InputFiles(), "authz-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		outputs := f.recordQualityBar(t, "authz-b", []string{"authz-decision"})
+		if want := "Port conformance: pass of the suite conformance/authz-decision of the port authz-decision at the digest " + digest + "\n"; !strings.Contains(outputs["conformance:authz-decision"], want) {
+			t.Fatalf("the evidence run does not print the pass as port conformance at the current digest %s:\n%s", digest, outputs["conformance:authz-decision"])
+		}
+		if output := f.graduateComponent(t, "authz-b").accepted(t); !strings.Contains(output, "Graduated the component authz-b to ga") {
+			t.Fatalf("graduate does not print ga:\n%s", output)
+		}
+		if stage := f.declaredStage(t, "authz-b"); stage != "ga" {
+			t.Fatalf("authz-b is at %s after graduation, want ga", stage)
+		}
+	})
+	t.Run("ST-SUP-UC11-R03-T02 A runtime provider with no conformance pass at the component's digest does not graduate", func(t *testing.T) {
+		f := newBetaAuthzB(t)
+		f.recordQualityBar(t, "authz-b", []string{"authz-decision"}, "conformance:authz-decision")
+		f.refusedUnchanged(t, false, []string{"security review", "the benchmark", "design review"}, func() composeRun { return f.graduateComponent(t, "authz-b") },
+			"authz-b", "the conformance pass of the port authz-decision with its suite conformance/authz-decision is missing")
+		f.staysBeta(t, "authz-b")
+	})
+}
+
+// storeSuite is the definition of the conformance suite of store-port that holds the tests given.
+func storeSuite(tests ...string) string {
+	return "kind: suite\nport: store-port\ntests:\n  - " + strings.Join(tests, "\n  - ") + "\n"
+}
+
+func TestRegistryPortCorrectnessTests(t *testing.T) {
+	// The run of the suite of authz-decision against a fake provider, the last part of ST-SUP-INV18-T, waits for
+	// ST-SUP-Q290 (what a conformance suite runs and how), so the record stays not automated until it is answered.
+	t.Run("ST-SUP-INV18-T A port whose suite lacks a listed correctness test is refused, naming it, and authz-decision lists new-enemy", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		defined, err := os.ReadFile(filepath.Join(f.root, "ports", "store-port", registry.PortFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		load := func() composeRun {
+			return f.runAuthoring(t, t.TempDir(), []string{"STEGO_REGISTRY=" + f.root}, "registry", "inspect", "store-a")
+		}
+		f.putFiles(t, map[string]string{
+			"ports/store-port/port.yaml":        string(defined) + "correctness_tests:\n  - round-trip\n  - version-order\n",
+			"conformance/store-port/suite.yaml": storeSuite("round-trip", "version-order"),
+		})
+		load().accepted(t)
+		f.putFiles(t, map[string]string{"conformance/store-port/suite.yaml": storeSuite("round-trip")})
+		load().refused(t, "ports/store-port/port.yaml", "the conformance suite conformance/store-port of the port store-port lacks the correctness tests version-order, which the port lists")
+		// The same count of tests under other names is no match.
+		f.putFiles(t, map[string]string{"conformance/store-port/suite.yaml": storeSuite("roundtrip", "version_order")})
+		load().refused(t, "ports/store-port/port.yaml", "the conformance suite conformance/store-port of the port store-port lacks the correctness tests round-trip, version-order, which the port lists")
+
+		shipped := shippedRegistryCopy(t)
+		f.runAuthoring(t, t.TempDir(), []string{"STEGO_REGISTRY=" + shipped}, "registry", "inspect", "spicedb-authz").accepted(t)
+		reg, err := registry.LoadDirectories(shipped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := reg.Port("authz-decision")
+		if port == nil || !slices.Contains(port.CorrectnessTests, "new-enemy") {
+			t.Fatalf("the shipped port authz-decision does not list the correctness test new-enemy: %+v", port)
+		}
+		file := filepath.Join(shipped, filepath.FromSlash(port.Conformance), registry.SuiteFile)
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		suite, err := registry.ParseSuiteFromBytes(data, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if suite.Port != "authz-decision" || !slices.Contains(suite.Tests, "new-enemy") {
+			t.Fatalf("the suite %s of authz-decision does not hold the new-enemy test: %+v", port.Conformance, suite)
+		}
+	})
+}
+
 func TestRegistryEvidence(t *testing.T) {
 	t.Run("ST-SUP-UC05-R07-T01 A benchmark of free text only is refused, naming what a figure must hold", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")

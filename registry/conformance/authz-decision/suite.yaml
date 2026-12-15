@@ -1,0 +1,11 @@
+# The conformance suite of authz-decision: the tests of Conform in the runtime library (registry/runtime/authz,
+# ST-SUP-RP06-LC11) that every provider passes. new-enemy is the correctness test the port lists (ST-SUP-INV18):
+# a check at least as fresh as the token of a removed relation denies.
+kind: suite
+port: authz-decision
+tests:
+  - allow
+  - deny
+  - other-tenant
+  - new-enemy
+  - search

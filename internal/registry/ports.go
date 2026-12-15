@@ -19,14 +19,27 @@ import (
 const PortFile = "port.yaml"
 
 // PortDefinition is a port as the registry defines it (ST-SUP-EN06): its name, what a provider undertakes to
-// supply, the meaning of each field a provider fills, and the folder of the conformance test suite that every
-// provider runs (ST-SUP-UC07).
+// supply, the meaning of each field a provider fills, the folder of the conformance test suite that every
+// provider runs (ST-SUP-UC07), and the names of the tests that prove a correctness property of the port as a
+// whole, each of which its suite must include (ST-SUP-INV18).
 type PortDefinition struct {
-	Kind        string      `yaml:"kind"`
-	Name        string      `yaml:"name"`
-	Undertakes  string      `yaml:"undertakes"`
-	Fields      []PortField `yaml:"fields"`
-	Conformance string      `yaml:"conformance"`
+	Kind             string      `yaml:"kind"`
+	Name             string      `yaml:"name"`
+	Undertakes       string      `yaml:"undertakes"`
+	Fields           []PortField `yaml:"fields"`
+	Conformance      string      `yaml:"conformance"`
+	CorrectnessTests []string    `yaml:"correctness_tests"`
+}
+
+// SuiteFile is the definition of a conformance suite, in its folder conformance/<suite> of a registry.
+const SuiteFile = "suite.yaml"
+
+// SuiteDefinition is the definition of a port's conformance suite: the port it holds the providers of, and the name
+// of each test it includes (ST-SUP-INV18).
+type SuiteDefinition struct {
+	Kind  string   `yaml:"kind"`
+	Port  string   `yaml:"port"`
+	Tests []string `yaml:"tests"`
 }
 
 // PortField is one field a provider of a port fills, with its meaning.
@@ -40,6 +53,12 @@ func ParsePortFromBytes(data []byte, file string) (*PortDefinition, error) {
 	return parser.ParseKind(data, file, "port", func(port *PortDefinition) string { return port.Kind })
 }
 
+// ParseSuiteFromBytes decodes the definition of a conformance suite, suite.yaml, strictly and checks its kind; file
+// names it in a refusal.
+func ParseSuiteFromBytes(data []byte, file string) (*SuiteDefinition, error) {
+	return parser.ParseKind(data, file, "suite", func(suite *SuiteDefinition) string { return suite.Kind })
+}
+
 // Ports gives every port the registry defines, by its name.
 func (r *Registry) Ports() map[string]*PortDefinition {
 	return r.ports
@@ -51,7 +70,9 @@ func (r *Registry) Port(name string) *PortDefinition {
 }
 
 // LoadPorts decodes ports/<name>/port.yaml of each port folder of the loaded registry, whose name must be its
-// folder's, and keeps each for Registry.Port and Registry.Ports (ST-SUP-REPO03).
+// folder's, and keeps each for Registry.Port and Registry.Ports (ST-SUP-REPO03). It refuses a port whose conformance
+// suite does not include each correctness test the port lists, naming the port and each test it lacks
+// (correctnessFaults, ST-SUP-INV18).
 func LoadPorts(r *Registry) error {
 	r.ports = map[string]*PortDefinition{}
 	for _, name := range r.childDirectories("ports") {
@@ -70,9 +91,65 @@ func LoadPorts(r *Registry) error {
 		if !PortName(name) {
 			return fmt.Errorf("%s: %s", file, portNameFault(name))
 		}
+		if faults := r.correctnessFaults(port); len(faults) > 0 {
+			return fmt.Errorf("%s: %s", file, strings.Join(faults, "; "))
+		}
 		r.ports[name] = port
 	}
 	return nil
+}
+
+// correctnessFaults gives each fault of the correctness tests of a port (ST-SUP-INV18): a name that is empty or
+// listed twice, and, when the port lists any, a conformance suite whose suite.yaml is missing, does not decode as a
+// suite, names another port or does not include each listed test by its exact name. The fault of a suite that lacks
+// tests names the port and every test it lacks, so a check that compares a count of tests or matches names loosely
+// is not enough. A port that lists no correctness test has none of these faults.
+func (r *Registry) correctnessFaults(port *PortDefinition) []string {
+	if len(port.CorrectnessTests) == 0 {
+		return nil
+	}
+	var faults []string
+	var listed []string
+	for _, test := range port.CorrectnessTests {
+		switch {
+		case strings.TrimSpace(test) == "":
+			faults = append(faults, fmt.Sprintf("the port %s lists a correctness test with no name", port.Name))
+		case slices.Contains(listed, test):
+			faults = append(faults, fmt.Sprintf("the port %s lists the correctness test %s twice", port.Name, test))
+		default:
+			listed = append(listed, test)
+		}
+	}
+	lacks := func(held []string) []string {
+		var missing []string
+		for _, test := range listed {
+			if !slices.Contains(held, test) {
+				missing = append(missing, test)
+			}
+		}
+		return missing
+	}
+	suite := strings.TrimSpace(port.Conformance)
+	file := path.Join(path.Clean(suite), SuiteFile)
+	var definition *SuiteDefinition
+	if suite != "" && r.hasFile(file) {
+		var err error
+		definition, err = ParseSuiteFromBytes(r.source.files[file].data, file)
+		if err != nil {
+			return append(faults, fmt.Sprintf("the port %s lists the correctness tests %s, and its conformance suite %s does not decode: %v", port.Name, strings.Join(listed, ", "), suite, err))
+		}
+	}
+	switch {
+	case definition == nil:
+		faults = append(faults, fmt.Sprintf("the port %s lists the correctness tests %s, and its conformance suite %q has no %s that names its tests; the suite lacks %s", port.Name, strings.Join(listed, ", "), suite, SuiteFile, strings.Join(listed, ", ")))
+	case definition.Port != port.Name:
+		faults = append(faults, fmt.Sprintf("the conformance suite %s of the port %s names the port %q in %s", suite, port.Name, definition.Port, file))
+	default:
+		if missing := lacks(definition.Tests); len(missing) > 0 {
+			faults = append(faults, fmt.Sprintf("the conformance suite %s of the port %s lacks the correctness tests %s, which the port lists; a port's suite includes each of its correctness tests by name (ST-SUP-INV18)", suite, port.Name, strings.Join(missing, ", ")))
+		}
+	}
+	return faults
 }
 
 // portNamePattern is the form of a port name: the characters of a component name (sec-80 F6).
@@ -188,8 +265,9 @@ func (e *PortError) Error() string {
 // from file, may join the loaded registry checkout. It refuses, naming each fault at once, a port name that the
 // registry defines already, even with the same content, because a changed meaning is a new port name (R03); a port
 // that does not say what a provider undertakes, and each field whose meaning is empty (R01); and a port that names no
-// conformance suite, or a suite folder that the checkout does not hold (R02). It gives the port, which the caller
-// writes to ports/<name>/port.yaml.
+// conformance suite, or a suite folder that the checkout does not hold (R02); and a port whose suite does not include
+// each correctness test it lists (correctnessFaults, ST-SUP-INV18). It gives the port, which the caller writes to
+// ports/<name>/port.yaml.
 func DefinePort(reg *Registry, data []byte, file string) (*PortDefinition, error) {
 	port, err := ParsePortFromBytes(data, file)
 	if err != nil {
@@ -220,6 +298,7 @@ func DefinePort(reg *Registry, data []byte, file string) (*PortDefinition, error
 	if missing := reg.SuiteMissing(port); missing != "" {
 		faults = append(faults, missing)
 	}
+	faults = append(faults, reg.correctnessFaults(port)...)
 	if len(faults) > 0 {
 		return nil, &PortError{Port: port.Name, Faults: faults}
 	}

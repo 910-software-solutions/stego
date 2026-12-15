@@ -205,6 +205,7 @@
 {"id":"ST-SUP-INV13-RL","title":"registry.checkNamespace","invariant_id":"ST-SUP-INV13","file":"internal/registry/namespace.go"}
 {"id":"ST-SUP-INV16-RL","title":"registry.Registry.RequiredMixins","invariant_id":"ST-SUP-INV16","file":"internal/registry/mixin.go"}
 {"id":"ST-SUP-INV17-RL","title":"registry.Registry.checkAliases","invariant_id":"ST-SUP-INV17","file":"internal/registry/registry.go"}
+{"id":"ST-SUP-INV18-RL","title":"registry.Registry.correctnessFaults","invariant_id":"ST-SUP-INV18","file":"internal/registry/ports.go"}
 {"id":"ST-SUP-INV22-RL","title":"registry.declaresVariables","invariant_id":"ST-SUP-INV22","file":"internal/registry/environment.go"}
 {"id":"ST-SUP-INV23-RL","title":"registry.secretHasNoDefault","invariant_id":"ST-SUP-INV23","file":"internal/registry/environment.go"}
 {"id":"ST-SUP-INV24-RL","title":"registry.factsAgree","invariant_id":"ST-SUP-INV24","file":"internal/registry/environment.go"}

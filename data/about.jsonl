@@ -720,3 +720,7 @@
 {"source_id":"ST-SUP-Q278","target_id":"ST-SUP-RC31-OC14"}
 {"source_id":"ST-SUP-Q278","target_id":"ST-SUP-RP08-LC09"}
 {"source_id":"ST-SUP-Q278","target_id":"ST-SUP-RP14-LC03"}
+{"source_id":"ST-SUP-Q290","target_id":"ST-SUP-EN06"}
+{"source_id":"ST-SUP-Q290","target_id":"ST-SUP-INV05"}
+{"source_id":"ST-SUP-Q290","target_id":"ST-SUP-INV18"}
+{"source_id":"ST-SUP-Q290","target_id":"ST-SUP-UC07"}
