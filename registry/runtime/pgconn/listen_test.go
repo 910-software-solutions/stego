@@ -237,6 +237,8 @@ func TestListenerChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 		role := "pgconn_tenant_" + hex.EncodeToString(suffix)
+		// The cleanup comes first, so that the role is dropped also when a statement fails.
+		t.Cleanup(func() { pgtest.DropRole(t, db, role) })
 		for _, statement := range []string{
 			"CREATE ROLE " + role + " LOGIN PASSWORD 'pgconn-test'",
 			"ALTER ROLE " + role + " SET app.tenant = 't1'",
@@ -245,7 +247,6 @@ func TestListenerChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role) })
 		u, err := url.Parse(dsn)
 		if err != nil {
 			t.Fatal(err)

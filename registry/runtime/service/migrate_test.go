@@ -2093,9 +2093,11 @@ func newFixture(t *testing.T) *fixture {
 		for _, role := range []string{f.runtime, f.worker, f.relay, f.owner, f.purge, f.outboxRelay} {
 			_, _ = f.admin.ExecContext(context.Background(), "DROP OWNED BY "+role)
 		}
-		_, _ = root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+		pgtest.DropDatabase(t, root, name)
 		for _, role := range []string{f.runtime, f.worker, f.relay, f.owner, f.purge, f.outboxRelay} {
-			_, _ = root.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role)
+			if _, err := root.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role); err != nil {
+				t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
+			}
 		}
 	})
 	fixtureOwner, fixtureWorker, fixtureOutboxRelay, fixtureRelay, fixturePurge = f.owner, f.worker, f.outboxRelay, f.relay, f.purge

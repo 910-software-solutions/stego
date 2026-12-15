@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 )
 
 func TestSealCheckpoint(t *testing.T) {
@@ -19,8 +21,7 @@ func TestSealCheckpoint(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-seal'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		if _, err := SealsText("Bad-Role"); err == nil {
 			t.Error("SealsText accepts a role that is not a lower-case SQL name")
@@ -216,8 +217,7 @@ func TestSealCheckpoint(t *testing.T) {
 		d.exec(t, "DROP ROLE IF EXISTS "+role)
 		d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-seal'")
 		t.Cleanup(func() {
-			_, _ = d.other.Exec("DROP OWNED BY " + role)
-			_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+			pgtest.DropRole(t, d.other, role)
 		})
 		releases, err := Releases(role)
 		if err != nil {
@@ -426,8 +426,7 @@ func sealRestore(t *testing.T, d *database, role string) (*sql.DB, *Held) {
 	d.exec(t, "DROP ROLE IF EXISTS "+role)
 	d.exec(t, "CREATE ROLE "+role+" LOGIN PASSWORD 'lease-seal'")
 	t.Cleanup(func() {
-		_, _ = d.other.Exec("DROP OWNED BY " + role)
-		_, _ = d.other.Exec("DROP ROLE IF EXISTS " + role)
+		pgtest.DropRole(t, d.other, role)
 	})
 	releases, err := Releases(role)
 	if err != nil {

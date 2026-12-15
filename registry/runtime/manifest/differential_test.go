@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 )
 
 // sameCheck runs the check of m on db with the reads of ST-SUP-Q254 (check) and with the per-table reads before it
@@ -477,7 +479,7 @@ func TestBatchedCatalogReads(t *testing.T) {
 		template := "manifest_diff_" + strings.TrimPrefix(role, "manifest_reader_")
 		mustExec(t, admin, "CREATE DATABASE "+template)
 		t.Cleanup(func() {
-			_, _ = admin.Exec("DROP DATABASE IF EXISTS " + template + " WITH (FORCE)")
+			pgtest.DropDatabase(t, admin, template)
 			_, _ = admin.Exec("DROP ROLE IF EXISTS manifest_diff_other")
 		})
 		templateAdmin, templateReader := open(t, admin, template, role)
@@ -521,7 +523,7 @@ func TestBatchedCatalogReads(t *testing.T) {
 			name := fmt.Sprintf("%s_%d", template, rand.Uint32())
 			mustExec(t, admin, "CREATE DATABASE "+name+" TEMPLATE "+template+" STRATEGY FILE_COPY")
 			t.Cleanup(func() {
-				_, _ = admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
+				pgtest.DropDatabase(t, admin, name)
 				_, _ = admin.Exec("ALTER ROLE " + role + " RESET ALL")
 				_, _ = admin.Exec("DROP SCHEMA IF EXISTS " + role)
 			})

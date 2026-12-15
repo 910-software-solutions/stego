@@ -211,7 +211,7 @@ INSERT INTO public.folders VALUES ('a', '00000000-0000-0000-0000-00000000000a'),
 CREATE ROLE ` + writer + ` LOGIN PASSWORD 'w' NOSUPERUSER NOBYPASSRLS;
 GRANT SELECT, INSERT ON public.books TO ` + writer + `;
 `
-		t.Cleanup(func() { _, _ = admin.Exec("DROP OWNED BY " + writer + "; DROP ROLE IF EXISTS " + writer) })
+		t.Cleanup(func() { pgtest.DropRole(t, admin, writer) })
 		m := stepManifest()
 		m.Tables[1].Triggers = nil
 		if faults := formFaults(t, admin, reader, setup, m); faults != nil {

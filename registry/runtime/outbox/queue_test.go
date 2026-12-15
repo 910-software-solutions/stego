@@ -1745,9 +1745,7 @@ func (f *migrationFixture) run(owner string) error {
 	if _, err := f.root.ExecContext(ctx, "ALTER DATABASE "+name+" OWNER TO "+owner); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_, _ = f.root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
-	})
+	t.Cleanup(func() { pgtest.DropDatabase(t, f.root, name) })
 	u.User = url.UserPassword(owner, f.password)
 	ownerDB, err := sql.Open("pgx", u.String())
 	if err != nil {

@@ -32,7 +32,7 @@ import (
 )
 
 // The PostgreSQL tests run against the local PostgreSQL server of pgtest: the server that STEGO_TEST_POSTGRES_DSN
-// names, a superuser URL, else a container without privilege that the test binary starts and removes
+// names (see pgtest.DSN), else a container without privilege that the test binary starts and removes
 // (ST-STD-LOCAL-R04). They reach the server through pgx's database/sql driver (ST-STD-RUNTIME-R06). Each test makes
 // a database of its own, owned by the owner role, applies the DDL text, the CHECK constraint of the declared
 // transfer codes (as the generated migration does) and the lease runtime's leases table there as the owner, and
@@ -41,8 +41,6 @@ import (
 // and cr (credit normal).
 
 const (
-	ownerRole    = "stego_ledger_owner"
-	runtimeRole  = "stego_ledger_runtime"
 	rolePassword = "stego-ledger-test"
 	leaseName    = "controller"
 	acme         = "acme"
@@ -55,7 +53,14 @@ const (
 // TestMain gives the PostgreSQL tests of the package their local server (ST-STD-LOCAL-R04).
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
-var rolesOnce sync.Once
+// The roles are of the server. Each run of the package gives them a random suffix of its own, makes them once, and
+// pgtest.Main drops them after the tests and their databases.
+var (
+	runSuffix   = pgtest.Suffix()
+	ownerRole   = "stego_ledger_owner_" + runSuffix
+	runtimeRole = "stego_ledger_runtime_" + runSuffix
+	rolesOnce   sync.Once
+)
 
 type fixture struct {
 	t        *testing.T
@@ -84,11 +89,12 @@ func newFixture(t *testing.T, opts ...func(*Settings)) *fixture {
 	t.Cleanup(func() { admin.Close() })
 	rolesOnce.Do(func() {
 		for _, role := range []string{ownerRole, runtimeRole} {
-			_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, rolePassword))
-			var pgErr *pgconn.PgError
-			if err != nil && !(errors.As(err, &pgErr) && pgErr.Code == "42710") {
+			if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, rolePassword)); err != nil {
 				t.Fatalf("create the role %s: %v", role, err)
 			}
+			pgtest.DropRoleAtEnd(role)
+			// CREATE DATABASE ... OWNER needs SET on the owner role.
+			pgtest.TakeRole(t, admin, role)
 		}
 	})
 	var suffix [6]byte
@@ -104,14 +110,7 @@ func newFixture(t *testing.T, opts ...func(*Settings)) *fixture {
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+f.db+" OWNER "+ownerRole); err != nil {
 		t.Fatalf("create the database: %v", err)
 	}
-	// The drop gets 30 seconds of its own, and a drop that fails is logged: the cleanup alone never fails the test.
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+f.db+" WITH (FORCE)"); err != nil {
-			t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
-		}
-	})
+	t.Cleanup(func() { pgtest.DropDatabase(t, admin, f.db) })
 	f.owner = f.open(ownerRole, nil)
 	ddl, err := DDL(Config{RuntimeRole: runtimeRole, Ledgers: []Settings{f.settings}})
 	if err != nil {

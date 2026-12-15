@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 )
 
 // that owner; a runtime role holds SELECT, INSERT and UPDATE. It gives the superuser pool and the names of the owner
@@ -23,8 +25,9 @@ func formSync(t *testing.T, kType, uType, kDefault, conversion, fill string, has
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	owner, runtime := "form_owner_"+suffix, "form_runtime_"+suffix
 	t.Cleanup(func() {
-		_, _ = admin.Exec("DROP SCHEMA IF EXISTS steps CASCADE; DROP TABLE IF EXISTS public.v; DROP OWNED BY " + runtime + "; DROP OWNED BY " + owner +
-			"; DROP ROLE IF EXISTS " + runtime + "; DROP ROLE IF EXISTS " + owner)
+		_, _ = admin.Exec("DROP SCHEMA IF EXISTS steps CASCADE; DROP TABLE IF EXISTS public.v")
+		pgtest.DropRole(t, admin, runtime)
+		pgtest.DropRole(t, admin, owner)
 	})
 	c, ok := SyncConversion(conversion)
 	if !ok {

@@ -98,7 +98,7 @@ func database(t *testing.T) (*sql.DB, *sql.DB) {
 	if _, err := admin.Exec(strings.Replace(schema, "manifest_reader_%s", role, 1)); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP OWNED BY " + role + "; DROP ROLE IF EXISTS " + role) })
+	t.Cleanup(func() { pgtest.DropRole(t, admin, role) })
 	testDSN.Store(strings.TrimPrefix(u.Path, "/"), dsn)
 	reader, err := sql.Open("pgx", readerURL(t, dsn, role))
 	if err != nil {
@@ -215,7 +215,8 @@ func TestCheck(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				_, _ = admin.Exec("DROP OWNED BY " + a + ", " + b + "; DROP ROLE IF EXISTS " + a + "; DROP ROLE IF EXISTS " + b)
+				pgtest.DropRole(t, admin, a)
+				pgtest.DropRole(t, admin, b)
 			})
 			m := want()
 			for i := range m.Tables[1].Policies {
@@ -425,7 +426,7 @@ func TestRedTeam2(t *testing.T) {
 			t.Run(change.name, func(t *testing.T) {
 				admin, reader := database(t)
 				t.Cleanup(func() {
-					_, _ = admin.Exec("DROP OWNED BY manifest_evil_owner; DROP ROLE IF EXISTS manifest_evil_owner")
+					pgtest.DropRole(t, admin, "manifest_evil_owner")
 				})
 				if err := Check(ctx, reader, want()); err != nil {
 					t.Fatalf("Check refused the database of the manifest: %v", err)
@@ -555,7 +556,7 @@ func TestRedTeam3(t *testing.T) {
 			t.Run(change.name, func(t *testing.T) {
 				admin, reader := database(t)
 				t.Cleanup(func() {
-					_, _ = admin.Exec("DROP OWNED BY manifest_part_owner; DROP ROLE IF EXISTS manifest_part_owner")
+					pgtest.DropRole(t, admin, "manifest_part_owner")
 				})
 				if _, err := admin.Exec(partitionedBooks); err != nil {
 					t.Fatal(err)

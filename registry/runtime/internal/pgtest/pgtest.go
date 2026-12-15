@@ -2,7 +2,8 @@
 // (ST-STD-LOCAL-R04). It is test support: only test files import it.
 //
 // A package's TestMain calls Main. A test calls DSN or Database. The server is one of these:
-//   - the server that STEGO_TEST_POSTGRES_DSN names, a superuser URL, when the variable is set;
+//   - the server that STEGO_TEST_POSTGRES_DSN names, when the variable is set: a superuser URL, or the URL of a role
+//     with CREATEDB and CREATEROLE that is not a superuser (see DSN);
 //   - else one container of Image per test binary, which the first test that needs it starts and which Main
 //     removes when the tests end. The container runs with podman when podman is on PATH and can start it, else
 //     with docker, without privilege, with 512 MiB of memory and one CPU, its data on a tmpfs, published on
@@ -43,7 +44,8 @@ import (
 const Image = "docker.io/library/postgres:17.7@sha256:2006493727bd5277eece187319af1ef82b4cf82cf4fc1ed00da0775b646ac2a4"
 
 const (
-	// DSNVariable names an existing server, a superuser URL; when it is set, no container starts.
+	// DSNVariable names an existing server, a superuser URL or the URL of a role with CREATEDB and CREATEROLE; when
+	// it is set, no container starts.
 	DSNVariable = "STEGO_TEST_POSTGRES_DSN"
 	// NoContainersVariable set to 1 makes a test that needs a container skip, instead of fail, when no
 	// container can start.
@@ -67,6 +69,8 @@ var (
 	// reaped are the containers of other images and the networks that Reap and ReapNetwork took, which remove
 	// removes too, the containers first.
 	reaped []reapedContainer
+	// runRoles are the roles that DropRoleAtEnd took, which Main drops after the tests.
+	runRoles []string
 )
 
 // The kinds of a reaped object.
@@ -185,6 +189,7 @@ func Main(m *testing.M) int {
 	code := m.Run()
 	close(done)
 	signal.Stop(signals)
+	dropRunRoles()
 	remove()
 	if n := skipped.Load(); n > 0 {
 		fmt.Fprintf(os.Stderr, "pgtest: %d tests skipped: %s\n", n, skipWhy)
@@ -192,8 +197,11 @@ func Main(m *testing.M) int {
 	return code
 }
 
-// DSN gives the superuser URL of the server, and starts the container the first time a test of the binary
-// asks. It fails the test when the server cannot start, and skips it only as the package comment says.
+// DSN gives the admin URL of the server, and starts the container the first time a test of the binary asks. It
+// fails the test when the server cannot start, and skips it only as the package comment says.
+//
+// The admin is a superuser, except when DSNVariable names a role with CREATEDB and CREATEROLE that is not one. On
+// PostgreSQL 16 and later such a role gets only ADMIN on a role that it makes: see TakeRole and DropDatabase.
 func DSN(t testing.TB) string {
 	t.Helper()
 	once.Do(start)
@@ -210,7 +218,7 @@ func DSN(t testing.TB) string {
 }
 
 // Database makes a new, empty database on the server for the test, named prefix and a random suffix, drops it
-// when the test ends, and gives its URL as the superuser.
+// when the test ends with DropDatabase, and gives its URL as the admin.
 func Database(t testing.TB, prefix string) string {
 	t.Helper()
 	server := DSN(t)
@@ -224,14 +232,7 @@ func Database(t testing.TB, prefix string) string {
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatalf("pgtest: create the database %s: %v", name, err)
 	}
-	// The drop gets 30 seconds, and a drop that fails is logged: the cleanup alone never fails the test.
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
-			t.Logf("pgtest: cleanup failed: drop the database %s: %v", name, err)
-		}
-	})
+	t.Cleanup(func() { DropDatabase(t, admin, name) })
 	u, err := url.Parse(server)
 	if err != nil {
 		t.Fatalf("pgtest: %s must be a postgres:// URL: %v", DSNVariable, err)
@@ -239,6 +240,160 @@ func Database(t testing.TB, prefix string) string {
 	u.Path = "/" + name
 	return u.String()
 }
+
+// DropDatabase drops the database name of the server that admin opens, in 30 seconds, and logs a drop that fails
+// on t: the cleanup alone never fails the test. It tries DROP DATABASE ... WITH (FORCE) first. An admin that is not
+// a superuser may terminate only the sessions of the roles that it has the privileges of, so FORCE can fail with
+// SQLSTATE 42501. DropDatabase then takes each role with a session on the database that the admin can take
+// (TakeRole) and tries FORCE again, and at last drops the database without FORCE, which cancels an autovacuum
+// worker, a session that no admin but a superuser can terminate.
+func DropDatabase(t testing.TB, admin *sql.DB, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	force := "DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"
+	_, err := admin.ExecContext(ctx, force)
+	if sqlState(err) == "42501" {
+		takeSessionRoles(ctx, t, admin, name)
+		if _, err = admin.ExecContext(ctx, force); sqlState(err) == "42501" {
+			_, err = admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name)
+		}
+	}
+	if err != nil {
+		t.Logf("pgtest: cleanup failed: drop the database %s: %v", name, err)
+	}
+}
+
+// takeSessionRoles takes the roles with a session on the database name that the admin has ADMIN on and not yet the
+// privileges of, so that FORCE may terminate their sessions. A role that the admin cannot take is left.
+func takeSessionRoles(ctx context.Context, t testing.TB, admin *sql.DB, name string) {
+	t.Helper()
+	rows, err := admin.QueryContext(ctx, `SELECT DISTINCT a.usename::text FROM pg_catalog.pg_stat_activity AS a
+ WHERE a.datname = $1 AND a.usename IS NOT NULL AND pg_catalog.pg_has_role(CURRENT_USER, a.usename, 'MEMBER WITH ADMIN OPTION')
+ AND NOT pg_catalog.pg_has_role(CURRENT_USER, a.usename, 'USAGE')`, name)
+	if err != nil {
+		return
+	}
+	var roles []string
+	for rows.Next() {
+		var role string
+		if rows.Scan(&role) == nil {
+			roles = append(roles, role)
+		}
+	}
+	_ = rows.Close()
+	for _, role := range roles {
+		if _, err := admin.ExecContext(ctx, "GRANT "+quoteIdent(role)+" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"); err != nil {
+			t.Logf("pgtest: cleanup: take the role %s: %v", role, err)
+		}
+	}
+}
+
+// TakeRole grants role, which the admin made, to the admin WITH INHERIT TRUE, SET TRUE, when the admin is not a
+// superuser and the server is PostgreSQL 16 or later; else it does nothing. Such an admin gets only ADMIN on a role
+// that it makes, and CREATE DATABASE ... OWNER role and DROP OWNED BY role need SET or the privileges of role. DROP
+// ROLE removes the grant. Call it only where the admin acts as the role: a test that reads the members of the role
+// sees the admin.
+func TakeRole(t testing.TB, admin *sql.DB, role string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var take bool
+	if err := admin.QueryRowContext(ctx, `SELECT pg_catalog.current_setting('server_version_num')::int >= 160000 AND NOT r.rolsuper
+ FROM pg_catalog.pg_roles AS r WHERE r.rolname = CURRENT_USER`).Scan(&take); err != nil {
+		t.Fatalf("pgtest: read the admin role: %v", err)
+	}
+	if !take {
+		return
+	}
+	if _, err := admin.ExecContext(ctx, "GRANT "+role+" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"); err != nil {
+		t.Fatalf("pgtest: grant the role %s to the admin: %v", role, err)
+	}
+}
+
+// DropRole drops role, as written in SQL, with what it owns in the database that db opens, in 30 seconds, and logs
+// a step that fails on t: the cleanup alone never fails the test. DROP OWNED BY needs the privileges of role, so an
+// admin that is not a superuser first takes the role (TakeRole) when it has ADMIN on it. A role that is not there
+// is left.
+func DropRole(t testing.TB, db *sql.DB, role string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var take bool
+	err := db.QueryRowContext(ctx, `SELECT pg_catalog.current_setting('server_version_num')::int >= 160000
+ AND NOT (SELECT a.rolsuper FROM pg_catalog.pg_roles AS a WHERE a.rolname = CURRENT_USER)
+ AND pg_catalog.pg_has_role(CURRENT_USER, r.oid, 'MEMBER WITH ADMIN OPTION') AND NOT pg_catalog.pg_has_role(CURRENT_USER, r.oid, 'USAGE')
+ FROM pg_catalog.pg_roles AS r WHERE r.oid = pg_catalog.to_regrole($1)`, role).Scan(&take)
+	if errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
+		return
+	}
+	if take {
+		if _, err := db.ExecContext(ctx, "GRANT "+role+" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"); err != nil {
+			t.Logf("pgtest: cleanup: take the role %s: %v", role, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "DROP OWNED BY "+role); err != nil {
+		t.Logf("pgtest: cleanup failed: drop what the role %s owns: %v", role, err)
+	}
+	if _, err := db.ExecContext(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
+		t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
+	}
+}
+
+// quoteIdent quotes a name for PostgreSQL.
+func quoteIdent(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
+
+// sqlState gives the SQLSTATE of the PostgreSQL error in err, through the SQLState method of the error of the
+// driver, or "". The package imports no driver.
+func sqlState(err error) string {
+	var coded interface{ SQLState() string }
+	if errors.As(err, &coded) {
+		return coded.SQLState()
+	}
+	return ""
+}
+
+// DropRoleAtEnd takes a role that the tests of the binary made once for all of them, on the server of DSN, with a
+// name of the run (a random suffix), so that two runs on one server do not share it. Main drops it after the tests,
+// so after each test dropped its database. A role that a test makes for itself is dropped by that test.
+func DropRoleAtEnd(role string) {
+	mu.Lock()
+	runRoles = append(runRoles, role)
+	mu.Unlock()
+}
+
+// dropRunRoles drops the roles that DropRoleAtEnd took, in the reverse order. On the container of the binary
+// nothing is left to do: remove removes the server with its roles. Each drop gets 30 seconds, and a drop that fails
+// is logged on standard error: the cleanup alone never fails the run.
+func dropRunRoles() {
+	mu.Lock()
+	roles := runRoles
+	runRoles = nil
+	mu.Unlock()
+	if len(roles) == 0 || dsn == "" || os.Getenv(DSNVariable) == "" {
+		return
+	}
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pgtest: cleanup failed: drop the roles %s: %v\n", strings.Join(roles, ", "), err)
+		return
+	}
+	defer func() { _ = admin.Close() }()
+	for i := len(roles) - 1; i >= 0; i-- {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if _, err := admin.ExecContext(ctx, "DROP ROLE IF EXISTS "+roles[i]); err != nil {
+			fmt.Fprintf(os.Stderr, "pgtest: cleanup failed: drop the role %s: %v\n", roles[i], err)
+		}
+		cancel()
+	}
+}
+
+// Suffix gives 12 random hexadecimal digits, for the names of the roles and the databases of a test or a run.
+func Suffix() string { return suffix() }
 
 // start finds the server: the variable, else a new container. It sets dsn, or skipWhy, or failWhy.
 func start() {

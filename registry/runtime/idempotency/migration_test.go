@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,28 +23,42 @@ import (
 // TestMain gives the PostgreSQL tests of the package their local server (ST-STD-LOCAL-R04).
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
-// testPurgeRole is the purge role of the tests, as the tenancy role migration names one for a service.
-const testPurgeRole = "idem_test_idempotency_purge"
+// The roles of the tests are of the server. Each run of the package gives them a random suffix of its own, so that
+// two runs on one server do not share them, and pgtest.Main drops them after the tests and their databases.
+var (
+	runSuffix = pgtest.Suffix()
+	// testPurgeRole is the purge role of the tests, as the tenancy role migration names one for a service. The
+	// migration makes it.
+	testPurgeRole = "idem_" + runSuffix + "_idempotency_purge"
+	// testRuntimeRole is the runtime role of the tests, which the migration gives EXECUTE on the purge function.
+	testRuntimeRole = "idem_" + runSuffix + "_runtime"
+	rolesOnce       sync.Once
+	// testURLs holds the admin URL of the database of each admin pool that testDB gives.
+	testURLs sync.Map
+)
 
 // testMigration is the migration text for testPurgeRole.
 func testMigration(t *testing.T) string {
 	t.Helper()
-	text, err := Migration(testPurgeRole, "idem_test_runtime")
+	text, err := Migration(testPurgeRole, testRuntimeRole)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return text
 }
 
-// testDB opens a new schema on the local PostgreSQL server of pgtest, applies Migration and an application table
-// orders that the test handlers write to, and drops the schema when the test ends.
+// testDB opens a new schema in a new database of the local PostgreSQL server of pgtest, applies Migration and an
+// application table orders that the test handlers write to, and drops the schema and the database when the test
+// ends.
 func testDB(t *testing.T) (db, admin *sql.DB) {
 	t.Helper()
-	cfg, err := pgx.ParseConfig(pgtest.DSN(t))
+	database := pgtest.Database(t, "idem")
+	cfg, err := pgx.ParseConfig(database)
 	if err != nil {
 		t.Fatalf("parse the server URL: %v", err)
 	}
 	admin = stdlib.OpenDB(*cfg)
+	testURLs.Store(admin, database)
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	schema := "idem_" + hex.EncodeToString(b[:])
@@ -57,13 +72,17 @@ func testDB(t *testing.T) (db, admin *sql.DB) {
 	t.Cleanup(func() {
 		_ = db.Close()
 		_, _ = admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
+		testURLs.Delete(admin)
 		_ = admin.Close()
 	})
-	// The runtime role of the tests, which the migration gives EXECUTE on the purge function, is one role of the
-	// server.
-	if _, err := admin.ExecContext(ctx, `DO $$ BEGIN CREATE ROLE idem_test_runtime NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`); err != nil {
-		t.Fatal(err)
-	}
+	// The runtime role of the tests is made once for the run; the migration makes the purge role.
+	rolesOnce.Do(func() {
+		pgtest.DropRoleAtEnd(testPurgeRole)
+		if _, err := admin.ExecContext(ctx, "CREATE ROLE "+testRuntimeRole+" NOLOGIN"); err != nil {
+			t.Fatalf("create the role %s: %v", testRuntimeRole, err)
+		}
+		pgtest.DropRoleAtEnd(testRuntimeRole)
+	})
 	if _, err := db.ExecContext(ctx, testMigration(t)); err != nil {
 		t.Fatalf("apply Migration: %v", err)
 	}
@@ -184,7 +203,7 @@ func loginRole(t *testing.T, admin *sql.DB, schema, prefix string) (string, *sql
 	if _, err := admin.ExecContext(ctx, "CREATE ROLE "+role+" LOGIN PASSWORD 'idem-test' NOSUPERUSER NOBYPASSRLS"); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := pgx.ParseConfig(pgtest.DSN(t))
+	cfg, err := pgx.ParseConfig(testURL(t, admin))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +216,16 @@ func loginRole(t *testing.T, admin *sql.DB, schema, prefix string) (string, *sql
 		_, _ = admin.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role)
 	})
 	return role, db
+}
+
+// testURL gives the admin URL of the database of admin, a pool that testDB gave.
+func testURL(t testing.TB, admin *sql.DB) string {
+	t.Helper()
+	u, ok := testURLs.Load(admin)
+	if !ok {
+		t.Fatal("the pool is not an admin pool of testDB")
+	}
+	return u.(string)
 }
 
 // testSchema gives the schema of the key table of the test database db, the one that testDB made.
@@ -320,7 +349,7 @@ func TestKeyTableTenancy(t *testing.T) {
 		}
 		// The migration of a service with a consuming worker names its worker role as a consumer role; it runs again
 		// on the database that it made.
-		text, err := MigrationWithConsumers(testPurgeRole, "idem_test_runtime", []string{role})
+		text, err := MigrationWithConsumers(testPurgeRole, testRuntimeRole, []string{role})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,7 +391,7 @@ func TestKeyTableTenancy(t *testing.T) {
 		if _, err := inTenant(ctx, worker, "t1", `DELETE FROM idempotency_keys`); pgCode(err) != "42501" {
 			t.Fatalf("the consumer role deleted key rows: %v", err)
 		}
-		m, err := ManifestWithConsumers(schema, testPurgeRole, "idem_test_runtime", []string{role})
+		m, err := ManifestWithConsumers(schema, testPurgeRole, testRuntimeRole, []string{role})
 		if err != nil {
 			t.Fatal(err)
 		}

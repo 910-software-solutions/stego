@@ -175,7 +175,7 @@ const rolePassword = "tenant-test-password"
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 // newPG makes the database of one test, with its own owner and runtime roles. The server is the local PostgreSQL
-// server of pgtest: the server that STEGO_TEST_POSTGRES_DSN names, a superuser URL, else a container that the test
+// server of pgtest: the server that STEGO_TEST_POSTGRES_DSN names (see pgtest.DSN), else a container that the test
 // binary starts and removes.
 func newPG(t *testing.T) *pgEnv {
 	t.Helper()
@@ -191,7 +191,6 @@ func newPG(t *testing.T) *pgEnv {
 	adminExec(t, admin,
 		"CREATE ROLE "+env.owner+" LOGIN PASSWORD '"+rolePassword+"'",
 		"CREATE ROLE "+env.runtime+" LOGIN PASSWORD '"+rolePassword+"'",
-		"CREATE DATABASE "+env.name+" OWNER "+env.owner,
 	)
 	t.Cleanup(func() {
 		for _, db := range []*sql.DB{env.runtimeDB, env.ownerDB, env.db} {
@@ -199,13 +198,16 @@ func newPG(t *testing.T) *pgEnv {
 				_ = db.Close()
 			}
 		}
-		if _, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+env.name+" WITH (FORCE)"); err != nil {
-			t.Logf("pgtest: cleanup failed: drop the database %s: %v", env.name, err)
-		}
+		pgtest.DropDatabase(t, admin, env.name)
 		for _, role := range env.roles() {
-			_, _ = admin.ExecContext(ctx, "DROP ROLE IF EXISTS "+role)
+			if _, err := admin.ExecContext(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
+				t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
+			}
 		}
 	})
+	// CREATE DATABASE ... OWNER needs SET on the owner role.
+	pgtest.TakeRole(t, admin, env.owner)
+	adminExec(t, admin, "CREATE DATABASE "+env.name+" OWNER "+env.owner)
 	env.db = openURL(t, env.url("", ""), nil)
 	env.ownerDB = openURL(t, env.url(env.owner, rolePassword), nil)
 	adminExec(t, env.ownerDB,

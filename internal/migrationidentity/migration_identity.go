@@ -119,6 +119,10 @@ var partsClassifiedFor = map[string]string{
 	// v0.244.0 is v0.243.0 with a test of the package audit changed (the test roles get a per-run suffix and are
 	// dropped); no package source changes. Parts and WorkerParts are those of v0.243.0.
 	"v0.244.0": "h1:YjAptL5yjFZdbC68qzmcuWtJyUFse3H8il8I3sZsOR8=",
+	// v0.245.0 is v0.244.0 with a change to the tests and the test helper internal/pgtest (the PostgreSQL tests also
+	// run as a role with CREATEDB and CREATEROLE that is not a superuser, and drop their roles and databases); no
+	// package source changes. Parts and WorkerParts are those of v0.244.0.
+	"v0.245.0": "h1:eI1IxxvV2sPFXS3oNNNTqr32aGx84OgV9KV3lsLBkRs=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
