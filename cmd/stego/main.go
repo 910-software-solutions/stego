@@ -1137,6 +1137,10 @@ func runRegistry(args []string) error {
 		return runRegistryRetire(args[1:], os.Stdout, os.Stderr)
 	case "promote":
 		return runRegistryPromote(args[1:], os.Stdout, os.Stderr, time.Now())
+	case "curate":
+		return runRegistryCurate(args[1:], os.Stdout, os.Stderr)
+	case "declare-slot":
+		return runRegistryDeclareSlot(args[1:], os.Stdout, os.Stderr)
 	case "--help", "-h":
 		printRegistryUsage()
 		return nil
@@ -1163,6 +1167,8 @@ func printRegistryUsage() {
 	fmt.Fprintln(os.Stderr, "  graduate   Move a component one stage up, to ga only with the quality bar")
 	fmt.Fprintln(os.Stderr, "  retire     Remove an alpha or beta component from a registry checkout and name the services that use it")
 	fmt.Fprintln(os.Stderr, "  promote    Copy a local component into a common registry checkout at alpha, for review")
+	fmt.Fprintln(os.Stderr, "  curate     Check an archetype folder of a registry checkout and print the provider of each port")
+	fmt.Fprintln(os.Stderr, "  declare-slot  Put the contract of a slot into a component of a registry checkout")
 }
 
 // runRegistrySearch implements `stego registry search`.

@@ -1194,6 +1194,8 @@ hand; see [Specification checks](#specification-checks).
 | `stego registry add` | `stego registry add <component folder>` |
 | `stego registry compose` | `stego registry compose` |
 | `stego registry consumers` | `stego registry consumers <component> <checkout>...` |
+| `stego registry curate` | `stego registry curate <archetype folder>` |
+| `stego registry declare-slot` | `stego registry declare-slot <component> <slot> --contract <contract file>` |
 | `stego registry define-port` | `stego registry define-port <port folder>` |
 | `stego registry evidence` | `stego registry evidence <component> --kind <security-review\|benchmark\|design-review\|reference-comparison\|conformance> --file <evidence file>` |
 | `stego registry fills` | `stego registry fills --slot <slot> [--component <component>]` |

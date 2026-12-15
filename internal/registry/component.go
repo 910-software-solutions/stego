@@ -57,6 +57,10 @@ type Archetype struct {
 	Conventions      types.Convention  `yaml:"conventions"`
 	CompatibleMixins []string          `yaml:"compatible_mixins"`
 	Bindings         map[string]string `yaml:"bindings,omitempty"`
+	// DefaultConcerns are the components every service of the archetype carries unless its declaration opts out of
+	// one with a reason (ST-SUP-EN03 field Default concerns). stego registry curate refuses one that is not ga
+	// (ST-SUP-UC10-R05).
+	DefaultConcerns []string `yaml:"default_concerns,omitempty"`
 	// Runtime is the one runtime library version that every service of the
 	// archetype imports (ST-SUP-INV10).
 	Runtime *RuntimePin `yaml:"runtime"`
