@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -276,8 +277,9 @@ const maxContractFiles = 64
 
 // contractFiles gives the contract file of a slot with every file it imports, at any depth, each at the path Buf
 // compiles it at: the contract at its path in the registry, an import at its import name. read reads a path of the
-// registry; an import stego/<file> is the registry file <file> when that file is there, as Registry.ReadProtoImport
-// reads it. Buf's own well-known types (google/protobuf/...) are left to Buf.
+// registry, with fs.ErrNotExist only for a file that is not there; an import stego/<file> is the registry file <file>
+// when that file is there, as Registry.ReadProtoImport reads it. Buf's own well-known types (google/protobuf/...) are
+// left to Buf.
 func contractFiles(contract string, read func(string) ([]byte, error)) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	var add func(name, file string) error
@@ -305,6 +307,8 @@ func contractFiles(contract string, read func(string) ([]byte, error)) (map[stri
 			if trimmed, ok := strings.CutPrefix(imported, "stego/"); ok {
 				if _, err := read(trimmed); err == nil {
 					source = trimmed
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return err
 				}
 			}
 			if err := add(imported, source); err != nil {
@@ -316,9 +320,34 @@ func contractFiles(contract string, read func(string) ([]byte, error)) (map[stri
 	return files, add(contract, contract)
 }
 
+// fileAt reads a file of the registry source at a commit, with the git command of historyGit. The error is
+// fs.ErrNotExist only when the tree of the commit does not hold the file. In a partial clone (git clone
+// --filter=blob:none) the tree is there and the bytes may not be: git fetches them from the remote of the checkout,
+// and when it cannot, the error is git's own, so a file that cannot be read never reads as a file that is not there.
+func fileAt(gitCommand func(args ...string) ([]byte, error), commit, file string) ([]byte, error) {
+	entry, err := gitCommand("ls-tree", "-z", commit, "--", file)
+	if err != nil {
+		return nil, err
+	}
+	if len(entry) == 0 {
+		return nil, &fs.PathError{Op: "read at the commit " + commit, Path: file, Err: fs.ErrNotExist}
+	}
+	mode, _, _ := strings.Cut(string(entry), "\t")
+	fields := strings.Fields(mode)
+	if len(fields) != 3 || fields[1] != "blob" {
+		return nil, fmt.Errorf("%s is not a file at the commit %s", file, commit)
+	}
+	data, err := gitCommand("cat-file", "blob", fields[2])
+	if err != nil {
+		return nil, fmt.Errorf("%s at the commit %s is not in the checkout and git could not get it; in a partial clone, run with the remote of the checkout reachable, or use a full clone: %w", file, commit, err)
+	}
+	return data, nil
+}
+
 // releasedCommit gives the commit of the history of the registry source that recorded the last release of the
 // component, the oldest commit whose release record holds that version, and a git command in the source. It refuses
-// a source with no history (not in Git, or shallow) and a last release that no commit recorded.
+// a source with no history (not in Git, or shallow), a last release that no commit recorded, and a record of an earlier
+// commit that cannot be read, since that commit may be the one that recorded the release.
 func releasedCommit(source Source, name string, record *ReleaseRecord) (string, func(args ...string) ([]byte, error), error) {
 	gitCommand, err := historyGit(source, "slot contracts")
 	if err != nil {
@@ -336,9 +365,9 @@ func releasedCommit(source Source, name string, record *ReleaseRecord) (string, 
 	last := record.Releases[len(record.Releases)-1].Version
 	found := ""
 	for _, commit := range strings.Fields(string(log)) {
-		data, err := gitCommand("show", commit+":./"+file)
+		data, err := fileAt(gitCommand, commit, file)
 		if err != nil {
-			continue
+			return "", nil, err
 		}
 		earlier, err := parseReleaseRecord(data, file, name)
 		if err != nil {
@@ -358,8 +387,8 @@ func releasedCommit(source Source, name string, record *ReleaseRecord) (string, 
 // only is not empty, with the contract of the same slot at the commit that recorded the component's last release, and
 // gives a fault for each slot whose contract fails a FILE breaking rule of the pinned Buf, naming the slot and each
 // rule, and a fault when the comparison cannot be made. A component with no release record, a slot that the last
-// release did not hold, and a contract with the same files as the released one need no Buf. A missing or mismatched
-// buf is a fault, never a skip.
+// release did not hold, and a contract with the same files as the released one need no Buf. A released contract that
+// cannot be read (fileAt) and a missing or mismatched buf are each a fault, never a skip.
 func slotContractFaults(reg *Registry, name, only string) []string {
 	component := reg.Component(name)
 	if component == nil || len(component.Slots) == 0 {
@@ -380,7 +409,7 @@ func slotContractFaults(reg *Registry, name, only string) []string {
 	if err != nil {
 		return []string{fmt.Sprintf("the slot contracts of the component %s cannot be compared with the contracts of its release %s: %v", name, record.Releases[len(record.Releases)-1].Version, err)}
 	}
-	released := func(file string) ([]byte, error) { return gitCommand("show", commit+":./"+file) }
+	released := func(file string) ([]byte, error) { return fileAt(gitCommand, commit, file) }
 	var faults []string
 	var buf *bufRunner
 	defer func() {
@@ -394,7 +423,7 @@ func slotContractFaults(reg *Registry, name, only string) []string {
 			continue
 		}
 		contract := path.Join("components", name, "slots", slot.Name+".proto")
-		if _, err := gitCommand("cat-file", "-e", commit+":./"+contract); err != nil {
+		if _, err := released(contract); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		before, err := contractFiles(contract, released)
