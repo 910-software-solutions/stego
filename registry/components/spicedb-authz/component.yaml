@@ -42,6 +42,10 @@ provides:
   - authz-decision
   - authz-relationships
 
+# The provider of both ports is the authorization runtime, the same for every service (ST-SUP-UC11-R01,
+# ST-SUP-RP06).
+runtime_provider: github.com/910-software-solutions/stego/registry/runtime/authz
+
 slots: []
 
 # The architecture role (ST-SUP-EN09 field Architecture role, ST-SUP-UC01-R05): the layer, the part in a request

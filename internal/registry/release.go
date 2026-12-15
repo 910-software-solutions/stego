@@ -8,17 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	goparser "go/parser"
+	"go/token"
 	"io/fs"
 	"maps"
 	"os"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/bufbuild/protocompile/ast"
 	protoparser "github.com/bufbuild/protocompile/parser"
 	"github.com/bufbuild/protocompile/reporter"
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 
@@ -227,20 +231,22 @@ func contrastValue(key string, field types.ConfigField, i int) any {
 }
 
 // render runs the generator of the component for both contrast declarations and gives the bytes of each file it
-// emits, by its path.
-func render(reg *Registry, component *Component, generator gen.Generator, templates map[string][]byte) ([2]map[string][]byte, error) {
+// emits, by its path, and the wiring of each render.
+func render(reg *Registry, component *Component, generator gen.Generator, templates map[string][]byte) ([2]map[string][]byte, [2]*gen.Wiring, error) {
 	var renders [2]map[string][]byte
+	var wirings [2]*gen.Wiring
 	for i, ctx := range ContrastContexts(reg, component, templates) {
-		files, _, err := generator.Generate(ctx)
+		files, wiring, err := generator.Generate(ctx)
 		if err != nil {
-			return renders, fmt.Errorf("the generator of %s refused the %s contrast declaration: %v", component.Name, [2]string{"first", "second"}[i], err)
+			return renders, wirings, fmt.Errorf("the generator of %s refused the %s contrast declaration: %v", component.Name, [2]string{"first", "second"}[i], err)
 		}
 		renders[i] = map[string][]byte{}
 		for _, file := range files {
 			renders[i][file.Path] = file.Content
 		}
+		wirings[i] = wiring
 	}
-	return renders, nil
+	return renders, wirings, nil
 }
 
 // emittedDigests gives the digest of each file of both renders.
@@ -356,7 +362,7 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 	if len(faults) > 0 {
 		return faults, nil, warnings
 	}
-	renders, err := render(reg, component, generator, templates)
+	renders, wirings, err := render(reg, component, generator, templates)
 	if err != nil {
 		return []string{err.Error()}, nil, warnings
 	}
@@ -366,14 +372,101 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 		}
 	}
 	// A file that is the same for two declarations that differ in everything the component reads is static, and
-	// belongs in the runtime library (ST-SUP-UC01-R06, ST-SUP-SP06).
+	// belongs in the runtime library: in the runtime package of the component's provider when it names one
+	// (ST-SUP-UC01-R06, ST-SUP-UC11-R02, ST-SUP-SP06).
 	for _, file := range slices.Sorted(maps.Keys(renders[0])) {
 		second, both := renders[1][file]
 		if both && fileIsStatic(renders[0][file], second, contrastModules, contrastServices) {
+			if component.RuntimeProvider != "" {
+				faults = append(faults, fmt.Sprintf("the component %s emits the static file %s, which is the same for two declarations that differ in everything it reads; code that is the same for every service belongs in the runtime library, in the component's runtime package %s, and the component emits only what varies", name, file, component.RuntimeProvider))
+				continue
+			}
 			faults = append(faults, fmt.Sprintf("the component %s emits the static file %s, which is the same for two declarations that differ in everything it reads; code that is the same for every service belongs in the runtime library (registry/runtime), and the component emits only what varies", name, file))
 		}
 	}
+	// After a static file, a provider at a runtime library version that an archetype does not pin (ST-SUP-UC11-R04,
+	// in the order of ST-SUP-UC11).
+	faults = append(faults, runtimeVersionFaults(reg, name, renders, wirings)...)
 	return faults, emittedDigests(renders), warnings
+}
+
+// runtimeVersionFaults enforces ST-SUP-UC11-R04 on the renders of a component: the emitted code imports the runtime
+// library only at the version that each archetype of the registry pins. A module requirement of the runtime library
+// at another version, or with no archetype that pins one, is refused, naming both versions; so is a requirement of
+// another STEGO module, and an emitted Go file that imports the runtime library at another major version. Each fault
+// is given once, also when both renders have it.
+func runtimeVersionFaults(reg *Registry, name string, renders [2]map[string][]byte, wirings [2]*gen.Wiring) []string {
+	archetypes := slices.Sorted(maps.Keys(reg.archetypes))
+	seen := map[string]bool{}
+	var faults []string
+	add := func(fault string) {
+		if !seen[fault] {
+			seen[fault] = true
+			faults = append(faults, fault)
+		}
+	}
+	for _, wiring := range wirings {
+		if wiring == nil {
+			continue
+		}
+		for _, required := range slices.Sorted(maps.Keys(wiring.GoModRequires)) {
+			version := wiring.GoModRequires[required]
+			if !IsStegoModule(required) {
+				continue
+			}
+			if required != RuntimeModule {
+				add(fmt.Sprintf("the component %s requires %s %s, a STEGO module that is not the runtime library %s; its emitted code imports only the runtime library, at the version the archetype pins", name, required, version, RuntimeModule))
+				continue
+			}
+			pinned := false
+			for _, archetype := range archetypes {
+				pin := reg.archetypes[archetype].Runtime
+				if pin == nil {
+					continue
+				}
+				pinned = true
+				if pin.Module != required || pin.Version != version {
+					add(fmt.Sprintf("the component %s imports the runtime library %s at %s, but the archetype %s pins %s %s; the emitted code imports the provider at the version the archetype pins", name, required, version, archetype, pin.Module, pin.Version))
+				}
+			}
+			if !pinned {
+				add(fmt.Sprintf("the component %s imports the runtime library %s at %s, but no archetype of the registry pins a version of it; the emitted code imports the provider at the version the archetype pins", name, required, version))
+			}
+		}
+	}
+	for _, files := range renders {
+		for _, file := range slices.Sorted(maps.Keys(files)) {
+			if !strings.HasSuffix(file, ".go") {
+				continue
+			}
+			parsed, err := goparser.ParseFile(token.NewFileSet(), file, files[file], goparser.ImportsOnly)
+			if err != nil {
+				// A file whose imports do not parse is refused by the compiler at apply; here it imports nothing.
+				continue
+			}
+			for _, spec := range parsed.Imports {
+				imported, err := strconv.Unquote(spec.Path.Value)
+				if err != nil || !InModule(imported, RuntimeModule) || imported == RuntimeModule {
+					continue
+				}
+				first, _, _ := strings.Cut(strings.TrimPrefix(imported, RuntimeModule+"/"), "/")
+				if _, major, ok := module.SplitPathVersion(RuntimeModule + "/" + first); !ok || major == "" {
+					continue
+				}
+				pinned := false
+				for _, archetype := range archetypes {
+					if pin := reg.archetypes[archetype].Runtime; pin != nil {
+						pinned = true
+						add(fmt.Sprintf("the component %s emits %s, which imports %s, the runtime library at the major version %s, but the archetype %s pins %s %s; the emitted code imports the provider at the version the archetype pins", name, file, imported, first, archetype, pin.Module, pin.Version))
+					}
+				}
+				if !pinned {
+					add(fmt.Sprintf("the component %s emits %s, which imports %s, the runtime library at the major version %s, but no archetype of the registry pins a version of it; the emitted code imports the provider at the version the archetype pins", name, file, imported, first))
+				}
+			}
+		}
+	}
+	return faults
 }
 
 // CheckAdd is the check of stego registry add (ST-SUP-CMD01, ST-SUP-UC01): the component of the folder name in the
@@ -481,7 +574,7 @@ func CheckReleases(reg *Registry, generators map[string]gen.Generator) error {
 		if index < 0 {
 			return fmt.Errorf("the component %s is at version %s, which its release record does not hold; release it with stego registry release %s --version %s", name, component.Version, name, component.Version)
 		}
-		renders, err := render(reg, component, generator, reg.ComponentTemplates(name))
+		renders, _, err := render(reg, component, generator, reg.ComponentTemplates(name))
 		if err != nil {
 			return fmt.Errorf("the component %s %s: %w", name, component.Version, err)
 		}

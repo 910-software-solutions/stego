@@ -1292,6 +1292,10 @@ func runRegistryInspect(args []string) error {
 	if len(comp.Requires) > 0 {
 		fmt.Printf("Requires:  %s\n", strings.Join(portNames(comp.Requires), ", "))
 	}
+	// The runtime package that holds the provider of the ports the component provides (ST-SUP-UC11-R01).
+	if comp.RuntimeProvider != "" {
+		fmt.Printf("Runtime provider: %s\n", comp.RuntimeProvider)
+	}
 	if len(comp.Slots) > 0 {
 		fmt.Println("Slots:")
 		for _, s := range comp.Slots {

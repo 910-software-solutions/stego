@@ -2,7 +2,13 @@ package registry
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
+
+	"golang.org/x/mod/module"
 
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -134,6 +140,47 @@ type Component struct {
 	// two components of one registry may claim overlapping output namespaces only when each names the other here
 	// (ST-SUP-EN09 field Alternative to, ST-SUP-UC01-R02, ST-SUP-Q247 (a)).
 	AlternativeTo []string `yaml:"alternative_to,omitempty"`
+	// RuntimeProvider is the import path of the package of the runtime library that holds the provider of each port
+	// the component provides, when that provider is the same for every service and the component emits only what
+	// varies with the declaration (ST-SUP-EN09 field Runtime provider, ST-SUP-UC11-R01).
+	RuntimeProvider string `yaml:"runtime_provider,omitempty"`
+}
+
+// checkRuntimeProvider enforces ST-SUP-UC11-R01 at load: the runtime provider of a component is an importable package
+// of the runtime library, not its root and not an internal package, of a component that provides a port; and when
+// the common registry holds the runtime library, its folder holds that package. The runtime-h1 check keeps that
+// folder the same as the version the archetypes pin.
+func checkRuntimeProvider(component *Component, runtimeFolder string) error {
+	provider := component.RuntimeProvider
+	if provider == "" {
+		return nil
+	}
+	if err := module.CheckImportPath(provider); err != nil {
+		return fmt.Errorf("the runtime provider %q of the component %s is not an import path: %w", provider, component.Name, err)
+	}
+	relative, ok := strings.CutPrefix(provider, RuntimeModule+"/")
+	if !ok {
+		return fmt.Errorf("the runtime provider %q of the component %s is not a package of the runtime library %s", provider, component.Name, RuntimeModule)
+	}
+	if slices.Contains(strings.Split(relative, "/"), "internal") {
+		return fmt.Errorf("the runtime provider %q of the component %s is an internal package of the runtime library, which a service cannot import", provider, component.Name)
+	}
+	if len(component.Provides) == 0 {
+		return fmt.Errorf("the component %s names the runtime provider %s and provides no port; a runtime provider holds the provider of the ports the component provides", component.Name, provider)
+	}
+	if runtimeFolder == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(runtimeFolder, filepath.FromSlash(relative)))
+	if err != nil {
+		return fmt.Errorf("the runtime provider %s of the component %s is not a package of the runtime library in the registry: %w", provider, component.Name, err)
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go") {
+			return nil
+		}
+	}
+	return fmt.Errorf("the runtime provider %s of the component %s is not a package of the runtime library in the registry: its folder holds no Go file", provider, component.Name)
 }
 
 // ArchitectureRole is where a component sits in a service: its layer, its flow part, and the side of each port it

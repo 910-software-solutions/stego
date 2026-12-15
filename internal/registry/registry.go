@@ -181,6 +181,7 @@ func LoadSources(sources ...Source) (*Registry, error) {
 		}
 		r.archetypes[name] = item
 	}
+	runtimeFolder := r.RuntimeFolder()
 	for _, name := range r.childDirectories("components") {
 		file := path.Join("components", name, componentFile)
 		data, err := r.ReadFile(file)
@@ -201,6 +202,9 @@ func LoadSources(sources ...Source) (*Registry, error) {
 			return nil, err
 		}
 		if err := checkAuthorSupplied(name, item.Config, ""); err != nil {
+			return nil, fmt.Errorf("%s: %w", file, err)
+		}
+		if err := checkRuntimeProvider(item, runtimeFolder); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
 		r.components[name] = item

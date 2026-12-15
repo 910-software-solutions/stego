@@ -175,6 +175,153 @@ func fixtureComponent(name, namespace string) string {
 		"\nconfig:\n  greeting:\n    type: string\nrequires: []\nprovides: [" + name + "-port]\nslots: []\n"
 }
 
+// runtimeFixture is a registry folder with the runtime library folder and its package authz, the archetype svc-arch
+// that pins the runtime library at v0.1.0, and the components of files.
+func runtimeFixture(t *testing.T, files map[string]string) *Registry {
+	t.Helper()
+	all := map[string]string{
+		"common/types.proto":                 "syntax = \"proto3\";\n\npackage stego.common;\n",
+		"runtime/go.mod":                     "module " + RuntimeModule + "\n\ngo 1.26\n",
+		"runtime/authz/authz.go":             "package authz\n",
+		"runtime/internal/wall/wall.go":      "package wall\n",
+		"runtime/empty/doc_test.go":          "package empty\n",
+		"archetypes/svc-arch/archetype.yaml": "kind: archetype\nruntime: {module: " + RuntimeModule + ", version: v0.1.0, sum: 'h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}\nname: svc-arch\nlanguage: go\nversion: 1.0.0\ncomponents: []\n",
+	}
+	maps.Copy(all, files)
+	reg, err := Load(writeRegistryFolder(t, all))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+// providerComponent is fixtureComponent with the runtime provider provider.
+func providerComponent(name, namespace, provider string) string {
+	return fixtureComponent(name, namespace) + "runtime_provider: " + provider + "\n"
+}
+
+// The unit tests of the runtime provider checks (ST-SUP-UC11-R01, R02, R04) for the cases that the system tests of
+// their test records in cmd/stego/registry_authoring_test.go do not reach: each refusal of a runtime provider at
+// load, and a requirement of another STEGO module or an import of another major version of the runtime library.
+func TestRuntimeProvider(t *testing.T) {
+	t.Run("A component names the runtime package of its provider, and the registry refuses one that is not a package of the runtime library", func(t *testing.T) {
+		reg := runtimeFixture(t, map[string]string{"components/authz-b/component.yaml": providerComponent("authz-b", "internal/authz", RuntimeModule+"/authz")})
+		if got := reg.Component("authz-b").RuntimeProvider; got != RuntimeModule+"/authz" {
+			t.Fatalf("the runtime provider of authz-b is %q, want %s/authz", got, RuntimeModule)
+		}
+		for _, refused := range []struct {
+			name, component string
+			words           []string
+		}{
+			{"another module", providerComponent("authz-b", "internal/authz", "example.com/runtime/authz"), []string{"authz-b", "not a package of the runtime library"}},
+			{"the module root", providerComponent("authz-b", "internal/authz", RuntimeModule), []string{"authz-b", "not a package of the runtime library"}},
+			{"an internal package", providerComponent("authz-b", "internal/authz", RuntimeModule+"/internal/wall"), []string{"authz-b", "internal package"}},
+			{"no such package", providerComponent("authz-b", "internal/authz", RuntimeModule+"/spicedb"), []string{"authz-b", RuntimeModule + "/spicedb", "not a package of the runtime library in the registry"}},
+			{"a folder with only tests", providerComponent("authz-b", "internal/authz", RuntimeModule+"/empty"), []string{"authz-b", "holds no Go file"}},
+			{"no provided port", strings.NewReplacer("provides: [authz-b-port]", "provides: []", "  ports:\n    authz-b-port: inbound\n", "  ports: {}\n").Replace(providerComponent("authz-b", "internal/authz", RuntimeModule+"/authz")), []string{"authz-b", "provides no port"}},
+		} {
+			folder := writeRegistryFolder(t, map[string]string{
+				"common/types.proto":                "syntax = \"proto3\";\n\npackage stego.common;\n",
+				"runtime/go.mod":                    "module " + RuntimeModule + "\n\ngo 1.26\n",
+				"runtime/authz/authz.go":            "package authz\n",
+				"runtime/internal/wall/wall.go":     "package wall\n",
+				"runtime/empty/doc_test.go":         "package empty\n",
+				"components/authz-b/component.yaml": refused.component,
+			})
+			_, err := Load(folder)
+			if err == nil {
+				t.Errorf("%s: the registry loads", refused.name)
+				continue
+			}
+			for _, word := range refused.words {
+				if !strings.Contains(err.Error(), word) {
+					t.Errorf("%s: the refusal does not name %q: %v", refused.name, word, err)
+				}
+			}
+		}
+	})
+}
+
+func TestRuntimeProviderRefusals(t *testing.T) {
+	t.Run("A static file of a component with a runtime provider is refused, naming the file and the runtime package", func(t *testing.T) {
+		reg := runtimeFixture(t, map[string]string{"components/authz-copy/component.yaml": providerComponent("authz-copy", "internal/authz", RuntimeModule+"/authz")})
+		generators := map[string]gen.Generator{"authz-copy": fixtureGenerator{files: map[string]func(gen.Context) string{
+			"provider.go": func(gen.Context) string { return "package authz\n\nfunc Check() bool { return true }\n" },
+			"greeting.go": func(ctx gen.Context) string {
+				return fmt.Sprintf("package %s\n\nconst Greeting = %q\n", ctx.ServiceName, ctx.ComponentConfig["greeting"])
+			},
+		}}}
+		record, _, err := CheckAdd(reg, "authz-copy", generators)
+		var refused *AuthoringError
+		if record != nil || !errors.As(err, &refused) {
+			t.Fatalf("authz-copy: record %v, error %v; want a refusal", record, err)
+		}
+		if len(refused.Faults) != 1 {
+			t.Fatalf("authz-copy: %d faults, want the one static file:\n%s", len(refused.Faults), strings.Join(refused.Faults, "\n"))
+		}
+		for _, word := range []string{"authz-copy", "internal/authz/provider.go", "runtime package " + RuntimeModule + "/authz"} {
+			if !strings.Contains(refused.Faults[0], word) {
+				t.Errorf("the refusal of authz-copy does not name %q: %s", word, refused.Faults[0])
+			}
+		}
+	})
+	greeting := func(imported string) func(gen.Context) string {
+		return func(ctx gen.Context) string {
+			return fmt.Sprintf("package %s\n\nimport _ %q\n\nconst Greeting = %q\n", ctx.ServiceName, imported, ctx.ComponentConfig["greeting"])
+		}
+	}
+	t.Run("A component that imports the provider at another runtime library version is refused, naming both versions", func(t *testing.T) {
+		reg := runtimeFixture(t, map[string]string{"components/authz-b/component.yaml": providerComponent("authz-b", "internal/authz", RuntimeModule+"/authz")})
+		for _, c := range []struct {
+			name      string
+			generator gen.Generator
+			words     []string
+		}{
+			{"a module requirement at another version", requiringGenerator{fixtureGenerator{files: map[string]func(gen.Context) string{"authz.go": greeting(RuntimeModule + "/authz")}}, map[string]string{RuntimeModule: "v0.2.0"}},
+				[]string{"authz-b", "at v0.2.0", "svc-arch pins " + RuntimeModule + " v0.1.0"}},
+			{"an import of another major version", fixtureGenerator{files: map[string]func(gen.Context) string{"authz.go": greeting(RuntimeModule + "/v2/authz")}},
+				[]string{"authz-b", "internal/authz/authz.go", RuntimeModule + "/v2/authz", "major version v2", "svc-arch pins " + RuntimeModule + " v0.1.0"}},
+			{"a requirement of another STEGO module", requiringGenerator{fixtureGenerator{files: map[string]func(gen.Context) string{"authz.go": greeting(RuntimeModule + "/authz")}}, map[string]string{"github.com/910-software-solutions/stego": "v1.0.0"}},
+				[]string{"authz-b", "github.com/910-software-solutions/stego v1.0.0", "not the runtime library"}},
+		} {
+			record, _, err := CheckAdd(reg, "authz-b", map[string]gen.Generator{"authz-b": c.generator})
+			var refused *AuthoringError
+			if record != nil || !errors.As(err, &refused) {
+				t.Errorf("%s: record %v, error %v; want a refusal", c.name, record, err)
+				continue
+			}
+			if len(refused.Faults) != 1 {
+				t.Errorf("%s: %d faults, want one:\n%s", c.name, len(refused.Faults), strings.Join(refused.Faults, "\n"))
+			}
+			for _, word := range c.words {
+				if !strings.Contains(strings.Join(refused.Faults, "\n"), word) {
+					t.Errorf("%s: the refusal does not name %q:\n%s", c.name, word, strings.Join(refused.Faults, "\n"))
+				}
+			}
+		}
+		// The provider imported at the pinned version, with or without a requirement of it, is accepted.
+		for _, accepted := range []gen.Generator{
+			fixtureGenerator{files: map[string]func(gen.Context) string{"authz.go": greeting(RuntimeModule + "/authz")}},
+			requiringGenerator{fixtureGenerator{files: map[string]func(gen.Context) string{"authz.go": greeting(RuntimeModule + "/authz")}}, map[string]string{RuntimeModule: "v0.1.0"}},
+		} {
+			if record, _, err := CheckAdd(reg, "authz-b", map[string]gen.Generator{"authz-b": accepted}); err != nil || record == nil {
+				t.Errorf("authz-b at the pinned version: record %v, error %v; want it accepted", record, err)
+			}
+		}
+	})
+}
+
+// requiringGenerator renders as its fixtureGenerator does and requires the modules of requires.
+type requiringGenerator struct {
+	fixtureGenerator
+	requires map[string]string
+}
+
+func (g requiringGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
+	files, _, err := g.fixtureGenerator.Generate(ctx)
+	return files, &gen.Wiring{GoModRequires: maps.Clone(g.requires)}, err
+}
+
 func TestComponentEmitsNoStaticFile(t *testing.T) {
 	t.Run("ST-SUP-INV12-T A component that emits a file that is the same for two contrasting declarations is refused, and one whose every file varies is accepted", func(t *testing.T) {
 		folder := writeRegistryFolder(t, map[string]string{

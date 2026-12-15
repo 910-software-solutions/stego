@@ -23,7 +23,7 @@ import (
 // holds no part of this file.
 
 // fixtureComponents are the names of the fixture components whose generator the test build holds.
-var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a", "beta-x", "st\u00f6re-a"}
+var fixtureComponents = []string{"store-a", "auth-a", "api-a", "new-a", "new-b", "static-gen", "bypass-a", "plain-a", "beta-x", "st\u00f6re-a", "authz-copy", "authz-b"}
 
 // opaqueComponent is the fixture component whose generator does not declare what it reads, as no product generator
 // does yet: add and release warn that its reads were not checked (sec-78 F3).
@@ -97,6 +97,7 @@ func (g *templateGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, 
 		}
 	}
 	var files []gen.File
+	wiring := &gen.Wiring{GoModRequires: map[string]string{}}
 	for _, name := range slices.Sorted(maps.Keys(ctx.Templates)) {
 		parsed, err := template.New(name).Funcs(templateFunctions(ctx)).Option("missingkey=error").Parse(string(ctx.Templates[name]))
 		if err != nil {
@@ -107,10 +108,25 @@ func (g *templateGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, 
 			return nil, nil, err
 		}
 		target := strings.TrimSuffix(strings.TrimPrefix(name, "templates/"), ".tmpl")
+		if path.Base(target) == requirementsFile {
+			for _, line := range strings.Split(strings.TrimSpace(output.String()), "\n") {
+				required, version, found := strings.Cut(strings.TrimSpace(line), " ")
+				if !found {
+					return nil, nil, fmt.Errorf("%s: the line %q is not a module path and a version", name, line)
+				}
+				wiring.GoModRequires[required] = strings.TrimSpace(version)
+			}
+			continue
+		}
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, target), Content: output.Bytes()})
 	}
-	return files, &gen.Wiring{}, nil
+	return files, wiring, nil
 }
+
+// requirementsFile is the name of a rendered template that the template generator does not emit: each of its lines
+// is a module path and a version that the component's code requires (gen.Wiring GoModRequires), as a product
+// generator states them. The fixture authz-b requires the runtime library with it (ST-SUP-UC11-R04-T01).
+const requirementsFile = "go.mod.require"
 
 // Reads gives each setting, port and slot that the templates name in a call of setting, port or slot with a string
 // literal, from their parse trees, without rendering them (gen.ReadsDeclarer).

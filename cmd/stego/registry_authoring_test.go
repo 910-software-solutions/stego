@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/mod/modfile"
 
 	"github.com/910-software-solutions/stego/internal/registry"
 )
@@ -648,4 +651,195 @@ func TestShippedComponentsRender(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The runtime provider fixtures of ST-SUP-TD01: the port authz-decision with its conformance suite, and the
+// components authz-copy and authz-b, which provide it and name the runtime package that holds its provider.
+const authzProvider = registry.RuntimeModule + "/authz"
+
+// authzComponent is the declaration of a fixture component that provides authz-decision, reads its setting enabled
+// and names the runtime package of the provider.
+func authzComponent(name, namespace string) string {
+	return newAComponent(name, namespace, map[string]string{
+		"requires":     "requires: []",
+		"provides":     "provides: [authz-decision]",
+		"architecture": "architecture:\n  layer: authentication\n  flow: Decides whether the caller may act.\n  ports:\n    authz-decision: inbound",
+	}) + "runtime_provider: " + authzProvider + "\n"
+}
+
+// authzTemplate is template data that varies with the declaration and imports the provider from the runtime library.
+const authzTemplate = "package {{service}}\n\nimport _ \"" + authzProvider + "\"\n\n// Decisions of {{entity}}; enabled: {{setting \"enabled\"}}.\nconst Module = \"{{module}}\"\n"
+
+// putAuthz writes the port authz-decision and the folder of an authz fixture component with its template data.
+func (f *authoringFixture) putAuthz(t *testing.T, name, namespace string, templates map[string]string) {
+	t.Helper()
+	files := map[string]string{
+		"ports/authz-decision/port.yaml": "kind: port\nname: authz-decision\nundertakes: Decides whether a caller may act on a resource.\n" +
+			"fields:\n  - name: decision\n    meaning: Whether the caller may act.\nconformance: conformance/authz-decision\n",
+		"conformance/authz-decision/suite.yaml":  "kind: suite\nport: authz-decision\n",
+		"components/" + name + "/component.yaml": authzComponent(name, namespace),
+	}
+	for file, data := range templates {
+		files["components/"+name+"/templates/"+file] = data
+	}
+	f.putFiles(t, files)
+}
+
+func TestRegistryRuntimeProvider(t *testing.T) {
+	t.Run("ST-SUP-UC11-R01-T01 A component with a runtime provider names the runtime package that holds it", func(t *testing.T) {
+		shipped := shippedRegistryCopy(t)
+		f := &authoringFixture{cache: filepath.Join(t.TempDir(), "cache"), marker: filepath.Join(t.TempDir(), "marker")}
+		inspect := f.runAuthoring(t, t.TempDir(), []string{"STEGO_REGISTRY=" + shipped}, "registry", "inspect", "spicedb-authz").accepted(t)
+		if !strings.Contains(inspect, "Runtime provider: "+authzProvider+"\n") {
+			t.Fatalf("inspect does not name the runtime package %s of the provider of authz-decision:\n%s", authzProvider, inspect)
+		}
+		reg, err := registry.LoadDirectories(shipped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		folder := reg.RuntimeFolder()
+		if folder == "" {
+			t.Fatal("the shipped registry holds no runtime library")
+		}
+		// The runtime folder is the version each archetype pins: its module sum is the pinned sum.
+		archetypes := reg.Archetypes()
+		if len(archetypes) == 0 {
+			t.Fatal("the shipped registry holds no archetype")
+		}
+		for name, archetype := range archetypes {
+			sum, err := registry.RuntimeSum(folder, archetype.Runtime.Module, archetype.Runtime.Version, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum != archetype.Runtime.Sum {
+				t.Fatalf("the runtime folder has the sum %s at %s, but the archetype %s pins %s", sum, archetype.Runtime.Version, name, archetype.Runtime.Sum)
+			}
+		}
+		// The packages of the runtime library at that version include the provider's package.
+		packages := map[string]bool{}
+		err = filepath.WalkDir(folder, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+				relative, err := filepath.Rel(folder, filepath.Dir(name))
+				if err != nil {
+					return err
+				}
+				packages[registry.RuntimeModule+"/"+filepath.ToSlash(relative)] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !packages[authzProvider] {
+			t.Fatalf("the runtime library at the pinned version has no package %s; it has %v", authzProvider, slices.Sorted(maps.Keys(packages)))
+		}
+	})
+	t.Run("ST-SUP-UC11-R01-T02 A component with a runtime provider emits only files that vary with the declaration", func(t *testing.T) {
+		shipped := shippedRegistryCopy(t)
+		f := &authoringFixture{root: shipped, cache: filepath.Join(t.TempDir(), "cache"), marker: filepath.Join(t.TempDir(), "marker")}
+		// stego registry add renders spicedb-authz for both declarations of ST-SUP-TD04 and refuses each file that is
+		// the same in both after the module path and the package name are normalised.
+		output := f.addComponent(t, "spicedb-authz").accepted(t)
+		if !strings.Contains(output, "Accepted the component spicedb-authz") {
+			t.Fatalf("add does not accept spicedb-authz:\n%s", output)
+		}
+		reg, err := registry.LoadDirectories(shipped)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := reg.ReleaseRecordOf("spicedb-authz")
+		if err != nil || record == nil || len(record.Releases) != 1 {
+			t.Fatalf("the release record of spicedb-authz: %+v, %v", record, err)
+		}
+		emitted := record.Releases[0].Emitted
+		files := 0
+		for key, digest := range emitted {
+			name, isFirst := strings.CutPrefix(key, "first:")
+			if !isFirst {
+				continue
+			}
+			files++
+			if second, both := emitted["second:"+name]; both && second == digest {
+				t.Errorf("spicedb-authz emits %s with the same bytes for both declarations", name)
+			}
+		}
+		if files == 0 {
+			t.Fatal("spicedb-authz emits no file, so nothing was compared")
+		}
+	})
+	t.Run("ST-SUP-UC11-R02-T01 A static file is refused, naming the file and the runtime package it belongs in", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putAuthz(t, "authz-copy", "internal/authzcopy", map[string]string{
+			"decide.go.tmpl":   authzTemplate,
+			"provider.go.tmpl": "package authz\n\n// Allowed is the provider, the same for every service.\nfunc Allowed() bool { return true }\n",
+		})
+		f.refusedUnchanged(t, false, []string{"internal/authzcopy/decide.go"}, func() composeRun { return f.addComponent(t, "authz-copy") },
+			"authz-copy", "internal/authzcopy/provider.go", "static file", "runtime package "+authzProvider)
+	})
+	t.Run("ST-SUP-UC11-R04-T01 A component that imports the provider at another runtime library version is refused, naming both versions", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putAuthz(t, "authz-b", "internal/authzb", map[string]string{
+			"decide.go.tmpl":      authzTemplate,
+			"go.mod.require.tmpl": registry.RuntimeModule + " v0.2.0\n",
+		})
+		f.refusedUnchanged(t, false, nil, func() composeRun { return f.addComponent(t, "authz-b") },
+			"authz-b", "the runtime library "+registry.RuntimeModule+" at v0.2.0", "svc-arch pins "+registry.RuntimeModule+" v0.1.0")
+	})
+	t.Run("ST-SUP-UC11-R04-T02 The emitted code requires the runtime library at the pinned version", func(t *testing.T) {
+		f := newAuthoringFixture(t)
+		f.putAuthz(t, "authz-b", "internal/authzb", map[string]string{"decide.go.tmpl": authzTemplate})
+		f.addComponent(t, "authz-b").accepted(t)
+		archetype := filepath.Join(f.root, "archetypes", "svc-arch", "archetype.yaml")
+		data, err := os.ReadFile(archetype)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The declaration of svc-arch holds authz-b. Its default concerns tenancy and audit-log are left out: in the
+		// test build their names select the product generators, which need a full service with a database.
+		withAuthz := strings.Replace(string(data), "  - tenancy\n  - audit-log\n", "  - authz-b\n", 1)
+		if withAuthz == string(data) {
+			t.Fatal("svc-arch does not list tenancy and audit-log")
+		}
+		// apply reads the standing of its pins from the lifecycle folder at the head of the registry, which holds no
+		// advisory.
+		commit := commitRegistry(t, f.root, map[string]string{"archetypes/svc-arch/archetype.yaml": withAuthz, "lifecycle/README.md": "The lifecycle advisories of the registry.\n"})
+		project := registryProject(t, "", "", pinned(f.root, commit))
+		putFile(t, project, "service.yaml", "kind: service\nname: project\narchetype: svc-arch\nlanguage: go\n"+
+			"overrides:\n  store-a:\n    enabled: true\n  auth-a:\n    enabled: true\n  api-a:\n    enabled: true\n  authz-b:\n    enabled: true\n")
+		f.runAuthoring(t, project, []string{"STEGO_MODULE=example.com/project", "STEGO_GO_VERSION=1.26.12"}, "apply").accepted(t)
+		// apply wrote the file of authz-b, which imports the provider from the runtime library.
+		var emitted []string
+		err = filepath.WalkDir(project, func(name string, entry fs.DirEntry, err error) error {
+			if err == nil && !entry.IsDir() && strings.HasSuffix(filepath.ToSlash(name), "/internal/authzb/decide.go") {
+				emitted = append(emitted, name)
+			}
+			return err
+		})
+		if err != nil || len(emitted) != 1 {
+			t.Fatalf("apply wrote %v of authz-b, want one decide.go: %v", emitted, err)
+		}
+		if decide, err := os.ReadFile(emitted[0]); err != nil || !strings.Contains(string(decide), authzProvider) {
+			t.Fatalf("%s does not import %s: %v\n%s", emitted[0], authzProvider, err, decide)
+		}
+		modData, err := os.ReadFile(filepath.Join(project, "go.mod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod, err := modfile.Parse("go.mod", modData, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var versions []string
+		for _, require := range mod.Require {
+			if require.Mod.Path == registry.RuntimeModule {
+				versions = append(versions, require.Mod.Version)
+			}
+		}
+		if !slices.Equal(versions, []string{"v0.1.0"}) {
+			t.Fatalf("go.mod requires the runtime library at %v, want exactly v0.1.0, the version svc-arch pins:\n%s", versions, modData)
+		}
+	})
 }
