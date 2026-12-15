@@ -30,11 +30,18 @@ import (
 // (ST-STD-LOCAL-R04). They reach the server through pgx's database/sql driver (ST-STD-RUNTIME-R06). Each test
 // makes a database of its own, owned by the owner role, applies the DDL text there as the owner, and drops the
 // database at the end.
+//
+// The roles are cluster-wide. Each run of the package gives them a random suffix of its own, so that two runs on
+// one server do not share them, makes them once, and drops them in TestMain after the tests and their databases.
+
+var (
+	roleSuffix  = randomSuffix()
+	ownerRole   = "stego_audit_owner_" + roleSuffix
+	runtimeRole = "stego_audit_runtime_" + roleSuffix
+	otherRole   = "stego_audit_other_" + roleSuffix
+)
 
 const (
-	ownerRole     = "stego_audit_owner"
-	runtimeRole   = "stego_audit_runtime"
-	otherRole     = "stego_audit_other"
 	rolePassword  = "stego-audit-test"
 	outboxStandIn = "test_outbox"
 	leaseName     = "controller"
@@ -43,10 +50,51 @@ const (
 	testRetention = 12
 )
 
-// TestMain gives the PostgreSQL tests of the package their local server (ST-STD-LOCAL-R04).
-func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
+// TestMain gives the PostgreSQL tests of the package their local server (ST-STD-LOCAL-R04), and then drops the
+// roles of the run.
+func TestMain(m *testing.M) {
+	code := pgtest.Main(m)
+	dropRoles()
+	os.Exit(code)
+}
 
-var rolesOnce sync.Once
+var (
+	rolesOnce sync.Once
+	rolesDSN  string   // the server on which rolesOnce made the roles
+	rolesMade []string // the roles that rolesOnce made
+)
+
+// randomSuffix gives 12 random hexadecimal digits, as the names of the per-test databases have.
+func randomSuffix() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// dropRoles drops the roles that rolesOnce made. It runs after pgtest.Main, so after each test dropped its
+// database. When the server is the container of pgtest, Main removed it with the roles, and nothing is left to do.
+// Each drop gets 30 seconds, and a drop that fails is logged: the cleanup alone never fails the run.
+func dropRoles() {
+	if len(rolesMade) == 0 || os.Getenv(pgtest.DSNVariable) == "" {
+		return
+	}
+	base, err := pgx.ParseConfig(rolesDSN)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pgtest: cleanup failed: drop the roles %s: %v\n", strings.Join(rolesMade, ", "), err)
+		return
+	}
+	admin := stdlib.OpenDB(*base)
+	defer admin.Close()
+	for _, role := range rolesMade {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if _, err := admin.ExecContext(ctx, "DROP ROLE IF EXISTS "+role); err != nil {
+			fmt.Fprintf(os.Stderr, "pgtest: cleanup failed: drop the role %s: %v\n", role, err)
+		}
+		cancel()
+	}
+}
 
 type pgFixture struct {
 	t       *testing.T
@@ -76,28 +124,38 @@ func newPG(t *testing.T, opts ...fixtureOption) *pgFixture {
 	admin := stdlib.OpenDB(*base)
 	t.Cleanup(func() { admin.Close() })
 	rolesOnce.Do(func() {
+		rolesDSN = dsn
 		for _, role := range []string{ownerRole, runtimeRole, otherRole} {
-			_, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, rolePassword))
-			var pgErr *pgconn.PgError
-			if err != nil && !(errors.As(err, &pgErr) && pgErr.Code == "42710") {
+			if _, err := admin.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", role, rolePassword)); err != nil {
 				t.Fatalf("create the role %s: %v", role, err)
+			}
+			rolesMade = append(rolesMade, role)
+			// A role with CREATEROLE but not SUPERUSER gets only ADMIN on a role that it makes (PostgreSQL 16 and
+			// later). CREATE DATABASE ... OWNER needs SET on the owner role, and DROP DATABASE ... WITH (FORCE)
+			// needs the privileges of the owner and of each role with a session on the database, so the admin
+			// takes both on each role. DROP ROLE removes the grant. For a superuser the grant changes nothing.
+			if _, err := admin.ExecContext(ctx, "GRANT "+role+" TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"); err != nil {
+				t.Fatalf("grant the role %s to the admin: %v", role, err)
 			}
 		}
 	})
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		t.Fatal(err)
-	}
-	f := &pgFixture{t: t, ctx: ctx, cfg: base, db: "audit_" + hex.EncodeToString(suffix[:]), outbox: &standInOutbox{}, trace: &statementTrace{}}
+	f := &pgFixture{t: t, ctx: ctx, cfg: base, db: "audit_" + randomSuffix(), outbox: &standInOutbox{}, trace: &statementTrace{}}
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+f.db+" OWNER "+ownerRole); err != nil {
 		t.Fatalf("create the database: %v", err)
 	}
 	// The drop gets 30 seconds of its own, and a drop that fails is logged: the cleanup alone never fails the test.
+	// An admin that is not a superuser cannot terminate an autovacuum worker, so FORCE fails while one runs on the
+	// database; the drop without FORCE then cancels the worker itself.
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+f.db+" WITH (FORCE)"); err != nil {
-			t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
+			} else if _, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+f.db); err != nil {
+				t.Logf("pgtest: cleanup failed: drop the database %s: %v", f.db, err)
+			}
 		}
 	})
 	f.owner = f.open(ownerRole, nil)

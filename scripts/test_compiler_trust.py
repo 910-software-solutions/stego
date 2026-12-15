@@ -220,6 +220,80 @@ class QualificationAsAProcess(unittest.TestCase):
             self.api(world)[self.prefix(world) + "releases/tags/" + world.tag]["immutable"] = False
             self.refused(world, "Select a published immutable release for the exact source commit", "--verify-release")
 
+    def recorded(self):
+        # A published release and the qualification record that a verification run wrote into its result folder.
+        world = self.world(published=True)
+        status, log, folder = self.qualify(world, "--verify-release")
+        self.assertEqual(status, 0, log)
+        return world, folder, (folder / "qualification.json").read_bytes()
+
+    def verify_again(self, world, folder):
+        world.save()
+        done = subprocess.run([sys.executable, "-B", str(SCRIPTS / "qualify-compiler-release.py"), "--verify-release",
+                               "--revision", world.commit, "--output", str(folder), "--gh", str(world.gh)],
+                              cwd=world.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(world.root)})
+        return done.returncode, done.stdout.decode()
+
+    def refused_again(self, world, folder, record, message, verified=None):
+        status, log = self.verify_again(world, folder)
+        self.assertNotEqual(status, 0, log)
+        self.assertIn(message, log)
+        if verified is None:
+            self.assertFalse((folder / "verified-release.json").exists(), log)
+        else:
+            self.assertEqual((folder / "verified-release.json").read_bytes(), verified)
+        if record is not None:
+            self.assertEqual((folder / "qualification.json").read_bytes(), record)
+        self.assertEqual(list(world.root.glob(".stego-*")), [])
+
+    def test_a_qualified_release_is_verified_against_its_record(self):
+        with self.subTest("ST-DIS-PO04-T After a release is qualified, verification reads its qualification record and checks the tag, each asset digest and the notes"):
+            # The next run for the commit reads the record in the result folder, and records the verified release.
+            world, folder, record = self.recorded()
+            status, log = self.verify_again(world, folder)
+            self.assertEqual(status, 0, log)
+            verified = json.loads((folder / "verified-release.json").read_text())
+            self.assertEqual(verified["qualification_record"], "sha256:" + hashlib.sha256(record).hexdigest())
+            self.assertEqual(verified["release"]["tag_name"], world.tag)
+            self.assertEqual((folder / "qualification.json").read_bytes(), record)
+            # A second verified release record is never written over the first.
+            self.refused_again(world, folder, record, "already holds a verified release record",
+                               (folder / "verified-release.json").read_bytes())
+
+            # The tag at another commit.
+            world, folder, record = self.recorded()
+            self.api(world)[self.prefix(world) + "git/matching-refs/tags/" + world.tag] = [
+                {"ref": "refs/tags/" + world.tag, "object": {"type": "commit", "sha": "b" * 40}}]
+            self.refused_again(world, folder, record, "The tag " + world.tag + " does not point at " + world.commit)
+
+            # One asset whose digest differs from the record. The release is unchanged, so only the record can
+            # make this run fail.
+            world, folder, record = self.recorded()
+            changed = json.loads(record)
+            changed["release"]["assets"]["SHA256SUMS"] = "sha256:" + "0" * 64
+            (folder / "qualification.json").write_text(json.dumps(changed, indent=2) + "\n")
+            self.refused_again(world, folder, None, "The asset SHA256SUMS of " + world.tag)
+            # The same check without the record passes: the record is what verification compares with.
+            status, log, _ = self.qualify(world, "--verify-release")
+            self.assertEqual(status, 0, log)
+
+            # Release notes that do not hold the compiler digest.
+            world, folder, record = self.recorded()
+            release = self.api(world)[self.prefix(world) + "releases/tags/" + world.tag]
+            release["body"] = release["body"].replace(publishing.sha256(world.binary), "")
+            self.refused_again(world, folder, record, "The release notes of " + world.tag
+                               + " do not hold the compiler digest")
+
+            # No qualification record in the folder, and a record that a prepare run wrote, which names no assets.
+            world, folder, record = self.recorded()
+            (folder / "qualification.json").unlink()
+            self.refused_again(world, folder, None, "The result folder holds no qualification record")
+            prepared = json.loads(record)
+            prepared.update(mode="prepare", release=None)
+            (folder / "qualification.json").write_text(json.dumps(prepared))
+            self.refused_again(world, folder, None, "The qualification record names no published release")
+
     def test_qualify_flow(self):
         with self.subTest("ST-DIS-UC08-FL-T A release is qualified at exactly its commit, verified as a consumer installs it, and each refused path fails"):
             world = self.world()

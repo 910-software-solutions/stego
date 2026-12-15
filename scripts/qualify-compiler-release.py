@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -281,7 +282,12 @@ def qualify(revision, output, gh, verify_release=False):
     if not gh.is_absolute() or not gh.is_file() or not os.access(gh, os.X_OK):
         raise CheckError("Select an installed GitHub CLI by its absolute path")
     output = output.absolute()
-    if output.exists() or output.is_symlink() or not output.parent.is_dir():
+    recorded = None
+    if verify_release and output.is_dir() and not output.is_symlink():
+        # A result folder of an earlier run for the commit: verification reads its qualification record and checks
+        # the published release against it (ST-DIS-PO04). It writes the verified release beside the record.
+        recorded = qualification_record(output, revision)
+    elif output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise CheckError("The result directory must be new and its parent must exist")
     # The checks run on main proves the commit: checks.yml runs on push for main only, not for a tag.
     branches = list(CHECKS_BRANCHES)
@@ -292,9 +298,14 @@ def qualify(revision, output, gh, verify_release=False):
         checks = select_run(runs, CHECKS_WORKFLOW, branches, "compiler checks")
         release = None
         if verify_release:
+            if recorded is not None:
+                verify_against_record(gh, revision, stage, recorded)
             # A published release names its signed artifact run in its
             # signatures. Another successful run at the commit is not it.
             release = verify_published_release(gh, revision, stage)
+            if recorded is not None and release["signing_run"] != recorded["release"]["signing_run"]:
+                raise CheckError("The signatures of compiler-" + revision + " name another signed artifact run"
+                                 " than the qualification record")
             signer = release["signing_run"]
             artifact = select_run(runs, ARTIFACT_WORKFLOW, CHECKS_BRANCHES,
                                   "signed artifact", signer["id"])
@@ -340,9 +351,89 @@ def qualify(revision, output, gh, verify_release=False):
             "release": release,
             "downloaded_compiler_executed": False,
         }
+        if recorded is not None:
+            result["qualification_record"] = recorded["sha256"]
+            # The record of an earlier run stays as it is; a second verified release record is never replaced.
+            with (output / VERIFIED_RELEASE).open("x") as stream:
+                stream.write(json.dumps(result, indent=2) + "\n")
+            return result
         output.mkdir(mode=0o700)
         (output / "qualification.json").write_text(json.dumps(result, indent=2) + "\n")
         return result
+
+
+QUALIFICATION_RECORD = "qualification.json"
+VERIFIED_RELEASE = "verified-release.json"
+RECORD_LIMIT = 1 << 20
+
+
+def qualification_record(folder, revision):
+    """Read the qualification record that an earlier run for the commit wrote into the result folder."""
+    path = folder / QUALIFICATION_RECORD
+    if path.is_symlink() or not path.is_file():
+        raise CheckError("The result folder holds no qualification record " + QUALIFICATION_RECORD
+                         + "; verification needs the record of the qualified release")
+    if (folder / VERIFIED_RELEASE).exists() or (folder / VERIFIED_RELEASE).is_symlink():
+        raise CheckError("The result folder already holds a verified release record " + VERIFIED_RELEASE)
+    data = path.read_bytes()
+    if len(data) > RECORD_LIMIT:
+        raise CheckError("The qualification record is too large")
+    try:
+        record = json.loads(data, object_pairs_hook=verification.unique_object)
+    except ValueError:
+        raise CheckError("The qualification record is not valid JSON") from None
+    if not isinstance(record, dict) or record.get("format") != 1 or record.get("repository") != REPOSITORY:
+        raise CheckError("The qualification record has another format or repository")
+    if record.get("source_revision") != revision:
+        raise CheckError("The qualification record is for another commit than " + revision)
+    release = record.get("release")
+    # Only a record that names the published release holds the asset digests to verify against. A record that a
+    # prepare run wrote before publication names none, and verification never skips the asset check.
+    if record.get("mode") != "verify-release" or not isinstance(release, dict):
+        raise CheckError("The qualification record names no published release, so it holds no asset digests"
+                         " to verify the release against")
+    assets = release.get("assets")
+    signing = release.get("signing_run")
+    verified = release.get("verified")
+    artifact = verified.get("artifact") if isinstance(verified, dict) else None
+    if (release.get("tag_name") != "compiler-" + revision or not isinstance(assets, dict)
+            or sorted(assets) != sorted(installer.ASSETS)
+            or not all(isinstance(d, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in assets.values())
+            or not isinstance(signing, dict) or sorted(signing) != ["attempt", "id"]
+            or not all(type(v) is int and v > 0 for v in signing.values())
+            or not isinstance(artifact, dict) or not isinstance(artifact.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", artifact["sha256"])):
+        raise CheckError("The qualification record of the release is incomplete")
+    return {"release": {"tag_name": release["tag_name"], "assets": dict(assets), "signing_run": dict(signing),
+                        "compiler_sha256": artifact["sha256"]},
+            "sha256": "sha256:" + hashlib.sha256(data).hexdigest()}
+
+
+def verify_against_record(gh, revision, stage, recorded):
+    """Check the tag, each asset digest and the notes of the published release against its qualification record."""
+    tag = recorded["release"]["tag_name"]
+    refs = tag_ref(gh, revision, stage)
+    target = refs[0].get("object") if len(refs) == 1 and isinstance(refs[0], dict) else None
+    if (not isinstance(target, dict) or target.get("type") != "commit"
+            or target.get("sha") != revision):
+        raise CheckError("The tag " + tag + " does not point at " + revision
+                         + ", the commit of the qualification record")
+    raw = api(gh, "repos/" + REPOSITORY + "/releases/tags/" + tag, stage)
+    record = json.loads(raw, object_pairs_hook=verification.unique_object)
+    published = installer.release_assets(record, revision)
+    for name in sorted(installer.ASSETS):
+        if published[name]["digest"] != recorded["release"]["assets"][name]:
+            raise CheckError("The asset " + name + " of " + tag + " has the digest " + published[name]["digest"]
+                             + ", and the qualification record holds " + recorded["release"]["assets"][name])
+    notes = record.get("body")
+    if not isinstance(notes, str) or not 0 < len(notes) <= RELEASE_NOTES_LIMIT:
+        raise CheckError("The release notes of " + tag + " are missing")
+    if recorded["release"]["compiler_sha256"] not in notes:
+        raise CheckError("The release notes of " + tag + " do not hold the compiler digest "
+                         + recorded["release"]["compiler_sha256"] + " of the qualification record")
+    if str(recorded["release"]["signing_run"]["id"]) not in notes:
+        raise CheckError("The release notes of " + tag + " do not hold the signed artifact run "
+                         + str(recorded["release"]["signing_run"]["id"]) + " of the qualification record")
 
 
 def verify_published_release(gh, revision, stage):
@@ -407,7 +498,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gh", type=Path, required=True)
     parser.add_argument("--verify-release", action="store_true",
-                        help="Verify an already published release instead of a candidate")
+                        help="Verify an already published release instead of a candidate; with an existing"
+                        " result folder, verify it against the qualification record in that folder")
     args = parser.parse_args()
     def interrupted(_number, _frame):
         raise CheckError("Compiler release qualification was interrupted")

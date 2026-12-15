@@ -116,6 +116,9 @@ var partsClassifiedFor = map[string]string{
 	// v0.243.0 changes only a test of the package audit/auditoutbox (ST-STD-TXN-R06-T03 compares the sink's events
 	// as a set); no package source changes. Parts and WorkerParts are those of v0.242.0.
 	"v0.243.0": "h1:AGh67oxWcKTvkzdJInfNYVWPB4m/CPegG6aECzQ0XNM=",
+	// v0.244.0 is v0.243.0 with a test of the package audit changed (the test roles get a per-run suffix and are
+	// dropped); no package source changes. Parts and WorkerParts are those of v0.243.0.
+	"v0.244.0": "h1:YjAptL5yjFZdbC68qzmcuWtJyUFse3H8il8I3sZsOR8=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
