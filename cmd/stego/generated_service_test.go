@@ -26,6 +26,7 @@ const (
 	fingerprintMethod = "ST-DECL-UC07-R04-T04 The same key with another method is not a replay"
 	listLargePages    = "ST-SUP-RC29-OC04-T02 A large collection pages the database and evaluates one batch per page"
 	listEmptyFiltered = "ST-SUP-RC29-OC04-T04 An empty filtered list answers 200 with an empty list"
+	rolesOverlap      = "ST-STD-LOCAL-R01-T05 A check of a service of the same name waits for the roles while another check holds them, and then carries on"
 )
 
 // checkPassed fails the test unless output, the text of the go test -v run of the check, holds the pass line of the
@@ -171,19 +172,21 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 }
 
 // TestFingerprint generates the service of fingerprintService, builds it with the pinned Go SDK, and runs the
-// fingerprint checks of testdata/generated_service/check against it over HTTP (ST-DECL-UC07-R04). A missing server
-// fails the test: a missing result is not a pass.
+// fingerprint checks of testdata/generated_service/check against it over HTTP (ST-DECL-UC07-R04). With them it runs
+// TestRoles, two checks of the service at the same time on one PostgreSQL server (ST-STD-LOCAL-R01-T05). A missing
+// server fails the test: a missing result is not a pass.
 func TestFingerprint(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
 	project := fingerprintProject(t)
-	output, runErr := runServiceCheck(t, project, "TestFingerprint", "fingerprint_test.go")
+	output, runErr := runServiceCheck(t, project, "(TestFingerprint|TestRoles)", "fingerprint_test.go")
 	t.Run(fingerprintReplay, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintReplay) })
 	t.Run(fingerprintBody, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintBody) })
 	t.Run(fingerprintPath, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintPath) })
 	t.Run(fingerprintMethod, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintMethod) })
+	t.Run(rolesOverlap, func(t *testing.T) { checkPassed(t, output, runErr, "TestRoles", rolesOverlap) })
 }
 
 // listService is ST-DECL-TD02 on the runtime data path, where Todo has the default expected cardinality, large, with
