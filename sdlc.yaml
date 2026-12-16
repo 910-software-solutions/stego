@@ -29,10 +29,10 @@ checks_run_in: workspace
 # Conveyor's batch Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110),
 # pinned by digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres]. The batch Job takes
 # cluster.image, cpu and memory whatever checks_run_in says (conveyor internal/batchcheck plan). The digest is the
-# multi-arch index (linux/amd64 and linux/arm64, download caches seeded) of ci-image.yml's run 49194726924 on 568a13755,
+# multi-arch index (linux/amd64 and linux/arm64, download caches seeded) of ci-image.yml's run 49691293525 on 06d9deef6,
 # signed keyless by ci-image.yml on main.
 cluster:
-  image: ghcr.io/910-software-solutions/stego-ci@sha256:8468c8e84890bee3866bfea1beb1cc49a1c8bdaa0b3b4bf8e1b9f3ee0dbb5bde
+  image: ghcr.io/910-software-solutions/stego-ci@sha256:23ba718cd4c37edcaf6cc3e6f86e62847dda2af44479f1b8d03d3eb7116a3ddf
   cpu: "6"
   # 8Gi: Conveyor's batch Job refuses more (CONVEYOR_BATCHCHECK_MAX_MEMORY, 8Gi) and quota 910 has no room for 12Gi of
   # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, modules, vulnerabilities, ...);
