@@ -275,8 +275,9 @@ func (p *wiringProject) stegoExec(extra []string, args ...string) (string, error
 
 // qualifyFills qualifies each fill of the project, as plan and apply require (ST-GEN-INV10): it gives a fill that
 // holds Go code and no test file a test file that only builds it, lists a key in SIGNERS that the test makes for this
-// project only, never a real signing key, runs stego test and signs each fill with that key. A fill that does not
-// qualify stays as it is, so plan and apply give their own fault for it.
+// project only, never a real signing key, runs stego test and signs each fill with that key. If stego test or a fill
+// sign fails, the test fails here with its output: a failure there is the environment's or the fixture's (the guest
+// with no DNS once left fills "untested" with no word of why), never something for plan or apply to report later.
 func (p *wiringProject) qualifyFills() {
 	t := p.t
 	t.Helper()
