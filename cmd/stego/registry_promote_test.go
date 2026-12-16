@@ -223,13 +223,15 @@ func TestRegistryPromoteFlow(t *testing.T) {
 
 // splitRegistry makes, from the registry copy of the small service at R1, a common registry that does not hold
 // component A and a team's local registry that holds only component A, each in its own repository. It gives the two
-// repositories and their commits.
+// repositories and their commits. Component A shares its output namespace with its alternatives oidc-auth and
+// rh-sso-auth, and two registry sources never share a namespace (ST-SUP-UC01-R02), so the common registry leaves the
+// alternatives out too, and the local copy of component A names none.
 func splitRegistry(t *testing.T, s *smallService) (common, commonSHA, local, localSHA string) {
 	t.Helper()
 	common = filepath.Join(t.TempDir(), "common-registry")
 	git(t, filepath.Dir(common), "clone", "-q", s.registry, common)
 	git(t, common, "checkout", "-q", "-B", "main", s.r1)
-	commonSHA = commitRegistry(t, common, map[string]string{"components/" + componentA: ""})
+	commonSHA = commitRegistry(t, common, map[string]string{"components/" + componentA: "", "components/oidc-auth": "", "components/rh-sso-auth": ""})
 	local = filepath.Join(t.TempDir(), "local-registry")
 	if err := os.MkdirAll(filepath.Join(local, "components"), 0o755); err != nil {
 		t.Fatal(err)
@@ -238,6 +240,16 @@ func splitRegistry(t *testing.T, s *smallService) (common, commonSHA, local, loc
 	if output, err := exec.Command("cp", "-a", filepath.Join(source, "components", componentA), filepath.Join(local, "components", componentA)).CombinedOutput(); err != nil {
 		t.Fatalf("copy component A: %v\n%s", err, output)
 	}
+	definition := filepath.Join(local, "components", componentA, "component.yaml")
+	data, err := os.ReadFile(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const alternatives = "alternative_to: [oidc-auth, rh-sso-auth]\n"
+	if !strings.Contains(string(data), alternatives) {
+		t.Fatalf("component A states no alternatives %q:\n%s", alternatives, data)
+	}
+	writeFile(t, filepath.Dir(definition), "component.yaml", strings.Replace(string(data), alternatives, "", 1), 0o644)
 	git(t, local, "init", "-q")
 	localSHA = commitRegistry(t, local, nil)
 	return common, commonSHA, local, localSHA
