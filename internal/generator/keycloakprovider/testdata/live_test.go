@@ -125,7 +125,7 @@ func liveProvider(t *testing.T) (*Client, Options) {
 	if err != nil || host != "127.0.0.1" {
 		t.Fatal("test Keycloak must have one loopback listener")
 	}
-	options := Options{ServerURL: "https://" + address, Realm: "provider-test", ClientID: "operator", SecretFile: secret, CAFile: ca}
+	options := Options{ServerURL: "https://" + address, Realm: "provider-test", ClientID: "operator", SecretFile: secret, CAFile: ca, Platform: testPlatform{}}
 	client, err := New(options)
 	if err != nil {
 		t.Fatal(err)

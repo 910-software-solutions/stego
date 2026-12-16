@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/controller"
 	"github.com/910-software-solutions/stego/internal/generator/httpclient"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
@@ -116,6 +115,9 @@ func TestGeneratedClientCursor(t *testing.T) {
 func TestGeneratedClientNameSearch(t *testing.T) {
 	testGeneratedProvider(t, false, false, "^Test(BoundedClientNameSearch|ClientNameSearchDoesNotExpandFailedQueries)$")
 }
+func TestGeneratedEmittedClient(t *testing.T) {
+	testGeneratedProvider(t, false, false, "^TestEmittedClient$")
+}
 func TestGeneratedManagedClients(t *testing.T) {
 	testGeneratedProviderWith(t, managedFixture, false, false, "^TestManaged")
 }
@@ -136,16 +138,20 @@ func TestGeneratedKeycloakProviderLive(t *testing.T) {
 	}
 	testGeneratedProvider(t, true, true)
 }
+
+// generatedPackageTests are the fixture tests of the generated package keycloak (client.go and managed_clients.go);
+// every other fixture test is a test of the runtime provider, in its copy keycloakruntime.
+var generatedPackageTests = map[string]bool{"emitted_client_test.go": true, "managed_clients_test.go": true}
+
 func testGeneratedProvider(t *testing.T, telemetry, live bool, patterns ...string) {
 	testGeneratedProviderWith(t, fixture, telemetry, live, patterns...)
 }
 func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetry, live bool, patterns ...string) {
 	g := new(Generator)
 	c := supply()
+	// The lifecycle fixture tests run with telemetry, live, or a pattern: a run of every fixture test with neither
+	// leaves them out, to stay within its time limit, as it did when only a controller peer emitted the lifecycles.
 	withLifecycle := telemetry || live || len(patterns) != 0
-	if withLifecycle {
-		c.PeerNamespaces["controller"] = "controller"
-	}
 	files, wiring, err := g.Generate(c)
 	if err != nil {
 		t.Fatal(err)
@@ -153,16 +159,6 @@ func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetr
 	again, other, err := g.Generate(c)
 	if err != nil || !reflect.DeepEqual(files, again) || !reflect.DeepEqual(wiring, other) {
 		t.Fatal("unstable provider generation", err)
-	}
-	if withLifecycle {
-		peer := c
-		peer.OutputNamespace = "controller"
-		peer.ComponentConfig = nil
-		generated, _, err := new(controller.Generator).Generate(peer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, generated...)
 	}
 	tracingImport := ""
 	var module strings.Builder
@@ -215,13 +211,30 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		fmt.Fprintf(&module, "%s %s\n", key, requires[key])
 	}
 	module.WriteString(")\n")
-	if withLifecycle {
-		// The lifecycle files use the controller runtime of the runtime library, from this checkout.
-		runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
+	// The emitted client.go imports the provider of the runtime library, and the copy of the provider imports its
+	// controller runtime, both from this checkout.
+	runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module.WriteString("require github.com/910-software-solutions/stego/registry/runtime v0.2.0\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n")
+	// The fixture tests of the provider are white-box tests of the runtime package registry/runtime/keycloak: they
+	// run in a copy of it, the package keycloakruntime of the module, with the generated HTTPS client and JWT
+	// verifier of the module as its Platform (testPlatform of testdata/client_test.go). The tests of
+	// generatedPackageTests run in the generated package keycloak itself.
+	sources, err := os.ReadDir(filepath.Join(runtimeDir, "keycloak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range sources {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(runtimeDir, "keycloak", entry.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		module.WriteString("require github.com/910-software-solutions/stego/registry/runtime v0.2.0\nreplace github.com/910-software-solutions/stego/registry/runtime => " + runtimeDir + "\n")
+		files = append(files, gen.File{Path: filepath.Join("keycloakruntime", entry.Name()), Content: data})
 	}
 	h, err := httpclient.Render("application/client", tracingImport, httpclient.FollowLinks)
 	if err != nil {
@@ -246,7 +259,11 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, gen.File{Path: filepath.Join("keycloak", entry.Name()), Content: data})
+		folder := "keycloakruntime"
+		if generatedPackageTests[entry.Name()] {
+			folder = "keycloak"
+		}
+		files = append(files, gen.File{Path: filepath.Join(folder, entry.Name()), Content: data})
 	}
 	project := t.TempDir()
 	for _, file := range files {
@@ -323,6 +340,14 @@ func managedWith(clientID, key string) gen.Context {
 	return c
 }
 
+// managedID gives the context of one managed gateway kind whose one id has the name given.
+func managedID(id string) gen.Context {
+	c := fixture()
+	c.ComponentConfig = map[string]any{"managed_clients": []any{map[string]any{"kind": "gateway", "client_id": "gw-{" + id + "}", "ids": []any{id},
+		"attributes": []any{map[string]any{"key": "hypershell.gateway", "value": "{" + id + "}"}}}}}
+	return c
+}
+
 func TestManagedClientForms(t *testing.T) {
 	t.Run("ST-SUP-RC13-OC18-T02 A managed-client attribute key or client_id placeholder outside its form is refused before generation", func(t *testing.T) {
 		cases := map[string]gen.Context{
@@ -339,6 +364,7 @@ func TestManagedClientForms(t *testing.T) {
 			"a client_id placeholder with spaces":       managedWith("gw-{ gateway }", "hypershell.gateway"),
 			"an empty client_id placeholder":            managedWith("gw-{}", "hypershell.gateway"),
 			"a client_id placeholder that slices an id": managedWith("gw-{gateway[:0]}", "hypershell.gateway"),
+			"an id named keycloak":                      managedID("keycloak"),
 		}
 		for name, c := range cases {
 			g := new(Generator)
@@ -366,10 +392,9 @@ func TestManagedClientForms(t *testing.T) {
 		kind := managedKind{Kind: "gateway", Name: "Gateway", IDs: []string{"gateway"}, ClientID: "gw-{gateway}", Legacy: true,
 			Attributes: []managedAttribute{{Key: key, Value: "{gateway}", ValueExpr: "gateway"}}}
 		data := struct {
-			Package     string
-			Managed     []managedKind
-			LegacyKinds bool
-		}{"keycloak", []managedKind{kind}, false}
+			Package string
+			Managed []managedKind
+		}{"keycloak", []managedKind{kind}}
 		code, err := render("managed_clients.go", data)
 		if err != nil {
 			t.Fatalf("the template did not render a key with quotes: %v", err)

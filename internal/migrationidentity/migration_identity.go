@@ -148,6 +148,12 @@ var partsClassifiedFor = map[string]string{
 	// runtime imports tracing, and the package service and the migration job don't, so Parts and WorkerParts are
 	// those of v0.248.0.
 	"v0.249.0": "h1:AnjdV/scf4CI5uO/qXh0DjAon4RYIq3Ia2+zWcfqC9A=",
+	// v0.250.0 is v0.249.0 with the new package keycloak, the Keycloak provider that keycloak-provider emitted the same
+	// for every declaration (Options with Platform, New, Client and its operations, the client lifecycles on the
+	// controller runtime, VerifyServiceAccountToken and ManagedClientBinding), which keycloak-provider 1.0.0 imports.
+	// Additions only (apidiff compatible). No other package of the runtime imports keycloak, and the package service
+	// and the migration job don't, so Parts and WorkerParts are those of v0.249.0.
+	"v0.250.0": "h1:mEJUB919pmLM80+CId1LxMj97koJHT08MIGaXuNgGCQ=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
