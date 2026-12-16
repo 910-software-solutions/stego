@@ -54,14 +54,13 @@ func (*ProcessGenerator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, err
 	if err != nil {
 		return nil, nil, err
 	}
-	// Hooks keeps the registration hooks of the transport runtime, which the hand-written application of a process
-	// may call when it registers its services.
+	// The transport runtime, with the registration hooks that the hand-written application of a process may call,
+	// the timestamp conversion and the stream header check, is the runtime library's package (ST-SUP-RP22).
 	data := struct {
 		Tracing string
 		Methods []string
-		Hooks   bool
-	}{gen.TracingRuntimePackage, methods, true}
-	runtimeFiles, err := renderFiles(ctx, data, []templateSource{{"transport/runtime.go", runtimeSource}, {"transport/conversion.go", conversionSource}, {"client/client.go", clientSource}, {"client/stream_headers.go", streamHeadersSource}})
+	}{gen.TracingRuntimePackage, methods}
+	runtimeFiles, err := renderFiles(ctx, data, []templateSource{{"client/client.go", clientSource}})
 	if err != nil {
 		return nil, nil, err
 	}

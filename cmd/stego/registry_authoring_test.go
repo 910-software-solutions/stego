@@ -539,8 +539,6 @@ var shippedKnownFaults = map[string][]string{
 	"controller":          {"static controller/process.go"},
 	"domain-probe":        {"static probes/observations.json", "static probes/probes.go"},
 	"go-sdk":              {"static sdk/internal/transport/client.go"},
-	"grpc-application":    {"static grpcapi/transport/runtime.go"},
-	"grpc-processes":      {"static grpcapi/client/stream_headers.go", "static grpcapi/process/health.go", "static grpcapi/transport/conversion.go", "static grpcapi/transport/runtime.go"},
 	"health-check":        {"static health/health.go"},
 	"http-application":    {"static application/client/client.go", "static application/transport/endpoint.go", "static application/transport/fields.go"},
 	"https-destination":   {"static internal/partners/client.go"},

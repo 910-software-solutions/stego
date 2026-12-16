@@ -63,12 +63,12 @@ func TestProcessProbeBoundaries(t *testing.T) {
 		address := strings.TrimPrefix(server.URL, "http://")
 		open := func(context.Context) (Application, error) { t.Error("probe opened domain resources"); return nil, nil }
 		for _, arg := range []string{"--stego-probe=live", "--stego-probe=ready"} {
-			if processCommand(context.Background(), []string{arg}, address, open) != 0 {
+			if processCommand(context.Background(), []string{arg}, address, open, Options{}) != 0 {
 				t.Fatal("probe failed")
 			}
 		}
 		for _, args := range [][]string{{"private-argument"}, {"--stego-probe=live", "extra"}, {"--stego-probe=metrics"}} {
-			if processCommand(context.Background(), args, address, open) != 2 {
+			if processCommand(context.Background(), args, address, open, Options{}) != 2 {
 				t.Fatal("invalid argument accepted")
 			}
 		}
@@ -108,7 +108,7 @@ func TestMonitorBindFailureDoesNotOpen(t *testing.T) {
 			t.Error("bind failure opened the application")
 			return nil, nil
 		}
-		if processCommand(context.Background(), nil, listener.Addr().String(), open) != 1 {
+		if processCommand(context.Background(), nil, listener.Addr().String(), open, Options{}) != 1 {
 			t.Fatal("bind failure did not fail the process")
 		}
 	})

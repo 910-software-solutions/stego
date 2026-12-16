@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	transport "example.com/timestamp-test/out/CONVERSION_NAMESPACE/transport"
+	"github.com/910-software-solutions/stego/registry/runtime/grpc/transport"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"

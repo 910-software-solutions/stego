@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	rpc "example.com/grpc-test/out/grpcapi/client"
+	rpc "github.com/910-software-solutions/stego/registry/runtime/grpc/transport"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
