@@ -334,9 +334,13 @@ func (p *wiringProject) qualifyFills() {
 		}
 	}
 	signing := []string{"GIT_CONFIG_GLOBAL=" + filepath.Join(keyDir, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1", "SSH_AUTH_SOCK="}
-	_, _ = p.stegoExec(signing, "test")
+	if output, err := p.stegoExec(signing, "test"); err != nil {
+		p.t.Fatalf("stego test: %v\n%s", err, output)
+	}
 	for _, name := range names {
-		_, _ = p.stegoExec(signing, "fill", "sign", name)
+		if output, err := p.stegoExec(signing, "fill", "sign", name); err != nil {
+			p.t.Fatalf("stego fill sign %s: %v\n%s", name, err, output)
+		}
 	}
 }
 
