@@ -95,7 +95,7 @@ func main(){
 func run()error{
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  {{if .Tracing}}
- telemetry,err:=tracing.NewRuntime({{printf "%q" .Service}});if err!=nil{return err};defer telemetry.Close()
+ telemetry,err:=tracing.NewCommandRuntime({{printf "%q" .Service}});if err!=nil{return err};defer telemetry.Close()
  ctx,finish:=telemetry.TraceCommand(ctx)
  outcome:="aborted";defer func(){finish(outcome)}()
  result:=command.RunWith(ctx,app.Commands(),os.Args[1:],os.Stdout,command.Options{CompilerBuild:compilerBuild,Trace:tracing.TraceClientHTTP})

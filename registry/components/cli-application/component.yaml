@@ -64,7 +64,10 @@ name: cli-application
 # with the policy of the CLI (ST-STD-RUNTIME-R05). The component emits only cmd/main.go and, with no factory_package,
 # the definitions in app/commands.go: no out/cli/command, out/cli/client or out/cli/buildidentity, so a factory that
 # imports out/cli/command must import registry/runtime/cli (docs/upgrade.md).
-version: 2.0.0
+# Version 2.1.0: the CLI opens its telemetry with NewCommandRuntime of the runtime library, so its local lines stay on
+# standard error and its standard output holds only the output of the command (ST-SUP-RC04-OC30), as before
+# otel-tracing 2.1.0 moved the local lines of a service to standard output. It needs runtime v0.252.0.
+version: 2.1.0
 stage: ga
 output_namespace: cli
 config:

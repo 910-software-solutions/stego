@@ -26,9 +26,9 @@ func TestSSOStartupTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer output.Close()
-	previous := os.Stderr
-	os.Stderr = output
-	defer func() { os.Stderr = previous }()
+	previous := os.Stdout
+	os.Stdout = output
+	defer func() { os.Stdout = previous }()
 	runtime, err := tracing.NewRuntime("sso-test")
 	if err != nil {
 		t.Fatal(err)

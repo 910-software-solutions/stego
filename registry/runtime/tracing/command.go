@@ -3,6 +3,7 @@ package tracing
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -12,6 +13,10 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// NewCommandRuntime is NewRuntime for a command-line program, whose standard output holds only the output of its
+// command: its local lines go to standard error, with its other diagnostics (ST-SUP-RC04-OC30).
+func NewCommandRuntime(service string) (*Runtime, error) { return newRuntime(service, os.Stderr) }
 
 type commandSignals struct {
 	tracer   trace.Tracer
