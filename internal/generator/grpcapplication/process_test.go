@@ -21,7 +21,7 @@ func processContext(t *testing.T) gen.Context {
 	return gen.Context{ServiceName: "records", ModuleName: "example.com/grpc-test", OutDirName: "out", OutputNamespace: "grpcapi", AuthPackage: "example.com/grpc-test/out/auth", PeerNamespaces: map[string]string{"jwt-auth": "auth", "otel-tracing": "telemetry"}, Inputs: map[string][]byte{"api.proto": []byte(schema), "factory/rpc.go": source}, ComponentConfig: map[string]any{"proto_files": []any{map[string]any{"path": "api.proto", "import_path": "sample/v1/records.proto"}}, "processes": []any{map[string]any{"name": "records", "factory_package": "factory"}}}}
 }
 
-// standalone gives ctx the settings of grpc-processes, which emits the RPC contracts, the transport, the client and
+// standalone gives ctx the settings of grpc-processes, which emits the RPC contracts, the process, the client and
 // the response mappings with no data access: one process records whose factory imports the process package of the
 // context's module and namespace, the otel-tracing peer, and no factory_package. The tests of those templates
 // generate through it, since grpc-application serves only the declared commands and queries (ST-SUP-RC07-OC19).

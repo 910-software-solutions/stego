@@ -12,13 +12,16 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"text/template"
 
 	"github.com/910-software-solutions/stego/internal/browserapplication"
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
+// renderer is the template of resources.go, the part of the renderer that varies with the declaration.
+//
 //go:embed render.go.tmpl
-var renderer []byte
+var renderer string
 
 // Generator emits the kubernetes-service deployment. Allocation is the namespace-allocation extension, which only a
 // service that declares that component uses.
@@ -291,10 +294,6 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		return nil, nil, err
 	}
 	manifest = bytes.ReplaceAll(manifest, []byte(`"{{.FSGroup}}"`), []byte(`{{.FSGroup}}`))
-	code, err := format.Source(bytes.ReplaceAll(renderer, []byte(KeyPrefixMarker), []byte(KeyPrefix)))
-	if err != nil {
-		return nil, nil, err
-	}
 	command, err := format.Source([]byte(fmt.Sprintf(`package main
 import("fmt";"io";"os";deployment %q)
 func render(args []string, output io.Writer)error{return deployment.RenderCommand(args,output)}
@@ -303,7 +302,7 @@ func main(){if err:=render(os.Args[1:],os.Stdout);err!=nil{fmt.Fprintln(os.Stder
 	if err != nil {
 		return nil, nil, err
 	}
-	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "resources.go"), Content: code}, gen.File{Path: path.Join(ctx.OutputNamespace, "render/main.go"), Content: command}, gen.File{Path: path.Join(ctx.OutputNamespace, "render/manifest.json.tmpl"), Content: manifest})
+	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "render/main.go"), Content: command}, gen.File{Path: path.Join(ctx.OutputNamespace, "render/manifest.json.tmpl"), Content: manifest})
 	extra, err := g.workerFiles(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -323,7 +322,49 @@ func main(){if err:=render(os.Args[1:],os.Stdout);err!=nil{fmt.Fprintln(os.Stder
 		return nil, nil, err
 	}
 	files = append(files, rpcFiles...)
+	code, err := g.resources(ctx, files)
+	if err != nil {
+		return nil, nil, err
+	}
+	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "resources.go"), Content: code})
 	return files, nil, gen.ValidateNamespace(ctx.OutputNamespace, files)
+}
+
+// resources renders resources.go, the part of the renderer that varies with the declaration: it embeds the manifest
+// templates of the files, which are the service, each declared worker and each declared RPC process, names the
+// workers and the RPC processes, and gives them to the renderer of the runtime library's package
+// registry/runtime/deploy (ST-SUP-RP24, ST-STD-RUNTIME-R05).
+func (g *Generator) resources(ctx gen.Context, files []gen.File) ([]byte, error) {
+	data := struct{ Files, Workers, RPCProcesses []string }{}
+	for _, file := range files {
+		if name, ok := strings.CutPrefix(file.Path, ctx.OutputNamespace+"/"); ok && strings.HasPrefix(name, "render/") && strings.HasSuffix(name, ".json.tmpl") {
+			data.Files = append(data.Files, name)
+		}
+	}
+	sort.Strings(data.Files)
+	workers, err := g.workers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range workers {
+		data.Workers = append(data.Workers, w.Name)
+	}
+	processes, err := g.rpcProcesses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range processes {
+		data.RPCProcesses = append(data.RPCProcesses, p.Name)
+	}
+	tmpl, err := template.New("resources.go").Parse(renderer)
+	if err != nil {
+		return nil, err
+	}
+	var code bytes.Buffer
+	if err := tmpl.Execute(&code, data); err != nil {
+		return nil, err
+	}
+	return format.Source(code.Bytes())
 }
 
 func workloadPod(ctx gen.Context, env []any) (object, object) {

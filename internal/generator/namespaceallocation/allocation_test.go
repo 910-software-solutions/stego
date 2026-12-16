@@ -22,7 +22,6 @@ import (
 	"text/template"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpapplication"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesclient"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesservice"
 	"github.com/910-software-solutions/stego/internal/localtest"
@@ -415,19 +414,6 @@ func testGeneratedAllocationRuntime(t *testing.T, filter string) {
 		t.Fatal(err)
 	}
 	files = append(files, kube...)
-	c.OutputNamespace = "application"
-	c.PeerNamespaces["jwt-auth"] = "auth"
-	c.AuthPackage = "example.com/widget/out/auth"
-	c.ComponentConfig = map[string]any{"factory_package": "sample"}
-	httpFiles, _, err := new(httpapplication.Generator).Generate(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range httpFiles {
-		if f.Path == "application/client/client.go" {
-			files = append(files, f)
-		}
-	}
 	files = append(files, gen.File{Path: "allocation/allocation_test.go", Content: allocationRuntimeTests})
 	files = append(files, gen.File{Path: "allocation/allocation_uid_test.go", Content: allocationUIDTests})
 	if filter == "^TestIsolatedAllocation" {
@@ -449,9 +435,17 @@ func testGeneratedAllocationRuntime(t *testing.T, filter string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"), 0644); err != nil {
+	// The emitted Kubernetes client imports the HTTPS client of this checkout's runtime library.
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"+localtest.RuntimeRequirement(t)), 0644); err != nil {
 		t.Fatal(err)
 	}
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = dir
+	tidy.Env = localtest.GoEnv()
+	if output, err := tidy.CombinedOutput(); err != nil {
+		t.Fatalf("allocation dependencies: %v\n%s", err, output)
+	}
+	localtest.CheckSums(t, dir)
 	args := []string{"test", "-p=1", "-v", "-race", "-count=1", "-timeout=3m"}
 	if filter != "" {
 		args = append(args, "-run", filter)
@@ -505,12 +499,25 @@ func allocationPackage(t *testing.T) (*types.Package, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.OutputNamespace = "kubernetes"
-	kubeFiles, _, err := new(kubernetesclient.Generator).Generate(c)
+	// The allocation package imports the Kubernetes client of the runtime library (ST-SUP-RP24): its sources in this
+	// checkout, but its tests.
+	folder := filepath.Join("..", "..", "..", "registry", "runtime", "kubernetes")
+	entries, err := os.ReadDir(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kubePath := c.ModuleName + "/" + c.OutDirName + "/kubernetes"
+	var kubeFiles []gen.File
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kubeFiles = append(kubeFiles, gen.File{Path: "kubernetes/" + entry.Name(), Content: data})
+	}
+	kubePath := gen.KubernetesRuntimePackage
 	fset := token.NewFileSet()
 	parse := func(files []gen.File, dir string) []*ast.File {
 		var result []*ast.File
@@ -530,8 +537,8 @@ func allocationPackage(t *testing.T) (*types.Package, string) {
 		return result
 	}
 	std := importer.Default()
-	// The client package imports packages of other generators. Their types do not matter here: the check keeps
-	// going past them, and the allocation package below must still type-check without an error.
+	// The client package imports other packages of the runtime library. Their types do not matter here: the check
+	// keeps going past them, and the allocation package below must still type-check without an error.
 	kube, _ := (&types.Config{Importer: std, Error: func(error) {}}).Check(kubePath, fset, parse(kubeFiles, "kubernetes"), nil)
 	if kube == nil || kube.Scope().Lookup("Client") == nil || kube.Scope().Lookup("Object") == nil {
 		t.Fatal("the Kubernetes client package has no Client or Object")

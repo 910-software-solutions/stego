@@ -78,7 +78,7 @@ func TestGeneratedDeploymentScopes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "out/deploy/configuration_test.go"), deploymentConfigurationTests, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"+localtest.RuntimeRequirement(t)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	command := exec.Command("go", "test", "-v", "-race", "-count=1", "-mod=readonly", "-timeout=30s", "./out/deploy")

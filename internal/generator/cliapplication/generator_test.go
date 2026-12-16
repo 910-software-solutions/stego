@@ -43,6 +43,9 @@ func testGeneratedCLI(t *testing.T, enabled bool) {
 			t.Fatal(err)
 		}
 		files = append(files, telemetryFiles...)
+		if wiring.GoModRequires == nil {
+			wiring.GoModRequires = map[string]string{}
+		}
 		for name, version := range telemetryWiring.GoModRequires {
 			wiring.GoModRequires[name] = version
 		}
@@ -60,7 +63,7 @@ func testGeneratedCLI(t *testing.T, enabled bool) {
 		t.Fatal(err)
 	}
 	factory := `package app
-import command "example.com/cli-test/out/cli/command"
+import command "github.com/910-software-solutions/stego/registry/runtime/cli"
 func Commands()command.Application{return command.Application{VersionCommand:true,ConfigEnv:"TEST_CLI_CONFIG",ConfigName:"sample",Commands:[]command.Command{{Name:[]string{"get","record"},Method:"GET",Path:"/records/{id}",ID:true,Success:[]int{200}}}}}
 `
 	version := requirement.MinimumGoVersion()
@@ -78,22 +81,19 @@ func Commands()command.Application{return command.Application{VersionCommand:tru
 		fmt.Fprintf(&module, "%s %s\n", name, wiring.GoModRequires[name])
 	}
 	module.WriteString(")\n")
-	if enabled {
-		// The CLI and the emitted constructor import the telemetry runtime of this checkout's runtime library.
-		module.WriteString(localtest.RuntimeRequirement(t))
-	}
+	// The CLI runs on the command line runtime of this checkout's runtime library (ST-SUP-RP26), and with otel-tracing
+	// it imports its telemetry runtime too.
+	module.WriteString(localtest.RuntimeRequirement(t))
 	for name, data := range map[string][]byte{"go.mod": []byte(module.String()), "app/app.go": []byte(factory)} {
 		if err := os.WriteFile(filepath.Join(project, name), data, 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"runtime_test.go", "output_test.go", "oauth_test.go", "apply_test.go", "apply_immutable_test.go", "idempotency_test.go", "relative_time_test.go", "identity_test.go", "version_test.go", "config_test.go"} {
-		data, err := os.ReadFile(filepath.Join("testdata", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(project, "out/cli/command", name), data, 0644); err != nil {
-			t.Fatal(err)
+	// The tests of the command runtime run in its package of the runtime library (registry/runtime/cli); this test
+	// builds the emitted main program on it and checks the built CLI.
+	for _, file := range files {
+		if strings.HasPrefix(file.Path, "cli/") && file.Path != "cli/cmd/main.go" {
+			t.Errorf("the CLI emits %s; it emits only its main program and, with no factory, its definitions", file.Path)
 		}
 	}
 	tidy := exec.Command("go", "mod", "tidy")
@@ -108,16 +108,6 @@ func Commands()command.Application{return command.Application{VersionCommand:tru
 	command.Env = localtest.GoEnv()
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("generated CLI: %v\n%s", err, output)
-	}
-	if os.Getenv("STEGO_BENCH_IMMUTABLE_APPLY") == "1" {
-		bench := exec.Command("go", "test", "-run=^$", "-bench=^BenchmarkImmutableApplyComparison$", "-benchmem", "-benchtime=200ms", "-count=3", "./out/cli/command")
-		bench.Dir = project
-		bench.Env = localtest.GoEnv()
-		output, err := bench.CombinedOutput()
-		if err != nil {
-			t.Fatalf("immutable apply benchmark: %v\n%s", err, output)
-		}
-		t.Logf("immutable apply benchmark:\n%s", output)
 	}
 	testVersionBuilds(t, project)
 	if enabled {

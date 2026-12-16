@@ -16,7 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/http-test/out/application/transport"
+	transport "github.com/910-software-solutions/stego/registry/runtime/httptransport"
+	jsonbody "example.com/http-test/out/application/body"
 	"example.com/http-test/out/auth"
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -390,7 +391,7 @@ func TestRequiredJSONFieldsPreserveZeroValues(t *testing.T) {
 		} {
 			request := httptest.NewRequest("POST", "/records", strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
-			value, err := transport.JSONBody[Required](request)
+			value, err := jsonbody.JSONBody[Required](request)
 			if err != nil || value.Nested == nil || value.Items == nil {
 				t.Fatal("valid required fields", body, value, err)
 			}
@@ -407,7 +408,7 @@ func TestRequiredJSONFieldsPreserveZeroValues(t *testing.T) {
 		} {
 			request := httptest.NewRequest("POST", "/records", strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
-			if _, err := transport.JSONBody[Required](request); !errors.Is(err, transport.ErrRequest) {
+			if _, err := jsonbody.JSONBody[Required](request); !errors.Is(err, transport.ErrRequest) {
 				t.Fatal("missing or null required field was accepted", body, err)
 			}
 		}
@@ -416,7 +417,7 @@ func TestRequiredJSONFieldsPreserveZeroValues(t *testing.T) {
 		}
 		request := httptest.NewRequest("POST", "/records", strings.NewReader(`{"name":"ok"}`))
 		request.Header.Set("Content-Type", "application/json")
-		if _, err := transport.JSONBody[Invalid](request); err == nil || errors.Is(err, transport.ErrRequest) {
+		if _, err := jsonbody.JSONBody[Invalid](request); err == nil || errors.Is(err, transport.ErrRequest) {
 			t.Fatal("invalid field declaration must be a configuration error", err)
 		}
 		type Unchanged struct {
@@ -425,7 +426,7 @@ func TestRequiredJSONFieldsPreserveZeroValues(t *testing.T) {
 		}
 		request = httptest.NewRequest("POST", "/records", strings.NewReader(`{}`))
 		request.Header.Set("Content-Type", "application/json")
-		if _, err := transport.JSONBody[Unchanged](request); err != nil {
+		if _, err := jsonbody.JSONBody[Unchanged](request); err != nil {
 			t.Fatal("untagged fields changed behavior", err)
 		}
 	})

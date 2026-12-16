@@ -1,8 +1,13 @@
 kind: component
 name: keycloak-provider
+# Version 1.0.0: the provider is the runtime library's package registry/runtime/keycloak (ST-STD-RUNTIME-R05); the
+# component emits only client.go, which gives it the platform of the service, and the managed-client helpers.
 # Version 0.20.0: the lifecycle files use the controller runtime of the runtime library's package
 # registry/runtime/controller, not the generated controller package (controller 2.0.0, ST-STD-RUNTIME-R05).
-version: 0.20.0
+# Version 1.1.0: the emitted client.go opens the provider over the HTTPS client of the runtime library's package
+# registry/runtime/httpclient, not over the client package of http-application; with otel-tracing it reports the
+# client signals of each request, as before. Its names and Options do not change.
+version: 1.1.0
 stage: ga
 output_namespace: keycloak
 config:
@@ -27,6 +32,11 @@ requires:
   - auth-provider
 provides:
   - keycloak-clients
+# The provider of the port is the Keycloak provider runtime, the same for every service; the component emits only
+# client.go, which opens it with the HTTPS client and the JWT verifier of the service, and the identity helpers of the
+# declared managed-client kinds (ST-SUP-UC11-R01, ST-STD-RUNTIME-R05).
+runtime_provider: github.com/910-software-solutions/stego/registry/runtime/keycloak
+
 slots: []
 
 # The architecture role (ST-SUP-EN09 field Architecture role, ST-SUP-UC01-R05): the layer, the part in a request

@@ -28,7 +28,9 @@ git -C "$work/lathe" checkout --quiet --detach "$ref"
 # The image's user is another uid than the runner's: it may write anywhere in the work folder.
 chmod -R a+rwX "$work"
 
+# The SDLC runners' job containers (runner internal/agent/docker.go): no capabilities and no privilege gain as well.
 docker run --rm --network=none --user 65532:65532 --read-only --tmpfs /tmp \
+	--cap-drop ALL --security-opt no-new-privileges \
 	--volume "$work:/work" --workdir /work/stego \
 	--env HOME=/work/home --env TMPDIR=/work/tmp --env ARCH="$arch" \
 	"$image" bash ci/check-offline.sh

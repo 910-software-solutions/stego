@@ -631,7 +631,7 @@ const crudCLIFactory = `package cliapp
 import (
 	_ "embed"
 
-	command "example.com/crud/out/cli/command"
+	command "github.com/910-software-solutions/stego/registry/runtime/cli"
 )
 
 //go:embed openapi.json

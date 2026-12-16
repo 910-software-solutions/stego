@@ -105,7 +105,7 @@ func TestServiceAccountSignedTokenPolicy(t *testing.T) {
 					parts[2] = base64.RawURLEncoding.EncodeToString(make([]byte, 256))
 					token = strings.Join(parts, ".")
 				}
-				err := verifyServiceAccountClaims(issuer, "worker", p, token, document, expires, time.Now())
+				err := verifyServiceAccountClaims(testPlatform{}.VerifyToken, issuer, "worker", p, token, document, expires, time.Now())
 				if (err == nil) != (fault == "valid") {
 					t.Fatal("token policy result differs", err)
 				}
@@ -124,7 +124,7 @@ func TestServiceAccountSignedTokenPolicy(t *testing.T) {
 				delete(claims, "catalog")
 			}
 			token := signedServiceToken(t, key, claims)
-			err := verifyServiceAccountClaims(issuer, "worker", p, token, keys, 300, time.Now())
+			err := verifyServiceAccountClaims(testPlatform{}.VerifyToken, issuer, "worker", p, token, keys, 300, time.Now())
 			if object, ok := value.(map[string]any); ok && object["roles"] == nil {
 				if err == nil {
 					t.Fatal("null role claim accepted")

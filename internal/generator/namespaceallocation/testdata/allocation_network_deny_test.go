@@ -3,7 +3,7 @@ package allocation
 import (
 	"context"
 	"errors"
-	kube "example.com/widget/out/kubernetes"
+	kube "github.com/910-software-solutions/stego/registry/runtime/kubernetes"
 	"strings"
 	"testing"
 	"time"

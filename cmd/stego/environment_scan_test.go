@@ -81,7 +81,16 @@ var (
 		"outbox/kafkainbox":  {"kafka-consumer"},
 		"pgconn/pgclient":    {"postgres-client"},
 		"tracing":            {"otel-tracing"},
+		"grpc/transport":     {"grpc-application", "grpc-processes"},
+		"grpc/process":       {"grpc-processes"},
+		"cli":                {"cli-application"},
 	}
+	// clientRuntime are the runtime packages that only a client program imports, by their path in the runtime module:
+	// the command line runtime, which only the emitted main program of cli-application runs (ST-SUP-RP26). A read of a
+	// variable that only a client program reads is no fault there when each owner states it read_by_client, as in a
+	// generator unit, and the scan of what the generator emits counts the reads of the package as reads of the client
+	// program that imports it.
+	clientRuntime = map[string]bool{"cli": true}
 	// emitsAlso are the generator packages whose generator emits the code of another generator package too, such as
 	// rh-sso-auth, which emits the jwt-auth middleware.
 	emitsAlso = map[string][]string{"internal/generator/rhssoauth": {"internal/generator/jwtauth"}}
@@ -755,6 +764,7 @@ func checkScan(t *testing.T, root string, reg *registry.Registry) []string {
 		generator bool
 	}{{generators, true, true}, {compilerUnits, true, false}, {runtimeUnits, false, false}} {
 		for _, unit := range group.units {
+			generator := group.generator || clientRuntime[strings.TrimPrefix(unit.label, "registry/runtime/")]
 			for _, r := range unitReads(t, unit, group.emits) {
 				relative, _ := filepath.Rel(root, r.file)
 				switch {
@@ -774,7 +784,7 @@ func checkScan(t *testing.T, root string, reg *registry.Registry) []string {
 					faults = append(faults, relative+": reads the environment variable "+r.name+", but no component owns the file")
 					continue
 				}
-				if fault := serverRead(relative, r.name, unit.owners, group.generator); fault != "" {
+				if fault := serverRead(relative, r.name, unit.owners, generator); fault != "" {
 					faults = append(faults, fault)
 				}
 				found := false
@@ -886,6 +896,25 @@ func emittedFaults(t *testing.T, component string, files []gen.File, wiring *gen
 			write(f.Path, f.Content)
 		}
 	}
+	// A client runtime package that an emitted file of a client program imports is part of that client program.
+	for _, f := range files {
+		root := slices.IndexFunc(roots, func(root string) bool { return strings.HasPrefix(f.Path, root) })
+		if root < 0 || !strings.HasSuffix(f.Path, ".go") {
+			continue
+		}
+		for pkg := range clientRuntime {
+			if !strings.Contains(string(f.Content), "\"github.com/910-software-solutions/stego/registry/runtime/"+pkg+"\"") {
+				continue
+			}
+			for _, source := range sourceFiles(t, filepath.Join("..", "..", "registry", "runtime", filepath.FromSlash(pkg))) {
+				content, err := os.ReadFile(source)
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(roots[root]+"runtime/"+pkg+"/"+filepath.Base(source), content)
+			}
+		}
+	}
 	const wired = "the wiring of the main package of the service"
 	if wiring != nil {
 		var code strings.Builder
@@ -968,7 +997,7 @@ func TestEnvironmentScan(t *testing.T) {
 			t.Fatal(err)
 		}
 		faults := strings.Join(checkScan(t, root, reg), "\n")
-		for _, part := range []string{"grpc-application", "STEGO_GRPC_ADDR", "internal/generator/grpcapplication/runtime.go.tmpl"} {
+		for _, part := range []string{"grpc-application", "STEGO_GRPC_ADDR", "registry/runtime/grpc/transport/runtime.go"} {
 			if !strings.Contains(faults, part) {
 				t.Errorf("the scan does not name %s:\n%s", part, faults)
 			}
@@ -1028,10 +1057,12 @@ func TestEnvironmentScanClient(t *testing.T) {
 				t.Errorf("the scan does not say %q:\n%s", want, faults)
 			}
 		}
-		// A client program that does not read the variable of the component is a fault too.
+		// A client program that does not read the variable of the component is a fault too: here its main program does
+		// not run on the command line runtime (ST-SUP-RP26), which reads it.
 		var noRead []gen.File
 		for _, f := range files {
 			if !strings.Contains(string(f.Content), "ConfigEnv") {
+				f.Content = []byte(strings.ReplaceAll(string(f.Content), "\"github.com/910-software-solutions/stego/registry/runtime/cli\"", "\"example.com/scan/norun\""))
 				noRead = append(noRead, f)
 			}
 		}

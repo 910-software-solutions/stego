@@ -1,10 +1,15 @@
 # Keycloak provider
 
-This component generates a client for one Keycloak server and realm. It uses
-the generated HTTP application client for verified TLS, request limits,
-cancellation, and telemetry. It has no component settings or startup hook.
-The application constructs it with `New(Options)` and closes it when its owning
-service stops.
+This component gives a service a client for one Keycloak server and realm. The
+client is the runtime library's package
+`github.com/910-software-solutions/stego/registry/runtime/keycloak`, at the version
+that the archetype pins. The component emits only `client.go`, whose `New(Options)`
+opens that client over the generated HTTP application client (verified TLS, request
+limits, cancellation, and telemetry) with the shared JWT verifier, and, for declared
+`managed_clients` kinds, `managed_clients.go` with their identity and binding helpers.
+It has no startup hook. The application constructs the client with the generated
+`New(Options)`, uses the types and operations of the runtime package, and closes the
+client when its owning service stops.
 
 The component provides typed client lifecycle, role, scope, and mapper operations,
 checked native and service-account enablement, and service-account token verification. It reuses the
@@ -332,8 +337,8 @@ and [role-view permissions](https://github.com/keycloak/keycloak/blob/26.7.3/ser
 
 ## Native client recovery lifecycle
 
-When the application also selects `controller`, STEGO generates
-`NativeClientLifecycle`. It uses the common `StateJournal`. The application
+`NativeClientLifecycle` (in the runtime package since version 1.0.0, with or
+without `controller`; before, STEGO generated it only with `controller`). It uses the common `StateJournal`. The application
 supplies a trusted public client ID, ownership values, optional legacy key
 renames, and a read-only callback for roles, claims, and native login settings.
 No Gateway names or roles are part of this common lifecycle.
@@ -396,7 +401,7 @@ access operations. They also check that the operation permit is released.
 
 ## Service-account recovery lifecycle
 
-With `controller`, STEGO also generates `ServiceAccountClientLifecycle`.
+The runtime package also holds `ServiceAccountClientLifecycle`.
 `ClientIdentity` supplies trusted ownership and optional legacy renames.
 `NativeClientIdentity` remains an alias for the existing native-client API.
 Both lifecycles use the same creation, migration, and closure implementation.
@@ -475,7 +480,8 @@ Provider search results remain candidates. They do not prove complete inventory.
 
 ## Bounded discovery with saved progress
 
-Version 0.16.0 adds `ClientNameCursorSource` when `controller` is present.
+Version 0.16.0 adds `ClientNameCursorSource` when `controller` is present; since
+version 1.0.0 the runtime package always holds it.
 It adapts the bounded query to `ScanCycle`. The source reads one candidate page;
 the emitter performs each ownership read and journal operation. Thus a failed
 client read can be recorded while independent later candidates proceed. The
@@ -510,3 +516,15 @@ requires an explicit `Reveal` call and rejects implicit serialization.
 The consumer must authorize the recipient and check its resource observation
 again before delivery. The provider reads are not atomic. Keep one client
 writer per identity, as required for reconciliation.
+
+## Version 1.0.0: the provider is in the runtime library
+
+The provider is the runtime library's package `registry/runtime/keycloak`
+(ST-STD-RUNTIME-R05). The service's `keycloak` package holds only `Options`, `New`
+and the managed-client helpers; every other type, constant, error and operation is
+the runtime package's. `keycloak.Platform` is what the generated `New` gives the
+runtime: the HTTPS client of the `http-application` component, its private-file
+read, and the JWT verifier of `jwt-auth` or `rh-sso-auth`. The lifecycle types,
+`ClientIdentity` and the cursor source are always in the runtime package, so
+`managed_clients` kinds no longer need `controller`. A managed-client id may not be
+`keycloak`. See docs/upgrade.md for the steps.

@@ -1,5 +1,13 @@
-The CLI component generates a separate command entry point, a command runtime,
-and the common HTTPS client. Run or build `<out>/<namespace>/cmd`. The application
+Version 2.0.0 (breaking): the command runtime is the runtime library's package
+`registry/runtime/cli` (ST-STD-RUNTIME-R05). The component emits only
+`cmd/main.go` and, with no `factory_package`, the definitions in `app`. A
+factory imports `command "github.com/910-software-solutions/stego/registry/runtime/cli"`
+in place of `<out>/cli/command`; the names `command.Application`,
+`command.Command`, `command.Field` and the others do not change.
+docs/upgrade.md gives the steps.
+
+The CLI component generates a separate command entry point on the command
+runtime and the common HTTPS client of the runtime library. Run or build `<out>/<namespace>/cmd`. The application
 factory returns `command.Application` with command names, paths, methods,
 request fields, and expected status codes. It supplies no networking code.
 

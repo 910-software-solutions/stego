@@ -38,7 +38,7 @@ const RuntimeModule = "github.com/910-software-solutions/stego/registry/runtime"
 // the migration texts and the SpiceDB client and schema compiler (authzed-go, spicedb) that write and read back the
 // schema. The version of each that the go.mod of the project selects, with its go.sum hash, is a part.
 var runtimeDependencies = []string{
-	"github.com/authzed/authzed-go", "github.com/authzed/spicedb", "github.com/felixge/httpsnoop",
+	"github.com/authzed/authzed-go", "github.com/authzed/spicedb", "github.com/coreos/go-oidc/v3", "github.com/felixge/httpsnoop",
 	"github.com/google/uuid", "github.com/jackc/pgx/v5", "github.com/twmb/franz-go",
 	"github.com/twmb/franz-go/pkg/kfake", "github.com/twmb/franz-go/pkg/kmsg", "go.opentelemetry.io/otel",
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc",
@@ -46,8 +46,8 @@ var runtimeDependencies = []string{
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc", "go.opentelemetry.io/otel/log",
 	"go.opentelemetry.io/otel/metric", "go.opentelemetry.io/otel/sdk", "go.opentelemetry.io/otel/sdk/log",
 	"go.opentelemetry.io/otel/sdk/metric", "go.opentelemetry.io/otel/trace", "go.opentelemetry.io/proto/otlp",
-	"golang.org/x/crypto", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
-	"google.golang.org/protobuf",
+	"golang.org/x/crypto", "golang.org/x/net", "google.golang.org/genproto/googleapis/rpc", "google.golang.org/grpc",
+	"google.golang.org/protobuf", "gopkg.in/yaml.v3",
 }
 
 // The paths, in the project, of the generated output, of the package of the runtime wiring (compiler
@@ -148,6 +148,17 @@ var partsClassifiedFor = map[string]string{
 	// runtime imports tracing, and the package service and the migration job don't, so Parts and WorkerParts are
 	// those of v0.248.0.
 	"v0.249.0": "h1:AnjdV/scf4CI5uO/qXh0DjAon4RYIq3Ia2+zWcfqC9A=",
+	// v0.250.0 is v0.249.0 with the new package keycloak, the Keycloak provider that keycloak-provider emitted the same
+	// for every declaration (Options with Platform, New, Client and its operations, the client lifecycles on the
+	// controller runtime, VerifyServiceAccountToken and ManagedClientBinding), which keycloak-provider 1.0.0 imports.
+	// Additions only (apidiff compatible). No other package of the runtime imports keycloak, and the package service
+	// and the migration job don't, so Parts and WorkerParts are those of v0.249.0.
+	"v0.250.0": "h1:mEJUB919pmLM80+CId1LxMj97koJHT08MIGaXuNgGCQ=",
+	// v0.251.0 is v0.250.0 with eight new packages, httpclient, httptransport, kubernetes, deploy, grpc/transport,
+	// grpc/process, cli and buildidentity (STEGO R05 move L2), and the new direct requirements go-oidc, golang.org/x/net
+	// and yaml.v3 that they import. No source of an existing package changes, and neither the package service nor the
+	// migration job imports a new package, so Parts and WorkerParts are those of v0.250.0.
+	"v0.251.0": "h1:hONxQogYe5XBclzELwYMFF3w3Gkt6IeamPt4D8yerQI=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

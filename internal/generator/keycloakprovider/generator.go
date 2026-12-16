@@ -1,4 +1,9 @@
-// Package keycloakprovider generates a realm-bound Keycloak provider.
+// Package keycloakprovider generates the part of the keycloak-provider component that varies with the declaration:
+// client.go, whose New opens the provider of the runtime library's package registry/runtime/keycloak with the
+// platform of the service (the HTTPS client of its http-application component and the JWT verifier of its auth
+// component), and, for declared managed-client kinds, managed_clients.go with their identity and binding helpers. The
+// provider itself is the same for every declaration, so it is the runtime library's package (ST-SUP-RP19,
+// ST-STD-RUNTIME-R05).
 package keycloakprovider
 
 import (
@@ -16,6 +21,8 @@ var sources embed.FS
 
 type Generator struct{}
 
+// MinimumGoVersion is the Go version of the runtime library, whose package keycloak a service of the component
+// imports.
 func (*Generator) MinimumGoVersion() string { return "1.26.12" }
 func (*Generator) ValidateContext(ctx gen.Context) error {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
@@ -54,25 +61,17 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// The HTTPS client is the runtime library's package httpclient; with a telemetry peer, it reports the client
+	// signals of each provider request, as the generated client of the http-application peer did.
 	data := struct {
-		Package, Transport, UnicodeValidation, Auth, Controller string
-		Managed                                                 []managedKind
-		LegacyKinds                                             bool
-	}{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["http-application"], "client"), gen.UnicodeEscapeValidation, ctx.AuthPackage, "", kinds, false}
-	for _, kind := range kinds {
-		if kind.LegacyClientID {
-			data.LegacyKinds = true
-		}
-	}
+		Package, Auth string
+		Tracing       bool
+		Managed       []managedKind
+	}{path.Base(ctx.OutputNamespace), ctx.AuthPackage, ctx.PeerNamespaces["otel-tracing"] != "", kinds}
 	var files []gen.File
-	names := []string{"client.go", "models.go", "clients.go", "service_accounts.go", "roles.go", "scopes.go", "mappers.go", "client_configuration.go", "native_clients.go", "native_access.go", "browser_clients.go", "browser_access.go", "service_account_tokens.go", "access_lifecycle.go", "service_account_access.go", "ownership_migration.go"}
+	names := []string{"client.go"}
 	if len(kinds) != 0 {
 		names = append(names, "managed_clients.go")
-	}
-	if ns := ctx.PeerNamespaces["controller"]; ns != "" {
-		// The controller runtime that the lifecycle files use is the runtime library's package (ST-STD-RUNTIME-R05).
-		data.Controller = "github.com/910-software-solutions/stego/registry/runtime/controller"
-		names = append(names, "client_cursor.go", "client_lifecycle.go", "lifecycle_gate.go", "native_lifecycle.go", "browser_lifecycle.go", "service_account_lifecycle.go")
 	}
 	for _, name := range names {
 		code, err := render(name, data)

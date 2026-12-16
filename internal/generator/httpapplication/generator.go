@@ -12,14 +12,12 @@ import (
 	"text/template"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpclient"
 )
 
-//go:embed endpoint.go.tmpl
-var endpointSource string
-
-//go:embed fields.go.tmpl
-var fieldsSource string
+// bodySource is the package body that the component emits: JSONBody over the runtime library's ReadJSONObject.
+//
+//go:embed body.go.tmpl
+var bodySource string
 
 type Generator struct{}
 
@@ -100,38 +98,31 @@ func NewHandler(verifier *auth.Verifier) (*Runtime,error) {
 }
 
 `
+	// The endpoint transport and the HTTPS client are the runtime library's packages httptransport and httpclient
+	// (ST-STD-RUNTIME-R05): the component emits only the bridge and the response mappings, which vary with the
+	// declaration.
 	var files []gen.File
-	for _, item := range []struct{ name, source string }{{"bridge.go", bridge}, {"transport/endpoint.go", endpointSource + gen.UnicodeEscapeValidation}, {"transport/fields.go", fieldsSource}} {
-		itemData := data
-		if strings.HasPrefix(item.name, "transport/") {
-			itemData.Package = "transport"
-		}
-		if strings.HasPrefix(item.name, "client/") {
-			itemData.Package = "client"
-		}
-		tmpl, err := template.New(item.name).Parse(item.source)
-		if err != nil {
-			return nil, nil, err
-		}
-		var out bytes.Buffer
-		if err := tmpl.Execute(&out, itemData); err != nil {
-			return nil, nil, err
-		}
-		code, err := format.Source(out.Bytes())
-		if err != nil {
-			return nil, nil, fmt.Errorf("formatting HTTP application: %w", err)
-		}
-		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, item.name), Content: code})
-	}
-	tracing := ""
-	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		tracing = gen.TracingRuntimePackage
-	}
-	client, err := httpclient.Render(path.Join(ctx.OutputNamespace, "client"), tracing, httpclient.FollowLinks)
+	tmpl, err := template.New("bridge.go").Parse(bridge)
 	if err != nil {
 		return nil, nil, err
 	}
-	files = append(files, client)
+	var out bytes.Buffer
+	if err := tmpl.Execute(&out, data); err != nil {
+		return nil, nil, err
+	}
+	code, err := format.Source(out.Bytes())
+	if err != nil {
+		return nil, nil, fmt.Errorf("formatting HTTP application: %w", err)
+	}
+	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "bridge.go"), Content: code})
+	// JSONBody maps a request object onto its Go type with reflection, which the runtime library does not use
+	// (ST-STD-RUNTIME-R01, ST-STD-RUNTIME-R02), so it stays emitted, in the package body, over ReadJSONObject of the
+	// runtime library.
+	jsonBody, err := format.Source([]byte(bodySource))
+	if err != nil {
+		return nil, nil, fmt.Errorf("formatting HTTP application body: %w", err)
+	}
+	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "body", "body.go"), Content: jsonBody})
 	responseFiles, err := renderResponses(ctx, responses)
 	if err != nil {
 		return nil, nil, err

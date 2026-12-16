@@ -362,7 +362,12 @@ archetype does not have the change.
 | 3.339.0 | 1.339.0 | 1.339.0 | Runtime v0.247.0. It holds each change of 3.338.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.247.0 at h1:6+WsnrM2VXpeJ/LEvwf5mAwM2K/laoTl9AYOFdZuAPc=. Runtime v0.247.0 is v0.246.0 with History and Change in the package audit, the entity history query of the audit-log component (ST-SUP-RC28-OC09): History reads the redacted changes of one resource of a tenant, oldest first. Only the package audit changes, and it only adds; the audit-log component emits `<Entity>History` over it. |
 | 3.340.0 | 1.340.0 | 1.340.0 | Runtime v0.248.0. It holds each change of 3.339.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.248.0 at h1:by8Wg7AjQbP+qa2FHtiLJa9Xbxz/aeevf7mRqJWnMp4=. Runtime v0.248.0 is v0.247.0 with one new package, `pgconn/pgclient` (apidiff: compatible, additions only): the PostgreSQL client that postgres-client emitted the same for every declaration (`Options`, `ReadRow`, `ValidateDialAddress`, `Error`, `ErrNoRows`, the database lifecycle `DatabaseKey`, `DatabaseSpec`, `DatabaseIdentity`, `DatabaseNames`, `NewDatabasePassword`, `DatabaseServerIdentity`, `EnsureDatabase`, `DeleteDatabase`, `DatabaseCredentials`, `PrepareDatabaseCredentials`, `WithDatabaseOwner`, its errors and limits), and `OperationTracer`, which `Options.Trace` holds; `ReadRow` checks its scan destinations with a type switch, as the runtime imports no `reflect` (ST-STD-RUNTIME-R02). It is under the connector package `pgconn`, the one package that may import the pgx driver (ST-STD-RUNTIME-R06). postgres-client 2.0.0 imports it and emits only `telemetry.go`, with an otel-tracing peer. No other package of the runtime changes. |
 | 3.341.0 | 1.341.0 | 1.341.0 | Runtime v0.249.0. It holds each change of 3.340.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.249.0 at h1:AnjdV/scf4CI5uO/qXh0DjAon4RYIq3Ia2+zWcfqC9A=. Runtime v0.249.0 is v0.248.0 with the new package tracing, the telemetry runtime that otel-tracing emitted the same for every declaration (Runtime, NewRuntime and NewTracingRuntime with the declared service name, the signal helpers and their types, errors and limits), which otel-tracing 2.0.0 and its callers import (apidiff: compatible, additions only). The runtime imports no `reflect` there (ST-STD-RUNTIME-R02), and no other package of the runtime changes or imports it. |
+| 3.342.0 | 1.342.0 | 1.342.0 | Runtime v0.250.0. It holds each change of 3.341.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.250.0 at h1:mEJUB919pmLM80+CId1LxMj97koJHT08MIGaXuNgGCQ=. Runtime v0.250.0 is v0.249.0 with one new package, `keycloak` (apidiff: compatible, additions only): the realm-bound Keycloak provider that keycloak-provider emitted the same for every declaration (`Options` with `Platform`, `Transport` and `Response`, `New`, `Client`, `ClientBinding`, `ClientRepresentation`, `ClientIdentity`, `Secret`, the client, role, scope and mapper operations, the native, browser and service-account policies, their saved lifecycles on the controller runtime with `ClientNameCursorSource`, `VerifyServiceAccountToken`, `ManagedClientBinding`, its errors and limits). What varies with a service comes through `Platform`: its generated HTTPS client, the private-file read and the JWT verifier of its auth component. The runtime imports no `reflect` there (ST-STD-RUNTIME-R02). keycloak-provider 1.0.0 imports it and emits only `client.go` and the managed-client helpers. No other package of the runtime changes; `keycloak` imports the package `controller`, which does not change. |
+| 3.343.0 | 1.343.0 | 1.343.0 | Runtime v0.251.0. It holds each change of 3.342.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.251.0 at h1:hONxQogYe5XBclzELwYMFF3w3Gkt6IeamPt4D8yerQI=. Runtime v0.251.0 is v0.250.0 with eight new packages (apidiff: compatible, additions only), the code that http-application, kubernetes-client, kubernetes-service, grpc-application, grpc-processes and cli-application emitted the same for every declaration (ST-STD-RUNTIME-R05): `httpclient`, `httptransport`, `kubernetes`, `deploy`, `grpc/transport`, `grpc/process`, `cli` and `buildidentity`. The runtime module now requires `github.com/coreos/go-oidc/v3` v3.21.0, `gopkg.in/yaml.v3` v3.0.1 and `golang.org/x/net` directly, and `github.com/go-jose/go-jose/v4` at v4.1.6 or later. No source of an existing package of the runtime changes. |
 | the next stego release | the next stego release | the next stego release | postgres-client 2.0.0, with runtime v0.248.0. The PostgreSQL client is the runtime library's package `registry/runtime/pgconn/pgclient` (ST-STD-RUNTIME-R05), and the component emits no client code: with no otel-tracing peer it emits no file, and with a peer only `telemetry.go`, whose `Traced` gives an `Options` the operation tracer of the service's tracing package. The names and signatures of the client do not change, except that `Options` has the new field `Trace`; with no tracer the client emits no signal. `ReadRow` takes as a scan destination only a non-nil pointer to `bool`, an integer or floating-point type, `string`, `[]byte`, `time.Time` or `any`, or a `sql.Scanner` (the runtime library imports no `reflect`, ST-STD-RUNTIME-R02); it refuses any other destination, also a named pointer type such as `type P *int`, before the connection. A fill that imports the generated `out/postgres` does not compile until it is moved. | [Move a postgres-client fill to the runtime library](#move-a-postgres-client-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | keycloak-provider 1.0.0, with runtime v0.250.0. The Keycloak provider is the runtime library's package `registry/runtime/keycloak` (ST-STD-RUNTIME-R05). The component emits only `client.go`, with `Options` and `New`, which opens the provider of the runtime package over the service's generated HTTPS client and JWT verifier (its `Platform`), and, for declared `managed_clients` kinds, `managed_clients.go` with the `<Kind>ClientIdentity`, `<Kind>ClientBinding` and `<Kind>AudienceBinding` helpers. Every other name of the generated package (`Client`, `ClientBinding`, `ClientRepresentation`, the policies, the lifecycles, the errors and the limits) is now the runtime package's, with the same name and signature; the generated package keeps no alias of them. The lifecycles, `ClientIdentity` and `ClientNameCursorSource` are in the runtime package with or without `controller`. A managed-client id may not be `keycloak`. A fill that names a type, an error or a limit of the generated `out/keycloak` does not compile until it is moved. | [Move a keycloak-provider fill to the runtime library](#move-a-keycloak-provider-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | **Breaking.** http-application 2.6.0 and keycloak-provider 1.1.0. The endpoint transport and the HTTPS client are the runtime library's packages `registry/runtime/httptransport` and `registry/runtime/httpclient` (ST-STD-RUNTIME-R05). http-application emits only `bridge.go`, the response mappings and `body/body.go` with `JSONBody`, which maps a request object onto its type with reflection over `ReadJSONObject` of the runtime package, since the runtime library uses no reflection (ST-STD-RUNTIME-R01, R02): no `out/application/transport` and no `out/application/client`. A factory or fill that imports one of these packages does not compile until it imports the runtime package. The names and signatures do not change, except: `JSONBody` is `body.JSONBody` of `out/application/body`; the client does not trace by itself (give `Options.Trace` the `TraceClientHTTP` of `registry/runtime/tracing` to get the client signals that the generated client of a service with otel-tracing gave) and `Options` has the new fields `RefuseLinks`, `IdempotencyKey` and `Trace`. keycloak-provider changes only its emitted imports. browser-backend keeps its generated `out/browser/client` for now. http-application takes a minor version, not 3.0.0, because 3.0.0 is the version with no factory (ST-SUP-RC10-OC35, ST-SUP-INV21); this minor is breaking all the same. | [Move an http-application fill to the runtime library](#move-an-http-application-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | **Breaking.** kubernetes-client 2.0.0 and namespace-allocation 0.2.0. The bounded Kubernetes resource client is the runtime library's package `registry/runtime/kubernetes` (ST-STD-RUNTIME-R05), and kubernetes-client emits no code: `out/kubernetes` goes away. A fill that imports `out/kubernetes` does not compile until it imports the runtime package. The names and signatures do not change, except that `Options` has the new field `Trace`: the client reports its client signals only with it, such as `TraceClientHTTP` of `registry/runtime/tracing`. namespace-allocation 0.2.0 changes only its emitted import. | [Move a kubernetes-client fill to the runtime library](#move-a-kubernetes-client-fill-to-the-runtime-library) |
 | the next stego release | the next stego release | the next stego release | `stego validate`, `plan` and `apply` refuse a declaration in which two entities name the same `resource_type`, with the rule `resource-type-shared` at the second entity (ST-DECL-INV107). The SpiceDB object of a row is its resource type and its tenant-qualified ID, with no part that names the entity, and a fill chooses the ID of a new row, so a row of one entity with the ID of a row of the other, in the same tenant, took that row's relationships and grants. The runtime and the object IDs do not change, so a service whose entities each have a type of their own needs no change and no data migration. | Only for a declaration that the rule refuses: such a service cannot take this release yet, and `stego compat` and `stego plan` refuse a change of the resource type of an entity of the base (ST-GEN-INV41); see [Give each entity a resource type of its own](#give-each-entity-a-resource-type-of-its-own). |
 | the next stego release | the next stego release | the next stego release | `stego validate`, `plan` and `apply` refuse a unique field, a `unique_composite` and the upsert key of a collection (with its scope and implicit fields) whose columns can hold more than 2,000 bytes together, with the rule `key-bytes` at the first field of the key (ST-DECL-INV112, decision ST-DECL-Q52 (a)). Each string counts 4 bytes for each character of its `max_length`, and on a pooled service the tenant column, which leads the index of an owned entity, counts 255 bytes, so a unique string of an owned entity can have a `max_length` of at most 436. A string with no `max_length` counts as 0 bytes. They also refuse a field of type `bytes` or `jsonb` in such a key, because its value has no bound. Before, only each string alone was checked against 500 characters, so a write of long values, such as two strings of 500 four-byte characters in one `unique_composite`, passed the 2,704 bytes of a PostgreSQL index entry and failed with 500. `stego compat --base` and `stego plan --base` give the fault ST-GEN-INV43 for such a key of the base that the head keeps. The generated code and the runtime do not change. | Only for a declaration that the rule refuses: before the first release, give the string fields of the key smaller `max_length` values, or take fields out of the key. For a key of the base, add new fields that fit in its place, and drop the fields that do not with a schema change of kind `drop`. |
 | the next stego release | the next stego release | the next stego release | grpc-application 2.6.0, grpc-processes 1.9.0, jwt-auth 2.7.0, oidc-auth 0.3.0 and rh-sso-auth 2.3.0 state `alternative_to`: the gRPC components name each other, and each auth provider names the other two (decision ST-SUP-Q247 (a)). Their emitted code does not change. A registry may hold two components whose output namespaces overlap only when each names the other in `alternative_to`; the load of every registry refuses any other overlap inside one registry, naming both components and both namespaces, as it refused an overlap across two registries before. `stego validate`, `plan` and `apply` refuse a service that composes two components of which one names the other, also when `component_namespaces` gives one of them another folder; before, a service could list grpc-application and grpc-processes with `component_namespaces`. | A service that lists both grpc-application and grpc-processes keeps one of them. A local registry whose components share a namespace gives one of them another namespace, or states each as the alternative of the other in `alternative_to` when a service never needs both. |
@@ -372,6 +377,9 @@ archetype does not have the change.
 | the next stego release | the next stego release | the next stego release | kubernetes-service 2.0.0 and namespace-allocation 0.1.0 (alpha). Namespace allocation is its own component (ST-SUP-RC26, ST-SUP-RC15-OC38). kubernetes-service no longer takes the settings `allocation_roles` and `allocation_profiles` or the worker setting `namespace_allocator`, and a service that does not declare namespace-allocation gets no admission policy, no allocation quota and no allocator. The allocator package moves from `out/deploy/allocation` to `out/allocation`. For a service that declares none of these settings, the rendered manifests do not change; the emitted renderer loses only the code of the allocation endpoints. | [Move namespace allocation to its component](#move-namespace-allocation-to-its-component) |
 | the next stego release | the next stego release | the next stego release | controller 2.0.0, kubernetes-service 3.0.0 and keycloak-provider 0.20.0, with runtime v0.246.0. The controller code that is the same for every declaration is the runtime library's package `registry/runtime/controller` (ST-STD-RUNTIME-R05): `Run`, `RunKeyed`, `RunKeyedWatch`, `RunSweep`, `Scan`, `ScanFrom`, `ScanStream`, `ScanCycle`, `ScanCheckpointed`, `RunObservation`, `SequenceCursorSources`, `Metrics`, the state journal and every type and error that they take. The generated `out/controller` keeps only `Main` and `Monitor` (`process.go`) and, with otel-tracing, `telemetry.go`. A kubernetes-service worker function takes `*controller.Metrics` of `registry/runtime/controller`. The keycloak-provider lifecycle files import that package. The telemetry of a service that goes through the generated `Main` does not change: `Main` passes the recorder over the service's tracing package to `UseRecorder`. The keyed watches of such a service do not change either: `Main` calls `UseReconnectDrain(false)`, so no action runs between a failed watch session and the next, as before; code that runs a keyed watch without the generated `Main` gets the runtime's default, which runs the keys already queued during the reconnect delay (ST-SUP-RP02-LC10). Code that calls `registry/runtime/controller` without the generated `Main` records no controller telemetry; every shipped entry point (the worker main of kubernetes-service) goes through `Main`. | [Move a controller fill to the runtime library](#move-a-controller-fill-to-the-runtime-library) |
 | the next stego release | the next stego release | the next stego release | otel-tracing 2.0.0, with the runtime library's new package `tracing`. The telemetry runtime that otel-tracing emitted the same for every declaration is the runtime library's package `registry/runtime/tracing` (ST-STD-RUNTIME-R05): `Runtime`, `NewRuntime`, `NewTracingRuntime`, the signal helpers `TraceClientHTTP`, `TraceClientRPC`, `TraceDatabase`, `TracePostgresOperation`, `TraceAuthKeyRefresh`, `TraceStartup`, `ObserveHTTP`, `RelayBrowserTelemetry`, `BrowserSettings` and `ExportEnvironment`, and their types, errors and limits. `NewRuntime` and `NewTracingRuntime` there take the declared service name as their first argument, the name that the telemetry gives when `OTEL_SERVICE_NAME` has no value, and refuse an invalid name. The generated `out/tracing` keeps only `runtime.go`: the constant `Service` and `NewTracingRuntime`, which the compiler wires into the process. The components whose emitted code used the generated package import the runtime package and give it the declared service name: browser-backend 4.23.0, cli-application 1.31.0, controller 2.1.0, go-sdk 3.1.0, grpc-processes 1.10.0, http-application 2.5.0, jwt-auth 2.10.0, postgres-adapter 6.44.0, postgres-client 2.1.0 and rh-sso-auth 2.4.0. The signals, their names and the local lines do not change. A fill that imports the generated `out/tracing` for anything but `NewTracingRuntime` does not compile until it is moved. | [Move an otel-tracing fill to the runtime library](#move-an-otel-tracing-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | kubernetes-service 4.0.0, with the runtime library's new package `deploy`. The renderer that kubernetes-service emitted the same for every declaration is the runtime library's package `registry/runtime/deploy` (ST-STD-RUNTIME-R05): `Render`, `Resources`, `RenderCommand`, `Options`, `EndpointBinding`, `Resource`, `KeyPrefix` and `ConfigurationAnnotation`. `Render`, `Resources` and `RenderCommand` there take a `Manifests` first: the manifest templates of the declared workloads, the names of the declared workers and RPC processes, and the render extensions of a component such as namespace-allocation. The generated `out/deploy/resources.go` keeps `Render`, `Resources`, `RenderCommand`, `Options`, `EndpointBinding`, `Resource` and `ConfigurationAnnotation` with the same signatures, as calls and aliases of the runtime package, and holds only what varies: it embeds the manifest templates of the declared workloads and names them. The rendered manifests, the command line of `out/deploy/render` and its errors do not change. Code in the generated package that called an unexported step of the renderer does not compile until it is moved; no emitted code does. | [Move a kubernetes-service fill to the runtime library](#move-a-kubernetes-service-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | **Breaking.** grpc-application 3.0.0 and grpc-processes 1.11.0, with the runtime library's new packages `grpc/transport` and `grpc/process`. The gRPC transport runtime that both components emitted the same for every declaration is the runtime library's package `registry/runtime/grpc/transport` (ST-STD-RUNTIME-R05): `New`, `Runtime`, `Options`, `Authenticate`, the limits, the registration hooks `PrepareRegistrar`, `OnClose`, `ResourceVersion`, `SetResourceVersion`, `RetainedResourceRead`, `SetResourceState` and `SetCleanupObservations`, the timestamp conversion `Timestamp`, `OptionalTimestamp` and `ErrTimestamp`, and the stream header check `RequireStreamHeaders`, `StreamHeader` and `ErrStreamContract`. The process boundary and its health monitor are its package `registry/runtime/grpc/process`. Neither component emits `out/grpcapi/transport` now, and grpc-processes emits no `client/stream_headers.go` and no `process/health.go`. A factory or fill that imports `out/grpcapi/transport`, or calls `RequireStreamHeaders` of `out/grpcapi/client`, does not compile until it imports the runtime package. The names and signatures do not change. `Application`, `Open`, `Identity`, `IdentityFromContext` and `Main` of `out/grpcapi/process` stay, so a factory that imports only that package needs no change. grpc-processes takes a minor version, not 2.0.0, because 2.0.0 is the version with no factory (ST-SUP-RC08-OC09, ST-SUP-INV21); this minor is breaking all the same. | [Move a grpc fill to the runtime library](#move-a-grpc-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | **Breaking.** cli-application 2.0.0, with the runtime library's new packages `cli` and `buildidentity`. The command runtime that cli-application emitted the same for every declaration is the runtime library's package `registry/runtime/cli` (ST-STD-RUNTIME-R05): `Application`, `Command`, `Field`, `PathParameter`, `ApplyResource`, `ApplyResult`, `Run`, `IdempotentWritesFrom` and the new `RunWith` and `Options`; the build identity is `registry/runtime/buildidentity` (`Record`, `Current`); and the CLI client is the HTTPS client `registry/runtime/httpclient` with the policy of the CLI (no CA file that is a symbolic link, the Idempotency-Key only on a POST and a PATCH). The component emits only `cmd/main.go` and, with no `factory_package`, `app/commands.go`: no `out/cli/command`, `out/cli/client` and `out/cli/buildidentity`. A factory or fill that imports `out/cli/command` does not compile until it imports `registry/runtime/cli`; the names and signatures do not change. `Run` reports no compiler build in the version command and traces no request: the generated main calls `RunWith` with both. | [Move a cli-application factory to the runtime library](#move-a-cli-application-factory-to-the-runtime-library) |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -1201,6 +1209,34 @@ that `component_namespaces` gives the component).
 4. Run `stego apply`. The generated `out/postgres` keeps only `telemetry.go`
    with otel-tracing, and goes away with no peer.
 
+## Move a keycloak-provider fill to the runtime library
+
+Do this action only when a fill or other code of the service imports the
+generated package of keycloak-provider, `<module>/out/keycloak` (or the folder
+that `component_namespaces` gives the component).
+
+1. Keep the call of the generated `New`: `keycloak.New(keycloak.Options{...})`
+   with `keycloak` as `<module>/out/keycloak` takes the same `Options` fields
+   (`ServerURL`, `Realm`, `ClientID`, `SecretFile`, `CAFile`). It now returns
+   a `*Client` of the runtime package.
+2. Import `github.com/910-software-solutions/stego/registry/runtime/keycloak`
+   in each file that names any other name of the provider, with a name of its
+   own, such as `kc`, because the generated package has the name `keycloak`
+   too. Change each such name to that qualifier: `keycloak.Client` becomes
+   `kc.Client`, and so do `ClientBinding`, `ClientRepresentation`,
+   `ClientIdentity`, `Page`, `Secret`, every `...Policy`, every lifecycle type
+   and its `New...Lifecycle`, every `Err...` and every limit (`MaxPageSize`,
+   `OperationTimeout`, ...). Their names and signatures do not change. Keep
+   `keycloak.<Kind>ClientIdentity`, `keycloak.<Kind>ClientBinding` and
+   `keycloak.<Kind>AudienceBinding` of `managed_clients` on the generated
+   package; they return the runtime package's types.
+3. If a managed-client kind of the service declares an id named `keycloak`,
+   rename it in the `managed_clients` setting and in the calls of its helpers:
+   the component refuses it now.
+4. Run `stego apply`. The generated `out/keycloak` keeps only `client.go` and,
+   with `managed_clients`, `managed_clients.go`; the other files go away. The
+   service already requires the runtime library at the pin of its archetype.
+
 ## Move namespace allocation to its component
 
 Do this action only when `service.yaml` sets `allocation_roles`,
@@ -1228,6 +1264,58 @@ Do this action only when `service.yaml` sets `allocation_roles`,
    `<module>/out/allocation`. The package name stays `allocation`.
 5. Run `stego apply`. The manifests of the allocator worker and the admission
    policies do not change.
+
+## Move an http-application fill to the runtime library
+
+**Breaking.** Do this action only when a factory, a fill or other code of the
+service imports `<module>/out/application/transport` or
+`<module>/out/application/client` (or the folder that `component_namespaces`
+gives http-application).
+
+1. Change the import `<module>/out/application/transport` to
+   `transport "github.com/910-software-solutions/stego/registry/runtime/httptransport"`.
+   Keep the qualifier `transport`: `Endpoint`, `ReplyEndpoint`, `Reply`,
+   `NoContent`, `ParseOrderBy`, `FieldProjector` and the other names do not
+   change, except `JSONBody`.
+2. Change each `transport.JSONBody[T]` to `body.JSONBody[T]`, with the import
+   `<module>/out/application/body`, which http-application emits. It accepts
+   and refuses the same bodies; a refusal is still `transport.ErrRequest`.
+3. Change the import `<module>/out/application/client` to
+   `client "github.com/910-software-solutions/stego/registry/runtime/httpclient"`.
+   Keep the qualifier `client`: `New`, `Options`, `Client`, `Response`,
+   `ReadPrivateFile`, `ErrTransport`, `ErrDeadline`, `ErrUntrusted` and the
+   limits do not change.
+4. If the service has otel-tracing and the client must report its client
+   signals, as the generated client did, add
+   `Trace: tracing.TraceClientHTTP` to each `client.Options`, with `tracing`
+   as `github.com/910-software-solutions/stego/registry/runtime/tracing`.
+5. If a call sends the `Idempotency-Key` header, add
+   `IdempotencyKey: client.KeyAllowed` to its `client.Options` (or
+   `client.KeyWritesOnly` to send it only on a POST and a PATCH). Without it,
+   the client refuses the header, as the generated client of http-application
+   did.
+6. Run `stego apply`. The folders `out/application/transport` and
+   `out/application/client` go away. The service
+   already requires the runtime library at the pin of its archetype.
+7. Run `go build ./...` and `stego test`.
+
+## Move a kubernetes-client fill to the runtime library
+
+**Breaking.** Do this action only when a fill or other code of the service
+imports `<module>/out/kubernetes` (or the folder that `component_namespaces`
+gives kubernetes-client).
+
+1. Change the import `<module>/out/kubernetes` to
+   `kubernetes "github.com/910-software-solutions/stego/registry/runtime/kubernetes"`.
+   Keep the qualifier: `New`, `Options`, `Client`, `Object` and the other names
+   do not change.
+2. If the service has otel-tracing and the client must report its client
+   signals, as the generated client did, add
+   `Trace: tracing.TraceClientHTTP` to `kubernetes.Options`, with `tracing` as
+   `github.com/910-software-solutions/stego/registry/runtime/tracing`.
+3. Run `stego apply`. The folder `out/kubernetes` goes away. The service
+   already requires the runtime library at the pin of its archetype.
+4. Run `go build ./...` and `stego test`.
 
 ## Move a controller fill to the runtime library
 
@@ -1287,6 +1375,88 @@ generated tracing package `<module>/out/tracing` (or the folder that
    service in the telemetry.
 3. Run `stego apply`. The generated `out/tracing` keeps only `runtime.go`.
    The signals, the local lines and the settings do not change.
+
+## Move a kubernetes-service fill to the runtime library
+
+Do this action only when code of the service imports the generated deploy
+package `<module>/out/deploy`, or adds a file to that folder.
+
+1. Keep the calls of `Render`, `Resources` and `RenderCommand` and the names
+   `Options`, `EndpointBinding`, `Resource` and `ConfigurationAnnotation` of
+   `<module>/out/deploy`. They stay in the generated package, with the same
+   signatures, as calls and aliases of
+   `github.com/910-software-solutions/stego/registry/runtime/deploy`.
+2. Remove each call of an unexported step of the renderer from a file in
+   `out/deploy`, such as `withConfigurationDigest`, `selectDeploymentScope`
+   or `labelResources`, and each read of its `manifests`: they are not in the
+   generated package now. Call `Render` with the `Options` that select the
+   same step: `ConfigurationDigest`, `Scope`, `OwnerLabels`,
+   `ImagePullSecrets` or `ExistingServiceAccount`.
+3. To render outside the generated package, call `Render` of the generated
+   package. Do not make a `deploy.Manifests` of your own: the generated
+   package names the declared workloads, and the runtime package refuses a
+   worker or an RPC process that its `Manifests` do not name as an unknown
+   workload.
+4. Run `stego apply`. The generated `out/deploy/resources.go` holds only the
+   embedded manifest templates and the names of the declared workloads. The
+   rendered manifests do not change. The service already requires the
+   runtime library at the pin of its archetype.
+
+## Move a grpc fill to the runtime library
+
+**Breaking.** Do this action only when a factory, a fill or other code of the
+service imports `<module>/out/grpcapi/transport`, or calls
+`RequireStreamHeaders` of `<module>/out/grpcapi/client` (or of the folder that
+`component_namespaces` gives grpc-application or grpc-processes).
+
+1. Change the import `<module>/out/grpcapi/transport` to
+   `transport "github.com/910-software-solutions/stego/registry/runtime/grpc/transport"`.
+   Keep the qualifier `transport`: `PrepareRegistrar`, `OnClose`,
+   `ResourceVersion`, `SetResourceVersion`, `RetainedResourceRead`,
+   `SetResourceState`, `SetCleanupObservations`, `Timestamp`,
+   `OptionalTimestamp` and the limits do not change.
+2. Change each call `client.RequireStreamHeaders(stream, client.StreamHeader{...})`
+   of `<module>/out/grpcapi/client` to
+   `transport.RequireStreamHeaders(stream, transport.StreamHeader{...})`, and
+   each `client.ErrStreamContract` to `transport.ErrStreamContract`, with the
+   import of step 1. Keep the import of `out/grpcapi/client` for its other
+   names, such as `New`.
+3. Keep the import of `<module>/out/grpcapi/process`: `Application`, `Open`,
+   `Identity`, `IdentityFromContext` and `Main` do not change.
+4. Run `stego apply`. The folder `out/grpcapi/transport` and the files
+   `out/grpcapi/client/stream_headers.go` and `out/grpcapi/process/health.go`
+   go away. The service already requires the runtime library at the pin of
+   its archetype.
+5. Run `go build ./...` and `stego test`.
+
+## Move a cli-application factory to the runtime library
+
+**Breaking.** Do this action only when the declaration gives cli-application a
+`factory_package`, or when other code of the service imports
+`<module>/out/cli/command`, `<module>/out/cli/client` or
+`<module>/out/cli/buildidentity` (or the folders that `component_namespaces`
+gives cli-application).
+
+1. Change the import `<module>/out/cli/command` to
+   `command "github.com/910-software-solutions/stego/registry/runtime/cli"`.
+   Keep the qualifier `command`: `Application`, `Command`, `Field`,
+   `PathParameter`, `ApplyResource`, `Run` and `IdempotentWritesFrom` do not
+   change.
+2. Change the import `<module>/out/cli/buildidentity` to
+   `buildidentity "github.com/910-software-solutions/stego/registry/runtime/buildidentity"`.
+   `Record` and `Current` do not change.
+3. Change the import `<module>/out/cli/client` to
+   `client "github.com/910-software-solutions/stego/registry/runtime/httpclient"`,
+   and give each `client.Options` `RefuseLinks: true` and
+   `IdempotencyKey: client.KeyWritesOnly`, the policy of the CLI client.
+4. If code of the service calls `command.Run` to run the CLI itself, and needs
+   the compiler build in the version command or the client signals, call
+   `command.RunWith` with `command.Options{CompilerBuild: ..., Trace: ...}`
+   as the generated `cmd/main.go` does.
+5. Run `stego apply`. The folders `out/cli/command`, `out/cli/client` and
+   `out/cli/buildidentity` go away. The service already requires the runtime
+   library at the pin of its archetype.
+6. Run `go build ./...` and `stego test`.
 
 ## Upgrade over the old label keys
 

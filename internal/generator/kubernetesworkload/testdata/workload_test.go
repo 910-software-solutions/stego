@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	kube "example.com/widget/kubernetes"
+	kube "github.com/910-software-solutions/stego/registry/runtime/kubernetes"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 	apiResource "k8s.io/apimachinery/pkg/api/resource"

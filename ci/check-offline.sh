@@ -22,6 +22,24 @@ command -v ssh-keygen
 # As the checks' uid (65532), ssh-keygen finds its user and makes a key (it exits 255 for a uid with no passwd entry).
 ssh-keygen -q -t ed25519 -N '' -C check-image -f "$TMPDIR/check-image-key"
 rm -f "$TMPDIR/check-image-key" "$TMPDIR/check-image-key.pub"
+# gpg, gpgv and gpgconf as the checks' uid, in a GNUPGHOME of their own as the tests make (HOME is not used): a key, a
+# detached signature, gpgv's check of it against the exported key, and the agent stopped.
+gnupg_home="$(mktemp -d "$TMPDIR/check-image-gnupg.XXXXXX")"
+GNUPGHOME="$gnupg_home" gpg --batch --passphrase '' --quick-gen-key 'check-image <check-image@example.com>' ed25519 sign never
+echo check-image > "$gnupg_home/data"
+GNUPGHOME="$gnupg_home" gpg --batch --pinentry-mode loopback --passphrase '' -u check-image@example.com \
+  --detach-sign -o "$gnupg_home/data.sig" "$gnupg_home/data"
+GNUPGHOME="$gnupg_home" gpg --batch --export check-image@example.com > "$gnupg_home/keyring.gpg"
+gpgv --homedir "$gnupg_home" --keyring "$gnupg_home/keyring.gpg" "$gnupg_home/data.sig" "$gnupg_home/data"
+GNUPGHOME="$gnupg_home" gpgconf --kill gpg-agent
+rm -rf "$gnupg_home"
+# strace as fleet_test runs it, under the container's default seccomp profile: it follows a child and records its
+# execve.
+strace -f -qq -e trace=execve,socket,connect -o "$TMPDIR/check-image-trace" sh -c true
+grep -q 'execve(' "$TMPDIR/check-image-trace"
+rm -f "$TMPDIR/check-image-trace"
+# jq, as the gate tests' workflow steps run it.
+test "$(printf '{"a":[1,2]}' | jq -r '.a | map(tostring) | join(" ")')" = "1 2"
 gcc --version | head -1
 govulncheck -version
 test "$(buf --version)" = "$(sed -n 's/^version //p' internal/registry/buf.pin)"

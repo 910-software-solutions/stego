@@ -23,7 +23,7 @@ import (
 
 	rpcclient "example.com/grpc-test/out/grpcapi/client"
 	pb "example.com/grpc-test/out/grpcapi/pb/sample/v1"
-	transport "example.com/grpc-test/out/grpcapi/transport"
+	transport "github.com/910-software-solutions/stego/registry/runtime/grpc/transport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -390,12 +390,12 @@ func TestRuntime(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = rpcclient.RequireStreamHeaders(stream, rpcclient.StreamHeader{Name: "sample-capability", Value: "v1"})
+			err = transport.RequireStreamHeaders(stream, transport.StreamHeader{Name: "sample-capability", Value: "v1"})
 			if code == codes.OK {
-				if !errors.Is(err, rpcclient.ErrStreamContract) {
+				if !errors.Is(err, transport.ErrStreamContract) {
 					t.Fatal("empty stream confirmed capability", err)
 				}
-			} else if status.Code(err) != code || errors.Is(err, rpcclient.ErrStreamContract) {
+			} else if status.Code(err) != code || errors.Is(err, transport.ErrStreamContract) {
 				t.Fatal("header contract hid RPC failure", code, err)
 			}
 		}
@@ -405,7 +405,7 @@ func TestRuntime(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := rpcclient.RequireStreamHeaders(stream, rpcclient.StreamHeader{Name: "sample-capability", Value: "v1"}); !errors.Is(err, rpcclient.ErrStreamContract) {
+				if err := transport.RequireStreamHeaders(stream, transport.StreamHeader{Name: "sample-capability", Value: "v1"}); !errors.Is(err, transport.ErrStreamContract) {
 					t.Fatal("invalid capability accepted", request, err)
 				}
 				if event, err := stream.Recv(); err != nil || event.GetText() != "event" {
@@ -429,7 +429,7 @@ func TestRuntime(t *testing.T) {
 			if err != nil || len(again.Get("sample-capability")) != 1 || again.Get("sample-capability")[0] != "v1" || len(again.Get("extra")) != 0 {
 				t.Fatal("caller changed cached headers", again, err)
 			}
-			if err := rpcclient.RequireStreamHeaders(withHeader, rpcclient.StreamHeader{Name: "sample-capability", Value: "v1"}); err != nil {
+			if err := transport.RequireStreamHeaders(withHeader, transport.StreamHeader{Name: "sample-capability", Value: "v1"}); err != nil {
 				t.Fatal(err)
 			}
 			if response, err := withHeader.Recv(); err != nil || response.GetText() != "event" {

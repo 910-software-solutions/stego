@@ -148,7 +148,9 @@ func TestFactoryFromDocument(t *testing.T) {
 			fmt.Fprintf(&module, "%s %s\n", name, wiring.GoModRequires[name])
 		}
 		module.WriteString(")\n")
-		help := "package app_test\nimport (\"bytes\";\"context\";\"strings\";\"testing\";\"example.com/notes-cli/out/cli/app\";command \"example.com/notes-cli/out/cli/command\")\n" +
+		// The definitions import the command line runtime of this checkout's runtime library (ST-SUP-RP26).
+		module.WriteString(localtest.RuntimeRequirement(t))
+		help := "package app_test\nimport (\"bytes\";\"context\";\"strings\";\"testing\";\"example.com/notes-cli/out/cli/app\";command \"github.com/910-software-solutions/stego/registry/runtime/cli\")\n" +
 			"func TestHelp(t *testing.T){var out bytes.Buffer;if err:=command.Run(context.Background(),app.Commands(),[]string{\"--help\"},&out);err!=nil{t.Fatal(err)}\n" +
 			"for _,w:=range []string{\"archive-note\",\"create-notes\",\"list-notes\",\"read-notes\",\"patch-notes\",\"apply -f FILE\"}{if !strings.Contains(out.String(),w){t.Errorf(\"help lacks %s:\\n%s\",w,out.String())}}}\n"
 		for name, data := range map[string]string{"go.mod": module.String(), "out/cli/app/help_test.go": help} {

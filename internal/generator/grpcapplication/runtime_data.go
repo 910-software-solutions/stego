@@ -378,13 +378,8 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	for _, file := range response.File {
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "pb", file.GetName()), Content: []byte(file.GetContent())})
 	}
-	// The transport runtime of the runtime data path has no registration hook of the 1.x factory: only the generated
-	// servers register, and nothing calls a hook (ST-SUP-RC07-OC18).
-	runtimeFiles, err := renderFiles(ctx, struct{ Hooks bool }{false}, []templateSource{{"transport/runtime.go", runtimeSource}})
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, runtimeFiles...)
+	// The transport runtime is the runtime library's package (ST-SUP-RP22): the server registers only the generated
+	// servers, and calls no registration hook (ST-SUP-RC07-OC18).
 	server, err := renderServer(ctx, p)
 	if err != nil {
 		return nil, nil, err
@@ -448,7 +443,7 @@ func renderServer(ctx gen.Context, p *rpcPlan) ([]byte, error) {
 	f("// that no declaration names answers Unimplemented. It imports no package of the service's author.\n")
 	f("package %s\n\nimport (\n\t\"context\"\n\t\"errors\"\n\t\"time\"\n\n\t\"google.golang.org/grpc\"\n\n", pkg)
 	f("\t\"github.com/910-software-solutions/stego/registry/runtime/authn\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/service\"\n\n")
-	f("\ttransport %q\n", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "transport"))
+	f("\ttransport %q\n", TransportRuntimePackage)
 	if hasCommand {
 		f("\tcommands %q\n\tcommandhandlers %q\n", p.commandContract, p.commandHandlers)
 	}

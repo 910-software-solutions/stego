@@ -32,10 +32,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # git for the work item check and the module and Lathe checkouts; gcc and libc6-dev for go test -race (cgo); python3
 # with PyYAML for the scripts; curl, xz-utils and ca-certificates for the pinned downloads; openssh-client for
-# ssh-keygen, which the fill sign-off tests of cmd/stego use to make keys and sign and verify (-Y sign, -Y verify).
+# ssh-keygen, which the fill sign-off tests of cmd/stego use to make keys and sign and verify (-Y sign, -Y verify);
+# gnupg and gpgv (gpg, gpgconf, gpgv) for the GPG sign-offs of fills, which internal/fill verifies with gpgv and the tests sign
+# with gpg; strace, which fleet_test watches a run with for network sockets where no network namespace can be made
+# (an unprivileged container: no user namespaces, so no bwrap or unshare -rn); jq, which the workflow steps that
+# cmd/assure's gate tests run call.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bash ca-certificates curl git gcc libc6-dev make openssh-client python3 python3-yaml xz-utils \
+      bash ca-certificates curl git gcc gnupg gpgv jq libc6-dev make openssh-client python3 python3-yaml strace xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 FROM base AS go-amd64
