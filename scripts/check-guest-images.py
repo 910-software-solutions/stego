@@ -12,7 +12,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = re.compile(r'"((?:[a-z0-9.-]+/)?[a-z0-9._/-]+(?::[A-Za-z0-9._-]+)?@sha256:([0-9a-f]{64}))"')
+# A reference anywhere in the text, not only a whole quoted string (a FROM line inside generated Dockerfile text
+# counts too), bounded so it isn't part of a longer name or digest.
+PIN = re.compile(r'(?<![A-Za-z0-9._/-])((?:[a-z0-9.-]+/)?[a-z0-9._/-]+(?::[A-Za-z0-9._-]+)?@sha256:([0-9a-f]{64}))(?![0-9a-f])')
 
 
 def listed(path: Path, deferred: bool) -> set[str]:
