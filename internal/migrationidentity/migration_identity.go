@@ -159,6 +159,11 @@ var partsClassifiedFor = map[string]string{
 	// and yaml.v3 that they import. No source of an existing package changes, and neither the package service nor the
 	// migration job imports a new package, so Parts and WorkerParts are those of v0.250.0.
 	"v0.251.0": "h1:hONxQogYe5XBclzELwYMFF3w3Gkt6IeamPt4D8yerQI=",
+	// v0.254.0 is v0.251.0 with a test of the package controller changed (only the deadline case of
+	// TestScanStopsOnFailureAndCancellation sets a 1 ms page timeout); no package source changes. Parts and
+	// WorkerParts are those of v0.251.0.
+	// v0.252.0 and v0.253.0 are not released: branches of work items pinned them with other content.
+	"v0.254.0": "h1:26p/3UhbJwDQCDks/9s4JPrYRpHTsNXDdh3pxorj/Sw=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

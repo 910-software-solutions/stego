@@ -302,12 +302,16 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 	if len(patterns) != 0 {
 		args = append(args, "-run", strings.Join(patterns, "|"))
 	}
+	// The test binaries compile before the time limit of the run starts, so the budget covers the tests alone.
+	compiled := localtest.CompileTests(t, project, localtest.GoEnv(), "-race")
+	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", append(args, "./...")...)
 	cmd.Dir = project
 	cmd.Env = localtest.GoEnv()
 	output, err := cmd.CombinedOutput()
+	ran := time.Since(started)
 	if live {
 		if destination := os.Getenv("STEGO_KEYCLOAK_PROVIDER_ARTIFACTS"); destination != "" {
 			if !filepath.IsAbs(destination) {
@@ -325,12 +329,12 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		}
 	}
 	if err != nil {
-		t.Fatalf("generated Keycloak provider: %v\n%s", err, output)
+		t.Fatalf("generated Keycloak provider (compile %s, run %s): %v\n%s", compiled, ran, err, output)
 	}
 	if live && (!bytes.Contains(output, []byte("--- PASS: TestProviderLive ")) || bytes.Contains(output, []byte("--- SKIP: TestProviderLive"))) {
 		t.Fatal("real Keycloak provider result is missing")
 	}
-	t.Logf("%s", output)
+	t.Logf("compile %s, run %s\n%s", compiled, ran, output)
 }
 
 // managedWith gives the context of one managed gateway kind with the client_id and the attribute key given.

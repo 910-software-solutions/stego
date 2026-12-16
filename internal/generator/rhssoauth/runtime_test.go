@@ -83,9 +83,10 @@ func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 	}
 	// The module cache is filled once, before the time limit of the command starts.
 	localtest.RequireModules(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	for _, args := range [][]string{{"mod", "tidy"}, {"test", "-p=1", "-race", "-count=1", "-mod=readonly", "-timeout=45s", "./..."}} {
+	run := func(args ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
 		command := exec.CommandContext(ctx, "go", args...)
 		command.Dir = project
 		command.Env = localtest.GoEnv("GOMAXPROCS=1", "GOMEMLIMIT=384MiB")
@@ -93,5 +94,9 @@ func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 			t.Fatalf("SSO runtime: %v\n%s", err, output)
 		}
 	}
+	run("mod", "tidy")
+	// The test binaries compile before the time limit of the run starts, which then covers the tests alone.
+	localtest.CompileTests(t, project, localtest.GoEnv("GOMAXPROCS=1", "GOMEMLIMIT=384MiB"), "-race", "-mod=readonly")
+	run("test", "-p=1", "-race", "-count=1", "-mod=readonly", "-timeout=45s", "./...")
 	localtest.CheckSums(t, project)
 }
