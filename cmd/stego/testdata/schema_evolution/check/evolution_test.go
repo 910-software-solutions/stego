@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -107,6 +108,25 @@ func prepared(t *testing.T) *database { return preparedWith(t, true) }
 // preparedWith is prepared, with the rows of seed.sql only when seed is true: the check of the relate step makes its
 // own rows, so it does not load the 10,000 users of the data set.
 func preparedWith(t *testing.T, seed bool) *database {
+	d := empty(t)
+	if j := d.migrate("v1"); j.wait(time.Minute) != nil {
+		t.Fatalf("the migration job of v1 failed:\n%s", j.out)
+	}
+	if !seed {
+		_, err := d.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t-00')`)
+		must(t, err)
+		return d
+	}
+	rows, err := os.ReadFile(os.Getenv("STEGO_TD04_SEED"))
+	must(t, err)
+	_, err = d.admin.Exec(string(rows))
+	must(t, err)
+	return d
+}
+
+// empty makes a database of its own in the server, with the roles of the tenancy component and no migration: the
+// database of a first install. The roles are of the server, so a second empty database of the same test shares them.
+func empty(t *testing.T) *database {
 	dsn, endpoint := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB")
 	if dsn == "" || endpoint == "" || os.Getenv("STEGO_TD04_V1") == "" || os.Getenv("STEGO_TD04_V2") == "" || os.Getenv("STEGO_TD04_V3") == "" || os.Getenv("STEGO_TD04_SEED") == "" {
 		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB, STEGO_TD04_V1, STEGO_TD04_V2, STEGO_TD04_V3 and STEGO_TD04_SEED: a missing result is not a pass")
@@ -155,18 +175,6 @@ func preparedWith(t *testing.T, seed bool) *database {
 	d.env = []string{"STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1", "STEGO_SPICEDB_ENDPOINT=" + endpoint,
 		"STEGO_SPICEDB_KEY_FILE=" + writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1"}
 	d.key = authntest.NewKey(t, "k1")
-	if j := d.migrate("v1"); j.wait(time.Minute) != nil {
-		t.Fatalf("the migration job of v1 failed:\n%s", j.out)
-	}
-	if !seed {
-		_, err = d.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t-00')`)
-		must(t, err)
-		return d
-	}
-	rows, err := os.ReadFile(os.Getenv("STEGO_TD04_SEED"))
-	must(t, err)
-	_, err = d.admin.Exec(string(rows))
-	must(t, err)
 	return d
 }
 
@@ -1404,6 +1412,104 @@ func TestContract(t *testing.T) {
 			if !strings.Contains(late, want) {
 				t.Errorf("the refused start of v1 after the contract does not log %s:\n%s", want, late)
 			}
+		}
+	})
+}
+
+// ownSchemas selects the schemas of the database that are not of PostgreSQL itself: those of the service, of its
+// components and of the runtime.
+const ownSchemas = `n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%'`
+
+// schema reads the catalog of the database from pg_catalog, one line for each fact, each kind in byte order: each table of
+// an own schema; each column with its type, NOT NULL and default or generation expression; each constraint with its
+// definition, which names NOT VALID; each index with its definition, and INVALID when it is not valid; and each
+// trigger with its definition (ST-GEN-INV35).
+func (d *database) schema() []string {
+	t := d.t
+	t.Helper()
+	var lines []string
+	for _, query := range []string{
+		`SELECT 'table ' || n.nspname || '.' || c.relname || ' ' || c.relkind::text FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND ` + ownSchemas,
+		`SELECT 'column ' || n.nspname || '.' || c.relname || '.' || a.attname || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod)
+  || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END || CASE WHEN a.attgenerated <> '' THEN ' GENERATED ' || a.attgenerated::text ELSE '' END
+  || COALESCE(' DEFAULT ' || pg_catalog.pg_get_expr(f.adbin, f.adrelid), '')
+  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  LEFT JOIN pg_catalog.pg_attrdef f ON f.adrelid = a.attrelid AND f.adnum = a.attnum
+  WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND ` + ownSchemas,
+		`SELECT 'constraint ' || n.nspname || '.' || c.relname || ' ' || k.conname || ' ' || pg_catalog.pg_get_constraintdef(k.oid)
+  FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE ` + ownSchemas,
+		`SELECT 'index ' || n.nspname || '.' || i.relname || ' ' || pg_catalog.pg_get_indexdef(x.indexrelid) || CASE WHEN x.indisvalid THEN '' ELSE ' INVALID' END
+  FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace
+  WHERE ` + ownSchemas,
+		`SELECT 'trigger ' || n.nspname || '.' || c.relname || ' ' || g.tgname || ' ' || pg_catalog.pg_get_triggerdef(g.oid)
+  FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE NOT g.tgisinternal AND ` + ownSchemas,
+	} {
+		rows, err := d.admin.Query(query)
+		must(t, err)
+		var group []string
+		for rows.Next() {
+			var line string
+			must(t, rows.Scan(&line))
+			group = append(group, line)
+		}
+		must(t, rows.Err())
+		rows.Close()
+		// The lines of each kind in byte order, which no collation of the server changes.
+		sort.Strings(group)
+		lines = append(lines, group...)
+	}
+	return lines
+}
+
+// TestConverge runs the migration jobs of v1, v2 and v3 in turn on the database of ST-GEN-TD04, with the backfill
+// between v2 and v3, and the migration job of v3 on a new empty database in the same server, and compares the two
+// catalogs (ST-GEN-INV35).
+func TestConverge(t *testing.T) {
+	t.Run("ST-GEN-INV35-T A new database and an upgraded one give the same catalog", func(t *testing.T) {
+		upgraded := prepared(t)
+		upgraded.backfilled()
+		if j := upgraded.migrate("v3"); j.wait(5*time.Minute) != nil {
+			t.Fatalf("the migration job of v3 failed on the upgraded database:\n%s", j.out)
+		}
+		fresh := empty(t)
+		if j := fresh.migrate("v3"); j.wait(5*time.Minute) != nil {
+			t.Fatalf("the migration job of v3 failed on a new database:\n%s", j.out)
+		}
+		before, after := upgraded.schema(), fresh.schema()
+		seen := map[string]int{}
+		for _, line := range before {
+			seen[line]++
+		}
+		for _, line := range after {
+			seen[line]--
+		}
+		var differ []string
+		for _, line := range before {
+			if seen[line] > 0 {
+				differ = append(differ, "only upgraded: "+line)
+			}
+		}
+		for _, line := range after {
+			if seen[line] < 0 {
+				differ = append(differ, "only new: "+line)
+			}
+		}
+		if len(differ) > 0 || len(before) != len(after) {
+			t.Errorf("a new database and an upgraded one differ after the migration job of v3 (%d and %d lines):\n%s", len(after), len(before), strings.Join(differ, "\n"))
+		}
+		var users, email bool
+		for _, line := range after {
+			users = users || line == "table public.users r"
+			email = email || strings.HasPrefix(line, "column public.users.email ")
+			if strings.HasPrefix(line, "trigger ") && strings.HasSuffix(strings.Fields(line)[2], "_sync") {
+				t.Errorf("a sync trigger is left after the contract: %s", line)
+			}
+		}
+		if !users || email {
+			t.Errorf("the catalog after v3 has the table users %v and the column users.email %v, want the table and no email column:\n%s", users, email, strings.Join(after, "\n"))
 		}
 	})
 }

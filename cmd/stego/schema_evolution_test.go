@@ -557,4 +557,7 @@ func TestSchemaEvolution(t *testing.T) {
 		}
 		result(t, "ST-GEN-UC15-FL-T")
 	})
+	t.Run("ST-GEN-INV35-T A new database and an upgraded one give the same catalog", func(t *testing.T) {
+		result(t, "ST-GEN-INV35-T")
+	})
 }
