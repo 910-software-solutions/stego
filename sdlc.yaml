@@ -40,6 +40,9 @@ runner_passes: true
 # the images of ci/guest-images.txt preloaded, for the checks that need docker (each runs in its own Firecracker
 # microVM on a runner spoke).
 batch:
+  # batch.image is required whenever batch is present (Cockpit sdlc.settings/1, as Conveyor): the same stego-ci image
+  # as cluster.image, so the batch Job's image is unchanged (it reads batch.image first).
+  image: ghcr.io/910-software-solutions/stego-ci@sha256:6f1246595d35c54308fd65946a6953bfc140beda267c60576c2d860dadd7de77
   guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:038c8151a83358a9a807b9c0dea6918ce94d531493b5cf2b0a370ddd839b2501
 cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:6f1246595d35c54308fd65946a6953bfc140beda267c60576c2d860dadd7de77

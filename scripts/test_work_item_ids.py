@@ -441,6 +441,11 @@ class OwnSettings(unittest.TestCase):
             self.assertEqual(settings.get("proof"), "signed")
             self.assertIs(settings.get("runner_passes"), True)
             self.assertIn("cluster", settings)
+            # batch, when present, needs image (Cockpit sdlc.settings/1 and Conveyor refuse a batch without it), pinned
+            # by digest; it is the same stego-ci image as cluster.image, so the batch Job's image doesn't change.
+            if "batch" in settings:
+                self.assertRegex(settings["batch"].get("image", ""), r"^[^@\s]+@sha256:[0-9a-f]{64}$")
+                self.assertEqual(settings["batch"]["image"], settings.get("cluster", {}).get("image"))
             if "cluster" in settings:
                 self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
                 self.assertEqual(settings["cluster"]["services"], ["postgres"])
