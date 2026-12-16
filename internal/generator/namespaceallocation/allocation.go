@@ -493,7 +493,8 @@ func allocationFiles(ctx gen.Context, config allocationConfiguration) ([]gen.Fil
 	if err != nil {
 		return nil, err
 	}
-	data := struct{ Kubernetes, Configuration, KeyPrefix string }{path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["kubernetes-client"]), string(encoded), KeyPrefix}
+	// The Kubernetes client is the runtime library's package (kubernetes-client 2.0.0, ST-STD-RUNTIME-R05).
+	data := struct{ Kubernetes, Configuration, KeyPrefix string }{gen.KubernetesRuntimePackage, string(encoded), KeyPrefix}
 	tmpl, err := template.New("allocation").Parse(allocationSource)
 	if err != nil {
 		return nil, err

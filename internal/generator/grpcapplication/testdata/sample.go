@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	pb "example.com/grpc-test/out/grpcapi/pb/sample/v1"
-	transport "example.com/grpc-test/out/grpcapi/transport"
+	transport "github.com/910-software-solutions/stego/registry/runtime/grpc/transport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"

@@ -1,0 +1,12 @@
+# The images stego's container checks start, by digest: preloaded into the microVM guest image (stego-guest, built by
+# ci-image.yml with runner's tooling/guest/build-guest.sh), so a check that needs docker never pulls from a
+# rate-limited registry. scripts/check-guest-images.py fails when an image a tracked Go file pins by digest is in
+# neither this list nor ci/guest-images-deferred.txt (images no docker check starts yet, each with its reason).
+authzed/spicedb:v1.57.1@sha256:9ea6df2d3cca23ed63aa7205639cf6babaaf1dc9a264ffb1f50c6455658fd6ba
+docker.io/library/postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
+docker.io/library/postgres@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+docker.io/library/postgres@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+docker.io/library/postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+# The runtime library's own test servers (registry/runtime/internal/pgtest, registry/runtime/kafkatest).
+docker.io/library/postgres:17.7@sha256:2006493727bd5277eece187319af1ef82b4cf82cf4fc1ed00da0775b646ac2a4
+docker.io/apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40

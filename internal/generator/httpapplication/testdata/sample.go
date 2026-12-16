@@ -7,7 +7,8 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"example.com/http-test/out/application/transport"
+	transport "github.com/910-software-solutions/stego/registry/runtime/httptransport"
+	jsonbody "example.com/http-test/out/application/body"
 	"example.com/http-test/out/auth"
 )
 
@@ -34,7 +35,7 @@ func (h *managedHandler) Run(ctx context.Context) error { Runs.Add(1); <-ctx.Don
 func (h *managedHandler) Close()                        { Closes.Add(1) }
 
 func New(verifier *auth.Verifier) (http.Handler, error) {
-	handler, err := transport.Endpoint(verifier.Authenticate, transport.JSONBody[Request], func(ctx context.Context, request Request) (Response, error) {
+	handler, err := transport.Endpoint(verifier.Authenticate, jsonbody.JSONBody[Request], func(ctx context.Context, request Request) (Response, error) {
 		Calls.Add(1)
 		if request.Title == "failure" {
 			return Response{}, errors.New("private database error")

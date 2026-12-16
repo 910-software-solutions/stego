@@ -22,8 +22,9 @@ var grpcLibraries = []string{"google.golang.org/grpc", "google.golang.org/protob
 
 // factoryHooks are the hooks of the registration factory of grpc-application 1.x (runtime.go.tmpl before the store
 // path was removed), through which hand-written code prepared the registrar, set a cleanup callback and kept resource
-// state. Since grpc-application 2.7.0 the transport runtime of the runtime data path defines none of them, and no
-// emitted code may call them; grpc-processes keeps them for its hand-written application.
+// state. Since grpc-application 2.7.0 no file that grpc-application emits defines or calls them; since 3.0.0 the
+// transport runtime is the runtime library's package registry/runtime/grpc/transport, which keeps them for the
+// hand-written application of a grpc-processes process.
 var factoryHooks = []string{"PrepareRegistrar", "OnClose", "SetCleanupObservations", "ResourceVersion", "SetResourceVersion",
 	"RetainedResourceRead", "SetResourceState"}
 

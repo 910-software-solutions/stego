@@ -37,3 +37,9 @@ Version 2.8.0 names command, query, worker and domain-probe under
 `hands_work_to`: they took over the work of the registration factory. The
 registry does not load this version while it does not hold all four
 (ST-SUP-INV21). The emitted code does not change.
+
+Version 3.0.0 (breaking) emits no transport package: the transport runtime
+is the runtime library's package `registry/runtime/grpc/transport`
+(ST-STD-RUNTIME-R05), which the generated server imports. Code of the service
+that imported `out/grpcapi/transport` imports the runtime package;
+docs/upgrade.md gives the steps.

@@ -58,7 +58,13 @@ name: cli-application
 # does not give (security review of PR #442, I5).
 # Version 1.31.0: the CLI imports the telemetry runtime of the runtime library, registry/runtime/tracing, and gives
 # NewRuntime the declared service name, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-version: 1.31.0
+# Version 2.0.0 (breaking): the command runtime, the configuration, output, session, OIDC, browser, identity, apply and
+# version commands are the runtime library's package registry/runtime/cli (ST-SUP-RP26), the build identity is its
+# package registry/runtime/buildidentity (ST-SUP-RP27), and the client is its HTTPS client registry/runtime/httpclient
+# with the policy of the CLI (ST-STD-RUNTIME-R05). The component emits only cmd/main.go and, with no factory_package,
+# the definitions in app/commands.go: no out/cli/command, out/cli/client or out/cli/buildidentity, so a factory that
+# imports out/cli/command must import registry/runtime/cli (docs/upgrade.md).
+version: 2.0.0
 stage: ga
 output_namespace: cli
 config:

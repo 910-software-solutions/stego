@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpclient"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/localtest"
@@ -236,11 +235,13 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		}
 		files = append(files, gen.File{Path: filepath.Join("keycloakruntime", entry.Name()), Content: data})
 	}
-	h, err := httpclient.Render("application/client", tracingImport, httpclient.FollowLinks)
-	if err != nil {
-		t.Fatal(err)
+	// The HTTPS client of the fixture platform is the runtime library's package httpclient; with telemetry, it reports
+	// to the telemetry copy of the module (testTrace).
+	traceOption := "package keycloak\nimport transport \"github.com/910-software-solutions/stego/registry/runtime/httpclient\"\nvar testTrace transport.Tracer\n"
+	if telemetry {
+		traceOption = "package keycloak\nimport (transport \"github.com/910-software-solutions/stego/registry/runtime/httpclient\"; tracing \"" + tracingImport + "\")\nvar testTrace transport.Tracer = tracing.TraceClientHTTP\n"
 	}
-	files = append(files, h)
+	files = append(files, gen.File{Path: "keycloakruntime/trace_option_test.go", Content: []byte(traceOption)})
 	entries, err := os.ReadDir("testdata")
 	if err != nil {
 		t.Fatal(err)

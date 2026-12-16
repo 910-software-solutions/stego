@@ -61,10 +61,13 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// The HTTPS client is the runtime library's package httpclient; with a telemetry peer, it reports the client
+	// signals of each provider request, as the generated client of the http-application peer did.
 	data := struct {
-		Package, Transport, Auth string
-		Managed                  []managedKind
-	}{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["http-application"], "client"), ctx.AuthPackage, kinds}
+		Package, Auth string
+		Tracing       bool
+		Managed       []managedKind
+	}{path.Base(ctx.OutputNamespace), ctx.AuthPackage, ctx.PeerNamespaces["otel-tracing"] != "", kinds}
 	var files []gen.File
 	names := []string{"client.go"}
 	if len(kinds) != 0 {

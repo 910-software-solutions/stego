@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	kube "example.com/widget/kubernetes"
+	kube "github.com/910-software-solutions/stego/registry/runtime/kubernetes"
 	"reflect"
 	"strconv"
 	"strings"

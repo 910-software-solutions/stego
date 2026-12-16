@@ -35,11 +35,14 @@ runner_passes: true
 # Conveyor's batch Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110),
 # pinned by digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres]. The batch Job takes
 # cluster.image, cpu and memory whatever checks_run_in says (conveyor internal/batchcheck plan). The digest is the
-# multi-arch index (linux/amd64 and linux/arm64, download caches seeded; ssh-keygen for the fill sign-off tests) of
-# ci-image.yml's run 49561463850 on 10e6b67f8 (a passwd entry for uid 65532; gnupg, gpgv and strace), signed keyless
-# by ci-image.yml on main.
+# multi-arch index (linux/amd64 and linux/arm64, download caches seeded) of ci-image.yml's run 49774475296 on 9c721aee6,
+# signed keyless by ci-image.yml on main. batch.guest_image is the microVM guest the same run built on it: dockerd and
+# the images of ci/guest-images.txt preloaded, for the checks that need docker (each runs in its own Firecracker
+# microVM on a runner spoke).
+batch:
+  guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:038c8151a83358a9a807b9c0dea6918ce94d531493b5cf2b0a370ddd839b2501
 cluster:
-  image: ghcr.io/910-software-solutions/stego-ci@sha256:888716c394c79310db59c50f4430999c0222c9a913e03657cd8bf32b331d295b
+  image: ghcr.io/910-software-solutions/stego-ci@sha256:6f1246595d35c54308fd65946a6953bfc140beda267c60576c2d860dadd7de77
   cpu: "6"
   # 8Gi: Conveyor's batch Job refuses more (CONVEYOR_BATCHCHECK_MAX_MEMORY, 8Gi) and quota 910 has no room for 12Gi of
   # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, modules, vulnerabilities, ...);
@@ -168,7 +171,7 @@ checks:
   - id: go-test-stego-scaffold
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestSchemaEvolution' ./cmd/stego
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -196,7 +199,7 @@ checks:
   - id: go-test-compiler-runtime
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestRuntimeWiring' ./internal/compiler
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -319,8 +322,10 @@ checks:
     run: |
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 4
-      go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
+    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
+    needs: [postgres]
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -328,8 +333,10 @@ checks:
     run: |
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
       test -n "$packages"
-      go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
+    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
+    needs: [postgres]
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there

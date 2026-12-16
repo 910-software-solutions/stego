@@ -452,7 +452,12 @@ class OwnSettings(unittest.TestCase):
                 self.assertLessEqual(len(check["id"]), 40)
                 self.assertIsInstance(check["run"], str)
                 self.assertRegex(check.get("timeout", "15m"), r"^[0-9]+(s|m|h)$")
-                self.assertLessEqual(set(check.get("needs", [])), {"postgres"})
+                # docker (Cockpit sdlc.settings/1, 01a27d89): a Docker daemon of the check's own, which a runner spoke
+                # gives in a Firecracker microVM; it needs batch.guest_image, the guest image pinned by digest.
+                self.assertLessEqual(set(check.get("needs", [])), {"postgres", "docker"})
+                if "docker" in check.get("needs", []):
+                    self.assertRegex(settings.get("batch", {}).get("guest_image", ""),
+                                     r"^ghcr\.io/910-software-solutions/stego-guest@sha256:[0-9a-f]{64}$", check["id"])
                 self.assertTrue(all(isinstance(value, str) for value in check.get("env", {}).values()))
                 # runs_in: batch (Request 01a26098): only with a reason of 1 to 200 characters, and a reason only with it.
                 if "runs_in" in check or "runs_in_reason" in check:

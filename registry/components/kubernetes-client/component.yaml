@@ -1,6 +1,9 @@
 kind: component
 name: kubernetes-client
-version: 1.16.0
+# Version 2.0.0: the bounded Kubernetes resource client is the runtime library's package registry/runtime/kubernetes
+# (ST-STD-RUNTIME-R05). The component emits no code; a fill imports the runtime package, and New takes the client
+# signals of the telemetry runtime as Options.Trace.
+version: 2.0.0
 stage: ga
 output_namespace: kubernetes
 config: {}
@@ -8,6 +11,9 @@ requires:
   - application-http
 provides:
   - kubernetes-resources
+# The provider of the port is the Kubernetes client runtime, the same for every service (ST-SUP-UC11-R01,
+# ST-STD-RUNTIME-R05).
+runtime_provider: github.com/910-software-solutions/stego/registry/runtime/kubernetes
 slots: []
 
 # The architecture role (ST-SUP-EN09 field Architecture role, ST-SUP-UC01-R05): the layer, the part in a request

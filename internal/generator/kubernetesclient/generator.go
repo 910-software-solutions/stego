@@ -1,49 +1,19 @@
-// Package kubernetesclient generates bounded Kubernetes resource clients.
+// Package kubernetesclient is the generator of the kubernetes-client component. The bounded Kubernetes resource client
+// is the runtime library's package registry/runtime/kubernetes (ST-STD-RUNTIME-R05), so the component emits no code: a
+// fill or another component's code imports the runtime package and gives New the Trace option of a service with
+// otel-tracing.
 package kubernetesclient
 
 import (
-	"bytes"
-	_ "embed"
 	"fmt"
-	"go/format"
-	"path"
-	"text/template"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
-//go:embed client.go.tmpl
-var source string
-
-//go:embed observe.go.tmpl
-var observeSource string
-
-//go:embed discovery.go.tmpl
-var discoverySource string
-
-//go:embed watch_set.go.tmpl
-var watchSetSource string
-
-//go:embed route.go.tmpl
-var routeSource string
-
-//go:embed tls_secret.go.tmpl
-var tlsSecretSource string
-
-//go:embed readiness.go.tmpl
-var readinessSource string
-
-//go:embed secret_set.go.tmpl
-var secretSetSource string
-
-//go:embed secret_state.go.tmpl
-var secretStateSource string
-
-//go:embed image_pull_secret.go.tmpl
-var imagePullSecretSource string
-
 type Generator struct{}
 
+// ValidateContext requires a Go-safe output namespace and the http-application peer whose HTTPS client the
+// component's contracts were written for.
 func (*Generator) ValidateContext(ctx gen.Context) error {
 	if err := gen.ValidateGoPackageNamespace(ctx.OutputNamespace); err != nil {
 		return err
@@ -52,34 +22,13 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	if ctx.ModuleName == "" || peer == "" || gen.ValidateGoPackageNamespace(peer) != nil {
 		return fmt.Errorf("kubernetes-client requires the generated HTTP application client")
 	}
-
 	return nil
 }
 
+// Generate validates the context and emits no file: the client is the runtime package gen.KubernetesRuntimePackage.
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, nil, err
 	}
-	peer := ctx.PeerNamespaces["http-application"]
-	data := struct{ Package, Transport string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, peer, "client")}
-	files := []gen.File{}
-	for _, entry := range []struct{ name, source string }{{"client.go", source}, {"observe.go", observeSource}, {"discovery.go", discoverySource}, {"watch_set.go", watchSetSource}, {"readiness.go", readinessSource}, {"route.go", routeSource}, {"tls_secret.go", tlsSecretSource}, {"secret_set.go", secretSetSource}, {"secret_state.go", secretStateSource}, {"image_pull_secret.go", imagePullSecretSource}} {
-		tmpl, err := template.New(entry.name).Parse(entry.source)
-		if err != nil {
-			return nil, nil, err
-		}
-		var output bytes.Buffer
-		if err := tmpl.Execute(&output, data); err != nil {
-			return nil, nil, err
-		}
-		code, err := format.Source(output.Bytes())
-		if err != nil {
-			return nil, nil, err
-		}
-		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, entry.name), Content: code})
-	}
-	if err := gen.ValidateNamespace(ctx.OutputNamespace, files); err != nil {
-		return nil, nil, err
-	}
-	return files, &gen.Wiring{}, nil
+	return nil, &gen.Wiring{}, nil
 }

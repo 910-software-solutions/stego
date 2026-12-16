@@ -16,16 +16,17 @@ import (
 	"testing"
 	"time"
 
-	transport "example.com/provider/out/application/client"
+	transport "github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	jwtauth "example.com/provider/out/auth"
 )
 
-// testPlatform is the Platform of the generated module of the test: its generated HTTPS client and JWT verifier,
+// testPlatform is the Platform of the generated module of the test: the HTTPS client of the runtime library, with
+// the client signals of the telemetry copy when the test has telemetry (testTrace), and the generated JWT verifier,
 // as the client.go that keycloak-provider emits gives them to New.
 type testPlatform struct{}
 
 func (testPlatform) Connect(serverURL, caFile string) (Transport, error) {
-	client, err := transport.New(transport.Options{BaseURL: serverURL, CAFile: caFile})
+	client, err := transport.New(transport.Options{BaseURL: serverURL, CAFile: caFile, Trace: testTrace})
 	if err != nil {
 		return nil, err
 	}

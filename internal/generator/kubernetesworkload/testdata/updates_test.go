@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	kube "example.com/widget/kubernetes"
+	kube "github.com/910-software-solutions/stego/registry/runtime/kubernetes"
 	apps "k8s.io/api/apps/v1"
 	core "k8s.io/api/core/v1"
 )

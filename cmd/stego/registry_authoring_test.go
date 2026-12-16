@@ -525,29 +525,30 @@ func TestRegistryComposeClaims(t *testing.T) {
 // fails when a component has a fault that is not listed here, and when a listed fault is gone, so that the list is
 // made shorter in the change that removes the fault.
 //
-// The owners of the faults that the move of otel-tracing's code into the runtime library (C2) left or made: the
-// httpclient template, which renders application/client/client.go of http-application and browser/client/client.go
-// of browser-backend, moves in L2 01a27760-08f9-7e08-962c-1edee2b96a8a; browser/telemetry.go of browser-backend
-// moves in 01a27760-0dcd-797d-9a0f-8491b7657bca. Those three became static when their tracing import became the
-// runtime library's. tracing/runtime.go of otel-tracing differs only by the declared service name, which the check
-// of static files normalises; it goes in 01a2797e-f51e-75ba-963d-7e18a1fe620a.
+// The owners of the faults that the move of otel-tracing's code into the runtime library (C2) left or made:
+// browser/client/client.go and browser/telemetry.go of browser-backend, which became static when their tracing
+// import became the runtime library's, move in 01a27760-0dcd-797d-9a0f-8491b7657bca. The client stays generated until
+// then: with the client of the runtime library, browser/handlers.go and browser/oauth.go, which vary only with the
+// import path of the generated client, would be static too (L2 01a27760-08f9-7e08-962c-1edee2b96a8a).
+// tracing/runtime.go of otel-tracing differs only by the declared service name, which the check of static files
+// normalises; whether it stays (with controller/process.go, ledger's openapi.json and the table lists of
+// postgres-adapter and tenancy) waits on the static-file comparison of 01a2797e-f51e-75ba-963d-7e18a1fe620a.
+// ci-pipeline states that it emits no code (ST-SUP-RC25-G01), so add accepts it with no generator.
+// body/body.go of http-application is JSONBody, which maps a request object onto its Go type with reflection: the
+// runtime library uses no reflection and reads no struct tag (ST-STD-RUNTIME-R01, R02), so it stays emitted over
+// ReadJSONObject of registry/runtime/httptransport until the Product owner answers ST-SUP-Q300, how a request type
+// gives its shape (interim option (a), L2 01a27760-08f9-7e08-962c-1edee2b96a8a).
 var shippedKnownFaults = map[string][]string{
 	"browser-backend":     {"static browser/client/client.go", "static browser/keys.go", "static browser/schema.sql", "static browser/sessionclient/index.d.ts", "static browser/sessionclient/package.json", "static browser/telemetry.go"},
 	"browser-telemetry":   {"static browsertelemetry/index.d.ts", "static browsertelemetry/package.json"},
-	"ci-pipeline":         {"no generator"},
-	"cli-application":     {"static cli/buildidentity/runtime.go", "static cli/client/client.go", "static cli/command/apply_input.go", "static cli/command/browser.go", "static cli/command/output.go", "static cli/command/session.go"},
 	"controller":          {"static controller/process.go"},
 	"domain-probe":        {"static probes/observations.json", "static probes/probes.go"},
 	"go-sdk":              {"static sdk/internal/transport/client.go"},
-	"grpc-application":    {"static grpcapi/transport/runtime.go"},
-	"grpc-processes":      {"static grpcapi/client/stream_headers.go", "static grpcapi/process/health.go", "static grpcapi/transport/conversion.go", "static grpcapi/transport/runtime.go"},
 	"health-check":        {"static health/health.go"},
-	"http-application":    {"static application/client/client.go", "static application/transport/endpoint.go", "static application/transport/fields.go"},
+	"http-application":    {"static application/body/body.go"},
 	"https-destination":   {"static internal/partners/client.go"},
 	"idempotency":         {"static internal/idempotency/fingerprint.go", "static internal/idempotency/purge.go", "static internal/idempotency/schema.go"},
 	"jwt-auth":            {"static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
-	"kubernetes-client":   {"static kubernetes/discovery.go", "static kubernetes/observe.go", "static kubernetes/readiness.go", "static kubernetes/route.go", "static kubernetes/secret_set.go", "static kubernetes/secret_state.go", "static kubernetes/tls_secret.go", "static kubernetes/watch_set.go"},
-	"kubernetes-service":  {"static deploy/resources.go"},
 	"kubernetes-workload": {"static workload/workload.go"},
 	"ledger":              {"static internal/ledger/openapi.json"},
 	"otel-tracing":        {"static tracing/runtime.go"},
@@ -556,6 +557,32 @@ var shippedKnownFaults = map[string][]string{
 	"rh-sso-auth":         {"static internal/auth/context.go", "static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
 	"tenancy":             {"static internal/tenancy/isolation.go", "static internal/tenancy/migrations/row_security.sql"},
 	"typescript-sdk":      {"static tssdk/package.json"},
+}
+
+// TestShippedEmitsNoCodeRecordsExist proves that each emits_no_code of the shipped registry names a record of the
+// specification in data/ (01a2797e, ST-SUP-UC01-R01): add checks only the form of the ID, so a made-up ID would pass
+// it.
+func TestShippedEmitsNoCodeRecordsExist(t *testing.T) {
+	t.Run("ST-SUP-UC01-R01 Each emits_no_code of the shipped registry names a record of the specification", func(t *testing.T) {
+		reg, err := registry.LoadDirectories(shippedRegistryCopy(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := specificationIDs(t)
+		stated := 0
+		for name, component := range reg.Components() {
+			if component.EmitsNoCode == "" {
+				continue
+			}
+			stated++
+			if !ids[component.EmitsNoCode] {
+				t.Errorf("the component %s states emits_no_code %s, which no record in data/ has as its ID", name, component.EmitsNoCode)
+			}
+		}
+		if stated == 0 {
+			t.Fatal("no component of the shipped registry states emits_no_code; ci-pipeline does (ST-SUP-RC25-G01)")
+		}
+	})
 }
 
 // shippedFault gives the short form of a fault of the check of stego registry add, as shippedKnownFaults holds it.
