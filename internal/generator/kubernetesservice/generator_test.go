@@ -139,6 +139,20 @@ func TestGeneratedDeploymentRenderer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "stub-runtime", "controller", "metrics.go"), []byte("package controller\ntype Metrics struct{}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// The renderer of the runtime library's package deploy, which the generated resources.go calls, as it is in this
+	// checkout: it imports only the standard library.
+	if err := os.MkdirAll(filepath.Join(dir, "stub-runtime", "deploy"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"doc.go", "render.go"} {
+		source, err := os.ReadFile(filepath.Join("..", "..", "..", "registry", "runtime", "deploy", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stub-runtime", "deploy", name), source, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check := `package main
 import("bytes";"encoding/json";"strings";"testing")
 func TestRenderedPolicy(t *testing.T){
@@ -375,7 +389,7 @@ func TestBaseCarriesNoAllocation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"+localtest.RuntimeRequirement(t)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	build := exec.Command("go", "build", "-mod=readonly", "-o", filepath.Join(dir, "render"), "./out/deploy/render")

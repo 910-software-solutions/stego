@@ -68,7 +68,7 @@ func TestLiveProjectedTokenRotation(t *testing.T) {
 			t.Fatal("live rotation requires a namespace and Pod UID")
 		}
 		const tokenFile = "/var/run/stego-kubernetes/token"
-		client, err := New(Options{ServerURL: "https://kubernetes.default.svc", CAFile: "/var/run/stego-kubernetes/ca.crt", TokenFile: tokenFile})
+		client, err := New(Options{ServerURL: "https://kubernetes.default.svc", CAFile: "/var/run/stego-kubernetes/ca.crt", TokenFile: tokenFile, Trace: rotationTrace})
 		if err != nil {
 			t.Fatal("cannot create the generated Kubernetes client")
 		}

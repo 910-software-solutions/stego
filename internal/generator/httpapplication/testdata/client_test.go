@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	client "example.com/http-test/out/application/client"
+	client "github.com/910-software-solutions/stego/registry/runtime/httpclient"
 )
 
 func secureClient(t *testing.T, server *httptest.Server) *client.Client {

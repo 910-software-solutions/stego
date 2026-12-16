@@ -146,6 +146,8 @@ func makeHTTPApplication(t *testing.T, project string) {
 		name := filepath.Join(project, "out", file.Path)
 		if file.Path == "go.mod" {
 			name = filepath.Join(project, file.Path)
+			// The tests use the endpoint transport and the HTTPS client of this checkout's runtime library.
+			file.Content = append(file.Bytes(), localtest.RuntimeRequirement(t)...)
 		}
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)
@@ -165,13 +167,6 @@ func makeHTTPApplication(t *testing.T, project string) {
 		if err := os.WriteFile(filepath.Join(project, "sample", name), data, 0644); err != nil {
 			t.Fatal(err)
 		}
-	}
-	completionTest, err := os.ReadFile(filepath.Join("..", "generator", "httpapplication", "testdata", "client_completion_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "out", "application", "client", "completion_test.go"), completionTest, 0644); err != nil {
-		t.Fatal(err)
 	}
 	command := exec.Command("go", "mod", "tidy")
 	command.Dir = project
@@ -435,7 +430,7 @@ func makeGRPCProcesses(t *testing.T, project string) {
 		}
 		write(name, file.Bytes())
 	}
-	for source, target := range map[string]string{"process_factory.go": "factory/rpc.go", "process_runtime_test.go": "out/grpcapi/process/runtime_test.go", "process_health_test.go": "out/grpcapi/process/health_test.go", "process_integration_test.go": "integration/process_test.go", "process_telemetry_test.go": "integration/telemetry_test.go"} {
+	for source, target := range map[string]string{"process_factory.go": "factory/rpc.go", "process_integration_test.go": "integration/process_test.go", "process_telemetry_test.go": "integration/telemetry_test.go"} {
 		data, err := os.ReadFile(filepath.Join("..", "generator", "grpcapplication", "testdata", source))
 		if err != nil {
 			t.Fatal(err)

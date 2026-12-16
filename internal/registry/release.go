@@ -1038,9 +1038,18 @@ message TicketView {
 			},
 			"local_applications": {nil, nil}, "kubernetes_api": {nil, nil}, "kubernetes_permissions": {nil, nil}, "env_secret": {nil, nil},
 			"files_secret": {nil, nil}, "dns_namespace": {nil, nil}, "dns_port": {nil, nil}, "external_endpoints": {nil, nil},
-			"optional_external_endpoints": {nil, nil}, "workers": {nil, nil}, "rpc_processes": {nil, nil},
+			"optional_external_endpoints": {nil, nil}, "rpc_processes": {nil, nil},
+			// The renderer that the component emits names the declared workloads (ST-SUP-RP24): one worker each.
+			"workers": {
+				[]any{map[string]any{"name": "sync", "package": "internal/task", "function": "Run"}},
+				[]any{map[string]any{"name": "tenants", "package": "cmd/tenants", "function": "Allocate"}},
+			},
 		},
-		peers: []string{"rest-api", "health-check"},
+		peers: []string{"rest-api", "health-check", "controller"},
+		inputs: [2]map[string]string{
+			{"internal/task/worker.go": "package task\nimport(\"context\"; engine \"github.com/910-software-solutions/stego/registry/runtime/controller\")\nfunc Run(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
+			{"cmd/tenants/worker.go": "package tenants\nimport(\"context\"; engine \"github.com/910-software-solutions/stego/registry/runtime/controller\")\nfunc Allocate(ctx context.Context, metrics *engine.Metrics) error { return nil }\n"},
+		},
 	},
 	"grpc-processes": {
 		settings: map[string][2]any{

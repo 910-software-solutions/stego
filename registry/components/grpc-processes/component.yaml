@@ -8,7 +8,14 @@ name: grpc-processes
 # Version 1.10.0: the process, its transport runtime and its client import the telemetry runtime of the runtime
 # library, registry/runtime/tracing, and give NewTracingRuntime the declared service name, not the generated tracing
 # package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-version: 1.10.0
+# Version 1.11.0 (breaking): the transport runtime with the registration hooks, the timestamp conversion and the
+# stream header check are the runtime library's package registry/runtime/grpc/transport (ST-SUP-RP22), and the process
+# boundary and its health monitor are its package registry/runtime/grpc/process (ST-SUP-RP23, ST-STD-RUNTIME-R05).
+# The component emits no out/grpcapi/transport, no client/stream_headers.go and no process/health.go, so a factory or
+# fill that imports out/grpcapi/transport or calls RequireStreamHeaders of out/grpcapi/client must import the runtime
+# package (docs/upgrade.md). Application and Open of out/grpcapi/process stay, as aliases. It is a minor version
+# because 2.0.0 is the version with no factory (ST-SUP-RC08-OC09, ST-SUP-INV21).
+version: 1.11.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).

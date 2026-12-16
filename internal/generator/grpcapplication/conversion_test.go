@@ -1,13 +1,14 @@
 package grpcapplication_test
 
 import (
-	"fmt"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"go/parser"
+	"go/token"
 
 	"github.com/910-software-solutions/stego/internal/generator/grpcapplication"
 	"github.com/910-software-solutions/stego/internal/localtest"
@@ -17,11 +18,13 @@ import (
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 
 func TestGeneratedTimestampConversions(t *testing.T) {
-	t.Run("ST-SUP-RC07-OC11-T05 The emitted timestamp conversion passes its checks in each output namespace", func(t *testing.T) {
+	t.Run("ST-SUP-RC07-OC11-T05 The process generator emits no transport code of its own in each output namespace", func(t *testing.T) {
 		for _, namespace := range []string{"grpcapi", "rpc/provider"} {
 			t.Run(namespace, func(t *testing.T) {
-				// The transport conversion is emitted by grpc-processes; grpc-application on the runtime data path emits
-				// the transport runtime only (ST-SUP-RC07-OC19).
+				// The timestamp conversion, the transport runtime and the stream header check are the runtime library's
+				// package registry/runtime/grpc/transport (ST-SUP-RP22), and the process boundary and its health
+				// monitor are its package registry/runtime/grpc/process (ST-SUP-RP23): the checks of the conversion
+				// run there, once for every service.
 				ctx := processContext(t)
 				ctx.OutputNamespace = namespace
 				ctx.Inputs["factory/rpc.go"] = []byte(strings.ReplaceAll(string(ctx.Inputs["factory/rpc.go"]), "out/grpcapi/", "out/"+namespace+"/"))
@@ -29,48 +32,29 @@ func TestGeneratedTimestampConversions(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var sources [][]byte
+				var process []byte
 				for _, f := range files {
-					if f.Path == path.Join(namespace, "transport/conversion.go") {
-						sources = append(sources, f.Bytes())
+					switch {
+					case strings.HasPrefix(f.Path, path.Join(namespace, "transport")+"/"), f.Path == path.Join(namespace, "client/stream_headers.go"), f.Path == path.Join(namespace, "process/health.go"):
+						t.Errorf("the process generator emits %s, which is the runtime library's code", f.Path)
+					case f.Path == path.Join(namespace, "process/runtime.go"):
+						process = f.Bytes()
 					}
 				}
-				if len(sources) != 1 || len(sources[0]) == 0 {
-					t.Fatalf("the conversion source appears %d times, want once", len(sources))
-				}
-				project := t.TempDir()
-				directory := filepath.Join(project, "out", filepath.FromSlash(namespace), "transport")
-				if err := os.MkdirAll(directory, 0755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(directory, "conversion.go"), sources[0], 0644); err != nil {
-					t.Fatal(err)
-				}
-				tests, err := os.ReadFile("testdata/conversion_test.go")
+				file, err := parser.ParseFile(token.NewFileSet(), "runtime.go", process, parser.ImportsOnly)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("the emitted process package does not parse: %v", err)
 				}
-				tests = []byte(strings.ReplaceAll(string(tests), "CONVERSION_NAMESPACE", namespace))
-				if err := os.WriteFile(filepath.Join(directory, "conversion_test.go"), tests, 0644); err != nil {
-					t.Fatal(err)
+				imports := map[string]bool{}
+				for _, spec := range file.Imports {
+					value, _ := strconv.Unquote(spec.Path.Value)
+					imports[value] = true
 				}
-				module := fmt.Sprintf("module example.com/timestamp-test\ngo %s\nrequire google.golang.org/protobuf v1.36.11\n", new(grpcapplication.Generator).MinimumGoVersion())
-				if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module), 0644); err != nil {
-					t.Fatal(err)
-				}
-				for _, args := range [][]string{{"mod", "tidy"}, {"test", "-json", "-race", "-count=1", "-mod=readonly", "-timeout=30s", "./..."}} {
-					command := exec.Command("go", args...)
-					command.Dir = project
-					command.Env = localtest.GoEnv()
-					output, err := command.CombinedOutput()
-					if err != nil {
-						t.Fatalf("generated timestamp conversion: %v\n%s", err, output)
-					}
-					if args[0] == "test" {
-						t.Logf("%s", output)
+				for _, want := range []string{grpcapplication.TransportRuntimePackage, grpcapplication.ProcessRuntimePackage} {
+					if !imports[want] {
+						t.Errorf("the emitted process package does not import %s; it imports %v", want, imports)
 					}
 				}
-				localtest.CheckSums(t, project)
 			})
 		}
 	})

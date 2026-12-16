@@ -232,7 +232,7 @@ func checkGeneratedResponseMappings(t *testing.T, context func(*testing.T) gen.C
 				}
 			}
 			for _, file := range files {
-				if strings.HasPrefix(file.Path, namespace+"/pb/") || strings.HasPrefix(file.Path, namespace+"/mapping/") || file.Path == namespace+"/transport/conversion.go" || file.Path == "store/models.go" {
+				if strings.HasPrefix(file.Path, namespace+"/pb/") || strings.HasPrefix(file.Path, namespace+"/mapping/") || file.Path == "store/models.go" {
 					write("out/"+file.Path, file.Bytes())
 				}
 			}
@@ -241,7 +241,9 @@ func checkGeneratedResponseMappings(t *testing.T, context func(*testing.T) gen.C
 				t.Fatal(err)
 			}
 			write("out/"+namespace+"/mapping/mappings_test.go", []byte(strings.ReplaceAll(string(data), "MAPPING_NAMESPACE", namespace)))
-			modules := map[string]string{"google.golang.org/protobuf": "v1.36.11"}
+			// The timestamp conversion of the mappings is the runtime library's transport package (ST-SUP-RP22), whose
+			// module requires protobuf v1.36.12.
+			modules := map[string]string{"google.golang.org/protobuf": "v1.36.12"}
 			names := make([]string, 0, len(modules))
 			for name := range modules {
 				names = append(names, name)
@@ -253,6 +255,7 @@ func checkGeneratedResponseMappings(t *testing.T, context func(*testing.T) gen.C
 				fmt.Fprintf(&moduleFile, "%s %s\n", name, modules[name])
 			}
 			moduleFile.WriteString(")\n")
+			moduleFile.WriteString(localtest.RuntimeRequirement(t))
 			write("go.mod", []byte(moduleFile.String()))
 			for _, args := range [][]string{{"mod", "tidy"}, {"vet", "-mod=readonly", "./..."}, {"test", "-json", "-race", "-count=1", "-mod=readonly", "-timeout=30s", "./out/" + namespace + "/mapping"}} {
 				command := exec.Command("go", args...)

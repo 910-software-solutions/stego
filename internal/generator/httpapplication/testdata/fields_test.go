@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"example.com/http-test/out/application/transport"
+	transport "github.com/910-software-solutions/stego/registry/runtime/httptransport"
 )
 
 func fieldProjector(t testing.TB) *transport.FieldProjector {

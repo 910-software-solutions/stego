@@ -15,7 +15,6 @@ import (
 	"text/template"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpapplication"
 	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
@@ -101,20 +100,16 @@ func testGeneratedKubernetesClient(t *testing.T, telemetry bool, selected string
 	if telemetry {
 		ctx.PeerNamespaces["otel-tracing"] = "tracing"
 	}
-	files, _, err := new(Generator).Generate(ctx)
+	generated, _, err := new(Generator).Generate(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx.OutputNamespace = "application"
-	httpFiles, _, err := new(httpapplication.Generator).Generate(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if len(generated) != 0 {
+		t.Fatalf("kubernetes-client emits %d files, want none: the client is the runtime package", len(generated))
 	}
-	for _, file := range httpFiles {
-		if file.Path == "application/client/client.go" {
-			files = append(files, file)
-		}
-	}
+	// The fixture tests are white-box tests of the runtime package registry/runtime/kubernetes: they run in a copy of
+	// it at kubernetes, which imports the HTTPS client of this checkout's runtime library.
+	files := runtimeSources(t)
 	files = append(files, gen.File{Path: "kubernetes/client_test.go", Content: runtimeTests})
 	files = append(files, gen.File{Path: "kubernetes/secret_set_test.go", Content: secretSetTests})
 	files = append(files, gen.File{Path: "kubernetes/image_pull_secret_test.go", Content: imagePullSecretTests})
@@ -148,12 +143,12 @@ func testGeneratedKubernetesClient(t *testing.T, telemetry bool, selected string
 			fmt.Fprintf(&module, "%s %s\n", name, wiring.GoModRequires[name])
 		}
 		module.WriteString(")\n")
-		// The emitted constructor and the rotation test import the telemetry runtime of this checkout's runtime
-		// library.
-		module.WriteString(localtest.RuntimeRequirement(t))
 	} else {
-		files = append(files, gen.File{Path: "kubernetes/rotation_telemetry_test.go", Content: []byte("package kubernetes\nimport (\"context\";\"testing\")\nconst rotationTelemetryEnabled=false\nfunc rotationTelemetry(t *testing.T,ctx context.Context)(context.Context,func()){return ctx,func(){}}\n")})
+		files = append(files, gen.File{Path: "kubernetes/rotation_telemetry_test.go", Content: []byte("package kubernetes\nimport (\"context\";\"testing\";transport \"github.com/910-software-solutions/stego/registry/runtime/httpclient\")\nconst rotationTelemetryEnabled=false\nvar rotationTrace transport.Tracer\nfunc rotationTelemetry(t *testing.T,ctx context.Context)(context.Context,func()){return ctx,func(){}}\n")})
 	}
+	// The emitted client imports the HTTPS client, and with telemetry the constructor and the rotation test import the
+	// telemetry runtime, of this checkout's runtime library.
+	module.WriteString(localtest.RuntimeRequirement(t))
 	project := t.TempDir()
 	for _, file := range files {
 		name := filepath.Join(project, "out", file.Path)
@@ -167,12 +162,12 @@ func testGeneratedKubernetesClient(t *testing.T, telemetry bool, selected string
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module.String()), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if telemetry {
+	{
 		cmd := exec.Command("go", "mod", "tidy")
 		cmd.Dir = project
 		cmd.Env = localtest.GoEnv()
 		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("telemetry dependencies: %v\n%s", err, output)
+			t.Fatalf("client dependencies: %v\n%s", err, output)
 		}
 		localtest.CheckSums(t, project)
 	}
@@ -257,10 +252,12 @@ func TestPinnedAdmissionTemplate(t *testing.T) {
 func TestUnverifiedAdmissionPrototypeIsNotGenerated(t *testing.T) {
 	t.Run("ST-SUP-RC14-OC51-T01 No generated file carries the withdrawn pinned admission renderer", func(t *testing.T) {
 		ctx := gen.Context{ModuleName: "example.com/policy", OutDirName: "out", OutputNamespace: "kubernetes", PeerNamespaces: map[string]string{"http-application": "application"}}
-		files, _, err := new(Generator).Generate(ctx)
+		generated, _, err := new(Generator).Generate(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The component emits no file; the client is the runtime package, which must not carry the prototype either.
+		files := append(generated, runtimeSources(t)...)
 		if len(files) == 0 {
 			t.Fatal("Kubernetes runtime output is empty")
 		}
@@ -275,10 +272,11 @@ func TestUnverifiedAdmissionPrototypeIsNotGenerated(t *testing.T) {
 func TestClientKeyPrefix(t *testing.T) {
 	t.Run("ST-SUP-RC14-OC54-T01 Every key the client writes or selects by has the STEGO prefix", func(t *testing.T) {
 		ctx := gen.Context{ModuleName: "example.com/policy", OutDirName: "out", OutputNamespace: "kubernetes", PeerNamespaces: map[string]string{"http-application": "application"}}
-		files, _, err := new(Generator).Generate(ctx)
+		generated, _, err := new(Generator).Generate(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		files := append(generated, runtimeSources(t)...)
 		keyPattern := regexp.MustCompile(`stego\.[a-z0-9.-]+/[A-Za-z0-9_.-]*`)
 		// The emitted client writes and selects by no STEGO key of its own: it takes each label selector from its
 		// caller. The one key that the component holds, pinned-namespace-uid, is in the pinned admission prototype,
@@ -314,6 +312,29 @@ func TestClientKeyPrefix(t *testing.T) {
 			}
 		}
 	})
+}
+
+// runtimeSources gives the Go files of the runtime package registry/runtime/kubernetes of this checkout, but its tests,
+// at the folder kubernetes of a test module.
+func runtimeSources(t *testing.T) []gen.File {
+	t.Helper()
+	folder := filepath.Join("..", "..", "..", "registry", "runtime", "kubernetes")
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []gen.File
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, gen.File{Path: "kubernetes/" + entry.Name(), Content: data})
+	}
+	return files
 }
 
 // keyPaths match a literal key after a label or annotation path ("metadata","labels","key"), keyObjects a labels or

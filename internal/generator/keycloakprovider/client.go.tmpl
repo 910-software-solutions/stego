@@ -8,16 +8,17 @@ import (
 	"context"
 	"net/http"
 
+	transport "github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	keycloak "github.com/910-software-solutions/stego/registry/runtime/keycloak"
-	transport {{printf "%q" .Transport}}
+	{{if .Tracing}}tracing "github.com/910-software-solutions/stego/registry/runtime/tracing"{{end}}
 	auth {{printf "%q" .Auth}}
 )
 
 // Options names the Keycloak server, the realm and the administrator client of the provider.
 type Options struct{ ServerURL, Realm, ClientID, SecretFile, CAFile string }
 
-// New opens the Keycloak provider of the runtime library over the HTTPS client of this service, with the JWT
-// verifier of its auth component. Call Close when the owning service stops.
+// New opens the Keycloak provider of the runtime library over the HTTPS client of the runtime library, with the JWT
+// verifier of the auth component of this service{{if .Tracing}} and the client signals of its telemetry runtime{{end}}. Call Close when the owning service stops.
 func New(o Options) (*keycloak.Client, error) {
 	return keycloak.New(keycloak.Options{ServerURL: o.ServerURL, Realm: o.Realm, ClientID: o.ClientID, SecretFile: o.SecretFile, CAFile: o.CAFile, Platform: platform{}})
 }
@@ -26,7 +27,7 @@ func New(o Options) (*keycloak.Client, error) {
 type platform struct{}
 
 func (platform) Connect(serverURL, caFile string) (keycloak.Transport, error) {
-	client, err := transport.New(transport.Options{BaseURL: serverURL, CAFile: caFile})
+	client, err := transport.New(transport.Options{BaseURL: serverURL, CAFile: caFile{{if .Tracing}}, Trace: tracing.TraceClientHTTP{{end}}})
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +46,7 @@ func verifyToken(issuer, audience, token string, keys []byte) error {
 	return err
 }
 
-// httpTransport is the keycloak.Transport of the HTTPS client of this service.
+// httpTransport is the keycloak.Transport of the HTTPS client.
 type httpTransport struct{ client *transport.Client }
 
 func (t httpTransport) Do(ctx context.Context, method, relative string, headers http.Header, body []byte) (keycloak.Response, error) {

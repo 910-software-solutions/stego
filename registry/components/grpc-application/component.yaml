@@ -1,3 +1,7 @@
+# Version 3.0.0 (breaking): the transport runtime is the runtime library's package registry/runtime/grpc/transport
+# (ST-SUP-RP22, ST-STD-RUNTIME-R05). The component emits no out/grpcapi/transport package: the generated server
+# imports the runtime package, so code of the service that imports out/grpcapi/transport must import the runtime
+# package (docs/upgrade.md).
 # Version 2.8.0 names, under hands_work_to, the components command, query, worker and domain-probe, which took over
 # the work of the registration factory that it no longer has (ST-SUP-INV21, ST-SUP-RC07-OC18). Its emitted code does
 # not change.
@@ -15,7 +19,7 @@
 # not hold as active with PERMISSION_DENIED and the code tenant.not_provisioned (ST-SUP-RC27-OC11).
 kind: component
 name: grpc-application
-version: 2.8.0
+version: 3.0.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).
