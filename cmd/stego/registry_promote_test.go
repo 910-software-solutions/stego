@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -216,6 +217,86 @@ func TestRegistryPromoteFlow(t *testing.T) {
 		}
 		if stage := promotedStage(t, f.common, "local-a"); stage != "alpha" {
 			t.Fatalf("local-a is at %s in the common registry, want alpha", stage)
+		}
+	})
+}
+
+// splitRegistry makes, from the registry copy of the small service at R1, a common registry that does not hold
+// component A and a team's local registry that holds only component A, each in its own repository. It gives the two
+// repositories and their commits.
+func splitRegistry(t *testing.T, s *smallService) (common, commonSHA, local, localSHA string) {
+	t.Helper()
+	common = filepath.Join(t.TempDir(), "common-registry")
+	git(t, filepath.Dir(common), "clone", "-q", s.registry, common)
+	git(t, common, "checkout", "-q", "-B", "main", s.r1)
+	commonSHA = commitRegistry(t, common, map[string]string{"components/" + componentA: ""})
+	local = filepath.Join(t.TempDir(), "local-registry")
+	if err := os.MkdirAll(filepath.Join(local, "components"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := s.registryAt(t, s.r1)
+	if output, err := exec.Command("cp", "-a", filepath.Join(source, "components", componentA), filepath.Join(local, "components", componentA)).CombinedOutput(); err != nil {
+		t.Fatalf("copy component A: %v\n%s", err, output)
+	}
+	git(t, local, "init", "-q")
+	localSHA = commitRegistry(t, local, nil)
+	return common, commonSHA, local, localSHA
+}
+
+func TestRegistryPromotePinMove(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-GEN-UC11-R01-T01 Moving the pin to the promoted component with the same digest changes no generated file", func(t *testing.T) {
+		s := newSmallService(t)
+		common, commonSHA, local, localSHA := splitRegistry(t, s)
+		// The service builds component A from the team's local registry. Its first apply on these pins records go.mod
+		// as it writes it, so a second apply settles the record (as in ST-DIS-UC04-R01-T01).
+		registryProject(t, s.service, "", pinned(common, commonSHA), pinned(local, localSHA))
+		s.must(t, "apply")
+		s.must(t, "apply")
+		if plan := s.must(t, "plan"); !strings.Contains(plan, "No changes") && !strings.Contains(plan, "0 to generate, 0 to update, 0 to delete") {
+			t.Fatalf("the record on the local pin does not settle:\n%s", plan)
+		}
+		git(t, s.service, "add", "-A")
+		git(t, s.service, "commit", "-q", "--allow-empty", "-m", "component A from the local registry")
+		before := tree(t, filepath.Join(s.service, "out"))
+		digest := pinnedDigest(t, s, componentA)
+
+		// The service author promotes component A into a checkout of the common registry; the platform engineer
+		// accepts it, and the common registry holds it at the same digest.
+		checkout := filepath.Join(t.TempDir(), "common-checkout")
+		git(t, filepath.Dir(checkout), "clone", "-q", common, checkout)
+		s.must(t, "registry", "promote", componentA, "--to", checkout, "--sunset", daysFromToday(365))
+		git(t, checkout, "add", "-A")
+		git(t, checkout, "commit", "-q", "-m", "promote "+componentA)
+		git(t, common, "pull", "-q", "--ff-only", checkout, "HEAD")
+		accepted := git(t, common, "rev-parse", "HEAD")
+		if promoted := promotedDigest(t, common, componentA); promoted != digest {
+			t.Fatalf("the common registry holds %s at the digest %s, and the service applied it at %s", componentA, promoted, digest)
+		}
+
+		// The service moves its pin to the promoted component: the common registry alone.
+		registryProject(t, s.service, "", pinned(common, accepted))
+		plan := s.must(t, "plan")
+		if !strings.Contains(plan, "No changes") && !strings.Contains(plan, "0 to generate, 0 to update, 0 to delete") {
+			t.Errorf("stego plan lists generated files to change after the pin move:\n%s", plan)
+		}
+		s.must(t, "apply")
+		after := tree(t, filepath.Join(s.service, "out"))
+		for name, sum := range before {
+			if after[name] != sum {
+				t.Errorf("the pin move changed out/%s", name)
+			}
+		}
+		for name := range after {
+			if _, held := before[name]; !held {
+				t.Errorf("the pin move wrote out/%s", name)
+			}
+		}
+		if moved := pinnedDigest(t, s, componentA); moved != digest {
+			t.Errorf("the record holds %s at the digest %s after the pin move, want %s", componentA, moved, digest)
+		}
+		if stdout, stderr, err := s.stego(t, "drift"); err != nil {
+			t.Errorf("stego drift after the pin move: %v\n%s%s", err, stdout, stderr)
 		}
 	})
 }
