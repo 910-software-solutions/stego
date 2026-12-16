@@ -176,6 +176,13 @@ var partsClassifiedFor = map[string]string{
 	// changes, and the package service does not change, so Parts and WorkerParts are those of v0.255.0. v0.256.0 and
 	// v0.257.0, earlier heads of the same change on the branch of its work item, are not released.
 	"v0.258.0": "h1:80I7oiX/2WW9d03d/AfqlTR+f60lTm4liF75QscUcAY=",
+	// v0.259.0 is v0.258.0 with a change of the package lease (a backfill batch reads the lease row with no lock
+	// before its step and locks it with Fence only from the end of its step to its commit, also when it writes no
+	// checkpoint, so a renew of the holder no longer waits for a batch that waits on a row lock or runs a long
+	// statement and lose its own lease). Only the source of lease changes (backfill.go and lease.go, apidiff: no change
+	// of the exported API); it reads no field of Parts or WorkerParts, and service.Migrate reads the same fields, so
+	// Parts and WorkerParts are those of v0.258.0.
+	"v0.259.0": "h1:LVJucjQqkJu2mUL5tMrYSfaI7Je+vyuj8/L6AJE6gPI=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

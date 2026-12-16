@@ -50,6 +50,10 @@ const declareStatement = `INSERT INTO public.leases (name) VALUES ($1) ON CONFLI
 // reads its token and holder (ST-SUP-RP09-LC03, ST-SUP-RP10-LC20).
 const fenceStatement = `SELECT token, holder FROM public.leases WHERE name=$1 FOR SHARE`
 
+// leaseRowStatement reads the token and the holder of the lease row with no lock, so a renew of the holder does not
+// wait for the caller's transaction.
+const leaseRowStatement = `SELECT token, holder FROM public.leases WHERE name=$1`
+
 // stallStatement sets the idle-in-transaction timeout of the caller's transaction only. It is the bound of the
 // database on the lease row lock of Fence: the process clock of the holder ends the transaction when the lease can
 // expire, but a holder whose process stops, such as a frozen container or a paused virtual machine, runs no timer,
@@ -353,6 +357,19 @@ func (h *Held) Release(ctx context.Context) error {
 // transaction goes through Fence: the fenced checkpoint function of the backfill runs in the transaction of
 // Backfill.inTx after it, and Acquire, Renew and Release are single statements.
 func (h *Held) Fence(ctx context.Context, tx *sql.Tx) (int64, error) {
+	return h.fence(ctx, tx, fenceStatement)
+}
+
+// check is Fence with no lock of the lease row: it sets the same bounds of tx and fails the same way on another
+// holder or token, but a renew of the holder does not wait for tx. A backfill batch runs it before its step, so a
+// holder whose lease was taken runs no step, and runs Fence only after its step, before its checkpoint and its commit,
+// so it does not hold the lease row while its step waits on a row lock or runs a long statement: a renew in that time would wait for the batch
+// and could not answer before the lease bound (ST-SUP-RP09-LC12-T01).
+func (h *Held) check(ctx context.Context, tx *sql.Tx) (int64, error) {
+	return h.fence(ctx, tx, leaseRowStatement)
+}
+
+func (h *Held) fence(ctx context.Context, tx *sql.Tx, statement string) (int64, error) {
 	if err := h.active(); err != nil {
 		return 0, err
 	}
@@ -367,7 +384,7 @@ func (h *Held) Fence(ctx context.Context, tx *sql.Tx) (int64, error) {
 	}
 	var token int64
 	var holder string
-	if err := tx.QueryRowContext(ctx, fenceStatement, h.client.name).Scan(&token, &holder); err != nil {
+	if err := tx.QueryRowContext(ctx, statement, h.client.name).Scan(&token, &holder); err != nil {
 		return 0, fmt.Errorf("lease %s: fence: %w", h.client.name, err)
 	}
 	h.mu.RLock()

@@ -279,6 +279,76 @@ func TestBackfillCheckpoint(t *testing.T) {
 		}
 	})
 
+	// The batch locks the lease row only after its step (ST-SUP-RP09-LC12-T01), so another holder can take the lease
+	// while the step runs. Each commit after a step is fenced: with a checkpoint to write, and with none, as when the
+	// step reads no row and the change has a completeness CHECK to validate.
+	takeover := func(t *testing.T, d *database) {
+		d.expire(t, "stego.backfill."+backfillChange)
+		acquire(t, newClient(t, d.db, "stego.backfill."+backfillChange, "b", Settings{}))
+	}
+	moved := func(t *testing.T, d *database) int {
+		var n int
+		if err := d.other.QueryRowContext(context.Background(), "SELECT count(*) FROM items WHERE new_value IS NOT NULL").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	t.Run("ST-SUP-RP09-LC03-T04 A backfill batch of a holder whose lease was taken writes nothing: lease taken during a step that moves rows", func(t *testing.T) {
+		d := openDatabase(t)
+		it := newItems(t, d, 250)
+		it.gate = func(n int) {
+			if n == 0 {
+				takeover(t, d)
+			}
+		}
+		a := heldLease(t, d, "a", Settings{})
+		err := newBackfill(t, it, BackfillSettings{BatchSize: 100}).Run(context.Background(), d.db, a)
+		if !errors.Is(err, ErrFenced) {
+			t.Fatalf("the backfill of A gave %v, want ErrFenced", err)
+		}
+		if calls := it.allCalls(); len(calls) != 1 || len(calls[0].written) != 100 {
+			t.Fatalf("the step of A ran %d times, want once with 100 rows written in its transaction", len(calls))
+		}
+		if n := moved(t, d); n != 0 {
+			t.Fatalf("%d rows hold the new value, want none: the step's writes roll back", n)
+		}
+		if got := checkpointRow(t, d); got.token != 0 || got.lastKey.Valid || got.moved != 0 {
+			t.Fatalf("the checkpoint row is %+v, want it unchanged", got)
+		}
+	})
+	t.Run("ST-SUP-RP09-LC03-T04 A backfill batch of a holder whose lease was taken writes nothing: lease taken during a step that reads no row", func(t *testing.T) {
+		d := openDatabase(t)
+		newItems(t, d, 10)
+		settings := withCompleteCheck(t, d, BackfillSettings{Key: KeyInteger, BatchSize: 100})
+		var runs int
+		// A step that reads no row and still writes one, so the batch writes no checkpoint and validates the CHECK.
+		step := func(ctx context.Context, tx *sql.Tx, _ *Key, _ int) (Batch, error) {
+			runs++
+			takeover(t, d)
+			if _, err := tx.ExecContext(ctx, "UPDATE items SET new_value = 1 WHERE id = 1"); err != nil {
+				return Batch{}, err
+			}
+			return Batch{}, nil
+		}
+		b, err := NewBackfill(backfillChange, step, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = b.Run(context.Background(), d.db, heldLease(t, d, "a", Settings{}))
+		if !errors.Is(err, ErrFenced) {
+			t.Fatalf("the backfill of A gave %v, want ErrFenced", err)
+		}
+		if runs != 1 {
+			t.Fatalf("the step of A ran %d times, want once", runs)
+		}
+		if n := moved(t, d); n != 0 {
+			t.Fatalf("%d rows hold the new value, want none: the step's write rolls back", n)
+		}
+		if got := checkpointRow(t, d); got.token != 0 || got.lastKey.Valid || got.completed.Valid {
+			t.Fatalf("the checkpoint row is %+v, want it unchanged", got)
+		}
+	})
+
 	t.Run("ST-SUP-RP09-LC07-T01 A checkpoint write with a lower token than the row's fails as fenced and changes nothing", func(t *testing.T) {
 		d := openDatabase(t)
 		it := newItems(t, d, 250)
@@ -793,6 +863,75 @@ func TestBackfillStall(t *testing.T) {
 			t.Fatal("the change is not complete")
 		}
 	})
+	t.Run("ST-SUP-RP09-LC12-T01 A stall emits schema.backfill.stalled once and keeps the backfill running: a renew does not wait for a batch that waits on a row lock", func(t *testing.T) {
+		// Proof run 49817233329 lost the lease during a stall: the batch held the lease row FOR SHARE while its step
+		// waited on a row lock, and a renew, an UPDATE of that row, waited for the batch past the lease bound. Here the
+		// lease and its renew run on a hand clock, so the test can renew with one second of lease left while the step
+		// waits on the row lock with a lock timeout of 10 s; the batch's own bound (15 s) stays far.
+		d := openDatabase(t)
+		it := newItems(t, d, 10)
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		lock, err := d.other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Rollback() }()
+		if _, err := lock.ExecContext(ctx, "SELECT id FROM items WHERE id=1 FOR UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		clock := newFakeClock()
+		name := "stego.backfill." + backfillChange
+		b := newBackfill(t, it, BackfillSettings{BatchSize: 100, LockTimeout: 10 * time.Second})
+		c := newClient(t, d.db, name, "h1", Settings{Clock: clock})
+		if err := Declare(ctx, d.db, name); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() {
+			result <- c.Hold(ctx, func(ctx context.Context, h *Held) error { return b.Run(ctx, d.db, h) })
+		}()
+		waitForLockWait(t, d)
+		// The renew timer of Hold and the stall watcher of Run wait on the clock.
+		clock.waitWaiters(t, 2)
+		_, before, _ := d.leaseRow(t, name)
+		// The renew fires with 1 s of the 15 s lease left, so it must answer within 1 s.
+		clock.Advance(14 * time.Second)
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, token, _ := d.leaseRow(t, name); token == before+1 {
+				break
+			}
+			select {
+			case err := <-result:
+				t.Fatalf("the holder stopped while its batch waited on the row lock: %v", err)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the renew did not commit within 10 s")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		// The batch still waits on the row lock: the renew passed it, it did not wait for its end.
+		waitForLockWait(t, d)
+		select {
+		case err := <-result:
+			t.Fatalf("the holder stopped after the renew: %v", err)
+		default:
+		}
+		_ = lock.Rollback()
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatalf("the holder gave %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the backfill did not complete")
+		}
+		if got := checkpointRow(t, d); !got.completed.Valid || got.moved != 10 || got.token != before+1 {
+			t.Fatalf("the checkpoint row is %+v, want 10 rows moved, complete, with the renewed token %d", got, before+1)
+		}
+	})
 }
 
 func TestBackfillThrottle(t *testing.T) {
@@ -822,13 +961,15 @@ func TestBackfillThrottle(t *testing.T) {
 	t.Run(id+": target batch time", func(t *testing.T) {
 		d := openDatabase(t)
 		it := newItems(t, d, 40)
+		// The backfill reads the time of a batch on the process clock of the lease client. The clock is a hand clock
+		// that only the step moves: 300 ms in each of the first two batches and nothing in the others, so a batch is slow
+		// or fast by its step alone, never by the load of the runner.
+		clock := newFakeClock()
 		var limits []int
 		slow := func(ctx context.Context, tx *sql.Tx, key *Key, limit int) (Batch, error) {
 			limits = append(limits, limit)
 			if len(limits) <= 2 {
-				if _, err := tx.ExecContext(ctx, "SELECT pg_sleep(0.3)"); err != nil {
-					return Batch{}, err
-				}
+				clock.Advance(300 * time.Millisecond)
 			}
 			return it.step(ctx, tx, key, limit)
 		}
@@ -837,7 +978,7 @@ func TestBackfillThrottle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := b.Run(context.Background(), d.db, heldLease(t, d, "h1", Settings{})); err != nil {
+		if err := b.Run(context.Background(), d.db, heldLease(t, d, "h1", Settings{Clock: clock})); err != nil {
 			t.Fatal(err)
 		}
 		if len(limits) < 4 || limits[0] != 16 || limits[1] != 8 || limits[2] != 4 || limits[3] != 8 {

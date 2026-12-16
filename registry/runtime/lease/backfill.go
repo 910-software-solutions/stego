@@ -779,9 +779,14 @@ func (b *Backfill) validateCheck(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// inTx runs change in one transaction with the lock timeout, under the lease row locked by Fence, over the
-// checkpoint row locked FOR UPDATE, and writes
-// the row change gives with the fenced checkpoint statement when it asks to, then commits.
+// inTx runs change in one transaction with the lock timeout, over the checkpoint row locked FOR UPDATE, and writes
+// the row change gives with the fenced checkpoint statement when it asks to, then commits, each under the lease row
+// locked by Fence. It reads the lease row with no lock before change, so a holder whose lease was taken runs no step,
+// and locks it only after change, for the checkpoint and the commit, whether change writes a checkpoint or not: a
+// renew of the holder never waits for a step that waits on a row lock or runs a long statement, which would keep it
+// past the lease bound and lose the lease (ST-SUP-RP09-LC12-T01). Nothing commits unless Fence finds the holder with
+// its token in the lease row, and a checkpoint unless the checkpoint statement does too, so the writes of a step
+// whose holder lost the lease while it ran roll back with it (ST-SUP-RP09-LC03-T04).
 func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx *sql.Tx, row checkpoint) (checkpoint, bool, error)) error {
 	held := b.held
 	held.act.RLock()
@@ -799,10 +804,9 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 	if _, err := tx.ExecContext(ctx, lockTimeoutStatement, fmt.Sprintf("%dms", b.lockTimeout.Milliseconds()), fmt.Sprintf("%dms", b.statement.Milliseconds())); err != nil {
 		return fmt.Errorf("backfill %s: lock timeout: %w", b.change, err)
 	}
-	// The lease row first: a holder whose lease another holder took writes nothing (ST-SUP-RP09-LC03). The
-	// checkpoint token below stays as the second guard (ST-SUP-RP09-LC07).
-	token, err := held.Fence(ctx, tx)
-	if err != nil {
+	// The lease row first, with no lock: a holder whose lease another holder took runs no step and writes nothing
+	// (ST-SUP-RP09-LC03). It also sets the server bounds of the transaction to the lease (ST-SUP-RP09-LC04).
+	if _, err := held.check(ctx, tx); err != nil {
 		return err
 	}
 	var row checkpoint
@@ -828,6 +832,13 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 		row.lastKey = &key
 	}
 	next, write, err := change(ctx, tx, row)
+	if err != nil {
+		return err
+	}
+	// The lease row is locked from here to the commit, also when change writes no checkpoint, such as a batch whose
+	// step reads no row: every commit after a step is fenced, so no write of the step commits when another holder took
+	// the lease while it ran. The checkpoint token stays as the second guard (ST-SUP-RP09-LC07).
+	token, err := held.Fence(ctx, tx)
 	if err != nil {
 		return err
 	}
