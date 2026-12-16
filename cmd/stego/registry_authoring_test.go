@@ -547,7 +547,6 @@ var shippedKnownFaults = map[string][]string{
 	"idempotency":         {"static internal/idempotency/fingerprint.go", "static internal/idempotency/purge.go", "static internal/idempotency/schema.go"},
 	"jwt-auth":            {"static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
 	"kubernetes-client":   {"static kubernetes/discovery.go", "static kubernetes/observe.go", "static kubernetes/readiness.go", "static kubernetes/route.go", "static kubernetes/secret_set.go", "static kubernetes/secret_state.go", "static kubernetes/tls_secret.go", "static kubernetes/watch_set.go"},
-	"kubernetes-service":  {"static deploy/resources.go"},
 	"kubernetes-workload": {"static workload/workload.go"},
 	"ledger":              {"static internal/ledger/openapi.json"},
 	"otel-tracing":        {"static tracing/runtime.go"},

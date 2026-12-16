@@ -374,6 +374,7 @@ archetype does not have the change.
 | the next stego release | the next stego release | the next stego release | kubernetes-service 2.0.0 and namespace-allocation 0.1.0 (alpha). Namespace allocation is its own component (ST-SUP-RC26, ST-SUP-RC15-OC38). kubernetes-service no longer takes the settings `allocation_roles` and `allocation_profiles` or the worker setting `namespace_allocator`, and a service that does not declare namespace-allocation gets no admission policy, no allocation quota and no allocator. The allocator package moves from `out/deploy/allocation` to `out/allocation`. For a service that declares none of these settings, the rendered manifests do not change; the emitted renderer loses only the code of the allocation endpoints. | [Move namespace allocation to its component](#move-namespace-allocation-to-its-component) |
 | the next stego release | the next stego release | the next stego release | controller 2.0.0, kubernetes-service 3.0.0 and keycloak-provider 0.20.0, with runtime v0.246.0. The controller code that is the same for every declaration is the runtime library's package `registry/runtime/controller` (ST-STD-RUNTIME-R05): `Run`, `RunKeyed`, `RunKeyedWatch`, `RunSweep`, `Scan`, `ScanFrom`, `ScanStream`, `ScanCycle`, `ScanCheckpointed`, `RunObservation`, `SequenceCursorSources`, `Metrics`, the state journal and every type and error that they take. The generated `out/controller` keeps only `Main` and `Monitor` (`process.go`) and, with otel-tracing, `telemetry.go`. A kubernetes-service worker function takes `*controller.Metrics` of `registry/runtime/controller`. The keycloak-provider lifecycle files import that package. The telemetry of a service that goes through the generated `Main` does not change: `Main` passes the recorder over the service's tracing package to `UseRecorder`. The keyed watches of such a service do not change either: `Main` calls `UseReconnectDrain(false)`, so no action runs between a failed watch session and the next, as before; code that runs a keyed watch without the generated `Main` gets the runtime's default, which runs the keys already queued during the reconnect delay (ST-SUP-RP02-LC10). Code that calls `registry/runtime/controller` without the generated `Main` records no controller telemetry; every shipped entry point (the worker main of kubernetes-service) goes through `Main`. | [Move a controller fill to the runtime library](#move-a-controller-fill-to-the-runtime-library) |
 | the next stego release | the next stego release | the next stego release | otel-tracing 2.0.0, with the runtime library's new package `tracing`. The telemetry runtime that otel-tracing emitted the same for every declaration is the runtime library's package `registry/runtime/tracing` (ST-STD-RUNTIME-R05): `Runtime`, `NewRuntime`, `NewTracingRuntime`, the signal helpers `TraceClientHTTP`, `TraceClientRPC`, `TraceDatabase`, `TracePostgresOperation`, `TraceAuthKeyRefresh`, `TraceStartup`, `ObserveHTTP`, `RelayBrowserTelemetry`, `BrowserSettings` and `ExportEnvironment`, and their types, errors and limits. `NewRuntime` and `NewTracingRuntime` there take the declared service name as their first argument, the name that the telemetry gives when `OTEL_SERVICE_NAME` has no value, and refuse an invalid name. The generated `out/tracing` keeps only `runtime.go`: the constant `Service` and `NewTracingRuntime`, which the compiler wires into the process. The components whose emitted code used the generated package import the runtime package and give it the declared service name: browser-backend 4.23.0, cli-application 1.31.0, controller 2.1.0, go-sdk 3.1.0, grpc-processes 1.10.0, http-application 2.5.0, jwt-auth 2.10.0, postgres-adapter 6.44.0, postgres-client 2.1.0 and rh-sso-auth 2.4.0. The signals, their names and the local lines do not change. A fill that imports the generated `out/tracing` for anything but `NewTracingRuntime` does not compile until it is moved. | [Move an otel-tracing fill to the runtime library](#move-an-otel-tracing-fill-to-the-runtime-library) |
+| the next stego release | the next stego release | the next stego release | kubernetes-service 4.0.0, with the runtime library's new package `deploy`. The renderer that kubernetes-service emitted the same for every declaration is the runtime library's package `registry/runtime/deploy` (ST-STD-RUNTIME-R05): `Render`, `Resources`, `RenderCommand`, `Options`, `EndpointBinding`, `Resource`, `KeyPrefix` and `ConfigurationAnnotation`. `Render`, `Resources` and `RenderCommand` there take a `Manifests` first: the manifest templates of the declared workloads, the names of the declared workers and RPC processes, and the render extensions of a component such as namespace-allocation. The generated `out/deploy/resources.go` keeps `Render`, `Resources`, `RenderCommand`, `Options`, `EndpointBinding`, `Resource` and `ConfigurationAnnotation` with the same signatures, as calls and aliases of the runtime package, and holds only what varies: it embeds the manifest templates of the declared workloads and names them. The rendered manifests, the command line of `out/deploy/render` and its errors do not change. Code in the generated package that called an unexported step of the renderer does not compile until it is moved; no emitted code does. | [Move a kubernetes-service fill to the runtime library](#move-a-kubernetes-service-fill-to-the-runtime-library) |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -1317,6 +1318,32 @@ generated tracing package `<module>/out/tracing` (or the folder that
    service in the telemetry.
 3. Run `stego apply`. The generated `out/tracing` keeps only `runtime.go`.
    The signals, the local lines and the settings do not change.
+
+## Move a kubernetes-service fill to the runtime library
+
+Do this action only when code of the service imports the generated deploy
+package `<module>/out/deploy`, or adds a file to that folder.
+
+1. Keep the calls of `Render`, `Resources` and `RenderCommand` and the names
+   `Options`, `EndpointBinding`, `Resource` and `ConfigurationAnnotation` of
+   `<module>/out/deploy`. They stay in the generated package, with the same
+   signatures, as calls and aliases of
+   `github.com/910-software-solutions/stego/registry/runtime/deploy`.
+2. Remove each call of an unexported step of the renderer from a file in
+   `out/deploy`, such as `withConfigurationDigest`, `selectDeploymentScope`
+   or `labelResources`, and each read of its `manifests`: they are not in the
+   generated package now. Call `Render` with the `Options` that select the
+   same step: `ConfigurationDigest`, `Scope`, `OwnerLabels`,
+   `ImagePullSecrets` or `ExistingServiceAccount`.
+3. To render outside the generated package, call `Render` of the generated
+   package. Do not make a `deploy.Manifests` of your own: the generated
+   package names the declared workloads, and the runtime package refuses a
+   worker or an RPC process that its `Manifests` do not name as an unknown
+   workload.
+4. Run `stego apply`. The generated `out/deploy/resources.go` holds only the
+   embedded manifest templates and the names of the declared workloads. The
+   rendered manifests do not change. The service already requires the
+   runtime library at the pin of its archetype.
 
 ## Upgrade over the old label keys
 

@@ -1085,3 +1085,6 @@
 {"source_id":"ST-VO62-VT","target_id":"ST-PAT-GO-CODE-SL02"}
 {"source_id":"ST-VO63-VT","target_id":"ST-PAT-GO-CODE-SL02"}
 {"source_id":"ST-VO64-VT","target_id":"ST-PAT-GO-CODE-SL02"}
+{"source_id":"ST-SUP-RP24","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP24-LF01","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP24-LF02","target_id":"ST-PAT-GO-CODE-SL01"}
