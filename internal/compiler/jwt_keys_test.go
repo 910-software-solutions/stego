@@ -99,17 +99,17 @@ func TestJWTKeySources(t *testing.T) {
 
 	// The key file service and the key URL service are generated and built side by side.
 	file := jwtKeysProject(t, stego, address, public)
-	file.qualifyFills()
+	file.mustQualifyFills()
 	fileBinary := filepath.Join(file.dir, "bin", "service")
 	fileBuilt := buildBeside(t, func() error { return file.release(fileBinary) })
 	// The service that accepts RS256 and ES256 differs from the key URL service only in its declared algorithms
 	// (ST-SUP-RC11-OC34).
 	mixed := jwtKeysProject(t, stego, address, "", "algorithms: [RS256, ES256]")
-	mixed.qualifyFills()
+	mixed.mustQualifyFills()
 	mixedBinary := filepath.Join(mixed.dir, "bin", "service")
 	mixedBuilt := buildBeside(t, func() error { return mixed.release(mixedBinary) })
 	url := jwtKeysProject(t, stego, address, "")
-	url.qualifyFills()
+	url.mustQualifyFills()
 	urlBinary := filepath.Join(url.dir, "bin", "service")
 	if err := url.release(urlBinary); err != nil {
 		t.Fatal(err)

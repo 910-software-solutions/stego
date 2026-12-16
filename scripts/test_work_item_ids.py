@@ -412,7 +412,7 @@ class Output(unittest.TestCase):
 
 
 FIELDS = {"schema", "repo", "project", "engineer", "review", "reviewer", "go_live", "merge", "checks_run_in", "setup",
-          "checks", "inputs", "e2e", "nightly", "cluster", "batch"}
+          "checks", "inputs", "e2e", "nightly", "cluster", "batch", "proof", "runner_passes"}
 REQUIRED = {"schema", "repo", "project", "engineer", "review", "go_live", "checks_run_in", "checks"}
 CHECK_FIELDS = {"id", "run", "cwd", "env", "timeout", "needs", "optional", "runs_in", "runs_in_reason"}
 E2E_FIELDS = {"id", "run", "workflow", "job", "runs"}
@@ -436,7 +436,16 @@ class OwnSettings(unittest.TestCase):
             # workspace (Request 01a26b85): no item-level Conveyor Job; the cluster section stays as the batch Job's
             # image, limits and PostgreSQL (work_items.trust: signed_pass), which it reads whatever checks_run_in says.
             self.assertEqual(settings["checks_run_in"], "workspace")
+            # proof: signed and runner_passes (John, 2026-12-15): check locally takes only a signed pass, and a
+            # full sdlc-agent-runner item pass stands in for the batch Job on a one-item batch.
+            self.assertEqual(settings.get("proof"), "signed")
+            self.assertIs(settings.get("runner_passes"), True)
             self.assertIn("cluster", settings)
+            # batch, when present, needs image (Cockpit sdlc.settings/1 and Conveyor refuse a batch without it), pinned
+            # by digest; it is the same stego-ci image as cluster.image, so the batch Job's image doesn't change.
+            if "batch" in settings:
+                self.assertRegex(settings["batch"].get("image", ""), r"^[^@\s]+@sha256:[0-9a-f]{64}$")
+                self.assertEqual(settings["batch"]["image"], settings.get("cluster", {}).get("image"))
             if "cluster" in settings:
                 self.assertRegex(settings["cluster"]["image"], r"^[^@\s]+@sha256:[0-9a-f]{64}$")
                 self.assertEqual(settings["cluster"]["services"], ["postgres"])
@@ -448,7 +457,12 @@ class OwnSettings(unittest.TestCase):
                 self.assertLessEqual(len(check["id"]), 40)
                 self.assertIsInstance(check["run"], str)
                 self.assertRegex(check.get("timeout", "15m"), r"^[0-9]+(s|m|h)$")
-                self.assertLessEqual(set(check.get("needs", [])), {"postgres"})
+                # docker (Cockpit sdlc.settings/1, 01a27d89): a Docker daemon of the check's own, which a runner spoke
+                # gives in a Firecracker microVM; it needs batch.guest_image, the guest image pinned by digest.
+                self.assertLessEqual(set(check.get("needs", [])), {"postgres", "docker"})
+                if "docker" in check.get("needs", []):
+                    self.assertRegex(settings.get("batch", {}).get("guest_image", ""),
+                                     r"^ghcr\.io/910-software-solutions/stego-guest@sha256:[0-9a-f]{64}$", check["id"])
                 self.assertTrue(all(isinstance(value, str) for value in check.get("env", {}).values()))
                 # runs_in: batch (Request 01a26098): only with a reason of 1 to 200 characters, and a reason only with it.
                 if "runs_in" in check or "runs_in_reason" in check:
