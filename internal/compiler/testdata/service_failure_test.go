@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -252,17 +253,21 @@ func (w *blockedFailureOutput) Write(p []byte) (int, error) {
 
 func TestFailureOutputHasDeadline(t *testing.T) {
 	t.Run("ST-GEN-INV16-T the write of the record has a deadline", func(t *testing.T) {
-		writer := &blockedFailureOutput{make(chan struct{}), make(chan struct{}), make(chan struct{})}
-		returned := make(chan struct{})
-		go func() { stegoReportFailure(writer, privateFailure{}); close(returned) }()
-		defer func() { close(writer.release); <-writer.done }()
-		<-writer.entered
-		select {
-		case <-returned:
-		// The deadline is one second (ST-GEN-INV16); 1.5 s leaves room for a slow run and refuses a longer one.
-		case <-time.After(1500 * time.Millisecond):
-			t.Fatal("failure output blocked exit")
-		}
+		// The test runs in a bubble of testing/synctest: its clock moves only when every goroutine of the bubble
+		// waits, so the deadline and the bound below are compared exactly, and a loaded host does not move them.
+		synctest.Test(t, func(t *testing.T) {
+			writer := &blockedFailureOutput{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			returned := make(chan struct{})
+			go func() { stegoReportFailure(writer, privateFailure{}); close(returned) }()
+			defer func() { close(writer.release); <-writer.done }()
+			<-writer.entered
+			select {
+			case <-returned:
+			// The deadline is one second (ST-GEN-INV16); 1.5 s refuses a longer one.
+			case <-time.After(1500 * time.Millisecond):
+				t.Fatal("failure output blocked exit")
+			}
+		})
 	})
 }
 

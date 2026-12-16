@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -27,15 +30,84 @@ func testListener(t *testing.T) net.Listener {
 	return listener
 }
 
+// waitResult waits for the result of a server or a request. It has no time bound of its own: under load, a bound
+// fails a run that only is slow. The -timeout of the run stops a run that never ends, and its goroutine dump names
+// the step that waits.
 func waitResult(t *testing.T, result <-chan error) error {
 	t.Helper()
-	select {
-	case err := <-result:
-		return err
-	case <-time.After(5 * time.Second):
-		t.Fatal("server did not stop")
-		return nil
+	return <-result
+}
+
+// untilTestEnd is a drain time that does not end before the run: a test that proves that the shutdown waits for a
+// request gives the server this time, so that only the end of the request ends the shutdown.
+func untilTestEnd(t *testing.T) time.Duration {
+	if deadline, ok := t.Deadline(); ok {
+		return time.Until(deadline)
 	}
+	return math.MaxInt64
+}
+
+// requestListener gives the server of a limit test one connection only when the client has written its whole
+// request (written), so that the deadlines of the server, and not the speed of the client under load, decide what
+// the client gets. For a TLS listener (config), it completes the handshake first, and the server reads the request
+// with its deadlines from the end of the handshake; the test of a client that sends no handshake uses
+// tls.NewListener. The connection closes as lingeringConn.
+type requestListener struct {
+	net.Listener
+	config  *tls.Config
+	written <-chan struct{}
+}
+
+func (l *requestListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	var served net.Conn = &lingeringConn{TCPConn: conn.(*net.TCPConn)}
+	if l.config != nil {
+		secure := tls.Server(served, l.config)
+		if err := secure.Handshake(); err != nil {
+			served.Close()
+			return nil, err
+		}
+		served = secure
+	}
+	<-l.written
+	return served, nil
+}
+
+// lingeringConn reads what the client sent before it closes. A server that closes with unread input, as net/http
+// does after it refuses a large header, resets the connection, and the reset removes the response that the client
+// did not read yet; net/http only waits 500 ms (rstAvoidanceDelay) before it closes. lingeringConn first ends its
+// output, so that the client reads the response and the end, then reads until the client closes.
+type lingeringConn struct {
+	*net.TCPConn
+	once sync.Once
+	err  error
+}
+
+func (c *lingeringConn) Close() error {
+	c.once.Do(func() {
+		c.TCPConn.CloseWrite()
+		c.TCPConn.SetReadDeadline(time.Time{})
+		io.Copy(io.Discard, c.TCPConn)
+		c.err = c.TCPConn.Close()
+	})
+	return c.err
+}
+
+// closedSignal sets the ConnState of server so that the returned channel closes when the server has closed its
+// connection and no longer tracks it. A test that cancels the server after this point does not race the shutdown
+// against a connection that closes.
+func closedSignal(server *http.Server) <-chan struct{} {
+	closed := make(chan struct{})
+	var once sync.Once
+	server.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			once.Do(func() { close(closed) })
+		}
+	}
+	return closed
 }
 
 func TestHTTPShutdownDrainsActiveRequest(t *testing.T) {
@@ -55,11 +127,10 @@ func TestHTTPShutdownDrainsActiveRequest(t *testing.T) {
 			}
 		}))
 		result := make(chan error, 1)
-		go func() { result <- stegoServeHTTP(ctx, listener, server, time.Second) }()
+		go func() { result <- stegoServeHTTP(ctx, listener, server, untilTestEnd(t)) }()
 		request := make(chan error, 1)
 		go func() {
-			client := &http.Client{Timeout: 3 * time.Second}
-			response, err := client.Get("http://" + listener.Addr().String())
+			response, err := http.Get("http://" + listener.Addr().String())
 			if err == nil {
 				defer response.Body.Close()
 				body, readErr := io.ReadAll(response.Body)
@@ -70,11 +141,7 @@ func TestHTTPShutdownDrainsActiveRequest(t *testing.T) {
 			}
 			request <- err
 		}()
-		select {
-		case <-entered:
-		case <-time.After(3 * time.Second):
-			t.Fatal("handler did not start")
-		}
+		<-entered
 		cancel()
 		select {
 		case err := <-result:
@@ -103,7 +170,7 @@ func TestHTTPShutdownClosesRequestsAfterDeadline(t *testing.T) {
 	}))
 	result := make(chan error, 1)
 	go func() { result <- stegoServeHTTP(ctx, listener, server, 20*time.Millisecond) }()
-	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	conn, err := net.Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,25 +178,20 @@ func TestHTTPShutdownClosesRequestsAfterDeadline(t *testing.T) {
 	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("handler did not start")
-	}
+	<-entered
 	cancel()
 	if err := waitResult(t, result); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lost drain deadline error: %v", err)
 	}
-	select {
-	case <-exited:
-	case <-time.After(time.Second):
-		t.Fatal("force-close did not cancel the request")
-	}
+	// The force-close cancels the request; a request that stays is a run that does not end.
+	<-exited
 }
 
 func TestHTTPNetworkLimits(t *testing.T) {
 	for _, kind := range []string{"headers", "slow-header", "slow-body", "slow-write", "idle"} {
 		t.Run(kind, func(t *testing.T) {
+			// Each case has a server of its own: the cases run at the same time.
+			t.Parallel()
 			listener := testListener(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -146,18 +208,30 @@ func TestHTTPNetworkLimits(t *testing.T) {
 			if server.ReadHeaderTimeout <= 0 || server.ReadTimeout <= 0 || server.WriteTimeout <= 0 || server.IdleTimeout <= 0 || server.MaxHeaderBytes != 32<<10 {
 				t.Fatal("server network limits are missing")
 			}
-			server.ReadHeaderTimeout = 30 * time.Millisecond
-			server.ReadTimeout = 60 * time.Millisecond
-			server.WriteTimeout = 80 * time.Millisecond
-			server.IdleTimeout = 30 * time.Millisecond
+			// Each case shortens only the deadline that decides its outcome. A header over the limit gets the limit
+			// of the emitted server, and a slow server under load does not reach a shortened deadline of another case
+			// before it answers.
+			switch kind {
+			case "slow-header":
+				server.ReadHeaderTimeout = 30 * time.Millisecond
+			case "slow-body":
+				server.ReadTimeout = 60 * time.Millisecond
+			case "slow-write":
+				server.WriteTimeout = 80 * time.Millisecond
+			case "idle":
+				server.IdleTimeout = 30 * time.Millisecond
+			}
+			closed := closedSignal(server)
+			written := make(chan struct{})
 			result := make(chan error, 1)
-			go func() { result <- stegoServeHTTP(ctx, listener, server, time.Second) }()
-			conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+			go func() {
+				result <- stegoServeHTTP(ctx, &requestListener{Listener: listener, written: written}, server, time.Second)
+			}()
+			conn, err := net.Dial("tcp", listener.Addr().String())
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			conn.SetDeadline(time.Now().Add(time.Second))
 			request := "GET / HTTP/1.1\r\nHost: test\r\n"
 			switch kind {
 			case "headers":
@@ -172,14 +246,14 @@ func TestHTTPNetworkLimits(t *testing.T) {
 			if _, err := io.WriteString(conn, request); err != nil {
 				t.Fatal(err)
 			}
+			close(written)
+			// The client has no deadline: the server must answer or close the connection, and a server that does
+			// neither is a run that does not end.
 			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 			if kind == "slow-header" || kind == "slow-write" {
 				if err == nil {
 					response.Body.Close()
 					t.Fatal("server accepted a request after its network deadline")
-				}
-				if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-					t.Fatal("client deadline expired before the server closed the connection")
 				}
 			} else {
 				if err != nil {
@@ -202,6 +276,8 @@ func TestHTTPNetworkLimits(t *testing.T) {
 					}
 				}
 			}
+			conn.Close()
+			<-closed
 			cancel()
 			if err := waitResult(t, result); err != nil {
 				t.Fatal(err)
@@ -248,9 +324,7 @@ func TestHTTPSignalStopsService(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("Windows does not support this POSIX signal test")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHTTPSignalChild$")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHTTPSignalChild$")
 		cmd.Env = append(os.Environ(), "STEGO_HTTP_SIGNAL_TEST=1", "PORT=0")
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
@@ -260,30 +334,32 @@ func TestHTTPSignalStopsService(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { cmd.Process.Kill() })
+		// The child sends its address when it listens, and the channel closes when its output ends: the test waits
+		// for the line, or for the end of a child that stopped without it, and not for a time.
 		address := make(chan string, 1)
 		listening := regexp.MustCompile(`service\.listening.*address[=":]+([^"\s]+)`)
 		go func() {
+			defer close(address)
 			scanner := bufio.NewScanner(stderr)
+			found := false
 			for scanner.Scan() {
 				line := scanner.Text()
 				// The line service.listening names the address, as JSON or as the text of the default handler.
-				if match := listening.FindStringSubmatch(line); match != nil {
+				if match := listening.FindStringSubmatch(line); match != nil && !found {
+					found = true
 					address <- match[1]
 				}
 			}
 		}()
-		var addr string
-		select {
-		case addr = <-address:
-		case <-time.After(3 * time.Second):
+		addr, ok := <-address
+		if !ok {
 			t.Fatal("child service did not open a listener")
 		}
 		_, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		client := &http.Client{Timeout: time.Second}
-		response, err := client.Get("http://127.0.0.1:" + port)
+		response, err := http.Get("http://127.0.0.1:" + port)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -318,8 +394,8 @@ func TestHTTPShutdownDrainsUpgradedHandler(t *testing.T) {
 			close(finished)
 		}))
 		result := make(chan error, 1)
-		go func() { result <- stegoServeHTTP(ctx, listener, server, time.Second) }()
-		conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+		go func() { result <- stegoServeHTTP(ctx, listener, server, untilTestEnd(t)) }()
+		conn, err := net.Dial("tcp", listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -327,11 +403,7 @@ func TestHTTPShutdownDrainsUpgradedHandler(t *testing.T) {
 		if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case <-entered:
-		case <-time.After(time.Second):
-			t.Fatal("upgrade did not start")
-		}
+		<-entered
 		cancel()
 		select {
 		case err := <-result:
@@ -369,7 +441,7 @@ func TestHTTPShutdownReportsStalledUpgradedHandler(t *testing.T) {
 		}))
 		result := make(chan error, 1)
 		go func() { result <- stegoServeHTTP(ctx, listener, server, 40*time.Millisecond) }()
-		conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+		conn, err := net.Dial("tcp", listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -377,21 +449,13 @@ func TestHTTPShutdownReportsStalledUpgradedHandler(t *testing.T) {
 		if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case <-entered:
-		case <-time.After(time.Second):
-			t.Fatal("upgrade did not start")
-		}
+		<-entered
 		cancel()
 		err = waitResult(t, result)
 		close(release)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal("stalled upgrade was reported as a successful stop", err)
 		}
-		select {
-		case <-finished:
-		case <-time.After(time.Second):
-			t.Fatal("fixture did not stop")
-		}
+		<-finished
 	})
 }
