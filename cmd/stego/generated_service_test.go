@@ -120,7 +120,10 @@ func fingerprintProject(t *testing.T) string {
 // builds the service with the pinned Go against the runtime module of this checkout, and runs the check test in its
 // module once against the local PostgreSQL server of localtest and a local SpiceDB server. It gives the output of
 // the check run. The check run and each process it starts are in a process group of their own, which the cleanup
-// stops.
+// stops. The check run's -timeout is the time to the outer go test's deadline less a minute, so it ends and reports
+// first; with less than a minute of that left, the test fails and says so, and does not start a check run that times
+// out at once (run 49766277731 gave one 1.24 seconds) or, with no time left, a -timeout of zero or less, which go
+// test takes as no timeout.
 func runServiceCheck(t *testing.T, project, test string, files ...string) (string, error) {
 	t.Helper()
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
@@ -150,6 +153,9 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 	timeout := 10 * time.Minute
 	if deadline, ok := t.Deadline(); ok {
 		timeout = time.Until(deadline) - time.Minute
+		if timeout < time.Minute {
+			t.Fatalf("the outer go test has %s left before its deadline, too little for the check %s of the generated service: its package runs more tests than its -timeout holds", time.Until(deadline).Round(time.Second), test)
+		}
 	}
 	check := exec.Command(goBinary, "test", "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
 	check.Dir = project
