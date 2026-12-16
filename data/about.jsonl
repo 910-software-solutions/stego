@@ -776,3 +776,5 @@
 {"source_id":"ST-SUP-Q304","target_id":"ST-PAT-GO-CODE-R02"}
 {"source_id":"ST-SUP-Q304","target_id":"ST-SUP-RP17"}
 {"source_id":"ST-SUP-Q304","target_id":"ST-SUP-RP28"}
+{"source_id":"ST-GEN-Q61","target_id":"ST-GEN-UC11-R01"}
+{"source_id":"ST-GEN-Q61","target_id":"ST-GEN-UC11-R01-T01"}
