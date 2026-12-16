@@ -61,10 +61,10 @@ func TestSupervisorBoundaries(t *testing.T) {
 			})
 		}
 	}
-	t.Run("ST-SUP-RC08-OC03-T01 The emitted process supervisor bounds startup and cleanup", func(t *testing.T) {
+	t.Run("ST-SUP-RC08-OC03-T01 The runtime process supervisor bounds startup and cleanup", func(t *testing.T) {
 		check(t, []string{"startup-timeout", "cleanup-timeout", "cancel"})
 	})
-	t.Run("ST-SUP-RC08-OC04-T01 The emitted process supervisor survives a failing callback", func(t *testing.T) {
+	t.Run("ST-SUP-RC08-OC04-T01 The runtime process supervisor survives a failing callback", func(t *testing.T) {
 		check(t, []string{"panic", "goexit"})
 	})
 	check(t, []string{"return"})

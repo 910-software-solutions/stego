@@ -686,10 +686,7 @@
 {"source_id":"ST-SUP-RC06-G03","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC07","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-SUP-RC07-G01","target_id":"ST-PAT-GO-CODE-SL01"}
-{"source_id":"ST-SUP-RC07-G02","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC07-G03","target_id":"ST-PAT-GO-CODE-SL01"}
-{"source_id":"ST-SUP-RC07-G04","target_id":"ST-PAT-GO-CODE-SL01"}
-{"source_id":"ST-SUP-RC07-G05","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC07-G06","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC07-G07","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC07-G08","target_id":"ST-PAT-GO-CODE-SL01"}
@@ -699,7 +696,6 @@
 {"source_id":"ST-SUP-RC08","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-SUP-RC08-G01","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC08-G02","target_id":"ST-PAT-GO-CODE-SL01"}
-{"source_id":"ST-SUP-RC08-G03","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC09","target_id":"ST-PAT-GO-CODE-SL03"}
 {"source_id":"ST-SUP-RC09-G01","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RC10","target_id":"ST-PAT-GO-CODE-SL03"}
@@ -1088,3 +1084,12 @@
 {"source_id":"ST-SUP-RP24","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP24-LF01","target_id":"ST-PAT-GO-CODE-SL01"}
 {"source_id":"ST-SUP-RP24-LF02","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP22","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP22-LF01","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP22-LF02","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP22-LF03","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP22-LF04","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP23","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP23-LF01","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP23-LF02","target_id":"ST-PAT-GO-CODE-SL01"}
+{"source_id":"ST-SUP-RP23-LF03","target_id":"ST-PAT-GO-CODE-SL01"}

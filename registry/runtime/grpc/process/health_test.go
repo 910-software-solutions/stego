@@ -12,7 +12,7 @@ import (
 )
 
 func TestProcessHealthTransitions(t *testing.T) {
-	t.Run("ST-SUP-RC08-OC07-T01 The emitted health probes follow the process state", func(t *testing.T) {
+	t.Run("ST-SUP-RC08-OC07-T01 The runtime health probes follow the process state", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ready, stopping := make(chan struct{}), make(chan struct{})
@@ -45,7 +45,7 @@ func TestProcessHealthTransitions(t *testing.T) {
 }
 
 func TestProcessProbeBoundaries(t *testing.T) {
-	t.Run("ST-SUP-RC08-OC05-T01 The emitted health monitor binds only a loopback address", func(t *testing.T) {
+	t.Run("ST-SUP-RC08-OC05-T01 The runtime health monitor binds only a loopback address", func(t *testing.T) {
 		for _, address := range []string{"localhost:9082", "0.0.0.0:9082", "127.0.0.1:0", "127.0.0.1:09082", "127.0.0.1:65536", "[::1%eth0]:9082", "127.0.0.1:9082/path"} {
 			if monitorAddress(address) == nil {
 				t.Fatal("unsafe monitor address accepted")
@@ -57,7 +57,7 @@ func TestProcessProbeBoundaries(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-SUP-RC08-OC06-T01 The emitted probe command is bounded and does no domain work", func(t *testing.T) {
+	t.Run("ST-SUP-RC08-OC06-T01 The runtime probe command is bounded and does no domain work", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") }))
 		defer server.Close()
 		address := strings.TrimPrefix(server.URL, "http://")

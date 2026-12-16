@@ -12,7 +12,7 @@ import (
 )
 
 func TestTimestampSupportedInstants(t *testing.T) {
-	t.Run("ST-SUP-RC07-OC11-T01 The emitted timestamp conversion is checked and keeps presence and ownership", func(t *testing.T) {
+	t.Run("ST-SUP-RC07-OC11-T01 The runtime timestamp conversion is checked and keeps presence and ownership", func(t *testing.T) {
 		plusHour := time.FixedZone("source-zone", 3600)
 		for _, tc := range []struct {
 			name    string
@@ -55,7 +55,7 @@ func TestTimestampSupportedInstants(t *testing.T) {
 }
 
 func TestTimestampRejectsInvalidInstantsWithoutOutput(t *testing.T) {
-	t.Run("ST-SUP-RC07-OC11-T02 The emitted timestamp conversion refuses an out-of-range instant without output", func(t *testing.T) {
+	t.Run("ST-SUP-RC07-OC11-T02 The runtime timestamp conversion refuses an out-of-range instant without output", func(t *testing.T) {
 		first := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
 		last := time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
 		for _, tc := range []struct {
@@ -85,7 +85,7 @@ func TestTimestampRejectsInvalidInstantsWithoutOutput(t *testing.T) {
 }
 
 func TestOptionalTimestampPreservesPresenceAndOwnsOutput(t *testing.T) {
-	t.Run("ST-SUP-RC07-OC11-T03 The emitted optional timestamp keeps presence and owns its output", func(t *testing.T) {
+	t.Run("ST-SUP-RC07-OC11-T03 The runtime optional timestamp keeps presence and owns its output", func(t *testing.T) {
 		missing, err := transport.OptionalTimestamp(nil)
 		if missing != nil || err != nil {
 			t.Fatal("absent instant became present")
@@ -108,7 +108,7 @@ func TestOptionalTimestampPreservesPresenceAndOwnsOutput(t *testing.T) {
 }
 
 func TestTimestampDiscardsMonotonicState(t *testing.T) {
-	t.Run("ST-SUP-RC07-OC11-T04 The emitted timestamp conversion drops the monotonic clock and the local zone", func(t *testing.T) {
+	t.Run("ST-SUP-RC07-OC11-T04 The runtime timestamp conversion drops the monotonic clock and the local zone", func(t *testing.T) {
 		value := time.Now()
 		got, err := transport.Timestamp(value)
 		if err != nil || got == nil || !got.AsTime().Equal(value) {

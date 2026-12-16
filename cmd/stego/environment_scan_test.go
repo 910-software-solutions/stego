@@ -81,6 +81,8 @@ var (
 		"outbox/kafkainbox":  {"kafka-consumer"},
 		"pgconn/pgclient":    {"postgres-client"},
 		"tracing":            {"otel-tracing"},
+		"grpc/transport":     {"grpc-application", "grpc-processes"},
+		"grpc/process":       {"grpc-processes"},
 	}
 	// emitsAlso are the generator packages whose generator emits the code of another generator package too, such as
 	// rh-sso-auth, which emits the jwt-auth middleware.
@@ -968,7 +970,7 @@ func TestEnvironmentScan(t *testing.T) {
 			t.Fatal(err)
 		}
 		faults := strings.Join(checkScan(t, root, reg), "\n")
-		for _, part := range []string{"grpc-application", "STEGO_GRPC_ADDR", "internal/generator/grpcapplication/runtime.go.tmpl"} {
+		for _, part := range []string{"grpc-application", "STEGO_GRPC_ADDR", "registry/runtime/grpc/transport/runtime.go"} {
 			if !strings.Contains(faults, part) {
 				t.Errorf("the scan does not name %s:\n%s", part, faults)
 			}
