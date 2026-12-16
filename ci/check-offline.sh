@@ -38,6 +38,8 @@ rm -rf "$gnupg_home"
 strace -f -qq -e trace=execve,socket,connect -o "$TMPDIR/check-image-trace" sh -c true
 grep -q 'execve(' "$TMPDIR/check-image-trace"
 rm -f "$TMPDIR/check-image-trace"
+# jq, as the gate tests' workflow steps run it.
+test "$(printf '{"a":[1,2]}' | jq -r '.a | map(tostring) | join(" ")')" = "1 2"
 gcc --version | head -1
 govulncheck -version
 test "$(buf --version)" = "$(sed -n 's/^version //p' internal/registry/buf.pin)"
