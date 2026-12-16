@@ -162,10 +162,10 @@ var partsClassifiedFor = map[string]string{
 	// v0.252.0 is v0.251.0 with the telemetry runtime (package tracing) writing its local lines to standard output,
 	// not standard error (ST-SUP-RC17-OC32), with NewRoutedTracingRuntime, RouteServiceEvents, Ready and Stopping,
 	// which send its service events only through the probe runtime (ST-SUP-RC17-OC31), and with NewCommandRuntime,
-	// which keeps the local lines of the CLI on standard error (ST-SUP-RC04-OC30). The package tracing imports the
-	// package probe now. Additions only (apidiff compatible). The package service and the migration job import no
-	// tracing, so Parts and WorkerParts are those of v0.251.0.
-	"v0.252.0": "h1:tFZPxXVghXoPL49sjm9VkKeoC4/pbCdfLMInkmEuEf8=",
+	// which keeps the local lines of the CLI (ST-SUP-RC04-OC30) and of the Go SDK on standard error. The package
+	// tracing imports the package probe now. Additions only (apidiff compatible). The package service and the migration
+	// job import no tracing, so Parts and WorkerParts are those of v0.251.0.
+	"v0.252.0": "h1:C1BecJ874oJUBu6s1JpKCctKFNDbWnyICAMl/HCjtN0=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

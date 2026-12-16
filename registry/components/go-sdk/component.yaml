@@ -20,7 +20,10 @@ name: go-sdk
 # Version 3.1.0: the SDK client and its transport import the telemetry runtime of the runtime library,
 # registry/runtime/tracing, and give NewRuntime the declared service name, not the generated tracing package
 # (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-version: 3.1.0
+# Version 3.1.1: the SDK client opens its telemetry with NewCommandRuntime of the runtime library, so its local lines
+# stay on standard error and it writes nothing to the standard output of the program that uses it, as before
+# otel-tracing 2.1.0 moved the local lines of a service to standard output. It needs runtime v0.252.0.
+version: 3.1.1
 stage: ga
 output_namespace: sdk
 config:

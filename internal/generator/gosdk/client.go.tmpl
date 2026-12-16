@@ -60,7 +60,8 @@ func NewClient(options Options)(*Client,error){
  timeout:=options.Timeout;if timeout==0{timeout=transport.RequestTimeout}
  c:=&Client{transport:shared,timeout:timeout,permits:make(chan struct{},transport.MaxConcurrentRequests),drained:make(chan struct{})}
  {{if .Tracing}}
- c.runtime,err=tracing.NewRuntime({{printf "%q" .Service}})
+ // The standard output belongs to the program that uses the SDK, so the local lines go to standard error.
+ c.runtime,err=tracing.NewCommandRuntime({{printf "%q" .Service}})
  if err!=nil{shared.Close();return nil,errors.New("cannot initialize SDK telemetry")}
  {{end}}
  c.wire,err=wire.NewClientWithResponses(strings.TrimRight(options.BaseURL,"/"),wire.WithHTTPClient(&sdkTransport{client:shared,base:base,token:options.Token}))

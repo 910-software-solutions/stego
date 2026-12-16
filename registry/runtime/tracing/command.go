@@ -14,8 +14,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// NewCommandRuntime is NewRuntime for a command-line program, whose standard output holds only the output of its
-// command: its local lines go to standard error, with its other diagnostics (ST-SUP-RC04-OC30).
+// NewCommandRuntime is NewRuntime for code whose standard output is not its own to write to: a command-line program,
+// whose standard output holds only the output of its command (ST-SUP-RC04-OC30), and a library inside another program,
+// such as the generated Go SDK, whose standard output belongs to that program. Its local lines go to standard error.
 func NewCommandRuntime(service string) (*Runtime, error) { return newRuntime(service, os.Stderr) }
 
 type commandSignals struct {

@@ -753,3 +753,5 @@
 {"source_id":"ST-SUP-Q300","target_id":"ST-STD-RUNTIME-R01"}
 {"source_id":"ST-SUP-Q300","target_id":"ST-STD-RUNTIME-R02"}
 {"source_id":"ST-SUP-Q300","target_id":"ST-SUP-RC10-OC11"}
+{"source_id":"ST-SUP-Q301","target_id":"ST-SUP-RC06"}
+{"source_id":"ST-SUP-Q301","target_id":"ST-SUP-RC17-OC32"}

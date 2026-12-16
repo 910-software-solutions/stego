@@ -51,7 +51,9 @@ Other ways to print a value, such as a copy into a map, show the secret: do
 not log request structs.
 
 STEGO supplies a bounded HTTPS transport. Select `otel-tracing` to include shared
-logs, metrics, and traces. The application supplies no client transport code.
+logs, metrics, and traces. With no collector, the SDK writes its log lines on
+standard error, never on the standard output of the program that uses it. The
+application supplies no client transport code.
 Call `sdk.NewClient` with a base URL, bearer token, and optional CA file and
 request timeout. Call `Close` to release the client.
 

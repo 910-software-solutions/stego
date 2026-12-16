@@ -259,6 +259,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	}
 	files = append(files, gen.File{Path: "sdk/client_test.go", Content: []byte(runtimeTest)})
 	files = append(files, gen.File{Path: "sdk/nullable_test.go", Content: nullableRuntimeTest})
+	files = append(files, gen.File{Path: "program/main.go", Content: []byte(embeddingProgram)})
 	root := t.TempDir()
 	for _, file := range files {
 		target := filepath.Join(root, file.Path)
@@ -324,8 +325,89 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 			t.Log("generated SDK passed HTTPS, status, and nullable exchange checks")
 		}
 	}
+	t.Run("a program that uses the SDK gets nothing on its standard output from it", func(t *testing.T) {
+		cmd := exec.Command("go", "run", "./program")
+		cmd.Dir = root
+		cmd.Env = append(localtest.GoEnv(), "OTEL_EXPORTER_OTLP_ENDPOINT=", "STEGO_LOG_LEVEL=debug")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("the program failed: %v\n%s\n%s", err, stdout.String(), stderr.String())
+		}
+		if stdout.String() != embeddingOutput {
+			t.Errorf("standard output holds more than the output of the program:\n%s", stdout.String())
+		}
+		// With telemetry the SDK does write local lines, so an empty standard output is not for want of a line.
+		if logged := strings.Contains(stderr.String(), `"service.name":"sdk-probe"`); logged != traced {
+			t.Errorf("standard error holds a telemetry line of the SDK: %t, want %t:\n%s", logged, traced, stderr.String())
+		}
+	})
 	localtest.CheckSums(t, root)
 }
+
+// embeddingProgram is a program of someone else that uses the generated SDK and prints embeddingOutput: one call that
+// passes, one with the answer 404, and one after the service is gone.
+const embeddingProgram = `package main
+
+import (
+	"context"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+
+	"example.com/sdkprobe/sdk"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Println("the output of the program")
+}
+
+func run() error {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/widgets/one" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, "{\"id\":\"one\",\"name\":\"Widget\"}")
+	}))
+	defer server.Close()
+	folder, err := os.MkdirTemp("", "program-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(folder)
+	ca := filepath.Join(folder, "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		return err
+	}
+	client, err := sdk.NewClient(sdk.Options{BaseURL: server.URL, CAFile: ca, Token: "private-token"})
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	for id, status := range map[string]int{"one": 200, "missing": 404} {
+		answer, err := client.GetWidgetWithResponse(context.Background(), id)
+		if err != nil || answer.StatusCode() != status {
+			return fmt.Errorf("the read of %s failed: %v", id, err)
+		}
+	}
+	server.Close()
+	if _, err := client.GetWidgetWithResponse(context.Background(), "one"); err == nil {
+		return fmt.Errorf("a read of a stopped service passed")
+	}
+	return nil
+}
+`
+
+const embeddingOutput = "the output of the program\n"
 
 const runtimeTest = `package sdk
 import("context";"crypto/tls";"encoding/pem";"errors";"math";"net/http";"net/http/httptest";"os";"path/filepath";"strconv";"strings";"sync";"testing";"time")
