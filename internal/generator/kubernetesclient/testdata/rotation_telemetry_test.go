@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	transport "github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 	logs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -22,6 +23,9 @@ import (
 )
 
 const rotationTelemetryEnabled = true
+
+// rotationTrace is the Trace option of the client of the rotation test: the client signals of the telemetry runtime.
+var rotationTrace transport.Tracer = tracing.TraceClientHTTP
 
 type rotationSignals struct {
 	traces, logs, metrics atomic.Int64

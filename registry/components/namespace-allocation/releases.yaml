@@ -7,3 +7,7 @@ releases:
       emitted:
         first:allocation/allocation.go: sha256:dbb6f8ea47cc723218b485255db334e513e52364a1ca46179fbfeca4c4e0e268
         second:allocation/allocation.go: sha256:85eaddb0addab648e3cdd88af4e0f0d55465f7f8876b088539ecb8c1e2fb9c9a
+    - version: 0.2.0
+      emitted:
+        first:allocation/allocation.go: sha256:8a9ea1c3ed7262f6ce7ab43818b4295516baca1c6c9367a07c6b5f49398c56f8
+        second:allocation/allocation.go: sha256:54de057b06e6f477a7781a0e1de6b3d2c680029960d319f31d21e3e7c563417e

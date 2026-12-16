@@ -14,17 +14,18 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
-//go:embed runtime.go.tmpl
-var runtimeSource string
-
-//go:embed conversion.go.tmpl
-var conversionSource string
-
 //go:embed client.go.tmpl
 var clientSource string
 
-//go:embed stream_headers.go.tmpl
-var streamHeadersSource string
+// TransportRuntimePackage is the import path of the gRPC transport runtime of the runtime library (ST-SUP-RP22): the
+// server, its verification and limits, the registration hooks of a process application, the timestamp conversion of
+// the response mappings and the stream header check of a client. Both generators emit code that imports it, and
+// neither emits a transport package of its own (ST-STD-RUNTIME-R05).
+const TransportRuntimePackage = "github.com/910-software-solutions/stego/registry/runtime/grpc/transport"
+
+// ProcessRuntimePackage is the import path of the RPC process runtime of the runtime library (ST-SUP-RP23): the
+// process boundary, its supervision and the health monitor, which the process package of grpc-processes calls.
+const ProcessRuntimePackage = "github.com/910-software-solutions/stego/registry/runtime/grpc/process"
 
 type Generator struct{}
 

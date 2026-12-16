@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpapplication"
 	"github.com/910-software-solutions/stego/internal/generator/kubernetesclient"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
@@ -61,16 +60,8 @@ func TestGeneratedWorkloadConstruction(t *testing.T) {
 		for _, file := range clientFiles {
 			contents[file.Path] = file.Bytes()
 		}
-		clientContext.OutputNamespace = "application"
-		httpFiles, _, err := new(httpapplication.Generator).Generate(clientContext)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, file := range httpFiles {
-			if file.Path == "application/client/client.go" {
-				contents[file.Path] = file.Bytes()
-			}
-		}
+		// The emitted client imports the HTTPS client of this checkout's runtime library.
+		contents["go.mod"] = append(contents["go.mod"], localtest.RuntimeRequirement(t)...)
 		for name, data := range contents {
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(project, name)), 0700); err != nil {
 				t.Fatal(err)

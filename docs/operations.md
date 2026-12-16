@@ -18,8 +18,8 @@ standard output. The `log/slog` lines and the failure record of the process
 write on standard error, and so do the logs of a controller with no collector.
 `kubectl logs` shows both.
 
-Before runtime v0.251.0 (rest-crud 3.343.0, rpc-service and browser-service
-1.343.0), the telemetry runtime wrote its lines, such as the access lines and
+Before runtime v0.252.0 (rest-crud 3.344.0, rpc-service and browser-service
+1.344.0), the telemetry runtime wrote its lines, such as the access lines and
 `service.ready`, on standard error. A log collection that reads them there must
 read standard output.
 

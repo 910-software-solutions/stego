@@ -1,3 +1,13 @@
+The endpoint transport and the HTTPS client that this page describes are the
+runtime library's packages `registry/runtime/httptransport` and
+`registry/runtime/httpclient` (version 2.6.0, ST-STD-RUNTIME-R05). The component
+emits only the bridge, the response mappings and the package `body` with
+`JSONBody`, which needs reflection that the runtime library does not use.
+Import the runtime packages, and `body` for `JSONBody`, in a factory or a fill; docs/upgrade.md gives the steps for code that imported
+`out/application/transport` or `out/application/client`. The client traces a
+request only when `Options.Trace` is set, such as to `TraceClientHTTP` of
+`registry/runtime/tracing`.
+
 This component generates an HTTP client for one HTTPS origin. It verifies TLS,
 sets request and connection limits, and rejects redirects. The application
 supplies its CA file and endpoint. Each request has a five-second deadline.

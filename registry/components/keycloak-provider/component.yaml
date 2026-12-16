@@ -4,7 +4,10 @@ name: keycloak-provider
 # component emits only client.go, which gives it the platform of the service, and the managed-client helpers.
 # Version 0.20.0: the lifecycle files use the controller runtime of the runtime library's package
 # registry/runtime/controller, not the generated controller package (controller 2.0.0, ST-STD-RUNTIME-R05).
-version: 1.0.0
+# Version 1.1.0: the emitted client.go opens the provider over the HTTPS client of the runtime library's package
+# registry/runtime/httpclient, not over the client package of http-application; with otel-tracing it reports the
+# client signals of each request, as before. Its names and Options do not change.
+version: 1.1.0
 stage: ga
 output_namespace: keycloak
 config:

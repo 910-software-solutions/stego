@@ -6,7 +6,10 @@ name: namespace-allocation
 # allocates is named by allocator in place of the worker setting namespace_allocator. It emits the allocator package
 # into its own output namespace, and adds the allocator objects to the manifest of that worker and the render extension
 # to the renderer of kubernetes-service.
-version: 0.1.0
+# Version 0.2.0: the emitted allocation.go imports the Kubernetes client of the runtime library,
+# registry/runtime/kubernetes, not the package of kubernetes-client, which emits no code from 2.0.0
+# (ST-STD-RUNTIME-R05). Its names and behavior do not change.
+version: 0.2.0
 stage: alpha
 sunset: 2027-06-30
 output_namespace: allocation

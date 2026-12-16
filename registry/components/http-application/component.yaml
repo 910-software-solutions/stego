@@ -13,10 +13,15 @@ name: http-application
 # reused connection, stays ErrTransport (security review of PR #456, I1, and of PR #458, L1).
 # Version 2.5.0: the emitted HTTPS client imports the telemetry runtime of the runtime library,
 # registry/runtime/tracing, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-# Version 2.6.0: the HTTP server reports each diagnostic as http.server.diagnostic of the telemetry runtime, which on
+# Version 2.6.0 (breaking): the endpoint transport and the HTTPS client are the runtime library's packages
+# registry/runtime/httptransport and registry/runtime/httpclient (ST-STD-RUNTIME-R05). The component emits only the
+# bridge and the response mappings, no transport or client package, so a factory or fill that imports
+# out/application/transport or out/application/client must import the runtime packages (docs/upgrade.md). It is a
+# minor version because 3.0.0 is the version with no factory (ST-SUP-RC10-OC35, ST-SUP-INV21).
+# Version 2.7.0: the HTTP server reports each diagnostic as http.server.diagnostic of the telemetry runtime, which on
 # the runtime data path goes only through the probe runtime, and its fallback logger writes to standard output, never
 # to standard error (ST-SUP-RC10-OC34).
-version: 2.6.0
+version: 2.7.0
 stage: ga
 output_namespace: application
 # The components that take over the work the factory no longer does, each at its lowest version (ST-SUP-INV21).

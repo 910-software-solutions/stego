@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	kube "example.com/widget/out/kubernetes"
+	kube "github.com/910-software-solutions/stego/registry/runtime/kubernetes"
 	"fmt"
 	"strings"
 	"testing"

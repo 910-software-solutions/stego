@@ -1,3 +1,10 @@
+From version 2.0.0 the client is the runtime library's package
+`registry/runtime/kubernetes` (ST-STD-RUNTIME-R05), and the component emits no
+code. Import the runtime package in a fill. Give `Options.Trace` the
+`TraceClientHTTP` of `registry/runtime/tracing` to get the client signals that
+the generated client of a service with otel-tracing gave. docs/upgrade.md gives
+the steps for code that imported `out/kubernetes`.
+
 This component generates a Kubernetes resource client. Add `kubernetes-client`
 to an application archetype. Bind its `application-http` requirement to
 `http-application`. The client uses the generated HTTP client for verified HTTPS,

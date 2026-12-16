@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	kube "example.com/widget/out/kubernetes"
+	kube "github.com/910-software-solutions/stego/registry/runtime/kubernetes"
 )
 
 func accountFixture(t *testing.T) (*Allocator, *api) {

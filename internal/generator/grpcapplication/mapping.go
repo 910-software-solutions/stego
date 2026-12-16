@@ -425,7 +425,7 @@ func renderMappedFields(g *protogen.GeneratedFile, ctx gen.Context, fields []map
 			if field.source.Pointer {
 				function = "OptionalTimestamp"
 			}
-			g.P("converted, err := ", protogen.GoIdent{GoName: function, GoImportPath: protogen.GoImportPath(path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "transport"))}, "(", receiver, ".", field.source.Selection, ")")
+			g.P("converted, err := ", protogen.GoIdent{GoName: function, GoImportPath: protogen.GoImportPath(TransportRuntimePackage)}, "(", receiver, ".", field.source.Selection, ")")
 			g.P("if err != nil { return nil, ErrConversion }")
 			g.P(destination, " = converted")
 		} else {
