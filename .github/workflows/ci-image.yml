@@ -13,7 +13,14 @@ name: CI image
 # the multi-arch index of the two under lock-<hash>, checks that the index holds exactly linux/amd64 and linux/arm64,
 # signs the index digest with cosign (keyless: the GitHub OIDC identity of this workflow at refs/heads/main), verifies
 # that signature, and writes the index digest to the job summary, so that a later commit pins it in sdlc.yaml's
-# cluster.image (pinned by digest only, conveyor#38). The hash is over the files that make the image and the dependency
+# cluster.image (pinned by digest only, conveyor#38).
+#
+# The guest job then builds the microVM guest image (ghcr.io/910-software-solutions/stego-guest, linux/amd64) on the
+# published stego-ci index: dockerd plus every image of ci/guest-images.txt preloaded by digest (ci/build-guest.sh,
+# vendored from runner), for the checks that need docker, each of which a runner spoke runs in its own Firecracker
+# microVM. It pushes it by digest, signs it with cosign as this workflow at refs/heads/main (the identity the runner
+# hub pins for stego's guest images, RUNNER_HUB_GUEST_SIGNERS), verifies that, and writes the digest to the summary,
+# for sdlc.yaml's batch.guest_image. On a ready pull request it only builds it, on stego-ci at sdlc.yaml's pin. The hash is over the files that make the image and the dependency
 # locks that it seeds, so a change to any of them gives a new tag. The image is not a check of a change: no job here
 # gates.
 
@@ -183,6 +190,8 @@ jobs:
       contents: read
       packages: write
       id-token: write
+    outputs:
+      reference: ${{ steps.push.outputs.reference }}
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
@@ -193,6 +202,7 @@ jobs:
         with:
           cosign-release: v3.0.6
       - name: Push the two builds, make, sign and verify their index, and name its digest
+        id: push
         env:
           TAG: ${{ needs.build-amd64.outputs.tag }}
           TAG_ARM64: ${{ needs.build-arm64.outputs.tag }}
@@ -226,6 +236,7 @@ jobs:
           cosign sign --yes "$reference"
           cosign verify --certificate-identity "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$reference" >/dev/null
+          echo "reference=$reference" >> "$GITHUB_OUTPUT"
           {
             echo "## STEGO CI image"
             echo
@@ -240,3 +251,90 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=STEGO CI image::$reference"
+
+  # The microVM guest image, on the stego-ci index this run published (on a pull request, the one sdlc.yaml pins):
+  # stego-ci with dockerd and the images of ci/guest-images.txt preloaded, for the checks that need docker. Built
+  # only for linux/amd64 (the runner's microVM spokes are Intel c8i/m8i). Published and signed only from main.
+  guest:
+    needs: [publish]
+    if: >-
+      always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+      (needs.publish.result == 'success' || (github.event_name == 'pull_request' && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      GUEST: ghcr.io/910-software-solutions/stego-guest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+      - name: The stego-ci index to build on
+        id: ci
+        env:
+          PUBLISHED: ${{ needs.publish.outputs.reference }}
+        run: |
+          set -euo pipefail
+          ref="${PUBLISHED:-$(/usr/bin/python3 -I -c 'import yaml; print(yaml.safe_load(open("sdlc.yaml"))["cluster"]["image"])')}"
+          if ! printf '%s' "$ref" | grep -Eqx "$IMAGE@sha256:[0-9a-f]{64}"; then
+            echo "::error::not a pinned stego-ci index: $ref"
+            exit 1
+          fi
+          # Its signature first: the guest is built only on stego-ci this workflow signed.
+          cosign verify --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-image.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$ref" >/dev/null
+          echo "reference=$ref" >> "$GITHUB_OUTPUT"
+      - name: Every image the container checks start is preloaded
+        run: /usr/bin/python3 -I scripts/check-guest-images.py
+      - name: Build the guest image
+        env:
+          CI_IMAGE: ${{ steps.ci.outputs.reference }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          ci/build-guest.sh "$CI_IMAGE" ci/guest-images.txt "$GUEST:build-${GITHUB_SHA}"
+          docker run --rm --entrypoint sh "$GUEST:build-${GITHUB_SHA}" -c \
+            'command -v dockerd containerd docker && ls /opt/runner/images/*.tar | wc -l'
+      - name: Push, sign and verify the guest image, and name its digest
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI_IMAGE: ${{ steps.ci.outputs.reference }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          tag="for-${CI_IMAGE##*@sha256:}"
+          tag="${tag:0:20}"
+          docker tag "$GUEST:build-${GITHUB_SHA}" "$GUEST:$tag"
+          docker push "$GUEST:$tag"
+          digest="$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$GUEST:$tag" | jq -r .digest)"
+          reference="$GUEST@$digest"
+          if ! printf '%s' "$reference" | grep -Eqx "$GUEST@sha256:[0-9a-f]{64}"; then
+            echo "::error::The pushed guest image has no digest"
+            exit 1
+          fi
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci-image.yml@refs/heads/main"
+          cosign sign --yes "$reference"
+          cosign verify --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$reference" >/dev/null
+          {
+            echo "## STEGO microVM guest image"
+            echo
+            echo "On \`$CI_IMAGE\`, with ci/guest-images.txt preloaded. Signed keyless by \`$identity\`."
+            echo
+            echo "Pin in sdlc.yaml's batch.guest_image:"
+            echo
+            echo "\`\`\`"
+            echo "$reference"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
