@@ -1,12 +1,10 @@
-package storage
+package pgadapter
 
 import (
 	"context"
 	"database/sql"
 	"testing"
 	"time"
-
-	"example.com/dbprobe/tracing"
 )
 
 func TestPoolWaitAndDriverTimeAreApart(t *testing.T) {
@@ -15,12 +13,12 @@ func TestPoolWaitAndDriverTimeAreApart(t *testing.T) {
 }
 
 // timedPool opens the pool with an open limit of 1 and empties the telemetry stand-in.
-func timedPool(t *testing.T) (*sql.DB, context.Context, func() time.Duration, func() []tracing.Record) {
+func timedPool(t *testing.T) (*sql.DB, context.Context, func() time.Duration, func() []traceRecord) {
 	t.Helper()
 	clearPoolSettings(t)
 	t.Setenv(poolVariables[0], "1")
 	t.Setenv(poolVariables[1], "1")
-	pool, err := OpenDatabase(poolTestDSN(t))
+	pool, err := openTraced(poolTestDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,14 +28,14 @@ func timedPool(t *testing.T) (*sql.DB, context.Context, func() time.Duration, fu
 	if err := pool.PingContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for len(tracing.Events) > 0 {
-		<-tracing.Events
+	for len(traceEvents) > 0 {
+		<-traceEvents
 	}
 	wait := func() time.Duration { return pool.Stats().WaitDuration }
-	records := func() []tracing.Record {
-		var got []tracing.Record
-		for len(tracing.Events) > 0 {
-			got = append(got, <-tracing.Events)
+	records := func() []traceRecord {
+		var got []traceRecord
+		for len(traceEvents) > 0 {
+			got = append(got, <-traceEvents)
 		}
 		return got
 	}
@@ -59,7 +57,7 @@ func testPoolWaitApartFromDriverTime(t *testing.T) {
 		released <- holder.Commit()
 	}()
 	before := wait()
-	traced := context.WithValue(ctx, tracing.Key{}, "second")
+	traced := context.WithValue(ctx, traceKey{}, "second")
 	var one int
 	if err := pool.QueryRowContext(traced, "SELECT 1").Scan(&one); err != nil {
 		t.Fatal(err)
@@ -88,7 +86,7 @@ func testPoolWaitApartFromDriverTime(t *testing.T) {
 func testDriverTimeApartFromPoolWait(t *testing.T) {
 	pool, ctx, wait, records := timedPool(t)
 	before := wait()
-	traced := context.WithValue(ctx, tracing.Key{}, "sleep")
+	traced := context.WithValue(ctx, traceKey{}, "sleep")
 	tx, err := pool.BeginTx(traced, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -6,53 +6,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	stegopgadapter "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 )
 
 // TenantConfig gives the connection configuration of the runtime library's connectors, pgconn.Open and
-// pgconn.OpenOwner, for dsn: the configuration that OpenDatabase builds, with its verified TLS policy and the
-// loopback test mode of STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK, and the pool bounds of the DATABASE_POOL settings
-// (ST-SUP-RC01-OC41, ST-SUP-RP04-LC09).
+// pgconn.OpenOwner, for dsn: stegopgadapter.TenantConfig, the configuration that OpenDatabase builds, with its
+// verified TLS policy, the loopback test mode of STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK and the pool bounds of the
+// STEGO_DATABASE_* settings (ST-SUP-RC01-OC41, ST-SUP-RP04-LC09).
 func TenantConfig(dsn string) (pgconn.Config, error) {
-	config, err := databaseConfiguration(dsn)
-	if err != nil {
-		return pgconn.Config{}, err
-	}
-	insecure, err := databaseLoopbackTestMode()
-	if err != nil {
-		return pgconn.Config{}, err
-	}
-	settings, err := readDatabasePoolSettings()
-	if err != nil {
-		return pgconn.Config{}, err
-	}
-	return pgconn.Config{Conn: config, InsecureLoopback: insecure, Pool: pgconn.PoolBounds{MaxOpen: settings.open,
-		MaxIdle: settings.idle, MaxLifetime: settings.lifetime, MaxIdleTime: settings.idleTime}}, nil
+	return stegopgadapter.TenantConfig(dsn, databaseOptions)
 }
-
-// ErrForeignTables is the refusal of a database that holds tables which this release did not make.
-var ErrForeignTables = errors.New("the database holds tables of the declaration that its ledger does not record, or a ledger that is not the history of this release; the migration job writes nothing (ST-SUP-Q91)")
-
-// foreignLedger is the refusal of CheckLedger of a ledger that is not the history of this release: its text names
-// the ledger row, the migration and the remedy, and no part of a body, so the migration job logs it (Refusal). It
-// matches ErrForeignTables.
-// The failure record of the process names its fault class, the ledger and its remedy (FaultClass, FaultObject,
-// FaultRemedy), fixed texts with no name of a row.
-type foreignLedger struct{ text, remedy string }
-
-func (r *foreignLedger) Error() string        { return ErrForeignTables.Error() + ": " + r.text }
-func (r *foreignLedger) Refusal() string      { return r.text }
-func (r *foreignLedger) Is(target error) bool { return target == ErrForeignTables }
-func (r *foreignLedger) FaultClass() string   { return "migration_ledger.history" }
-func (r *foreignLedger) FaultObject() string  { return "stego_schema.migrations" }
-func (r *foreignLedger) FaultRemedy() string  { return r.remedy }
 
 // declaredTables are the tables of the entities of the declaration.
 var declaredTables = []string{"organizations", "users", "org_settings", "activity_entries"}
 
-// CheckLedger reads the database and refuses it, with ErrForeignTables, when its ledger is not a prefix of the
+// CheckLedger reads the database and refuses it, with stegopgadapter.ErrForeignTables, when its ledger is not a prefix of the
 // migrations of this release, with rows after them only within their compatible_with sets, or when it has no ledger and holds a table of the declaration. It writes nothing; the
 // migration job calls it before its first write (ST-SUP-RC01-OC41).
 func CheckLedger(ctx context.Context, db Database) error {
@@ -60,20 +30,10 @@ func CheckLedger(ctx context.Context, db Database) error {
 		return ErrMigrationLedger
 	}
 	return inTransaction(ctx, db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
-		var ledger bool
-		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('stego_schema.migrations') IS NOT NULL").Scan(&ledger); err != nil {
+		// With no ledger, a table of the declaration refuses the database with stegopgadapter.ErrForeignTables.
+		ledger, err := stegopgadapter.CheckTables(ctx, tx, declaredTables)
+		if err != nil || !ledger {
 			return err
-		}
-		if !ledger {
-			var found int64
-			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public' AND tablename = ANY(pg_catalog.string_to_array($1, ','))",
-				strings.Join(declaredTables, ",")).Scan(&found); err != nil {
-				return err
-			}
-			if found > 0 {
-				return ErrForeignTables
-			}
-			return nil
 		}
 		applied, err := appliedMigrations(ctx, tx)
 		if err != nil {
@@ -91,9 +51,9 @@ func CheckLedger(ctx context.Context, db Database) error {
 			// stays ErrForeignTables (walkthrough 19, W19-T2).
 			var other *ledgerRefusal
 			if errors.As(err, &other) {
-				return &foreignLedger{text: other.text, remedy: other.remedy}
+				return stegopgadapter.ForeignLedger(other.text, other.remedy)
 			}
-			return ErrForeignTables
+			return stegopgadapter.ErrForeignTables
 		}
 		return nil
 	})

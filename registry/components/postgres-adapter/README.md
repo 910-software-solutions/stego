@@ -40,10 +40,12 @@ For a service with entities, the component emits these files:
   migration but `001_initial`, `100_tenancy_row_security` and the steps
   (ST-SUP-RC01-OC43).
 - `schema_generation.go`: the [schema generation marker](schema-generation.md).
-- `database.go`: `OpenDatabase`, with verified TLS, the loopback test mode
-  and the pool bounds of the `DATABASE_POOL_*` settings.
+- `database.go`: `OpenDatabase`, the opener of the runtime library's package
+  `registry/runtime/pgconn/pgadapter`, with verified TLS, the loopback test mode
+  and the pool bounds of the `STEGO_DATABASE_*` settings, and with
+  otel-tracing the database signal of the telemetry runtime.
 - `runtime_access.go`: `TenantConfig` gives the runtime library's connectors
-  the configuration of `OpenDatabase`. `CheckLedger` lets the migration job
+  the configuration of `OpenDatabase` (`pgadapter.TenantConfig`). `CheckLedger` lets the migration job
   refuse, before it writes, a database whose ledger is not the history of
   this release or that holds a table of the declaration with no ledger.
 - `schema_manifest.go`: `SchemaManifest`, what the commands and queries need

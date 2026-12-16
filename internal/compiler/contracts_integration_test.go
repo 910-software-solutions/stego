@@ -22,7 +22,8 @@ import (
 func TestGeneratedHealth(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-SUP-RC09-OC10-T01 The assembled service keeps the probe routes public and the other routes protected", func(t *testing.T) {
-		runtimeTests := generatorTestdata(t, "healthcheck", "health_test.go")
+		// The tests of the monitor moved with it into the runtime library (registry/runtime/health, 01a27760-0cb1); this
+		// module runs the assembled service.
 		serviceTests := generatorTestdata(t, "healthcheck", "service_test.go")
 		ctx := gen.Context{ModuleName: "example.com/probes", OutputNamespace: "health"}
 		files, wiring, err := new(healthcheck.Generator).Generate(ctx)
@@ -30,14 +31,14 @@ func TestGeneratedHealth(t *testing.T) {
 			t.Fatal(err)
 		}
 		authIndex := 0
-		assembled, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, GoVersion: "1.25.0", Wirings: []compiler.ComponentWiring{{Name: "health-check", Wiring: wiring}, {Name: "guard", Wiring: &gen.Wiring{
+		assembled, err := compiler.Assemble(compiler.AssemblerInput{ModuleName: ctx.ModuleName, GoVersion: "1.26.12", Wirings: []compiler.ComponentWiring{{Name: "health-check", Wiring: wiring}, {Name: "guard", Wiring: &gen.Wiring{
 			Imports: []string{"guard"}, Constructors: []string{"guard.NewAuthMiddleware()", "guard.NewHandler()"}, MiddlewareConstructor: &authIndex, MiddlewareWrapExpr: "%s(%s)", Routes: []string{`mux.Handle("GET /private", handler)`},
 		}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		files = append(files, assembled...)
-		files = append(files, gen.File{Path: "health/health_test.go", Content: runtimeTests}, gen.File{Path: "service_test.go", Content: serviceTests}, gen.File{Path: "guard/guard.go", Content: []byte(`package guard
+		files = append(files, gen.File{Path: "service_test.go", Content: serviceTests}, gen.File{Path: "guard/guard.go", Content: []byte(`package guard
 import "net/http"
 func NewAuthMiddleware()func(http.Handler)http.Handler{return func(next http.Handler)http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){if r.Header.Get("X-Test-Authorized")=="yes"{next.ServeHTTP(w,r);return};w.WriteHeader(401)})}}
 func NewHandler()http.Handler{return http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)})}
@@ -45,6 +46,10 @@ func NewHandler()http.Handler{return http.HandlerFunc(func(w http.ResponseWriter
 		project := t.TempDir()
 		for _, file := range files {
 			p := filepath.Join(project, file.Path)
+			if file.Path == "go.mod" {
+				// health.go calls the health runtime of this checkout's runtime library.
+				file.Content = append(file.Bytes(), localtest.RuntimeRequirement(t)...)
+			}
 			if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +57,7 @@ func NewHandler()http.Handler{return http.HandlerFunc(func(w http.ResponseWriter
 				t.Fatal(err)
 			}
 		}
-		for _, args := range [][]string{{"vet", "./..."}, {"test", "-race", "-count=1", "-timeout=30s", "./..."}} {
+		for _, args := range [][]string{{"mod", "tidy"}, {"vet", "./..."}, {"test", "-race", "-count=1", "-timeout=30s", "./..."}} {
 			cmd := exec.Command("go", args...)
 			cmd.Dir = project
 			cmd.Env = localtest.GoEnv()

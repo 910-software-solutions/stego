@@ -5,7 +5,6 @@ are in the runtime library.
 
 From the declaration's idempotency setting, the component generates:
 
-- SchemaSQL, the key table DDL, which is the runtime's Migration;
 - the retention, which is 24h when the declaration gives none;
 - the fingerprint, which is body: the method, the path and the body;
 - the three problem type URIs under the service's error_type_base;
@@ -14,8 +13,13 @@ From the declaration's idempotency setting, the component generates:
   and accepted when it does not. A GET, PUT or DELETE operation ignores
   the key;
 - one fingerprint function for each of these operations, over the body
-  fields that the operation declares;
-- the purge job, a background task that runs Purge once a minute.
+  fields that the operation declares, in `fingerprint.go`, which the
+  component emits only when an operation takes the key;
+- the constructor of the purge job, a background task that runs Purge once
+  a minute.
+
+The key table DDL is the runtime's `Migration`, which the migration job of
+the service applies; the component emits no copy of it.
 
 When this component is in the service, the rest-api component puts the
 Idempotency-Key header and its 400, 409 and 422 problem responses on each

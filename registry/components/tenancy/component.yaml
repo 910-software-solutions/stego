@@ -8,7 +8,11 @@
 # and audited, and the tenant check of every other request (ST-SUP-RC27-OC09 to ST-SUP-RC27-OC12).
 kind: component
 name: tenancy
-version: 1.6.0
+# Version 2.0.0: the isolation suite is the runtime library's tenant.Isolation (ST-SUP-RP04, ST-STD-RUNTIME-R05), with
+# an IsolationConfig that it refuses with no runtime role, no owner role or no tenant column. isolation.go emits only
+# IsolationTables, IsolationTenantColumn and Isolation over the runtime. Every check and refusal stays;
+# IsolationReport, ErrIsolation and ErrIsolationRole are the runtime's (docs/upgrade.md).
+version: 2.0.0
 stage: ga
 output_namespace: internal/tenancy
 

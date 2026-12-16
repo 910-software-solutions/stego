@@ -1,15 +1,12 @@
 package postgresadapter
 
 import (
-	"bytes"
 	_ "embed"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,21 +21,9 @@ import (
 // removes the PostgreSQL container that localtest started for the tests of the package, if any (ST-STD-LOCAL-R04, R05).
 func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 
-//go:embed testdata/database_test.go
-var databaseTests []byte
-
-//go:embed testdata/database_pool_test.go
-var databasePoolTests []byte
-
-//go:embed testdata/database_tls_test.go
-var databaseTLSTests []byte
-
-//go:embed testdata/private_values_test.go
-var privateValueTests []byte
-
-// privateChainTests are the helpers of ST-SUP-RC01-OC13-T01 that the database module and the module of the runtime
-// data path share: the search of an error chain for the marker, and stand-ins of a server that refuses or does not
-// answer.
+// privateChainTests are the helpers of ST-SUP-RC01-OC13-T01 for the module of the runtime data path: the search of an
+// error chain for the marker, and stand-ins of a server that refuses or does not answer. The opener's own case of
+// ST-SUP-RC01-OC13-T01 moved with the opener into registry/runtime/pgconn/pgadapter (01a27760-0cb1), with a copy of them.
 //
 //go:embed testdata/private_chain_test.go
 var privateChainTests []byte
@@ -48,69 +33,6 @@ var privateChainTests []byte
 //
 //go:embed testdata/private_runtime_test.go
 var privateRuntimeTests []byte
-
-//go:embed testdata/database_timing_test.go
-var databaseTimingTests []byte
-
-func TestGeneratedDatabaseDriver(t *testing.T)               { testDatabaseModule(t, true) }
-func TestGeneratedDatabasePoolWithoutTelemetry(t *testing.T) { testDatabaseModule(t, false) }
-
-func testDatabaseModule(t *testing.T, traced bool) {
-	t.Helper()
-	ctx := basicContext()
-	ctx.ModuleName, ctx.OutputNamespace = "example.com/dbprobe", "storage"
-	if traced {
-		ctx.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
-	}
-	file, err := generateDatabaseOpener(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The emitted opener imports the telemetry runtime of the runtime library; the test gives it a stub package
-	// in its place that records each call.
-	file.Content = bytes.ReplaceAll(file.Content, []byte(`"`+gen.TracingRuntimePackage+`"`), []byte(`"example.com/dbprobe/tracing"`))
-	project := t.TempDir()
-	files := []gen.File{file, {Path: "storage/database_tls_test.go", Content: databaseTLSTests}, {Path: "storage/database_pool_test.go", Content: databasePoolTests}, {Path: "tracing/tracing.go", Content: []byte(`package tracing
-import("context";"sync";"time")
-type Key struct{}
-// Record is one call that the database code reports, with the time from its start to its completion.
-type Record struct { Call, Outcome string; Value any; Start, End time.Time }
-var Events=make(chan Record,128)
-func TraceDatabase(ctx context.Context,call string)(context.Context,func(string)){
- if ctx.Value(Key{})==nil{return ctx,func(string){}}
- var once sync.Once
- start:=time.Now()
- return ctx,func(outcome string){once.Do(func(){Events<-Record{call,outcome,ctx.Value(Key{}),start,time.Now()}})}
-}
-`)}, {Path: "go.mod", Content: []byte("module example.com/dbprobe\ngo 1.25.0\nrequire github.com/jackc/pgx/v5 v5.11.0\n")}}
-	if traced {
-		files = append(files, gen.File{Path: "storage/database_test.go", Content: databaseTests},
-			gen.File{Path: "storage/private_values_test.go", Content: privateValueTests},
-			gen.File{Path: "storage/private_chain_test.go", Content: privateChainTests},
-			gen.File{Path: "storage/database_timing_test.go", Content: databaseTimingTests})
-	}
-	for _, f := range files {
-		if !traced && f.Path == "tracing/tracing.go" {
-			continue
-		}
-		name := filepath.Join(project, f.Path)
-		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(name, f.Bytes(), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, args := range [][]string{{"mod", "tidy"}, {"test", "-race", "-count=1", "-timeout=60s", "./..."}} {
-		command := exec.Command("go", args...)
-		command.Dir = project
-		command.Env = localtest.GoEnv(append(localtest.PostgresEnv(t), "STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK=1")...)
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("database driver: %v %s", err, output)
-		}
-	}
-	localtest.CheckSums(t, project)
-}
 
 func TestDatabasePeerValidation(t *testing.T) {
 	ctx := basicContext()
@@ -202,9 +124,18 @@ func TestDatabasePoolWiring(t *testing.T) {
 			if wiring.DatabaseOpener == nil || wiring.DatabaseOpener.Function != "OpenDatabase" || wiring.DatabaseOpener.Namespace != ctx.OutputNamespace {
 				t.Fatal("pool factory missing from wiring")
 			}
-			source := findFile(t, files, ctx.OutputNamespace+"/database.go")
-			if strings.Contains(string(source.Bytes()), `"`+gen.TracingRuntimePackage+`"`) != traced {
+			source := string(findFile(t, files, ctx.OutputNamespace+"/database.go").Bytes())
+			if strings.Contains(source, `"`+gen.TracingRuntimePackage+`"`) != traced {
 				t.Fatal("optional telemetry import differs")
+			}
+			// The opener is the runtime library's, and it gets the database signal of the telemetry runtime only
+			// with a tracing peer (01a27760-0cb1).
+			want := "var databaseOptions = stegopgadapter.Options{}"
+			if traced {
+				want = "var databaseOptions = stegopgadapter.Options{Trace: telemetry.TraceDatabase}"
+			}
+			if !strings.Contains(source, want) || !strings.Contains(source, "return stegopgadapter.Open(dsn, databaseOptions)") {
+				t.Fatalf("the opener does not give the runtime opener the options %q:\n%s", want, source)
 			}
 		}
 	})

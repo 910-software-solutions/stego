@@ -62,22 +62,6 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, nil, err
 	}
-	tmpl, err := template.New("health").Parse(source)
-	if err != nil {
-		return nil, nil, err
-	}
-	var output bytes.Buffer
-	if err := tmpl.Execute(&output, struct{ Package string }{path.Base(ctx.OutputNamespace)}); err != nil {
-		return nil, nil, err
-	}
-	code, err := format.Source(output.Bytes())
-	if err != nil {
-		return nil, nil, err
-	}
-	files := []gen.File{{Path: path.Join(ctx.OutputNamespace, "health.go"), Content: code}}
-	if err := gen.ValidateNamespace(ctx.OutputNamespace, files); err != nil {
-		return nil, nil, err
-	}
 	constructor, name := "NewMonitor", "monitor"
 	resources := []gen.Resource{gen.ServiceContext}
 	database, _ := ctx.ComponentConfig["database"].(bool)
@@ -86,6 +70,27 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		resources = append(resources, gen.SQLDatabase)
 	}
 	application, _ := browserapplication.Resolve(ctx, ctx.PeerConfigs["kubernetes-service"])
+	var files []gen.File
+	if application == nil {
+		// The monitor is the health runtime of the runtime library (ST-SUP-RP30); health.go holds only the
+		// constructor that the wiring calls, with the shared pool when the declaration asks for it.
+		tmpl, err := template.New("health").Parse(source)
+		if err != nil {
+			return nil, nil, err
+		}
+		var output bytes.Buffer
+		if err := tmpl.Execute(&output, struct {
+			Package  string
+			Database bool
+		}{path.Base(ctx.OutputNamespace), database}); err != nil {
+			return nil, nil, err
+		}
+		code, err := format.Source(output.Bytes())
+		if err != nil {
+			return nil, nil, err
+		}
+		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "health.go"), Content: code})
+	}
 	if application != nil {
 		template, err := template.New("application-health").Parse(applicationSource)
 		if err != nil {

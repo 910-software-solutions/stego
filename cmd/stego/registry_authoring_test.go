@@ -538,14 +538,20 @@ func TestRegistryComposeClaims(t *testing.T) {
 // runtime library uses no reflection and reads no struct tag (ST-STD-RUNTIME-R01, R02), so it stays emitted over
 // ReadJSONObject of registry/runtime/httptransport until the Product owner answers ST-SUP-Q300, how a request type
 // gives its shape (interim option (a), L2 01a27760-08f9-7e08-962c-1edee2b96a8a).
+// The R05 move of postgres-adapter, tenancy, outbox, idempotency and health-check (01a27760-0cb1-7fc3-aaab-8af952826134)
+// moved their static code into the runtime library (pgadapter, health, tenant.Isolation, outbox.MigrationAfterFormer).
+// What each still emits varies with the declaration, but the contrast declarations do not vary it: runtime_access.go
+// of postgres-adapter and isolation.go and row_security.sql of tenancy differ only by a table name that equals the
+// contrast service name (the static-file comparison of 01a27c99-bb5f-765e-aada-5a7e9a54042c, held for Jared), and
+// database.go of postgres-adapter (the otel-tracing peer) and outbox.go of outbox (the audit-log, kafka-producer and
+// https-destination peers) vary only with peers that both contrast declarations give alike (ST-SUP-Q303).
+// row_security.sql is not Go: it follows ST-SUP-Q287.
 var shippedKnownFaults = map[string][]string{
 	"browser-backend":     {"static browser/client/client.go", "static browser/keys.go", "static browser/schema.sql", "static browser/sessionclient/index.d.ts", "static browser/sessionclient/package.json", "static browser/telemetry.go"},
 	"browser-telemetry":   {"static browsertelemetry/index.d.ts", "static browsertelemetry/package.json"},
 	"controller":          {"static controller/process.go"},
 	"domain-probe":        {"static probes/observations.json", "static probes/probes.go"},
-	"health-check":        {"static health/health.go"},
 	"http-application":    {"static application/body/body.go"},
-	"idempotency":         {"static internal/idempotency/fingerprint.go", "static internal/idempotency/purge.go", "static internal/idempotency/schema.go"},
 	"kubernetes-workload": {"static workload/workload.go"},
 	"ledger":              {"static internal/ledger/openapi.json"},
 	"otel-tracing":        {"static tracing/runtime.go"},

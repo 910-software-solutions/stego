@@ -86,6 +86,10 @@ func readSettings(t *testing.T, source []byte) emitted {
 			}
 			e.constants[name] = text
 		case *ast.CallExpr:
+			// settings.go also holds PurgeInterval, the constant of the purge job (01a27760-0cb1).
+			if name != "Retention" {
+				return true
+			}
 			n, err := strconv.ParseInt(value.Args[0].(*ast.BasicLit).Value, 10, 64)
 			if err != nil {
 				t.Fatalf("constant %s: %v", name, err)
@@ -196,8 +200,8 @@ func TestSettings(t *testing.T) {
 func TestGolden(t *testing.T) {
 	t.Run("ST-SUP-RC30-OC01-T05 golden output", func(t *testing.T) {
 		files := generated(t, todoContext([]types.Operation{types.OpCreate, types.OpPatch}, "48h", todoBase))
-		if len(files) != 4 {
-			t.Fatalf("emitted %d files, want schema.go, settings.go, fingerprint.go and purge.go", len(files))
+		if len(files) != 2 {
+			t.Fatalf("emitted %d files, want settings.go and fingerprint.go", len(files))
 		}
 		for name, got := range files {
 			golden := filepath.Join("testdata", "golden", filepath.Base(name)+".golden")
@@ -252,7 +256,7 @@ func runtimeConstant(t *testing.T, file, name string) string {
 	return text
 }
 
-// TestPurgeJob reads the emitted wiring and purge.go: the service registers the purge job of the runtime, and the
+// TestPurgeJob reads the emitted wiring and settings.go, which holds the constructor of the purge job: the service registers the purge job of the runtime, and the
 // emitted code has no purge loop of its own.
 func TestPurgeJob(t *testing.T) {
 	t.Run("ST-SUP-RC30-OC07-T01 The generated service registers the runtime purge job", func(t *testing.T) {
@@ -285,8 +289,8 @@ func TestPurgeJob(t *testing.T) {
 						t.Errorf("%s declares a Run method: a purge loop of its own", name)
 					}
 				case *ast.ForStmt, *ast.SelectStmt:
-					if name == "internal/idempotency/purge.go" {
-						t.Errorf("purge.go holds a loop or a select: a purge loop of its own")
+					if name == "internal/idempotency/settings.go" {
+						t.Errorf("settings.go holds a loop or a select: a purge loop of its own")
 					}
 				case *ast.SelectorExpr:
 					if x, ok := n.X.(*ast.Ident); ok {
@@ -302,10 +306,10 @@ func TestPurgeJob(t *testing.T) {
 			}
 		}
 		if !calls["stegoidempotency.NewPurgeJob"] || !calls["stegoidempotency.PurgeJob"] {
-			t.Errorf("purge.go does not build and return the runtime's PurgeJob")
+			t.Errorf("settings.go does not build and return the runtime's PurgeJob")
 		}
-		if !bytes.Contains(sources["internal/idempotency/purge.go"], []byte("PurgeJobConfig{Interval: PurgeInterval}")) {
-			t.Errorf("purge.go does not give the job PurgeInterval")
+		if !bytes.Contains(sources["internal/idempotency/settings.go"], []byte("PurgeJobConfig{Interval: PurgeInterval}")) {
+			t.Errorf("settings.go does not give the job PurgeInterval")
 		}
 	})
 }

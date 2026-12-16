@@ -80,6 +80,7 @@ var (
 		"outbox/kafkaoutbox": {"kafka-producer", "kafka-consumer"},
 		"outbox/kafkainbox":  {"kafka-consumer"},
 		"pgconn/pgclient":    {"postgres-client"},
+		"pgconn/pgadapter":   {"postgres-adapter"},
 		"tracing":            {"otel-tracing"},
 		"grpc/transport":     {"grpc-application", "grpc-processes"},
 		"grpc/process":       {"grpc-processes"},

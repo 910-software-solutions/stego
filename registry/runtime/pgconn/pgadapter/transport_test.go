@@ -1,4 +1,4 @@
-package storage
+package pgadapter
 
 import (
 	"context"
@@ -26,13 +26,13 @@ func TestDatabaseTransportPolicy(t *testing.T) {
 	t.Setenv("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "0")
 	t.Run("ST-SUP-RC01-OC02-T01 The emitted opener refuses each weak sslmode", func(t *testing.T) {
 		for _, mode := range []string{"disable", "prefer", "allow", "require", "verify-ca"} {
-			if _, err := databaseConfiguration("host=127.0.0.1 user=test dbname=test sslmode=" + mode); err == nil {
+			if _, err := configureTraced("host=127.0.0.1 user=test dbname=test sslmode=" + mode); err == nil {
 				t.Fatal("weak database transport accepted", mode)
 			}
 		}
 	})
 	t.Run("ST-SUP-RC01-OC01-T01 The emitted opener builds a verified TLS configuration", func(t *testing.T) {
-		config, err := databaseConfiguration("host=db.example.test user=test dbname=test sslmode=verify-full")
+		config, err := configureTraced("host=db.example.test user=test dbname=test sslmode=verify-full")
 		if err != nil || config.TLSConfig == nil || config.TLSConfig.InsecureSkipVerify || config.TLSConfig.MinVersion < tls.VersionTLS12 {
 			t.Fatal("verified TLS configuration failed", err)
 		}
@@ -66,7 +66,7 @@ func TestDatabaseTransportPolicy(t *testing.T) {
 			"postgres://test:p%3Fw@db.example.test/test?sslmode=verify-full":                   "p?w",
 			"postgres://test:p%3Fw@db.example.test,db2.example.test/test?sslmode=verify-full&": "p?w",
 		} {
-			config, err := databaseConfiguration(dsn)
+			config, err := configureTraced(dsn)
 			if err != nil {
 				t.Fatalf("%s: %v", dsn, err)
 			}
@@ -74,7 +74,7 @@ func TestDatabaseTransportPolicy(t *testing.T) {
 				t.Fatalf("%s: the opener takes a file under HOME: password %t, root certificate %t, client certificate %t, host %s", dsn, config.Password != password, config.TLSConfig.RootCAs != nil, len(config.TLSConfig.Certificates) != 0, config.Host)
 			}
 		}
-		if config, err := databaseConfiguration("service=home user=test dbname=test"); err == nil {
+		if config, err := configureTraced("service=home user=test dbname=test"); err == nil {
 			t.Fatalf("the opener reads the service file under HOME: host %s", config.Host)
 		}
 		// A file that the connection string names still counts.
@@ -82,7 +82,7 @@ func TestDatabaseTransportPolicy(t *testing.T) {
 			"host=db.example.test user=test dbname=test sslmode=verify-full sslrootcert=" + ca,
 			"postgres://test@db.example.test/test?sslmode=verify-full&sslrootcert=" + url.QueryEscape(ca),
 		} {
-			config, err := databaseConfiguration(dsn)
+			config, err := configureTraced(dsn)
 			if err != nil || config.TLSConfig.RootCAs == nil {
 				t.Fatalf("%s: the opener drops the root certificate that the connection string names: %v", dsn, err)
 			}
@@ -91,21 +91,21 @@ func TestDatabaseTransportPolicy(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC03-T01 The emitted opener keeps the loopback exception narrow", func(t *testing.T) {
 		t.Setenv("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "1")
 		for _, host := range []string{"127.0.0.1", "::1"} {
-			if _, err := databaseConfiguration("host=" + host + " user=test dbname=test sslmode=disable"); err != nil {
+			if _, err := configureTraced("host=" + host + " user=test dbname=test sslmode=disable"); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for _, host := range []string{"localhost", "192.0.2.1", "/tmp", "127.0.0.1,192.0.2.1"} {
-			if _, err := databaseConfiguration("host=" + host + " user=test dbname=test sslmode=disable"); err == nil {
+			if _, err := configureTraced("host=" + host + " user=test dbname=test sslmode=disable"); err == nil {
 				t.Fatal("loopback exception accepted another target", host)
 			}
 		}
-		if _, err := databaseConfiguration("host=127.0.0.1 user=test dbname=test sslmode=prefer"); err == nil {
+		if _, err := configureTraced("host=127.0.0.1 user=test dbname=test sslmode=prefer"); err == nil {
 			t.Fatal("test exception permitted an unverified TLS fallback")
 		}
 		for _, value := range []string{"", "true", "false", " 1", "private-setting"} {
 			t.Setenv("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", value)
-			if _, err := databaseConfiguration("host=localhost sslmode=verify-full"); err == nil || err.Error() != "invalid database setting: STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK" {
+			if _, err := configureTraced("host=localhost sslmode=verify-full"); err == nil || err.Error() != "invalid database setting: STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK" {
 				t.Fatal("invalid test exception setting lost its safe error", err)
 			}
 		}
@@ -205,7 +205,7 @@ func TestDatabaseVerifiedTLSConnection(t *testing.T) {
 			address := &url.URL{Scheme: "postgres", Host: net.JoinHostPort(tc.host, port), Path: "/" + cfg.Database, User: url.UserPassword(cfg.User, cfg.Password)}
 			query := url.Values{"sslmode": {"verify-full"}, "sslrootcert": {tc.ca}}
 			address.RawQuery = query.Encode()
-			pool, err := OpenDatabase(address.String())
+			pool, err := openTraced(address.String())
 			if err != nil {
 				t.Fatal(err)
 			}

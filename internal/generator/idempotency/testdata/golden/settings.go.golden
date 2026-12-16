@@ -6,7 +6,13 @@
 // fingerprint function of each operation that takes the key, and the purge job.
 package idempotency
 
-import "time"
+import (
+	"database/sql"
+	"errors"
+	"time"
+
+	stegoidempotency "github.com/910-software-solutions/stego/registry/runtime/idempotency"
+)
 
 // Retention is how long a completed key and its stored response are kept: 48h.
 const Retention = time.Duration(172800000000000)
@@ -40,4 +46,17 @@ type Operation struct {
 var Operations = []Operation{
 	{Collection: "todos", Operation: "create", Method: "POST", Required: true},
 	{Collection: "todos", Operation: "patch", Method: "PATCH", Required: true},
+}
+
+// PurgeInterval is the wait between two runs of Purge.
+const PurgeInterval = time.Duration(60000000000)
+
+// NewPurgeJob gives the purge job of the runtime (ST-SUP-RP07-LC09) on the database db, which runs Purge on
+// PurgeInterval and deletes the key rows whose Retention has passed. The service only builds the job and runs it as
+// a background task; this package has no purge loop of its own (ST-SUP-RC30-OC07).
+func NewPurgeJob(db *sql.DB) (*stegoidempotency.PurgeJob, error) {
+	if db == nil {
+		return nil, errors.New("the idempotency purge job needs a database")
+	}
+	return stegoidempotency.NewPurgeJob(db, stegoidempotency.PurgeJobConfig{Interval: PurgeInterval})
 }
