@@ -1,8 +1,10 @@
-package auth
+package jwtauth
 
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -11,6 +13,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -246,7 +249,7 @@ func TestConfigurationAndKeyValidation(t *testing.T) {
 	t.Setenv("STEGO_AUTH_PUBLIC_KEY_FILE", path)
 	t.Setenv("STEGO_AUTH_ISSUER", "https://issuer.example")
 	t.Setenv("STEGO_AUTH_AUDIENCE", "example-api")
-	if _, err := NewAuthMiddleware(); err != nil {
+	if _, err := NewAuthMiddleware(Declaration{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Run("ST-SUP-RC11-OC04-T01 The emitted verifier refuses a plaintext issuer or an absent audience", func(t *testing.T) {
@@ -260,7 +263,7 @@ func TestConfigurationAndKeyValidation(t *testing.T) {
 			}
 		}
 		t.Setenv("STEGO_AUTH_AUDIENCE", "")
-		if _, err := NewAuthMiddleware(); err == nil {
+		if _, err := NewAuthMiddleware(Declaration{}); err == nil {
 			t.Fatal("startup accepted a missing audience")
 		}
 	})
@@ -269,13 +272,13 @@ func TestConfigurationAndKeyValidation(t *testing.T) {
 		if err := os.WriteFile(path, []byte("invalid key"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := NewAuthMiddleware(); err == nil {
+		if _, err := NewAuthMiddleware(Declaration{}); err == nil {
 			t.Fatal("startup accepted a malformed key")
 		}
 		if err := os.WriteFile(path, []byte(strings.Repeat("x", maxKeyFileBytes+1)), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := NewAuthMiddleware(); err == nil {
+		if _, err := NewAuthMiddleware(Declaration{}); err == nil {
 			t.Fatal("startup accepted an oversized key file")
 		}
 	})
@@ -595,6 +598,256 @@ func TestDeclaredKeyID(t *testing.T) {
 		for _, kid := range []string{strings.Repeat("k", 256), "k\n1", " k1", "k1 ", "k\u200b1", "\ufeffk1", "k\u20281", "k\ufffd1", "k\xff1"} {
 			if _, err := NewVerifier(Config{Issuer: "https://issuer.example", Audience: "example-api", PublicKey: &key.PublicKey, KeyID: kid}); err == nil {
 				t.Errorf("the key ID %q was accepted", kid)
+			}
+		}
+	})
+}
+
+// TestRefusalsPinnedBeforeTheMove pins refusals and defaults of the verifier and the middleware that no other test
+// pinned before their code moved into the runtime library (01a27760-0b69): each case passed on the emitted code first.
+func TestRefusalsPinnedBeforeTheMove(t *testing.T) {
+	key := keyForTest(t)
+	verifier := verifierForTest(t, key)
+	payload, err := json.Marshal(validClaims())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("ST-SUP-RC11-OC02-T02 The emitted verifier refuses each algorithm other than RS256, a token with no typ and an x5u header", func(t *testing.T) {
+		ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, raw := range map[string]string{
+			"ES256":   signed(t, validClaims(), jwt.SigningMethodES256, ecKey, nil),
+			"PS256":   signed(t, validClaims(), jwt.SigningMethodPS256, key, nil),
+			"RS384":   signed(t, validClaims(), jwt.SigningMethodRS384, key, nil),
+			"RS512":   signed(t, validClaims(), jwt.SigningMethodRS512, key, nil),
+			"HS256":   signed(t, validClaims(), jwt.SigningMethodHS256, []byte("shared secret"), nil),
+			"none":    signed(t, validClaims(), jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, nil),
+			"no typ":  signRaw(t, key, []byte(`{"alg":"RS256"}`), payload),
+			"typ jwt": signRaw(t, key, []byte(`{"alg":"RS256","typ":"jwt"}`), payload),
+			"x5u":     signed(t, validClaims(), jwt.SigningMethodRS256, key, map[string]any{"x5u": "https://attacker.example/cert"}),
+			"x5u nil": signed(t, validClaims(), jwt.SigningMethodRS256, key, map[string]any{"x5u": nil}),
+		} {
+			if id, err := verifier.Verify(raw); err == nil || !reflect.DeepEqual(id, Identity{}) {
+				t.Errorf("%s: accepted (%+v)", name, id)
+			}
+		}
+		if _, err := verifier.Verify(signRaw(t, key, []byte(`{"alg":"RS256","typ":"JWT"}`), payload)); err != nil {
+			t.Fatalf("the same token with typ JWT is refused: %v", err)
+		}
+	})
+	t.Run("ST-SUP-RC11-OC01-T02 The emitted verifier allows no clock skew and refuses an issue time that is not before the expiry", func(t *testing.T) {
+		for name, change := range map[string]func(jwt.MapClaims){
+			"expired one second ago":        func(c jwt.MapClaims) { c["exp"] = time.Now().Add(-time.Second).Unix() },
+			"not before in two seconds":     func(c jwt.MapClaims) { c["nbf"] = time.Now().Add(2 * time.Second).Unix() },
+			"issued in two seconds":         func(c jwt.MapClaims) { c["iat"] = time.Now().Add(2 * time.Second).Unix() },
+			"subject not text":              func(c jwt.MapClaims) { c["sub"] = 7 },
+			"audience list without the API": func(c jwt.MapClaims) { c["aud"] = []string{"other-api"} },
+			"issuer with a slash":           func(c jwt.MapClaims) { c["iss"] = "https://issuer.example/" },
+		} {
+			claims := validClaims()
+			change(claims)
+			if _, err := verifier.Verify(signed(t, claims, jwt.SigningMethodRS256, key, nil)); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+		at := jwt.NewNumericDate(time.Now().Add(-time.Minute))
+		for name, claims := range map[string]jwtClaims{
+			"issue time equal to expiry": {RegisteredClaims: jwt.RegisteredClaims{Subject: "alice", IssuedAt: at, ExpiresAt: at}},
+			"issue time after expiry":    {RegisteredClaims: jwt.RegisteredClaims{Subject: "alice", IssuedAt: jwt.NewNumericDate(at.Add(time.Second)), ExpiresAt: at}},
+			"no issue time":              {RegisteredClaims: jwt.RegisteredClaims{Subject: "alice", ExpiresAt: at}},
+			"blank subject":              {RegisteredClaims: jwt.RegisteredClaims{Subject: "\t", IssuedAt: at, ExpiresAt: jwt.NewNumericDate(at.Add(time.Hour))}},
+		} {
+			if claims.Validate() == nil {
+				t.Errorf("%s: the claim check passed", name)
+			}
+		}
+		// The audience may be a list that holds the API.
+		claims := validClaims()
+		claims["aud"] = []string{"other-api", "example-api"}
+		if _, err := verifier.Verify(signed(t, claims, jwt.SigningMethodRS256, key, nil)); err != nil {
+			t.Errorf("an audience list that holds the API is refused: %v", err)
+		}
+	})
+	t.Run("ST-SUP-RC11-OC03-T02 The emitted verifier refuses a missing, even, too large or too small key, and startup refuses a key file it cannot use", func(t *testing.T) {
+		large := new(big.Int).Lsh(big.NewInt(1), 8192)
+		large.Add(large, big.NewInt(1))
+		even := new(big.Int).Set(key.N)
+		even.SetBit(even, 0, 0)
+		small, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, public := range map[string]*rsa.PublicKey{
+			"nil": nil, "nil modulus": {E: 65537}, "8193 bits": {N: large, E: 65537}, "even": {N: even, E: 65537},
+			"1024 bits": &small.PublicKey, "exponent 3": {N: key.N, E: 3}, "negative": {N: new(big.Int).Neg(key.N), E: 65537},
+		} {
+			if _, err := NewVerifier(Config{Issuer: "https://issuer.example", Audience: "example-api", PublicKey: public}); err == nil {
+				t.Errorf("%s: key accepted", name)
+			}
+		}
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+		ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ecDER, err := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		t.Setenv("STEGO_AUTH_ISSUER", "https://issuer.example")
+		t.Setenv("STEGO_AUTH_AUDIENCE", "example-api")
+		t.Setenv("STEGO_AUTH_PUBLIC_KEY_FILE", "")
+		if _, err := NewAuthMiddleware(Declaration{}); err == nil {
+			t.Error("startup with no key file accepted")
+		}
+		t.Setenv("STEGO_AUTH_PUBLIC_KEY_FILE", dir)
+		if _, err := NewAuthMiddleware(Declaration{}); err == nil {
+			t.Error("startup with a folder as the key file accepted")
+		}
+		for name, data := range map[string][]byte{
+			"trailing text": append(slices.Clone(block), []byte("extra")...),
+			"two blocks":    append(slices.Clone(block), block...),
+			"leading text":  append([]byte("text\n"), block...),
+			"certificate":   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			"PEM headers":   pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"}, Bytes: der}),
+			"EC key":        pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecDER}),
+			"private key":   pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+			"empty":         nil,
+		} {
+			file := filepath.Join(dir, "key.pem")
+			if err := os.WriteFile(file, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("STEGO_AUTH_PUBLIC_KEY_FILE", file)
+			if _, err := NewAuthMiddleware(Declaration{}); err == nil {
+				t.Errorf("%s: key file accepted", name)
+			}
+		}
+		file := filepath.Join(dir, "rsa.pem")
+		if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(&key.PublicKey)}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("STEGO_AUTH_PUBLIC_KEY_FILE", file)
+		if _, err := NewAuthMiddleware(Declaration{}); err != nil {
+			t.Errorf("an RSA PUBLIC KEY file is refused: %v", err)
+		}
+	})
+	t.Run("ST-SUP-RC11-OC06-T02 The emitted middleware of the Authorization header takes only a Bearer credential of bounded size", func(t *testing.T) {
+		valid := signed(t, validClaims(), jwt.SigningMethodRS256, key, nil)
+		for name, test := range map[string]struct {
+			value string
+			want  int
+		}{
+			"Bearer":            {"Bearer " + valid, http.StatusNoContent},
+			"bearer":            {"bearer " + valid, http.StatusNoContent},
+			"BEARER and spaces": {"BEARER   " + valid + "  ", http.StatusNoContent},
+			"bare token":        {valid, http.StatusUnauthorized},
+			"three fields":      {"Bearer " + valid + " extra", http.StatusUnauthorized},
+			"empty":             {"", http.StatusUnauthorized},
+			"Bearer only":       {"Bearer", http.StatusUnauthorized},
+			"oversize":          {"Bearer " + valid + strings.Repeat(" ", maxTokenBytes), http.StatusUnauthorized},
+		} {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.Header.Set("Authorization", test.value)
+			response := httptest.NewRecorder()
+			verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })).ServeHTTP(response, request)
+			if response.Code != test.want {
+				t.Errorf("%s: status %d, want %d", name, response.Code, test.want)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC11-OC07-T02 The emitted middleware answers a refusal with one 401 problem document of fixed type, title and detail", func(t *testing.T) {
+		for name, test := range map[string]struct{ header, detail string }{
+			"no credential":     {"", "missing authentication token"},
+			"invalid token":     {"Bearer x.y.z", "invalid authentication token"},
+			"another key":       {"Bearer " + signed(t, validClaims(), jwt.SigningMethodRS256, keyForTest(t), nil), "invalid authentication token"},
+			"not Bearer scheme": {"Basic dXNlcjpwYXNz", "missing authentication token"},
+		} {
+			request := httptest.NewRequest(http.MethodPost, "/orders/7?q=1", nil)
+			if test.header != "" {
+				request.Header.Set("Authorization", test.header)
+			}
+			response := httptest.NewRecorder()
+			verifier.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Errorf("%s reached the handler", name) })).ServeHTTP(response, request)
+			var body map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatalf("%s: the body is not JSON: %s", name, response.Body)
+			}
+			if response.Code != http.StatusUnauthorized || response.Header().Get("Content-Type") != "application/problem+json" ||
+				response.Header().Get("WWW-Authenticate") != `Bearer error="invalid_token"` || response.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: the answer is %d %v", name, response.Code, response.Header())
+			}
+			if body["type"] != "about:blank" || body["title"] != "Unauthorized" || body["status"] != float64(401) || body["detail"] != test.detail || body["instance"] != "/orders/7" {
+				t.Errorf("%s: the problem document is %v", name, body)
+			}
+			if _, ok := body["code"].(string); !ok {
+				t.Errorf("%s: the problem document has no code: %v", name, body)
+			}
+			if _, err := time.Parse(time.RFC3339, body["timestamp"].(string)); err != nil {
+				t.Errorf("%s: the timestamp is %v", name, body["timestamp"])
+			}
+		}
+	})
+	t.Run("ST-SUP-RC11-OC12-T02 The emitted key set refuses short or padded moduli, a set of only other key types, more than 32 keys, and a token with no kid or another alg", func(t *testing.T) {
+		config := Config{Issuer: "https://issuer.example", Audience: "example-api"}
+		entry := func(kid string, n []byte) map[string]any {
+			return map[string]any{"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "n": base64.RawURLEncoding.EncodeToString(n), "e": "AQAB"}
+		}
+		encode := func(keys ...map[string]any) []byte {
+			data, err := json.Marshal(map[string]any{"keys": keys})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return data
+		}
+		raw := signed(t, validClaims(), jwt.SigningMethodRS256, key, map[string]any{"kid": "k"})
+		small, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			t.Fatal(err)
+		}
+		many := []map[string]any{}
+		for i := range 33 {
+			many = append(many, entry(fmt.Sprintf("k%d", i), key.N.Bytes()))
+		}
+		many[0]["kid"] = "k"
+		for name, document := range map[string][]byte{
+			"1024 bit modulus": encode(entry("k", small.N.Bytes())),
+			"leading zero":     encode(entry("k", append([]byte{0}, key.N.Bytes()...))),
+			"exponent 3":       encode(map[string]any{"kid": "k", "kty": "RSA", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": "Aw"}),
+			"only EC keys":     encode(map[string]any{"kid": "k", "kty": "EC", "crv": "P-256", "x": "AA", "y": "AA"}),
+			"only enc keys":    encode(map[string]any{"kid": "k", "kty": "RSA", "use": "enc", "n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": "AQAB"}),
+			"33 keys":          encode(many...),
+			"empty kid":        encode(entry("", key.N.Bytes())),
+		} {
+			if _, err := VerifyWithJWKS(config, raw, document); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+		good := encode(entry("k", key.N.Bytes()))
+		if _, err := VerifyWithJWKS(config, raw, good); err != nil {
+			t.Fatalf("the valid key set is refused: %v", err)
+		}
+		for name, token := range map[string]string{
+			"no kid":    signed(t, validClaims(), jwt.SigningMethodRS256, key, nil),
+			"RS512":     signed(t, validClaims(), jwt.SigningMethodRS512, key, map[string]any{"kid": "k"}),
+			"long kid":  signed(t, validClaims(), jwt.SigningMethodRS256, key, map[string]any{"kid": strings.Repeat("k", 256)}),
+			"other kid": signed(t, validClaims(), jwt.SigningMethodRS256, key, map[string]any{"kid": "K"}),
+			"alg none":  signed(t, validClaims(), jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, map[string]any{"kid": "k"}),
+		} {
+			if _, err := VerifyWithJWKS(config, token, good); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+		for name, trust := range map[string]Config{"zero trust": {}, "plaintext issuer": {Issuer: "http://issuer.example", Audience: "example-api"}, "no audience": {Issuer: "https://issuer.example"}} {
+			if _, err := VerifyWithJWKS(trust, raw, good); err == nil {
+				t.Errorf("%s: accepted", name)
 			}
 		}
 	})

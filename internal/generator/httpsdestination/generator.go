@@ -1,9 +1,9 @@
 // Package httpsdestination is the generator of the https-destination component (ST-SUP-RC36): a service reaches a
 // partner's HTTPS API only through the outbox (decision on ST-SUP-Q41). For each destination of its setting
 // destinations it emits one outbox destination handler and, when the destination declares a status path, its status
-// lookup, with the credential read from a mounted file on each request; the bounded HTTPS client that it renders
-// from the shared template (ST-SUP-RC10-G02); and, in the package partnertest, a fake partner for the tests of the
-// service and of its fills. The outbox component registers the handlers on its worker (ST-SUP-RC18-OC31).
+// lookup, with the credential read from a mounted file on each request, over the bounded HTTPS client of the runtime
+// library's package registry/runtime/httpclient with the answer rules of a partner (ST-SUP-RP20); and, in the package
+// partnertest, a fake partner for the tests of the service and of its fills. The outbox component registers the handlers on its worker (ST-SUP-RC18-OC31).
 package httpsdestination
 
 import (
@@ -21,13 +21,12 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpclient"
 )
 
 // Component is the name of the component in the registry.
 const Component = "https-destination"
 
-// The emitted files: the handlers and the client in the output namespace, the fake partner in its package partnertest.
+// The emitted files: the handlers in the output namespace, the fake partner in its package partnertest.
 const (
 	destinationsFile = "destinations.go"
 	partnerPackage   = "partnertest"
@@ -114,7 +113,7 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	return err
 }
 
-// Generate emits the handlers, the client and the fake partner. It writes no file for a refused setting.
+// Generate emits the handlers and the fake partner. It writes no file for a refused setting.
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := g.ValidateContext(ctx); err != nil {
 		return nil, nil, err
@@ -135,11 +134,6 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		}
 		files = append(files, gen.File{Path: f.file, Content: content})
 	}
-	client, err := httpclient.RenderPartner(ctx.OutputNamespace)
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, client)
 	if err := gen.ValidateNamespace(ctx.OutputNamespace, files); err != nil {
 		return nil, nil, err
 	}

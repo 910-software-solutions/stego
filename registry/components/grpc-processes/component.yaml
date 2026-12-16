@@ -15,7 +15,9 @@ name: grpc-processes
 # fill that imports out/grpcapi/transport or calls RequireStreamHeaders of out/grpcapi/client must import the runtime
 # package (docs/upgrade.md). Application and Open of out/grpcapi/process stay, as aliases. It is a minor version
 # because 2.0.0 is the version with no factory (ST-SUP-RC08-OC09, ST-SUP-INV21).
-version: 1.11.0
+# Version 1.12.0: Identity and IdentityFromContext of the emitted process package are those of the runtime library's
+# package registry/runtime/jwtauth (jwt-auth 3.0.0). Their names, fields and signatures do not change.
+version: 1.12.0
 stage: ga
 output_namespace: grpcapi
 # The components that share the namespace grpcapi; each names this one too (ST-SUP-UC01-R02).

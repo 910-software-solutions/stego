@@ -20,7 +20,10 @@ name: go-sdk
 # Version 3.1.0: the SDK client and its transport import the telemetry runtime of the runtime library,
 # registry/runtime/tracing, and give NewRuntime the declared service name, not the generated tracing package
 # (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-version: 3.1.0
+# Version 3.2.0: the bounded HTTPS transport of the SDK is the runtime library's package registry/runtime/httpclient
+# (ST-SUP-RP20, ST-STD-RUNTIME-R05), which client.go opens with the policy of the SDK; the component emits no
+# internal/transport. The public API of the SDK does not change.
+version: 3.2.0
 stage: ga
 output_namespace: sdk
 config:

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"example.com/http-test/out/application"
-	"example.com/http-test/out/auth"
+	auth "github.com/910-software-solutions/stego/registry/runtime/jwtauth"
 	"example.com/http-test/sample"
 )
 

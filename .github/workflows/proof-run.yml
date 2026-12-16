@@ -1,6 +1,6 @@
 name: Proof run
 
-# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in twelve parts at once,
+# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in thirteen parts at once,
 # and in the suites job assure record writes an outcome for every automated test record in the spec at that commit.
 # The attest job runs no code of the repository: it names the commit as the subject, and GitHub's attestation action
 # signs the proof run with this workflow's keyless identity, the trusted signer of a proof run, and keeps it. Only
@@ -45,12 +45,17 @@ env:
   LATHE_REF: c9a591d85abc350f0d9854f6e7af11e4a1b5f777
 
 jobs:
-  # The Go and Python suites run in twelve parts at once, each on a runner of its own, so the proof run takes about as
-  # long as its slowest part, not the sum of all. A part holds a fixed set of Go packages. The three longest packages
-  # are each in parts by the names of their top-level tests, so each part stays well under the 20 minutes of a
-  # package on a slow runner (main a5343e3eb and f4bc3326b failed at 20 minutes with the packages in one part each):
+  # The Go and Python suites run in thirteen parts at once, each on a runner of its own, so the proof run takes about
+  # as long as its slowest part, not the sum of all. A part holds a fixed set of Go packages. The three longest
+  # packages are each in parts by the names of their top-level tests, so each part stays well under the 20 minutes of
+  # a package on a slow runner (main a5343e3eb and f4bc3326b failed at 20 minutes with the packages in one part each):
   # - cmd/stego: stego-build runs the tests whose names match STEGO_BUILD_TESTS, stego-scaffold those that match
-  #   STEGO_SCAFFOLD_TESTS (go test -run), and stego runs every other one (go test -skip with the two patterns);
+  #   STEGO_SCAFFOLD_TESTS, stego-fill those that match STEGO_FILL_TESTS (go test -run), and stego runs every other
+  #   one (go test -skip with the three patterns). With the tests of STEGO_FILL_TESTS, stego ran cmd/stego in 1031 to
+  #   1269 seconds (main, 15 and 16 Dec 2026): in run 49766277731 the inner go test of TestList started with 61
+  #   seconds left before the package's deadline and got 1.24 seconds. The part that runs every other test of a
+  #   package skips at least the patterns that sdlc.yaml's check that runs every other test of it skips
+  #   (ST-ASR-UC01-R01-T05), so that part runs no more tests than that check, which is sized to about ten minutes;
   # - internal/compiler: compiler-runtime runs the tests that match COMPILER_RUNTIME_TESTS, and compiler every
   #   other one;
   # - internal/assure: assure-local-a and assure-local-b run the tests that match ASSURE_LOCAL_A_TESTS and
@@ -79,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stego-build, stego-scaffold, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime, compiler-builds]
+        part: [stego-build, stego-scaffold, stego-fill, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime, compiler-builds]
     services:
       postgres:
         image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
@@ -98,6 +103,7 @@ jobs:
       PART: ${{ matrix.part }}
       STEGO_BUILD_TESTS: '^Test(Build|Image|Policy|Dependencies)'
       STEGO_SCAFFOLD_TESTS: '^Test(SchemaEvolution|ArchetypeScaffolds|UserDocDeclarations)'
+      STEGO_FILL_TESTS: '^Test(Capability|Fill|Architecture|Apply)'
       COMPILER_RUNTIME_TESTS: '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)'
       ASSURE_LOCAL_A_TESTS: '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$'
       ASSURE_LOCAL_B_TESTS: '^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$'
@@ -213,7 +219,7 @@ jobs:
           list="$RUNNER_TEMP/part/packages-$PART.txt"
           generators="internal/generator/browserbackend internal/generator/controller internal/generator/oteltracing internal/generator/keycloakprovider internal/generator/oidcauth internal/generator/kubernetesclient"
           case "$PART" in
-            stego-build | stego-scaffold | stego) go list -mod=readonly ./cmd/stego > "$list" ;;
+            stego-build | stego-scaffold | stego-fill | stego) go list -mod=readonly ./cmd/stego > "$list" ;;
             compiler-runtime | compiler) go list -mod=readonly ./internal/compiler > "$list" ;;
             generators) go list -mod=readonly $(printf './%s ' $generators) > "$list" ;;
             rest)
@@ -249,7 +255,8 @@ jobs:
           case "$PART" in
             stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;
             stego-scaffold) select=(-run "$STEGO_SCAFFOLD_TESTS") ;;
-            stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS") ;;
+            stego-fill) select=(-run "$STEGO_FILL_TESTS") ;;
+            stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS|$STEGO_FILL_TESTS") ;;
             compiler-runtime) select=(-run "$COMPILER_RUNTIME_TESTS") ;;
             compiler) select=(-skip "$COMPILER_RUNTIME_TESTS") ;;
           esac
@@ -297,7 +304,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The suites job records the proof run from the twelve parts. It runs no code of the change: it builds assure record
+  # The suites job records the proof run from the thirteen parts. It runs no code of the change: it builds assure record
   # from the first parent of the run's commit (on a pull request, the base of the merge commit; on a push, the commit
   # before the one pushed), with a Go setup that restores no cache, and
   # runs it in a checkout of the commit on the outputs of the parts, the root module's parts first, then Assuring's
@@ -352,7 +359,7 @@ jobs:
           pattern: tests-*
           path: ${{ runner.temp }}/parts
       # A part that is missing, cut short or not whole fails the job, so nothing is attested: the folders must be
-      # exactly those of the twelve parts; each file must be there; each line of a go test output, of a test list and
+      # exactly those of the thirteen parts; each file must be there; each line of a go test output, of a test list and
       # the Python output must be JSON; each package of the root module must be in a part; each package that a part
       # lists must have its result (pass, fail or skip) in that part's output; no top-level test of a package may
       # run in two parts; and for each package that runs in parts (cmd/stego, internal/compiler, and the modules
@@ -374,8 +381,8 @@ jobs:
             echo "::error::$1 (listed above). Nothing is attested."
             exit 1
           }
-          all_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime"
-          root_parts="stego-build stego-scaffold stego compiler-runtime compiler generators rest"
+          all_parts="stego-build stego-scaffold stego-fill stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime"
+          root_parts="stego-build stego-scaffold stego-fill stego compiler-runtime compiler generators rest"
           expected="$(for part in $all_parts compiler-builds; do echo "tests-$part"; done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           found="$(cd "$parts" && ls -A | LC_ALL=C sort | tr '\n' ' ')"
           if [ "$found" != "$expected " ]; then
@@ -418,7 +425,7 @@ jobs:
             refuse "Two parts ran some top-level tests" "$twice"
           fi
           # Each entry is the part that lists the tests, then the parts that run them.
-          for split in "stego stego-build stego-scaffold stego" "compiler compiler-runtime compiler" "assure assure-local-a assure-local-b assure"; do
+          for split in "stego stego-build stego-scaffold stego-fill stego" "compiler compiler-runtime compiler" "assure assure-local-a assure-local-b assure"; do
             read -r lister split_parts <<< "$split"
             list="$parts/tests-$lister/list-$lister.json"
             if ! jq -e . "$list" > /dev/null; then
@@ -437,7 +444,7 @@ jobs:
               refuse "The parts $split_parts ran top-level tests that go test -list does not give" "$unlisted"
             fi
           done
-          for part in rest generators compiler-runtime compiler stego-build stego-scaffold stego assure-local-a assure-local-b assure runtime; do
+          for part in rest generators compiler-runtime compiler stego-build stego-scaffold stego-fill stego assure-local-a assure-local-b assure runtime; do
             cat "$parts/tests-$part/go-test-$part.json"
           done > "$RUNNER_TEMP/go-test.json"
       - name: Record the proof run
@@ -475,7 +482,7 @@ jobs:
           printf 'part\tpackage\ttest\tresult\tseconds\n' > "$times"
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           echo "## Times of the parts" >> "$summary"
-          for part in stego-build stego-scaffold stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime; do
+          for part in stego-build stego-scaffold stego-fill stego compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime; do
             file="$parts/tests-$part/go-test-$part.json"
             jq -r --arg part "$part" 'select((.Action == "pass" or .Action == "fail" or .Action == "skip") and (.Test == null or (.Test | contains("/") | not))) | [$part, .Package, (.Test // "(package)"), .Action, (.Elapsed // 0)] | @tsv' \
               "$file" >> "$times"

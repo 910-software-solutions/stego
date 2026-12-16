@@ -2,7 +2,7 @@
 
 // Package process is the RPC process of the service on the process runtime of the runtime library's package
 // registry/runtime/grpc/process. It holds only what varies with the declaration: the declared service name and the
-// verifier and the identity of the auth component of the service.
+// verifier of the auth component of the service, whose identity is the runtime library's registry/runtime/jwtauth.
 package process
 
 import (
@@ -10,13 +10,14 @@ import (
  "os"
  "time"
  auth {{printf "%q" .Auth}}
+ jwtauth "github.com/910-software-solutions/stego/registry/runtime/jwtauth"
  rpcprocess {{printf "%q" .Process}}
  transport {{printf "%q" .Transport}}
 )
 
 // Identity contains only claims verified by the process authenticator.
-type Identity = auth.Identity
-func IdentityFromContext(ctx context.Context) Identity { return auth.IdentityFromContext(ctx) }
+type Identity = jwtauth.Identity
+func IdentityFromContext(ctx context.Context) Identity { return jwtauth.IdentityFromContext(ctx) }
 
 // Application owns domain resources. Register runs once before the listener
 // opens. Close runs after RPC shutdown. Neither method may retain the registrar.
@@ -40,4 +41,4 @@ func authenticate()(transport.Authenticate,error){
 }
 
 // identityInfo reads the identity and its expiry from the claims that the verifier verified.
-func identityInfo(ctx context.Context)(string,time.Time){identity:=auth.IdentityFromContext(ctx);return identity.UserID,identity.ExpiresAt}
+func identityInfo(ctx context.Context)(string,time.Time){identity:=jwtauth.IdentityFromContext(ctx);return identity.UserID,identity.ExpiresAt}

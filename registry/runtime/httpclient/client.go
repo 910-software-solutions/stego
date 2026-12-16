@@ -40,7 +40,11 @@ const MaxStreamBytes = 64 << 20
 // false, because a Kubernetes projected Secret mount is a symbolic link into
 // "..data". IdempotencyKey says which requests may send the Idempotency-Key
 // header. Trace, when it is not nil, observes each request; the telemetry
-// runtime's TraceClientHTTP (registry/runtime/tracing) is one.
+// runtime's TraceClientHTTP (registry/runtime/tracing) is one. Partner adds the
+// answer rules of a partner destination of the https-destination component
+// (ST-SUP-RC36-OC03 to OC05): ErrNotSent for a request that got no connection
+// or no permit, ErrRedirect for each 3xx answer, and a body read of at most
+// MaxPartnerResponseBytes with no error for a longer one.
 type Options struct {
 	BaseURL, CAFile       string
 	Timeout               time.Duration
@@ -49,6 +53,7 @@ type Options struct {
 	RefuseLinks           bool
 	IdempotencyKey        KeyPolicy
 	Trace                 Tracer
+	Partner               bool
 }
 
 // KeyPolicy says which requests of a client may send the Idempotency-Key header.
@@ -91,6 +96,19 @@ var ErrDeadline = errors.New("HTTP service request expired")
 var ErrUntrusted = errors.New("HTTP service certificate is not trusted")
 var errPeerDiffers = errors.New("HTTP peer certificate differs")
 
+// ErrNotSent is the error of a request of a partner client (Options.Partner) that reached no connection to the
+// partner: a dial, a TLS handshake that did not end or the request permits failed, so no byte of the request was
+// written (ST-SUP-RC36-OC04).
+var ErrNotSent = errors.New("HTTP partner request not sent")
+
+// ErrRedirect is the error of an answer with a 3xx status to a partner client, which does not follow it
+// (ST-SUP-RC36-OC03).
+var ErrRedirect = errors.New("HTTP partner redirect is forbidden")
+
+// MaxPartnerResponseBytes is the most of a partner's answer body that a partner client reads; it discards the rest
+// (ST-SUP-RC36-OC05).
+const MaxPartnerResponseBytes = 64 << 10
+
 // Client sends bounded requests to one configured HTTPS origin and path prefix.
 // It does not follow redirects or use proxy settings from the environment.
 type Client struct {
@@ -105,6 +123,7 @@ type Client struct {
 	stop          context.CancelFunc
 	key           KeyPolicy
 	trace         Tracer
+	partner       bool
 }
 
 // New gives a client of the HTTPS origin and path prefix of options.BaseURL. It
@@ -169,7 +188,7 @@ func New(options Options) (*Client, error) {
 		IdleConnTimeout: 30 * time.Second, DisableCompression: true,
 	}
 	lifetime, stop := context.WithCancel(context.Background())
-	return &Client{key: options.IdempotencyKey, trace: options.Trace, timeout: timeout, lifetime: lifetime, stop: stop, base: base, transport: transport, permits: make(chan struct{}, MaxConcurrentRequests), streamPermits: make(chan struct{}, streamLimit), http: &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{key: options.IdempotencyKey, trace: options.Trace, partner: options.Partner, timeout: timeout, lifetime: lifetime, stop: stop, base: base, transport: transport, permits: make(chan struct{}, MaxConcurrentRequests), streamPermits: make(chan struct{}, streamLimit), http: &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // StreamLimit returns the configured limit. A nil client has no capacity.
@@ -307,6 +326,9 @@ func (c *Client) exchange(ctx context.Context, method, relative string, headers 
 	case permits <- struct{}{}:
 		defer func() { <-permits }()
 	default:
+		if c.partner {
+			return fail("capacity", ErrNotSent)
+		}
 		return fail("capacity", errors.New("HTTP client capacity exceeded"))
 	}
 	timeout := c.timeout
@@ -322,7 +344,9 @@ func (c *Client) exchange(ctx context.Context, method, relative string, headers 
 	address := strings.TrimRight(c.base.String(), "/") + relative
 	// reused records whether the request went on a connection of the pool, on which an alert can come after the request.
 	var reused atomic.Bool
-	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) }})
+	// connected records whether the request got a connection: only then can a byte of it reach a partner.
+	var connected atomic.Bool
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused); connected.Store(true) }})
 	request, err := http.NewRequestWithContext(traced, method, address, bytes.NewReader(body))
 	if err != nil {
 		return fail("invalid_request", errors.New("invalid HTTP request"))
@@ -337,10 +361,34 @@ func (c *Client) exchange(ctx context.Context, method, relative string, headers 
 		if untrusted(err, reused.Load()) {
 			return fail("transport", ErrUntrusted)
 		}
+		if c.partner && !connected.Load() {
+			return fail("transport", ErrNotSent)
+		}
 		return fail("transport", ErrTransport)
 	}
 	status = response.StatusCode
 	defer response.Body.Close()
+	// A partner's answer: a 3xx status is refused, and at most MaxPartnerResponseBytes of the body are read; the rest
+	// is discarded with the connection (ST-SUP-RC36-OC05). A stream keeps the rules below.
+	if c.partner && consume == nil {
+		if response.StatusCode >= 300 && response.StatusCode < 400 {
+			return fail("redirect", ErrRedirect)
+		}
+		partnerData, err := io.ReadAll(io.LimitReader(response.Body, MaxPartnerResponseBytes))
+		if err != nil {
+			if ctx.Err() == nil {
+				return fail("response", ErrTransport)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return fail("deadline", ErrDeadline)
+			}
+			return fail("canceled", errors.New("HTTP service request canceled"))
+		}
+		kind = ""
+		return Response{StatusCode: response.StatusCode, Header: response.Header.Clone(), Body: partnerData}, nil
+	}
 	if response.StatusCode == http.StatusNotModified && method != http.MethodGet && method != http.MethodHead {
 		return fail("response", errors.New("unexpected HTTP cache response"))
 	}

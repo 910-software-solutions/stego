@@ -9,7 +9,7 @@ import (
 
 	transport "github.com/910-software-solutions/stego/registry/runtime/httptransport"
 	jsonbody "example.com/http-test/out/application/body"
-	"example.com/http-test/out/auth"
+	"github.com/910-software-solutions/stego/registry/runtime/jwtauth"
 )
 
 type Details struct {
@@ -34,13 +34,13 @@ type managedHandler struct{ http.Handler }
 func (h *managedHandler) Run(ctx context.Context) error { Runs.Add(1); <-ctx.Done(); return nil }
 func (h *managedHandler) Close()                        { Closes.Add(1) }
 
-func New(verifier *auth.Verifier) (http.Handler, error) {
+func New(verifier *jwtauth.Verifier) (http.Handler, error) {
 	handler, err := transport.Endpoint(verifier.Authenticate, jsonbody.JSONBody[Request], func(ctx context.Context, request Request) (Response, error) {
 		Calls.Add(1)
 		if request.Title == "failure" {
 			return Response{}, errors.New("private database error")
 		}
-		return Response{Title: request.Title, Subject: auth.IdentityFromContext(ctx).UserID}, nil
+		return Response{Title: request.Title, Subject: jwtauth.IdentityFromContext(ctx).UserID}, nil
 	}, http.StatusCreated, func(w http.ResponseWriter, r *http.Request, err error) {
 		code := 500
 		if errors.Is(err, transport.ErrRequest) {

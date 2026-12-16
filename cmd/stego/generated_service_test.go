@@ -26,6 +26,7 @@ const (
 	fingerprintMethod = "ST-DECL-UC07-R04-T04 The same key with another method is not a replay"
 	listLargePages    = "ST-SUP-RC29-OC04-T02 A large collection pages the database and evaluates one batch per page"
 	listEmptyFiltered = "ST-SUP-RC29-OC04-T04 An empty filtered list answers 200 with an empty list"
+	rolesOverlap      = "ST-STD-LOCAL-R01-T05 A check of a service of the same name waits for the roles while another check holds them, and then carries on"
 )
 
 // checkPassed fails the test unless output, the text of the go test -v run of the check, holds the pass line of the
@@ -120,7 +121,10 @@ func fingerprintProject(t *testing.T) string {
 // builds the service with the pinned Go against the runtime module of this checkout, and runs the check test in its
 // module once against the local PostgreSQL server of localtest and a local SpiceDB server. It gives the output of
 // the check run. The check run and each process it starts are in a process group of their own, which the cleanup
-// stops.
+// stops. The check run's -timeout is the time to the outer go test's deadline less a minute, so it ends and reports
+// first; with less than a minute of that left, the test fails and says so, and does not start a check run that times
+// out at once (run 49766277731 gave one 1.24 seconds) or, with no time left, a -timeout of zero or less, which go
+// test takes as no timeout.
 func runServiceCheck(t *testing.T, project, test string, files ...string) (string, error) {
 	t.Helper()
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
@@ -150,6 +154,9 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 	timeout := 10 * time.Minute
 	if deadline, ok := t.Deadline(); ok {
 		timeout = time.Until(deadline) - time.Minute
+		if timeout < time.Minute {
+			t.Fatalf("the outer go test has %s left before its deadline, too little for the check %s of the generated service: its package runs more tests than its -timeout holds", time.Until(deadline).Round(time.Second), test)
+		}
 	}
 	check := exec.Command(goBinary, "test", "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
 	check.Dir = project
@@ -165,19 +172,21 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 }
 
 // TestFingerprint generates the service of fingerprintService, builds it with the pinned Go SDK, and runs the
-// fingerprint checks of testdata/generated_service/check against it over HTTP (ST-DECL-UC07-R04). A missing server
-// fails the test: a missing result is not a pass.
+// fingerprint checks of testdata/generated_service/check against it over HTTP (ST-DECL-UC07-R04). With them it runs
+// TestRoles, two checks of the service at the same time on one PostgreSQL server (ST-STD-LOCAL-R01-T05). A missing
+// server fails the test: a missing result is not a pass.
 func TestFingerprint(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
 	project := fingerprintProject(t)
-	output, runErr := runServiceCheck(t, project, "TestFingerprint", "fingerprint_test.go")
+	output, runErr := runServiceCheck(t, project, "(TestFingerprint|TestRoles)", "fingerprint_test.go")
 	t.Run(fingerprintReplay, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintReplay) })
 	t.Run(fingerprintBody, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintBody) })
 	t.Run(fingerprintPath, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintPath) })
 	t.Run(fingerprintMethod, func(t *testing.T) { checkPassed(t, output, runErr, "TestFingerprint", fingerprintMethod) })
+	t.Run(rolesOverlap, func(t *testing.T) { checkPassed(t, output, runErr, "TestRoles", rolesOverlap) })
 }
 
 // listService is ST-DECL-TD02 on the runtime data path, where Todo has the default expected cardinality, large, with

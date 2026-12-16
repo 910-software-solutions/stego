@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -77,7 +78,8 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// service is the running generated service: its database, its token key and its address.
+// service is the running generated service: its database, its token key and its address. login opens a new
+// connection to its database as one of its roles.
 type service struct {
 	t     *testing.T
 	admin *sql.DB
@@ -85,6 +87,7 @@ type service struct {
 	key   *authntest.Key
 	base  string
 	log   *lockedBuffer
+	login func(role string) error
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary on
@@ -103,10 +106,22 @@ func startWith(t *testing.T, endpoint string) *service {
 	}
 	server, err := url.Parse(dsn)
 	must(t, err)
-	root, err := sql.Open("pgx", dsn)
+	named := *server
+	q := named.Query()
+	q.Set("application_name", checkName(t))
+	named.RawQuery = q.Encode()
+	root, err := sql.Open("pgx", named.String())
 	must(t, err)
 	t.Cleanup(func() { root.Close() })
 	roles := []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole}
+	// The roles belong to the whole server, and the role migration makes each one NOLOGIN. A check of a service with the
+	// same name that runs at the same time would thus take the login of this check away, so one check at a time holds
+	// the roles. The lock ends with its connection, after the cleanup below drops the roles.
+	lock, err := root.Conn(context.Background())
+	must(t, err)
+	t.Cleanup(func() { _ = lock.Close() })
+	_, err = lock.ExecContext(context.Background(), "SELECT pg_advisory_lock(hashtextextended($1, 0))", stegoruntime.OwnerRole)
+	must(t, err)
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
 	name := "service_" + hex.EncodeToString(suffix)
@@ -140,6 +155,16 @@ func startWith(t *testing.T, endpoint string) *service {
 		q.Set("sslmode", "disable")
 		v.RawQuery = q.Encode()
 		return v.String()
+	}
+	s.login = func(role string) error {
+		db, err := sql.Open("pgx", as(role))
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return db.PingContext(ctx)
 	}
 	spiceKey := os.Getenv("STEGO_TEST_SPICEDB_KEY")
 	s.spice, err = grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(bearer(spiceKey)))
@@ -409,5 +434,86 @@ func TestFingerprint(t *testing.T) {
 			t.Fatalf("the POST on the Todo's path got the stored answer of the PATCH: %s", posted)
 		}
 		t.Logf("the POST with the key of the PATCH gave %s", posted)
+	})
+}
+
+// checkName is the application name of the connections of the check of t to the PostgreSQL server, which tells its
+// backends from those of other checks in pg_stat_activity: a hash of the name of the test, as the server keeps 63
+// bytes of an application name only. It has no space, which the query of a URL would encode as a plus sign that pgx
+// does not decode.
+func checkName(t *testing.T) string {
+	sum := sha256.Sum256([]byte(t.Name()))
+	return "servicecheck-" + hex.EncodeToString(sum[:8])
+}
+
+// TestRoles starts two checks of this service on one PostgreSQL server, as TestList and TestFingerprint of two
+// services named todo-svc do. The second begins its start when the first has started its service and so holds the
+// roles. While the first holds them, the backend of the second must wait on the advisory lock of the roles: pg_locks
+// has an advisory row of the key of the owner role for it that is not granted. Then the first ends, and the second must
+// carry on: its start returns only after the first saw it wait, and each of its roles logs in. With no lock, the start
+// of the second returns while the first holds the roles, and both fail.
+func TestRoles(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R01-T05 A check of a service of the same name waits for the roles while another check holds them, and then carries on", func(t *testing.T) {
+		roles := []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole}
+		// holding: the first check holds the roles. waiting: the first saw the backend of the second wait on the lock.
+		// started: the start of the second returned, or the second ended.
+		holding, waiting, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		second := make(chan string, 1)
+		t.Run("first", func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				select {
+				case <-holding:
+				default:
+					close(holding)
+				}
+			}()
+			s := start(t)
+			close(holding)
+			name := <-second
+			for tick := time.NewTicker(50 * time.Millisecond); ; {
+				var waits bool
+				must(t, s.admin.QueryRow(`SELECT EXISTS (SELECT FROM pg_catalog.pg_locks AS l
+					JOIN pg_catalog.pg_stat_activity AS a ON a.pid = l.pid
+					WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+					AND ((l.classid::int8 << 32) | l.objid::int8) = hashtextextended($1, 0) AND a.application_name = $2)`,
+					stegoruntime.OwnerRole, name).Scan(&waits))
+				if waits {
+					tick.Stop()
+					close(waiting)
+					return
+				}
+				select {
+				case <-started:
+					tick.Stop()
+					t.Fatal("the second check started its service while this check holds the roles; it did not wait on the advisory lock of the roles")
+				case <-tick.C:
+				}
+			}
+		})
+		t.Run("second", func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				select {
+				case <-started:
+				default:
+					close(started)
+				}
+			}()
+			second <- checkName(t)
+			<-holding
+			s := start(t)
+			close(started)
+			select {
+			case <-waiting:
+			default:
+				t.Fatal("the start of this check returned while the other check holds the roles: it did not wait on the advisory lock of the roles")
+			}
+			for _, role := range roles {
+				if err := s.login(role); err != nil {
+					t.Fatalf("the role %s of this check cannot log in after the other check ended: %v", role, err)
+				}
+			}
+		})
 	})
 }

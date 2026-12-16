@@ -34,6 +34,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 
+	"github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -577,14 +578,14 @@ func TestPartnerDestinations(t *testing.T) {
 		}
 		// The client reads at most 64 KiB of an answer body and discards the rest.
 		p.Answer(partnertest.Answer{Status: http.StatusOK, Body: big})
-		client, err := partners.New(partners.Options{BaseURL: p.Targets()[orders].Origin, CAFile: p.Targets()[orders].CAFile, Timeout: timeout})
+		client, err := httpclient.New(httpclient.Options{BaseURL: p.Targets()[orders].Origin, CAFile: p.Targets()[orders].CAFile, Timeout: timeout, IdempotencyKey: httpclient.KeyAllowed, Partner: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer client.Close()
 		response, err := client.Do(e.ctx, http.MethodPost, "/v1/orders", http.Header{"Content-Type": {"application/json"}}, []byte(`{}`))
-		if err != nil || response.StatusCode != http.StatusOK || len(response.Body) > partners.MaxPartnerResponseBytes {
-			t.Fatalf("the client read %d bytes of a 1 MiB answer (%v), want at most %d", len(response.Body), err, partners.MaxPartnerResponseBytes)
+		if err != nil || response.StatusCode != http.StatusOK || len(response.Body) > httpclient.MaxPartnerResponseBytes {
+			t.Fatalf("the client read %d bytes of a 1 MiB answer (%v), want at most %d", len(response.Body), err, httpclient.MaxPartnerResponseBytes)
 		}
 	})
 
@@ -628,11 +629,17 @@ func TestPartnerDestinations(t *testing.T) {
 		if r := e.row(third); r.state != "pending" {
 			t.Fatalf("the message with a credential file of mode 0644 is %+v, want pending and not sent", r)
 		}
-		// The worker does not start with a file that is not private, nor with no setting.
+		// The worker does not start with a file that is not private, a file of more than 8 KiB, nor with no setting.
 		for _, c := range []struct {
 			name  string
 			setup func()
-		}{{"mode 0644", func() {}}, {"no setting", func() {
+		}{{"mode 0644", func() {}}, {"more than 8 KiB", func() {
+			// A token that passes its pattern after the trim, in a file one byte over the bound of 8 KiB.
+			name := e.credential("t-2", 0o600)
+			if err := os.WriteFile(name, append([]byte("t-2"), bytes.Repeat([]byte(" "), 8<<10-2)...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}}, {"no setting", func() {
 			for _, d := range partners.Names {
 				t.Setenv(setting(d), "")
 			}

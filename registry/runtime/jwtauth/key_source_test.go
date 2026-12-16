@@ -1,4 +1,4 @@
-package auth
+package jwtauth
 
 import (
 	"context"
@@ -403,6 +403,70 @@ func TestKeySourceSendsNoRequestThroughAProxy(t *testing.T) {
 		_, _ = v.Verify(context.Background(), signed(t, validClaims(), jwt.SigningMethodRS256, keyForTest(t), map[string]any{"kid": "unknown"}))
 		if direct.Load() != 2 {
 			t.Fatalf("the key server got %d direct requests, want 2", direct.Load())
+		}
+	})
+}
+
+// TestKeySourceRefusalsPinnedBeforeTheMove pins refusals of the key source that no other test pinned before its code
+// moved into the runtime library (01a27760-0b69): each case passed on the emitted code first.
+func TestKeySourceRefusalsPinnedBeforeTheMove(t *testing.T) {
+	t.Run("ST-SUP-RC11-OC13-T03 The emitted key source refuses a zero configuration, no context, a key URL that is not a bare HTTPS URL, an invalid CA file and an answer other than 200", func(t *testing.T) {
+		key := keyForTest(t)
+		trust := Config{Issuer: "https://issuer.example", Audience: "example-api"}
+		var status atomic.Int32
+		status.Store(http.StatusOK)
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(int(status.Load()))
+			_, _ = w.Write(keyDocument(t, "k", key))
+		}))
+		defer server.Close()
+		dir := t.TempDir()
+		ca := filepath.Join(dir, "ca.pem")
+		if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		invalidCA := filepath.Join(dir, "invalid.pem")
+		if err := os.WriteFile(invalidCA, []byte("not a certificate"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start := func(ctx context.Context, config JWKSConfig) error {
+			v, err := NewJWKSVerifier(ctx, config)
+			if err == nil {
+				v.Stop()
+			}
+			return err
+		}
+		if err := start(context.Background(), JWKSConfig{Trust: trust, URL: server.URL, CAFile: ca}); err != nil {
+			t.Fatalf("the valid key source is refused: %v", err)
+		}
+		for name, config := range map[string]JWKSConfig{
+			"zero":              {},
+			"zero trust":        {URL: server.URL, CAFile: ca},
+			"no source":         {Trust: trust},
+			"plaintext":         {Trust: trust, URL: "http" + strings.TrimPrefix(server.URL, "https"), CAFile: ca},
+			"user info":         {Trust: trust, URL: "https://user:pass@" + strings.TrimPrefix(server.URL, "https://"), CAFile: ca},
+			"query":             {Trust: trust, URL: server.URL + "/?a=1", CAFile: ca},
+			"fragment":          {Trust: trust, URL: server.URL + "/#keys", CAFile: ca},
+			"no host":           {Trust: trust, URL: "https:///keys", CAFile: ca},
+			"relative":          {Trust: trust, URL: "/keys", CAFile: ca},
+			"invalid CA":        {Trust: trust, URL: server.URL, CAFile: invalidCA},
+			"missing CA":        {Trust: trust, URL: server.URL, CAFile: filepath.Join(dir, "missing.pem")},
+			"system roots only": {Trust: trust, URL: server.URL},
+			"folder key file":   {Trust: trust, File: dir},
+		} {
+			if err := start(context.Background(), config); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+		//lint:ignore SA1012 a nil context is the refused input
+		if err := start(nil, JWKSConfig{Trust: trust, URL: server.URL, CAFile: ca}); err == nil { //nolint:staticcheck
+			t.Error("a nil context is accepted")
+		}
+		for _, code := range []int{http.StatusNoContent, http.StatusNotModified, http.StatusNotFound, http.StatusInternalServerError} {
+			status.Store(int32(code))
+			if err := start(context.Background(), JWKSConfig{Trust: trust, URL: server.URL, CAFile: ca}); err == nil {
+				t.Errorf("the answer %d is accepted", code)
+			}
 		}
 	})
 }

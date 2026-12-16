@@ -456,31 +456,77 @@ def go_test_selection(run):
     return packages, patterns.get("-run"), patterns.get("-skip")
 
 
+def split_checks():
+    """The go test checks of sdlc.yaml that split a package by test names: for each package, its checks as (id, -run
+    pattern, -skip pattern)."""
+    checks = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
+    split = {}
+    for check in checks:
+        if not str(check["id"]).startswith("go-test-") or "go test -C" in check["run"]:
+            continue
+        packages, run, skip = go_test_selection(check["run"])
+        if len(packages) == 1 and (run or skip):
+            split.setdefault(packages[0], []).append((check["id"], run, skip))
+    assure = [c for c in checks if str(c["id"]).startswith("go-test-assure")]
+    for check in assure:
+        first = check["run"].splitlines()[0]
+        _, run, skip = go_test_selection(first.replace("-C internal/assure", ""))
+        split.setdefault("./internal/assure", []).append((check["id"], run, skip))
+    return split
+
+
+def top_level_tests(package):
+    """The names of the top-level tests, fuzz targets and examples of the package (with its subpackages for
+    internal/assure, whose checks run ./...), outside testdata."""
+    names = set()
+    for path in (ROOT / package).rglob("*_test.go") if package == "./internal/assure" else \
+            (ROOT / package).glob("*_test.go"):
+        if "testdata" in path.parts:
+            continue
+        names.update(TOP_LEVEL.findall(path.read_text(encoding="utf-8")))
+    return names
+
+
+def proof_run_rest_skips(workflow):
+    """The -skip pattern of the proof run part that runs every other top-level test of each package that the proof run
+    splits by test names, by package, with the pattern variables of the tests job put in."""
+    tests = yaml.safe_load(workflow)["jobs"]["tests"]
+    env = tests["env"]
+    script = "\n".join(step.get("run", "") for step in tests["steps"])
+    expand = lambda pattern: re.sub(r"\$([A-Z_]+)", lambda m: env[m.group(1)], pattern)
+    skips = {}
+    for part, package in (("stego", "./cmd/stego"), ("compiler", "./internal/compiler")):
+        found = re.findall(r"^\s*" + part + r'\) select=\(-skip "([^"]+)"\) ;;$', script, re.MULTILINE)
+        skips[package] = [expand(pattern) for pattern in found]
+    found = re.findall(r'^\s*if \[ "\$module" = internal/assure \]; then select=\(-skip "([^"]+)"\); fi$', script, re.MULTILINE)
+    skips["./internal/assure"] = [expand(pattern) for pattern in found]
+    return skips
+
+
 class SplitChecks(unittest.TestCase):
+    def test_the_proof_runs_rest_parts_run_no_more_than_the_rest_checks(self):
+        with self.subTest("ST-ASR-UC01-R01-T05 the proof run part that runs every other top-level test of a split"
+                          " package runs no test that sdlc.yaml's check that runs every other test of it skips"):
+            skips = proof_run_rest_skips((ROOT / ".github/workflows/proof-run.yml").read_text())
+            split = split_checks()
+            self.assertEqual(sorted(skips), sorted(split))
+            for package, parts in split.items():
+                self.assertEqual(len(skips[package]), 1, f"{package}: the -skip of its rest part {skips[package]}")
+                part_skip = skips[package][0]
+                (check_id, _, check_skip), = [part for part in parts if not part[1]]
+                names = top_level_tests(package)
+                self.assertGreater(len(names), 10, package)
+                more = sorted(name for name in names if re.search(check_skip, name) and not re.search(part_skip, name))
+                self.assertEqual(more, [], f"{package}: the proof run part that runs every other test also runs"
+                                           f" tests that {check_id} skips")
+
     def test_each_top_level_test_runs_in_exactly_one_go_test_check(self):
         with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a package by test names run each of its"
                           " top-level tests in exactly one check"):
-            checks = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
-            split = {}
-            for check in checks:
-                if not str(check["id"]).startswith("go-test-") or "go test -C" in check["run"]:
-                    continue
-                packages, run, skip = go_test_selection(check["run"])
-                if len(packages) == 1 and (run or skip):
-                    split.setdefault(packages[0], []).append((check["id"], run, skip))
-            assure = [c for c in checks if str(c["id"]).startswith("go-test-assure")]
-            for check in assure:
-                first = check["run"].splitlines()[0]
-                _, run, skip = go_test_selection(first.replace("-C internal/assure", ""))
-                split.setdefault("./internal/assure", []).append((check["id"], run, skip))
+            split = split_checks()
             self.assertEqual(sorted(split), ["./cmd/stego", "./internal/assure", "./internal/compiler"])
             for package, parts in split.items():
-                names = set()
-                for path in (ROOT / package).rglob("*_test.go") if package == "./internal/assure" else \
-                        (ROOT / package).glob("*_test.go"):
-                    if "testdata" in path.parts:
-                        continue
-                    names.update(TOP_LEVEL.findall(path.read_text(encoding="utf-8")))
+                names = top_level_tests(package)
                 self.assertGreater(len(names), 10, package)
                 runs = [run for _, run, _ in parts if run]
                 rest = [(check_id, skip) for check_id, run, skip in parts if not run]

@@ -664,7 +664,8 @@ func runPredicateCheck(t *testing.T, commit, about string) error {
 // partPackages are the parts of the tests jobs, each with the package it runs in the files of partFiles. The parts
 // of one package run top-level tests of other names.
 var partPackages = map[string]string{"rest": "root/a", "generators": "root/b", "stego-build": "root/stego",
-	"stego-scaffold": "root/stego", "stego": "root/stego", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
+	"stego-scaffold": "root/stego", "stego-fill": "root/stego", "stego": "root/stego",
+	"compiler-runtime": "root/compiler", "compiler": "root/compiler",
 	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure", "runtime": "runtime"}
 
 // pythonParts are the parts of the tests jobs that run no Go suite: compiler-builds runs only ST-DIS-INV09-T, a
@@ -673,7 +674,7 @@ var pythonParts = []string{"compiler-builds"}
 
 // partLists are the parts that write the go test -list output of a package that runs in parts, each with the
 // parts that run its top-level tests.
-var partLists = map[string][]string{"stego": {"stego-build", "stego-scaffold", "stego"},
+var partLists = map[string][]string{"stego": {"stego-build", "stego-scaffold", "stego-fill", "stego"},
 	"compiler": {"compiler-runtime", "compiler"}, "assure": {"assure-local-a", "assure-local-b", "assure"}}
 
 // listOutput is a line of go test -list -json output: the package gives the line.
@@ -736,7 +737,8 @@ var partCommands = []string{
 	`select=()`,
 	`stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;`,
 	`stego-scaffold) select=(-run "$STEGO_SCAFFOLD_TESTS") ;;`,
-	`stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS") ;;`,
+	`stego-fill) select=(-run "$STEGO_FILL_TESTS") ;;`,
+	`stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS|$STEGO_FILL_TESTS") ;;`,
 	`compiler-runtime) select=(-run "$COMPILER_RUNTIME_TESTS") ;;`,
 	`compiler) select=(-skip "$COMPILER_RUNTIME_TESTS") ;;`,
 	`go test -json -race -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true`,
@@ -747,7 +749,7 @@ var partCommands = []string{
 var commandLine = regexp.MustCompile(`go test|[ (]-(run|skip|list)\b|select|pattern|GOFLAGS`)
 
 // splitPatterns are the variables of the patterns that select top-level tests of a package that runs in parts.
-var splitPatterns = []string{"STEGO_BUILD_TESTS", "STEGO_SCAFFOLD_TESTS", "COMPILER_RUNTIME_TESTS", "ASSURE_LOCAL_A_TESTS", "ASSURE_LOCAL_B_TESTS"}
+var splitPatterns = []string{"STEGO_BUILD_TESTS", "STEGO_SCAFFOLD_TESTS", "STEGO_FILL_TESTS", "COMPILER_RUNTIME_TESTS", "ASSURE_LOCAL_A_TESTS", "ASSURE_LOCAL_B_TESTS"}
 
 // commandsOutsideStop gives each line of a step's output that GitHub Actions takes as a workflow command, other
 // than ::error::, outside a block that ::stop-commands::<token> starts and ::<token>:: ends.
@@ -1131,7 +1133,8 @@ func TestSuitesJob(t *testing.T) {
 			},
 			"a failed package with no failed test": func(f map[string]string) {
 				f["tests-stego/go-test-stego.json"] = `{"Action":"fail","Package":"example.test/root/stego","Elapsed":0.2}` + "\n"
-				f["tests-stego/list-stego.json"] = listOutput("example.test/root/stego", "TestXstegobuild") + listOutput("example.test/root/stego", "TestXstegoscaffold")
+				f["tests-stego/list-stego.json"] = listOutput("example.test/root/stego", "TestXstegobuild") + listOutput("example.test/root/stego", "TestXstegoscaffold") +
+					listOutput("example.test/root/stego", "TestXstegofill")
 			},
 			"a failed Python test whose name has no ID": func(f map[string]string) {
 				f["tests-assure/python-tests.json"] = `{"format": 1, "tests": [{"test": "t.T.test_y", "name": "test_y", "result": "failed"}]}` + "\n"

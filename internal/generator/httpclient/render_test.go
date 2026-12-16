@@ -48,6 +48,8 @@ func testStreams(t *testing.T, options bool) {
 	}
 	// The module cache is filled once, before the time limit of the command starts.
 	localtest.RequireModules(t)
+	// The test binaries compile before the time limit of the run starts.
+	localtest.CompileTests(t, dir, localtest.GoEnv(), "-race", "-mod=readonly")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "test", "-v", "-race", "-count=1", "-mod=readonly", "-timeout=30s", "-run="+pattern, "./...")
@@ -179,6 +181,8 @@ func TestLeafSymbolicLink(t *testing.T){
 		}
 		// The module cache is filled once, before the time limit of the command starts.
 		localtest.RequireModules(t)
+		// The test binaries compile before the time limit of the run starts.
+		localtest.CompileTests(t, dir, localtest.GoEnv(), "-mod=readonly")
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "test", "-count=1", "-mod=readonly", "-timeout=30s", "./...")
@@ -219,6 +223,8 @@ func TestCacheResponse(t *testing.T){
 	}
 	// The module cache is filled once, before the time limit of the command starts.
 	localtest.RequireModules(t)
+	// The test binaries compile before the time limit of the run starts.
+	localtest.CompileTests(t, dir, localtest.GoEnv(), "-race", "-mod=readonly")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "test", "-race", "-count=1", "-mod=readonly", "-timeout=30s", "./...")

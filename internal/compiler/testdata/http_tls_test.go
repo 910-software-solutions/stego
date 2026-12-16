@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,7 +67,9 @@ func TestGeneratedHTTPTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }), ReadHeaderTimeout: time.Second}
+	// The server of the test has no deadline: under load, a deadline ends the handshake of the verified client
+	// before it completes. Each client below ends with a response or a refused handshake.
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(tls.NewListener(listener, config)) }()
 	defer func() { _ = server.Close(); <-done }()
@@ -102,14 +105,16 @@ func testTLSClients(t *testing.T, address string, roots *x509.CertPool) {
 		want bool
 	}{
 		{"verified", &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}, true},
-		{"unknown CA", &tls.Config{MinVersion: tls.VersionTLS13}, false},
+		// An empty pool and not the roots of the system: the CA is unknown all the same, and the client does not
+		// load and parse the roots of the host, which takes seconds on a loaded host.
+		{"unknown CA", &tls.Config{RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS13}, false},
 		{"wrong host", &tls.Config{RootCAs: roots, ServerName: "other.invalid", MinVersion: tls.VersionTLS13}, false},
 		{"TLS 1.2", &tls.Config{RootCAs: roots, MaxVersion: tls.VersionTLS12}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			transport := &http.Transport{TLSClientConfig: test.tls}
 			defer transport.CloseIdleConnections()
-			client := &http.Client{Transport: transport, Timeout: time.Second}
+			client := &http.Client{Transport: transport}
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://"+address, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -195,23 +200,24 @@ func testTLSConfig(t *testing.T) (*tls.Config, *x509.CertPool) {
 }
 
 // tlsMode is one way the emitted main serves: plaintext, or the listener wrapped by tls.NewListener with the
-// configuration of stegoHTTPTransport.
+// configuration of stegoHTTPTransport (config). The dials have no time bound: the server of the test answers each.
 type tlsMode struct {
-	name  string
-	wrap  func(net.Listener) net.Listener
-	dial  func(address string) (net.Conn, error)
-	https bool
-	roots *x509.CertPool
+	name   string
+	wrap   func(net.Listener) net.Listener
+	dial   func(address string) (net.Conn, error)
+	https  bool
+	roots  *x509.CertPool
+	config *tls.Config
 }
 
 func tlsModes(t *testing.T) []tlsMode {
 	config, roots := testTLSConfig(t)
-	plain := func(address string) (net.Conn, error) { return net.DialTimeout("tcp", address, time.Second) }
+	plain := func(address string) (net.Conn, error) { return net.Dial("tcp", address) }
 	return []tlsMode{
 		{name: "plaintext", wrap: func(l net.Listener) net.Listener { return l }, dial: plain},
-		{name: "TLS", wrap: func(l net.Listener) net.Listener { return tls.NewListener(l, config) }, https: true, roots: roots,
+		{name: "TLS", wrap: func(l net.Listener) net.Listener { return tls.NewListener(l, config) }, https: true, roots: roots, config: config,
 			dial: func(address string) (net.Conn, error) {
-				return tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", address, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})
+				return tls.Dial("tcp", address, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})
 			}},
 	}
 }
@@ -238,12 +244,29 @@ func TestGeneratedHTTPTLSLimits(t *testing.T) {
 			t.Fatalf("the emitted server has the deadlines %s %s %s %s and %d header bytes, want 5s 30s 30s 1m0s and 32768", emitted.ReadHeaderTimeout, emitted.ReadTimeout, emitted.WriteTimeout, emitted.IdleTimeout, emitted.MaxHeaderBytes)
 		}
 		want := map[string]limitOutcome{"headers": {status: http.StatusRequestHeaderFieldsTooLarge}, "body": {status: http.StatusRequestEntityTooLarge}, "slow-header": {closed: true}, "slow-body": {status: http.StatusRequestTimeout}, "silent": {closed: true}}
+		// The requests run at the same time, each with a server of its own: a run waits for the longest one and not
+		// for the sum of their deadlines.
+		kinds := []string{"headers", "body", "slow-header", "slow-body", "silent"}
 		outcomes := map[string]map[string]limitOutcome{}
-		for _, mode := range modes {
-			outcomes[mode.name] = map[string]limitOutcome{}
-			for _, kind := range []string{"headers", "body", "slow-header", "slow-body", "silent"} {
-				outcomes[mode.name][kind] = limitRequest(t, mode, kind)
+		var mu sync.Mutex
+		t.Run("requests", func(t *testing.T) {
+			for _, mode := range modes {
+				for _, kind := range kinds {
+					t.Run(mode.name+" "+kind, func(t *testing.T) {
+						t.Parallel()
+						outcome := limitRequest(t, mode, kind)
+						mu.Lock()
+						defer mu.Unlock()
+						if outcomes[mode.name] == nil {
+							outcomes[mode.name] = map[string]limitOutcome{}
+						}
+						outcomes[mode.name][kind] = outcome
+					})
+				}
 			}
+		})
+		if t.Failed() {
+			return
 		}
 		for kind, outcome := range want {
 			if outcomes["TLS"][kind] != outcomes["plaintext"][kind] {
@@ -263,7 +286,9 @@ func TestGeneratedHTTPTLSLimits(t *testing.T) {
 
 // limitRequest serves the emitted server with shortened deadlines on one mode, sends one request over the limit of
 // kind and returns what the client sees. The handler reads the body through http.MaxBytesReader, as a generated
-// handler does.
+// handler does. The server gets the connection when the client has written its request (requestListener): under
+// load, a TLS handshake or a write of the client can take longer than the shortened deadlines, and the server then
+// closes the connection of a client that was only slow.
 func limitRequest(t *testing.T, mode tlsMode, kind string) limitOutcome {
 	t.Helper()
 	listener := testListener(t)
@@ -281,31 +306,42 @@ func limitRequest(t *testing.T, mode tlsMode, kind string) limitOutcome {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	server.ReadHeaderTimeout = 300 * time.Millisecond
-	server.ReadTimeout = 500 * time.Millisecond
-	result := make(chan error, 1)
-	go func() { result <- stegoServeHTTP(ctx, mode.wrap(listener), server, time.Second) }()
+	// Each case shortens only the deadline that decides its outcome: a request over a size limit gets the deadlines of
+	// the emitted server, so that a server that is slow under load answers it before a deadline.
+	switch kind {
+	case "slow-header", "silent":
+		server.ReadHeaderTimeout = 300 * time.Millisecond
+	case "slow-body":
+		server.ReadTimeout = 500 * time.Millisecond
+	}
+	closed := closedSignal(server)
+	written := make(chan struct{})
+	served := net.Listener(&requestListener{Listener: listener, config: mode.config, written: written})
 	dial := mode.dial
 	if kind == "silent" {
 		// A client that opens the connection and sends nothing: no TLS handshake on the TLS listener, no request line
-		// on the plaintext one.
-		dial = func(address string) (net.Conn, error) { return net.DialTimeout("tcp", address, time.Second) }
+		// on the plaintext one. Only the deadline of the server acts here, so the server gets the connection at once.
+		served = mode.wrap(listener)
+		dial = func(address string) (net.Conn, error) { return net.Dial("tcp", address) }
 	}
+	result := make(chan error, 1)
+	go func() { result <- stegoServeHTTP(ctx, served, server, time.Second) }()
 	conn, err := dial(listener.Addr().String())
 	if err != nil {
 		t.Fatal(mode.name, err)
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	// The client has no deadline: the server must answer or close the connection, and a server that does neither is
+	// a run that does not end.
 	if kind == "silent" {
 		var outcome limitOutcome
 		if _, err := conn.Read(make([]byte, 1)); err == nil {
 			t.Fatalf("%s silent: the server sent data to a client that sent nothing", mode.name)
-		} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-			t.Fatalf("%s silent: the client deadline expired before the server closed the connection", mode.name)
 		} else {
 			outcome.closed = true
 		}
+		conn.Close()
+		<-closed
 		cancel()
 		if err := waitResult(t, result); err != nil {
 			t.Fatal(mode.name, err)
@@ -323,18 +359,20 @@ func limitRequest(t *testing.T, mode tlsMode, kind string) limitOutcome {
 	case "slow-body":
 		request = "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 100\r\n\r\na"
 	}
-	// The server may answer and close before it reads the whole request, so a failed write is not an outcome.
-	go func() { _, _ = io.WriteString(conn, request) }()
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatal(mode.name, kind, err)
+	}
+	close(written)
 	var outcome limitOutcome
 	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err == nil {
 		outcome.status = response.StatusCode
 		response.Body.Close()
-	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
-		t.Fatalf("%s %s: the client deadline expired before the server closed the connection", mode.name, kind)
 	} else {
 		outcome.closed = true
 	}
+	conn.Close()
+	<-closed
 	cancel()
 	if err := waitResult(t, result); err != nil {
 		t.Fatal(mode.name, err)
@@ -342,10 +380,23 @@ func limitRequest(t *testing.T, mode tlsMode, kind string) limitOutcome {
 	return outcome
 }
 
+// closeSignal closes closed when the server closes the listener.
+type closeSignal struct {
+	net.Listener
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (l *closeSignal) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.closed) })
+	return err
+}
+
 // drainRequest starts one request on the emitted server, starts the shutdown, checks that a new connection is
 // refused, then releases the handler and checks that the request completes and the shutdown returns after it.
 func drainRequest(t *testing.T, mode tlsMode) {
-	listener := testListener(t)
+	listener := &closeSignal{Listener: testListener(t), closed: make(chan struct{})}
 	address := listener.Addr().String()
 	entered, release := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -360,7 +411,7 @@ func drainRequest(t *testing.T, mode tlsMode) {
 		}
 	}))
 	result := make(chan error, 1)
-	go func() { result <- stegoServeHTTP(ctx, mode.wrap(listener), server, 2*time.Second) }()
+	go func() { result <- stegoServeHTTP(ctx, mode.wrap(listener), server, untilTestEnd(t)) }()
 	scheme := "http://"
 	transport := &http.Transport{}
 	if mode.https {
@@ -375,7 +426,7 @@ func drainRequest(t *testing.T, mode tlsMode) {
 	}
 	request := make(chan answer, 1)
 	go func() {
-		response, err := (&http.Client{Transport: transport, Timeout: 5 * time.Second}).Get(scheme + address)
+		response, err := (&http.Client{Transport: transport}).Get(scheme + address)
 		if err != nil {
 			request <- answer{err: err}
 			return
@@ -384,22 +435,12 @@ func drainRequest(t *testing.T, mode tlsMode) {
 		body, err := io.ReadAll(response.Body)
 		request <- answer{status: response.StatusCode, body: string(body), err: err}
 	}()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("handler did not start")
-	}
+	<-entered
 	cancel()
-	refused := false
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		conn, err := net.DialTimeout("tcp", address, time.Second)
-		if err != nil {
-			refused = true
-			break
-		}
+	// The shutdown closes the listener first; then a new connection is refused.
+	<-listener.closed
+	if conn, err := net.Dial("tcp", address); err == nil {
 		conn.Close()
-	}
-	if !refused {
 		t.Fatal("a new connection is accepted after the shutdown started")
 	}
 	select {

@@ -1,9 +1,8 @@
 // Package keycloakprovider generates the part of the keycloak-provider component that varies with the declaration:
-// client.go, whose New opens the provider of the runtime library's package registry/runtime/keycloak with the
-// platform of the service (the HTTPS client of its http-application component and the JWT verifier of its auth
-// component), and, for declared managed-client kinds, managed_clients.go with their identity and binding helpers. The
-// provider itself is the same for every declaration, so it is the runtime library's package (ST-SUP-RP19,
-// ST-STD-RUNTIME-R05).
+// for declared managed-client kinds, managed_clients.go with their identity and binding helpers. The provider and
+// the platform of a service (HTTPSPlatform: the HTTPS client and the JWT verifier of the runtime library) are the
+// same for every declaration, so they are the runtime library's package registry/runtime/keycloak (ST-SUP-RP19,
+// ST-STD-RUNTIME-R05); a fill opens the provider with keycloak.New.
 package keycloakprovider
 
 import (
@@ -61,15 +60,14 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// The HTTPS client is the runtime library's package httpclient; with a telemetry peer, it reports the client
-	// signals of each provider request, as the generated client of the http-application peer did.
+	// With no managed-client kind the component emits no file: a fill opens the runtime provider with
+	// keycloak.HTTPSPlatform, whose Trace takes the client signals of a service with otel-tracing.
 	data := struct {
-		Package, Auth string
-		Tracing       bool
-		Managed       []managedKind
-	}{path.Base(ctx.OutputNamespace), ctx.AuthPackage, ctx.PeerNamespaces["otel-tracing"] != "", kinds}
+		Package string
+		Managed []managedKind
+	}{path.Base(ctx.OutputNamespace), kinds}
 	var files []gen.File
-	names := []string{"client.go"}
+	var names []string
 	if len(kinds) != 0 {
 		names = append(names, "managed_clients.go")
 	}

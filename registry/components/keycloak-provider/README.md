@@ -3,17 +3,18 @@
 This component gives a service a client for one Keycloak server and realm. The
 client is the runtime library's package
 `github.com/910-software-solutions/stego/registry/runtime/keycloak`, at the version
-that the archetype pins. The component emits only `client.go`, whose `New(Options)`
-opens that client over the generated HTTP application client (verified TLS, request
-limits, cancellation, and telemetry) with the shared JWT verifier, and, for declared
+that the archetype pins. From version 2.0.0 the component emits only, for declared
 `managed_clients` kinds, `managed_clients.go` with their identity and binding helpers.
-It has no startup hook. The application constructs the client with the generated
-`New(Options)`, uses the types and operations of the runtime package, and closes the
-client when its owning service stops.
+It has no startup hook. The application constructs the client with `keycloak.New`
+of the runtime package and the platform of a service, `keycloak.HTTPSPlatform`: the
+HTTPS client of the runtime library (verified TLS, request limits, cancellation) and
+its JWT verifier; give `HTTPSPlatform.Trace` the `TraceClientHTTP` of
+`registry/runtime/tracing` for the client signals. It uses the types and operations of
+the runtime package, and closes the client when its owning service stops.
 
 The component provides typed client lifecycle, role, scope, and mapper operations,
-checked native and service-account enablement, and service-account token verification. It reuses the
-shared JWT verifier from `jwt-auth` or `rh-sso-auth`. The compiler requires that
+checked native and service-account enablement, and service-account token verification. It uses the
+JWT verifier of the runtime library, which `jwt-auth` and `rh-sso-auth` use too. The compiler requires that
 verifier and the generated HTTP application client. The application supplies its
 domain policy. See the
 acceptance gate (a retired record, in git history).

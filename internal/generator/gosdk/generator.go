@@ -17,7 +17,6 @@ import (
 	"text/template"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/httpclient"
 	"github.com/910-software-solutions/stego/internal/openapicontract"
 )
 
@@ -67,7 +66,9 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
 		tracing = gen.TracingRuntimePackage
 	}
-	data := struct{ Package, Wire, Transport, Tracing, Service string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/transport"), tracing, ctx.ServiceName}
+	// Transport is the HTTPS client of the runtime library (ST-SUP-RP20), which client.go opens with the policy of the
+	// SDK: the caller's Idempotency-Key only on a POST and a PATCH, and with otel-tracing the client signals.
+	data := struct{ Package, Wire, Transport, Tracing, Service string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), "github.com/910-software-solutions/stego/registry/runtime/httpclient", tracing, ctx.ServiceName}
 	tmpl, err := template.New("client").Parse(clientSource)
 	if err != nil {
 		return nil, nil, err
@@ -80,17 +81,14 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("format SDK: %w", err)
 	}
-	// The SDK runs inside someone else's program, so it keeps the established
-	// link behavior.
-	transport, err := httpclient.RenderSDK(path.Join(ctx.OutputNamespace, "internal/transport"), tracing)
-	if err != nil {
-		return nil, nil, err
-	}
+	// The bounded HTTPS transport is the runtime library's package registry/runtime/httpclient (ST-SUP-RP20,
+	// ST-STD-RUNTIME-R05), which client.go opens with the policy of the SDK; the SDK runs inside someone else's
+	// program, so it keeps the established link behavior.
 	apiCode, err := format.Source([]byte(root))
 	if err != nil {
 		return nil, nil, fmt.Errorf("format SDK API: %w", err)
 	}
-	files := []gen.File{{Path: path.Join(ctx.OutputNamespace, "api.go"), Content: apiCode}, {Path: path.Join(ctx.OutputNamespace, "client.go"), Content: code}, {Path: path.Join(ctx.OutputNamespace, "internal/wire/api.go"), Content: []byte(source)}, transport}
+	files := []gen.File{{Path: path.Join(ctx.OutputNamespace, "api.go"), Content: apiCode}, {Path: path.Join(ctx.OutputNamespace, "client.go"), Content: code}, {Path: path.Join(ctx.OutputNamespace, "internal/wire/api.go"), Content: []byte(source)}}
 	redaction, err := redactionFile(source)
 	if err != nil {
 		return nil, nil, err

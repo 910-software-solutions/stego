@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -88,7 +89,11 @@ func (w *blockedHTTPOutput) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 func TestHTTPDiagnosticQueueAndShutdownBounds(t *testing.T) {
-	t.Run("ST-SUP-RC10-OC30-T02 The emitted fallback logger drops beyond 256 queued events", testHTTPDiagnosticQueueAndShutdownBounds)
+	// The test runs in a bubble of testing/synctest: its clock moves only when every goroutine of the bubble waits,
+	// so the deadline of close and the bounds of the test are compared exactly, and a loaded host does not move them.
+	t.Run("ST-SUP-RC10-OC30-T02 The emitted fallback logger drops beyond 256 queued events", func(t *testing.T) {
+		synctest.Test(t, testHTTPDiagnosticQueueAndShutdownBounds)
+	})
 }
 
 func testHTTPDiagnosticQueueAndShutdownBounds(t *testing.T) {

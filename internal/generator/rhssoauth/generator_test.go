@@ -13,12 +13,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
 
@@ -29,8 +29,8 @@ func TestGenerateSharedRuntime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(files) != 7 {
-			t.Fatalf("got %d files", len(files))
+		if len(files) != 2 {
+			t.Fatalf("got %d files, want middleware.go and sso.go", len(files))
 		}
 		if !wiring.ConstructorReturnsError[0] || wiring.ConstructorDeferCalls[0] != "Stop()" || wiring.MiddlewareWrapExpr != "%s.Build()(%s)" {
 			t.Fatal("startup errors or shutdown are not wired")
@@ -38,8 +38,8 @@ func TestGenerateSharedRuntime(t *testing.T) {
 		if resources := wiring.ConstructorResources[0]; len(resources) != 1 || resources[0] != gen.ServiceContext {
 			t.Fatal("SSO startup does not use the service context")
 		}
-		if len(wiring.GoModRequires) != 1 || wiring.GoModRequires["github.com/golang-jwt/jwt/v5"] == "" {
-			t.Fatal("SSO does not use the common JWT dependency")
+		if len(wiring.GoModRequires) != 0 {
+			t.Fatal("SSO requires a module of its own beside the runtime library")
 		}
 		source := map[string]string{}
 		for _, f := range files {
@@ -125,38 +125,35 @@ func TestRuntimeAuth(t *testing.T) {
 	})
 }
 
-// ssoOwnFiles gives the Go files that rh-sso-auth emits beside the shared runtime of jwt-auth, which holds the one
-// signature verifier, the one key source and its HTTP client, by path, with the whole set of emitted files.
+// runtimeFolder is the folder of the JWT runtime of the runtime library, which holds the SSO handler since the move
+// of the code that rh-sso-auth emitted (ST-SUP-RP28, 01a27760-0b69).
+const runtimeFolder = "../../../registry/runtime/jwtauth"
+
+// ssoOwnFiles gives the Go files of the SSO handler, sso.go and context.go of the JWT runtime, beside the rest of that
+// package, which holds the one signature verifier, the one key source and its HTTP client, by path, with the whole set
+// of the files of the package. The tracing argument is kept for the two variants of the rules: the runtime has one.
 func ssoOwnFiles(t *testing.T, tracing bool) (map[string]string, map[string]string) {
 	t.Helper()
-	ctx := gen.Context{OutputNamespace: "internal/auth", ServiceName: "test-api", BasePath: "/api/v1", ErrorTypeBase: "https://errors.example/",
-		ComponentConfig: map[string]any{"issuer": "https://issuer.example", "audience": "test", "jwk_cert_file": "/etc/jwks.json"}}
-	if tracing {
-		ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces = "example.com/sso", "out", map[string]string{"otel-tracing": "tracing"}
-	}
-	files, _, err := new(Generator).Generate(ctx)
+	names, err := filepath.Glob(filepath.Join(runtimeFolder, "*.go"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	shared := ctx
-	shared.ServiceName = "test"
-	common, _, err := new(jwtauth.Generator).Generate(shared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime := map[string]bool{}
-	for _, f := range common {
-		runtime[f.Path] = true
 	}
 	own, all := map[string]string{}, map[string]string{}
-	for _, f := range files {
-		all[f.Path] = string(f.Content)
-		if !runtime[f.Path] {
-			own[f.Path] = string(f.Content)
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all[filepath.Base(name)] = string(data)
+		if base := filepath.Base(name); base == "sso.go" || base == "context.go" {
+			own[base] = string(data)
 		}
 	}
-	if len(own) == 0 {
-		t.Fatal("rh-sso-auth emits no file of its own")
+	if len(own) != 2 {
+		t.Fatalf("the JWT runtime holds %d of sso.go and context.go", len(own))
 	}
 	return own, all
 }
@@ -185,9 +182,9 @@ func ssoPackage(t *testing.T, tracing bool) (map[string]*ast.File, *gotypes.Info
 	}
 	info := &gotypes.Info{Uses: map[*ast.Ident]gotypes.Object{}, Defs: map[*ast.Ident]gotypes.Object{}, Selections: map[*ast.SelectorExpr]*gotypes.Selection{}, Types: map[ast.Expr]gotypes.TypeAndValue{}}
 	config := gotypes.Config{Importer: localImporter(t, fset)}
-	pkg, err := config.Check("example.com/sso/out/internal/auth", fset, files, info)
+	pkg, err := config.Check("github.com/910-software-solutions/stego/registry/runtime/jwtauth", fset, files, info)
 	if err != nil {
-		t.Fatalf("the emitted auth package does not type-check: %v", err)
+		t.Fatalf("the JWT runtime does not type-check: %v", err)
 	}
 	return mine, info, pkg
 }
@@ -259,15 +256,18 @@ func localImporter(t *testing.T, fset *token.FileSet) gotypes.Importer {
 	})
 }
 
-// jwtVersion gives the version of github.com/golang-jwt/jwt/v5 that the shared runtime of jwt-auth requires.
+// jwtVersion gives the version of github.com/golang-jwt/jwt/v5 that the runtime library requires.
 func jwtVersion(t *testing.T) string {
 	t.Helper()
-	_, wiring, err := new(jwtauth.Generator).Generate(gen.Context{OutputNamespace: "internal/auth", ServiceName: "test", BasePath: "/api/v1", ErrorTypeBase: "https://errors.example/",
-		ComponentConfig: map[string]any{"issuer": "https://issuer.example", "audience": "test", "jwk_cert_file": "/etc/jwks.json"}})
-	if err != nil || wiring.GoModRequires["github.com/golang-jwt/jwt/v5"] == "" {
-		t.Fatalf("jwt-auth names no version of github.com/golang-jwt/jwt/v5: %v", err)
+	data, err := os.ReadFile(filepath.Join(runtimeFolder, "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return wiring.GoModRequires["github.com/golang-jwt/jwt/v5"]
+	match := regexp.MustCompile(`(?m)^\s*github\.com/golang-jwt/jwt/v5 (v\S+)$`).FindSubmatch(data)
+	if match == nil {
+		t.Fatal("the runtime library names no version of github.com/golang-jwt/jwt/v5")
+	}
+	return string(match[1])
 }
 
 // tracingPath is the import path of the tracing package in the variant with the otel-tracing peer: the telemetry
@@ -284,15 +284,16 @@ func (f importerFunc) Import(importPath string) (*gotypes.Package, error) { retu
 // ssoValues are the types of the shared runtime that the SSO files may build and read: the configuration they give
 // the one verifier, and the identity it gives back. Every other type of the shared runtime, such as JWKSVerifier or
 // Verifier, may not be built, converted to, embedded or read.
-var ssoValues = map[string]bool{"JWKSConfig": true, "Config": true, "Identity": true}
+var ssoValues = map[string]bool{"JWKSConfig": true, "Config": true, "Identity": true, "answer": true, "KeyTrace": true}
 
 // ssoAllowed are the objects of the shared runtime and of jwt that the SSO files may use, by package and name: the
 // one verifier with its configuration and identity, the helpers that read settings and write a denial, and the
 // decode of the claims of a token that the verifier checked. A method is named by its receiver type and its name.
 var ssoAllowed = map[string]bool{
-	"auth.NewJWKSVerifier": true, "auth.JWKSConfig": true, "auth.JWKSVerifier": true, "auth.Config": true, "auth.Identity": true,
-	"auth.identityKey": true, "auth.declaredValue": true, "auth.envOrDefault": true, "auth.extractToken": true, "auth.writeAuthError": true,
-	"auth.JWKSVerifier.Verify": true, "auth.JWKSVerifier.Stop": true,
+	"jwtauth.NewJWKSVerifier": true, "jwtauth.JWKSConfig": true, "jwtauth.JWKSVerifier": true, "jwtauth.Config": true, "jwtauth.Identity": true,
+	"jwtauth.identityKey": true, "jwtauth.declaredValue": true, "jwtauth.envOrDefault": true, "jwtauth.KeyTrace": true, "jwtauth.answer": true,
+	"jwtauth.newAnswer": true, "jwtauth.answer.extractToken": true, "jwtauth.answer.writeAuthError": true,
+	"jwtauth.JWKSVerifier.Verify": true, "jwtauth.JWKSVerifier.Stop": true,
 	"jwt.MapClaims": true, "jwt.Token": true, "jwt.NewParser": true, "jwt.Parser.ParseUnverified": true,
 }
 
@@ -309,7 +310,7 @@ func ssoImports(tracing bool) map[string]bool {
 // ssoTypes are the only types that the SSO files may declare, by name and by the kind of their underlying type: the
 // handler, the context key and the payload. A type of the SSO files that holds a type of the shared runtime is
 // checked apart (holdsShared).
-var ssoTypes = map[string]string{"JWTHandler": "struct", "ctxKey": "basic", "Payload": "struct"}
+var ssoTypes = map[string]string{"JWTHandler": "struct", "SSOConfig": "struct", "ctxKey": "basic", "Payload": "struct"}
 
 // ssoAssertions are the only types that a type assertion of the SSO files may name; an assertion to an interface
 // reaches methods that the files may not name.
@@ -718,18 +719,15 @@ func verifierFlow(name string, file *ast.File, info *gotypes.Info, pkg *gotypes.
 // otel-tracing peer), its methods Build and Stop, and the helpers of context.go. A method is named by its receiver
 // type. Another declaration could hold a second verifier, such as a handler made per request.
 func ssoFunctions(tracing bool) map[string]bool {
-	functions := map[string]bool{"sso.go NewJWTHandler": true, "sso.go NewJWTHandlerWithContext": true, "sso.go JWTHandler.Build": true, "sso.go JWTHandler.Stop": true,
+	functions := map[string]bool{"sso.go NewJWTHandler": true, "sso.go exactPaths": true, "sso.go JWTHandler.Build": true, "sso.go JWTHandler.Stop": true,
 		"context.go GetAuthPayload": true, "context.go GetAuthPayloadFromContext": true, "context.go GetUsernameFromContext": true,
 		"context.go SetUsernameContext": true, "context.go TokenFromContext": true, "context.go claimString": true, "context.go extractPayload": true}
-	if tracing {
-		functions["sso.go NewJWTHandlerWithTelemetry"] = true
-	}
 	return functions
 }
 
 // declarationFaults holds the SSO files to ssoFunctions, and holds each call of a constructor of the handler: the
-// one call of NewJWTHandlerWithContext is the return expression of NewJWTHandler and of NewJWTHandlerWithTelemetry,
-// and no other call of a NewJWTHandler function is in the SSO files. So the files make one verifier, at start, and
+// SSO files of the runtime call no NewJWTHandler function (a wrapper's return of NewJWTHandlerWithContext, as the emitted
+// template had, would be the one call allowed). So the files make one verifier, at start, and
 // never a second one at run time, per request, on a reload or in a loop.
 func declarationFaults(name string, file *ast.File, info *gotypes.Info, pkg *gotypes.Package, tracing bool) []string {
 	var faults []string
@@ -815,7 +813,7 @@ func isConstructor(function *ast.FuncDecl) bool {
 }
 
 // runFaults holds the constructors to run their statements once: no label, goto, for or range in their bodies. The
-// one call of NewJWKSVerifier is a direct statement of the body of NewJWTHandlerWithContext, x, err :=
+// one call of NewJWKSVerifier is a direct statement of the body of NewJWTHandler, x, err :=
 // NewJWKSVerifier(...), never in a function literal, a loop, a branch or a labeled statement. A count of call sites
 // is not a count of runs; these rules make the two the same.
 func runFaults(name string, function *ast.FuncDecl) []string {
@@ -858,7 +856,7 @@ func runFaults(name string, function *ast.FuncDecl) []string {
 		return true
 	})
 	want := 0
-	if function.Name.Name == "NewJWTHandlerWithContext" {
+	if function.Name.Name == "NewJWTHandler" {
 		want = 1
 	}
 	if direct != want || total != want {
@@ -936,7 +934,7 @@ func isVerify(call *ast.CallExpr, info *gotypes.Info, pkg *gotypes.Package) bool
 		return false
 	}
 	selection, ok := info.Selections[selector]
-	if !ok || selection.Kind() != gotypes.MethodVal || selection.Obj().Pkg() != pkg || objectName(selection.Obj()) != "auth.JWKSVerifier.Verify" {
+	if !ok || selection.Kind() != gotypes.MethodVal || selection.Obj().Pkg() != pkg || objectName(selection.Obj()) != "jwtauth.JWKSVerifier.Verify" {
 		return false
 	}
 	field, ok := selector.X.(*ast.SelectorExpr)
@@ -1011,6 +1009,92 @@ func unverifiedParses(name string, block *ast.BlockStmt, info *gotypes.Info, pkg
 	return faults
 }
 
+// emittedSSOFaults judges the sso.go that rh-sso-auth emits, in both variants of its template: it imports only
+// context, errors, the JWT runtime and, with the otel-tracing peer, the telemetry runtime; it declares only the package
+// variable sso and the constructors NewJWTHandler, NewJWTHandlerWithContext and, with the peer,
+// NewJWTHandlerWithTelemetry; it starts no goroutine and has no function literal; and its one call of the runtime's
+// NewJWTHandler is in NewJWTHandlerWithContext. So the emitted code makes no verifier, client or task of its own.
+func emittedSSOFaults(t *testing.T, tracing bool) []string {
+	t.Helper()
+	ctx := gen.Context{OutputNamespace: "internal/auth", ServiceName: "test-api", BasePath: "/api/v1", ErrorTypeBase: "https://errors.example/",
+		ComponentConfig: map[string]any{"issuer": "https://issuer.example", "audience": "test", "jwk_cert_file": "/etc/jwks.json"}}
+	if tracing {
+		ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces = "example.com/sso", "out", map[string]string{"otel-tracing": "tracing"}
+	}
+	files, _, err := new(Generator).Generate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source []byte
+	for _, f := range files {
+		if f.Path == "internal/auth/sso.go" {
+			source = f.Content
+		}
+	}
+	file, err := goparser.ParseFile(token.NewFileSet(), "sso.go", source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var faults []string
+	imports := map[string]bool{"context": true, "errors": true, "github.com/910-software-solutions/stego/registry/runtime/jwtauth": true}
+	if tracing {
+		imports[tracingPath] = true
+	}
+	for _, spec := range file.Imports {
+		importPath, _ := strconv.Unquote(spec.Path.Value)
+		if !imports[importPath] || spec.Name != nil && (spec.Name.Name == "." || spec.Name.Name == "_") {
+			faults = append(faults, "imports "+importPath)
+		}
+	}
+	functions := map[string]bool{"NewJWTHandler": true, "NewJWTHandlerWithContext": true, "NewJWTHandlerWithTelemetry": tracing}
+	calls := 0
+	for _, declaration := range file.Decls {
+		switch d := declaration.(type) {
+		case *ast.FuncDecl:
+			if d.Recv != nil || !functions[d.Name.Name] {
+				faults = append(faults, "declares "+d.Name.Name)
+			}
+			ast.Inspect(d, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok {
+					if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "NewJWTHandler" {
+						if x, ok := selector.X.(*ast.Ident); ok && x.Name == "jwtauth" && d.Name.Name == "NewJWTHandlerWithContext" {
+							calls++
+						} else {
+							faults = append(faults, "calls NewJWTHandler of another package or in "+d.Name.Name)
+						}
+					}
+				}
+				return true
+			})
+		case *ast.GenDecl:
+			if d.Tok == token.VAR {
+				for _, spec := range d.Specs {
+					for _, name := range spec.(*ast.ValueSpec).Names {
+						if name.Name != "sso" {
+							faults = append(faults, "declares the variable "+name.Name)
+						}
+					}
+				}
+			} else if d.Tok != token.IMPORT {
+				faults = append(faults, "declares a "+d.Tok.String())
+			}
+		}
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch node.(type) {
+		case *ast.GoStmt:
+			faults = append(faults, "starts a goroutine")
+		case *ast.FuncLit:
+			faults = append(faults, "holds a function literal")
+		}
+		return true
+	})
+	if calls != 1 {
+		faults = append(faults, fmt.Sprintf("calls the runtime's NewJWTHandler %d times, want once in NewJWTHandlerWithContext", calls))
+	}
+	return faults
+}
+
 func TestSSOUsesTheSharedVerifier(t *testing.T) {
 	// Each test runs for both variants of the template: with and without the otel-tracing peer.
 	t.Run("ST-SUP-RC21-OC11-T01 The SSO code creates no second signature verifier", func(t *testing.T) {
@@ -1027,6 +1111,9 @@ func TestSSOUsesTheSharedVerifier(t *testing.T) {
 			}
 			if faults, client := ssoFaults(files, info, pkg, tracing); len(faults) > 0 || len(client) > 0 {
 				t.Fatalf("tracing %v: the SSO files verify a token apart from the common verifier: %v, or import a package that could: %v", tracing, faults, client)
+			}
+			if faults := emittedSSOFaults(t, tracing); len(faults) > 0 {
+				t.Fatalf("tracing %v: the emitted sso.go does more than give the declaration to the one runtime handler: %v", tracing, faults)
 			}
 		}
 	})

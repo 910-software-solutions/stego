@@ -84,6 +84,7 @@ var (
 		"grpc/transport":     {"grpc-application", "grpc-processes"},
 		"grpc/process":       {"grpc-processes"},
 		"cli":                {"cli-application"},
+		"jwtauth":            {"jwt-auth", "rh-sso-auth"},
 	}
 	// clientRuntime are the runtime packages that only a client program imports, by their path in the runtime module:
 	// the command line runtime, which only the emitted main program of cli-application runs (ST-SUP-RP26). A read of a

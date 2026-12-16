@@ -90,7 +90,11 @@ func TestScanStopsOnFailureAndCancellation(t *testing.T) {
 			defer cancel()
 			calls, emitted := 0, 0
 			options := genScanOptions()
-			options.PageTimeout = time.Millisecond
+			// Only the deadline case needs a page timeout that ends: in the others a 1 ms timeout could end the page
+			// before the source returns under load, and the scan would give context.DeadlineExceeded.
+			if stage == "deadline" {
+				options.PageTimeout = time.Millisecond
+			}
 			err := Scan(ctx, func(operation context.Context, _ string, _ int) (CursorPage[int], error) {
 				calls++
 				if stage == "source" {

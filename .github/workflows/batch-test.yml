@@ -167,7 +167,8 @@ jobs:
           case "${LANE%% *}" in
             go-test-stego-build | go-test-stego-image) part=stego-build ;;
             go-test-stego-scaffold | go-test-stego-docs) part=stego-scaffold ;;
-            go-test-stego-fill | go-test-stego) part=stego ;;
+            go-test-stego-fill) part=stego-fill ;;
+            go-test-stego) part=stego ;;
             go-test-compiler-runtime | go-test-compiler-example) part=compiler-runtime ;;
             go-test-compiler) part=compiler ;;
             go-test-generators | go-test-generators-b) part=generators ;;

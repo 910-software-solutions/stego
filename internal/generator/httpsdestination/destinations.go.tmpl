@@ -1,7 +1,7 @@
 // Package {{.Package}} holds the partner destinations of the service, which the https-destination component emits
 // (ST-SUP-RC36). Each destination is an outbox destination: the outbox worker sends each message of it once per
 // attempt through Register's handler, and asks its status lookup after an unknown outcome when it declares one. A
-// handler decides only from the status code, reads at most MaxPartnerResponseBytes of an answer and keeps none of it,
+// handler decides only from the status code, reads at most httpclient.MaxPartnerResponseBytes of an answer and keeps none of it,
 // and reads its credential file again on each request.
 package {{.Package}}
 
@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 )
@@ -103,11 +104,14 @@ func Register(worker *outbox.Worker, targets Targets) error {
 		if _, err := d.credential(); err != nil {
 			return fmt.Errorf("partner: the destination %s does not start: the setting %s names no private credential file of at most 8 KiB with a bearer token", d.name, d.setting)
 		}
-		options := Options{BaseURL: d.origin, Timeout: d.timeout}
+		// The partner client is the HTTPS client of the runtime library with the answer rules of a partner (ST-SUP-RP20,
+		// ST-SUP-RC36-OC03 to OC05), which sends the Idempotency-Key header on each method, as the status lookup is a GET
+		// with the key (ST-SUP-RC36-OC09).
+		options := httpclient.Options{BaseURL: d.origin, Timeout: d.timeout, IdempotencyKey: httpclient.KeyAllowed, Partner: true}
 		if t, ok := targets[d.name]; ok {
 			options.BaseURL, options.CAFile = t.Origin, t.CAFile
 		}
-		client, err := New(options)
+		client, err := httpclient.New(options)
 		if err != nil {
 			return fmt.Errorf("partner: the destination %s: %w", d.name, err)
 		}
@@ -146,8 +150,10 @@ func (d destination) credentialFrom(lookup func(string) string) (string, error) 
 	if name == "" {
 		return "", errCredential
 	}
-	data, err := readFile(name, maxCredentialBytes, true)
-	if err != nil {
+	// ReadPrivateFile of the runtime client refuses a file that is not regular, that has execute, group-write or
+	// other access, that is empty or that holds more than 16 KiB; the bound of a credential is 8 KiB.
+	data, err := httpclient.ReadPrivateFile(name)
+	if err != nil || len(data) > maxCredentialBytes {
 		return "", errCredential
 	}
 	token := strings.TrimSpace(string(data))
@@ -160,7 +166,7 @@ func (d destination) credentialFrom(lookup func(string) string) (string, error) 
 // handler sends the messages of one destination.
 type handler struct {
 	destination
-	client *Client
+	client *httpclient.Client
 }
 
 // deliver sends one message: one request with the method of the destination, the body the payload as canonical JSON
@@ -184,13 +190,13 @@ func (h *handler) deliver(ctx context.Context, _ *sql.Tx, m outbox.Delivery) err
 	response, err := h.client.Do(ctx, h.method, h.path, header, body)
 	switch {
 	case err == nil:
-	case errors.Is(err, ErrNotSent):
+	case errors.Is(err, httpclient.ErrNotSent):
 		// No connection, so no byte of the request reached the partner (ST-SUP-RC36-OC04).
 		return outbox.NotSent(errNotSent)
-	case errors.Is(err, ErrUntrusted):
+	case errors.Is(err, httpclient.ErrUntrusted):
 		// The TLS handshake refused the partner, so it got no request (ST-SUP-RC36-OC03).
 		return outbox.TransientRefusal(errUntrusted)
-	case errors.Is(err, ErrRedirect):
+	case errors.Is(err, httpclient.ErrRedirect):
 		return outbox.PermanentRefusal(errRedirect)
 	default:
 		// A timeout or a lost connection after the request had a connection: the outcome is unknown
@@ -245,7 +251,7 @@ func (h *handler) lookup(ctx context.Context, request outbox.LookupRequest) (out
 // status reads a lookup answer: acted only for a 200 answer of type application/json, at most 4 KiB, that is the
 // object {"idempotency_key": key, "state": "acted"}, not acted only for the same object with the state not_acted,
 // and unknown for every other answer (ST-SUP-RC36-OC02).
-func status(response Response, key string) outbox.LookupStatus {
+func status(response httpclient.Response, key string) outbox.LookupStatus {
 	if response.StatusCode != http.StatusOK || len(response.Body) > maxLookupBytes {
 		return outbox.StatusUnknown
 	}
