@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vendored from 910-software-solutions/runner tooling/guest/build-guest.sh (runner PR #41); keep in step.
+# Vendored from 910-software-solutions/runner tooling/guest/build-guest.sh (runner v0.4.0); keep in step.
 # Build a repo's microVM guest image (the runner's `docker` capability): its pinned CI image plus a Docker daemon,
 # with every image its docker checks run preloaded, so nothing is pulled from a rate-limited registry in the guest.
 #
@@ -20,7 +20,7 @@ PG=docker.io/pgvector/pgvector@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814
 w=$(mktemp -d); trap 'rm -rf "$w"; docker rm -f guest-build-dind >/dev/null 2>&1 || true' EXIT
 mkdir -p "$w/images"
 # A throwaway dockerd with the containerd image store: pull by digest, save by digest.
-docker run -d --privileged --name guest-build-dind docker:27.3.1-dind --feature containerd-snapshotter=true >/dev/null
+docker run -d --privileged --name guest-build-dind docker:27.3.1-dind@sha256:6ca9a6811085e2cf769cbac04bc47daf66629102990391caab7cf37426e939da --feature containerd-snapshotter=true >/dev/null
 for i in $(seq 1 60); do docker exec guest-build-dind docker info >/dev/null 2>&1 && break; sleep 1; done
 n=0
 { grep -Ev '^\s*(#|$)' "$list" || true; echo "$PG"; } | sort -u | while read -r ref; do
