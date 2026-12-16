@@ -39,7 +39,7 @@ const RuntimeModule = "github.com/910-software-solutions/stego/registry/runtime"
 // schema. The version of each that the go.mod of the project selects, with its go.sum hash, is a part.
 var runtimeDependencies = []string{
 	"github.com/authzed/authzed-go", "github.com/authzed/spicedb", "github.com/coreos/go-oidc/v3", "github.com/felixge/httpsnoop",
-	"github.com/google/uuid", "github.com/jackc/pgx/v5", "github.com/twmb/franz-go",
+	"github.com/golang-jwt/jwt/v5", "github.com/google/uuid", "github.com/jackc/pgx/v5", "github.com/twmb/franz-go",
 	"github.com/twmb/franz-go/pkg/kfake", "github.com/twmb/franz-go/pkg/kmsg", "go.opentelemetry.io/otel",
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc",
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc",
@@ -164,6 +164,13 @@ var partsClassifiedFor = map[string]string{
 	// WorkerParts are those of v0.251.0.
 	// v0.252.0 and v0.253.0 are not released: branches of work items pinned them with other content.
 	"v0.254.0": "h1:26p/3UhbJwDQCDks/9s4JPrYRpHTsNXDdh3pxorj/Sw=",
+	// v0.255.0 is v0.254.0 with the new package jwtauth (STEGO R05 move 01a27760-0b69, the JWT authentication that
+	// jwt-auth and rh-sso-auth emitted) and its new direct requirement github.com/golang-jwt/jwt/v5, and with
+	// Options.Partner, ErrNotSent, ErrRedirect and MaxPartnerResponseBytes added to httpclient, and HTTPSPlatform added
+	// to keycloak (apidiff: compatible, additions only). Neither the package service nor the migration job imports
+	// jwtauth, httpclient or keycloak, so Parts and WorkerParts are those of v0.254.0. v0.253.0, the same change on
+	// the branch of that work item before main took v0.254.0, is not released.
+	"v0.255.0": "h1:5QYkuXun498sIBtRaqpsTDJ8JcGkCMxbVsP3S9RcoDk=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

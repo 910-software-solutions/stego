@@ -1,4 +1,4 @@
-package auth
+package jwtauth
 
 import (
 	"bytes"
@@ -44,7 +44,7 @@ func TestKeySourceTelemetry(t *testing.T) {
 			ctx := runtime.Context(context.Background())
 			key := keyForTest(t)
 			document := keyDocument(t, "private-key-id", key)
-			config := JWKSConfig{Trust: Config{Issuer: "https://issuer.example", Audience: "example-api"}}
+			config := JWKSConfig{Trust: Config{Issuer: "https://issuer.example", Audience: "example-api"}, Trace: tracing.TraceAuthKeyRefresh}
 			var setDocument func([]byte)
 			if source == "file" {
 				config.File = filepath.Join(t.TempDir(), "private-key-path.json")

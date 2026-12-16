@@ -17,11 +17,11 @@ import (
 	"time"
 
 	transport "github.com/910-software-solutions/stego/registry/runtime/httpclient"
-	jwtauth "example.com/provider/out/auth"
+	"github.com/910-software-solutions/stego/registry/runtime/jwtauth"
 )
 
 // testPlatform is the Platform of the generated module of the test: the HTTPS client of the runtime library, with
-// the client signals of the telemetry copy when the test has telemetry (testTrace), and the generated JWT verifier,
+// the client signals of the telemetry copy when the test has telemetry (testTrace), and the JWT verifier of the runtime library,
 // as the client.go that keycloak-provider emits gives them to New.
 type testPlatform struct{}
 

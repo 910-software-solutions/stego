@@ -13,7 +13,12 @@ kind: component
 name: jwt-auth
 # Version 2.10.0: with otel-tracing, the key refresh telemetry imports the telemetry runtime of the runtime library,
 # registry/runtime/tracing, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-version: 2.10.0
+# Version 3.0.0: the verifier, the middleware, the key set, the key source and the grant policy are the runtime
+# library's package registry/runtime/jwtauth (ST-SUP-RP28, ST-STD-RUNTIME-R05). The component emits only
+# middleware.go: what the declaration states, as a jwtauth.Declaration, and NewAuthMiddleware and
+# NewVerifierFromEnvironment. Every default and refusal stays; a fill that names a type of internal/auth, such as
+# Identity, Verifier or GrantPolicy, imports the runtime package (docs/upgrade.md).
+version: 3.0.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).

@@ -20,12 +20,13 @@ func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 
 func TestGeneratedSSOTrustPolicy(t *testing.T) {
 	// Each subtest runs, in the module of the generated handler, the test of the record its name carries.
-	t.Run("ST-SUP-RC21-OC01-T01 the generated handler verifies the token before it maps a claim", func(t *testing.T) { testGeneratedSSOTrustPolicy(t, false) })
+	t.Run("ST-SUP-RC21-OC09-T05 the generated package gives the runtime SSO handler what the declaration states", func(t *testing.T) { testGeneratedSSOTrustPolicy(t, false) })
 	t.Run("ST-SUP-RC21-OC13-T01 with the telemetry peer the generated handler leaves the process runtime open", func(t *testing.T) { testGeneratedSSOTrustPolicy(t, true) })
 }
 func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 	project := t.TempDir()
-	settings := gen.Context{OutputNamespace: "auth", ModuleName: "example.com/sso-test"}
+	settings := gen.Context{OutputNamespace: "auth", ModuleName: "example.com/sso-test", ServiceName: "orders-service", ErrorTypeBase: "https://errors.example/",
+		ComponentConfig: map[string]any{"issuer": "https://issuer.example/realm", "audience": "service"}}
 	if telemetry {
 		settings.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
 	}
@@ -39,6 +40,9 @@ func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 			t.Fatal(err)
 		}
 		files = append(files, peerFiles...)
+		if wiring.GoModRequires == nil {
+			wiring.GoModRequires = map[string]string{}
+		}
 		for name, version := range peerWiring.GoModRequires {
 			wiring.GoModRequires[name] = version
 		}
@@ -64,7 +68,7 @@ func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 	if err := os.WriteFile(filepath.Join(project, "auth/trust_test.go"), tests, 0600); err != nil {
 		t.Fatal(err)
 	}
-	module := "module example.com/sso-test\ngo 1.26.12\n"
+	module := "module example.com/sso-test\ngo 1.26.12\nrequire github.com/golang-jwt/jwt/v5 v5.3.1\n"
 	names := make([]string, 0, len(wiring.GoModRequires))
 	for name := range wiring.GoModRequires {
 		names = append(names, name)
@@ -73,11 +77,9 @@ func testGeneratedSSOTrustPolicy(t *testing.T, telemetry bool) {
 	for _, name := range names {
 		module += fmt.Sprintf("require %s %s\n", name, wiring.GoModRequires[name])
 	}
-	if telemetry {
-		// The startup telemetry and the emitted constructor import the telemetry runtime of this checkout's runtime
-		// library.
-		module += localtest.RuntimeRequirement(t)
-	}
+	// The emitted package imports the JWT runtime, and with the telemetry peer the telemetry runtime, of this
+	// checkout's runtime library.
+	module += localtest.RuntimeRequirement(t)
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module), 0600); err != nil {
 		t.Fatal(err)
 	}

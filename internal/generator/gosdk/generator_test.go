@@ -280,10 +280,8 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 		fmt.Fprintf(&mod, "%s %s\n", name, requires[name])
 	}
 	mod.WriteString(")\n")
-	if traced {
-		// The SDK and the emitted constructor import the telemetry runtime of this checkout's runtime library.
-		mod.WriteString(localtest.RuntimeRequirement(t))
-	}
+	// The SDK imports the HTTPS client, and with telemetry the telemetry runtime, of this checkout's runtime library.
+	mod.WriteString(localtest.RuntimeRequirement(t))
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod.String()), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -529,10 +527,20 @@ func TestServiceDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The transport is the HTTPS client of the runtime library: the SDK opens it with the key policy that lets a
+		// POST and a PATCH send the header, and the SDK emits no transport of its own.
+		opened := false
 		for _, f := range files {
-			if strings.HasSuffix(f.Path, "internal/transport/client.go") && strings.Contains(string(f.Bytes()), `"idempotency-key",`) {
-				t.Errorf("the transport of the SDK refuses the Idempotency-Key header that its caller gives")
+			if strings.Contains(f.Path, "internal/transport/") {
+				t.Errorf("the SDK emits its own transport %s", f.Path)
 			}
+			if strings.HasSuffix(f.Path, "sdk/client.go") && strings.Contains(string(f.Bytes()), "IdempotencyKey: transport.KeyWritesOnly") &&
+				strings.Contains(string(f.Bytes()), `transport "github.com/910-software-solutions/stego/registry/runtime/httpclient"`) {
+				opened = true
+			}
+		}
+		if !opened {
+			t.Errorf("the SDK client does not open the runtime HTTPS client with the policy that sends the caller's Idempotency-Key on a write")
 		}
 	})
 }
@@ -660,6 +668,8 @@ func TestPrintedSecretMember(t *testing.T) {
 			fmt.Fprintf(&mod, "%s %s\n", name, wiring.GoModRequires[name])
 		}
 		mod.WriteString(")\n")
+		// The SDK imports the HTTPS client of this checkout's runtime library.
+		mod.WriteString(localtest.RuntimeRequirement(t))
 		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod.String()), 0644); err != nil {
 			t.Fatal(err)
 		}

@@ -227,7 +227,7 @@ func TestPartnerDestinations(t *testing.T) {
 		for _, f := range files {
 			paths = append(paths, f.Path)
 		}
-		if got := strings.Join(paths, ","); got != "internal/partners/destinations.go,internal/partners/partnertest/partnertest.go,internal/partners/client.go" {
+		if got := strings.Join(paths, ","); got != "internal/partners/destinations.go,internal/partners/partnertest/partnertest.go" {
 			t.Fatalf("the component emits %s", got)
 		}
 		s.run(t, "ST-SUP-RC36-OC08-T01")

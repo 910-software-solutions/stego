@@ -55,7 +55,7 @@ func NewClient(options Options)(*Client,error){
  for _,r:=range options.Token{if !((r>='a'&&r<='z')||(r>='A'&&r<='Z')||(r>='0'&&r<='9')||strings.ContainsRune("-._~+/=",r)){return nil,errors.New("invalid SDK bearer token")}}
  base,err:=url.Parse(options.BaseURL)
  if err!=nil{return nil,errors.New("invalid SDK base URL")}
- shared,err:=transport.New(transport.Options{BaseURL:options.BaseURL,CAFile:options.CAFile,Timeout:options.Timeout})
+ shared,err:=transport.New(transport.Options{BaseURL:options.BaseURL,CAFile:options.CAFile,Timeout:options.Timeout,IdempotencyKey:transport.KeyWritesOnly{{if .Tracing}},Trace:tracing.TraceClientHTTP{{end}}})
  if err!=nil{return nil,err}
  timeout:=options.Timeout;if timeout==0{timeout=transport.RequestTimeout}
  c:=&Client{transport:shared,timeout:timeout,permits:make(chan struct{},transport.MaxConcurrentRequests),drained:make(chan struct{})}

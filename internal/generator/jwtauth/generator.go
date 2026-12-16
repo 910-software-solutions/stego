@@ -20,18 +20,6 @@ import (
 //go:embed middleware.go.tmpl
 var middlewareTemplate string
 
-//go:embed jwks.go.tmpl
-var jwksTemplate string
-
-//go:embed grants.go.tmpl
-var grantsTemplate string
-
-//go:embed key_source.go.tmpl
-var keySourceTemplate string
-
-//go:embed telemetry.go.tmpl
-var telemetryTemplate string
-
 // Algorithms is the allow list of the setting algorithms: the fixed allow list of the runtime verifier
 // (ST-SUP-RP13-LC03), as oidc-auth holds it. No none, no HMAC and no other algorithm (ST-SUP-RC11-OC34).
 var Algorithms = []string{"RS256", "ES256"}
@@ -148,16 +136,16 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if ctx.ErrorTypeBase != "" {
 		errorType = ctx.ErrorTypeBase + "unauthorized"
 	}
-	data := struct{ Package, Header, Issuer, Audience, KeyFile, KeyID, ErrorType, ErrorCode, RolesClaim, Tracing string }{
+	data := struct{ Package, Header, Issuer, Audience, KeyFile, KeyID, ErrorType, ErrorCode, RolesClaim string }{
 		Package: path.Base(ns), Header: header,
 		Issuer: setting(ctx, "issuer", ""), Audience: setting(ctx, "audience", ""),
 		KeyFile: setting(ctx, "public_key_file", ""), KeyID: setting(ctx, "key_id", ""), ErrorType: errorType,
 		ErrorCode:  strings.ToUpper(strings.ReplaceAll(ctx.ServiceName, "-", "")) + "-AUT-001",
 		RolesClaim: rolesClaim,
 	}
-	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
-		data.Tracing = gen.TracingRuntimePackage
-	}
+	// The verifier, the middleware, the key set, the key source with its telemetry hook and the grant policy are the
+	// runtime library's package registry/runtime/jwtauth (ST-SUP-RP28, ST-STD-RUNTIME-R05): the component emits only
+	// what the declaration states, and the two constructors that the wiring calls.
 	tmpl, err := template.New("middleware").Parse(middlewareTemplate)
 	if err != nil {
 		return nil, nil, err
@@ -166,63 +154,11 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err := tmpl.Execute(&buf, data); err != nil {
 		return nil, nil, err
 	}
-	source, err := format.Source(append(buf.Bytes(), []byte(gen.UnicodeEscapeValidation)...))
+	source, err := format.Source(buf.Bytes())
 	if err != nil {
 		return nil, nil, fmt.Errorf("formatting authentication code: %w", err)
 	}
 	files := []gen.File{{Path: path.Join(ns, "middleware.go"), Content: source}}
-	keys, err := template.New("jwks").Parse(jwksTemplate)
-	if err != nil {
-		return nil, nil, err
-	}
-	buf.Reset()
-	if err := keys.Execute(&buf, data); err != nil {
-		return nil, nil, err
-	}
-	keySource, err := format.Source(buf.Bytes())
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, gen.File{Path: path.Join(ns, "jwks.go"), Content: keySource})
-	grants, err := template.New("grants").Parse(grantsTemplate)
-	if err != nil {
-		return nil, nil, err
-	}
-	buf.Reset()
-	if err := grants.Execute(&buf, data); err != nil {
-		return nil, nil, err
-	}
-	grantSource, err := format.Source(buf.Bytes())
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, gen.File{Path: path.Join(ns, "grants.go"), Content: grantSource})
-	sourceTemplate, err := template.New("key-source").Parse(keySourceTemplate)
-	if err != nil {
-		return nil, nil, err
-	}
-	buf.Reset()
-	if err := sourceTemplate.Execute(&buf, data); err != nil {
-		return nil, nil, err
-	}
-	remoteSource, err := format.Source(buf.Bytes())
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, gen.File{Path: path.Join(ns, "key_source.go"), Content: remoteSource})
-	telemetry, err := template.New("telemetry").Parse(telemetryTemplate)
-	if err != nil {
-		return nil, nil, err
-	}
-	buf.Reset()
-	if err := telemetry.Execute(&buf, data); err != nil {
-		return nil, nil, err
-	}
-	telemetrySource, err := format.Source(buf.Bytes())
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, gen.File{Path: path.Join(ns, "telemetry.go"), Content: telemetrySource})
 	if err := gen.ValidateNamespace(ns, files); err != nil {
 		return nil, nil, err
 	}
@@ -231,7 +167,6 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		Imports: []string{ns}, Constructors: []string{data.Package + ".NewAuthMiddleware()"},
 		ConstructorReturnsError: map[int]bool{0: true},
 		MiddlewareConstructor:   &middlewareIndex, MiddlewareWrapExpr: "%s(%s)",
-		GoModRequires: map[string]string{"github.com/golang-jwt/jwt/v5": "v5.3.1"},
 	}
 	if mode == "verifier" {
 		wiring.Constructors = []string{data.Package + ".NewVerifierFromEnvironment()"}

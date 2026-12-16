@@ -18,7 +18,10 @@ name: http-application
 # bridge and the response mappings, no transport or client package, so a factory or fill that imports
 # out/application/transport or out/application/client must import the runtime packages (docs/upgrade.md). It is a
 # minor version because 3.0.0 is the version with no factory (ST-SUP-RC10-OC35, ST-SUP-INV21).
-version: 2.6.0
+# Version 2.7.0 (breaking): the bridge passes the factory the JWT verifier of the runtime library's package
+# registry/runtime/jwtauth (jwt-auth 3.0.0): New of a factory takes *jwtauth.Verifier, not *auth.Verifier. A minor,
+# not 3.0.0, which is the version with no factory (ST-SUP-RC10-OC35, ST-SUP-INV21, as 2.6.0).
+version: 2.7.0
 stage: ga
 output_namespace: application
 # The components that take over the work the factory no longer does, each at its lowest version (ST-SUP-INV21).

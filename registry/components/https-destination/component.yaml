@@ -7,7 +7,10 @@
 # missing or not private (ST-SUP-RC36-OC06).
 kind: component
 name: https-destination
-version: 0.1.0
+# Version 0.2.0 (breaking): the partner client is the runtime library's package registry/runtime/httpclient with
+# Options.Partner (ST-SUP-RP20, ST-STD-RUNTIME-R05). The component emits no client.go: New, Options, Client, Response,
+# ErrNotSent, ErrRedirect and MaxPartnerResponseBytes of the partners package are the runtime package's.
+version: 0.2.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/partners

@@ -18,7 +18,7 @@ import (
 
 	transport "github.com/910-software-solutions/stego/registry/runtime/httptransport"
 	jsonbody "example.com/http-test/out/application/body"
-	"example.com/http-test/out/auth"
+	auth "github.com/910-software-solutions/stego/registry/runtime/jwtauth"
 	"github.com/golang-jwt/jwt/v5"
 )
 

@@ -68,7 +68,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 		return nil, nil, err
 	}
 	factory := ctx.ComponentConfig["factory_package"].(string)
-	data := struct{ Package, Factory, Auth string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, factory), ctx.AuthPackage}
+	data := struct{ Package, Factory string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, factory)}
 	// The bridge passes the application factory the verifier alone: no repository, no transactor, no resource
 	// locker and no database handle, so hand-written code reaches storage only through command and query fills
 	// (ST-SUP-RC10-OC31).
@@ -79,7 +79,7 @@ import (
  "errors"
  "net/http"
  application {{printf "%q" .Factory}}
- auth {{printf "%q" .Auth}}
+ jwtauth "github.com/910-software-solutions/stego/registry/runtime/jwtauth"
 )
 // ManagedHandler adds application tasks and cleanup to the generated supervisor.
 type ManagedHandler interface {http.Handler;Run(context.Context)error;Close()}
@@ -87,7 +87,7 @@ type Runtime struct {http.Handler;managed ManagedHandler;closeOnce sync.Once}
 func(r *Runtime)Run(ctx context.Context)error{if r.managed!=nil{return r.managed.Run(ctx)};<-ctx.Done();return nil}
 func(r *Runtime)Close(){r.closeOnce.Do(func(){if r.managed!=nil{r.managed.Close()}})}
 // NewHandler connects application code to the verifier of the service. The factory gets no storage.
-func NewHandler(verifier *auth.Verifier) (*Runtime,error) {
+func NewHandler(verifier *jwtauth.Verifier) (*Runtime,error) {
  handler,err:=application.New(verifier)
  if err!=nil{return nil,err};if handler==nil{return nil,errors.New("application returned no handler")}
  managed,_:=any(handler).(ManagedHandler)

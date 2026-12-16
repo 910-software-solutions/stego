@@ -115,7 +115,7 @@ func TestGeneratedClientNameSearch(t *testing.T) {
 	testGeneratedProvider(t, false, false, "^Test(BoundedClientNameSearch|ClientNameSearchDoesNotExpandFailedQueries)$")
 }
 func TestGeneratedEmittedClient(t *testing.T) {
-	testGeneratedProvider(t, false, false, "^TestEmittedClient$")
+	testGeneratedProvider(t, false, false, "^TestPlatform(Client|PinnedBeforeTheMove)$")
 }
 func TestGeneratedManagedClients(t *testing.T) {
 	testGeneratedProviderWith(t, managedFixture, false, false, "^TestManaged")
@@ -138,9 +138,9 @@ func TestGeneratedKeycloakProviderLive(t *testing.T) {
 	testGeneratedProvider(t, true, true)
 }
 
-// generatedPackageTests are the fixture tests of the generated package keycloak (client.go and managed_clients.go);
+// generatedPackageTests are the fixture tests of the generated package keycloak (managed_clients.go);
 // every other fixture test is a test of the runtime provider, in its copy keycloakruntime.
-var generatedPackageTests = map[string]bool{"emitted_client_test.go": true, "managed_clients_test.go": true}
+var generatedPackageTests = map[string]bool{"managed_clients_test.go": true}
 
 func testGeneratedProvider(t *testing.T, telemetry, live bool, patterns ...string) {
 	testGeneratedProviderWith(t, fixture, telemetry, live, patterns...)
@@ -170,7 +170,10 @@ func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetr
 		t.Fatal(err)
 	}
 	files = append(files, authFiles...)
-	requires := authWiring.GoModRequires
+	requires := map[string]string{}
+	for key, value := range authWiring.GoModRequires {
+		requires[key] = value
+	}
 	if telemetry {
 		tracingImport = "example.com/provider/out/tracing"
 		peer := c
@@ -210,7 +213,7 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		fmt.Fprintf(&module, "%s %s\n", key, requires[key])
 	}
 	module.WriteString(")\n")
-	// The emitted client.go imports the provider of the runtime library, and the copy of the provider imports its
+	// The emitted managed_clients.go imports the provider of the runtime library, and the copy of the provider imports its
 	// controller runtime, both from this checkout.
 	runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
 	if err != nil {

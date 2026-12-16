@@ -40,11 +40,11 @@ func TestApplicationFactoryGetsNoStorage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// No import of a database package or of a generated package other than the verifier's.
+		// No import of a database package or of a generated package: the verifier is the runtime library's.
 		aliases := map[string]string{}
 		for _, spec := range tree.Imports {
 			name, _ := strconv.Unquote(spec.Path.Value)
-			if strings.HasPrefix(name, "database/sql") || strings.HasPrefix(name, "example.com/service/out/") && name != ctx.AuthPackage {
+			if strings.HasPrefix(name, "database/sql") || strings.HasPrefix(name, "example.com/service/out/") {
 				t.Fatalf("the bridge imports %s", name)
 			}
 			alias := name[strings.LastIndex(name, "/")+1:]
@@ -66,8 +66,8 @@ func TestApplicationFactoryGetsNoStorage(t *testing.T) {
 				}
 				star, ok := params[0].Type.(*ast.StarExpr)
 				selector, isSelector := star.X.(*ast.SelectorExpr)
-				if !ok || !isSelector || selector.Sel.Name != "Verifier" || aliases[selector.X.(*ast.Ident).Name] != ctx.AuthPackage {
-					t.Fatal("the parameter of NewHandler is not the verifier of the auth package")
+				if !ok || !isSelector || selector.Sel.Name != "Verifier" || aliases[selector.X.(*ast.Ident).Name] != "github.com/910-software-solutions/stego/registry/runtime/jwtauth" {
+					t.Fatal("the parameter of NewHandler is not the JWT verifier of the runtime library, which the auth component gives")
 				}
 			case *ast.CallExpr:
 				selector, ok := n.Fun.(*ast.SelectorExpr)

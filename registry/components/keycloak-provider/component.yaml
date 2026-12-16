@@ -7,7 +7,14 @@ name: keycloak-provider
 # Version 1.1.0: the emitted client.go opens the provider over the HTTPS client of the runtime library's package
 # registry/runtime/httpclient, not over the client package of http-application; with otel-tracing it reports the
 # client signals of each request, as before. Its names and Options do not change.
-version: 1.1.0
+# Version 1.2.0: the emitted client.go checks a service-account token with VerifyWithJWKS of the runtime library's
+# package registry/runtime/jwtauth (jwt-auth 3.0.0), not of the generated auth package. Its names and Options do not
+# change.
+# Version 2.0.0 (breaking): the platform of a service is the runtime library's keycloak.HTTPSPlatform (the HTTPS
+# client and the JWT verifier of the runtime library, Trace for the client signals); the component emits no client.go,
+# only managed_clients.go for declared managed-client kinds. A fill opens the provider with keycloak.New
+# (docs/upgrade.md).
+version: 2.0.0
 stage: ga
 output_namespace: keycloak
 config:
@@ -32,9 +39,8 @@ requires:
   - auth-provider
 provides:
   - keycloak-clients
-# The provider of the port is the Keycloak provider runtime, the same for every service; the component emits only
-# client.go, which opens it with the HTTPS client and the JWT verifier of the service, and the identity helpers of the
-# declared managed-client kinds (ST-SUP-UC11-R01, ST-STD-RUNTIME-R05).
+# The provider of the port is the Keycloak provider runtime, the same for every service, with its HTTPSPlatform; the
+# component emits only the identity helpers of the declared managed-client kinds (ST-SUP-UC11-R01, ST-STD-RUNTIME-R05).
 runtime_provider: github.com/910-software-solutions/stego/registry/runtime/keycloak
 
 slots: []

@@ -2,6 +2,7 @@ package jwtauth
 
 import (
 	"go/format"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -27,8 +28,8 @@ func TestGenerateDefaultHeader(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(files) != 5 {
-		t.Fatalf("expected 5 files, got %d", len(files))
+	if len(files) != 1 {
+		t.Fatalf("expected 1 file, got %d", len(files))
 	}
 
 	f := files[0]
@@ -44,43 +45,22 @@ func TestGenerateDefaultHeader(t *testing.T) {
 
 	content := string(f.Content)
 
-	// Verify generated code has the header set.
-	if !strings.Contains(content, `r.Header.Values("Authorization")`) {
-		t.Error("generated code should reference Authorization header")
+	// The emitted package states the default header and gives it to the runtime verifier.
+	if !regexp.MustCompile(`Header:\s+"Authorization",`).MatchString(content) {
+		t.Error("generated code should state the Authorization header")
 	}
-
-	// Verify Identity struct is present with correct fields.
-	if !strings.Contains(content, "type Identity struct") {
-		t.Error("generated code should contain Identity struct")
+	if !strings.Contains(content, `jwtauth "github.com/910-software-solutions/stego/registry/runtime/jwtauth"`) {
+		t.Error("generated code should import the runtime verifier")
 	}
-	if !strings.Contains(content, `UserID`) {
-		t.Error("generated code should contain UserID field")
+	for _, constructor := range []string{"func NewAuthMiddleware()", "func NewVerifierFromEnvironment()"} {
+		if !strings.Contains(content, constructor) {
+			t.Errorf("generated code should contain %s", constructor)
+		}
 	}
-	if !strings.Contains(content, `Role`) {
-		t.Error("generated code should contain Role field")
-	}
-	if !strings.Contains(content, `Attributes map[string]string`) {
-		t.Error("generated code should contain Attributes field")
-	}
-
-	// Verify IdentityFromContext is present.
-	if !strings.Contains(content, "func IdentityFromContext") {
-		t.Error("generated code should contain IdentityFromContext function")
-	}
-
-	// Verify middleware constructor.
-	if !strings.Contains(content, "func NewAuthMiddleware()") {
-		t.Error("generated code should contain NewAuthMiddleware function")
-	}
-
-	// Verify token parsing.
-	if !strings.Contains(content, "func (v *Verifier) Verify") {
-		t.Error("generated code should contain parseJWT function")
-	}
-
-	// Verify Bearer prefix stripping.
-	if !strings.Contains(content, `"Bearer"`) {
-		t.Error("generated code should handle Bearer prefix")
+	for _, moved := range []string{"type Identity struct", "func IdentityFromContext", "type Verifier struct", "Grant"} {
+		if strings.Contains(content, moved) {
+			t.Errorf("generated code should not hold %s, which the runtime library holds", moved)
+		}
 	}
 
 	// Verify wiring.
@@ -115,20 +95,20 @@ func TestGenerateCustomHeader(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(files) != 5 {
-		t.Fatalf("expected 5 files, got %d", len(files))
+	if len(files) != 1 {
+		t.Fatalf("expected 1 file, got %d", len(files))
 	}
 
 	content := string(files[0].Content)
 
 	// Verify the custom header is used.
-	if !strings.Contains(content, `r.Header.Values("X-Internal-Token")`) {
-		t.Error("generated code should reference X-Internal-Token header")
+	if !regexp.MustCompile(`Header:\s+"X-Internal-Token",`).MatchString(content) {
+		t.Error("generated code should state the X-Internal-Token header")
 	}
 
 	// Verify it does NOT reference the default Authorization header.
-	if strings.Contains(content, `r.Header.Values("Authorization")`) {
-		t.Error("generated code should not reference Authorization header when custom header is set")
+	if strings.Contains(content, `"Authorization"`) {
+		t.Error("generated code should not state the Authorization header when a custom header is set")
 	}
 
 	// Check generated Go syntax.
@@ -151,8 +131,8 @@ func TestGenerateCustomNamespace(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(files) != 5 {
-		t.Fatalf("expected 5 files, got %d", len(files))
+	if len(files) != 1 {
+		t.Fatalf("expected 1 file, got %d", len(files))
 	}
 
 	if files[0].Path != "pkg/authn/middleware.go" {
@@ -193,84 +173,8 @@ func TestGenerateNilComponentConfig(t *testing.T) {
 	}
 
 	content := string(files[0].Content)
-	if !strings.Contains(content, `r.Header.Values("Authorization")`) {
+	if !regexp.MustCompile(`Header:\s+"Authorization",`).MatchString(content) {
 		t.Error("should default to Authorization header when config is nil")
-	}
-}
-
-// --- Identity struct populated from JWT claims ---
-
-func TestGenerateIdentityPopulatedFromClaims(t *testing.T) {
-	ctx := gen.Context{
-		OutputNamespace: "internal/auth",
-		ComponentConfig: map[string]any{},
-	}
-	g := &Generator{}
-	files, _, err := g.Generate(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	content := string(files[0].Content)
-
-	// Verify that the middleware populates Identity from claims.
-	if !strings.Contains(content, "claims.Sub") {
-		t.Error("Identity.UserID should be populated from claims.Sub")
-	}
-	if !strings.Contains(content, "claims.Role") {
-		t.Error("Identity.Role should be populated from claims.Role")
-	}
-	if !strings.Contains(content, "claims.Attributes") {
-		t.Error("Identity.Attributes should be populated from claims.Attributes")
-	}
-
-	// Verify Identity is stored in context.
-	if !strings.Contains(content, "context.WithValue") {
-		t.Error("Identity should be stored in request context")
-	}
-}
-
-// --- Middleware rejects missing token ---
-
-func TestGenerateMiddlewareRejectsMissingToken(t *testing.T) {
-	ctx := gen.Context{
-		OutputNamespace: "internal/auth",
-		ComponentConfig: map[string]any{},
-	}
-	g := &Generator{}
-	files, _, err := g.Generate(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	content := string(files[0].Content)
-
-	// Verify 401 on missing token.
-	if !strings.Contains(content, "http.StatusUnauthorized") {
-		t.Error("middleware should return 401 Unauthorized for missing/invalid tokens")
-	}
-	if !strings.Contains(content, "missing authentication token") {
-		t.Error("middleware should return descriptive error for missing token")
-	}
-}
-
-// --- Middleware rejects invalid token ---
-
-func TestGenerateMiddlewareRejectsInvalidToken(t *testing.T) {
-	ctx := gen.Context{
-		OutputNamespace: "internal/auth",
-		ComponentConfig: map[string]any{},
-	}
-	g := &Generator{}
-	files, _, err := g.Generate(ctx)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	content := string(files[0].Content)
-
-	if !strings.Contains(content, "invalid authentication token") {
-		t.Error("middleware should return descriptive error for invalid token")
 	}
 }
 

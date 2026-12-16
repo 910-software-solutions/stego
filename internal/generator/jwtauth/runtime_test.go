@@ -5,12 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/generator/oteltracing"
 	"github.com/910-software-solutions/stego/internal/localtest"
 )
 
@@ -22,9 +22,15 @@ func TestGeneratedAuthenticationRuntime(t *testing.T) {
 		t.Run(fmt.Sprint(telemetry), func(t *testing.T) { testGeneratedAuthenticationRuntime(t, telemetry) })
 	}
 }
+
+// testGeneratedAuthenticationRuntime builds the package that jwt-auth emits for a declaration that states every
+// setting, over this checkout's runtime library, and runs testdata/middleware_test.go in it: the emitted package gives
+// the runtime verifier of registry/runtime/jwtauth (ST-SUP-RP28) what the declaration states. The verifier itself is
+// proved by the tests of that package.
 func testGeneratedAuthenticationRuntime(t *testing.T, telemetry bool) {
 	project := t.TempDir()
-	ctx := gen.Context{OutputNamespace: "auth", ModuleName: "example.com/auth-test"}
+	ctx := gen.Context{OutputNamespace: "auth", ModuleName: "example.com/auth-test", ServiceName: "orders-api", ErrorTypeBase: "https://errors.example/",
+		ComponentConfig: map[string]any{"issuer": "https://issuer.example", "audience": "example-api", "key_id": "k7", "roles_claim": "realm_access.roles", "header": "x-api-token"}}
 	if telemetry {
 		ctx.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
 	}
@@ -35,24 +41,14 @@ func testGeneratedAuthenticationRuntime(t *testing.T, telemetry bool) {
 	if !wiring.ConstructorReturnsError[0] {
 		t.Fatal("authentication startup errors must be handled")
 	}
-	if err := os.Mkdir(filepath.Join(project, "auth"), 0755); err != nil {
+	if len(files) != 1 || files[0].Path != "auth/middleware.go" {
+		t.Fatalf("jwt-auth emits %d files; want auth/middleware.go alone", len(files))
+	}
+	tests, err := os.ReadFile("testdata/middleware_test.go")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if telemetry {
-		peerFiles, peerWiring, err := new(oteltracing.Generator).Generate(gen.Context{OutputNamespace: "tracing", ServiceName: "auth-test"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, peerFiles...)
-		for name, version := range peerWiring.GoModRequires {
-			wiring.GoModRequires[name] = version
-		}
-		tests, err := os.ReadFile("testdata/key_source_telemetry_test.go")
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, gen.File{Path: "auth/key_source_telemetry_test.go", Content: tests})
-	}
+	files = append(files, gen.File{Path: "auth/middleware_test.go", Content: tests})
 	for _, file := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(project, file.Path)), 0755); err != nil {
 			t.Fatal(err)
@@ -61,42 +57,20 @@ func testGeneratedAuthenticationRuntime(t *testing.T, telemetry bool) {
 			t.Fatal(err)
 		}
 	}
-	tests, err := os.ReadFile("testdata/auth_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "auth/auth_test.go"), tests, 0644); err != nil {
-		t.Fatal(err)
-	}
-	grants, err := os.ReadFile("testdata/grants_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "auth/grants_test.go"), grants, 0644); err != nil {
-		t.Fatal(err)
-	}
-	keySourceTests, err := os.ReadFile("testdata/key_source_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(project, "auth/key_source_test.go"), keySourceTests, 0644); err != nil {
-		t.Fatal(err)
-	}
 	module := "module example.com/auth-test\ngo 1.26.12\nrequire (\n"
-	names := make([]string, 0, len(wiring.GoModRequires))
-	for name := range wiring.GoModRequires {
+	requires := map[string]string{"github.com/golang-jwt/jwt/v5": "v5.3.1"}
+	for name, version := range wiring.GoModRequires {
+		requires[name] = version
+	}
+	names := make([]string, 0, len(requires))
+	for name := range requires {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		module += name + " " + wiring.GoModRequires[name] + "\n"
+		module += name + " " + requires[name] + "\n"
 	}
-	module += ")\n"
-	if telemetry {
-		// The key source telemetry and the emitted constructor import the telemetry runtime of this checkout's
-		// runtime library.
-		module += localtest.RuntimeRequirement(t)
-	}
+	module += ")\n" + localtest.RuntimeRequirement(t)
 	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte(module), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -109,16 +83,6 @@ func testGeneratedAuthenticationRuntime(t *testing.T, telemetry bool) {
 		}
 	}
 	localtest.CheckSums(t, project)
-	if os.Getenv("STEGO_BENCH_AUTH") == "1" {
-		command := exec.Command("go", "test", "-run", "^$", "-bench", "^Benchmark(Verify|GrantPolicy)$", "-benchtime=1s", "-benchmem", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("authentication benchmark: %v\n%s", err, output)
-		}
-		t.Log(string(output))
-	}
 }
 
 func TestAuthenticationHeaderMustBeValid(t *testing.T) {
@@ -167,14 +131,14 @@ func TestKeyIDConfiguration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(files[0].Content), `KeyID:      "declared-k7"`) {
+		if !regexp.MustCompile(`KeyID:\s+"declared-k7",`).Match(files[0].Content) {
 			t.Errorf("the emitted verifier does not take the declared key_id:\n%s", files[0].Content)
 		}
 		plain, _, err := new(Generator).Generate(gen.Context{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(plain[0].Content), `KeyID:      "",`) {
+		if !regexp.MustCompile(`KeyID:\s+"",`).Match(plain[0].Content) {
 			t.Error("the emitted verifier of no key_id does not state an empty key ID")
 		}
 	})
