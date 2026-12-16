@@ -273,6 +273,9 @@ func changedFiles(old, current map[string]string) []string {
 	return slices.Sorted(maps.Keys(changed))
 }
 
+// decisionRecordID is the form of the ID of a decision record that emits_no_code names, such as ST-SUP-RC25-G01.
+var decisionRecordID = regexp.MustCompile(`^[A-Z]+(-[A-Z0-9]+)+$`)
+
 // ReadsNotChecked is the word of the warning that stego registry add and release give for a component whose
 // generator does not declare what it reads (sec-78 F3).
 const ReadsNotChecked = "reads not checked"
@@ -318,6 +321,26 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 		faults = append(faults, fmt.Sprintf("%s of the component %s; a contract whose marks cannot be read is refused", fault, name))
 	}
 	generator := generators[name]
+	// A component that emits no code by design states the decision record that decides it, and has no generator, no
+	// output namespace and no slot; it is accepted with no emitted file. No component is exempt by its name.
+	if component.EmitsNoCode != "" {
+		if !decisionRecordID.MatchString(component.EmitsNoCode) {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code under %q, which is not the ID of a decision record, such as ST-SUP-RC25-G01", name, component.EmitsNoCode))
+		}
+		if generator != nil {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code (%s), and this stego binary holds a generator for it; a component that emits code does not state emits_no_code", name, component.EmitsNoCode))
+		}
+		if component.OutputNamespace != "" {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code (%s), and claims the output namespace %s; a component that emits no code claims none", name, component.EmitsNoCode, component.OutputNamespace))
+		}
+		for _, slot := range component.Slots {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code (%s), and declares the slot %s, which no code of it can invoke", name, component.EmitsNoCode, slot.Name))
+		}
+		if len(faults) > 0 {
+			return faults, nil, warnings
+		}
+		return nil, map[string]string{}, warnings
+	}
 	if generator == nil {
 		faults = append(faults, fmt.Sprintf("this stego binary holds no generator for the component %s: a component's generator code is part of stego, selected by the component's name, so build stego with the generator first", name))
 		return faults, nil, warnings
