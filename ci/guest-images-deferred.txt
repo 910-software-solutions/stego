@@ -1,0 +1,6 @@
+# Images that tests pin by digest but that no check needing docker starts yet, each with why it isn't preloaded in the
+# microVM guest image. Before a check that starts one gets needs: [docker], move the image to ci/guest-images.txt
+# (scripts/check-guest-images.py fails on a pin in neither list).
+# reason | image
+keycloak-provider: the live Keycloak test runs only in its own suite, not in a docker check yet | quay.io/keycloak/keycloak@sha256:ff4257d0d64efbe99ed1ddfaf07765cc3c36dc7518bf8324d41961327f441c54
+delivery: the base of generated application images, built by the delivery tests' image builder, not started as a container | docker.io/library/golang:1.26.12-trixie@sha256:d4ca7b1da911392371dfaa6475e733b7a6426da36ab8d28ccc7b0899c8191cf9
