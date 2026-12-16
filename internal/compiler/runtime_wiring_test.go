@@ -243,24 +243,39 @@ func (p *wiringProject) read(name string) string {
 	return string(data)
 }
 
-// stego runs the stego binary in the project with its registry copy.
+// stego runs the stego binary in the project with its registry copy, expecting success: before a plan or an apply
+// the fills must qualify (qualifyFills), and the test fails with stego test's or fill sign's output when they don't.
 func (p *wiringProject) stego(args ...string) string {
 	p.t.Helper()
-	output, err := p.stegoRun(args...)
+	if len(args) > 0 && (args[0] == "plan" || args[0] == "apply") {
+		p.mustQualifyFills()
+	}
+	output, err := p.stegoExec(nil, args...)
 	if err != nil {
 		p.t.Fatalf("stego %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
 	return output
 }
 
-// stegoRun runs the stego binary in the project with its registry copy and gives its output and its error. Before a
-// plan or an apply it qualifies the fills of the project (qualifyFills), as the service author does.
+// stegoRun runs the stego binary in the project with its registry copy and gives its output and its error, for a
+// test that asserts the outcome itself (a refusal included). Before a plan or an apply it qualifies the fills of the
+// project, as the service author does; a fixture whose fills can't qualify (a service the plan must refuse) is left
+// for plan or apply to give their own fault, which the test asserts.
 func (p *wiringProject) stegoRun(args ...string) (string, error) {
 	p.t.Helper()
 	if len(args) > 0 && (args[0] == "plan" || args[0] == "apply") {
-		p.qualifyFills()
+		_ = p.qualifyFills()
 	}
 	return p.stegoExec(nil, args...)
+}
+
+// mustQualifyFills is qualifyFills for a project that must qualify: a failure of stego test or of a fill sign fails
+// the test there, with its output (the guest with no DNS once left fills "untested" with no word of why).
+func (p *wiringProject) mustQualifyFills() {
+	p.t.Helper()
+	if err := p.qualifyFills(); err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 // stegoExec runs the stego binary in the project with its registry copy and the environment entries extra.
@@ -275,15 +290,15 @@ func (p *wiringProject) stegoExec(extra []string, args ...string) (string, error
 
 // qualifyFills qualifies each fill of the project, as plan and apply require (ST-GEN-INV10): it gives a fill that
 // holds Go code and no test file a test file that only builds it, lists a key in SIGNERS that the test makes for this
-// project only, never a real signing key, runs stego test and signs each fill with that key. If stego test or a fill
-// sign fails, the test fails here with its output: a failure there is the environment's or the fixture's (the guest
-// with no DNS once left fills "untested" with no word of why), never something for plan or apply to report later.
-func (p *wiringProject) qualifyFills() {
+// project only, never a real signing key, runs stego test and signs each fill with that key. It gives the first
+// failure of stego test or of a fill sign, with its output (nil when every fill qualified or there are none); a test
+// that needs the fills qualified uses mustQualifyFills.
+func (p *wiringProject) qualifyFills() error {
 	t := p.t
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(p.dir, "fills"))
 	if err != nil {
-		return
+		return nil
 	}
 	keyDir := filepath.Join(p.dir, "..", filepath.Base(p.dir)+"-signing")
 	key := filepath.Join(keyDir, "test-key")
@@ -336,13 +351,14 @@ func (p *wiringProject) qualifyFills() {
 	}
 	signing := []string{"GIT_CONFIG_GLOBAL=" + filepath.Join(keyDir, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1", "SSH_AUTH_SOCK="}
 	if output, err := p.stegoExec(signing, "test"); err != nil {
-		p.t.Fatalf("stego test: %v\n%s", err, output)
+		return fmt.Errorf("stego test: %v\n%s", err, output)
 	}
 	for _, name := range names {
 		if output, err := p.stegoExec(signing, "fill", "sign", name); err != nil {
-			p.t.Fatalf("stego fill sign %s: %v\n%s", name, err, output)
+			return fmt.Errorf("stego fill sign %s: %v\n%s", name, err, output)
 		}
 	}
+	return nil
 }
 
 // git runs git in the project.
@@ -727,7 +743,7 @@ func TestRuntimeWiring(t *testing.T) {
 	next := newWiringProject(t, stego, runtimeArchetype)
 	declaration := next.read("service.yaml")
 	next.write("service.yaml", strings.Replace(declaration, "entities:\n", "modes: [controller, api, worker]\nentities:\n  - name: Tag\n    fields:\n      - {name: label, type: string}\n", 1))
-	next.qualifyFills()
+	next.mustQualifyFills()
 	nextBinary := filepath.Join(next.dir, "bin", "service")
 	nextBuilt := buildBeside(t, func() error { return next.release(nextBinary) })
 	p := newWiringProject(t, stego, runtimeArchetype)
