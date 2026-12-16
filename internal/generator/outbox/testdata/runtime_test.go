@@ -26,12 +26,12 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
+	stegoidempotency "github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/orders/internal/auditlog"
 	"example.com/orders/internal/eventsoutbox"
-	"example.com/orders/internal/idempotency"
 )
 
 const rolePassword = "stego-outbox-test"
@@ -135,7 +135,8 @@ func (e *env) migrateAll() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	keysText, err := idempotency.SchemaSQL(e.purgeRole, e.runtimeRole)
+	// The key table is the runtime's Migration, as the migration job applies it (01a27760-0cb1).
+	keysText, err := stegoidempotency.Migration(e.purgeRole, e.runtimeRole)
 	if err != nil {
 		e.t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package storage
+package pgadapter
 
 import (
 	"bytes"
@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"example.com/dbprobe/tracing"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 )
 
 func TestNoPrivateValueLeavesTheDatabaseCode(t *testing.T) {
@@ -32,13 +33,7 @@ const unencodedURL = "invalid database configuration: the connection URL holds a
 // refuses, for a password that the URL does not encode, for a connection string that does not parse, for a server
 // that names the database in its refusal, for a closed port and for a server that does not answer in time.
 func testNoCredentialLeavesTheDatabaseCode(t *testing.T) {
-	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		if os.Getenv("STEGO_REQUIRE_POSTGRES") == "1" {
-			t.Fatal("PostgreSQL is required")
-		}
-		t.Skip("PostgreSQL is not configured")
-	}
+	dsn := pgtest.DSN(t)
 	target, err := url.Parse(dsn)
 	if err != nil || target.User == nil {
 		t.Fatal("the test server URL has no user")
@@ -158,21 +153,21 @@ func privateValueRun(t *testing.T, dsn string, timeout time.Duration) error {
 	defer slog.SetDefault(previous)
 	defer log.SetOutput(os.Stderr)
 	log.SetOutput(&logs)
-	for len(tracing.Events) > 0 {
-		<-tracing.Events
+	for len(traceEvents) > 0 {
+		<-traceEvents
 	}
 	clearPoolSettings(t)
-	pool, err := OpenDatabase(dsn)
+	pool, err := openTraced(dsn)
 	if err == nil {
 		defer pool.Close()
-		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), tracing.Key{}, "owner"), timeout)
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), traceKey{}, "owner"), timeout)
 		defer cancel()
 		var one int
 		err = pool.QueryRowContext(ctx, "SELECT 1").Scan(&one)
 	}
 	var events []string
-	for len(tracing.Events) > 0 {
-		events = append(events, fmt.Sprintf("%#v", <-tracing.Events))
+	for len(traceEvents) > 0 {
+		events = append(events, fmt.Sprintf("%#v", <-traceEvents))
 	}
 	for _, fault := range privateChainFaults(err, append(events, logs.String())...) {
 		t.Error(fault)

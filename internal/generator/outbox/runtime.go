@@ -39,31 +39,6 @@ const kafkaDestination = "kafka"
 // auditComponent is the component whose audit sink is a destination of the outbox (ST-SUP-RC28-OC07).
 const auditComponent = "audit-log"
 
-// formerTable is the step that comes before the runtime migration in the emitted Migration. A database that the
-// outbox component of an earlier STEGO version served holds its own stego_outbox.messages, with no tenant_id, no
-// state and no row-level security. The runtime migration keeps a table that is there (CREATE TABLE IF NOT EXISTS)
-// and then fails on its tenant_id index. This step drops that former table when it is empty, so the runtime
-// migration creates its own; when it still holds messages, it stops the migration, so no message is lost, and the
-// former worker must deliver them first. It locks the former table (ACCESS EXCLUSIVE, in the transaction of the
-// migration) before it checks for messages, so a writer of the former release that still runs cannot add a message
-// between the check and the drop. A table of the runtime migration has tenant_id, so the step leaves it.
-const formerTable = `-- The queue table of the former outbox component, with no tenant_id, is replaced by the runtime's queue table.
-DO $former$ BEGIN
-	IF pg_catalog.to_regclass('stego_outbox.messages') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-		WHERE attrelid = pg_catalog.to_regclass('stego_outbox.messages') AND attname = 'tenant_id' AND NOT attisdropped) THEN
-		-- A writer of the former release can still run: the lock waits for its transaction, and holds off its next
-		-- insert, until this transaction ends, so the check below sees each message that the drop would lose.
-		LOCK TABLE stego_outbox.messages IN ACCESS EXCLUSIVE MODE;
-		IF EXISTS (SELECT 1 FROM stego_outbox.messages) THEN
-			RAISE EXCEPTION 'outbox: stego_outbox.messages holds messages of the former outbox component'
-				USING HINT = 'deliver them with the former outbox worker until the table is empty, then run this migration again';
-		END IF;
-		DROP TABLE stego_outbox.messages;
-	END IF;
-END $former$;
-
-`
-
 // destination is one destination of the service that a peer component owns.
 type destination struct {
 	// Name is the destination name on the outbox.
@@ -192,21 +167,13 @@ func renderRuntime(p runtimePlan) []byte {
 	}
 	b.WriteString("\treturn limits\n}\n\n")
 
-	b.WriteString("// formerTable replaces the queue table of the former outbox component, which has no tenant_id: it drops that\n")
-	b.WriteString("// table when it is empty and stops when it holds messages.\n")
-	fmt.Fprintf(&b, "const formerTable = %q\n\n", formerTable)
-
 	b.WriteString(`// Migration returns the statements that create the queue table, its policies and its relay functions, for
 // relayRole, the outbox relay role of this service alone, which owns the relay functions, runtimeRole, the
 // request-path role, and workerRole, the role that the worker mode connects as. The owner role runs them in the
 // migration job, in one transaction; it needs membership in relayRole WITH SET TRUE, and no INHERIT. The text is the
-// runtime migration (ST-SUP-RP01-LC19) after the step that replaces the former queue table.
+// runtime migration (ST-SUP-RP01-LC19) after the step that replaces the former queue table, outbox.MigrationAfterFormer.
 func Migration(relayRole, runtimeRole, workerRole string) (string, error) {
-	text, err := outbox.Migration(relayRole, runtimeRole, workerRole)
-	if err != nil {
-		return "", err
-	}
-	return formerTable + text, nil
+	return outbox.MigrationAfterFormer(relayRole, runtimeRole, workerRole)
 }
 
 // NewQueue returns the outbox queue of db with the payload limits of the destinations of the service. clock is the

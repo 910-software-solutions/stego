@@ -8,7 +8,11 @@
 # the service stops.
 kind: component
 name: idempotency
-version: 0.4.0
+# Version 0.5.0 emits no schema.go and no purge.go: the key table migration is the runtime's Migration, which the
+# migration job applies, and settings.go holds PurgeInterval and NewPurgeJob; fingerprint.go is emitted only when an
+# operation takes the key (ST-STD-RUNTIME-R05). SchemaSQL is gone; a caller uses stegoidempotency.Migration
+# (docs/upgrade.md). It is a breaking change of an alpha component, so its minor version moves.
+version: 0.5.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/idempotency

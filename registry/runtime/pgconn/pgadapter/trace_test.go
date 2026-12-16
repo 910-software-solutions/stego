@@ -1,15 +1,18 @@
-package storage
+package pgadapter
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"example.com/dbprobe/tracing"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/jackc/pgx/v5"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestDatabaseConfigurationDoesNotReadSettingsFromCredentials(t *testing.T) {
@@ -20,7 +23,7 @@ func TestDatabaseConfigurationDoesNotReadSettingsFromCredentials(t *testing.T) {
 		"postgres://user:TimeZone%3DEurope%2FParis@127.0.0.1/db?sslmode=disable",
 		"host=127.0.0.1 user=user password='TimeZone=Europe/Paris' dbname=db sslmode=disable",
 	} {
-		config, err := databaseConfiguration(dsn)
+		config, err := configureTraced(dsn)
 		if err != nil || config.Password != "TimeZone=Europe/Paris" {
 			t.Fatal("credential parsing changed", err)
 		}
@@ -30,30 +33,24 @@ func TestDatabaseConfigurationDoesNotReadSettingsFromCredentials(t *testing.T) {
 			}
 		}
 	}
-	config, err := databaseConfiguration("postgres://user:secret@127.0.0.1/db?sslmode=disable&TimeZone=UTC")
+	config, err := configureTraced("postgres://user:secret@127.0.0.1/db?sslmode=disable&TimeZone=UTC")
 	if err != nil || config.RuntimeParams["TimeZone"] != "UTC" {
 		t.Fatal("explicit database setting was lost", err)
 	}
-	if _, err := databaseConfiguration("host='private-unclosed"); err == nil || err.Error() != "invalid database configuration" {
+	if _, err := configureTraced("host='private-unclosed"); err == nil || err.Error() != "invalid database configuration" {
 		t.Fatal("invalid connection settings exposed parser details")
 	}
 }
 
 func TestDriverQueryLifetimeAndTransactions(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC14-T03 The emitted driver tracer ends a query that returns rows at the close of its rows and reports each statement", func(t *testing.T) {
-		dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
-		if dsn == "" {
-			if os.Getenv("STEGO_REQUIRE_POSTGRES") == "1" {
-				t.Fatal("PostgreSQL is required")
-			}
-			t.Skip("PostgreSQL is not configured")
-		}
-		db, err := OpenDatabase(dsn)
+		dsn := pgtest.DSN(t)
+		db, err := openTraced(dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), tracing.Key{}, "owner"), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), traceKey{}, "owner"), 15*time.Second)
 		defer cancel()
 		conn, err := db.Conn(ctx)
 		if err != nil {
@@ -63,7 +60,7 @@ func TestDriverQueryLifetimeAndTransactions(t *testing.T) {
 		require := func(call, outcome string) {
 			t.Helper()
 			select {
-			case event := <-tracing.Events:
+			case event := <-traceEvents:
 				if event.Call != call || event.Outcome != outcome || event.Value != "owner" {
 					t.Fatalf("wrong driver event: %+v", event)
 				}
@@ -78,7 +75,7 @@ func TestDriverQueryLifetimeAndTransactions(t *testing.T) {
 		}
 		require("prepare", "success")
 		select {
-		case event := <-tracing.Events:
+		case event := <-traceEvents:
 			t.Fatalf("query completed before rows closed: %+v", event)
 		default:
 		}
@@ -125,19 +122,13 @@ func TestDriverQueryLifetimeAndTransactions(t *testing.T) {
 }
 
 func TestDriverNativeOperations(t *testing.T) {
-	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		if os.Getenv("STEGO_REQUIRE_POSTGRES") == "1" {
-			t.Fatal("PostgreSQL is required")
-		}
-		t.Skip("PostgreSQL is not configured")
-	}
+	dsn := pgtest.DSN(t)
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.Tracer = databaseTracer{}
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), tracing.Key{}, "owner"), 10*time.Second)
+	config.Tracer = tracer{trace: traceDatabase}
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), traceKey{}, "owner"), 10*time.Second)
 	defer cancel()
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
@@ -159,8 +150,8 @@ func TestDriverNativeOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	found := map[string]bool{}
-	for len(tracing.Events) > 0 {
-		event := <-tracing.Events
+	for len(traceEvents) > 0 {
+		event := <-traceEvents
 		if event.Outcome != "success" || event.Value != "owner" {
 			t.Fatal("native call lost its context or result")
 		}
@@ -177,7 +168,7 @@ func TestDriverNativeOperations(t *testing.T) {
 		t.Fatal("caller cancellation changed", err)
 	}
 	select {
-	case event := <-tracing.Events:
+	case event := <-traceEvents:
 		if event.Call != "query" || event.Outcome != "canceled" || event.Value != "owner" {
 			t.Fatal("canceled query lost its result or context")
 		}
@@ -185,3 +176,51 @@ func TestDriverNativeOperations(t *testing.T) {
 		t.Fatal("canceled query completion missing")
 	}
 }
+
+// The tests of this package moved from the code that the postgres-adapter generator emitted (ST-STD-RUNTIME-R05,
+// 01a27760-0cb1), where they ran in a module whose telemetry runtime was a stand-in that records each call. Here the
+// stand-in is traceDatabase, the Trace of the Options of a traced service, and the local PostgreSQL server comes from
+// pgtest. The server of the test listens on a loopback address with no TLS, so the tests run in the loopback test
+// mode of STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK unless a test sets it.
+
+func TestMain(m *testing.M) {
+	if _, set := os.LookupEnv("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK"); !set {
+		os.Setenv("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "1")
+	}
+	os.Exit(pgtest.Main(m))
+}
+
+// traceKey is the context key whose value a record of the stand-in keeps, so a test sees that a call kept the
+// context of its caller.
+type traceKey struct{}
+
+// traceRecord is one call that the opener reports, with the time from its start to its completion.
+type traceRecord struct {
+	Call, Outcome string
+	Value         any
+	Start, End    time.Time
+}
+
+// traceEvents holds the records of the calls whose context holds a traceKey.
+var traceEvents = make(chan traceRecord, 128)
+
+// traceDatabase is the stand-in of tracing.TraceDatabase: it records each call whose context holds a traceKey, once.
+func traceDatabase(ctx context.Context, call string) (context.Context, func(string)) {
+	if ctx.Value(traceKey{}) == nil {
+		return ctx, func(string) {}
+	}
+	var once sync.Once
+	start := time.Now()
+	return ctx, func(outcome string) {
+		once.Do(func() { traceEvents <- traceRecord{call, outcome, ctx.Value(traceKey{}), start, time.Now()} })
+	}
+}
+
+// traced is the Options of a traced service.
+var traced = Options{Trace: traceDatabase}
+
+// openTraced opens the pool of a traced service, as OpenDatabase of the emitted code did.
+func openTraced(dsn string) (*sql.DB, error) { return Open(dsn, traced) }
+
+// configureTraced gives the configuration of a traced service, as databaseConfiguration of the emitted code did.
+func configureTraced(dsn string) (*pgx.ConnConfig, error) { return Configuration(dsn, traced) }

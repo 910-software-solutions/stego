@@ -15,6 +15,7 @@ import (
 	"example.com/tenancy-check/tenancyb"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	stegotenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1107,7 +1108,7 @@ func TestIsolation(t *testing.T) {
 		}
 		// As the administrator, a superuser that bypasses row-level security, the suite refuses before it reads a table.
 		report, err = tenancy.Isolation(ctx, admin)
-		if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 {
+		if !errors.Is(err, stegotenant.ErrIsolationRole) || len(report.Tables) != 0 {
 			t.Errorf("the suite run as the superuser %s is not refused before a table: %v, tables %v", report.SessionUser, err, report.Tables)
 		}
 		// A runtime role that was given SUPERUSER or BYPASSRLS is refused too: row-level security does not hold for it.
@@ -1119,7 +1120,7 @@ func TestIsolation(t *testing.T) {
 			if _, undo := admin.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " NO" + attribute); undo != nil {
 				t.Fatal(undo)
 			}
-			if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 {
+			if !errors.Is(err, stegotenant.ErrIsolationRole) || len(report.Tables) != 0 {
 				t.Errorf("the suite run as the runtime role with %s is not refused before a table: %v, tables %v", attribute, err, report.Tables)
 			}
 		}
@@ -1154,7 +1155,7 @@ func TestIsolation(t *testing.T) {
 			if _, undo := admin.Exec("REVOKE " + granted + " FROM " + runtimeRole); undo != nil {
 				t.Fatal(undo)
 			}
-			if !errors.Is(err, tenancy.ErrIsolationRole) || len(report.Tables) != 0 || strings.Join(report.Reached, ",") != member.reached {
+			if !errors.Is(err, stegotenant.ErrIsolationRole) || len(report.Tables) != 0 || strings.Join(report.Reached, ",") != member.reached {
 				t.Errorf("the suite run as the runtime role that is a member of %s is not refused before a table, naming %s: %v, reached %v, tables %v", member.granted, member.reached, err, report.Reached, report.Tables)
 			}
 		}
@@ -1176,8 +1177,13 @@ func TestIsolation(t *testing.T) {
 			}
 		}()
 		_, err := tenancy.Isolation(ctx, runtime)
-		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table orders: a cross-tenant read returned 3 rows") {
+		if !errors.Is(err, stegotenant.ErrIsolation) || !strings.Contains(err.Error(), "table orders: a cross-tenant read returned 3 rows") {
 			t.Fatalf("the suite does not name the read leak of orders: %v", err)
+		}
+		// The catalog check names the cause too (pinned before the move of the suite into the runtime library,
+		// 01a27760-0cb1).
+		if !strings.Contains(err.Error(), "table orders: row-level security is not enabled") {
+			t.Errorf("the suite does not say that row-level security of orders is not enabled: %v", err)
 		}
 		if strings.Contains(err.Error(), "table widgets") {
 			t.Errorf("the suite names widgets, which keeps its rows apart: %v", err)
@@ -1199,8 +1205,13 @@ func TestIsolation(t *testing.T) {
 		withCheck("true")
 		defer withCheck("tenant_id = pg_catalog.current_setting('app.tenant', true)")
 		_, err := tenancy.Isolation(ctx, runtime)
-		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert") {
+		if !errors.Is(err, stegotenant.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert") {
 			t.Fatalf("the suite does not name the insert of widgets: %v", err)
+		}
+		// The admitted insert reaches the NOT NULL constraints of widgets, whose refusal is not the refusal of the
+		// policy (pinned before the move of the suite into the runtime library, 01a27760-0cb1).
+		if !strings.Contains(err.Error(), "table widgets: a cross-tenant insert was not refused by row-level security") {
+			t.Errorf("the suite does not say that the insert of widgets was not refused by row-level security: %v", err)
 		}
 		if strings.Contains(err.Error(), "table orders") || strings.Contains(err.Error(), "read") {
 			t.Errorf("the suite names another fault than the insert and the policy of widgets: %v", err)
@@ -1233,7 +1244,7 @@ func TestIsolation(t *testing.T) {
 		runtime.SetMaxOpenConns(1)
 		defer runtime.SetMaxOpenConns(0)
 		_, err = tenancy.Isolation(ctx, runtime)
-		if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert succeeded") {
+		if !errors.Is(err, stegotenant.ErrIsolation) || !strings.Contains(err.Error(), "table widgets: a cross-tenant insert succeeded") {
 			t.Fatalf("the suite does not name the insert of widgets that succeeded: %v", err)
 		}
 		if after := count(); after != before {
@@ -1270,7 +1281,7 @@ func TestIsolation(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC08-T04 The isolation suite fails when one owned table opens its rows to a connection with no tenant", func(t *testing.T) {
 		policy(t, "orders", `CREATE POLICY stego_tenant ON public."orders" USING (tenant_id = pg_catalog.current_setting('app.tenant', true) OR COALESCE(pg_catalog.current_setting('app.tenant', true), '') = '') WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true))`)
 		_, err := tenancy.Isolation(ctx, runtime)
-		if !errors.Is(err, tenancy.ErrIsolation) {
+		if !errors.Is(err, stegotenant.ErrIsolation) {
 			t.Fatalf("the suite passes a policy that opens every row with no tenant: %v", err)
 		}
 		for _, want := range []string{"table orders: a read with no tenant setting returned 3 rows", "table orders: a read with an empty tenant setting returned 3 rows"} {
@@ -1317,7 +1328,7 @@ func TestIsolation(t *testing.T) {
 			t.Run(c.name, func(t *testing.T) {
 				c.change(t)
 				_, err := tenancy.Isolation(ctx, runtime)
-				if !errors.Is(err, tenancy.ErrIsolation) || !strings.Contains(err.Error(), c.want) {
+				if !errors.Is(err, stegotenant.ErrIsolation) || !strings.Contains(err.Error(), c.want) {
 					t.Fatalf("the suite does not say %q: %v", c.want, err)
 				}
 				// Only the catalog check sees it: no read or insert case of the table fails.
@@ -1326,6 +1337,25 @@ func TestIsolation(t *testing.T) {
 				}
 			})
 		}
+		// A table of IsolationTables that the database does not hold fails the suite, named (pinned before the move
+		// of the suite into the runtime library, 01a27760-0cb1).
+		t.Run("a missing table", func(t *testing.T) {
+			t.Cleanup(func() {
+				if _, err := admin.Exec(`ALTER TABLE public."isolation_moved_orders" RENAME TO "orders"`); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if _, err := admin.Exec(`ALTER TABLE public."orders" RENAME TO "isolation_moved_orders"`); err != nil {
+				t.Fatal(err)
+			}
+			_, err := tenancy.Isolation(ctx, runtime)
+			if !errors.Is(err, stegotenant.ErrIsolation) || !strings.Contains(err.Error(), "table orders: the table does not exist") {
+				t.Fatalf("the suite does not say that the table orders does not exist: %v", err)
+			}
+			if strings.Contains(err.Error(), "table widgets") {
+				t.Errorf("the suite names widgets, which keeps its rows apart: %v", err)
+			}
+		})
 		if _, err := tenancy.Isolation(ctx, runtime); err != nil {
 			t.Errorf("the suite fails once the tables are back: %v", err)
 		}

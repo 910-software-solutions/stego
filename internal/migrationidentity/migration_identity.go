@@ -171,6 +171,11 @@ var partsClassifiedFor = map[string]string{
 	// jwtauth, httpclient or keycloak, so Parts and WorkerParts are those of v0.254.0. v0.253.0, the same change on
 	// the branch of that work item before main took v0.254.0, is not released.
 	"v0.255.0": "h1:5QYkuXun498sIBtRaqpsTDJ8JcGkCMxbVsP3S9RcoDk=",
+	// v0.258.0 is v0.255.0 with two new packages, pgconn/pgadapter and health, and one new file each in tenant
+	// (Isolation) and outbox (MigrationAfterFormer) (apidiff: compatible, additions only); no existing source file
+	// changes, and the package service does not change, so Parts and WorkerParts are those of v0.255.0. v0.256.0 and
+	// v0.257.0, earlier heads of the same change on the branch of its work item, are not released.
+	"v0.258.0": "h1:80I7oiX/2WW9d03d/AfqlTR+f60lTm4liF75QscUcAY=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

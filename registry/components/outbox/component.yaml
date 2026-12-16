@@ -1,6 +1,9 @@
 kind: component
 name: outbox
-version: 2.1.0
+# Version 2.2.0: the step of the migration that replaces the queue table of the former outbox component is the
+# runtime's outbox.MigrationAfterFormer (ST-SUP-RP01, ST-STD-RUNTIME-R05); Migration of the emitted package calls it,
+# and its text, its lock and its refusal do not change.
+version: 2.2.0
 stage: ga
 output_namespace: internal/outbox
 

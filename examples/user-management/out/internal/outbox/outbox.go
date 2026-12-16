@@ -34,21 +34,13 @@ func PayloadLimits() map[string]int {
 	return limits
 }
 
-// formerTable replaces the queue table of the former outbox component, which has no tenant_id: it drops that
-// table when it is empty and stops when it holds messages.
-const formerTable = "-- The queue table of the former outbox component, with no tenant_id, is replaced by the runtime's queue table.\nDO $former$ BEGIN\n\tIF pg_catalog.to_regclass('stego_outbox.messages') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute\n\t\tWHERE attrelid = pg_catalog.to_regclass('stego_outbox.messages') AND attname = 'tenant_id' AND NOT attisdropped) THEN\n\t\t-- A writer of the former release can still run: the lock waits for its transaction, and holds off its next\n\t\t-- insert, until this transaction ends, so the check below sees each message that the drop would lose.\n\t\tLOCK TABLE stego_outbox.messages IN ACCESS EXCLUSIVE MODE;\n\t\tIF EXISTS (SELECT 1 FROM stego_outbox.messages) THEN\n\t\t\tRAISE EXCEPTION 'outbox: stego_outbox.messages holds messages of the former outbox component'\n\t\t\t\tUSING HINT = 'deliver them with the former outbox worker until the table is empty, then run this migration again';\n\t\tEND IF;\n\t\tDROP TABLE stego_outbox.messages;\n\tEND IF;\nEND $former$;\n\n"
-
 // Migration returns the statements that create the queue table, its policies and its relay functions, for
 // relayRole, the outbox relay role of this service alone, which owns the relay functions, runtimeRole, the
 // request-path role, and workerRole, the role that the worker mode connects as. The owner role runs them in the
 // migration job, in one transaction; it needs membership in relayRole WITH SET TRUE, and no INHERIT. The text is the
-// runtime migration (ST-SUP-RP01-LC19) after the step that replaces the former queue table.
+// runtime migration (ST-SUP-RP01-LC19) after the step that replaces the former queue table, outbox.MigrationAfterFormer.
 func Migration(relayRole, runtimeRole, workerRole string) (string, error) {
-	text, err := outbox.Migration(relayRole, runtimeRole, workerRole)
-	if err != nil {
-		return "", err
-	}
-	return formerTable + text, nil
+	return outbox.MigrationAfterFormer(relayRole, runtimeRole, workerRole)
 }
 
 // NewQueue returns the outbox queue of db with the payload limits of the destinations of the service. clock is the

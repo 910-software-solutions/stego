@@ -239,6 +239,8 @@ var reservedTypeNames = map[string]bool{
 	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
+	"stegopgadapter":           true,
+	"databaseOptions":          true,
 	"OpenDatabase":             true,
 	"databaseConnector":        true,
 	"databaseConnectError":     true,

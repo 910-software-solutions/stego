@@ -19,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+
+	stegopgadapter "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 )
 
 var bg = context.Background()
@@ -445,6 +447,29 @@ func TestMigrationLedgerRejectsGapsAndDrift(t *testing.T) {
 		if err := storage.Migrate(bg, db); !errors.Is(err, storage.ErrMigrationLedger) {
 			t.Fatal("a foreign ledger row was accepted", err)
 		}
+		// With no ledger, the ledger check of the job passes an empty database and refuses one that holds a table of
+		// the declaration, with ErrForeignTables alone, and writes nothing (pinned before the move of the check into
+		// the runtime library, 01a27760-0cb1).
+		t.Run("no ledger and a table of the declaration", func(t *testing.T) {
+			db := schemaDB(t)
+			if err := storage.CheckLedger(bg, db); err != nil {
+				t.Fatalf("the ledger check refuses an empty database: %v", err)
+			}
+			exec(t, db, `CREATE TABLE public."notes" (id int)`)
+			err := storage.CheckLedger(bg, db)
+			if !errors.Is(err, stegopgadapter.ErrForeignTables) || err.Error() != stegopgadapter.ErrForeignTables.Error() {
+				t.Fatalf("a database with no ledger and the table notes gave %v, want ErrForeignTables alone", err)
+			}
+			var ledger bool
+			if err := db.QueryRow("SELECT pg_catalog.to_regclass('stego_schema.migrations') IS NOT NULL").Scan(&ledger); err != nil || ledger {
+				t.Fatalf("the refused check wrote a ledger (%v, %v)", ledger, err)
+			}
+			exec(t, db, `DROP TABLE public."notes"`)
+			exec(t, db, `CREATE TABLE public."other_table" (id int)`)
+			if err := storage.CheckLedger(bg, db); err != nil {
+				t.Fatalf("the ledger check refuses a database whose only table is not of the declaration: %v", err)
+			}
+		})
 	})
 	t.Run("ST-SUP-RC01-OC11-T04 An edited migration body is refused at startup", func(t *testing.T) {
 		db := schemaDB(t)
@@ -512,7 +537,7 @@ func TestMigrationLedgerRejectsGapsAndDrift(t *testing.T) {
 		// A ledger with a row of an unknown name keeps its own fault.
 		exec(t, db, "UPDATE stego_schema.migrations SET digest=$1 WHERE version=$2", registered[applied[0]], applied[0])
 		exec(t, db, "INSERT INTO stego_schema.migrations(version,digest) VALUES('zzz_foreign','x')")
-		if err := storage.CheckLedger(bg, db); !errors.Is(err, storage.ErrForeignTables) {
+		if err := storage.CheckLedger(bg, db); !errors.Is(err, stegopgadapter.ErrForeignTables) {
 			t.Fatalf("a foreign ledger row gave %v, want ErrForeignTables", err)
 		}
 	})
@@ -591,7 +616,7 @@ func TestMigrationLedgerRejectsGapsAndDrift(t *testing.T) {
 			run  func() error
 			want error
 		}{
-			"the ledger check of the job": {func() error { return storage.CheckLedger(bg, db) }, storage.ErrForeignTables},
+			"the ledger check of the job": {func() error { return storage.CheckLedger(bg, db) }, stegopgadapter.ErrForeignTables},
 			"the ledger":                  {func() error { return storage.Migrate(bg, db) }, storage.ErrMigrationLedger},
 		} {
 			refusal(name, check.run(), check.want, row, fmt.Sprintf("has the migration %q at that place", last), "another history", "restore a backup", "new preview database", "changed nothing")
@@ -603,7 +628,7 @@ func TestMigrationLedgerRejectsGapsAndDrift(t *testing.T) {
 		exec(t, db, "UPDATE stego_schema.migrations SET version=$1 WHERE version=$2", last, branch)
 		const later = "zzz_later\nmigrate: forged line"
 		exec(t, db, "INSERT INTO stego_schema.migrations(version,digest) VALUES($1,'x')", later)
-		refusal("a later row", storage.CheckLedger(bg, db), storage.ErrForeignTables,
+		refusal("a later row", storage.CheckLedger(bg, db), stegopgadapter.ErrForeignTables,
 			fmt.Sprintf("the ledger row %d names the migration %q", len(applied)+1, later), fmt.Sprintf("after the last migration %q", last), "Deploy that release or a later one")
 		var refused interface{ Refusal() string }
 		if err := storage.CheckLedger(bg, db); !errors.As(err, &refused) || strings.Contains(refused.Refusal(), "\n") {

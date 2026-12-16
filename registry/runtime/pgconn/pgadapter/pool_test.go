@@ -1,4 +1,4 @@
-package storage
+package pgadapter
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 )
 
 type connectionProbe struct {
@@ -27,7 +29,7 @@ func (*lateConnection) Begin() (driver.Tx, error)           { return nil, errors
 func TestConnectionBudgetKeepsCallerContext(t *testing.T) {
 	type key struct{}
 	parent := context.WithValue(context.Background(), key{}, "caller")
-	probe := databaseConnector{Connector: connectionProbe{connect: func(ctx context.Context) (driver.Conn, error) {
+	probe := connector{Connector: connectionProbe{connect: func(ctx context.Context) (driver.Conn, error) {
 		deadline, ok := ctx.Deadline()
 		left := time.Until(deadline)
 		if !ok || left <= 0 || left > 5*time.Second || ctx.Value(key{}) != "caller" {
@@ -83,7 +85,7 @@ func TestConnectionDeadlineStopsStalledAuthentication(t *testing.T) {
 		default:
 		}
 	}()
-	pool, err := OpenDatabase("postgres://test:test@" + listener.Addr().String() + "/test?sslmode=disable&connect_timeout=0")
+	pool, err := openTraced("postgres://test:test@" + listener.Addr().String() + "/test?sslmode=disable&connect_timeout=0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ func TestConnectionDeadlineStopsStalledAuthentication(t *testing.T) {
 }
 
 func TestConnectionBudgetDoesNotExpireTheSession(t *testing.T) {
-	pool, err := OpenDatabase(poolTestDSN(t))
+	pool, err := openTraced(poolTestDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +154,7 @@ func testPoolSettingsRejectInvalidValues(t *testing.T) {
 		for _, value := range tc.values {
 			t.Run(tc.name+"/"+value, func(t *testing.T) {
 				t.Setenv(tc.name, value)
-				pool, err := OpenDatabase("postgres://private-user:private-password@localhost/private-db?sslmode=disable")
+				pool, err := openTraced("postgres://private-user:private-password@localhost/private-db?sslmode=disable")
 				if pool != nil {
 					pool.Close()
 					t.Fatal("invalid settings created a pool")
@@ -163,32 +165,26 @@ func testPoolSettingsRejectInvalidValues(t *testing.T) {
 			})
 		}
 	}
-	settings, err := readDatabasePoolSettings()
-	if err != nil || settings.open != 16 || settings.idle != 4 || settings.lifetime != 30*time.Minute || settings.idleTime != 5*time.Minute {
+	settings, err := ReadPoolSettings()
+	if err != nil || settings.MaxOpen != 16 || settings.MaxIdle != 4 || settings.MaxLifetime != 30*time.Minute || settings.MaxIdleTime != 5*time.Minute {
 		t.Fatal("pool defaults differ", settings, err)
 	}
 	t.Setenv(poolVariables[0], "1")
-	settings, err = readDatabasePoolSettings()
-	if err != nil || settings.idle != 1 {
+	settings, err = ReadPoolSettings()
+	if err != nil || settings.MaxIdle != 1 {
 		t.Fatal("default idle limit exceeds a smaller open limit")
 	}
 	t.Setenv(poolVariables[1], "0")
 	t.Setenv(poolVariables[2], "1s")
 	t.Setenv(poolVariables[3], "24h")
-	settings, err = readDatabasePoolSettings()
-	if err != nil || settings.idle != 0 || settings.lifetime != time.Second || settings.idleTime != 24*time.Hour {
+	settings, err = ReadPoolSettings()
+	if err != nil || settings.MaxIdle != 0 || settings.MaxLifetime != time.Second || settings.MaxIdleTime != 24*time.Hour {
 		t.Fatal("valid boundary settings rejected", err)
 	}
 }
 func poolTestDSN(t *testing.T) string {
 	t.Helper()
-	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		if os.Getenv("STEGO_REQUIRE_POSTGRES") == "1" {
-			t.Fatal("PostgreSQL is required")
-		}
-		t.Skip("PostgreSQL is not configured")
-	}
+	dsn := pgtest.DSN(t)
 	return dsn
 }
 func TestPoolLimitWaitCancellationAndRelease(t *testing.T) {
@@ -199,7 +195,7 @@ func testPoolLimitWaitCancellationAndRelease(t *testing.T) {
 	clearPoolSettings(t)
 	t.Setenv(poolVariables[0], "2")
 	t.Setenv(poolVariables[1], "1")
-	pool, err := OpenDatabase(poolTestDSN(t))
+	pool, err := openTraced(poolTestDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +253,7 @@ func TestPoolRetiresExpiredConnections(t *testing.T) {
 			t.Setenv(poolVariables[0], "1")
 			t.Setenv(poolVariables[1], "1")
 			t.Setenv(setting, "1s")
-			pool, err := OpenDatabase(poolTestDSN(t))
+			pool, err := openTraced(poolTestDSN(t))
 			if err != nil {
 				t.Fatal(err)
 			}

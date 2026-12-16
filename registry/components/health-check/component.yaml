@@ -1,6 +1,10 @@
 kind: component
 name: health-check
-version: 1.1.0
+# Version 2.0.0: the monitor and the probe handlers are the runtime library's package registry/runtime/health
+# (ST-SUP-RP30, ST-STD-RUNTIME-R05). health.go emits only the constructor that the wiring calls, NewMonitor or, with
+# the setting database, NewDatabaseMonitor, and with a browser application, application.go embeds the runtime
+# Monitor. Every bound and refusal stays; Monitor, Check and the limits are the runtime's (docs/upgrade.md).
+version: 2.0.0
 stage: ga
 output_namespace: health
 

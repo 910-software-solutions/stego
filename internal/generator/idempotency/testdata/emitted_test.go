@@ -90,15 +90,16 @@ func TestEmitted(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC30-OC04-T04 The emitted migration makes the key table scoped by tenant, principal and key", func(t *testing.T) {
-		got, err := SchemaSQL(purgeRole, runtimeRole)
-		want, wantErr := stegoidempotency.Migration(purgeRole, runtimeRole)
-		if err != nil || wantErr != nil || got != want {
-			t.Fatalf("SchemaSQL is not the runtime's Migration: %v, %v", err, wantErr)
+		// The key table migration is the runtime's Migration, which the migration job applies; the component emits no
+		// SchemaSQL of its own since 01a27760-0cb1.
+		got, err := stegoidempotency.Migration(purgeRole, runtimeRole)
+		if err != nil {
+			t.Fatalf("the runtime's Migration: %v", err)
 		}
 		db, schema := database(t)
 		ctx := context.Background()
 		if _, err := db.ExecContext(ctx, got); err != nil {
-			t.Fatalf("apply SchemaSQL a second time: %v", err)
+			t.Fatalf("apply the Migration a second time: %v", err)
 		}
 		if err := insertKey(db, "A", "p1", "K1", time.Now().Add(Retention)); err != nil {
 			t.Fatalf("first key row: %v", err)
@@ -264,7 +265,7 @@ func count(t *testing.T, db *sql.DB, query string, args ...any) int {
 	return n
 }
 
-// database opens a new database with SchemaSQL applied in its schema public on the local server, where the
+// database opens a new database with the runtime's Migration applied in its schema public on the local server, where the
 // generated purge job names the key table, and drops it when the test ends.
 func database(t *testing.T) (*sql.DB, string) {
 	t.Helper()
@@ -300,12 +301,12 @@ func database(t *testing.T) (*sql.DB, string) {
 	if _, err := admin.Exec(`DO $$ BEGIN CREATE ROLE ` + runtimeRole + ` NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`); err != nil {
 		t.Fatal(err)
 	}
-	text, err := SchemaSQL(purgeRole, runtimeRole)
+	text, err := stegoidempotency.Migration(purgeRole, runtimeRole)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(text); err != nil {
-		t.Fatalf("apply SchemaSQL: %v", err)
+		t.Fatalf("apply the Migration: %v", err)
 	}
 	return db, schema
 }

@@ -73,6 +73,8 @@ func TestGeneratedDatabaseAccess(t *testing.T) {
 			name := filepath.Join(project, "out", file.Path)
 			if file.Path == "go.mod" {
 				name = filepath.Join(project, "go.mod")
+				// The opener of the PostgreSQL adapter is the runtime library's (pgconn/pgadapter, 01a27760-0cb1).
+				file.Content = append(file.Bytes(), localtest.RuntimeRequirement(t)...)
 			}
 			if err = os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 				t.Fatal(err)

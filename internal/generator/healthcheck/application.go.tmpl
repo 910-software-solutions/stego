@@ -5,19 +5,20 @@ import (
  "database/sql"
  "errors"
  "net/http"
+ stegohealth "github.com/910-software-solutions/stego/registry/runtime/health"
  client {{printf "%q" .Client}}
 )
 
 // ApplicationMonitor checks the session database and the private application.
 // Probe requests use cached results and cannot start an upstream request.
 type ApplicationMonitor struct {
- *Monitor
+ *stegohealth.Monitor
  application *client.Client
 }
 func NewApplicationMonitor(parent context.Context, db *sql.DB)(*ApplicationMonitor,error){
  if db==nil{return nil,errors.New("application health requires the session database")}
  application:=client.NewLocalApplication()
- monitor,err:=NewMonitor(parent,db.PingContext,func(ctx context.Context)error{
+ monitor,err:=stegohealth.NewMonitor(parent,db.PingContext,func(ctx context.Context)error{
   result,err:=application.Do(ctx,http.MethodGet,{{printf "%q" .HealthPath}},nil,nil)
   if err!=nil||result.StatusCode!=http.StatusOK{return errors.New("local application is not ready")}
   return nil
