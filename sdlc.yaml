@@ -192,7 +192,7 @@ checks:
   - id: go-test-stego
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^TestBuild|^Test(Image|Policy|Dependencies)|^TestSchemaEvolution|^Test(ArchetypeScaffolds|UserDocDeclarations)|^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -206,14 +206,14 @@ checks:
   - id: go-test-compiler-example
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-compiler
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^TestRuntimeWiring|^Test(RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -227,7 +227,7 @@ checks:
   - id: go-test-generators-b
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/oidcauth
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -243,7 +243,7 @@ checks:
       test -n "$packages"
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -257,7 +257,7 @@ checks:
       test -n "$packages"
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -325,7 +325,7 @@ checks:
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -336,7 +336,7 @@ checks:
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
-    needs: [postgres]
+    needs: [postgres, docker]
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
