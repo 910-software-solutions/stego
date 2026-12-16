@@ -773,3 +773,6 @@
 {"source_id":"ST-SUP-Q302","target_id":"ST-ASR-CMD03"}
 {"source_id":"ST-SUP-Q302","target_id":"ST-SUP-UC01-FL-S04"}
 {"source_id":"ST-SUP-Q302","target_id":"ST-SUP-UC01-R04"}
+{"source_id":"ST-SUP-Q304","target_id":"ST-PAT-GO-CODE-R02"}
+{"source_id":"ST-SUP-Q304","target_id":"ST-SUP-RP17"}
+{"source_id":"ST-SUP-Q304","target_id":"ST-SUP-RP28"}
