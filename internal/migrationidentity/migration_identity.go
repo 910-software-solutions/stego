@@ -183,6 +183,13 @@ var partsClassifiedFor = map[string]string{
 	// of the exported API); it reads no field of Parts or WorkerParts, and service.Migrate reads the same fields, so
 	// Parts and WorkerParts are those of v0.258.0.
 	"v0.259.0": "h1:LVJucjQqkJu2mUL5tMrYSfaI7Je+vyuj8/L6AJE6gPI=",
+	// v0.260.0 is v0.259.0 with a fix of the package lease: the read of the lease row with no lock before the step
+	// of a backfill batch (Held.check) accepts each token of the holder from its token before the read up to its token
+	// or next token after it, so a renew that commits between the read and the check no longer stops the holder with
+	// a false ErrFenced. Only the source of lease changes (lease.go, and backfill_test.go; apidiff: no change of the
+	// exported API); it reads no field of Parts or WorkerParts, and service.Migrate reads the same fields, so Parts
+	// and WorkerParts are those of v0.259.0.
+	"v0.260.0": "h1:RD2MBNDsHO5qI/3vbhMaLCZPA16SVEwOZ7+nkt3/e84=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

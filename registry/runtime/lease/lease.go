@@ -357,19 +357,23 @@ func (h *Held) Release(ctx context.Context) error {
 // transaction goes through Fence: the fenced checkpoint function of the backfill runs in the transaction of
 // Backfill.inTx after it, and Acquire, Renew and Release are single statements.
 func (h *Held) Fence(ctx context.Context, tx *sql.Tx) (int64, error) {
-	return h.fence(ctx, tx, fenceStatement)
+	return h.fence(ctx, tx, fenceStatement, true)
 }
 
 // check is Fence with no lock of the lease row: it sets the same bounds of tx and fails the same way on another
 // holder or token, but a renew of the holder does not wait for tx. A backfill batch runs it before its step, so a
 // holder whose lease was taken runs no step, and runs Fence only after its step, before its checkpoint and its commit,
 // so it does not hold the lease row while its step waits on a row lock or runs a long statement: a renew in that time would wait for the batch
-// and could not answer before the lease bound (ST-SUP-RP09-LC12-T01).
+// and could not answer before the lease bound (ST-SUP-RP09-LC12-T01). As the read takes no lock, a renew of the
+// holder can commit and return after the read and before the comparison: the read then holds a token that the holder
+// had, below its token now. check accepts each token of the holder from its token before the read to its token or
+// next token after it, and fails on any other (Proof run 49893782399, ST-SUP-RP09-LC12-T01). It writes nothing: the
+// commit of the batch is fenced by Fence, which keeps the exact rule.
 func (h *Held) check(ctx context.Context, tx *sql.Tx) (int64, error) {
-	return h.fence(ctx, tx, leaseRowStatement)
+	return h.fence(ctx, tx, leaseRowStatement, false)
 }
 
-func (h *Held) fence(ctx context.Context, tx *sql.Tx, statement string) (int64, error) {
+func (h *Held) fence(ctx context.Context, tx *sql.Tx, statement string, locked bool) (int64, error) {
 	if err := h.active(); err != nil {
 		return 0, err
 	}
@@ -382,6 +386,9 @@ func (h *Held) fence(ctx context.Context, tx *sql.Tx, statement string) (int64, 
 	if _, err := tx.ExecContext(ctx, stallStatement, fmt.Sprintf("%dms", left)); err != nil {
 		return 0, fmt.Errorf("lease %s: fence: %w", h.client.name, err)
 	}
+	h.mu.RLock()
+	first := h.token
+	h.mu.RUnlock()
 	var token int64
 	var holder string
 	if err := tx.QueryRowContext(ctx, statement, h.client.name).Scan(&token, &holder); err != nil {
@@ -390,7 +397,15 @@ func (h *Held) fence(ctx context.Context, tx *sql.Tx, statement string) (int64, 
 	h.mu.RLock()
 	own, next := h.token, h.next
 	h.mu.RUnlock()
-	if holder != h.client.holder || (token != own && (next == 0 || token != next)) {
+	// The locked read holds the row as it is until tx ends: the token is the holder's own, or the next one of a
+	// renew that committed and has not returned. The read with no lock can also hold a token of the holder that a
+	// renew replaced after the read: each renew gives the holder its token plus one, so these are the tokens from
+	// first on.
+	mine := token == own || (next != 0 && token == next)
+	if !locked {
+		mine = token >= first && token <= max(own, next)
+	}
+	if holder != h.client.holder || !mine {
 		err := fmt.Errorf("lease %s: %w: the row holds %s with token %d, the holder %s %d", h.client.name, ErrFenced, holder, token, h.client.holder, own)
 		h.halt(err)
 		return 0, err

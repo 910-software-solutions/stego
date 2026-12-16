@@ -932,6 +932,105 @@ func TestBackfillStall(t *testing.T) {
 			t.Fatalf("the checkpoint row is %+v, want 10 rows moved, complete, with the renewed token %d", got, before+1)
 		}
 	})
+	// Proof run 49893782399 (TestMigrateBackfillStall): the batch reads the lease row with no lock before its step, so a
+	// renew can commit and return between that read and the comparison with the holder's token. The read then holds the
+	// token before the renew, which is the holder's own. Here a tracer renews the lease right after that read.
+	t.Run("ST-SUP-RP09-LC12-T01 A stall emits schema.backfill.stalled once and keeps the backfill running: a renew between the unlocked read of the lease row and its check does not fence the batch", func(t *testing.T) {
+		d := openDatabase(t)
+		it := newItems(t, d, 10)
+		ctx := context.Background()
+		held := heldLease(t, d, "h1", Settings{})
+		before := held.Token()
+		var once sync.Once
+		renewed := make(chan error, 1)
+		config, err := pgx.ParseConfig(d.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.Tracer = &leaseReads{after: func(int) {
+			once.Do(func() { renewed <- held.Renew(ctx) })
+		}}
+		traced := stdlib.OpenDB(*config)
+		defer func() { _ = traced.Close() }()
+		if err := newBackfill(t, it, BackfillSettings{BatchSize: 100}).Run(ctx, traced, held); err != nil {
+			t.Fatalf("the backfill gave %v, want it complete", err)
+		}
+		if err := within(t, renewed, "the renew"); err != nil {
+			t.Fatalf("the renew gave %v", err)
+		}
+		if got := checkpointRow(t, d); !got.completed.Valid || got.moved != 10 || got.token != before+1 {
+			t.Fatalf("the checkpoint row is %+v, want 10 rows moved, complete, with the renewed token %d", got, before+1)
+		}
+	})
+	// The unlocked read accepts only the holder's own tokens from its token before the read on: another holder, a
+	// token below that and a token above it with no renew running still fence the batch before its step. A tracer
+	// changes the lease row right before the read of the first batch, after prepare, whose Fence would find it first.
+	for _, c := range []struct{ name, change string }{
+		{"another holder", "UPDATE leases SET holder='h2' WHERE name=$1"},
+		{"a token below the holder's", "UPDATE leases SET token=token-1 WHERE name=$1"},
+		{"a token above the holder's with no renew running", "UPDATE leases SET token=token+1 WHERE name=$1"},
+	} {
+		t.Run("ST-SUP-RP09-LC12-T01 A stall emits schema.backfill.stalled once and keeps the backfill running: the unlocked read of the lease row fences the batch on "+c.name, func(t *testing.T) {
+			d := openDatabase(t)
+			it := newItems(t, d, 10)
+			held := heldLease(t, d, "h1", Settings{})
+			config, err := pgx.ParseConfig(d.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.Tracer = &leaseReads{before: func(n int) {
+				if n == 2 {
+					d.exec(t, c.change, "stego.backfill."+backfillChange)
+				}
+			}}
+			traced := stdlib.OpenDB(*config)
+			defer func() { _ = traced.Close() }()
+			err = newBackfill(t, it, BackfillSettings{BatchSize: 100}).Run(context.Background(), traced, held)
+			if !errors.Is(err, ErrFenced) {
+				t.Fatalf("the backfill gave %v, want ErrFenced", err)
+			}
+			if !errors.Is(held.Err(), ErrFenced) {
+				t.Fatalf("the holder stopped with %v, want ErrFenced", held.Err())
+			}
+			if calls := it.allCalls(); len(calls) != 0 {
+				t.Fatalf("the step ran %d times, want none", len(calls))
+			}
+			if got := checkpointRow(t, d); got.token != 0 || got.lastKey.Valid || got.moved != 0 {
+				t.Fatalf("the checkpoint row is %+v, want it unchanged", got)
+			}
+		})
+	}
+}
+
+// leaseReads is a tracer that counts the reads of the lease row with no lock (leaseRowStatement): it runs before with
+// the number of the read before the read is sent, and after with it when the read ends, before its caller gets the
+// row. Either may be nil.
+type leaseReads struct {
+	before, after func(n int)
+	mu            sync.Mutex
+	n             int
+}
+
+type leaseReadKey struct{}
+
+func (l *leaseReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL != leaseRowStatement {
+		return ctx
+	}
+	l.mu.Lock()
+	l.n++
+	n := l.n
+	l.mu.Unlock()
+	if l.before != nil {
+		l.before(n)
+	}
+	return context.WithValue(ctx, leaseReadKey{}, n)
+}
+
+func (l *leaseReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if n, ok := ctx.Value(leaseReadKey{}).(int); ok && data.Err == nil && l.after != nil {
+		l.after(n)
+	}
 }
 
 func TestBackfillThrottle(t *testing.T) {
