@@ -312,8 +312,10 @@ checks:
     run: |
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 4
-      go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
+    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
+    needs: [postgres]
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
@@ -321,8 +323,10 @@ checks:
     run: |
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
       test -n "$packages"
-      go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off'}
+    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
+    needs: [postgres]
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
