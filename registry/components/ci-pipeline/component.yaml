@@ -8,6 +8,7 @@ sunset: 2027-06-30
 # signer of each CI provider (ST-SUP-EN09 field Pipeline pins), and stego apply writes the service's CI file from
 # them (delivery.WritePipeline, ST-DLV-CMD02-H). It states no provider until the Product owner gives the real values
 # (ST-DLV-Q13 (C)), so apply writes no CI file and says so in the plan.
+emits_no_code: ST-DLV-Q13
 config: {}
 requires: []
 provides: []

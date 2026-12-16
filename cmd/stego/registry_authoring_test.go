@@ -529,14 +529,16 @@ func TestRegistryComposeClaims(t *testing.T) {
 // httpclient template, which renders application/client/client.go of http-application and browser/client/client.go
 // of browser-backend, moves in L2 01a27760-08f9-7e08-962c-1edee2b96a8a; browser/telemetry.go of browser-backend
 // moves in 01a27760-0dcd-797d-9a0f-8491b7657bca. Those three became static when their tracing import became the
-// runtime library's. tracing/runtime.go of otel-tracing differs only by the declared service name, which the check
-// of static files normalises; it goes in 01a2797e-f51e-75ba-963d-7e18a1fe620a.
+// runtime library's.
+//
+// The check normalises the module path and the package name of each file, not the service name (01a2797e): so
+// tracing/runtime.go of otel-tracing and controller/process.go, which carry the declared service name, are not
+// static, nor are ledger's openapi.json, which carries it in its title, and the table lists of postgres-adapter and
+// tenancy, which come from the declared entities. ci-pipeline declares that it emits no code (ST-DLV-Q13).
 var shippedKnownFaults = map[string][]string{
 	"browser-backend":     {"static browser/client/client.go", "static browser/keys.go", "static browser/schema.sql", "static browser/sessionclient/index.d.ts", "static browser/sessionclient/package.json", "static browser/telemetry.go"},
 	"browser-telemetry":   {"static browsertelemetry/index.d.ts", "static browsertelemetry/package.json"},
-	"ci-pipeline":         {"no generator"},
 	"cli-application":     {"static cli/buildidentity/runtime.go", "static cli/client/client.go", "static cli/command/apply_input.go", "static cli/command/browser.go", "static cli/command/output.go", "static cli/command/session.go"},
-	"controller":          {"static controller/process.go"},
 	"domain-probe":        {"static probes/observations.json", "static probes/probes.go"},
 	"go-sdk":              {"static sdk/internal/transport/client.go"},
 	"grpc-application":    {"static grpcapi/transport/runtime.go"},
@@ -549,12 +551,9 @@ var shippedKnownFaults = map[string][]string{
 	"kubernetes-client":   {"static kubernetes/discovery.go", "static kubernetes/observe.go", "static kubernetes/readiness.go", "static kubernetes/route.go", "static kubernetes/secret_set.go", "static kubernetes/secret_state.go", "static kubernetes/tls_secret.go", "static kubernetes/watch_set.go"},
 	"kubernetes-service":  {"static deploy/resources.go"},
 	"kubernetes-workload": {"static workload/workload.go"},
-	"ledger":              {"static internal/ledger/openapi.json"},
-	"otel-tracing":        {"static tracing/runtime.go"},
 	"outbox":              {"static internal/outbox/outbox.go"},
-	"postgres-adapter":    {"static internal/storage/database.go", "static internal/storage/runtime_access.go"},
+	"postgres-adapter":    {"static internal/storage/database.go"},
 	"rh-sso-auth":         {"static internal/auth/context.go", "static internal/auth/grants.go", "static internal/auth/jwks.go", "static internal/auth/key_source.go", "static internal/auth/telemetry.go"},
-	"tenancy":             {"static internal/tenancy/isolation.go", "static internal/tenancy/migrations/row_security.sql"},
 	"typescript-sdk":      {"static tssdk/package.json"},
 }
 

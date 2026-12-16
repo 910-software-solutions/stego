@@ -349,6 +349,11 @@ func TestComponentEmitsNoStaticFile(t *testing.T) {
 			}},
 			"varying-gen": fixtureGenerator{files: map[string]func(gen.Context) string{
 				"greeting.go": greeting,
+				// A file whose package is not the service and that carries the declared service name varies with
+				// the declaration: the comparison normalises the package name, not the service name (01a2797e).
+				"service.go": func(ctx gen.Context) string {
+					return fmt.Sprintf("package varying\n\nconst Service = %q\n", ctx.ServiceName)
+				},
 				"entities.go": func(ctx gen.Context) string {
 					names := []string{}
 					for _, entity := range ctx.Entities {
@@ -375,6 +380,59 @@ func TestComponentEmitsNoStaticFile(t *testing.T) {
 		record, _, err = CheckAdd(reg, "varying-gen", generators)
 		if err != nil || record == nil || record.Component != "varying-gen" || len(record.Releases) != 1 {
 			t.Fatalf("varying-gen: record %+v, error %v; want it accepted with a first release", record, err)
+		}
+	})
+}
+
+// TestComponentEmitsNoCode proves the emits_no_code statement of a component (01a2797e, ST-SUP-UC01-R01,
+// ST-DLV-Q13): a component with no generator is accepted only when it states the decision record that decides it
+// emits no code; one that does not state it is refused as before; and one that states it and has a generator, an
+// output namespace or a slot is refused. No component is exempt by its name.
+func TestComponentEmitsNoCode(t *testing.T) {
+	t.Run("ST-SUP-UC01-R01 A component with no generator is accepted only when it states that it emits no code, naming the decision record", func(t *testing.T) {
+		noCode := func(name, extra string) string {
+			return "kind: component\nname: " + name + "\nversion: 0.1.0\nstage: ga\n" + extra + "config: {}\nrequires: []\nprovides: []\nslots: []\n" +
+				"architecture:\n  layer: outside call\n  flow: Runs the CI of the service.\n  ports: {}\nenvironment: []\n"
+		}
+		folder := writeRegistryFolder(t, map[string]string{
+			"common/types.proto":                            "syntax = \"proto3\";\n\npackage stego.common;\n",
+			"components/ci-pipeline/component.yaml":         noCode("ci-pipeline", "emits_no_code: ST-DLV-Q13\n"),
+			"components/undeclared/component.yaml":          noCode("undeclared", ""),
+			"components/declared-gen/component.yaml":        noCode("declared-gen", "emits_no_code: ST-DLV-Q13\n"),
+			"components/not-a-record/component.yaml":        noCode("not-a-record", "emits_no_code: because\n"),
+			"components/no-code-slot/component.yaml":        strings.Replace(noCode("no-code-slot", "emits_no_code: ST-DLV-Q13\noutput_namespace: internal/nocode\n"), "slots: []", "slots:\n  - name: after_run\n    proto: stego.slot.AfterRun\n    phase: after_store\n    operations: [create]", 1),
+			"components/no-code-slot/slots/after_run.proto": "syntax = \"proto3\";\n\npackage stego.slot;\n\nservice AfterRun {}\n",
+		})
+		reg, err := Load(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generators := map[string]gen.Generator{"declared-gen": fixtureGenerator{files: map[string]func(gen.Context) string{
+			"x.go": func(ctx gen.Context) string { return "package x\n" },
+		}}}
+		record, _, err := CheckAdd(reg, "ci-pipeline", generators)
+		if err != nil || record == nil || len(record.Releases) != 1 || record.Releases[0].Version != "0.1.0" || len(record.Releases[0].Emitted) != 0 {
+			t.Fatalf("ci-pipeline: record %+v, error %v; want it accepted at 0.1.0 with no emitted file", record, err)
+		}
+		for name, want := range map[string][]string{
+			"undeclared":   {"this stego binary holds no generator for the component undeclared"},
+			"declared-gen": {"the component declared-gen states that it emits no code (ST-DLV-Q13), and this stego binary holds a generator for it"},
+			"not-a-record": {"which is not the ID of a decision record"},
+			"no-code-slot": {"claims the output namespace internal/nocode", "declares the slot after_run"},
+		} {
+			record, _, err := CheckAdd(reg, name, generators)
+			var refused *AuthoringError
+			if record != nil || !errors.As(err, &refused) {
+				t.Fatalf("%s: record %v, error %v; want a refusal", name, record, err)
+			}
+			if len(refused.Faults) != len(want) {
+				t.Errorf("%s: faults %q, want %d", name, refused.Faults, len(want))
+			}
+			for i, fault := range want {
+				if i >= len(refused.Faults) || !strings.Contains(refused.Faults[i], fault) {
+					t.Errorf("%s: faults %q, want one with %q", name, refused.Faults, fault)
+				}
+			}
 		}
 	})
 }

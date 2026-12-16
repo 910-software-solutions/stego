@@ -273,6 +273,9 @@ func changedFiles(old, current map[string]string) []string {
 	return slices.Sorted(maps.Keys(changed))
 }
 
+// decisionRecordID is the form of the ID of a decision record that emits_no_code names, such as ST-DLV-Q13.
+var decisionRecordID = regexp.MustCompile(`^[A-Z]+(-[A-Z0-9]+)+$`)
+
 // ReadsNotChecked is the word of the warning that stego registry add and release give for a component whose
 // generator does not declare what it reads (sec-78 F3).
 const ReadsNotChecked = "reads not checked"
@@ -318,6 +321,26 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 		faults = append(faults, fmt.Sprintf("%s of the component %s; a contract whose marks cannot be read is refused", fault, name))
 	}
 	generator := generators[name]
+	// A component that emits no code by design states the decision record that decides it, and has no generator, no
+	// output namespace and no slot; it is accepted with no emitted file. No component is exempt by its name.
+	if component.EmitsNoCode != "" {
+		if !decisionRecordID.MatchString(component.EmitsNoCode) {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code under %q, which is not the ID of a decision record, such as ST-DLV-Q13", name, component.EmitsNoCode))
+		}
+		if generator != nil {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code (%s), and this stego binary holds a generator for it; a component that emits code does not state emits_no_code", name, component.EmitsNoCode))
+		}
+		if component.OutputNamespace != "" {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code (%s), and claims the output namespace %s; a component that emits no code claims none", name, component.EmitsNoCode, component.OutputNamespace))
+		}
+		for _, slot := range component.Slots {
+			faults = append(faults, fmt.Sprintf("the component %s states that it emits no code (%s), and declares the slot %s, which no code of it can invoke", name, component.EmitsNoCode, slot.Name))
+		}
+		if len(faults) > 0 {
+			return faults, nil, warnings
+		}
+		return nil, map[string]string{}, warnings
+	}
 	if generator == nil {
 		faults = append(faults, fmt.Sprintf("this stego binary holds no generator for the component %s: a component's generator code is part of stego, selected by the component's name, so build stego with the generator first", name))
 		return faults, nil, warnings
@@ -373,10 +396,11 @@ func componentFaults(reg *Registry, component *Component, generators map[string]
 	}
 	// A file that is the same for two declarations that differ in everything the component reads is static, and
 	// belongs in the runtime library: in the runtime package of the component's provider when it names one
-	// (ST-SUP-UC01-R06, ST-SUP-UC11-R02, ST-SUP-SP06).
+	// (ST-SUP-UC01-R06, ST-SUP-UC11-R02, ST-SUP-SP06). The names normalised are the module path and the package name
+	// of the file in each render (renderPackages), not the service name, which the component reads.
 	for _, file := range slices.Sorted(maps.Keys(renders[0])) {
 		second, both := renders[1][file]
-		if both && fileIsStatic(renders[0][file], second, contrastModules, contrastServices) {
+		if both && fileIsStatic(renders[0][file], second, contrastModules, renderPackages(file, [2][]byte{renders[0][file], second})) {
 			if component.RuntimeProvider != "" {
 				faults = append(faults, fmt.Sprintf("the component %s emits the static file %s, which is the same for two declarations that differ in everything it reads; code that is the same for every service belongs in the runtime library, in the component's runtime package %s, and the component emits only what varies", name, file, component.RuntimeProvider))
 				continue

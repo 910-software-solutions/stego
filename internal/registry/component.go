@@ -150,6 +150,10 @@ type Component struct {
 	// of a factory, each with the lowest version of it that does that work (ST-SUP-EN09 field Hands work to,
 	// ST-SUP-INV21). The registry does not load this version while one of them is missing at that version or later.
 	HandsWorkTo []HandsWork `yaml:"hands_work_to,omitempty"`
+	// EmitsNoCode is the ID of the decision record that decides the component emits no code into a service, such as
+	// ST-DLV-Q13 for ci-pipeline. stego registry add and release accept a component with no generator only when it
+	// states this, and refuse one that states it and has a generator.
+	EmitsNoCode string `yaml:"emits_no_code,omitempty"`
 }
 
 // HandsWork is one component that takes over work of a component version, with its lowest version that does that
