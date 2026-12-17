@@ -12,24 +12,24 @@ last_applied:
             .stego/config.yaml:
                 exists: true
                 sha256: 1f22e1d31edec033c594c2564b8069aa79b45707f2319448a8c234843177b8e9
-                mode: 436
+                mode: 420
             authz/schema.zed:
                 exists: true
                 sha256: ddd5e8d5f9c803b96e7a061ee816190b329bb060eda14f49077329b4ef3ff9fa
-                mode: 436
+                mode: 420
             go.mod:
                 exists: true
                 sha256: 2fd56242ba261f532a01ba08b7139c959d770fd46c8af17fd846a5632776b15b
-                mode: 436
+                mode: 420
             go.sum:
                 exists: true
                 sha256: 3d2562b7df6a358574270732030db820de78c3d6d5a3023e7ca56abfcdb2932c
-                mode: 436
+                mode: 420
             service.yaml:
                 exists: true
                 sha256: 578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821
-                mode: 436
-        sha256: debb972c65d283e9f38dc36abbe0bedd6f5680feffe85d5c34641ae758451878
+                mode: 420
+        sha256: 37b71641b5dae0b47a45c2076c73eb2d312510c9659f80643b2c046a99d1a13d
     compiler_build:
         go_version: go1.26.12
         goos: linux
@@ -221,4 +221,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: 34ad7cb6ac12b62a6219c586d69581f4c628dc571c93b2638378729d630acf5d
+record_sha256: 659f80226e382614b6de1f6db775e2a6d6e5f4c95ce09e4b7c17b3d8e6e24c6c
