@@ -242,9 +242,16 @@ func TestCollationSteps(t *testing.T) {
 
 	t.Run("ST-SUP-RC01-OC56-T02 A rebuild that stops part way, at the build, after the build or after the drop, converges on the next run of the job", func(t *testing.T) {
 		own, db := upgraded(t)
-		title := boards.CollationIndexes()[0]
-		if !strings.HasSuffix(title.Name, `"boards_title_search"`) {
-			t.Fatalf("the first index of the rebuild is %s, want boards_title_search", title.Name)
+		// The index of the rebuild is found by its name, not its place, so an index that a later change adds to the
+		// list before it does not change the case.
+		var title boards.CollationIndex
+		for _, i := range boards.CollationIndexes() {
+			if strings.HasSuffix(i.Name, `"boards_title_search"`) {
+				title = i
+			}
+		}
+		if title.Name == "" {
+			t.Fatalf("the rebuild holds no index boards_title_search: %v", boards.CollationIndexes())
 		}
 
 		// A job whose session is killed while its build of the C index waits for an older transaction leaves the
