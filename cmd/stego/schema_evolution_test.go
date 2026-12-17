@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -361,9 +362,9 @@ func (e *evolution) buildBeside(t *testing.T, goBin, tag, root string) func() er
 }
 
 // startEvolutionSpiceDB starts a local SpiceDB container, unprivileged, with the memory datastore, and gives its
-// address and preshared key. The container is removed when the test ends.
-func startEvolutionSpiceDB(t *testing.T) (string, string) {
-	t.Helper()
+// address and preshared key. The container is removed when the test ends. It calls no method of t that must run
+// in the goroutine of the test, so two can start at once.
+func startEvolutionSpiceDB(t *testing.T) (string, string, error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	name, key := "stego-td04-spicedb-"+hex.EncodeToString(suffix), "td04-"+hex.EncodeToString(suffix)
@@ -371,17 +372,16 @@ func startEvolutionSpiceDB(t *testing.T) (string, string) {
 		"--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--stop-timeout", "1",
 		"-p", "127.0.0.1::50051", evolutionSpiceDBImage, "serve", "--grpc-preshared-key", key, "--datastore-engine", "memory")
 	if output, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("docker run SpiceDB: %v\n%s", err, output)
+		return "", "", fmt.Errorf("docker run SpiceDB: %v\n%s", err, output)
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		out, err := exec.Command("docker", "port", name, "50051/tcp").Output()
 		if err == nil && len(out) > 0 {
-			return strings.TrimSpace(strings.Split(string(out), "\n")[0]), key
+			return strings.TrimSpace(strings.Split(string(out), "\n")[0]), key, nil
 		}
 	}
-	t.Fatal("the SpiceDB container publishes no port")
-	return "", ""
+	return "", "", fmt.Errorf("the SpiceDB container %s publishes no port", name)
 }
 
 // userSchema gives the schema of User in the OpenAPI document of the release at the tag.
@@ -430,16 +430,33 @@ func TestSchemaEvolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "out", "evolutioncheck", "evolution_test.go"), check, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	endpoint, key := startEvolutionSpiceDB(t)
+	// The checks of the relate steps of v1r write the schema of v1r and delete relationships, so they have a SpiceDB
+	// of their own, and the other checks, which run beside them, keep the schema of v1, v2 and v3.
+	var relateEndpoint, relateKey string
+	var relateErr error
+	spiceDBs := make(chan struct{})
+	go func() {
+		defer close(spiceDBs)
+		relateEndpoint, relateKey, relateErr = startEvolutionSpiceDB(t)
+	}()
+	endpoint, key, err := startEvolutionSpiceDB(t)
+	<-spiceDBs
+	if err = errors.Join(err, relateErr); err != nil {
+		t.Fatal(err)
+	}
 	// STEGO_TD04_CHECK_RUN narrows the check to the tests it names, for a run by hand; CI runs every check. The
-	// check reports in the JSON of test2json, so the result of each check is its pass event, with its time.
-	args := []string{"test", "-count=1", "-timeout=1500s", "-json"}
+	// check reports in the JSON of test2json, so the result of each check is its pass event, with its time. Its
+	// scenarios run in parallel, each on a database of its own, and mostly wait (on a lease TTL, a lock timeout or a
+	// process), so -parallel=8 runs as many at once on a runner with few cores too. Not more: the connections of the
+	// release processes of 8 scenarios peak near 65, and a PostgreSQL server has 100 by default.
+	args := []string{"test", "-count=1", "-timeout=1500s", "-json", "-parallel=8"}
 	if only := os.Getenv("STEGO_TD04_CHECK_RUN"); only != "" {
 		args = append(args, "-run", only)
 	}
 	run := exec.Command(pinnedGo(t), append(args, "./out/evolutioncheck")...)
 	run.Dir = dir
-	run.Env = evolutionEnv(e, append(postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_TD04_SEED="+seed,
+	run.Env = evolutionEnv(e, append(postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
+		"STEGO_TEST_SPICEDB_RELATE="+relateEndpoint, "STEGO_TEST_SPICEDB_RELATE_KEY="+relateKey, "STEGO_TD04_SEED="+seed,
 		"STEGO_TD04_V1="+filepath.Join(e.bin, "v1"), "STEGO_TD04_V2="+filepath.Join(e.bin, "v2"), "STEGO_TD04_V3="+filepath.Join(e.bin, "v3"),
 		"STEGO_TD04_V1R="+filepath.Join(e.bin, "v1r"))...)
 	var output bytes.Buffer

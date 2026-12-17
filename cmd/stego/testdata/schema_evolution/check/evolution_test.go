@@ -3,6 +3,12 @@
 // steps and the backfill under its lease, while the api replicas of v1 and v2 serve. It runs the service binaries of
 // STEGO_TD04_V1 and STEGO_TD04_V2 against the local PostgreSQL server of STEGO_TEST_POSTGRES_DSN and the local
 // SpiceDB container of STEGO_TEST_SPICEDB, and calls the collections over HTTP.
+//
+// Each scenario has a database of its own, so the scenarios run in parallel. What they share is set up so that none
+// sees another: the roles of the tenancy component are of the server, so each scenario sets them up in turn and they
+// are dropped once, when the package ends (TestMain); a process of a scenario gets a port that no other process of
+// the package got (freePort); and the checks of the relate steps of v1r, which write another SpiceDB schema and delete
+// relationships, run one at a time on a SpiceDB of their own, STEGO_TEST_SPICEDB_RELATE (relateSpiceDB).
 package evolutioncheck
 
 import (
@@ -103,12 +109,12 @@ var roles = []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegorun
 
 // prepared makes a database of its own with the roles of the tenancy component, runs the migration job of v1 on
 // it as the owner role, and loads the rows of seed.sql (ST-GEN-TD04 prepare).
-func prepared(t *testing.T) *database { return preparedWith(t, true) }
+func prepared(t *testing.T) *database { return preparedWith(t, true, mainSpiceDB) }
 
-// preparedWith is prepared, with the rows of seed.sql only when seed is true: the check of the relate step makes its
-// own rows, so it does not load the 10,000 users of the data set.
-func preparedWith(t *testing.T, seed bool) *database {
-	d := empty(t)
+// preparedWith is prepared on the SpiceDB of the variables spicedb, with the rows of seed.sql only when seed is true:
+// the check of the relate step makes its own rows, so it does not load the 10,000 users of the data set.
+func preparedWith(t *testing.T, seed bool, spicedb spiceDBVariables) *database {
+	d := emptyOn(t, spicedb)
 	if j := d.migrate("v1"); j.wait(time.Minute) != nil {
 		t.Fatalf("the migration job of v1 failed:\n%s", j.out)
 	}
@@ -124,24 +130,60 @@ func preparedWith(t *testing.T, seed bool) *database {
 	return d
 }
 
+// spiceDBVariables names the variables of a SpiceDB server of the check: its endpoint and its preshared key.
+type spiceDBVariables struct{ endpoint, key string }
+
+var (
+	// mainSpiceDB is the SpiceDB of every check but those of the relate steps of v1r. Its schema is the one of v1,
+	// v2 and v3, and the checks only add relationships to it, so they share it.
+	mainSpiceDB = spiceDBVariables{"STEGO_TEST_SPICEDB", "STEGO_TEST_SPICEDB_KEY"}
+	// relateSpiceDB is the SpiceDB of the checks of the relate steps of v1r, which write the schema of v1r, delete
+	// relationships (unrelateV1R) and check that a subject does not see a row; they hold relateTurn while they run.
+	relateSpiceDB = spiceDBVariables{"STEGO_TEST_SPICEDB_RELATE", "STEGO_TEST_SPICEDB_RELATE_KEY"}
+	// relateTurn makes the checks of relateSpiceDB take turns.
+	relateTurn sync.Mutex
+)
+
+// rolesLock is the key of the advisory lock, in the database of STEGO_TEST_POSTGRES_DSN, under which a scenario sets
+// up the roles of the server: two scenarios that create or alter the same roles at once fail.
+const rolesLock = "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.td04.roles', 0))"
+
+// TestMain runs the checks and then drops the roles of the tenancy component, which the scenarios share: a scenario
+// that dropped them when it ended would take them from the scenarios that still run. The database of each scenario
+// is dropped when the scenario ends, so the roles own nothing else then.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN"); dsn != "" {
+		if root, err := sql.Open("pgx", dsn); err == nil {
+			for _, role := range roles {
+				_, _ = root.Exec("DROP OWNED BY " + quote(role) + " CASCADE")
+				_, _ = root.Exec("DROP ROLE IF EXISTS " + quote(role))
+			}
+			root.Close()
+		}
+	}
+	os.Exit(code)
+}
+
 // empty makes a database of its own in the server, with the roles of the tenancy component and no migration: the
-// database of a first install. The roles are of the server, so a second empty database of the same test shares them.
-func empty(t *testing.T) *database {
-	dsn, endpoint := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB")
+// database of a first install, on the main SpiceDB.
+func empty(t *testing.T) *database { return emptyOn(t, mainSpiceDB) }
+
+// emptyOn is empty on the SpiceDB of the variables spicedb. The roles are of the server, so the databases of every
+// scenario share them.
+func emptyOn(t *testing.T, spicedb spiceDBVariables) *database {
+	dsn, endpoint := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv(spicedb.endpoint)
 	if dsn == "" || endpoint == "" || os.Getenv("STEGO_TD04_V1") == "" || os.Getenv("STEGO_TD04_V2") == "" || os.Getenv("STEGO_TD04_V3") == "" || os.Getenv("STEGO_TD04_SEED") == "" {
-		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB, STEGO_TD04_V1, STEGO_TD04_V2, STEGO_TD04_V3 and STEGO_TD04_SEED: a missing result is not a pass")
+		t.Fatalf("the check needs STEGO_TEST_POSTGRES_DSN, %s, STEGO_TD04_V1, STEGO_TD04_V2, STEGO_TD04_V3 and STEGO_TD04_SEED: a missing result is not a pass", spicedb.endpoint)
 	}
 	server, err := url.Parse(dsn)
 	must(t, err)
 	root, err := sql.Open("pgx", dsn)
 	must(t, err)
+	// The scenarios run at once on one server, whose connections are few (100 by default): the pools of the check
+	// keep no connection of the server's database open between its few statements, and one of each database.
+	root.SetMaxIdleConns(0)
 	t.Cleanup(func() { root.Close() })
-	t.Cleanup(func() {
-		for _, role := range roles {
-			_, _ = root.Exec("DROP OWNED BY " + quote(role) + " CASCADE")
-			_, _ = root.Exec("DROP ROLE IF EXISTS " + quote(role))
-		}
-	})
 	suffix := make([]byte, 6)
 	_, _ = rand.Read(suffix)
 	name := "td04_" + hex.EncodeToString(suffix)
@@ -153,13 +195,26 @@ func empty(t *testing.T) *database {
 	d := &database{t: t}
 	d.admin, err = sql.Open("pgx", u.String())
 	must(t, err)
+	d.admin.SetMaxIdleConns(1)
 	t.Cleanup(func() { d.admin.Close() })
-	_, err = d.admin.Exec(tenancy.Roles)
+	// The role migration makes the roles NOLOGIN, and the check gives each its login: in the one query of the
+	// migration, whose statements after its COMMIT are one transaction, so no other scenario sees a role of the server
+	// without its login. The scenarios take turns under rolesLock, as two that alter one role at once fail.
+	// The lock is of a transaction in the server's database, so it ends when that transaction ends: a session lock
+	// would stay with the pooled connection after it goes back to the pool.
+	lock, err := root.Begin()
 	must(t, err)
-	for _, role := range roles {
-		_, err = d.admin.Exec("ALTER ROLE " + quote(role) + " LOGIN PASSWORD '" + password + "'")
-		must(t, err)
+	if _, err = lock.Exec(rolesLock); err != nil {
+		_ = lock.Rollback()
+		t.Fatal(err)
 	}
+	logins := tenancy.Roles
+	for _, role := range roles {
+		logins += "ALTER ROLE " + quote(role) + " LOGIN PASSWORD '" + password + "';\n"
+	}
+	_, err = d.admin.Exec(logins)
+	_ = lock.Rollback()
+	must(t, err)
 	d.as = func(role string) string {
 		v := u
 		v.User = url.UserPassword(role, password)
@@ -168,7 +223,7 @@ func empty(t *testing.T) *database {
 		v.RawQuery = q.Encode()
 		return v.String()
 	}
-	spiceKey := os.Getenv("STEGO_TEST_SPICEDB_KEY")
+	spiceKey := os.Getenv(spicedb.key)
 	d.spice, err = grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(bearer(spiceKey)))
 	must(t, err)
 	t.Cleanup(func() { d.spice.Close() })
@@ -251,12 +306,28 @@ type api struct {
 	stop          func()
 }
 
-// freePort gives a free port of the loopback address.
+// ports holds each port that freePort gave.
+var ports = struct {
+	sync.Mutex
+	given map[int]bool
+}{given: map[int]bool{}}
+
+// freePort gives a free port of the loopback address that it gave no process of the package before: the port is free
+// when it closes its listener, and a scenario that runs beside could get the same one before the process of the
+// first binds it.
 func freePort(t *testing.T) string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	must(t, err)
-	defer listener.Close()
-	return fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+	ports.Lock()
+	defer ports.Unlock()
+	for {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		must(t, err)
+		port := listener.Addr().(*net.TCPAddr).Port
+		listener.Close()
+		if !ports.given[port] {
+			ports.given[port] = true
+			return fmt.Sprint(port)
+		}
+	}
 }
 
 // serve starts an api replica of the release on the database until it answers /livez.
@@ -681,6 +752,7 @@ func probeLines(output, name string) []map[string]any {
 }
 
 func TestEvolution(t *testing.T) {
+	t.Parallel()
 	d := prepared(t)
 	owner := d.caller("u-owner", "t-00", "admin")
 	org := "00000000-0000-0000-0000-000000000000"
@@ -970,7 +1042,9 @@ func TestEvolution(t *testing.T) {
 // tenant waits at the lock timeout and runs again.
 
 func TestBackfillLease(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC13-R01-T01 Of two migration jobs only the lease holder moves rows", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		jobs, release := d.heldJobs("t-03", 2)
 		until(t, time.Minute, "the holder moves the rows of t-00 to t-02", func() bool { return d.checkpoint().moved == 3000 })
@@ -1002,6 +1076,7 @@ func TestBackfillLease(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-UC13-R02-T01 The batch of a job whose lease expired fails as fenced", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		jobs, release := d.heldJobs("t-03", 2)
 		until(t, time.Minute, "the holder moves the rows of t-00 to t-02", func() bool { return d.checkpoint().moved == 3000 })
@@ -1029,6 +1104,7 @@ func TestBackfillLease(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-UC13-R03-T01 A batch that meets a locked row times out and leaves the checkpoint where it was", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		j, release := d.held("t-01")
 		until(t, time.Minute, "the first batch moves the rows of t-00", func() bool { return d.checkpoint().moved == 1000 })
@@ -1051,6 +1127,7 @@ func TestBackfillLease(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-UC13-R04-T01 A backfill that is killed between batches resumes from its checkpoint", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		first, release := d.held("t-03")
 		until(t, time.Minute, "the job moves 3,000 rows", func() bool { return d.checkpoint().moved == 3000 })
@@ -1076,7 +1153,9 @@ func TestBackfillLease(t *testing.T) {
 }
 
 func TestBackfillProgress(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC13-R06-T01 Progress is counts with no row value, and a stall is a probe signal", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		j, release := d.held("t-05")
 		until(t, time.Minute, "the job moves 5,000 rows", func() bool { return d.checkpoint().moved == 5000 })
@@ -1118,6 +1197,7 @@ func TestBackfillProgress(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-UC13-FL-T The email rename backfills 10,000 rows under the lease while v1 and v2 write", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		owner := d.caller("u-owner", "t-09", "admin")
 		org := "00000000-0000-0000-0000-000000000009"
@@ -1245,7 +1325,9 @@ func (d *database) refused(what string) string {
 }
 
 func TestContract(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC15-R01-T01 The contract migration refuses while rows are left and writes no ledger row", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		first, release := d.held("t-03")
 		until(t, time.Minute, "the job moves 3,000 rows", func() bool { return d.checkpoint().moved == 3000 })
@@ -1273,6 +1355,7 @@ func TestContract(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-UC15-R02-T01 After contract the old column and the trigger are gone and the contract release does not need them", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		owner := d.caller("u-owner", "t-02", "admin")
 		org := "00000000-0000-0000-0000-000000000002"
@@ -1341,6 +1424,7 @@ func TestContract(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-UC15-FL-T The email rename finishes while v2 and v3 both run, and v1 can no longer start", func(t *testing.T) {
+		t.Parallel()
 		d := prepared(t)
 		owner := d.caller("u-owner", "t-04", "admin")
 		org := "00000000-0000-0000-0000-000000000004"
@@ -1468,7 +1552,9 @@ func (d *database) schema() []string {
 // between v2 and v3, and the migration job of v3 on a new empty database in the same server, and compares the two
 // catalogs (ST-GEN-INV35).
 func TestConverge(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-INV35-T A new database and an upgraded one give the same catalog", func(t *testing.T) {
+		t.Parallel()
 		upgraded := prepared(t)
 		upgraded.backfilled()
 		if j := upgraded.migrate("v3"); j.wait(5*time.Minute) != nil {
@@ -1518,12 +1604,15 @@ func TestConverge(t *testing.T) {
 // walkthrough 24, P2-R2), in a rolling deploy from v1: the rows of the data set and the rows that v1 makes before and
 // during the rollout must all get the tuple of the relation in SpiceDB, so the auditor of the tenant sees each.
 func TestRelate(t *testing.T) {
+	t.Parallel()
+	relateTurn.Lock()
+	defer relateTurn.Unlock()
 	t.Run("ST-SUP-RP10-LC58-T03 In a rolling deploy that adds a relation, each row of the release before gets its tuple after the release before stops", func(t *testing.T) {
 		if binary("v1r") == "" {
 			t.Fatal("the check needs STEGO_TD04_V1R: a missing result is not a pass")
 		}
 		unrelateV1R(t)
-		d := preparedWith(t, false)
+		d := preparedWith(t, false, relateSpiceDB)
 		owner, auditor := d.caller("u-owner", "t-00", "admin"), d.caller("u-auditor", "t-00")
 		create := func(a *api, name string) string {
 			t.Helper()
@@ -1605,11 +1694,12 @@ func TestRelate(t *testing.T) {
 }
 
 // unrelateV1R deletes the relationships of the relations and the definition that only v1r declares, which a check
-// of v1r before left in the SpiceDB that the checks share, so the migration job of v1 can write its schema again.
+// of v1r before left in the SpiceDB that the checks of v1r share, so the migration job of v1 can write its schema
+// again.
 func unrelateV1R(t *testing.T) {
 	t.Helper()
-	conn, err := grpc.NewClient(os.Getenv("STEGO_TEST_SPICEDB"), grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithPerRPCCredentials(bearer(os.Getenv("STEGO_TEST_SPICEDB_KEY"))))
+	conn, err := grpc.NewClient(os.Getenv(relateSpiceDB.endpoint), grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(bearer(os.Getenv(relateSpiceDB.key))))
 	must(t, err)
 	defer conn.Close()
 	for _, r := range [][2]string{{"organization", "tenant"}, {"organization", "approver"}, {"service", "organization_creator"}, {"tenant", ""}} {
@@ -1638,12 +1728,15 @@ func relatePass(log *buffer, change, field string) bool {
 // the approver of a row of v1r to another user and clears the approver of another, so the tuples are stale. After the
 // pass, each row grants view to the approver that it holds now, and to no former approver.
 func TestRelateField(t *testing.T) {
+	t.Parallel()
+	relateTurn.Lock()
+	defer relateTurn.Unlock()
 	t.Run("ST-SUP-RP10-LC58-T04 In a rolling deploy that relates a field, a former subject that the release before replaced loses its access, and the subject of the field gets it", func(t *testing.T) {
 		if binary("v1r") == "" {
 			t.Fatal("the check needs STEGO_TD04_V1R: a missing result is not a pass")
 		}
 		unrelateV1R(t)
-		d := preparedWith(t, false)
+		d := preparedWith(t, false, relateSpiceDB)
 		owner, anna, carl := d.caller("u-owner", "t-00", "admin"), d.caller("u-anna", "t-00"), d.caller("u-carl", "t-00")
 		create := func(a *api, name, approver string) string {
 			t.Helper()
