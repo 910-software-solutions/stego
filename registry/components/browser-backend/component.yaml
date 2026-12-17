@@ -23,7 +23,10 @@ name: browser-backend
 # requests that share a slot keep a waiting place for each free place of the wait pool (security review of PR #72, L7).
 # Version 4.23.0: the backend, its telemetry and its client import the telemetry runtime of the runtime library,
 # registry/runtime/tracing, not the generated tracing package (otel-tracing 2.0.0, ST-STD-RUNTIME-R05).
-version: 4.23.0
+# Version 4.24.0: the client of an API refuses an answer whose declared length is above MaxResponseBytes before it reads
+# the body, and keeps the class of an answer that it read (a success, a refused response, a redirect) when the time
+# limit ends after the read, so a body above the limit is a response failure, not a deadline (ST-SUP-RC17-OC27).
+version: 4.24.0
 stage: ga
 output_namespace: browser
 config:

@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -271,6 +272,17 @@ func probe(e Event, u Untrusted) bool {
 			b.WriteString("]")
 			return json.RawMessage(b.String())
 		}
+		// The cost checks run first and from their smallest size, and a failure ends the case: a change whose work is
+		// not linear fails there within minutes, before the runs at the full size, which could take longer than the
+		// test timeout.
+		linear(t, "the refusal of 63 numbers of 16383 fraction digits", 4096, 16383, func(n int) {
+			raw := build(n)
+			e := sampleEvent("t1", "update")
+			_ = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": raw}, map[string]any{"doc": raw})
+		})
+		if t.Failed() {
+			return
+		}
 		huge := build(16383)
 		e := sampleEvent("t1", "update")
 		err := e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": huge}, map[string]any{"doc": huge})
@@ -282,11 +294,9 @@ func probe(e Event, u Untrusted) bool {
 			e := sampleEvent("t1", "update")
 			_ = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": huge}, map[string]any{"doc": huge})
 		})
-		linear(t, "the refusal of 63 numbers of 16383 fraction digits", 4096, 16383, func(n int) {
-			raw := build(n)
-			e := sampleEvent("t1", "update")
-			_ = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": raw}, map[string]any{"doc": raw})
-		})
+		if t.Failed() {
+			return
+		}
 		// The longest accepted number keeps its exact value, and 63 of them in before and after stay cheap.
 		long := build(1097)
 		e = sampleEvent("t1", "update")
@@ -339,6 +349,9 @@ func probe(e Event, u Untrusted) bool {
 			e := sampleEvent("t1", "update")
 			_ = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": nested(n, "1")}, map[string]any{"doc": nested(n, "2")})
 		})
+		if t.Failed() {
+			return // A failed cost check ends the case, so a change whose work is not linear fails within minutes.
+		}
 		e = sampleEvent("t1", "create")
 		if err := e.SetStates(Settings{Level: LevelChange}, Fields{}, nil, map[string]any{"doc": nested(65, "1")}); err == nil {
 			t.Errorf("SetStates accepts a value of depth 65")
@@ -363,10 +376,16 @@ func probe(e Event, u Untrusted) bool {
 			e := sampleEvent("t1", "update")
 			_ = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": before}, map[string]any{"doc": after})
 		})
+		if t.Failed() {
+			return
+		}
 		linear(t, "an update of a value of depth 64", 7500, 30000, func(n int) {
 			e := sampleEvent("t1", "update")
 			_ = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": nested(63, leafOf(n, "1"))}, map[string]any{"doc": nested(63, leafOf(n, "2"))})
 		})
+		if t.Failed() {
+			return
+		}
 		p, err := ParsePatch(e.Patch.JSON())
 		if err != nil {
 			t.Fatal(err)
@@ -925,26 +944,99 @@ func threadCPU(f func()) (time.Duration, bool) {
 // one thread and not a bound on the wall clock, so the load of the runner does not change it; it catches work that
 // is quadratic and allocates nothing. Work that is linear in the input stays near the ratio of the sizes, and work
 // that is quadratic in it comes to the square of the ratio.
+//
+// The CPU time of a thread that the kernel gives moves only at a tick or a switch of the scheduler, up to 10 ms
+// apart, and a run can take more than its own work, such as page faults or a step of the collector. So one
+// measurement runs the case reps times, with reps the least power of 2 for which the small size takes at least
+// cpuMeasure, and the same reps at both sizes; the sizes are measured cpuRounds times each in alternating order, and
+// the bound compares the least CPU time of each size. Each measurement counts, so this is no retry: the least time
+// of the large size is still the square of the ratio for quadratic work.
+//
+// Work that is quadratic takes the square of the ratio of the sizes at the large size, which can be many minutes, and
+// more under the race detector. So linear compares a chain of sizes from the bottom up, each smaller than the next by
+// the ratio of small and large: up to two sizes below small, each at least linearLeast, then small, then large. It
+// stops at the first failure, with the same bounds at each step: a quadratic change fails at sizes whose runs take a
+// small part of the large ones, within minutes, and work that passes still runs at the large size.
 func linear(t *testing.T, what string, small, large int, run func(n int)) {
 	t.Helper()
-	run(small) // The first run makes the memory that the package keeps, such as the pools of encoding/json.
+	sizes := []int{small, large}
+	for len(sizes) < 4 {
+		n := sizes[0] * small / large
+		if n < linearLeast {
+			break
+		}
+		sizes = append([]int{n}, sizes...)
+	}
+	run(sizes[0]) // The first run makes the memory that the package keeps, such as the pools of encoding/json.
+	for i := 0; i+1 < len(sizes); i++ {
+		if !grows(t, what, sizes[i], sizes[i+1], run) {
+			return
+		}
+	}
+}
+
+// linearLeast is the least size of a comparison of linear.
+const linearLeast = 16
+
+// grows is the comparison of linear for two sizes; it reports whether the work of run passed it.
+func grows(t *testing.T, what string, small, large int, run func(n int)) bool {
+	t.Helper()
 	low, high := allocated(func() { run(small) }), allocated(func() { run(large) })
 	scale := float64(large) / float64(small)
 	if low == 0 || float64(high) > 2*scale*float64(low) {
 		t.Errorf("%s allocated %d bytes at size %d and %d at size %d, want growth linear in the size", what, high, large, low, small)
+		return false // The case already fails; repeated runs of work that is not linear would only take time.
 	}
-	cpuLow, ok := threadCPU(func() { run(small) })
-	cpuHigh, _ := threadCPU(func() { run(large) })
-	if !ok {
-		t.Logf("%s: no CPU time of one thread on this system; only the allocations are compared", what)
-		return
+	measure := func(n, reps int) (time.Duration, bool) {
+		return threadCPU(func() {
+			for range reps {
+				run(n)
+			}
+		})
+	}
+	reps := 1
+	for {
+		cpu, ok := measure(small, reps)
+		if !ok {
+			t.Logf("%s: no CPU time of one thread on this system; only the allocations are compared", what)
+			return true
+		}
+		if cpu >= cpuMeasure || reps >= cpuMaxReps {
+			break
+		}
+		reps *= 2
+	}
+	cpuLow, cpuHigh := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for round := range cpuRounds {
+		sizes := []int{small, large}
+		if round%2 == 1 {
+			sizes = []int{large, small}
+		}
+		for _, n := range sizes {
+			cpu, _ := measure(n, reps)
+			if n == small {
+				cpuLow = min(cpuLow, cpu)
+			} else {
+				cpuHigh = min(cpuHigh, cpu)
+			}
+		}
 	}
 	// A run shorter than the tick of the CPU count reads as 0; it takes the length of one tick.
 	cpuLow = max(cpuLow, time.Millisecond)
 	if float64(cpuHigh) > 3*scale*float64(cpuLow) {
-		t.Errorf("%s used %v of CPU at size %d and %v at size %d, want growth linear in the size", what, cpuHigh, large, cpuLow, small)
+		t.Errorf("%s used at least %v of CPU at size %d and %v at size %d (%d runs in each of %d measurements of each size), want growth linear in the size", what, cpuHigh, large, cpuLow, small, reps, cpuRounds)
+		return false
 	}
+	return true
 }
+
+// cpuMeasure is the least CPU time of one measurement of the small size, 5 ticks of 10 ms; cpuMaxReps bounds the runs
+// in one measurement; cpuRounds is the count of measurements of each size.
+const (
+	cpuMeasure = 50 * time.Millisecond
+	cpuMaxReps = 4096
+	cpuRounds  = 5
+)
 
 // capped fails the test when f allocates more than perByte bytes on the heap for each byte of its input of size
 // input. The caps hold over the measured counts with room of at least two times, also under the race detector, so

@@ -3,6 +3,7 @@ package localtest
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"go/ast"
@@ -851,6 +852,90 @@ func TestFirstFill(t *testing.T) {
 		err = firstFill(folder, &out, func(string) (uint64, error) { return 1 << 40, errors.New("statfs: input/output error") })
 		if err == nil || !strings.Contains(err.Error(), "find the free space") || !strings.Contains(err.Error(), "input/output error") {
 			t.Errorf("the fill whose free space cannot be read gave %v, want a refusal with the cause", err)
+		}
+	})
+}
+
+// The texts of the go command for each failure that retryTransport tells apart. streamError is the error of
+// go-test-stego-docs in batch-1122 (batch-test run 49913707468): a transport fault of sum.golang.org that the go
+// command prints after "verifying module:".
+const (
+	streamError     = "golang.org/x/exp@v0.0.0-20260820142414-ca536658362e: verifying module: using key sum.golang.org+c987407f: golang.org/x/exp@v0.0.0-20260820142414-ca536658362e: reading https://sum.golang.org/tile/8/0/x235/607: stream error: stream ID 187; INTERNAL_ERROR; received from peer"
+	connectionReset = "example.com/lib@v1.0.0: Get \"https://proxy.golang.org/example.com/lib/@v/v1.0.0.mod\": read tcp 10.1.0.4:48122->142.250.74.17:443: read: connection reset by peer"
+	timeoutError    = "example.com/lib@v1.0.0: verifying module: using key sum.golang.org+c987407f: example.com/lib@v1.0.0: reading https://sum.golang.org/tile/8/0/x116/819: net/http: TLS handshake timeout"
+	badGateway      = "example.com/lib@v1.0.0: reading https://proxy.golang.org/example.com/lib/@v/v1.0.0.zip: 503 Service Unavailable"
+	mismatchGoSum   = "verifying example.com/lib@v1.0.0: checksum mismatch\n\tdownloaded: h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\tgo.sum:     h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n\nSECURITY ERROR\nThis download does NOT match an earlier download recorded in go.sum.\nThe bits may have been replaced on the origin server, or an attacker may\nhave intercepted the download attempt.\n\nFor more information, see 'go help module-auth'."
+	mismatchSumDB   = "verifying example.com/lib@v1.0.0/go.mod: checksum mismatch\n\tdownloaded: h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\tsum.golang.org: h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n\nSECURITY ERROR\nThis download does NOT match the one reported by the checksum server.\nThe bits may have been replaced on the origin server, or an attacker may\nhave intercepted the download attempt.\n\nFor more information, see 'go help module-auth'."
+	notFound        = "example.com/lib@v1.0.0: verifying go.mod: example.com/lib@v1.0.0/go.mod: reading https://sum.golang.org/lookup/example.com/lib@v1.0.0: 404 Not Found\n\tserver response: not found: example.com/lib@v1.0.0: invalid version: unknown revision v1.0.0"
+	gone            = "example.com/lib@v1.0.0: reading https://proxy.golang.org/example.com/lib/@v/v1.0.0.info: 410 Gone\n\tserver response: not found: example.com/lib@v1.0.0: invalid version: unknown revision v1.0.0"
+)
+
+// fakeDownload is a fake runner of go mod download -json: run i gives, as the go command does, the result of
+// example.com/lib with the Error errs[i] (none for "") and an exit status 1 when it has one. The run after the last
+// error succeeds.
+type fakeDownload struct {
+	errs []string
+	runs int
+}
+
+func (f *fakeDownload) run() ([]byte, []byte, error) {
+	f.runs++
+	failure := ""
+	if f.runs <= len(f.errs) {
+		failure = f.errs[f.runs-1]
+	}
+	result := map[string]string{"Path": "example.com/lib", "Version": "v1.0.0"}
+	if failure != "" {
+		result["Error"] = failure
+	}
+	output, _ := json.MarshalIndent(result, "", "\t")
+	if failure == "" {
+		return output, nil, nil
+	}
+	return output, []byte("go: " + failure + "\n"), errors.New("exit status 1")
+}
+
+func TestFillDownloadRetriesOnlyTransportFaults(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R03-T33 The go mod download steps of the fill of localtest run again only on a transport fault of the module proxy or the sum database, at most four times, and never on a checksum mismatch, a 404 or a 410", func(t *testing.T) {
+		for _, c := range []struct {
+			name   string
+			errs   []string
+			runs   int
+			failed bool
+			slept  []time.Duration
+		}{
+			{name: "a run with no error runs once", runs: 1},
+			{name: "the stream error of batch-1122 and then success runs twice", errs: []string{streamError}, runs: 2, slept: []time.Duration{2 * time.Second}},
+			{name: "a connection reset, a timeout and a 503 and then success run four times", errs: []string{connectionReset, timeoutError, badGateway}, runs: 4, slept: []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second}},
+			{name: "four transport faults fail after four runs", errs: []string{streamError, connectionReset, timeoutError, badGateway, streamError}, runs: 4, failed: true, slept: []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second}},
+			{name: "a checksum mismatch against go.sum fails at once", errs: []string{mismatchGoSum}, runs: 1, failed: true},
+			{name: "a checksum mismatch against the sum database fails at once", errs: []string{mismatchSumDB}, runs: 1, failed: true},
+			{name: "a 404 fails at once", errs: []string{notFound}, runs: 1, failed: true},
+			{name: "a 410 fails at once", errs: []string{gone}, runs: 1, failed: true},
+			{name: "a checksum mismatch beside a stream error fails at once", errs: []string{mismatchSumDB + "\n" + streamError}, runs: 1, failed: true},
+			{name: "an other error fails at once", errs: []string{"example.com/lib@v1.0.0: invalid version: unknown revision v1.0.0"}, runs: 1, failed: true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				fake := &fakeDownload{errs: c.errs}
+				var slept []time.Duration
+				_, _, err, runs := retryTransport(t.Context(), fake.run, func(d time.Duration) { slept = append(slept, d) })
+				if runs != c.runs || fake.runs != c.runs {
+					t.Errorf("retryTransport gives %d runs and runs the go command %d times, want %d", runs, fake.runs, c.runs)
+				}
+				if failed := err != nil; failed != c.failed {
+					t.Errorf("the last run failed: %v (%v), want %v", failed, err, c.failed)
+				}
+				if !slices.Equal(slept, c.slept) {
+					t.Errorf("retryTransport waits %v, want %v", slept, c.slept)
+				}
+			})
+		}
+		// The fill's time limit (its context) ends the runs: a stream error after it is not run again.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		fake := &fakeDownload{errs: []string{streamError}}
+		if _, _, _, runs := retryTransport(ctx, fake.run, func(time.Duration) { t.Error("retryTransport waits after the end of the fill's time") }); runs != 1 || fake.runs != 1 {
+			t.Errorf("a stream error after the end of the fill's time gives %d runs (%d), want 1", runs, fake.runs)
 		}
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +47,12 @@ func TestHTTPClientWireCompletion(t *testing.T) {
 				w.WriteHeader(302)
 			case "/private-large":
 				w.Write([]byte(strings.Repeat("x", web.MaxResponseBytes+1)))
+			case "/private-large-slow":
+				// A declared length above the limit, and a body slower than the deadline of the request.
+				w.Header().Set("Content-Length", strconv.Itoa(web.MaxResponseBytes+1))
+				w.WriteHeader(200)
+				w.(http.Flusher).Flush()
+				<-req.Context().Done()
 			case "/private-stream":
 				w.Write([]byte("private-frame\n"))
 				w.(http.Flusher).Flush()
@@ -53,7 +60,11 @@ func TestHTTPClientWireCompletion(t *testing.T) {
 			case "/private-eof":
 				w.Write([]byte("private-frame\n"))
 			case "/private-timeout":
+				// No answer: when the request context ends, the handler aborts. A handler that returned would make
+				// net/http write an implicit 200 as soon as the client's cancel (its TLS close_notify) arrives, and Go's
+				// transport takes an answer that races its cancel, so the request would have status 200.
 				<-req.Context().Done()
+				panic(http.ErrAbortHandler)
 			default:
 				w.Write([]byte("private-response"))
 			}
@@ -66,7 +77,9 @@ func TestHTTPClientWireCompletion(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Size and outcome checks must not compete with the deliberate timeout case.
-		// The timeout request below keeps its own one-second deadline. The other
+		// The timeout request and the slow oversize request below keep their own
+		// one-second deadline: the slow one must be refused for its declared
+		// length before that deadline, whatever the speed of its body. The other
 		// requests get the longest budget that the client takes, 30 s: the size
 		// check reads a body of MaxResponseBytes+1 bytes over TLS, and under -race on
 		// a loaded runner that read once took more than 5 s, so the client classed
@@ -104,10 +117,11 @@ func TestHTTPClientWireCompletion(t *testing.T) {
 			path, kind string
 			status     int
 			failure    bool
-		}{{"/private-ok?secret=private-query", "", 200, false}, {"/private-denied", "403", 403, false}, {"/private-failed", "503", 503, false}, {"/private-redirect", "redirect", 302, true}, {"/private-large", "response", 200, true}, {"/private-timeout", "deadline", 0, true}} {
+			deadline   bool
+		}{{"/private-ok?secret=private-query", "", 200, false, false}, {"/private-denied", "403", 403, false, false}, {"/private-failed", "503", 503, false, false}, {"/private-redirect", "redirect", 302, true, false}, {"/private-large", "response", 200, true, false}, {"/private-large-slow", "response", 200, true, true}, {"/private-timeout", "deadline", 0, true, true}} {
 			before := len(recorder.Ended())
 			requestCtx, cancel := ctx, func() {}
-			if item.kind == "deadline" {
+			if item.deadline {
 				requestCtx, cancel = context.WithTimeout(ctx, time.Second)
 			}
 			response, err := client.Do(requestCtx, "GET", item.path, original, nil)
@@ -207,7 +221,7 @@ func TestHTTPClientWireCompletion(t *testing.T) {
 		mu.Lock()
 		headers := append([]http.Header(nil), wire...)
 		mu.Unlock()
-		if len(headers) != 11 {
+		if len(headers) != 12 {
 			t.Fatal("unexpected HTTP wire count", len(headers))
 		}
 		for _, h := range headers {
