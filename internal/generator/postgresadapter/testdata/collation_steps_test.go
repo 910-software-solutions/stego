@@ -139,37 +139,6 @@ func jobConn(t *testing.T, cfg *pgx.ConnConfig) *sql.Conn {
 	return conn
 }
 
-// runtimePlan gives the plan of statement, with args after the tenant, as the runtime role reads it in a transaction
-// of tenant, under row-level security, with the plan_cache_mode mode.
-func runtimePlan(t *testing.T, reader *sql.DB, tenant, mode, statement string, args ...any) string {
-	t.Helper()
-	tx, err := reader.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec("SELECT pg_catalog.set_config('app.tenant', $1, true), pg_catalog.set_config('plan_cache_mode', $2, true)", tenant, mode); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := tx.Query("EXPLAIN "+statement, append([]any{tenant}, args...)...)
-	if err != nil {
-		t.Fatalf("EXPLAIN %s: %v", statement, err)
-	}
-	defer rows.Close()
-	var plan strings.Builder
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		plan.WriteString(line + "\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return plan.String()
-}
-
 // fullSort tells whether a plan sorts its rows with a Sort node that is not an Incremental Sort, whose input the index
 // gives in the order of its first key.
 func fullSort(plan string) bool {
@@ -244,13 +213,8 @@ func TestCollationSteps(t *testing.T) {
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return boards.Migrate(ctx, conn) }, "boards_access.json")
 		converged(t, db, "after a second job")
 
-		if _, err := db.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'tables-check'"); err != nil {
-			t.Fatal(err)
-		}
-		runtime := own.Copy()
-		runtime.User, runtime.Password = tenancy.RuntimeRole, "tables-check"
-		reader := stdlib.OpenDB(*runtime)
-		defer reader.Close()
+		// The plans are of the runtime role in a transaction of tenant-a, under row-level security (runtimePlan of
+		// prefix_steps_test.go).
 		for _, mode := range []string{"auto", "force_custom_plan", "force_generic_plan"} {
 			for _, c := range []struct {
 				name, statement string
@@ -260,7 +224,7 @@ func TestCollationSteps(t *testing.T) {
 				{"the first page in the order of title", boardOrdered, []any{101}},
 				{"the next page in the order of title", boardNext, []any{"b-500", "00000000-0000-0000-0000-000000000000", 101}},
 			} {
-				plan := runtimePlan(t, reader, "tenant-a", mode, c.statement, c.args...)
+				plan := runtimePlan(t, db, "tenant-a", mode, c.statement, append([]any{"tenant-a"}, c.args...)...)
 				if !strings.Contains(plan, "boards_title_search") || strings.Contains(plan, "Seq Scan") || fullSort(plan) {
 					t.Errorf("%s (plan_cache_mode %s) on the runtime role's pool has the plan\n%s\nwant the C index boards_title_search, no Seq Scan and no full Sort", c.name, mode, plan)
 				}
