@@ -191,7 +191,7 @@ const padKey = "00000000-0000-0000-0000-000000000000"
 
 // filterSQL gives the predicate of a filter, " AND field = $n" for each condition, with its parameters numbered from
 // first, and the values; with keys that are not nil, also " AND key = ANY($n)", so only the rows of those keys are
-// read (ST-SUP-RP11-LC20). A prefix condition is prefixCondition, a range of the lower-case copy of the column with
+// read (ST-SUP-RP11-LC20). A column of Collated is compared in the C collation (compared). A prefix condition is prefixCondition, a range of the lower-case copy of the column with
 // the text as its parameter (ST-SUP-RP11-LC25): no SQL is made of the text.
 func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []any) {
 	var b strings.Builder
@@ -203,7 +203,7 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 			args = append(args, text)
 			continue
 		}
-		fmt.Fprintf(&b, " AND %s = $%d", w.Field, first+i)
+		fmt.Fprintf(&b, " AND %s = $%d", e.compared(w.Field), first+i)
 		args = append(args, w.Value)
 	}
 	if keys != nil {
@@ -211,6 +211,31 @@ func (e *entity) filterSQL(where []Equal, keys []string, first int) (string, []a
 		args = append(args, keys)
 	}
 	return b.String(), args
+}
+
+// collateC is the clause that compares a text in the C collation, which is the order of the code points: one
+// comparison costs about the same for each text, while a comparison of a glibc locale can cost seconds for long
+// texts of rare characters. Each part is named with its schema pg_catalog.
+const collateC = ` COLLATE pg_catalog."C"`
+
+// compared gives the column as a list compares it: with collateC for a column of Collated, and as it is for every
+// other column, as the key and a column that is not text take no collation.
+func (e *entity) compared(column string) string {
+	if slices.Contains(e.spec.Collated, column) {
+		return column + collateC
+	}
+	return column
+}
+
+// tenantSQL gives the tenant predicate of a list statement, " WHERE tenant_id = $1". For an entity whose search
+// indexes are in the C collation (CodePoint) it also gives " AND tenant_id COLLATE pg_catalog."C" = $1": the plain
+// predicate is in the default collation of the primary key and of the row-level security policy, and the second
+// one lets the planner use a search index that leads with the tenant column in the C collation.
+func (e *entity) tenantSQL() string {
+	if e.spec.CodePoint {
+		return " WHERE " + TenantColumn + " = $1 AND " + TenantColumn + collateC + " = $1"
+	}
+	return " WHERE " + TenantColumn + " = $1"
 }
 
 // prefixCondition gives the predicate of a prefix condition on the lower-case copy of a column, copy, whose text is
@@ -460,14 +485,15 @@ func (e *entity) checkOrder(order []OrderBy) error {
 // and its arguments after the tenant: the
 // rows after the position values and key, or from the start when started is false, in the order of the fields and
 // then of the key, with NULL values last in either direction. A position value that is NULL has no row after it on
-// its field but the rows that are NULL there too.
+// its field but the rows that are NULL there too. A field of Collated is ordered and compared in the C collation, the
+// order of the code points (compared), and the tenant predicate is tenantSQL.
 func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, key string, size int, where []Equal, keys []string) (string, []any) {
 	var by []string
 	for _, o := range order {
 		if o.Descending {
-			by = append(by, o.Field+" DESC NULLS LAST")
+			by = append(by, e.compared(o.Field)+" DESC NULLS LAST")
 		} else {
-			by = append(by, o.Field+" ASC NULLS LAST")
+			by = append(by, e.compared(o.Field)+" ASC NULLS LAST")
 		}
 	}
 	by = append(by, e.spec.Key+" ASC")
@@ -490,9 +516,9 @@ func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, k
 			if o.Descending {
 				cmp = " < "
 			}
-			after := "(" + o.Field + " IS NULL OR " + o.Field + cmp + p + ")"
+			after := "(" + o.Field + " IS NULL OR " + e.compared(o.Field) + cmp + p + ")"
 			alternatives = append(alternatives, "("+strings.Join(append(slices.Clone(equal), after), " AND ")+")")
-			equal = append(equal, o.Field+" = "+p)
+			equal = append(equal, e.compared(o.Field)+" = "+p)
 		}
 		last := e.spec.Key + " > " + param(key)
 		alternatives = append(alternatives, "("+strings.Join(append(equal, last), " AND ")+")")
@@ -515,10 +541,10 @@ func (e *entity) orderedStatement(order []OrderBy, started bool, values []any, k
 		// filtered and put in order, so the planner cannot walk an index of the order field or of a filter field and
 		// test each row it passes, hidden rows included, against the keys: the work depends on the visible rows only
 		// (ST-SUP-RP11-LC20).
-		return "WITH v AS MATERIALIZED (SELECT * FROM " + e.table + " WHERE " + TenantColumn + " = $1" + searched + ") SELECT " +
+		return "WITH v AS MATERIALIZED (SELECT * FROM " + e.table + e.tenantSQL() + searched + ") SELECT " +
 			e.selectList + " FROM v WHERE true" + filter + after + tail, args
 	}
-	return "SELECT " + e.selectList + " FROM " + e.table + " WHERE " + TenantColumn + " = $1" + filter + after + tail, args
+	return "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + after + tail, args
 }
 
 // position gives the encoded position values of a row on the fields of order, which a cursor of the list holds:
@@ -679,10 +705,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 	// (orderedStatement), and an unordered one reads the search page (searchPage).
 	filter, filterArgs := e.filterSQL(where, nil, 2)
 	n := len(filterArgs) + 2
-	first := "SELECT " + e.selectList + " FROM " + e.table + " WHERE " + TenantColumn + " = $1" + filter + " ORDER BY " +
-		e.spec.Key + " LIMIT $" + strconv.Itoa(n)
-	next := "SELECT " + e.selectList + " FROM " + e.table + " WHERE " + TenantColumn + " = $1" + filter + " AND " +
-		e.spec.Key + " > $" + strconv.Itoa(n) + " ORDER BY " + e.spec.Key + " LIMIT $" + strconv.Itoa(n+1)
+	first, next := e.keyStatements(filter, n)
 	digest := filterDigest(where)
 	// One call reads at most ScanLimit rows, in chunks of at least MinChunk, so a principal who may see few rows
 	// never makes one call read the whole table (ST-SUP-RP11-LC07).
@@ -847,6 +870,17 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 	}
 }
 
+// keyStatements gives the statements of a list in the order of the key, with the filter predicate filter, whose
+// parameters come before $n: first reads the first rows of the tenant (tenantSQL) up to the limit $n, and next the
+// rows after the key $n up to the limit $n+1.
+func (e *entity) keyStatements(filter string, n int) (first, next string) {
+	first = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + " ORDER BY " +
+		e.spec.Key + " LIMIT $" + strconv.Itoa(n)
+	next = "SELECT " + e.selectList + " FROM " + e.table + e.tenantSQL() + filter + " AND " +
+		e.spec.Key + " > $" + strconv.Itoa(n) + " ORDER BY " + e.spec.Key + " LIMIT $" + strconv.Itoa(n+1)
+	return first, next
+}
+
 // searchPage asks the provider for one page of the resources the principal may see and reads their rows in the
 // tenant. The authorization handle maps each result back to its row key, in Keys, only when it is of this tenant and
 // this resource type, and drops every other result (ST-SUP-RP06-LC22).
@@ -874,8 +908,7 @@ func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor,
 	// cannot walk an index of a filter field and test each row it passes, hidden rows included, against the keys
 	// (ST-SUP-RP11-LC20).
 	filter, filterArgs := e.filterSQL(where, nil, 3)
-	rows, err := c.tx.QueryContext(ctx, "WITH v AS MATERIALIZED (SELECT * FROM "+e.table+" WHERE "+TenantColumn+" = $1 AND "+
-		e.spec.Key+" = ANY($2)) SELECT "+e.selectList+" FROM v WHERE true"+filter+" ORDER BY "+e.spec.Key,
+	rows, err := c.tx.QueryContext(ctx, e.searchStatement(filter),
 		append([]any{c.tenant.ID(), ids}, filterArgs...)...)
 	if err != nil {
 		return ListResult[T]{}, fmt.Errorf("query: list %s: %w", e.spec.Name, err)
@@ -895,6 +928,13 @@ func (r *Repository[T]) searchPage(ctx context.Context, limit int, after Cursor,
 		result.Items = append(result.Items, loaded)
 	}
 	return result, nil
+}
+
+// searchStatement gives the statement of searchPage with the filter predicate filter: the rows of the tenant
+// (tenantSQL) and of the keys $2, read by the tenant and the key alone, then filtered and in the order of the key.
+func (e *entity) searchStatement(filter string) string {
+	return "WITH v AS MATERIALIZED (SELECT * FROM " + e.table + e.tenantSQL() + " AND " + e.spec.Key + " = ANY($2)) SELECT " +
+		e.selectList + " FROM v WHERE true" + filter + " ORDER BY " + e.spec.Key
 }
 
 // undecidedError is the error of a read that the decision port could not decide: it matches ErrUndecided, and
