@@ -22,6 +22,10 @@ source: work_items
 work_items:
   trust: signed_pass
   # batch_check: batch-test # the default name
+  # hub_deadline: how long Conveyor waits for one runner hub batch run (CONVEYOR_BATCHCHECK_HUB_REPOS), counted from
+  # its request, so the hub's queue and a fresh spoke's boot count too. Stego's serial full run on the hub (ten
+  # microVM docker checks) took ~123 min on 2026-12-16; the default (90 min) cut it off. Conveyor C5 (WI 01a281dd).
+  hub_deadline: 3h
 batch:
   max_size: 3
 # No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
