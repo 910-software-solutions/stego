@@ -246,6 +246,18 @@ func renderSpec(w *writer, e *entity, load string) {
 	if len(prefixed) > 0 {
 		w.p("Prefixed: []string{%s},", strings.Join(prefixed, ", "))
 	}
+	// The search indexes of the table order the tenant column and each text column of the search in the C collation
+	// (postgresadapter.CodePointSearch), so a list compares them in it and the indexes serve it.
+	if e.codePoint {
+		w.p("CodePoint: true,")
+	}
+	if len(e.collated) > 0 {
+		collated := make([]string, len(e.collated))
+		for i, c := range e.collated {
+			collated[i] = strconv.Quote(c)
+		}
+		w.p("Collated: []string{%s},", strings.Join(collated, ", "))
+	}
 	// Each entity declares the type of each column. The read audit of an entity with a pii field converts each column
 	// by it, so a jsonb column is a JSON value and a bytes column its base64 text (ST-SUP-RP11-LC08, erp-demo G11),
 	// and the runtime takes a prefix condition of a filter only on a column of the type text (ST-SUP-RP11-LC25;
@@ -782,8 +794,9 @@ func pointerFields(v *capability.Value) {
 // filtered gives, by entity name, the fields that the caller's lists filter on by themselves (the scope and the
 // implicit fields of a collection): a field out of the search among them stays out of the unsearched set of the
 // entity's Spec (ST-SUP-RP11-LC24). prefixed tells whether a field has a prefix index (gen.Context.PrefixIndexed),
-// whose column the Spec names in Prefixed (ST-SUP-RC01-OC55); nil names none.
-func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool) ([]byte, error) {
+// whose column the Spec names in Prefixed (ST-SUP-RC01-OC55); nil names none. search gives, for an entity, the
+// CodePoint and Collated of its Spec (postgresadapter.CodePointSearch); nil gives none.
+func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[string]map[string]bool, prefixed func(entity, field string) bool, search func(types.Entity) (bool, []string)) ([]byte, error) {
 	declared := map[string]types.Entity{}
 	for _, e := range entities {
 		declared[e.Name] = e
@@ -798,6 +811,9 @@ func ViewFile(pkg string, names []string, entities []types.Entity, filtered map[
 		e.value.GoType = e.value.Entity.Name + "View"
 		e.filtered = filtered[name]
 		e.prefixed = prefixed
+		if search != nil {
+			e.codePoint, e.collated = search(e.value.Entity)
+		}
 		e.variable = capability.LowerFirst(e.value.GoType) + "Entity"
 		pointerFields(&e.value)
 	}
