@@ -67,7 +67,7 @@ func TestRelaxSteps(t *testing.T) {
 		// The ALTER TABLE comes first, so the comment takes no lock beyond the one it holds, and the comment states
 		// the exact form of each attribute that the step relaxes (security review of PR #334, M1 and the lock order).
 		want := map[string]string{
-			"step_0001_board-title-relax_expand": "ALTER TABLE " + table + ` ADD CONSTRAINT "boards_title_relax" CHECK (char_length("title") >= 1) NOT VALID, DROP CONSTRAINT "boards_title_check", ALTER COLUMN "title" TYPE character varying(80);` + "\n" +
+			"step_0001_board-title-relax_expand": "ALTER TABLE " + table + ` ADD CONSTRAINT "boards_title_relax" CHECK (char_length("title") >= 1) NOT VALID, DROP CONSTRAINT "boards_title_check", ALTER COLUMN "title" TYPE character varying(80) COLLATE pg_catalog."C";` + "\n" +
 				comment("title", "step_0001_board-title-relax_expand", "type character varying(80)"),
 			"step_0001_board-title-relax_expand_validate":        "ALTER TABLE " + table + ` VALIDATE CONSTRAINT "boards_title_relax";` + "\n",
 			"step_0001_board-title-relax_expand_validate_finish": "ALTER TABLE " + table + ` RENAME CONSTRAINT "boards_title_relax" TO "boards_title_check";` + "\n",

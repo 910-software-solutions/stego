@@ -27,7 +27,7 @@ func TestSealedColumns(t *testing.T) {
 		}
 		sql := findFileContent(t, files, "internal/storage/migrations/001_initial.sql")
 		manifest := findFileContent(t, files, "internal/storage/schema_manifest.go")
-		for _, want := range []string{`"api_token" bytea,`, `"pin" text NOT NULL,`} {
+		for _, want := range []string{`"api_token" bytea,`, `"pin" text COLLATE pg_catalog."C" NOT NULL,`} {
 			if !strings.Contains(sql, want) {
 				t.Errorf("001_initial.sql has no column %s:\n%s", want, sql)
 			}

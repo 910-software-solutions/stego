@@ -2138,9 +2138,14 @@ func legacyAcceptCopies(ctx context.Context, tx *sql.Tx, t Table, oid uint32, co
 		if listed[c.name] || c.name != LowerColumn(c.source) {
 			continue
 		}
-		c.want = "lower(" + quoted + ")"
+		argument := quoted
 		if strings.HasPrefix(columns[c.source].typ, "character varying") {
-			c.want = "lower((" + quoted + ")::text)"
+			argument = "(" + quoted + ")::text"
+		}
+		c.want = "lower(" + argument + ")"
+		if columns[c.source].collation == "pg_catalog.C" {
+			// A source of the C collation is read in the default collation (ST-SUP-RC01-OC56), as acceptCopies does.
+			c.want = "lower((" + argument + ` COLLATE "default"))`
 		}
 		candidates = append(candidates, c)
 	}

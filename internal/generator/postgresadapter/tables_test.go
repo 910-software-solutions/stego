@@ -60,6 +60,19 @@ func runtimeService(ns, tenancyNS string, entities []types.Entity, collections [
 	}
 }
 
+// databaseCollation gives ctx the setting text_collation: database, so its text columns keep the collation of the
+// database, as a release before postgres-adapter 7.1.0 made them (ST-SUP-RC01-OC56): the golden files and the
+// released fixtures of the earlier adapters are of such a release.
+func databaseCollation(ctx gen.Context) gen.Context {
+	config := map[string]any{}
+	for k, v := range ctx.ComponentConfig {
+		config[k] = v
+	}
+	config["text_collation"] = "database"
+	ctx.ComponentConfig = config
+	return ctx
+}
+
 // orderService is the service of ST-SUP-RC01-OC41-T01: pooled tenancy and the protected, owned entity Order with
 // the fields sku and qty (its key id is implicit), and the collection orders with create, read, list, patch and
 // delete.

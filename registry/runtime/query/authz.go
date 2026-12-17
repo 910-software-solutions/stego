@@ -457,7 +457,12 @@ func (e *entity) checkOrder(order []OrderBy) error {
 }
 
 // orderedStatement gives the statement of one chunk of a list in order, or of the whole rest of it when size is 0,
-// and its arguments after the tenant: the
+// and its arguments after the tenant. The order is the keyset of the cursor, so each comparison and the ORDER BY are
+// in the collation of the column: the C collation, the byte order of UTF-8, that postgres-adapter gives each text
+// column from 7.1.0 (ST-SUP-RC01-OC56), which the search index of the column orders too. No COLLATE is written here:
+// a COLLATE other than that of the index would keep the planner from the index. An order that exists only for a
+// reader, such as a sort by name on a screen, is no keyset: it would sort the rows of one page at query time with
+// COLLATE "und-x-icu" and never be the order of a cursor (decision ST-SUP-Q305). The list has no such order. The
 // rows after the position values and key, or from the start when started is false, in the order of the fields and
 // then of the key, with NULL values last in either direction. A position value that is NULL has no row after it on
 // its field but the rows that are NULL there too.

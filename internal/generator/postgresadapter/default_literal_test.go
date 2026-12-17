@@ -51,7 +51,7 @@ func TestDefaultIsALiteral(t *testing.T) {
 				t.Errorf("the default %q added %d init functions and %d calls to tables.go", value, inits-baseInits, calls-baseCalls)
 			}
 			body := findFileContent(t, files, "internal/storage/migrations/001_initial.sql")
-			literal := `"motto" text NOT NULL DEFAULT '` + strings.ReplaceAll(value, "'", "''") + `'`
+			literal := `"motto" text COLLATE pg_catalog."C" NOT NULL DEFAULT '` + strings.ReplaceAll(value, "'", "''") + `'`
 			if !strings.Contains(body, literal) {
 				t.Errorf("the default %q is not the string literal %s:\n%s", value, literal, body)
 			}

@@ -339,9 +339,65 @@ type tableModel struct {
 // columnModel is one column: its name, its type, its NOT NULL, its DEFAULT clause, and its default as the schema
 // manifest states it (ST-SUP-RC01-OC12). droppable marks the clear column of an open seal, which the manifest names
 // as droppable, because the release goes on after the contract step drops it (ST-SUP-RP15-LC05).
+// collation is collateC for a column of a text type of a service whose text columns have the C collation
+// (textCollationC, ST-SUP-RC01-OC56), and empty for any other column.
 type columnModel struct {
 	name, typ, defaultClause, manifestDefault string
+	collation                                 string
 	notNull, droppable                        bool
+}
+
+// collateC is the clause that gives a column the C collation, named with its schema, so no collation of another
+// schema on the search path of the migration takes its place.
+const collateC = ` COLLATE pg_catalog."C"`
+
+// textCollationC tells whether the text columns of the entity tables have the C collation (ST-SUP-RC01-OC56,
+// decision ST-SUP-Q305): the setting text_collation of postgres-adapter is C, its default, or not given. The C
+// collation compares the bytes of UTF-8, which is the order of the code points, so a sort, a cursor of a list, an
+// equal or a prefix search, a unique key and each index on the column take time that grows with the length of a
+// value alone, and give the same order on each operating system, C library and PostgreSQL version. The collation of
+// the database, such as en_US.utf8 of glibc, takes more than a second of CPU for one comparison of two long texts
+// of CJK characters. The value database keeps the collation of the database, as a release before postgres-adapter
+// 7.1.0 made its tables, so a service that such a release made keeps the bodies of its migrations.
+func textCollationC(ctx gen.Context) bool {
+	value, _ := ctx.ComponentConfig["text_collation"].(string)
+	return value != textCollationDatabase
+}
+
+// The values of the setting text_collation of postgres-adapter.
+const (
+	textCollationCValue   = "C"
+	textCollationDatabase = "database"
+)
+
+// validateTextCollation refuses a setting text_collation that is not C or database.
+func validateTextCollation(ctx gen.Context) error {
+	raw, present := ctx.ComponentConfig["text_collation"]
+	if !present || raw == nil {
+		return nil
+	}
+	if value, ok := raw.(string); !ok || (value != textCollationCValue && value != textCollationDatabase) {
+		return fmt.Errorf("text_collation must be C or database")
+	}
+	return nil
+}
+
+// collatable tells whether a column type has a collation: text and character varying.
+func collatable(typ string) bool {
+	return typ == "text" || strings.HasPrefix(typ, "character varying")
+}
+
+// withCollation gives each column of a text type of the table the C collation when c, and returns the table.
+func withCollation(table tableModel, c bool) tableModel {
+	if !c {
+		return table
+	}
+	for i := range table.columns {
+		if collatable(table.columns[i].typ) {
+			table.columns[i].collation = collateC
+		}
+	}
+	return table
 }
 
 // checkModel is one CHECK constraint: its name, its expression, and its definition as pg_get_constraintdef
@@ -470,7 +526,7 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 			}
 		}
 		table.invariants = invariants[entity.Name]
-		models = append(models, table)
+		models = append(models, withCollation(table, textCollationC(ctx)))
 	}
 	if err := checkNamesApart(models); err != nil {
 		return nil, err
@@ -765,7 +821,7 @@ func Baseline(ctx gen.Context) ([]BaselineTable, string, error) {
 
 // columnSQL gives the definition of one column, as CREATE TABLE and ADD COLUMN write it.
 func columnSQL(column columnModel) string {
-	line := sqlIdentifier(column.name) + " " + column.typ
+	line := sqlIdentifier(column.name) + " " + column.typ + column.collation
 	if column.notNull {
 		line += " NOT NULL"
 	}
@@ -790,19 +846,34 @@ func searchIndexSQL(table tableModel, column string) string {
 // row of the tenant. The function is named with its schema, so no function of another schema on the search path of
 // the migration takes its place. On a table with rows the statement writes each row again under an ACCESS EXCLUSIVE
 // lock, within the statement timeout of a step.
+//
+// When the column itself has the C collation (ST-SUP-RC01-OC56), lower reads it in the default collation of the
+// database, lower(column COLLATE "default"): lower maps the case in the collation of its argument, and the C collation
+// maps only the letters of ASCII, so the copy keeps the case mapping of the database, which the lower of the bound
+// text of a prefix search has too (ST-SUP-RP11-LC25). lower takes time that grows with the length of the text alone.
 func lowerColumnSQL(table tableModel, column string) string {
+	argument := sqlIdentifier(column)
+	if c, ok := findColumn(table, column); ok && c.collation != "" {
+		argument += ` COLLATE pg_catalog."default"`
+	}
 	return fmt.Sprintf("ALTER TABLE public.%s ADD COLUMN %s text COLLATE pg_catalog.\"C\" GENERATED ALWAYS AS (pg_catalog.lower(%s)) STORED;\n",
-		sqlIdentifier(table.name), sqlIdentifier(lowerName(column)), sqlIdentifier(column))
+		sqlIdentifier(table.name), sqlIdentifier(lowerName(column)), argument)
 }
 
 // lowerExpression gives the expression of the lower-case copy of a column as pg_get_expr gives it, which follows the
 // type of the column: lower takes text, so PostgreSQL casts a character varying column, the column of a string
 // field with max_length, and writes lower((column)::text); a text column is lower(column) (security review sec-73,
 // H1). The schema check of a start compares the copy with it (manifest.Column.Generated).
+// A column of the C collation is read in the default collation (lowerColumnSQL), which pg_get_expr writes as
+// lower((column COLLATE "default")) and lower(((column)::text COLLATE "default")).
 func lowerExpression(table tableModel, column string) string {
 	argument := deparsedName(column)
-	if c, ok := findColumn(table, column); ok && strings.HasPrefix(c.typ, "character varying") {
+	c, ok := findColumn(table, column)
+	if ok && strings.HasPrefix(c.typ, "character varying") {
 		argument = "(" + argument + ")::text"
+	}
+	if ok && c.collation != "" {
+		return "lower((" + argument + ` COLLATE "default"))`
 	}
 	return "lower(" + argument + ")"
 }

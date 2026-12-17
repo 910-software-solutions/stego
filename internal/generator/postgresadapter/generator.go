@@ -47,6 +47,9 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	if err := validateWriterLease(ctx); err != nil {
 		return err
 	}
+	if err := validateTextCollation(ctx); err != nil {
+		return err
+	}
 	if peer := ctx.PeerNamespaces["otel-tracing"]; peer != "" {
 		if err := gen.ValidateGoPackageNamespace(peer); err != nil {
 			return err

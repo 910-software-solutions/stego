@@ -158,6 +158,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 	check.Faults = append(check.Faults, relaxRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, uniqueRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, indexRuntimeFaults(state.LastApplied, declaration, head)...)
+	check.Faults = append(check.Faults, textCollationFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealRuntimeFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealContractFaults(state.LastApplied, declaration, head)...)
 	check.Faults = append(check.Faults, sealTogetherFaults(declaration, head)...)
@@ -548,6 +549,50 @@ func ledgerVersionFaults(applied *AppliedState, base, head *types.ServiceDeclara
 	step := head.SchemaHistory[len(base.SchemaHistory)]
 	return []BaseFault{{Rule: StepLedgerRule, Entity: changeEntity(head, step.Change), Message: fmt.Sprintf(
 		"the base runs postgres-adapter %s, whose ledger refuses the row of a new schema step such as %s at %s, so its pods cannot restart after the step's migration; deploy a release with postgres-adapter %s or later, with no new schema step, first", adapter.Version, step.Change, step.Phase, StepLedgerVersion)}}
+}
+
+// TextCollationVersion is the first postgres-adapter version that gives each text column of an entity table the C
+// collation (ST-SUP-RC01-OC56, decision ST-SUP-Q305). A release before it made each such column with the collation
+// of the database.
+const TextCollationVersion = "7.1.0"
+
+// TextCollationRule is the rule of a fault of a text collation that the head changes (ST-GEN-INV38: the body of an
+// applied migration never changes).
+const TextCollationRule = "ST-GEN-INV38"
+
+// textCollation gives the setting text_collation of postgres-adapter that a declaration states: C, its default, or
+// database.
+func textCollation(service *types.ServiceDeclaration) string {
+	if settings, ok := service.Overrides["postgres-adapter"].(map[string]any); ok {
+		if value, ok := settings["text_collation"].(string); ok && value != "" {
+			return value
+		}
+	}
+	return "C"
+}
+
+// textCollationFaults refuses a head whose setting text_collation of postgres-adapter gives the text columns of the
+// entity tables another collation than the release of the base made them with: database for a record that pins a
+// postgres-adapter before TextCollationVersion, else the setting of the base. The collation is in the CREATE TABLE of
+// 001_initial and of each add step, so another one changes the body of an applied migration, which the ledger check
+// of the migration job refuses (ST-SUP-RC01-OC51), and no schema change moves the columns of a table with rows to
+// another collation yet. A record with no postgres-adapter made no table.
+func textCollationFaults(applied *AppliedState, base, head *types.ServiceDeclaration) []BaseFault {
+	adapter, pinned := applied.Components["postgres-adapter"]
+	if !pinned {
+		return nil
+	}
+	made := textCollation(base)
+	if version := "v" + strings.TrimPrefix(adapter.Version, "v"); !semver.IsValid(version) || semver.Compare(version, "v"+TextCollationVersion) < 0 {
+		made = "database"
+	}
+	if now := textCollation(head); now != made {
+		return []BaseFault{{Rule: TextCollationRule, Message: fmt.Sprintf(
+			"the head gives the text columns of the entity tables the collation %s, and the release of the base (postgres-adapter %s) made them with the collation %s; "+
+				"the collation is in the body of 001_initial and of each add step, which a database of that release applied and which never changes, and no schema change moves a table with rows to another collation yet. "+
+				"Set text_collation: %s in the overrides of postgres-adapter (ST-SUP-RC01-OC56)", now, adapter.Version, made, made)}}
+	}
+	return nil
 }
 
 // SyncRuntimeVersion is the first runtime library version whose schema check accepts the sync trigger of template

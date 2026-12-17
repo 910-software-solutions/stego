@@ -1,6 +1,6 @@
 CREATE TABLE public."catalogs" (
   "id" uuid NOT NULL,
-  "code" text NOT NULL,
+  "code" text COLLATE pg_catalog."C" NOT NULL,
   "created_time" timestamp with time zone NOT NULL DEFAULT now(),
   "updated_time" timestamp with time zone NOT NULL DEFAULT now(),
   "version" bigint NOT NULL DEFAULT 1,
@@ -9,17 +9,17 @@ CREATE TABLE public."catalogs" (
 CREATE UNIQUE INDEX "catalogs_code_key" ON public."catalogs" ("code");
 CREATE TABLE public."marks" (
   "id" uuid NOT NULL,
-  "note" text,
+  "note" text COLLATE pg_catalog."C",
   "created_time" timestamp with time zone NOT NULL DEFAULT now(),
   "updated_time" timestamp with time zone NOT NULL DEFAULT now(),
   "version" bigint NOT NULL DEFAULT 1,
   CONSTRAINT "marks_pkey" PRIMARY KEY ("id")
 );
 CREATE TABLE public."widgets" (
-  "tenant_id" text NOT NULL DEFAULT current_setting('app.tenant'),
+  "tenant_id" text COLLATE pg_catalog."C" NOT NULL DEFAULT current_setting('app.tenant'),
   "id" uuid NOT NULL,
-  "name" character varying(64) NOT NULL,
-  "kind" text NOT NULL DEFAULT 'small',
+  "name" character varying(64) COLLATE pg_catalog."C" NOT NULL,
+  "kind" text COLLATE pg_catalog."C" NOT NULL DEFAULT 'small',
   "weight" double precision NOT NULL,
   "ratio" real,
   "count" integer NOT NULL DEFAULT 0,
@@ -28,13 +28,13 @@ CREATE TABLE public."widgets" (
   "payload" jsonb,
   "blob" bytea,
   "seen" timestamp with time zone,
-  "code" text NOT NULL,
-  "serial" text NOT NULL,
-  "a_long_field_name_that_pushes_the_check_name_past_the_limit" text,
+  "code" text COLLATE pg_catalog."C" NOT NULL,
+  "serial" text COLLATE pg_catalog."C" NOT NULL,
+  "a_long_field_name_that_pushes_the_check_name_past_the_limit" text COLLATE pg_catalog."C",
   "created_time" timestamp with time zone NOT NULL DEFAULT now(),
   "updated_time" timestamp with time zone NOT NULL DEFAULT now(),
   "version" bigint NOT NULL DEFAULT 1,
-  "authz_token" text NOT NULL DEFAULT '',
+  "authz_token" text COLLATE pg_catalog."C" NOT NULL DEFAULT '',
   CONSTRAINT "widgets_pkey" PRIMARY KEY ("tenant_id", "id"),
   CONSTRAINT "widgets_name_check" CHECK (char_length("name") >= 2),
   CONSTRAINT "widgets_kind_check" CHECK ("kind" IN ('small', 'large')),
@@ -48,7 +48,7 @@ CREATE UNIQUE INDEX "widgets_serial_key" ON public."widgets" ("tenant_id", "seri
 CREATE UNIQUE INDEX "widgets_code_kind_key" ON public."widgets" ("tenant_id", "code", "kind");
 CREATE UNIQUE INDEX "widgets_name_code_key" ON public."widgets" ("tenant_id", "name", "code");
 CREATE TABLE public."orders" (
-  "tenant_id" text NOT NULL DEFAULT current_setting('app.tenant'),
+  "tenant_id" text COLLATE pg_catalog."C" NOT NULL DEFAULT current_setting('app.tenant'),
   "id" uuid NOT NULL,
   "widget_id" uuid NOT NULL,
   "catalog_id" uuid NOT NULL,

@@ -27,11 +27,11 @@ var prefixDefinitions = map[string]string{
 	"vendors_city_prefix": "CREATE INDEX vendors_city_prefix ON public.vendors USING btree (tenant_id, city_lower)",
 	"sites_label_prefix":  "CREATE INDEX sites_label_prefix ON public.sites USING btree (tenant_id, label_lower)",
 	"depots_label_prefix": "CREATE INDEX depots_label_prefix ON public.depots USING btree (tenant_id, label_lower)",
-	"vendors.name_lower":  "s text C lower((name)::text)",
-	"vendors.code_lower":  "s text C lower(code)",
-	"vendors.city_lower":  "s text C lower((city)::text)",
-	"sites.label_lower":   "s text C lower((label)::text)",
-	"depots.label_lower":  "s text C lower((label)::text)",
+	"vendors.name_lower":  `s text C lower(((name)::text COLLATE "default"))`,
+	"vendors.code_lower":  `s text C lower((code COLLATE "default"))`,
+	"vendors.city_lower":  `s text C lower(((city)::text COLLATE "default"))`,
+	"sites.label_lower":   `s text C lower(((label)::text COLLATE "default"))`,
+	"depots.label_lower":  `s text C lower(((label)::text COLLATE "default"))`,
 }
 
 // prefixIndexes gives the definition of each valid and ready prefix index of the database by its name.

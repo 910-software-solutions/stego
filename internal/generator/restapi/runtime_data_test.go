@@ -621,6 +621,18 @@ func TestCrudService(t *testing.T) {
 	for _, id := range crudCheckIDs {
 		t.Run(id, func(t *testing.T) { run.passed(t, p, endpoint, key, strings.SplitN(id, " ", 2)[0]) })
 	}
+	t.Run("ST-SUP-RC01-OC56-T03 Long four-byte values search and order through the API in time that does not depend on the collation of the database", func(t *testing.T) {
+		// The tables of the test service give the searched and ordered lead, and the tenant, the C collation, so the
+		// check of ST-SUP-RC20-OC57-T03 compares its values of 500 four-byte characters byte by byte, also on a
+		// database of the glibc collation en_US.utf8 (decision ST-SUP-Q305; the root cause is in stego PR #132).
+		tables := string(crudTables(t, ctx))
+		for _, want := range []string{`"lead" character varying(500) COLLATE pg_catalog."C",`, `"tenant_id" text COLLATE pg_catalog."C" NOT NULL`} {
+			if !strings.Contains(tables, want) {
+				t.Errorf("the tables of the test service have no %s", want)
+			}
+		}
+		run.passed(t, p, endpoint, key, "ST-SUP-RC20-OC57-T03")
+	})
 }
 
 // crudCLIFactory is the factory of the generated CLI of the test service: one immutable apply resource, Folder, whose

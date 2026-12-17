@@ -2296,7 +2296,8 @@ Runtime v0.220.0 holds each change of runtime v0.219.0 too.
 - `manifest.Column` has the new field `Generated`: the column must be a
   stored generated column of exactly that expression, as `pg_get_expr`
   gives it, with the C collation, such as the copy `name_lower` of
-  `lower(name)`. On the table of a declared entity, the schema check takes a
+  `lower(name)`, or of `lower((name COLLATE "default"))` for a column of
+  the C collation (postgres-adapter 7.1.0, ST-SUP-RC01-OC56). On the table of a declared entity, the schema check takes a
   generated column that the manifest does not list only in the exact form of
   the copy of a later index step, `manifest.LowerColumn` (ST-SUP-RP15-LC01).
 

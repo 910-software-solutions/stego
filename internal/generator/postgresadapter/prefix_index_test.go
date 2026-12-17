@@ -54,9 +54,9 @@ func TestPrefixIndex(t *testing.T) {
 		// migration, on a table of an add step and on a table of 001_initial alike (decision on the security review
 		// sec-73, M2).
 		for path, index := range map[string]string{
-			"vendors/migrations/step_0002_vendor-name-index_expand.sql":          `ALTER TABLE public."vendors" ADD COLUMN "name_lower" text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower("name")) STORED;`,
+			"vendors/migrations/step_0002_vendor-name-index_expand.sql":          `ALTER TABLE public."vendors" ADD COLUMN "name_lower" text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower("name" COLLATE pg_catalog."default")) STORED;`,
 			"vendors/migrations/step_0002_vendor-name-index_expand_index_01.sql": `CREATE INDEX CONCURRENTLY IF NOT EXISTS "vendors_name_prefix" ON public."vendors" ("tenant_id", "name_lower");`,
-			"vendors/migrations/step_0003_board-title-index_expand.sql":          `ALTER TABLE public."boards" ADD COLUMN "title_lower" text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower("title")) STORED;`,
+			"vendors/migrations/step_0003_board-title-index_expand.sql":          `ALTER TABLE public."boards" ADD COLUMN "title_lower" text COLLATE pg_catalog."C" GENERATED ALWAYS AS (pg_catalog.lower("title" COLLATE pg_catalog."default")) STORED;`,
 			"vendors/migrations/step_0003_board-title-index_expand_index_01.sql": `CREATE INDEX CONCURRENTLY IF NOT EXISTS "boards_title_prefix" ON public."boards" ("tenant_id", "title_lower");`,
 		} {
 			if body, ok := files[path]; !ok || !strings.Contains(body, index) {
@@ -74,7 +74,7 @@ func TestPrefixIndex(t *testing.T) {
 		// column and the copy, so the schema check of a start takes them (ST-SUP-RP15-LC01-T20); the index step checks
 		// the index by the definition that pg_get_indexdef gives.
 		manifest := files["vendors/schema_manifest.go"]
-		for _, want := range []string{`{Name: "name_lower", Type: "text", NotNull: false, Generated: "lower(name)"}`,
+		for _, want := range []string{`{Name: "name_lower", Type: "text", NotNull: false, Generated: "lower((name COLLATE \"default\"))"}`,
 			`{Name: "vendors_name_prefix", Columns: []string{"tenant_id", "name_lower"}, Lookup: true}`} {
 			if !strings.Contains(manifest, want) {
 				t.Errorf("the schema manifest does not name %s:\n%s", want, manifest)
@@ -89,7 +89,7 @@ func TestPrefixIndex(t *testing.T) {
 		n := 100
 		long.Entities[len(long.Entities)-1].Fields[0].MaxLength = &n
 		longFiles := generatedFiles(t, long)
-		if want := `{Name: "name_lower", Type: "text", NotNull: false, Generated: "lower((name)::text)"}`; !strings.Contains(longFiles["vendors/schema_manifest.go"], want) {
+		if want := `{Name: "name_lower", Type: "text", NotNull: false, Generated: "lower(((name)::text COLLATE \"default\"))"}`; !strings.Contains(longFiles["vendors/schema_manifest.go"], want) {
 			t.Errorf("the manifest of a max_length field does not name %s:\n%s", want, longFiles["vendors/schema_manifest.go"])
 		}
 		// An entity that no collection lists has none.

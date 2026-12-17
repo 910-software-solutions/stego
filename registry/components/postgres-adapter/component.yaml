@@ -113,7 +113,14 @@ name: postgres-adapter
 # check. database.go emits only OpenDatabase over stegopgadapter.Open with the Options of the service, and
 # runtime_access.go TenantConfig and CheckLedger over the runtime. Every default and refusal stays. ErrForeignTables of
 # the storage package is stegopgadapter.ErrForeignTables now (docs/upgrade.md).
-version: 7.0.0
+# Version 7.1.0: each text and character varying column of an entity table has the C collation, COLLATE
+# pg_catalog."C" in its CREATE TABLE or ADD COLUMN (ST-SUP-RC01-OC56, decision ST-SUP-Q305): the keyset of a list and
+# its cursor, an equal and a prefix search, a unique key and each index compare the bytes of UTF-8, in time that grows
+# with the length of a value alone and in the same order on each operating system, C library and PostgreSQL version.
+# The lower-case copy of a prefix index reads such a column in the default collation, so its case mapping is the
+# database's as before. The setting text_collation: database keeps the collation of the database, as 7.0.0 made the
+# tables, so a service whose release before 7.1.0 ran keeps the bodies of its migrations (ST-GEN-INV38).
+version: 7.1.0
 stage: ga
 output_namespace: internal/storage
 
@@ -122,6 +129,10 @@ config:
     type: string
   writer_lease:
     type: string
+  text_collation:
+    type: string
+    default: C
+    enum: [C, database]
   migrations:
     type: string
     default: startup

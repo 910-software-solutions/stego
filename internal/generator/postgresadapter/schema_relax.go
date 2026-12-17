@@ -181,7 +181,9 @@ func relaxSteps(ctx gen.Context, position int, before, after []tableModel, chang
 		parts = append(parts, "DROP CONSTRAINT "+sqlIdentifier(checkName))
 	}
 	if typeChange {
-		parts = append(parts, fmt.Sprintf("ALTER COLUMN %s TYPE %s", column, newColumn.typ))
+		// ALTER COLUMN TYPE with no COLLATE gives the column the default collation of the type, so a column of the C
+		// collation names it again (ST-SUP-RC01-OC56).
+		parts = append(parts, fmt.Sprintf("ALTER COLUMN %s TYPE %s%s", column, newColumn.typ, newColumn.collation))
 	}
 	if oldColumn.notNull && !newColumn.notNull {
 		parts = append(parts, fmt.Sprintf("ALTER COLUMN %s DROP NOT NULL", column))

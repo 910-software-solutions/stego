@@ -36,7 +36,7 @@ func noteCollections() []types.Collection {
 // searchable, which is how the check against such a base reads it (ST-GEN-INV40); ST-SUP-RC01-OC53-T02 holds the
 // output to the golden file that 6.32.0 wrote.
 func notesBefore(ns, tenancyNS string) gen.Context {
-	ctx := runtimeService(ns, tenancyNS, noteEntities(), noteCollections())
+	ctx := databaseCollation(runtimeService(ns, tenancyNS, noteEntities(), noteCollections()))
 	yes := true
 	for i := range ctx.Entities[0].Fields {
 		ctx.Entities[0].Fields[i].Searchable = &yes
@@ -56,7 +56,7 @@ func notesFresh(ns, tenancyNS string) gen.Context {
 // notesUpgrade is notesFresh as the release after notesBefore: a relax with the item searchable for each of body,
 // summary and tag at expand, whose steps keep their search indexes (decision ST-DECL-Q50).
 func notesUpgrade(ns, tenancyNS string) gen.Context {
-	ctx := notesFresh(ns, tenancyNS)
+	ctx := databaseCollation(notesFresh(ns, tenancyNS))
 	for _, field := range []string{"body", "summary", "tag"} {
 		id := "note-" + field + "-relax"
 		ctx.SchemaChanges = append(ctx.SchemaChanges, types.SchemaChange{ID: id, Kind: "relax", Entity: "Note", Field: field, Definition: "searchable"})
@@ -137,7 +137,7 @@ func TestLongText(t *testing.T) {
 		}
 		notes := []types.Entity{{Name: "Note", Fields: []types.Field{{Name: "title", Type: types.FieldTypeString, MaxLength: n(200)}}}}
 		drop := func(definition string) gen.Context {
-			ctx := runtimeService("notesdrop", "notesdroptenancy", notes, noteCollections())
+			ctx := databaseCollation(runtimeService("notesdrop", "notesdroptenancy", notes, noteCollections()))
 			ctx.SchemaChanges = []types.SchemaChange{{ID: "note-summary-drop", Kind: "drop", Entity: "Note", Field: "summary", Definition: definition}}
 			ctx.SchemaHistory = []types.SchemaStep{{Change: "note-summary-drop", Phase: "expand"}, {Change: "note-summary-drop", Phase: "contract"}}
 			return ctx
@@ -150,7 +150,7 @@ func TestLongText(t *testing.T) {
 			t.Errorf("the drop with no item searchable gives the search index of summary:\n%s", got)
 		}
 		memo := func(searchable *bool) gen.Context {
-			ctx := runtimeService("notesentitydrop", "notesentitydroptenancy", notes, noteCollections())
+			ctx := databaseCollation(runtimeService("notesentitydrop", "notesentitydroptenancy", notes, noteCollections()))
 			ctx.DroppedEntities = []types.Entity{{Name: "Memo", DroppedBy: "memo-drop", Fields: []types.Field{{Name: "body", Type: types.FieldTypeString, Optional: true, MaxLength: n(1000), Searchable: searchable}}}}
 			ctx.DroppedCollections = []types.Collection{{Name: "memos", Entity: "Memo", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}}}
 			ctx.SchemaChanges = []types.SchemaChange{{ID: "memo-drop", Kind: "drop", Entity: "Memo"}}
@@ -254,7 +254,7 @@ func TestLongText(t *testing.T) {
 		ctx.SchemaHistory = []types.SchemaStep{{Change: "note-tag-relax", Phase: "expand"}}
 		bodies = migrationBodies(t, ctx)
 		step := bodies["step_0001_note-tag-relax_expand"]
-		if !strings.HasPrefix(step, "ALTER TABLE public.\"notes\" ALTER COLUMN \"tag\" TYPE character varying(4000);\n") || strings.Contains(step, "DROP INDEX") ||
+		if !strings.HasPrefix(step, "ALTER TABLE public.\"notes\" ALTER COLUMN \"tag\" TYPE character varying(4000) COLLATE pg_catalog.\"C\";\n") || strings.Contains(step, "DROP INDEX") ||
 			!strings.Contains(step, "CREATE TABLE IF NOT EXISTS stego_schema.releases (") {
 			t.Errorf("the relax of the tag to 4000 characters is %q, want its ALTER TABLE and the table of the release reports, and no DROP INDEX", step)
 		}

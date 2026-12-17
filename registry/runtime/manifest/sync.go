@@ -713,7 +713,8 @@ type copyFacts struct {
 // the lower-case copy of a later index step in its exact form (ST-SUP-RC01-OC55; decision on the security review
 // sec-73, M2): the column LowerColumn(source) of the type text with the C collation, nullable, stored, generated
 // ALWAYS AS lower(source), or lower((source)::text) for a source of the type character varying, as pg_get_expr gives
-// it with the search path pg_catalog, pg_temp, so the expression runs only lower of pg_catalog; the source a column
+// it with the search path pg_catalog, pg_temp, so the expression runs only lower of pg_catalog; for a source of the C
+// collation the argument is read in the default collation, lower((source COLLATE "default")) (ST-SUP-RC01-OC56); the source a column
 // of the type text or character varying that is no column of the primary key, no column that the manifest marks
 // Secret and no sealed column <column>_sealed; each name quoted as quote_ident quotes it. A copy has no constraint,
 // and its index, of the tenant column and the copy, is a plain index that the release before accepts as any other
@@ -732,9 +733,15 @@ func acceptCopies(rows []catalogRow, t Table, columns map[string]copyFacts) map[
 		if listed[c.name] || c.name != LowerColumn(c.source) {
 			continue
 		}
-		c.want = "lower(" + quoted + ")"
+		argument := quoted
 		if strings.HasPrefix(columns[c.source].typ, "character varying") {
-			c.want = "lower((" + quoted + ")::text)"
+			argument = "(" + quoted + ")::text"
+		}
+		c.want = "lower(" + argument + ")"
+		if columns[c.source].collation == "pg_catalog.C" {
+			// A source of the C collation is read in the default collation of the database, so the copy keeps its
+			// case mapping (ST-SUP-RC01-OC56): lower((name COLLATE "default")) or lower(((name)::text COLLATE "default")).
+			c.want = "lower((" + argument + ` COLLATE "default"))`
 		}
 		candidates = append(candidates, c)
 	}

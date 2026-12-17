@@ -846,7 +846,7 @@ func renameSQL(ctx gen.Context, before, after []tableModel, change types.SchemaC
 	}
 	table := "public." + sqlIdentifier(name)
 	out := &stepAddition{}
-	fmt.Fprintf(&out.body, "ALTER TABLE %s ADD COLUMN %s %s;\n", table, sqlIdentifier(u.name), u.typ)
+	fmt.Fprintf(&out.body, "ALTER TABLE %s ADD COLUMN %s %s%s;\n", table, sqlIdentifier(u.name), u.typ, u.collation)
 	if slices.Contains(next.prefix, pair.u) {
 		// The new column keeps its lower-case copy too, which its prefix index orders (ST-SUP-RC01-OC55).
 		out.body.WriteString(lowerColumnSQL(next, pair.u))

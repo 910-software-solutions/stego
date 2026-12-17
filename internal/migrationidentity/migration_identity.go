@@ -200,6 +200,10 @@ var partsClassifiedFor = map[string]string{
 	// not a deadline. Only the source of httpclient changes (client.go, and completion_test.go; no change of
 	// the exported API); it reads no field of Parts or WorkerParts, so Parts and WorkerParts are those of v0.261.0.
 	"v0.262.0": "h1:nwzazYgYonzBUIz9FSFkNcI7tWo8dsOgXCFxOVDUmzM=",
+	// v0.263.0 is v0.262.0 with the schema check that takes the lower-case copy of a later index step of a column of
+	// the C collation, lower((column COLLATE "default")) (ST-SUP-RC01-OC56); no package source changes. Parts and
+	// WorkerParts are those of v0.262.0.
+	"v0.263.0": "h1:k9IhU2TJLovQicfeMDHXyIomUZuEWTuzK2US3vH5oKY=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

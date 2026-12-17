@@ -131,6 +131,40 @@ func TestPrefixIndex(t *testing.T) {
 				}
 			})
 		}
+		// A column of the C collation (postgres-adapter 7.1.0, ST-SUP-RC01-OC56): the copy reads it in the default
+		// collation, and Check of the release before takes that form only for such a column, and the form with no
+		// COLLATE only for a column of the default collation.
+		toC := `ALTER TABLE public.books ALTER COLUMN note TYPE text COLLATE pg_catalog."C", ALTER COLUMN title TYPE character varying(255) COLLATE pg_catalog."C";`
+		for name, statement := range map[string]string{
+			"a text column of the C collation":              toC + copyOf("note", `pg_catalog.lower(note COLLATE pg_catalog."default")`),
+			"a character varying column of the C collation": toC + copyOf("title", `pg_catalog.lower(title COLLATE pg_catalog."default")`),
+		} {
+			t.Run("ST-SUP-RC01-OC56-T04 accepts "+name, func(t *testing.T) {
+				admin, reader := database(t)
+				if _, err := admin.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+				if err := Check(ctx, reader, before()); err != nil {
+					t.Errorf("Check of the release before refused %s: %v", statement, err)
+				}
+			})
+		}
+		for name, statement := range map[string]string{
+			"the copy of a C column that reads it in C":           toC + copyOf("note", `pg_catalog.lower(note)`),
+			"the copy of a default column with COLLATE default":   copyOf("note", `pg_catalog.lower(note COLLATE pg_catalog."default")`),
+			"the copy of a C column that reads it in another one": toC + copyOf("note", `pg_catalog.lower(note COLLATE pg_catalog."POSIX")`),
+		} {
+			t.Run("ST-SUP-RC01-OC56-T04 refuses "+name, func(t *testing.T) {
+				admin, reader := database(t)
+				if _, err := admin.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+				var mismatch *Mismatch
+				if err := Check(ctx, reader, before()); !errors.As(err, &mismatch) {
+					t.Errorf("Check of the release before took %s: %v", statement, err)
+				}
+			})
+		}
 		// On a table that is not the table of a declared entity, the exact form is a fault too.
 		admin, reader := database(t)
 		if _, err := admin.Exec(copyOf("note", "pg_catalog.lower(note)")); err != nil {

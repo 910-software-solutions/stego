@@ -241,7 +241,7 @@ func TestSchemaSteps(t *testing.T) {
 		}
 
 		for name, want := range map[string]string{
-			names[1]: "ALTER TABLE public.\"boards\" ADD COLUMN \"note\" character varying(40);\n" +
+			names[1]: "ALTER TABLE public.\"boards\" ADD COLUMN \"note\" character varying(40) COLLATE pg_catalog.\"C\";\n" +
 				"ALTER TABLE public.\"boards\" ADD CONSTRAINT \"boards_note_check\" CHECK (char_length(\"note\") >= 1) NOT VALID;\n",
 			names[1] + "_index_01": "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"boards_note_search\" ON public.\"boards\" (\"tenant_id\", \"note\");\n",
 			names[1] + "_validate": "ALTER TABLE public.\"boards\" VALIDATE CONSTRAINT \"boards_note_check\";\n",

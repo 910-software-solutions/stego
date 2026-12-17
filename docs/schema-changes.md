@@ -419,7 +419,11 @@ or its entity, if any.
 The copy is a stored generated column, `text` with the C collation,
 generated always as `lower(name)`; for a field with `max_length`, a
 `character varying` column, PostgreSQL casts the column to `text` for
-`lower`, as in `lower((name)::text)`. A list reads the copy with a range in
+`lower`, as in `lower((name)::text)`. From postgres-adapter 7.1.0 the column
+itself has the C collation (see [Text collation](#text-collation)), and the
+copy reads it in the default collation of the database,
+`lower(name COLLATE "default")`, so `lower` maps the case of each letter as
+the database does, not only the letters of ASCII. A list reads the copy with a range in
 the C collation, from the lower case of the text up to the next text that
 does not start with it. Under row-level security PostgreSQL uses an index
 only for a condition whose operators are leakproof: the `>=` and `<` of text
@@ -1611,3 +1615,37 @@ To make the risk small:
 the base ref. The check takes the declaration at the base ref as the version
 that runs now. A release that is not deployed before the next one is the
 operator's risk. See [stego compat](compat.md).
+
+## Text collation
+
+From postgres-adapter 7.1.0 each `text` and `character varying` column of an
+entity table has the C collation, `COLLATE pg_catalog."C"`, in its
+`CREATE TABLE` and `ADD COLUMN` (ST-SUP-RC01-OC56, decision ST-SUP-Q305).
+The C collation compares the bytes of UTF-8, which is the order of the code
+points:
+
+- Use C for each comparison that a program reads: the order of a list and
+  its cursor, an equal and a prefix search, a unique key and each index of a
+  text key. The order is the same on each operating system, C library and
+  PostgreSQL version, so a cursor keeps its place after an upgrade of the
+  database server. A comparison takes time that grows with the length of the
+  values alone. The collation of the database, such as `en_US.utf8` of
+  glibc, can take more than a second of CPU for one comparison of two long
+  texts of CJK characters.
+- Use ICU, `COLLATE "und-x-icu"`, only for an order that a person reads,
+  such as a sort by name on a screen. Apply it in the query of that order,
+  never as the collation of a column and never for the comparison of a
+  cursor. The generated list has no such order: the order of `orderBy` is the
+  order of its cursor, so it is in C.
+
+The column keeps no COLLATE in a query, so the search index and the unique
+index of the column are plain indexes that serve the search and the order.
+
+The setting `text_collation` of postgres-adapter is `C`, the default, or
+`database`. With `database` the columns keep the collation of the database,
+as a release before 7.1.0 made them. The collation is in the body of
+`001_initial` and of each add step, and the body of an applied migration
+never changes (ST-GEN-INV38). So a service whose release before 7.1.0 has
+run sets `text_collation: database`, and `stego compat` refuses another
+setting. No schema change moves the columns of a table with rows to the C
+collation yet.
