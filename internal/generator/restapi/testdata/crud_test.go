@@ -3425,8 +3425,10 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE todos`); err != nil {
 			t.Fatal(err)
 		}
-		// The statement of the first page of a filtered list, as the query runtime writes it.
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.todos WHERE tenant_id = $1 AND title = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), "t-7")
+		// The statement of the first page of a filtered list, as the query runtime writes it. The search index orders the
+		// tenant column and title in the C collation (text order is code-point order, decision of the Product owner,
+		// 2026-12-17), so the runtime compares both in it, beside the plain tenant predicate.
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.todos WHERE tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1 AND title COLLATE pg_catalog."C" = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), "t-7")
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {
@@ -3512,7 +3514,9 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
+		// The search index leads with the tenant column in the C collation, which the runtime compares beside the plain
+		// tenant predicate; a uuid has no collation (text order is code-point order, 2026-12-17).
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {

@@ -457,7 +457,170 @@ func Migrate(ctx context.Context, db Database) error {
 	if err := addCompatibleWith(ctx, db); err != nil {
 		return err
 	}
-	return applyPending(ctx, db, ordered)
+	if err := applyPending(ctx, db, ordered); err != nil {
+		return err
+	}
+	return rebuildCollationIndexes(ctx, db)
+}
+
+// CollationIndex is an index that the migration job holds in the C
+// collation: Name is its qualified name, Temp the qualified name under which
+// the job builds it when the database holds Name in another form, Build the
+// CREATE INDEX CONCURRENTLY IF NOT EXISTS statement of Temp, and Definition
+// and TempDefinition its definition under Name and under Temp as
+// pg_get_indexdef gives them. A release before the code-point order built
+// the search indexes in the default collation of the database, in which a
+// compare of long text can take seconds (decision of John, 2026-12-17).
+type CollationIndex struct {
+	Name, Temp, Build, Definition, TempDefinition string
+}
+
+var collationIndexes []CollationIndex
+
+// RegisterCollationIndex adds an index that the migration job rebuilds in
+// the C collation (rebuildCollationIndexes).
+func RegisterCollationIndex(i CollationIndex) {
+	collationIndexes = append(collationIndexes, i)
+}
+
+// CollationIndexes gives the indexes that the migration job holds in the C
+// collation, in the order of their registration.
+func CollationIndexes() []CollationIndex {
+	registered.Do(registerGenerated)
+	return append([]CollationIndex(nil), collationIndexes...)
+}
+
+// rebuildCollationIndexes gives each registered index its C form, after the
+// ledger is applied: an index that has the definition already is left as it
+// is, and every other one is built again (rebuildCollationIndex). It holds
+// the ledger lock for its session on one connection, so two jobs do not
+// rebuild at once, and runs again from the state that the database holds,
+// so a job that stopped part way converges on its next run.
+func rebuildCollationIndexes(ctx context.Context, db Database) error {
+	registered.Do(registerGenerated)
+	if len(collationIndexes) == 0 {
+		return nil
+	}
+	conn, release, err := sessionOf(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_lock("+ledgerLockKey+")"); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_catalog.pg_advisory_unlock("+ledgerLockKey+")")
+	}()
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "RESET lock_timeout; RESET statement_timeout")
+	}()
+	for _, i := range collationIndexes {
+		if err := rebuildCollationIndex(ctx, conn, i); err != nil {
+			return fmt.Errorf("the C collation of the index %s: %w", i.Name, err)
+		}
+	}
+	return nil
+}
+
+// indexDefinition gives the definition of the index name as pg_get_indexdef
+// gives it, and whether it is valid and ready; an empty definition when no
+// index has the name.
+func indexDefinition(ctx context.Context, conn *sql.Conn, name string) (string, bool, error) {
+	var definition string
+	var valid bool
+	err := conn.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_indexdef(i.indexrelid), i.indisvalid AND i.indisready FROM pg_catalog.pg_index i WHERE i.indexrelid = pg_catalog.to_regclass($1)", name).Scan(&definition, &valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return definition, valid, err
+}
+
+// rebuildCollationIndex gives the index i its C form, so that each step can
+// stop and the next run goes on:
+//
+//   - Name has the definition: the index is done; a leftover Temp is dropped.
+//   - Else an invalid Temp, which a stopped build left, is dropped, and Temp is
+//     built CONCURRENTLY, which blocks no read and no write, and checked to be
+//     valid, ready and of TempDefinition before anything else changes.
+//   - Then one short transaction drops Name and renames Temp to Name
+//     (swapCollationIndex). When Name is not there, as after a run that
+//     stopped between the drop and the rename, the rename alone runs.
+//
+// The old index serves the release before until the swap, and the C index
+// serves the new release after it.
+func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) error {
+	current, _, err := indexDefinition(ctx, conn, i.Name)
+	if err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, false), pg_catalog.set_config('statement_timeout', $2, false)", stepLockTimeout, longStatementTimeout); err != nil {
+		return err
+	}
+	if current == i.Definition {
+		_, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp)
+		return err
+	}
+	temp, valid, err := indexDefinition(ctx, conn, i.Temp)
+	if err != nil {
+		return err
+	}
+	if temp != "" && (!valid || temp != i.TempDefinition) {
+		// A build that stopped part way leaves an invalid index; an index of another definition under the
+		// temporary name is not the job's, and the build below would keep it, so it is dropped too.
+		if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp); err != nil {
+			return err
+		}
+		temp = ""
+	}
+	if temp == "" {
+		if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', '0', false)"); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, i.Build); err != nil {
+			build := err
+			if err := dropAfterFailure(context.WithoutCancel(ctx), conn, i.Temp); err != nil {
+				return fmt.Errorf("%w; %v", build, err)
+			}
+			return build
+		}
+		if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, false)", stepLockTimeout); err != nil {
+			return err
+		}
+		if err := indexBuilt(ctx, conn, i.Temp, i.TempDefinition); err != nil {
+			return err
+		}
+	}
+	return swapCollationIndex(ctx, conn, i)
+}
+
+// swapCollationIndex drops the index Name and renames the valid index Temp to
+// Name in one transaction, under the lock timeout of a step: a wait for the
+// lock that ends runs again after a pause, at most stepAttempts times, so the
+// statements that queue behind the swap wait at most stepLockTimeout. Before
+// it commits, it checks that Name has the definition.
+func swapCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) error {
+	bare := i.Name[strings.LastIndex(i.Name, ".")+1:]
+	for tries := 1; ; tries++ {
+		err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", stepLockTimeout, stepStatementTimeout); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS "+i.Name); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "ALTER INDEX "+i.Temp+" RENAME TO "+bare); err != nil {
+				return err
+			}
+			return indexBuilt(ctx, tx, i.Name, i.Definition)
+		})
+		if err == nil || !lockTimedOut(err) || tries >= stepAttempts {
+			return err
+		}
+		if err := pause(ctx, tries); err != nil {
+			return err
+		}
+	}
 }
 
 // ApplyMigration applies one SQL migration by body and records it in the
@@ -1708,6 +1871,18 @@ func dropInvalid(ctx context.Context, conn *sql.Conn, index string) error {
 // registerGenerated registers the generated migrations in their fixed order.
 func registerGenerated() {
 	RegisterSQL("001_initial", InitialTables)
+	RegisterEarlierDigests("001_initial", "8561b6d30aa26aeb145ee71633ecb53242fc7ef58dd6629aa917ac290e33085a")
 	RegisterSQL("100_tenancy_row_security", stegotenancy.RowSecurity)
 	RegisterStep("step_0001_organization-description-relax_expand", "CREATE TABLE IF NOT EXISTS stego_schema.releases (\n\tholder text PRIMARY KEY,\n\trelease text NOT NULL,\n\tversion text NOT NULL,\n\tevery_ms integer NOT NULL,\n\tseen_at timestamptz NOT NULL\n);\nCREATE INDEX IF NOT EXISTS releases_seen_at ON stego_schema.releases (seen_at);\nREVOKE ALL ON TABLE stego_schema.releases FROM PUBLIC;\nCREATE OR REPLACE FUNCTION stego_schema.release_beat(text, text, text, integer)\n RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'\n AS $stego_release$BEGIN\n  IF $1 IS NULL OR $2 IS NULL OR $3 IS NULL OR $4 IS NULL OR $1 !~ '^[0-9a-f]{32}$' OR $2 !~ '^[0-9a-z_-]{1,200}$'\n   OR $3 !~ '^[ -~]{0,64}$' OR $4 < 1000 OR $4 > 60000 THEN\n    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'stego release report: an argument is out of range';\n  END IF;\n  INSERT INTO stego_schema.releases AS r (holder, release, version, every_ms, seen_at)\n   VALUES ($1, $2, $3, $4, pg_catalog.clock_timestamp())\n   ON CONFLICT (holder) DO UPDATE SET release = EXCLUDED.release, version = EXCLUDED.version, every_ms = EXCLUDED.every_ms,\n   seen_at = EXCLUDED.seen_at;\nEND$stego_release$;\nCREATE OR REPLACE FUNCTION stego_schema.release_stop(text)\n RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'\n AS $stego_release$DELETE FROM stego_schema.releases r WHERE r.holder = $1$stego_release$;\nREVOKE ALL ON FUNCTION stego_schema.release_beat(text, text, text, integer) FROM PUBLIC;\nREVOKE ALL ON FUNCTION stego_schema.release_stop(text) FROM PUBLIC;\nGRANT USAGE ON SCHEMA stego_schema TO \"user_management_runtime\";\nGRANT EXECUTE ON FUNCTION stego_schema.release_beat(text, text, text, integer) TO \"user_management_runtime\";\nGRANT EXECUTE ON FUNCTION stego_schema.release_stop(text) TO \"user_management_runtime\";\n")
+	RegisterCollationIndex(CollationIndex{Name: "public.\"activity_entries_source_type_search\"", Temp: "public.\"stego_cp_6fe6bd9d1a37e70a\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_6fe6bd9d1a37e70a\" ON public.\"activity_entries\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"source_type\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX activity_entries_source_type_search ON public.activity_entries USING btree (tenant_id COLLATE \"C\", source_type COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_6fe6bd9d1a37e70a ON public.activity_entries USING btree (tenant_id COLLATE \"C\", source_type COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"activity_entries_source_id_search\"", Temp: "public.\"stego_cp_04b9e17c07c1ad17\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_04b9e17c07c1ad17\" ON public.\"activity_entries\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"source_id\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX activity_entries_source_id_search ON public.activity_entries USING btree (tenant_id COLLATE \"C\", source_id COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_04b9e17c07c1ad17 ON public.activity_entries USING btree (tenant_id COLLATE \"C\", source_id COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"activity_entries_action_search\"", Temp: "public.\"stego_cp_2c4c17a3190e8f55\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_2c4c17a3190e8f55\" ON public.\"activity_entries\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"action\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX activity_entries_action_search ON public.activity_entries USING btree (tenant_id COLLATE \"C\", action COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_2c4c17a3190e8f55 ON public.activity_entries USING btree (tenant_id COLLATE \"C\", action COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"organizations_name_search\"", Temp: "public.\"stego_cp_c1f9835715d5f6aa\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_c1f9835715d5f6aa\" ON public.\"organizations\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"name\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX organizations_name_search ON public.organizations USING btree (tenant_id COLLATE \"C\", name COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_c1f9835715d5f6aa ON public.organizations USING btree (tenant_id COLLATE \"C\", name COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"org_settings_org_id_search\"", Temp: "public.\"stego_cp_22d902a59d7cf9f5\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_22d902a59d7cf9f5\" ON public.\"org_settings\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"org_id\")", Definition: "CREATE INDEX org_settings_org_id_search ON public.org_settings USING btree (tenant_id COLLATE \"C\", org_id)", TempDefinition: "CREATE INDEX stego_cp_22d902a59d7cf9f5 ON public.org_settings USING btree (tenant_id COLLATE \"C\", org_id)"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"org_settings_key_search\"", Temp: "public.\"stego_cp_9a08480e17b82735\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_9a08480e17b82735\" ON public.\"org_settings\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"key\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX org_settings_key_search ON public.org_settings USING btree (tenant_id COLLATE \"C\", key COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_9a08480e17b82735 ON public.org_settings USING btree (tenant_id COLLATE \"C\", key COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"org_settings_generation_search\"", Temp: "public.\"stego_cp_8f329bf39e425edc\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_8f329bf39e425edc\" ON public.\"org_settings\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"generation\")", Definition: "CREATE INDEX org_settings_generation_search ON public.org_settings USING btree (tenant_id COLLATE \"C\", generation)", TempDefinition: "CREATE INDEX stego_cp_8f329bf39e425edc ON public.org_settings USING btree (tenant_id COLLATE \"C\", generation)"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"users_email_search\"", Temp: "public.\"stego_cp_0acbb8fdd4c6353d\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_0acbb8fdd4c6353d\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"email\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX users_email_search ON public.users USING btree (tenant_id COLLATE \"C\", email COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_0acbb8fdd4c6353d ON public.users USING btree (tenant_id COLLATE \"C\", email COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"users_display_name_search\"", Temp: "public.\"stego_cp_a45f1e4891c39839\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_a45f1e4891c39839\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"display_name\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX users_display_name_search ON public.users USING btree (tenant_id COLLATE \"C\", display_name COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_a45f1e4891c39839 ON public.users USING btree (tenant_id COLLATE \"C\", display_name COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"users_role_search\"", Temp: "public.\"stego_cp_7d33bd31daaef228\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_7d33bd31daaef228\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"role\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX users_role_search ON public.users USING btree (tenant_id COLLATE \"C\", role COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_7d33bd31daaef228 ON public.users USING btree (tenant_id COLLATE \"C\", role COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"users_org_id_search\"", Temp: "public.\"stego_cp_a5a5fbce1be88c01\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_a5a5fbce1be88c01\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"org_id\")", Definition: "CREATE INDEX users_org_id_search ON public.users USING btree (tenant_id COLLATE \"C\", org_id)", TempDefinition: "CREATE INDEX stego_cp_a5a5fbce1be88c01 ON public.users USING btree (tenant_id COLLATE \"C\", org_id)"})
 }

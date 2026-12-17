@@ -392,6 +392,64 @@ func TestRepositoryPlural(t *testing.T) {
 	})
 }
 
+func TestCodePointSpec(t *testing.T) {
+	t.Run("ST-SUP-RC33-OC15-T03 The query entity of a listed entity names the C collation of its search indexes, and of no other entity", func(t *testing.T) {
+		spec := func(source, name string) string {
+			source = strings.Join(strings.Fields(source), " ")
+			i := strings.Index(source, `query.Spec{Name: "`+name+`",`)
+			if i < 0 {
+				return ""
+			}
+			// The Spec up to its Types, which every entity declares last.
+			return source[i : i+strings.Index(source[i:], "Types: map")]
+		}
+		// With no collection, no table has a search index, so no Spec names the code-point order.
+		plain := string(generated(t, shopContext(t))["queries/queries.go"])
+		if strings.Contains(plain, "CodePoint:") || strings.Contains(plain, "Collated:") {
+			t.Errorf("queries.go names the code-point order with no search index:\n%s", plain)
+		}
+		// A collection lists Order and Charge: the search indexes of the tenant column and of each searched field are in
+		// the C collation (text order is code-point order, decision of the Product owner, 2026-12-17). status is text;
+		// total is a number, order_id a uuid ref with no searchable setting, card_last4 pii and api_token secret, so
+		// none of them is collated. A ref is a uuid and takes no collation.
+		ctx := shopContext(t)
+		ctx.Collections = []types.Collection{
+			{Name: "orders", Entity: "Order", Operations: []types.Operation{types.OpRead, types.OpList}},
+			{Name: "charges", Entity: "Charge", Operations: []types.Operation{types.OpRead, types.OpList}},
+		}
+		listed := string(generated(t, ctx)["queries/queries.go"])
+		if got, want := spec(listed, "Order"), `CodePoint: true, Collated: []string{"status"},`; !strings.Contains(got, want) {
+			t.Errorf("the query entity of Order is %q, want %s", got, want)
+		}
+		if got := spec(listed, "Charge"); !strings.Contains(got, "CodePoint: true,") || strings.Contains(got, "Collated:") {
+			t.Errorf("the query entity of Charge is %q, want CodePoint and no Collated", got)
+		}
+		// The view file of the rest-api generator names what its search function gives, and nothing with none.
+		search := func(e types.Entity) (bool, []string) {
+			return postgresadapter.CodePointSearch(e, ctx.Collections, "tenant_id")
+		}
+		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, nil, nil, search)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := spec(string(view), "Order"), `CodePoint: true, Collated: []string{"status"},`; !strings.Contains(got, want) {
+			t.Errorf("the view entity of Order is %q, want %s", got, want)
+		}
+		none, err := ViewFile("data", []string{"Order"}, ctx.Entities, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := spec(string(none), "Order"); got == "" || strings.Contains(got, "CodePoint") || strings.Contains(got, "Collated") {
+			t.Errorf("the view entity of Order with no search function is %q, want no CodePoint and no Collated", got)
+		}
+		// A table with no tenant column has no tenant key in its search index: CodePoint is false, the text columns
+		// are still collated.
+		if codePoint, collated := postgresadapter.CodePointSearch(ctx.Entities[0], ctx.Collections, ""); codePoint || !slices.Equal(collated, []string{"status"}) {
+			t.Errorf("CodePointSearch with no tenant column gave %t and %v, want false and [status]", codePoint, collated)
+		}
+	})
+}
+
 func TestUnsearchedSpec(t *testing.T) {
 	t.Run("ST-SUP-RC33-OC15-T01 The query entity of an entity carries the columns of its fields out of the search, but the fields that a list filters on by itself", func(t *testing.T) {
 		long, short, off, on := 600, 500, false, true
@@ -426,14 +484,14 @@ func TestUnsearchedSpec(t *testing.T) {
 		if want := `Unsearched: []string{"note", "tag", "body_text"},`; !strings.Contains(contract, want) {
 			t.Errorf("the query entity of Order is %q, want %s", contract, want)
 		}
-		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}}, nil)
+		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got, want := spec(string(view)), `Unsearched: []string{"note", "body_text"},`; !strings.Contains(got, want) {
 			t.Errorf("the view entity of Order with tag implicit is %q, want %s", got, want)
 		}
-		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil, nil)
+		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
