@@ -58,7 +58,9 @@ var stegoFixture SharedFixture
 func stegoBinary(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(stegoFixture.Dir(t, func(t *testing.T, dir string) {
-		cmd := exec.Command(wiringPinnedGo(), "build", "-o", filepath.Join(dir, "stego"), "./cmd/stego")
+		// The test build of the module sources (stegotestmodules): the fill checks of stego test take the checked module
+		// cache of localtest and its checked go.sum lines from localtest.GoEnv, and reach no network (ST-STD-LOCAL-R03-T34).
+		cmd := exec.Command(wiringPinnedGo(), "build", "-tags", "stegotestmodules", "-o", filepath.Join(dir, "stego"), "./cmd/stego")
 		cmd.Dir = filepath.Join("..", "..")
 		cmd.Env = localtest.GoEnv(wiringPath())
 		if output, err := cmd.CombinedOutput(); err != nil {

@@ -33,7 +33,9 @@
 // GOMODCACHE and its download folder as its only module proxy (GOPROXY=file://...,off), with no sum database
 // (GOSUMDB=off, as no host can be reached), no private or insecure module and no version control, so it reaches no
 // host. CheckSums is the second check: after a go mod tidy of a generated module, it fails the test when the module's
-// go.sum holds a line that the go.sum files of testdata and of the root module do not hold.
+// go.sum holds a line that the go.sum files of testdata and of the root module do not hold. The fill checks of stego
+// (internal/fill) take the same checked lines as their sum database in a test (TestModuleSources), so they reach no
+// host either.
 package localtest
 
 import (
@@ -48,6 +50,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -175,6 +178,9 @@ func Main(m *testing.M) int {
 	remove()
 	if emptyDir != "" {
 		_ = os.RemoveAll(emptyDir)
+	}
+	if sourcesDir != "" {
+		_ = os.RemoveAll(sourcesDir)
 	}
 	for name, state := range before {
 		if readGitConfig(name) != state {
@@ -655,9 +661,10 @@ var removeWait = startLimit
 // GoEnv gives the environment of a go command in a generated module, and of a stego command that runs one: the
 // environment of the test with no work file, no toolchain switch, GOFLAGS cleared and the go env file not read
 // (GOENV=off); the module cache of localtest as GOMODCACHE and its download folder as the only module proxy, no sum
-// database, no private, insecure or direct module and no version control, as internal/fill sets them; then the
-// entries extra. The first call fills the module cache, once per test binary. It takes no test, so a build in a
-// goroutine can call it: a failed fill is written to standard error, and RequireModules fails a test with it.
+// database, no private, insecure or direct module and no version control, as internal/fill sets them; the test module
+// sources of a test build of stego (TestModuleSources); then the entries extra. The first call fills the module cache,
+// once per test binary. It takes no test, so a build in a goroutine can call it: a failed fill is written to standard
+// error, and RequireModules fails a test with it.
 func GoEnv(extra ...string) []string {
 	modulesOnce.Do(downloadModules)
 	// When the module cache of localtest could not be made or filled, a go command gets no module at all: an empty
@@ -667,8 +674,62 @@ func GoEnv(extra ...string) []string {
 	if modulesWhy != "" || moduleCache == "" {
 		cache, proxy = emptyCache(), "off"
 	}
-	return append(GoEnvWith(cache, proxy), extra...)
+	env := GoEnvWith(cache, proxy)
+	if sourceProxy, sums, err := TestModuleSources(); err == nil {
+		env = append(env, "STEGO_TEST_MODULE_PROXY="+sourceProxy, "STEGO_TEST_MODULE_SUMS="+sums)
+	}
+	return append(env, extra...)
 }
+
+// TestModuleSources gives the test module sources of the fill checks of stego (internal/fill UseTestModuleSources, and
+// the test build of stego, go build -tags stegotestmodules, through STEGO_TEST_MODULE_PROXY and
+// STEGO_TEST_MODULE_SUMS): the download folder of the module cache of localtest as a file URL, and a file of this test
+// binary that holds each checked go.sum line, the lines that CheckSums takes (the go.sum files of the repository, the
+// runtime pins of the shipped registry, and the lines that the fill of the cache checked against go.sum or
+// sum.golang.org). A fill check then takes each module from the checked cache and each hash from the checked lines,
+// and reaches no network; a module or a hash that neither gives is refused (ST-STD-LOCAL-R03-T34). It fills the cache
+// as GoEnv does, and gives an error when the cache cannot be used.
+func TestModuleSources() (proxy, sumsFile string, err error) {
+	modulesOnce.Do(downloadModules)
+	if modulesWhy != "" || moduleCache == "" {
+		return "", "", errors.New("the module cache of localtest cannot be used: " + modulesWhy)
+	}
+	sourcesOnce.Do(writeSourceSums)
+	if sourcesWhy != "" {
+		return "", "", errors.New(sourcesWhy)
+	}
+	return cacheProxy, sourcesFile, nil
+}
+
+// writeSourceSums writes the checked go.sum lines of TestModuleSources into a new file in the temporary folder of this
+// test binary, private to the user, which Main removes. The file is of this binary and this checkout: the cache is
+// shared between checkouts, whose go.sum files differ. It sets sourcesFile, or sourcesWhy.
+func writeSourceSums() {
+	lines, err := checkedLines()
+	if err != nil {
+		sourcesWhy = "the checked go.sum lines of the test module sources: " + err.Error()
+		return
+	}
+	dir, err := os.MkdirTemp("", "localtest-sums-")
+	if err != nil {
+		sourcesWhy = "the checked go.sum lines of the test module sources: " + err.Error()
+		return
+	}
+	sourcesDir = dir
+	sorted := slices.Sorted(maps.Keys(lines))
+	name := filepath.Join(dir, "go.sum")
+	if err := os.WriteFile(name, []byte(strings.Join(sorted, "\n")+"\n"), 0o600); err != nil {
+		sourcesWhy = "the checked go.sum lines of the test module sources: " + err.Error()
+		return
+	}
+	sourcesFile = name
+}
+
+var (
+	sourcesOnce sync.Once
+	// sourcesDir is the folder of sourcesFile, which Main removes, and sourcesWhy the reason when it was not written.
+	sourcesDir, sourcesFile, sourcesWhy string
+)
 
 // GoEnvWith is the environment of GoEnv with the module cache cache and the module proxy proxy, and no fill.
 func GoEnvWith(cache, proxy string) []string {
@@ -940,21 +1001,9 @@ func CheckSums(t testing.TB, dir string) {
 
 // SumsChecked is CheckSums as an error, for a step that runs in a goroutine of its own.
 func SumsChecked(dir string) error {
-	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
-	known, err := repositoryLines(root)
+	known, err := checkedLines()
 	if err != nil {
 		return err
-	}
-	if moduleCache != "" {
-		data, err := os.ReadFile(filepath.Join(moduleCache, checkedSumsFile))
-		if err != nil {
-			return fmt.Errorf("read the checked lines of the module cache of localtest: %w", err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				known[line] = true
-			}
-		}
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "go.sum"))
 	if os.IsNotExist(err) {
@@ -974,6 +1023,28 @@ func SumsChecked(dir string) error {
 			dir, strings.Join(unknown, "\n"))
 	}
 	return nil
+}
+
+// checkedLines gives each checked go.sum line: the lines of the repository (repositoryLines) and the lines that the
+// last fill of the module cache of localtest checked against go.sum or sum.golang.org (checkedSumsFile).
+func checkedLines() (map[string]bool, error) {
+	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
+	known, err := repositoryLines(root)
+	if err != nil {
+		return nil, err
+	}
+	if moduleCache != "" {
+		data, err := os.ReadFile(filepath.Join(moduleCache, checkedSumsFile))
+		if err != nil {
+			return nil, fmt.Errorf("read the checked lines of the module cache of localtest: %w", err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				known[line] = true
+			}
+		}
+	}
+	return known, nil
 }
 
 // repositoryLines gives the checked go.sum lines of the repository in root: the lines of the go.sum of testdata/
