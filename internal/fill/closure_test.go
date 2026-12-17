@@ -1,12 +1,15 @@
 package fill
 
 import (
+	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
 )
@@ -372,6 +375,111 @@ func TestPendingFillCheck(t *testing.T) {
 		}
 		if faults := qualifyCommandFill(t, root); len(faults) != 0 {
 			t.Errorf("a fill of its declared contract and fmt got faults before the first generation: %v", faults)
+		}
+	})
+}
+
+// The standard errors of go list that retryTransport tells apart. listStreamError is the error of go-test-stego-docs in
+// batch-1122 (batch-test run 49913707468): stego test failed on a transport fault of sum.golang.org that the go command
+// prints after "verifying module:".
+const (
+	listStreamError     = "go: downloading github.com/910-software-solutions/stego/registry/runtime v0.260.0\ngolang.org/x/exp@v0.0.0-20260820142414-ca536658362e: verifying module: using key sum.golang.org+c987407f: golang.org/x/exp@v0.0.0-20260820142414-ca536658362e: reading https://sum.golang.org/tile/8/0/x235/607: stream error: stream ID 187; INTERNAL_ERROR; received from peer\n"
+	listConnectionReset = "go: example.com/dbhelper@v1.0.0: Get \"https://proxy.golang.org/example.com/dbhelper/@v/v1.0.0.mod\": read tcp 10.1.0.4:48122->142.250.74.17:443: read: connection reset by peer\n"
+	listTimeout         = "go: example.com/dbhelper@v1.0.0: verifying go.mod: example.com/dbhelper@v1.0.0/go.mod: reading https://sum.golang.org/lookup/example.com/dbhelper@v1.0.0: net/http: TLS handshake timeout\n"
+	listBadGateway      = "go: example.com/dbhelper@v1.0.0: reading https://proxy.golang.org/example.com/dbhelper/@v/v1.0.0.zip: 502 Bad Gateway\n"
+	listMismatchGoSum   = "verifying example.com/dbhelper@v1.0.0: checksum mismatch\n\tdownloaded: h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\tgo.sum:     h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n\nSECURITY ERROR\nThis download does NOT match an earlier download recorded in go.sum.\nThe bits may have been replaced on the origin server, or an attacker may\nhave intercepted the download attempt.\n\nFor more information, see 'go help module-auth'.\n"
+	listMismatchSumDB   = "verifying example.com/dbhelper@v1.0.0/go.mod: checksum mismatch\n\tdownloaded: h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\tsum.golang.org: h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n\nSECURITY ERROR\nThis download does NOT match the one reported by the checksum server.\nThe bits may have been replaced on the origin server, or an attacker may\nhave intercepted the download attempt.\n\nFor more information, see 'go help module-auth'.\n"
+	listNotFound        = "go: example.com/dbhelper@v1.0.0: verifying go.mod: example.com/dbhelper@v1.0.0/go.mod: reading https://sum.golang.org/lookup/example.com/dbhelper@v1.0.0: 404 Not Found\n\tserver response: not found: example.com/dbhelper@v1.0.0: invalid version: unknown revision v1.0.0\n"
+	listGone            = "go: example.com/dbhelper@v1.0.0: reading https://proxy.golang.org/example.com/dbhelper/@v/v1.0.0.info: 410 Gone\n\tserver response: not found: example.com/dbhelper@v1.0.0: invalid version: unknown revision v1.0.0\n"
+)
+
+func TestCompleteModuleFilesRetriesOnlyTransportFaults(t *testing.T) {
+	t.Run("ST-EXT-UC02-R01-T07 The go list of stego test that completes the module files of the fills runs again only on a transport fault of the module proxy or the sum database, at most four times, from the same go.mod and go.sum, and never on a checksum mismatch, a 404, a 410 or an error of the service's own code", func(t *testing.T) {
+		const goMod, goSum = "module example.com/service\n\ngo 1.26\n", "example.com/dbhelper v1.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+		for _, c := range []struct {
+			name    string
+			noSum   bool
+			errs    []string
+			runs    int
+			failed  bool
+			notices []string
+			slept   []time.Duration
+		}{
+			{name: "a run with no error runs once", runs: 1},
+			{name: "the stream error of batch-1122 and then success runs twice", errs: []string{listStreamError}, runs: 2,
+				notices: []string{"stego: go list hit a network fault (stream error); trying again (2 of 4)"}, slept: []time.Duration{2 * time.Second}},
+			{name: "a stream error with no go.sum and then success runs twice, and the second run has no go.sum", noSum: true, errs: []string{listStreamError}, runs: 2,
+				notices: []string{"stego: go list hit a network fault (stream error); trying again (2 of 4)"}, slept: []time.Duration{2 * time.Second}},
+			{name: "four transport faults fail after four runs", errs: []string{listConnectionReset, listTimeout, listBadGateway, listStreamError}, runs: 4, failed: true,
+				notices: []string{
+					"stego: go list hit a network fault (connection reset); trying again (2 of 4)",
+					"stego: go list hit a network fault (TLS handshake timeout); trying again (3 of 4)",
+					"stego: go list hit a network fault (HTTP 502); trying again (4 of 4)",
+				}, slept: []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second}},
+			{name: "a checksum mismatch against go.sum fails at once", errs: []string{listMismatchGoSum}, runs: 1, failed: true},
+			{name: "a checksum mismatch against the sum database fails at once", errs: []string{listMismatchSumDB}, runs: 1, failed: true},
+			{name: "a 404 fails at once", errs: []string{listNotFound}, runs: 1, failed: true},
+			{name: "a 410 fails at once", errs: []string{listGone}, runs: 1, failed: true},
+			{name: "a checksum mismatch beside a stream error fails at once", errs: []string{listMismatchSumDB + listStreamError}, runs: 1, failed: true},
+			{name: "a parse error of go.mod fails at once", errs: []string{"go: errors parsing go.mod:\ngo.mod:3: unknown directive: requir\n"}, runs: 1, failed: true},
+			{name: "a syntax error of a fill fails at once", errs: []string{"fills/reserve-and-charge/policy.go:3:1: syntax error: non-declaration statement outside function body\n"}, runs: 1, failed: true},
+			{name: "a missing package of the service fails at once", errs: []string{"fills/reserve-and-charge/policy.go:4:2: no required module provides package example.com/service/out/missing; to add it:\n\tgo get example.com/service/out/missing\n"}, runs: 1, failed: true},
+			{name: "a missing package whose path names a timeout fails at once", errs: []string{"fills/timeout/policy.go:4:2: package example.com/service/out/timeout is not in std\n"}, runs: 1, failed: true},
+			{name: "a go list stopped at its time limit fails at once", errs: []string{""}, runs: 1, failed: true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				stage := t.TempDir()
+				if err := os.WriteFile(filepath.Join(stage, "go.mod"), []byte(goMod), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if !c.noSum {
+					if err := os.WriteFile(filepath.Join(stage, "go.sum"), []byte(goSum), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				runs := 0
+				list := func() (string, error) {
+					runs++
+					// Each run starts from the staged files, and then writes into them, as a go list that stops half-way can.
+					if data, err := os.ReadFile(filepath.Join(stage, "go.mod")); err != nil || string(data) != goMod {
+						t.Errorf("run %d starts with go.mod %q (%v), want %q", runs, data, err, goMod)
+					}
+					data, err := os.ReadFile(filepath.Join(stage, "go.sum"))
+					if c.noSum && !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("run %d starts with a go.sum %q (%v), want none", runs, data, err)
+					} else if !c.noSum && (err != nil || string(data) != goSum) {
+						t.Errorf("run %d starts with go.sum %q (%v), want %q", runs, data, err, goSum)
+					}
+					os.WriteFile(filepath.Join(stage, "go.mod"), []byte(goMod+"require example.com/dbhelper v1.0.0\n"), 0o600)
+					os.WriteFile(filepath.Join(stage, "go.sum"), []byte(goSum+"example.com/half v1.0.0/go.mod h1:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\n"), 0o600)
+					if runs > len(c.errs) {
+						return "", nil
+					}
+					if c.errs[runs-1] == "" {
+						return "", errors.New("signal: killed")
+					}
+					return c.errs[runs-1], errors.New("exit status 1")
+				}
+				var notice bytes.Buffer
+				var slept []time.Duration
+				_, err, tries := retryTransport(stage, list, &notice, func(d time.Duration) { slept = append(slept, d) })
+				if tries != c.runs || runs != c.runs {
+					t.Errorf("retryTransport gives %d runs and runs go list %d times, want %d", tries, runs, c.runs)
+				}
+				if (err != nil) != c.failed {
+					t.Errorf("the last run gives the error %v, want an error: %v", err, c.failed)
+				}
+				var notices []string
+				if text := strings.TrimSuffix(notice.String(), "\n"); text != "" {
+					notices = strings.Split(text, "\n")
+				}
+				if !slices.Equal(notices, c.notices) {
+					t.Errorf("retryTransport writes %q, want %q", notices, c.notices)
+				}
+				if !slices.Equal(slept, c.slept) {
+					t.Errorf("retryTransport waits %v, want %v", slept, c.slept)
+				}
+			})
 		}
 	})
 }

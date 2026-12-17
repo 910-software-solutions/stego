@@ -25,9 +25,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb"
@@ -330,29 +332,33 @@ func download(t testing.TB, goTool string, from Source, mods []module.Version) m
 	for _, m := range mods {
 		args = append(args, m.Path+"@"+m.Version)
 	}
-	command := exec.Command(goTool, args...)
-	command.Dir = t.TempDir()
-	command.Env = append([]string(nil), from.Env...)
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	output, downloadErr := command.Output()
+	dir := t.TempDir()
+	output, stderr, downloadErr, _ := retryTransport(func() ([]byte, []byte, error) {
+		command := exec.Command(goTool, args...)
+		command.Dir = dir
+		command.Env = append([]string(nil), from.Env...)
+		var stderr bytes.Buffer
+		command.Stderr = &stderr
+		output, err := command.Output()
+		return output, stderr.Bytes(), err
+	}, time.Sleep)
 	decoder := json.NewDecoder(bytes.NewReader(output))
 	failed := false
 	for decoder.More() {
 		var got downloaded
 		if err := decoder.Decode(&got); err != nil {
-			t.Fatalf("proxytest: download %v: %v\n%s%s", mods, err, output, stderr.Bytes())
+			t.Fatalf("proxytest: download %v: %v\n%s%s", mods, err, output, stderr)
 		}
 		got.whole = got.Error == ""
 		failed = failed || !got.whole
 		results[module.Version{Path: got.Path, Version: got.Version}] = got
 	}
 	if downloadErr != nil && !failed {
-		t.Fatalf("proxytest: download %v: %v, and no module gives an error\n%s%s", mods, downloadErr, output, stderr.Bytes())
+		t.Fatalf("proxytest: download %v: %v, and no module gives an error\n%s%s", mods, downloadErr, output, stderr)
 	}
 	for _, m := range mods {
 		if _, ok := results[m]; !ok {
-			t.Fatalf("proxytest: download %s: the go command gave no result for it: %v\n%s%s", m, downloadErr, output, stderr.Bytes())
+			t.Fatalf("proxytest: download %s: the go command gave no result for it: %v\n%s%s", m, downloadErr, output, stderr)
 		}
 	}
 	return results
@@ -463,4 +469,58 @@ func (s *Servers) ZipPath(t testing.TB, path, version string) string {
 		t.Fatal(err)
 	}
 	return filepath.Join(s.Folder, filepath.FromSlash(escapedPath), "@v", escapedVersion+".zip")
+}
+
+// downloadTries is the most runs of one go mod download, and downloadWait the wait before the second run; each further
+// run waits one downloadWait more.
+const (
+	downloadTries = 4
+	downloadWait  = 2 * time.Second
+)
+
+// The text of a go mod download that failed tells a transport fault of proxy.golang.org or sum.golang.org (an HTTP/2
+// stream error, a connection reset, a timeout, an HTTP 5xx, each on a line that names the https URL that the go command
+// read) from an answer: a checksum mismatch (SECURITY ERROR), a 404 or a 410. Any other error is no transport fault. An answer always wins: a run whose text holds one is not run again, also when another module of the
+// run had a transport fault. A go command that only could not read the sum database prints "verifying module:" or
+// "verifying go.mod:" too, before the read that failed (batch-1122); "verifying" alone tells nothing.
+var (
+	transportFault = regexp.MustCompile(`https://.*(stream error|connection reset|i/o timeout|TLS handshake timeout|Client\.Timeout exceeded|timeout awaiting response headers|connection timed out|: 5[0-9][0-9] [A-Z][a-z])`)
+	downloadAnswer = regexp.MustCompile(`SECURITY ERROR|checksum mismatch|: (404|410) `)
+)
+
+// retryTransport runs one go mod download -json (run gives its output, its standard error and its error) and runs it
+// again, up to downloadTries runs with a short wait (sleep) before each, while it fails only by a transport fault: an
+// error, or a module of the output with an Error, whose text (downloadFailure) matches transportFault and not
+// downloadAnswer. It gives
+// the result of the last run, which the caller checks as before, and the number of runs. GOSUMDB and the other
+// settings of the run do not change: each run checks each module against go.sum or the sum database again.
+func retryTransport(run func() ([]byte, []byte, error), sleep func(time.Duration)) ([]byte, []byte, error, int) {
+	for try := 1; ; try++ {
+		output, stderr, err := run()
+		text, failed := downloadFailure(output, stderr, err)
+		if !failed || try == downloadTries || !transportFault.MatchString(text) || downloadAnswer.MatchString(text) {
+			return output, stderr, err, try
+		}
+		sleep(time.Duration(try) * downloadWait)
+	}
+}
+
+// downloadFailure gives the text of the errors of one go mod download -json, its standard error and the Error of each
+// module of its output, not the paths of the modules, and whether the run failed. An output that does not decode gives
+// no text: the caller fails on it.
+func downloadFailure(output, stderr []byte, err error) (string, bool) {
+	failed := err != nil
+	text := []string{string(stderr)}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for decoder.More() {
+		var result struct{ Error string }
+		if decoder.Decode(&result) != nil {
+			return "", true
+		}
+		if result.Error != "" {
+			failed = true
+			text = append(text, result.Error)
+		}
+	}
+	return strings.Join(text, "\n"), failed
 }
