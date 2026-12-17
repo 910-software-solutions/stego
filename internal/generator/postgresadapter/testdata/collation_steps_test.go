@@ -139,9 +139,9 @@ func jobConn(t *testing.T, cfg *pgx.ConnConfig) *sql.Conn {
 	return conn
 }
 
-// runtimePlan gives the plan of statement, with args after the tenant, as the runtime role reads it in a transaction
+// collationPlan gives the plan of statement, with args after the tenant, as the runtime role reads it in a transaction
 // of tenant, under row-level security, with the plan_cache_mode mode.
-func runtimePlan(t *testing.T, reader *sql.DB, tenant, mode, statement string, args ...any) string {
+func collationPlan(t *testing.T, reader *sql.DB, tenant, mode, statement string, args ...any) string {
 	t.Helper()
 	tx, err := reader.Begin()
 	if err != nil {
@@ -260,7 +260,7 @@ func TestCollationSteps(t *testing.T) {
 				{"the first page in the order of title", boardOrdered, []any{101}},
 				{"the next page in the order of title", boardNext, []any{"b-500", "00000000-0000-0000-0000-000000000000", 101}},
 			} {
-				plan := runtimePlan(t, reader, "tenant-a", mode, c.statement, c.args...)
+				plan := collationPlan(t, reader, "tenant-a", mode, c.statement, c.args...)
 				if !strings.Contains(plan, "boards_title_search") || strings.Contains(plan, "Seq Scan") || fullSort(plan) {
 					t.Errorf("%s (plan_cache_mode %s) on the runtime role's pool has the plan\n%s\nwant the C index boards_title_search, no Seq Scan and no full Sort", c.name, mode, plan)
 				}

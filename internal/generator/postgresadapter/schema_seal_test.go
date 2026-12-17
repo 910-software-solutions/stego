@@ -291,8 +291,15 @@ func TestSealEarlierDigests(t *testing.T) {
 				t.Errorf("the body of the expand of the seal of note does not hold %s", want)
 			}
 		}
-		if strings.Count(migrate, "\tRegisterEarlierDigests(") != len(want) {
-			t.Errorf("migrate.go registers earlier digests for %d migrations, want %d", strings.Count(migrate, "\tRegisterEarlierDigests("), len(want))
+		// 001_initial holds search indexes in the C collation, so it also has the earlier digest of its body in the
+		// default collation (text order is code-point order, 2026-12-17); no other migration has one.
+		initial := generated(t, files, "seal/migrations/001_initial.sql")
+		initialSum := sha256.Sum256([]byte(postgresadapter.DefaultCollationBody(initial)))
+		if call := `RegisterEarlierDigests("001_initial", "` + hex.EncodeToString(initialSum[:]) + `")`; initial == postgresadapter.DefaultCollationBody(initial) || !strings.Contains(migrate, call) {
+			t.Errorf("migrate.go does not hold %s for the search indexes of 001_initial in the C collation", call)
+		}
+		if strings.Count(migrate, "\tRegisterEarlierDigests(") != len(want)+1 {
+			t.Errorf("migrate.go registers earlier digests for %d migrations, want %d and 001_initial", strings.Count(migrate, "\tRegisterEarlierDigests("), len(want))
 		}
 	})
 }

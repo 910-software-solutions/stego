@@ -1,6 +1,8 @@
 package postgresadapter_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -105,19 +107,6 @@ func migrationBodies(t *testing.T, ctx gen.Context) map[string]string {
 	return bodies
 }
 
-// beforeCodePoint gives text as a release before the code-point order of the search indexes wrote it: each CREATE
-// INDEX line with no COLLATE (decision of the Product owner, 2026-12-17). Those releases wrote no COLLATE in a CREATE
-// INDEX line, so the migration job takes the digest of this text as an earlier digest of the body.
-func beforeCodePoint(text string) string {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "CREATE INDEX ") {
-			lines[i] = strings.ReplaceAll(line, ` COLLATE pg_catalog."C"`, "")
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 // migrationsText gives the migration files of ctx as one text, each after a line == <file name>, in the order of
 // the generator: the form of the golden files of a drop that postgres-adapter 6.32.0 wrote.
 func migrationsText(t *testing.T, ctx gen.Context) string {
@@ -159,7 +148,7 @@ func TestLongText(t *testing.T) {
 		// is the one of 6.32.0, whose digest the migration job takes as an earlier digest.
 		want := golden("note_summary_drop_6.32.0_migrations.sql")
 		got := migrationsText(t, drop("string, optional, max_length 1000, after title, searchable"))
-		if beforeCodePoint(got) != want || !strings.Contains(got, `CREATE INDEX "notes_summary_search" ON public."notes" ("tenant_id" COLLATE pg_catalog."C", "summary" COLLATE pg_catalog."C");`) {
+		if postgresadapter.DefaultCollationBody(got) != want || !strings.Contains(got, `CREATE INDEX "notes_summary_search" ON public."notes" ("tenant_id" COLLATE pg_catalog."C", "summary" COLLATE pg_catalog."C");`) {
 			t.Errorf("the drop with the item searchable gives the migrations\n%s\nwant the ones of 6.32.0 with the search indexes in the C collation\n%s", got, want)
 		}
 		if got := migrationsText(t, drop("string, optional, max_length 1000, after title")); got == want || strings.Contains(got, "notes_summary_search") {
@@ -175,7 +164,7 @@ func TestLongText(t *testing.T) {
 		}
 		yes := true
 		want = golden("memo_drop_6.32.0_migrations.sql")
-		if got := migrationsText(t, memo(&yes)); beforeCodePoint(got) != want || !strings.Contains(got, `("tenant_id" COLLATE pg_catalog."C", "body" COLLATE pg_catalog."C")`) {
+		if got := migrationsText(t, memo(&yes)); postgresadapter.DefaultCollationBody(got) != want || !strings.Contains(got, `("tenant_id" COLLATE pg_catalog."C", "body" COLLATE pg_catalog."C")`) {
 			t.Errorf("the dropped entity with searchable: true gives the migrations\n%s\nwant the ones of 6.32.0 with the search indexes in the C collation\n%s", got, want)
 		}
 		if got := migrationsText(t, memo(nil)); strings.Contains(got, "memos_body_search") {
@@ -223,12 +212,22 @@ func TestLongText(t *testing.T) {
 		before := migrationBodies(t, notesBefore("notesbase", "notesbasetenancy"))
 		// With no COLLATE, the text of the code-point order (2026-12-17) is the one of 6.32.0, whose digest the migration
 		// job takes as an earlier digest.
-		if beforeCodePoint(before["001_initial"]) != string(golden) || !strings.Contains(before["001_initial"], ` COLLATE pg_catalog."C"`) {
+		if postgresadapter.DefaultCollationBody(before["001_initial"]) != string(golden) || !strings.Contains(before["001_initial"], ` COLLATE pg_catalog."C"`) {
 			t.Errorf("001_initial of the notes marked searchable is not the one of postgres-adapter 6.32.0:\n%s", before["001_initial"])
 		}
 		bodies := migrationBodies(t, notesUpgrade("notesup", "notesuptenancy"))
+		// The ledger of a database of 6.32.0 holds the digest of the golden body: migrate.go registers it as the
+		// earlier digest of 001_initial (text order is code-point order, 2026-12-17).
+		upFiles, _, err := new(postgresadapter.Generator).Generate(notesUpgrade("notesup", "notesuptenancy"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		goldenSum := sha256.Sum256(golden)
+		if call := `RegisterEarlierDigests("001_initial", "` + hex.EncodeToString(goldenSum[:]) + `")`; !strings.Contains(generated(t, upFiles, "notesup/migrate.go"), call) {
+			t.Errorf("migrate.go of the upgrade does not hold %s", call)
+		}
 		// The digest of 001_initial is in the ledger of each database of the release before: its body stays.
-		if beforeCodePoint(strings.ReplaceAll(bodies["001_initial"], "notesup", "notesbase")) != string(golden) || bodies["001_initial"] != strings.ReplaceAll(before["001_initial"], "notesbase", "notesup") {
+		if postgresadapter.DefaultCollationBody(strings.ReplaceAll(bodies["001_initial"], "notesup", "notesbase")) != string(golden) || bodies["001_initial"] != strings.ReplaceAll(before["001_initial"], "notesbase", "notesup") {
 			t.Errorf("the upgrade changes 001_initial of the release before:\n%s", bodies["001_initial"])
 		}
 		// The expand step of each relax keeps the search index, so the release before can restart and a rollback to
