@@ -200,6 +200,10 @@ var partsClassifiedFor = map[string]string{
 	// not a deadline. Only the source of httpclient changes (client.go, and completion_test.go; no change of
 	// the exported API); it reads no field of Parts or WorkerParts, so Parts and WorkerParts are those of v0.261.0.
 	"v0.262.0": "h1:nwzazYgYonzBUIz9FSFkNcI7tWo8dsOgXCFxOVDUmzM=",
+	// v0.263.0 is v0.262.0 with a change to the tests of the package pgconn and the test helper internal/pgtest (the
+	// TLS test of pgconn runs on a PostgreSQL container of its own, pgtest.OwnDSN, never on the shared server); no
+	// package source changes. Parts and WorkerParts are those of v0.262.0.
+	"v0.263.0": "h1:hhuoSSxzeojNtzx5R6/+9H/4mgUTKFNH5lEzZFp5s4M=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
