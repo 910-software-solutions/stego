@@ -34,6 +34,14 @@
 // (GOSUMDB=off, as no host can be reached), no private or insecure module and no version control, so it reaches no
 // host. CheckSums is the second check: after a go mod tidy of a generated module, it fails the test when the module's
 // go.sum holds a line that the go.sum files of testdata and of the root module do not hold.
+//
+// Each fill, also of a cache that an earlier fill filled, hashes each module folder of the cache that has a checked
+// hash again, as go mod verify does, and fails on a folder whose files changed. A fill whose check passed writes a
+// stamp into the cache (fill-stamp.json): the key of the inputs of its walk (the go.mod and go.sum files, the imports
+// and build constraints of the Go files of the repository, the go command and its settings), the module folders that
+// the walk gave with their checked hashes, and the checked go.sum lines. The next fill whose inputs have that key runs
+// no go command of the walk, takes the folders and lines of the stamp, and hashes the same folders against the same
+// hashes; it walks again when a folder or a download of the stamp is gone from the cache.
 package localtest
 
 import (
@@ -46,6 +54,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"net"
@@ -1189,6 +1199,65 @@ func downloadModules() {
 			return
 		}
 	}
+	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
+	fail := func(folder string, err error, output []byte) {
+		modulesWhy = fmt.Sprintf("download the modules of %s: %v\n%s", folder, err, output)
+		fmt.Fprintln(os.Stderr, "localtest: "+modulesWhy)
+	}
+	// The fill stamp (fillStampFile): when the inputs of the walk are those of the last checked fill of this cache, the
+	// walk gives the same modules, so its go commands do not run again. The check below hashes each module folder
+	// against its checked hash all the same, on a hit as on a walk.
+	key, keyErr := fillKey(goTool, fillEnv, root, []string{ModulesFolder(), filepath.Join(filepath.Dir(ModulesFolder()), "modules-other")})
+	// dirs are the module folders that the fill extracted, each with the hash that the go command checked for it, and
+	// checked the go.sum lines that the go command checked.
+	var dirs []fillDir
+	var checked []string
+	stamped := false
+	if keyErr == nil {
+		dirs, checked, stamped = stampedFill(moduleCache, root, key)
+	}
+	defer func() {
+		if modulesWhy != "" {
+			// A failed fill leaves no stamp, so the next fill walks.
+			_ = os.Remove(filepath.Join(moduleCache, fillStampFile))
+			return
+		}
+		// The checked lines of this fill, for SumsChecked. The file is written whole each run, so it holds only the
+		// lines of the last fill, whose go command checked each one, or of the stamp of that fill.
+		if err := writeAtomic(filepath.Join(moduleCache, checkedSumsFile), []byte(strings.Join(checked, "\n")+"\n")); err != nil {
+			fail(moduleCache, err, nil)
+			return
+		}
+		// The stamp is written only after the check of the whole cache passed and the checked lines were written.
+		if keyErr == nil && !stamped {
+			if err := writeFillStamp(moduleCache, key, dirs, checked); err != nil {
+				fmt.Fprintln(os.Stderr, "localtest: write the fill stamp: "+err.Error())
+			}
+		}
+	}()
+	if !stamped {
+		var ok bool
+		if dirs, checked, ok = walkModules(ctx, goTool, root, fillEnv, fail); !ok {
+			return
+		}
+	}
+	// The go command does not hash an extracted folder again when it finds it in the cache, so a file that a tool
+	// or a writable cache (-modcacherw) put into the folder of a checked module would build with no error. Each folder
+	// is hashed again, on each fill and on each reuse of the cache, as go mod verify does (security review of PR #7).
+	// So is each other folder of the cache whose version has a checked hash: the fill of this run did not list it, but
+	// a go command of GoEnv builds from it when a go.sum names its version (security review of PR #7, round 3, I4).
+	if err := verifyFilled(moduleCache, root, dirs, checked); err != nil {
+		fail(moduleCache, err, nil)
+	}
+}
+
+// walkModules is the walk of the fill of the module cache of localtest: it downloads with the go command goTool and
+// the environment fillEnv each module that the build of ./cmd/stego in the root module root, testdata/modules and
+// testdata/modules-other need, and checks that the go.mod and go.sum of both folders are tidy. It gives the module
+// folders that it extracted, each with the hash that the go command checked for it, and the go.sum lines that the go
+// command checked. On a failure it calls fail and gives ok false.
+func walkModules(ctx context.Context, goTool, root string, fillEnv []string, fail func(string, error, []byte)) (dirs []fillDir, checked []string, ok bool) {
+	walks++
 	// testdata/modules pins the runtime library's modules and each module that a generator requires; testdata/
 	// modules-other pins the modules that a test writes into a generated module at another version.
 	//
@@ -1197,20 +1266,13 @@ func downloadModules() {
 	// these folders never reaches, because the go command prunes the module graph. So the cache takes, for each module
 	// of the build list of a folder (go list -m all), each version of it in the module graph, and each version of it
 	// that the go.mod of such a version requires.
-	// dirs are the module folders that the fill extracted, each with the hash that the go command checked for it.
-	var dirs []fillDir
-	fail := func(folder string, err error, output []byte) {
-		modulesWhy = fmt.Sprintf("download the modules of %s: %v\n%s", folder, err, output)
-		fmt.Fprintln(os.Stderr, "localtest: "+modulesWhy)
-	}
 	// The tests build the stego binary of this commit (./cmd/stego) with GoEnv too, so the cache also takes each module
 	// that provides a package of that build, in the root module.
-	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
 	list := exec.CommandContext(ctx, goTool, "list", "-mod=readonly", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}@{{.Version}}{{end}}{{end}}", "./cmd/stego")
 	list.Dir, list.Env = root, append(fillEnv, "GOFLAGS=")
 	if out, err := list.Output(); err != nil {
 		fail(root, err, out)
-		return
+		return nil, nil, false
 	} else if versions := strings.Fields(string(out)); len(versions) > 0 {
 		download := exec.CommandContext(ctx, goTool, append([]string{"mod", "download", "-json"}, versions...)...)
 		download.Dir, download.Env = root, list.Env
@@ -1219,29 +1281,18 @@ func downloadModules() {
 		output, err := download.Output()
 		if err != nil {
 			fail(root, err, append(output, stderr.Bytes()...))
-			return
+			return nil, nil, false
 		}
 		decoder := json.NewDecoder(bytes.NewReader(output))
 		for decoder.More() {
 			var module fillDir
 			if err := decoder.Decode(&module); err != nil {
 				fail(root, err, output)
-				return
+				return nil, nil, false
 			}
 			dirs = append(dirs, module)
 		}
 	}
-	var checked []string
-	defer func() {
-		if modulesWhy != "" {
-			return
-		}
-		// The checked lines of this fill, for SumsChecked. The file is written whole each run, so it holds only the
-		// lines of the last fill, whose go command checked each one.
-		if err := writeAtomic(filepath.Join(moduleCache, checkedSumsFile), []byte(strings.Join(checked, "\n")+"\n")); err != nil {
-			fail(moduleCache, err, nil)
-		}
-	}()
 	for _, folder := range []string{ModulesFolder(), filepath.Join(filepath.Dir(ModulesFolder()), "modules-other")} {
 		env := append(append([]string(nil), fillEnv...), "GOFLAGS=-mod=mod")
 		output := func(args ...string) ([]byte, bool) {
@@ -1261,27 +1312,27 @@ func downloadModules() {
 		scratch, err := os.MkdirTemp("", "localtest-modules-")
 		if err != nil {
 			fail(folder, err, nil)
-			return
+			return nil, nil, false
 		}
 		defer os.RemoveAll(scratch)
 		for _, name := range []string{"go.mod", "go.sum"} {
 			data, err := os.ReadFile(filepath.Join(folder, name))
 			if err != nil {
 				fail(folder, err, nil)
-				return
+				return nil, nil, false
 			}
 			if err := os.WriteFile(filepath.Join(scratch, name), data, 0o600); err != nil {
 				fail(folder, err, nil)
-				return
+				return nil, nil, false
 			}
 		}
 		if _, ok := output("mod", "tidy", "-diff"); !ok {
-			return
+			return nil, nil, false
 		}
 		modFile := "-modfile=" + filepath.Join(scratch, "go.mod")
 		list, ok := output("list", modFile, "-m", "-f", "{{if not .Replace}}{{.Path}}{{end}}", "all")
 		if !ok {
-			return
+			return nil, nil, false
 		}
 		paths := map[string]bool{}
 		for _, path := range strings.Fields(string(list)) {
@@ -1289,7 +1340,7 @@ func downloadModules() {
 		}
 		graph, ok := output("mod", "graph", modFile)
 		if !ok {
-			return
+			return nil, nil, false
 		}
 		seen := map[string]bool{}
 		var next []string
@@ -1314,7 +1365,7 @@ func downloadModules() {
 		// no go.sum holds its hash.
 		built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}} {{$.ImportPath}}{{end}}", "all")
 		if !ok {
-			return
+			return nil, nil, false
 		}
 		zip := map[string]bool{}
 		for _, line := range strings.Split(string(built), "\n") {
@@ -1350,7 +1401,7 @@ func downloadModules() {
 				}
 				out, ok := output(part...)
 				if !ok {
-					return
+					return nil, nil, false
 				}
 				found = append(found, out...)
 			}
@@ -1359,7 +1410,7 @@ func downloadModules() {
 				var module struct{ Path, Version, Sum, GoModSum, GoMod, Dir string }
 				if err := decoder.Decode(&module); err != nil {
 					fail(folder, err, found)
-					return
+					return nil, nil, false
 				}
 				dirs = append(dirs, fillDir{Path: module.Path, Version: module.Version, Sum: module.Sum, Dir: module.Dir})
 				// The go command gives the hashes that it checked against go.sum or sum.golang.org before it wrote the
@@ -1373,12 +1424,12 @@ func downloadModules() {
 				data, err := os.ReadFile(module.GoMod)
 				if err != nil {
 					fail(folder, err, nil)
-					return
+					return nil, nil, false
 				}
 				file, err := modfile.ParseLax(module.GoMod, data, nil)
 				if err != nil {
 					fail(folder, err, data)
-					return
+					return nil, nil, false
 				}
 				for _, require := range file.Require {
 					take(require.Mod.Path + "@" + require.Mod.Version)
@@ -1386,14 +1437,229 @@ func downloadModules() {
 			}
 		}
 	}
-	// The go command does not hash an extracted folder again when it finds it in the cache, so a file that a tool
-	// or a writable cache (-modcacherw) put into the folder of a checked module would build with no error. Each folder
-	// is hashed again, on each fill and on each reuse of the cache, as go mod verify does (security review of PR #7).
-	// So is each other folder of the cache whose version has a checked hash: the fill of this run did not list it, but
-	// a go command of GoEnv builds from it when a go.sum names its version (security review of PR #7, round 3, I4).
-	if err := verifyFilled(moduleCache, root, dirs, checked); err != nil {
-		fail(moduleCache, err, nil)
+	return dirs, checked, true
+}
+
+// walks is the number of times that this process ran the walk of the fill (walkModules), for the tests of the fill
+// stamp.
+var walks int
+
+// fillStampFile is the file in the module cache of localtest that records the last fill whose check passed: the key of
+// its inputs (fillKey), the module folders that its walk gave, each with its checked hash, and the go.sum lines that
+// the go command checked. A fill whose inputs have that key takes them from the stamp in place of the walk, and checks
+// the same folders against the same hashes (stampedFill).
+const fillStampFile = "fill-stamp.json"
+
+// fillStampVersion is the form of fillStampFile and of the walk that wrote it; a change of either changes it.
+const fillStampVersion = "localtest-fill-stamp-1"
+
+// fillStamp is the content of fillStampFile.
+type fillStamp struct {
+	Key     string
+	Dirs    []fillDir
+	Checked []string
+}
+
+// fillSettingKeys are the go settings in effect for the fill that can change what its walk gives: the toolchain, the
+// target and its build tags, and the module and sum settings. GOPROXY is not one: it says where the go command reads a
+// module, not which module or which hash, as go.sum and sum.golang.org check each one, so a developer who changes it
+// does not walk again.
+var fillSettingKeys = []string{"GOVERSION", "GOROOT", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOAMD64", "GOARM",
+	"GOARM64", "GO386", "GOPPC64", "GORISCV64", "GOMIPS", "GOMIPS64", "GOWASM", "GOSUMDB", "GONOSUMDB", "GOPRIVATE",
+	"GONOPROXY", "GOINSECURE", "GOFLAGS", "GOTOOLCHAIN", "GOWORK", "GOMODCACHE"}
+
+// fillKey gives the key of the inputs of the walk of the fill (walkModules) with the go command goTool, the environment
+// fillEnv, the root module root and the module folders folders (testdata/modules and testdata/modules-other): what can
+// change the modules that the walk downloads, extracts and checks.
+//
+//   - The go settings of fillSettingKeys in effect with fillEnv (go env -json), and the size and modification time of
+//     the go command itself: the version and GOROOT of the pinned go command, the target, whose build tags choose
+//     files, the sum settings and the module cache.
+//   - The go.mod, go.sum and go.work files of the root module, of each folder and of registry/runtime, which
+//     testdata/modules replaces, byte for byte: the requirements and the hashes that the go command checks against.
+//   - Of each Go file below root, the path and the part of it up to the end of its imports: its build constraints, its
+//     package clause and its imports, which decide the packages that go list -deps ./cmd/stego and go list -deps -test
+//     all load, so the modules whose zips the fill takes. The rest of a file changes no module. A file that does not
+//     parse is taken whole. The folders .git and node_modules are not read. Each path is taken relative to root, so a
+//     checkout at another path has the same key.
+//
+// The go.sum of registry/runtime and the runtime pins of the archetypes of the registry (runtimePins) are read, as
+// above, but they are no input of the walk: they are lines of repositoryLines, which verifyFilled reads again on each
+// fill, stamped or not.
+func fillKey(goTool string, fillEnv []string, root string, folders []string) (string, error) {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\n", fillStampVersion)
+	command := exec.Command(goTool, append([]string{"env", "-json"}, fillSettingKeys...)...)
+	command.Env = fillEnv
+	command.Dir = os.TempDir()
+	settings, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("read the settings of the fill with %s: %v", goTool, err)
 	}
+	fmt.Fprintf(h, "settings %q\n", settings)
+	found, err := exec.LookPath(goTool)
+	if err != nil {
+		return "", err
+	}
+	tool, err := os.Stat(found)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(h, "go %q %d %d\n", found, tool.Size(), tool.ModTime().UnixNano())
+	for _, folder := range append([]string{root, filepath.Join(root, "registry", "runtime")}, folders...) {
+		for _, name := range []string{"go.mod", "go.sum", "go.work"} {
+			rel, err := filepath.Rel(root, filepath.Join(folder, name))
+			if err != nil {
+				return "", err
+			}
+			data, err := os.ReadFile(filepath.Join(folder, name))
+			if errors.Is(err, fs.ErrNotExist) {
+				fmt.Fprintf(h, "file %q none\n", filepath.ToSlash(rel))
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(h, "file %q %d %q\n", filepath.ToSlash(rel), len(data), data)
+		}
+	}
+	files := token.NewFileSet()
+	err = filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if base := entry.Name(); name != root && (base == ".git" || base == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || !entry.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		head := data
+		if file, err := parser.ParseFile(files, name, data, parser.ImportsOnly|parser.ParseComments); err == nil {
+			end := file.Name.End()
+			for _, decl := range file.Decls {
+				end = max(end, decl.End())
+			}
+			head = data[:files.Position(end).Offset]
+		}
+		rel, _ := filepath.Rel(root, name)
+		fmt.Fprintf(h, "go file %q %d %q\n", filepath.ToSlash(rel), len(head), head)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the Go files of %s for the key of the fill: %w", root, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// stampedFill gives the module folders and the checked lines of the stamp of the module cache cache (fillStampFile)
+// when its key is key, each folder that it names is in the cache, as are the info and go.mod of each module and the
+// zip of each module with a hash in the download folder, and it holds up as below. Else it gives ok false, and the fill
+// walks, as with no stamp: a folder or a download that was removed from the cache is taken again by the go command.
+//
+// The folders are then checked as after a walk (verifyFilled): each one is hashed against the hash that the stamp
+// gives it, and each other folder of the cache whose version has a checked hash. So a changed folder still fails the
+// fill (ST-STD-LOCAL-R03). The stamp is a file of the cache, so a change of the stamp itself must not make a module
+// checked that no go command checked:
+//
+//   - The hash of each folder must be a line of the repository (repositoryLines) or a checked line of the stamp, and
+//     the folder must be the folder of its path and version in cache, so the stamp cannot move a check elsewhere.
+//   - A checked line, or a folder hash, of a version whose hash a go.sum of the repository states must be that hash.
+//     So no stamp can give a module that the repository pins another content.
+//   - The checked lines of a version that no go.sum of the repository names are those that sum.golang.org gave the
+//     walk that wrote the stamp. They have the trust of checkedSumsFile, which SumsChecked reads from the same cache
+//     today: whoever can write the cache folder can write either file, and also the download folder that the inner go
+//     commands read with no sum database. The stamp adds no writer, and no line that a writer of checkedSumsFile could
+//     not add.
+func stampedFill(cache, root, key string) (dirs []fillDir, checked []string, ok bool) {
+	data, err := os.ReadFile(filepath.Join(cache, fillStampFile))
+	if err != nil {
+		return nil, nil, false
+	}
+	var stamp fillStamp
+	if err := json.Unmarshal(data, &stamp); err != nil || stamp.Key != key || len(stamp.Dirs) == 0 {
+		return nil, nil, false
+	}
+	repository, err := repositoryLines(root)
+	if err != nil {
+		return nil, nil, false
+	}
+	// pinned holds, for each "path version" and "path version/go.mod" that a go.sum of the repository names, its hashes.
+	pinned := map[string]map[string]bool{}
+	for line := range repository {
+		if fields := strings.Fields(line); len(fields) == 3 {
+			if pinned[fields[0]+" "+fields[1]] == nil {
+				pinned[fields[0]+" "+fields[1]] = map[string]bool{}
+			}
+			pinned[fields[0]+" "+fields[1]][fields[2]] = true
+		}
+	}
+	agrees := func(line string) bool {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return false
+		}
+		hashes := pinned[fields[0]+" "+fields[1]]
+		return hashes == nil || hashes[fields[2]]
+	}
+	trusted := map[string]bool{}
+	for line := range repository {
+		trusted[line] = true
+	}
+	for _, line := range stamp.Checked {
+		if !agrees(line) {
+			return nil, nil, false
+		}
+		trusted[line] = true
+	}
+	download := filepath.Join(cache, "cache", "download")
+	for _, d := range stamp.Dirs {
+		escapedPath, pathErr := module.EscapePath(d.Path)
+		escapedVersion, versionErr := module.EscapeVersion(d.Version)
+		if pathErr != nil || versionErr != nil {
+			return nil, nil, false
+		}
+		for _, ext := range []string{".info", ".mod"} {
+			if _, err := os.Stat(filepath.Join(download, escapedPath, "@v", escapedVersion+ext)); err != nil {
+				return nil, nil, false
+			}
+		}
+		if d.Sum != "" {
+			line := d.Path + " " + d.Version + " " + d.Sum
+			if !trusted[line] || !agrees(line) {
+				return nil, nil, false
+			}
+			if _, err := os.Stat(filepath.Join(download, escapedPath, "@v", escapedVersion+".zip")); err != nil {
+				return nil, nil, false
+			}
+		}
+		if d.Dir != "" {
+			if filepath.Clean(d.Dir) != filepath.Join(cache, escapedPath+"@"+escapedVersion) {
+				return nil, nil, false
+			}
+			if info, err := os.Stat(d.Dir); err != nil || !info.IsDir() {
+				return nil, nil, false
+			}
+		}
+	}
+	return stamp.Dirs, stamp.Checked, true
+}
+
+// writeFillStamp writes the stamp of a fill of the module cache cache whose check passed (fillStampFile): the key of
+// its inputs, its module folders and its checked lines.
+func writeFillStamp(cache, key string, dirs []fillDir, checked []string) error {
+	data, err := json.Marshal(fillStamp{Key: key, Dirs: dirs, Checked: checked})
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(cache, fillStampFile), data)
 }
 
 // verifyFilled is the check of the module cache cache at the end of a fill: verifyCache over the folders dirs of
