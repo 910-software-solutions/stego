@@ -723,6 +723,8 @@ const (
 	provisionAudited    = "ST-DECL-UC10-R02-T01 A provision and a retire each leave one audit row in their transaction"
 	provisionGated      = "ST-DECL-UC10-R04-T01 A request for an unknown or retired tenant is refused before any handler"
 	provisionWorkers    = "ST-DECL-UC10-R03-T01 A provisioned tenant gives each worker its tuple"
+	provisionRetired    = "ST-DECL-UC10-R05-T01 A retired tenant's rows stay and its workers stop"
+	provisionListed     = "ST-DECL-UC10-R06-T01 Workers visit only provisioned tenants"
 )
 
 // TestRuntimeWiring generates the test service with stego apply, builds it with the pinned Go, and runs the check of
@@ -836,6 +838,8 @@ func TestRuntimeWiring(t *testing.T) {
 	t.Run(provisionAudited, func(t *testing.T) { passed(t, provisionAudited) })
 	t.Run(provisionGated, func(t *testing.T) { passed(t, provisionGated) })
 	t.Run(provisionWorkers, func(t *testing.T) { passed(t, provisionWorkers) })
+	t.Run(provisionRetired, func(t *testing.T) { passed(t, provisionRetired) })
+	t.Run(provisionListed, func(t *testing.T) { passed(t, provisionListed) })
 	t.Run(modesCheck, func(t *testing.T) { passed(t, modesCheck) })
 	t.Run(secretStoredCheck, func(t *testing.T) { passed(t, secretStoredCheck) })
 }

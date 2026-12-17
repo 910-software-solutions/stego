@@ -1378,6 +1378,192 @@ func TestWiring(t *testing.T) {
 		}
 	})
 
+	// relate writes the relation of the service account account on the resource of type resourceType and ID
+	// resourceID in SpiceDB.
+	relate := func(t *testing.T, resourceType, resourceID, relation, account string) {
+		t.Helper()
+		_, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
+			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: resourceID}, Relation: relation,
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: account}}}}}})
+		must(t, err)
+	}
+	// The use case requirements of the tenant provisioning on the workers (ST-DECL-UC10-R05, ST-DECL-UC10-R06). The
+	// worker clock is the real clock: sync-partner-orders ticks every 10 s, and the ticks of the kept tenant count
+	// them.
+	t.Run("ST-DECL-UC10-R05-T01 A retired tenant's rows stay and its workers stop", func(t *testing.T) {
+		s.t = t
+		retiring := "org-wc-" + short()
+		s.provisioned(t, retiring)
+		seed(t, retiring)
+		// Three Orders of the tenant, written through the service.
+		writer := s.as("u-"+short(), retiring)
+		var orders []string
+		for i := range 3 {
+			created := s.send(&writer, http.MethodPost, "/orders", "k-"+uuid.NewString(), fmt.Sprintf(`{"sku":"kept-%d","qty":1}`, i))
+			if created.status != http.StatusCreated {
+				t.Fatalf("the create answered %d %s, want 201", created.status, created.body)
+			}
+			orders = append(orders, created.member(t, "id"))
+		}
+		s.eventually(t, "the worker runs in the tenant before the retire", func() bool { return ticks(t, retiring) >= 1 })
+		// The message of the tenant for the consumer apply-note-replies: add-note stages it on the first Order. The
+		// consumer may not edit that Order yet, so each run of it fails and the message stays pending; the check holds
+		// it back from the outbox worker until after the retire.
+		target := orders[0]
+		s.own(writer, target)
+		s.canEdit(t, writer, target)
+		s.eventually(t, "the note of the writer passes", func() bool {
+			return s.send(&writer, http.MethodPost, "/orders/"+target+"/notes", "k-"+uuid.NewString(), `{"text":"consume"}`).status/100 == 2
+		})
+		var message string
+		must(t, s.admin.QueryRow(`SELECT id::text FROM stego_outbox.messages WHERE destination = 'note-replies' AND tenant_id = $1`, retiring).Scan(&message))
+		s.eventually(t, "the message of the tenant is held back", func() bool {
+			held, err := s.admin.Exec(`UPDATE stego_outbox.messages SET available_at = now() + interval '1 hour' WHERE id = $1 AND state = 'pending'`, message)
+			must(t, err)
+			n, err := held.RowsAffected()
+			must(t, err)
+			return n == 1
+		})
+
+		if got := s.retire(&s.operator, retiring, "k-"+uuid.NewString()); got.status != http.StatusOK {
+			t.Fatalf("the retire of %s answered %d %s, want 200", retiring, got.status, got.body)
+		}
+		retiredAt := time.Now()
+		// The retire deletes every tuple of the tenant through the relay (ST-SUP-RC27-OC15). When the relay is done, the
+		// check writes again the grants that a run of each worker in the tenant needs, so a run after the retire
+		// would show as a change of an Order: the tuple of the consumer on the tenant and the grants of both workers
+		// on their Orders.
+		s.eventually(t, "the relay delivers the deletes of the retire", func() bool {
+			return count(t, s.admin, `SELECT count(*) FROM stego_outbox.messages WHERE destination = 'authz' AND tenant_id = $1 AND state <> 'done'`, retiring) == 0
+		})
+		relate(t, "tenant", s.tenantResource(t, retiring), "worker_apply_note_replies", "apply-note-replies")
+		tenantOf := s.as("u-seed", retiring).tenant
+		targetID, err := authz.ResourceID(tenantOf, target)
+		must(t, err)
+		relate(t, "order", targetID, "syncer", "apply-note-replies")
+		syncedID, err := authz.ResourceID(tenantOf, syncedOrder)
+		must(t, err)
+		relate(t, "order", syncedID, "syncer", "sync-partner-orders")
+		s.awaitPermission(t, "order", targetID, "sync", "apply-note-replies", true)
+		s.awaitPermission(t, "order", syncedID, "sync", "sync-partner-orders", true)
+
+		// A run that read the tenant list, or the cached answer of the tenant gate, before the retire may still
+		// commit; from the next tick none runs.
+		base := ticks(t, kept)
+		s.eventually(t, "the next tick runs for the kept tenant", func() bool { return ticks(t, kept) >= base+1 })
+		time.Sleep(time.Until(retiredAt.Add(tenant.MaxGateAge)))
+		stopped := ticks(t, retiring)
+		var attempts int
+		must(t, s.admin.QueryRow(`UPDATE stego_outbox.messages SET available_at = now() WHERE id = $1 AND state = 'pending' RETURNING attempts`, message).Scan(&attempts))
+		s.eventually(t, "two more ticks run for the kept tenant", func() bool { return ticks(t, kept) >= base+3 })
+		s.eventually(t, "the message of the retired tenant leaves pending", func() bool {
+			return count(t, s.admin, `SELECT count(*) FROM stego_outbox.messages WHERE id = $1 AND state NOT IN ('pending', 'dispatching')`, message) == 1
+		})
+
+		if n := ticks(t, retiring); n != stopped {
+			t.Errorf("the seeded order of the retired tenant holds the qty %d, want %d: a worker ran in the retired tenant", n, stopped)
+		}
+		if n := count(t, s.admin, `SELECT count(*) FROM orders WHERE tenant_id = $1 AND id::text IN ($2, $3, $4)`, retiring, orders[0], orders[1], orders[2]); n != 3 {
+			t.Errorf("%d of the three Orders of the retired tenant stay, want 3", n)
+		}
+		if held, retired := s.listed(t, retiring); !held || !retired {
+			t.Errorf("the tenant list holds the retired tenant %t, with a retire time %t; want both", held, retired)
+		}
+		var state, cause, code string
+		var after int
+		must(t, s.admin.QueryRow(`SELECT state, coalesce(park_cause, ''), failure_code, attempts FROM stego_outbox.messages WHERE id = $1`, message).Scan(&state, &cause, &code, &after))
+		if state != "parked" || cause != "tenant_not_active" || after != attempts {
+			t.Errorf("the message of the retired tenant is %s (cause %q, code %q) after %d attempts, want parked as tenant_not_active with no new attempt after %d", state, cause, code, after, attempts)
+		}
+		if n := count(t, s.admin, `SELECT coalesce(sum(qty), 0) FROM orders WHERE tenant_id = $1 AND id = $2`, retiring, target); n != 1 {
+			t.Errorf("the Order of the message holds the qty %d, want 1: the consumer ran the message of the retired tenant", n)
+		}
+		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND actor_id = 'service_account:apply-note-replies'`, retiring); n != 0 {
+			t.Errorf("%d audit rows of the consumer in the retired tenant, want none", n)
+		}
+	})
+
+	t.Run("ST-DECL-UC10-R06-T01 Workers visit only provisioned tenants", func(t *testing.T) {
+		s.t = t
+		suffix := short()
+		unlisted, first, second := "org-wx-"+suffix, "org-wy-"+suffix, "org-wz-"+suffix
+		// The Order of the tenant that is not provisioned goes straight into the database as the owner role, with the
+		// grant of the worker on it, so only the tenant list keeps the worker from it. The tenant key of the table
+		// refuses the row (decision on ST-SUP-Q124 (a)), so the row goes in with the triggers of the keys off
+		// (session_replication_role replica, which only the superuser sets), as a restore of the data could write it.
+		writeUnlisted := func(replica bool) error {
+			tx, err := s.admin.BeginTx(s.ctx, nil)
+			must(t, err)
+			defer func() { _ = tx.Rollback() }()
+			if replica {
+				_, err = tx.Exec(`SET LOCAL session_replication_role = replica`)
+				must(t, err)
+			}
+			_, err = tx.Exec(`SET LOCAL ROLE ` + quote(stegoruntime.OwnerRole))
+			must(t, err)
+			_, err = tx.Exec(`SELECT pg_catalog.set_config('app.tenant', $1, true)`, unlisted)
+			must(t, err)
+			if _, err := tx.Exec(`INSERT INTO orders (tenant_id, id, sku, qty) VALUES ($1, $2, 'synced', 0)`, unlisted, syncedOrder); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+		var keyErr *pgdriver.PgError
+		if err := writeUnlisted(false); !errors.As(err, &keyErr) || keyErr.Code != "23503" {
+			t.Errorf("the owner role wrote an Order of %s, which the tenant list does not hold, with %v; want the refusal 23503 of the tenant key", unlisted, err)
+		}
+		if err := writeUnlisted(true); err != nil {
+			t.Fatalf("the owner role writes the Order of %s with the triggers of the keys off: %v", unlisted, err)
+		}
+		unlistedID, err := authz.ResourceID(s.as("u-seed", unlisted).tenant, syncedOrder)
+		must(t, err)
+		relate(t, "order", unlistedID, "syncer", "sync-partner-orders")
+		s.provisioned(t, first)
+		s.provisioned(t, second)
+		seed(t, first)
+		seed(t, second)
+		// One tick at a time runs, under the lease of the worker, and each visits every tenant of the list it read: the
+		// few tenants of the check take far less than the 10 s of a tick (ST-SUP-RC35-OC12). The tick of the second run in the first tenant started after the first run, when SpiceDB showed the grants of the
+		// setup, and it ended before the tick of the third run started: one whole tick after the setup.
+		s.eventually(t, "the worker runs in both provisioned tenants", func() bool { return ticks(t, first) >= 1 && ticks(t, second) >= 1 })
+		s.eventually(t, "a whole tick runs after the first run", func() bool { return ticks(t, first) >= 3 })
+		if n := ticks(t, unlisted); n != 0 {
+			t.Errorf("the Order of the tenant %s that is not provisioned holds the qty %d, want 0: a worker ran in it", unlisted, n)
+		}
+		if held, _ := s.listed(t, unlisted); held {
+			t.Errorf("the tenant list holds %s, which was never provisioned", unlisted)
+		}
+		// Only Provision and Retire change the tenant list: the roles of the service cannot write it.
+		for _, role := range []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole} {
+			for _, statement := range []string{
+				`INSERT INTO stego_tenants (tenant_id) VALUES ($1)`,
+				`UPDATE stego_tenants SET retired_at = now() WHERE tenant_id = $1`,
+				`DELETE FROM stego_tenants WHERE tenant_id = $1`,
+			} {
+				target := unlisted
+				if !strings.HasPrefix(statement, "INSERT") {
+					target = first
+				}
+				tx, err := s.admin.BeginTx(s.ctx, nil)
+				must(t, err)
+				_, err = tx.Exec(`SET LOCAL ROLE ` + quote(role))
+				must(t, err)
+				_, err = tx.Exec(`SELECT pg_catalog.set_config('app.tenant', $1, true)`, target)
+				must(t, err)
+				_, err = tx.Exec(statement, target)
+				_ = tx.Rollback()
+				var pgErr *pgdriver.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+					t.Errorf("%s as the role %s gave %v, want the refusal 42501", statement, role, err)
+				}
+			}
+		}
+		if held, retired := s.listed(t, first); !held || retired {
+			t.Errorf("the tenant list holds %s %t, retired %t; want it held and active", first, held, retired)
+		}
+	})
+
 	t.Run("ST-SUP-RC33-OC02-T04 A declared query reaches its fill through the generated main.go", func(t *testing.T) {
 		s.t = t
 		if order == "" {
