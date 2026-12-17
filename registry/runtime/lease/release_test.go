@@ -305,6 +305,66 @@ func (f *failedStatements) read() (sent, faults []string) {
 
 type failedKey struct{}
 
+// servedBackends records, in the order the pool sends them, the statements of a pool with the backend that each went
+// to (the process ID of its connection) and whether it ended with no error.
+type servedBackends struct {
+	mu   sync.Mutex
+	sent []servedStatement
+}
+
+type servedStatement struct {
+	sql  string
+	pid  int64
+	done bool
+}
+
+type servedKey struct{}
+
+func (s *servedBackends) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, servedStatement{sql: data.SQL, pid: int64(conn.PgConn().PID())})
+	return context.WithValue(ctx, servedKey{}, len(s.sent)-1)
+}
+
+func (s *servedBackends) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i, ok := ctx.Value(servedKey{}).(int); ok {
+		s.sent[i].done = true
+	}
+}
+
+// mark gives the position of the next statement that the pool sends.
+func (s *servedBackends) mark() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sent)
+}
+
+// reported tells whether a call of release_beat that the pool sent at mark or later ended with no error.
+func (s *servedBackends) reported(mark int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.sent[mark:], func(st servedStatement) bool {
+		return st.done && strings.Contains(st.sql, "release_beat(")
+	})
+}
+
+// backends gives the backends of the statements that the pool sent at mark or later.
+func (s *servedBackends) backends(mark int) []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var pids []int64
+	for _, st := range s.sent[mark:] {
+		pids = append(pids, st.pid)
+	}
+	return pids
+}
+
 func TestReleaseQuiet(t *testing.T) {
 	t.Run("ST-SUP-RP09-LC14-T03 Before a step makes the functions of the reports, the report and Stop send no statement that fails, and the first report after the step calls release_beat", func(t *testing.T) {
 		ctx := context.Background()
@@ -573,6 +633,8 @@ func TestReleaseStall(t *testing.T) {
 		portNumber, _ := strconv.Atoi(port)
 		config.Host, config.Port, config.Fallbacks = host, uint16(portNumber), nil
 		config.User, config.Password = role, "lease-stall"
+		served := &servedBackends{}
+		config.Tracer = served
 		pool := stdlib.OpenDB(*config)
 		t.Cleanup(func() { _ = pool.Close() })
 		beat, err := startBeat(ctx, pool, "step_0002_x_expand", "v2", time.Second)
@@ -604,6 +666,9 @@ func TestReleaseStall(t *testing.T) {
 		proxy.stall()
 		time.Sleep(4500 * time.Millisecond)
 		during, _ := proxy.counts()
+		// The pool sends each statement from here on after the stall: no new connection can open while the proxy stalls,
+		// and the call in flight sent its statement before.
+		after := served.mark()
 		proxy.unstall()
 		resumed := time.Now()
 		// The call in flight keeps its one connection for its limit and releaseCancels intervals more, 3 intervals,
@@ -611,25 +676,27 @@ func TestReleaseStall(t *testing.T) {
 		if opened := during - before; opened > 1 {
 			t.Errorf("while the database stalled for 4.5 intervals the reports opened %d connections, want at most one: the call in flight keeps its connection for 3 intervals", opened)
 		}
-		// After the stall the reports go on: a report later than the end of the stall comes within 4 intervals.
+		// After the stall the reports go on: a report later than the end of the stall, from a call of release_beat that
+		// the pool sent after it, comes within 4 intervals. The statement of the call in flight can reach the server
+		// only after the stall too, so a report later than the stall alone can be its own.
 		deadline := time.Now().Add(4 * time.Second)
 		for {
 			r, ok := readRelease(t, d, beat.Holder())
-			if ok && r.seen.After(resumed) {
+			if ok && r.seen.After(resumed) && served.reported(after) {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("no report came within 4 s after the stall; the last is %+v (there %v)", r, ok)
+				t.Fatalf("no report from a call sent after the stall came within 4 s after the stall; the last is %+v (there %v)", r, ok)
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
 		// The connection of the call that passed its limit is closed, not used again, so a cancel request of that call
-		// that arrives late cancels no later statement.
-		for _, pid := range backends() {
-			for _, old := range stalled {
-				if pid == old {
-					t.Errorf("the backend %d of the call that passed its limit still serves the reports after the stall", pid)
-				}
+		// that arrives late cancels no later statement: no statement that the pool sent after the stall went to its
+		// backend. That backend ends when the server reads the end of its connection, which the stall held back, so
+		// it can still be in pg_stat_activity when the first report after the stall comes.
+		for _, pid := range served.backends(after) {
+			if slices.Contains(stalled, pid) {
+				t.Errorf("the backend %d of the call that passed its limit still serves the reports after the stall", pid)
 			}
 		}
 		// A stall of 2.2 intervals: the call due in it passes its limit and sends a cancel request, and the server
