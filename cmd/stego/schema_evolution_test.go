@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -429,8 +431,9 @@ func TestSchemaEvolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint, key := startEvolutionSpiceDB(t)
-	// STEGO_TD04_CHECK_RUN narrows the check to the tests it names, for a run by hand; CI runs every check.
-	args := []string{"test", "-count=1", "-timeout=1500s", "-v"}
+	// STEGO_TD04_CHECK_RUN narrows the check to the tests it names, for a run by hand; CI runs every check. The
+	// check reports in the JSON of test2json, so the result of each check is its pass event, with its time.
+	args := []string{"test", "-count=1", "-timeout=1500s", "-json"}
 	if only := os.Getenv("STEGO_TD04_CHECK_RUN"); only != "" {
 		args = append(args, "-run", only)
 	}
@@ -442,19 +445,12 @@ func TestSchemaEvolution(t *testing.T) {
 	var output bytes.Buffer
 	run.Stdout, run.Stderr = &output, &output
 	runErr := run.Run()
-	passed := func(id string) bool {
-		for _, line := range strings.Split(output.String(), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "--- PASS: ") && strings.Contains(line, "/"+id+"_") {
-				return true
-			}
-		}
-		return false
-	}
+	report := readCheckEvents(output.Bytes())
+	t.Logf("the tests of the check, longest first:\n%s", report.table())
 	result := func(t *testing.T, id string) {
 		t.Helper()
-		if !passed(id) {
-			t.Fatalf("the check %s did not run and pass (go test: %v):\n%s", id, runErr, output.String())
+		if !report.passed(id) {
+			t.Fatalf("the check %s did not run and pass (go test: %v):\n%s", id, runErr, report.text.String())
 		}
 	}
 
@@ -560,4 +556,71 @@ func TestSchemaEvolution(t *testing.T) {
 	t.Run("ST-GEN-INV35-T A new database and an upgraded one give the same catalog", func(t *testing.T) {
 		result(t, "ST-GEN-INV35-T")
 	})
+}
+
+// checkEvent is one event of test2json, as go test -json writes it.
+type checkEvent struct {
+	Action  string
+	Test    string
+	Elapsed float64
+	Output  string
+}
+
+// checkReport is the run of the check of ST-GEN-TD04: the tests that passed with their times, and the text of the run.
+type checkReport struct {
+	// passes holds the time in seconds of each test, top-level or subtest, with a pass event.
+	passes map[string]float64
+	// text is the output of the run as go test -v writes it, with each line that is not an event, such as an error
+	// of the build.
+	text strings.Builder
+}
+
+// readCheckEvents reads the output of go test -json of the check.
+func readCheckEvents(output []byte) *checkReport {
+	r := &checkReport{passes: map[string]float64{}}
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		var event checkEvent
+		if len(line) == 0 || line[0] != '{' || json.Unmarshal(line, &event) != nil || event.Action == "" {
+			if len(line) > 0 {
+				r.text.Write(line)
+				r.text.WriteByte('\n')
+			}
+			continue
+		}
+		r.text.WriteString(event.Output)
+		if event.Action == "pass" && event.Test != "" {
+			r.passes[event.Test] = event.Elapsed
+		}
+	}
+	return r
+}
+
+// passed tells whether a subtest of the check with the ID passed: go test names it <Test>/<ID>_<words>.
+func (r *checkReport) passed(id string) bool {
+	for name := range r.passes {
+		if strings.Contains(name, "/"+id+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+// table gives the passed tests of the check with their times, longest first.
+func (r *checkReport) table() string {
+	names := slices.Collect(maps.Keys(r.passes))
+	slices.SortFunc(names, func(a, b string) int {
+		if c := cmp.Compare(r.passes[b], r.passes[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	var text strings.Builder
+	for _, name := range names {
+		short := name
+		if len(short) > 100 {
+			short = short[:100] + "..."
+		}
+		fmt.Fprintf(&text, "%8.1fs  %s\n", r.passes[name], short)
+	}
+	return text.String()
 }
