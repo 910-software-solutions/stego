@@ -481,7 +481,7 @@ class Workflow(unittest.TestCase):
                             self.assertEqual((found.group(1), (found.group(2) or "").strip()), ("/usr/bin/", "-I"),
                                              f"{name}: {run}")
                             calls += 1
-            self.assertEqual(calls, 5)
+            self.assertEqual(calls, 6)
             # No workflow publishes the settings, and every job runs on a GitHub-hosted runner, none on a
             # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
             self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())
