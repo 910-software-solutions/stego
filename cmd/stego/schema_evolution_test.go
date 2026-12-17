@@ -228,6 +228,7 @@ func newEvolution(t *testing.T) *evolution {
 	e.git(t, "commit", "-q", "-m", "v3")
 	e.git(t, "tag", "v3")
 	v3Built := e.buildBeside(t, goBin, "v3", root)
+	e.sameSpiceDBSchema(t, "v1", "v2", "v3")
 	// A head that removes the finished change and its steps: the check against v3 refuses it, as only a new
 	// baseline may fold a finished change (ST-GEN-UC15-R03).
 	removed := strings.Replace(strings.Replace(strings.Replace(v3, "  - {id: user-email-rename, kind: rename, entity: User, field: contact_email, from: email}\n", "", 1),
@@ -281,6 +282,27 @@ var (
 )
 
 // git runs git in the repository and gives its output.
+// sharedSchemaFiles are the files of a release that hold the schema its migration job writes to SpiceDB: the
+// declared one and the one the service embeds.
+var sharedSchemaFiles = []string{"authz/schema.zed", "out/internal/authz/schema.zed"}
+
+// sameSpiceDBSchema fails the test unless each file of sharedSchemaFiles is byte for byte the same at each tag. The
+// checks of the releases share one SpiceDB (mainSpiceDB of the check), which is safe only while their migration jobs
+// write the same schema and the checks only add relationships to it.
+func (e *evolution) sameSpiceDBSchema(t *testing.T, tags ...string) {
+	t.Helper()
+	for _, file := range sharedSchemaFiles {
+		first := e.git(t, "show", tags[0]+":"+file)
+		for _, tag := range tags[1:] {
+			if other := e.git(t, "show", tag+":"+file); other != first {
+				t.Fatalf("%s of %s differs from that of %s: the checks of %s share one SpiceDB, which is safe only while "+
+					"their schema is the same; give the release of the new schema a SpiceDB of its own (as relateSpiceDB "+
+					"does for v1r) before it changes", file, tag, tags[0], strings.Join(tags, ", "))
+			}
+		}
+	}
+}
+
 func (e *evolution) git(t *testing.T, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", slices.Concat(noMaintenance, args)...)

@@ -135,7 +135,8 @@ type spiceDBVariables struct{ endpoint, key string }
 
 var (
 	// mainSpiceDB is the SpiceDB of every check but those of the relate steps of v1r. Its schema is the one of v1,
-	// v2 and v3, and the checks only add relationships to it, so they share it.
+	// v2 and v3, and the checks only add relationships to it, so they share it; the outer test fails before the
+	// check runs when the schema of v1, v2 and v3 is not the same (sameSpiceDBSchema).
 	mainSpiceDB = spiceDBVariables{"STEGO_TEST_SPICEDB", "STEGO_TEST_SPICEDB_KEY"}
 	// relateSpiceDB is the SpiceDB of the checks of the relate steps of v1r, which write the schema of v1r, delete
 	// relationships (unrelateV1R) and check that a subject does not see a row; they hold relateTurn while they run.
