@@ -277,8 +277,10 @@ func (c *Client) exchange(ctx context.Context, method, relative string, headers 
 	status := 0
 	kind := "aborted"
 	defer func() {
-		// A normal return sets kind. A panic or Goexit keeps the abort class.
-		if kind != "aborted" {
+		// A normal return sets kind. A panic or Goexit keeps the abort class. A class that the answer of the service
+		// decides (a success, a refused response such as a body above MaxResponseBytes, a redirect) stands when the
+		// time limit ends after the answer was read; only another failure takes the class of the ended context.
+		if kind != "aborted" && kind != "" && kind != "response" && kind != "redirect" {
 			if ctx.Err() == context.DeadlineExceeded {
 				kind = "deadline"
 			} else if ctx.Err() == context.Canceled {
@@ -425,6 +427,11 @@ func (c *Client) exchange(ctx context.Context, method, relative string, headers 
 		}
 		kind = ""
 		return Response{StatusCode: response.StatusCode, Header: response.Header.Clone()}, nil
+	}
+	// A declared length above the limit refuses the body before any read, so a slow body cannot turn it into a
+	// deadline.
+	if response.ContentLength > MaxResponseBytes {
+		return fail("response", errors.New("invalid HTTP response body"))
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxResponseBytes+1))
 	if err != nil {

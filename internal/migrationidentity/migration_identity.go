@@ -190,6 +190,16 @@ var partsClassifiedFor = map[string]string{
 	// exported API); it reads no field of Parts or WorkerParts, and service.Migrate reads the same fields, so Parts
 	// and WorkerParts are those of v0.259.0.
 	"v0.260.0": "h1:RD2MBNDsHO5qI/3vbhMaLCZPA16SVEwOZ7+nkt3/e84=",
+	// v0.261.0 is v0.260.0 with tests of the package audit changed (the cost tests of ST-SUP-RP05-LC04-T07 and T08
+	// measure CPU as the least of equal-repeat runs per size in alternating order, run first, and compare a chain of
+	// sizes from the bottom up); no package source changes. Parts and WorkerParts are those of v0.260.0.
+	"v0.261.0": "h1:AUhIq6UdbBM6dubRjwNegqL5wvijoQN+owL35Bx0cOE=",
+	// v0.262.0 is v0.261.0 with a fix of the package httpclient: Do refuses an answer whose declared length is above
+	// MaxResponseBytes before it reads the body, and keeps the class of an answer it read (a success, a refused
+	// response, a redirect) when the time limit ends after the read, so a body above the limit is a response failure,
+	// not a deadline. Only the source of httpclient changes (client.go, and completion_test.go; no change of
+	// the exported API); it reads no field of Parts or WorkerParts, so Parts and WorkerParts are those of v0.261.0.
+	"v0.262.0": "h1:nwzazYgYonzBUIz9FSFkNcI7tWo8dsOgXCFxOVDUmzM=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

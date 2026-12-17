@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/mod/module"
 )
@@ -286,6 +288,92 @@ func TestStartTakesOnlyCheckedResults(t *testing.T) {
 			if !bytes.Equal(data, upstreamZip) {
 				t.Errorf("the zip that Start serves for %s is not the zip of %s upstream", m, m)
 			}
+		}
+	})
+}
+
+// The texts of the go command for each failure that retryTransport tells apart. streamError is the error of
+// go-test-stego-build in batch-1122 (batch-test run 49913707468): a transport fault of sum.golang.org that the go
+// command prints after "verifying go.mod:".
+const (
+	streamError     = "github.com/jackc/pgx/v5@v5.11.0: verifying go.mod: using key sum.golang.org+c987407f: github.com/jackc/pgx/v5@v5.11.0/go.mod: reading https://sum.golang.org/lookup/github.com/jackc/pgx/v5@v5.11.0: stream error: stream ID 159; INTERNAL_ERROR; received from peer"
+	connectionReset = "example.com/stand/a@v1.0.0: Get \"https://proxy.golang.org/example.com/stand/a/@v/v1.0.0.mod\": read tcp 10.1.0.4:48122->142.250.74.17:443: read: connection reset by peer"
+	timeoutError    = "example.com/stand/a@v1.0.0: verifying module: using key sum.golang.org+c987407f: example.com/stand/a@v1.0.0: reading https://sum.golang.org/tile/8/0/x116/819: net/http: TLS handshake timeout"
+	badGateway      = "example.com/stand/a@v1.0.0: reading https://proxy.golang.org/example.com/stand/a/@v/v1.0.0.zip: 502 Bad Gateway"
+	mismatchGoSum   = "verifying example.com/stand/a@v1.0.0: checksum mismatch\n\tdownloaded: h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\tgo.sum:     h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n\nSECURITY ERROR\nThis download does NOT match an earlier download recorded in go.sum.\nThe bits may have been replaced on the origin server, or an attacker may\nhave intercepted the download attempt.\n\nFor more information, see 'go help module-auth'."
+	mismatchSumDB   = "verifying example.com/stand/a@v1.0.0/go.mod: checksum mismatch\n\tdownloaded: h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\tsum.golang.org: h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n\nSECURITY ERROR\nThis download does NOT match the one reported by the checksum server.\nThe bits may have been replaced on the origin server, or an attacker may\nhave intercepted the download attempt.\n\nFor more information, see 'go help module-auth'."
+	notFound        = "example.com/stand/a@v1.0.0: verifying go.mod: example.com/stand/a@v1.0.0/go.mod: reading https://sum.golang.org/lookup/example.com/stand/a@v1.0.0: 404 Not Found\n\tserver response: not found: example.com/stand/a@v1.0.0: invalid version: unknown revision v1.0.0"
+	gone            = "example.com/stand/a@v1.0.0: reading https://proxy.golang.org/example.com/stand/a/@v/v1.0.0.info: 410 Gone\n\tserver response: not found: example.com/stand/a@v1.0.0: invalid version: unknown revision v1.0.0"
+)
+
+// fakeDownload is a fake runner of go mod download -json: run i gives, as the go command does, the result of module a
+// with the Error errs[i] (none for "") and an exit status 1 when it has one. The run after the last error succeeds.
+type fakeDownload struct {
+	errs []string
+	runs int
+}
+
+func (f *fakeDownload) run() ([]byte, []byte, error) {
+	f.runs++
+	failure := ""
+	if f.runs <= len(f.errs) {
+		failure = f.errs[f.runs-1]
+	}
+	result := map[string]string{"Path": wrappedModule, "Version": "v1.0.0"}
+	if failure != "" {
+		result["Error"] = failure
+	}
+	output, _ := json.MarshalIndent(result, "", "\t")
+	if failure == "" {
+		return output, nil, nil
+	}
+	return output, []byte("go: " + failure + "\n"), errors.New("exit status 1")
+}
+
+func TestDownloadRetriesOnlyTransportFaults(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R03-T32 The go mod download of Start runs again only on a transport fault of the module proxy or the sum database, at most four times, and never on a checksum mismatch, a 404 or a 410", func(t *testing.T) {
+		for _, c := range []struct {
+			name   string
+			errs   []string
+			runs   int
+			failed bool
+			slept  []time.Duration
+		}{
+			{name: "a run with no error runs once", runs: 1},
+			{name: "the stream error of batch-1122 and then success runs twice", errs: []string{streamError}, runs: 2, slept: []time.Duration{2 * time.Second}},
+			{name: "a connection reset, a timeout and a 502 and then success run four times", errs: []string{connectionReset, timeoutError, badGateway}, runs: 4, slept: []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second}},
+			{name: "four transport faults fail after four runs", errs: []string{streamError, connectionReset, timeoutError, badGateway, streamError}, runs: 4, failed: true, slept: []time.Duration{2 * time.Second, 4 * time.Second, 6 * time.Second}},
+			{name: "a checksum mismatch against go.sum fails at once", errs: []string{mismatchGoSum}, runs: 1, failed: true},
+			{name: "a checksum mismatch against the sum database fails at once", errs: []string{mismatchSumDB}, runs: 1, failed: true},
+			{name: "a 404 fails at once", errs: []string{notFound}, runs: 1, failed: true},
+			{name: "a 410 fails at once", errs: []string{gone}, runs: 1, failed: true},
+			{name: "a checksum mismatch beside a stream error fails at once", errs: []string{mismatchSumDB + "\n" + streamError}, runs: 1, failed: true},
+			{name: "an other error fails at once", errs: []string{"example.com/stand/a@v1.0.0: invalid version: unknown revision v1.0.0"}, runs: 1, failed: true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				fake := &fakeDownload{errs: c.errs}
+				var slept []time.Duration
+				output, _, err, runs := retryTransport(fake.run, func(d time.Duration) { slept = append(slept, d) })
+				if runs != c.runs || fake.runs != c.runs {
+					t.Errorf("retryTransport gives %d runs and runs the go command %d times, want %d", runs, fake.runs, c.runs)
+				}
+				if failed := err != nil || bytes.Contains(output, []byte(`"Error"`)); failed != c.failed {
+					t.Errorf("the last run failed: %v (%v), want %v", failed, err, c.failed)
+				}
+				if !slices.Equal(slept, c.slept) {
+					t.Errorf("retryTransport waits %v, want %v", slept, c.slept)
+				}
+			})
+		}
+		// The text is the errors, not the paths of the modules: a module whose path holds "timeout" does not make an
+		// other error a transport fault.
+		runs := 0
+		_, _, _, tries := retryTransport(func() ([]byte, []byte, error) {
+			runs++
+			return []byte(`{"Path": "example.com/timeout", "Version": "v1.0.0", "Error": "example.com/timeout@v1.0.0: invalid version: unknown revision v1.0.0"}`), nil, errors.New("exit status 1")
+		}, func(time.Duration) { t.Error("retryTransport waits for an error that is not a transport fault") })
+		if tries != 1 || runs != 1 {
+			t.Errorf("a module path with timeout and an other error gives %d runs (%d), want 1", tries, runs)
 		}
 	})
 }
