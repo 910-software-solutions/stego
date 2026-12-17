@@ -932,6 +932,118 @@ func TestBackfillStall(t *testing.T) {
 			t.Fatalf("the checkpoint row is %+v, want 10 rows moved, complete, with the renewed token %d", got, before+1)
 		}
 	})
+	// Batch stego-2026-12-16-1116 stopped the holder in the first subtest: a batch started with less lease left than
+	// its lock timeout, the server ended its session at the transaction timeout of Fence (25P04) while its step waited
+	// on the row lock, and Run ended with ErrSession. Here the lease runs on a hand clock with a lease of 15 s, a renew
+	// interval of 14 s and a retry period of 6 s, and the batches of 5 rows over 10 rows run on one session, as in the
+	// migration job, so a session that the server or the deadline of the batch ends breaks every batch after it. After
+	// the first batch a test session locks a row, and the clock moves, so the second batch starts with less lease left
+	// than its lock timeout of 10 s. In the first case the step of the second batch waits on row 6 with 2 s of lease
+	// left. In the second case the second batch starts with 6 s left, its step uses 4 s, and Fence then waits on the
+	// lease row with 2 s left: the cap that inTx sets before the step (3 s) is longer than that, so only the cap that it
+	// sets again before Fence ends the wait in time.
+	for _, c := range []struct {
+		name, busy string
+		advance    time.Duration
+		step       time.Duration
+	}{
+		{"a row that the step reads", "SELECT id FROM items WHERE id=6 FOR UPDATE", 13 * time.Second, 0},
+		{"the lease row that Fence locks after a step that uses most of the lease", "SELECT name FROM leases WHERE name='stego.backfill." + backfillChange + "' FOR UPDATE", 9 * time.Second, 4 * time.Second},
+	} {
+		t.Run("ST-SUP-RP09-LC12-T01 A stall emits schema.backfill.stalled once and keeps the backfill running: a lock wait with less lease left than the lock timeout ends as a lock timeout, busy: "+c.name, func(t *testing.T) {
+			d := openDatabase(t)
+			it := newItems(t, d, 10)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			lock, err := d.other.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Rollback() }()
+			clock := newFakeClock()
+			name := "stego.backfill." + backfillChange
+			observed := &observations{onRows: func(batch int) {
+				if batch == 1 {
+					if _, err := lock.ExecContext(ctx, c.busy); err != nil {
+						t.Error(err)
+					}
+					// No timer is due: the renew and the stall watcher wait 14 s.
+					clock.Advance(c.advance)
+				}
+			}}
+			// The step of the second batch (the second call; prepare runs no step) uses c.step of the real clock, on
+			// which the deadline of the batch and its transaction timeout run.
+			it.gate = func(n int) {
+				if n == 1 {
+					time.Sleep(c.step)
+				}
+			}
+			b := newBackfill(t, it, BackfillSettings{BatchSize: 5, LockTimeout: 10 * time.Second, Observer: observed})
+			cl := newClient(t, d.db, name, "h1", Settings{TTL: 15 * time.Second, Renew: 14 * time.Second, Retry: 6 * time.Second, Clock: clock})
+			if err := Declare(ctx, d.db, name); err != nil {
+				t.Fatal(err)
+			}
+			session, err := d.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = session.Close() }()
+			result := make(chan error, 1)
+			go func() {
+				result <- cl.Hold(ctx, func(ctx context.Context, h *Held) error { return b.Run(ctx, session, h) })
+			}()
+			// The second batch waits on the busy row with less lease left than its lock timeout. Its lock wait must end
+			// before the lease's time left, as a lock timeout, and Run must wait for its retry: then the renew timer,
+			// the stall watcher and the retry wait on the clock.
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				select {
+				case err := <-result:
+					t.Fatalf("the holder stopped while its batch waited on the busy row with less lease left than the lock timeout: %v", err)
+				default:
+				}
+				clock.mu.Lock()
+				waiting := len(clock.waiters)
+				clock.mu.Unlock()
+				if waiting >= 3 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("Run does not wait for the retry of the batch within 20 s (%d timers wait on the clock)", waiting)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := checkpointRow(t, d); got.moved != 5 {
+				t.Fatalf("the checkpoint row is %+v, want the 5 rows of the first batch: the second batch rolled back", got)
+			}
+			_ = lock.Rollback()
+			// The renew fires at 14 s, and the retry of the batch 6 s after the lock timeout, at 19 s or at 15 s, on the
+			// same session.
+			_, before, _ := d.leaseRow(t, name)
+			clock.Advance(14*time.Second - c.advance)
+			for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, token, _ := d.leaseRow(t, name); token == before+1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the renew did not commit within 10 s")
+				}
+			}
+			clock.waitWaiters(t, 3)
+			clock.Advance(c.advance + 6*time.Second - 14*time.Second)
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatalf("the holder gave %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the backfill did not complete")
+			}
+			if got := checkpointRow(t, d); !got.completed.Valid || got.moved != 10 || got.token != before+1 {
+				t.Fatalf("the checkpoint row is %+v, want 10 rows moved, complete, with the renewed token %d", got, before+1)
+			}
+		})
+	}
 	// Proof run 49893782399 (TestMigrateBackfillStall): the batch reads the lease row with no lock before its step, so a
 	// renew can commit and return between that read and the comparison with the holder's token. The read then holds the
 	// token before the renew, which is the holder's own. Here a tracer renews the lease right after that read.

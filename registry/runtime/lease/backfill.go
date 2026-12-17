@@ -263,6 +263,9 @@ func decodeKey(typ KeyType, stored []byte) (Key, error) {
 // lockTimeoutStatement sets the lock timeout and the statement timeout of the batch's transaction only.
 const lockTimeoutStatement = `SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)`
 
+// lockWaitStatement sets the lock timeout of the batch's transaction only, before the Fence after its step.
+const lockWaitStatement = `SELECT pg_catalog.set_config('lock_timeout', $1, true)`
+
 // replicaLagStatement reads the longest replay lag of the replicas, in milliseconds, or 0 when there is none. A role
 // that does not have the privileges of pg_read_all_stats reads no lag (PostgreSQL shows it NULL), and the
 // backfill then sees no lag; the owner role needs pg_monitor for the maximum replica lag to apply. A test of the
@@ -801,7 +804,11 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 		return fmt.Errorf("backfill %s: begin: %w", b.change, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, lockTimeoutStatement, fmt.Sprintf("%dms", b.lockTimeout.Milliseconds()), fmt.Sprintf("%dms", b.statement.Milliseconds())); err != nil {
+	wait, err := b.lockWait(ctx, held)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, lockTimeoutStatement, wait, fmt.Sprintf("%dms", b.statement.Milliseconds())); err != nil {
 		return fmt.Errorf("backfill %s: lock timeout: %w", b.change, err)
 	}
 	// The lease row first, with no lock: a holder whose lease another holder took runs no step and writes nothing
@@ -837,7 +844,15 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 	}
 	// The lease row is locked from here to the commit, also when change writes no checkpoint, such as a batch whose
 	// step reads no row: every commit after a step is fenced, so no write of the step commits when another holder took
-	// the lease while it ran. The checkpoint token stays as the second guard (ST-SUP-RP09-LC07).
+	// the lease while it ran. The checkpoint token stays as the second guard (ST-SUP-RP09-LC07). Fence can wait for
+	// the lease row, and the step used part of the time of the batch, so the cap set before the step can be longer than
+	// the time the batch has left now: the lock wait is capped again here (ST-SUP-RP09-LC12-T01).
+	if wait, err = b.lockWait(ctx, held); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, lockWaitStatement, wait); err != nil {
+		return fmt.Errorf("backfill %s: lock timeout: %w", b.change, err)
+	}
 	token, err := held.Fence(ctx, tx)
 	if err != nil {
 		return err
@@ -855,6 +870,31 @@ func (b *Backfill) inTx(ctx context.Context, change func(ctx context.Context, tx
 	b.complete = next.completed
 	b.mu.Unlock()
 	return nil
+}
+
+// lockWait is the lock timeout of the next lock waits of a batch, as PostgreSQL takes it: the lock timeout of the
+// backfill, but at most half of the time the batch has left, the shorter of the lease's time left on the process
+// clock and the time to the deadline of ctx, which inTx gives the time left of the lease at its start. Fence sets
+// the idle in transaction timeout and the transaction timeout of the batch to the lease's time left (ST-SUP-RP09-LC04),
+// so a lock wait that the lock timeout of the backfill alone bounds outlasts the lease when the lease has less time
+// left, as after a late renew: the server or the deadline then ends the session of the batch, and Run ends with
+// ErrSession and stops the holder (batch stego-2026-12-16-1116, ST-SUP-RP09-LC12-T01). With the cap, a lock wait ends
+// as a lock timeout (55P03) while the batch has the other half to roll back, and Run runs the batch again after the
+// retry period, as after any lock timeout (ST-SUP-RP09-LC09). The cap is set before the step and again before the
+// Fence after it. PostgreSQL applies the lock timeout to each lock wait in turn, so a step that waits on several
+// locks one after the other, each for less than the cap, can still use the time of the batch, as a slow statement
+// can; the transaction timeout of Fence then ends it. With less than one millisecond, which PostgreSQL would take
+// as no lock timeout, the batch fails before it waits, and Run runs it again too.
+func (b *Backfill) lockWait(ctx context.Context, held *Held) (string, error) {
+	left := held.Left()
+	if deadline, ok := ctx.Deadline(); ok {
+		left = min(left, time.Until(deadline))
+	}
+	wait := min(b.lockTimeout, left/2).Milliseconds()
+	if wait < 1 {
+		return "", fmt.Errorf("backfill %s: the lease has too little time left for a lock wait of the batch", b.change)
+	}
+	return fmt.Sprintf("%dms", wait), nil
 }
 
 // checkpoint runs the fenced checkpoint statement with the token that Fence read from the lease row in tx, the
