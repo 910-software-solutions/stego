@@ -216,17 +216,25 @@ func TestCollationSteps(t *testing.T) {
 		// The plans are of the runtime role in a transaction of tenant-a, under row-level security (runtimePlan of
 		// prefix_steps_test.go).
 		for _, mode := range []string{"auto", "force_custom_plan", "force_generic_plan"} {
+			// The ordered pages take their order from the index, so their plans hold no full Sort; the search orders its
+			// few matching rows by the key, which an index of the tenant and the field cannot give, so it may sort them.
 			for _, c := range []struct {
 				name, statement string
 				args            []any
+				ordered         bool
 			}{
-				{"the search of title", boardSearch, []any{"b-7", 101}},
-				{"the first page in the order of title", boardOrdered, []any{101}},
-				{"the next page in the order of title", boardNext, []any{"b-500", "00000000-0000-0000-0000-000000000000", 101}},
+				{"the search of title", boardSearch, []any{"b-7", 101}, false},
+				{"the first page in the order of title", boardOrdered, []any{101}, true},
+				{"the next page in the order of title", boardNext, []any{"b-500", "00000000-0000-0000-0000-000000000000", 101}, true},
 			} {
 				plan := runtimePlan(t, db, "tenant-a", mode, c.statement, append([]any{"tenant-a"}, c.args...)...)
-				if !strings.Contains(plan, "boards_title_search") || strings.Contains(plan, "Seq Scan") || fullSort(plan) {
-					t.Errorf("%s (plan_cache_mode %s) on the runtime role's pool has the plan\n%s\nwant the C index boards_title_search, no Seq Scan and no full Sort", c.name, mode, plan)
+				if !strings.Contains(plan, "boards_title_search") || strings.Contains(plan, "Seq Scan") || (c.ordered && fullSort(plan)) {
+					t.Errorf("%s (plan_cache_mode %s) on the runtime role's pool has the plan\n%s\nwant the C index boards_title_search, no Seq Scan and, for a page in the order of title, no full Sort", c.name, mode, plan)
+				}
+				// EXPLAIN writes a key of the C collation that the index serves as its cast to text, such as
+				// ((tenant_id)::text = ...): the index condition holds the tenant column in the C collation.
+				if !strings.Contains(plan, "Index Cond: ((tenant_id)::text") && !strings.Contains(plan, "Index Cond: (((tenant_id)::text") {
+					t.Errorf("%s (plan_cache_mode %s) holds the tenant column of the C collation in no index condition:\n%s", c.name, mode, plan)
 				}
 			}
 		}
