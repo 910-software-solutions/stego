@@ -105,6 +105,9 @@ overrides:
   postgres-adapter:
     schema_generation: tables-v1
     writer_lease: "off"
+    # The release of the record made its text columns with the collation of the database, before postgres-adapter
+    # 7.1.0 gave them the C collation; a database of that release holds those tables (ST-SUP-RC01-OC56).
+    text_collation: database
 
 # description, of at most 1000 characters, has no search index from postgres-adapter 6.34.0, as a value can pass the
 # size of an index entry (decision ST-DECL-Q50); the release before built one, which this relax drops.

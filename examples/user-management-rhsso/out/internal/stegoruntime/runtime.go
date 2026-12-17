@@ -43,7 +43,7 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "578fbfdf7f15dcd6ac392b5e27482bce47e2477cca4f3cf218373ea9d93ef821"
+	DeclarationVersion = "a5df1ed958f536cbe7b9297f52e4f7914b48598e89ce7c00fb885c410ffcb093"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
 	// tenantClaim is the dotted path of the claim that names the caller's tenant.
