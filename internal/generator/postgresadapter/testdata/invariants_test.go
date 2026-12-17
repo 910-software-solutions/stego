@@ -12,6 +12,8 @@ import (
 
 	"example.com/tables-check/bookings"
 	tenancy "example.com/tables-check/bookingtenancy"
+	"example.com/tables-check/overlaps"
+	"example.com/tables-check/overlaptenancy"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,14 +25,41 @@ import (
 // PostgreSQL server of localtest: the migration of the service bookings, run as the owner role, and the writes of
 // the runtime role in a transaction of a tenant, as a generated command makes them.
 
-// invariantDatabase makes a new database with the roles of the tenancy component, runs the migration of bookings as
-// the owner role, grants the runtime role what the adapter declares, checks the schema manifest as the runtime role
-// reads it at startup, and gives the administrator's connection to the database.
+// storeService is one generated service of the module: its migration, its schema manifest, the role migration of its
+// tenancy and its roles, and the file of the grants of its runtime role.
+type storeService struct {
+	migrate        func(context.Context, *sql.Conn) error
+	manifest       manifest.Manifest
+	roles          string
+	owner, runtime string
+	access         string
+}
+
+// bookingService is the service bookings of the unique and sum_limit invariants (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19),
+// and overlapService the service overlaps of the no_overlap invariant (ST-SUP-RC01-OC18).
+var (
+	bookingService = storeService{migrate: func(ctx context.Context, conn *sql.Conn) error { return bookings.Migrate(ctx, conn) },
+		manifest: bookings.SchemaManifest, roles: tenancy.Roles, owner: tenancy.OwnerRole, runtime: tenancy.RuntimeRole, access: "access.json"}
+	overlapService = storeService{migrate: func(ctx context.Context, conn *sql.Conn) error { return overlaps.Migrate(ctx, conn) },
+		manifest: overlaps.SchemaManifest, roles: overlaptenancy.Roles, owner: overlaptenancy.OwnerRole, runtime: overlaptenancy.RuntimeRole,
+		access: "overlap_access.json"}
+)
+
+// invariantDatabase makes the database of bookings on the server of STEGO_TEST_POSTGRES_DSN, as serviceDatabase does.
 func invariantDatabase(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("STEGO_TEST_POSTGRES_DSN")
+	return serviceDatabase(t, "STEGO_TEST_POSTGRES_DSN", bookingService)
+}
+
+// serviceDatabase makes a new database on the server that the variable names, with the roles of the tenancy
+// component, runs the migration of the service as the owner role, grants the runtime role what the adapter declares,
+// checks the schema manifest as the runtime role reads it at startup, and gives the administrator's connection to the
+// database.
+func serviceDatabase(t *testing.T, variable string, service storeService) *sql.DB {
+	t.Helper()
+	dsn := os.Getenv(variable)
 	if dsn == "" {
-		t.Fatal("STEGO_TEST_POSTGRES_DSN names no PostgreSQL server")
+		t.Fatal(variable + " names no PostgreSQL server")
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -51,14 +80,14 @@ func invariantDatabase(t *testing.T) *sql.DB {
 		if _, err := admin.ExecContext(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
 			t.Logf("pgtest: cleanup failed: drop the database %s: %v", name, err)
 		}
-		for _, role := range []string{tenancy.RuntimeRole, tenancy.OwnerRole} {
+		for _, role := range []string{service.runtime, service.owner} {
 			if _, err := admin.Exec("DROP ROLE IF EXISTS " + pgx.Identifier{role}.Sanitize()); err != nil {
 				t.Logf("pgtest: cleanup failed: drop the role %s: %v", role, err)
 			}
 		}
 		admin.Close()
 	})
-	if _, err := db.Exec(tenancy.Roles); err != nil {
+	if _, err := db.Exec(service.roles); err != nil {
 		t.Fatalf("role migration: %v", err)
 	}
 	ctx := context.Background()
@@ -66,17 +95,17 @@ func invariantDatabase(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(ctx, "SET ROLE "+pgx.Identifier{tenancy.OwnerRole}.Sanitize()); err != nil {
+	if _, err := conn.ExecContext(ctx, "SET ROLE "+pgx.Identifier{service.owner}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	if err := bookings.Migrate(ctx, conn); err != nil {
+	if err := service.migrate(ctx, conn); err != nil {
 		t.Fatalf("migrate as the owner role: %v", err)
 	}
 	if _, err := conn.ExecContext(ctx, "RESET ROLE"); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
-	data, err := os.ReadFile("access.json")
+	data, err := os.ReadFile(service.access)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,25 +124,26 @@ func invariantDatabase(t *testing.T) *sql.DB {
 		if object.Kind == "sequence" {
 			kind = "SEQUENCE"
 		}
-		statement := "GRANT " + strings.Join(object.Privileges, ", ") + " ON " + kind + " " + pgx.Identifier{object.Schema, object.Name}.Sanitize() + " TO " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize()
+		statement := "GRANT " + strings.Join(object.Privileges, ", ") + " ON " + kind + " " + pgx.Identifier{object.Schema, object.Name}.Sanitize() + " TO " + pgx.Identifier{service.runtime}.Sanitize()
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if _, err := db.Exec("GRANT USAGE ON SCHEMA stego_schema TO " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize()); err != nil {
+	if _, err := db.Exec("GRANT USAGE ON SCHEMA stego_schema TO " + pgx.Identifier{service.runtime}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	// The runtime role reads the catalog, as the service runtime does at startup: the index and the trigger of the
-	// invariants are the manifest's, so the schema check holds.
-	if _, err := db.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'invariants-check'"); err != nil {
+	// The runtime role reads the catalog, as the service runtime does at startup: the index, the trigger and the
+	// exclusion constraint of the invariants are the manifest's, so the schema check holds.
+	if _, err := db.Exec("ALTER ROLE " + pgx.Identifier{service.runtime}.Sanitize() + " LOGIN PASSWORD 'invariants-check'"); err != nil {
 		t.Fatal(err)
 	}
 	runtime := own.Copy()
-	runtime.User, runtime.Password = tenancy.RuntimeRole, "invariants-check"
+	runtime.User, runtime.Password = service.runtime, "invariants-check"
 	reader := stdlib.OpenDB(*runtime)
 	defer reader.Close()
-	m := bookings.SchemaManifest
-	m.Owner = tenancy.OwnerRole
+	m := service.manifest
+	m.Owner = service.owner
+	m.Tables = append([]manifest.Table(nil), m.Tables...)
 	for i := range m.Tables {
 		if key := m.Tables[i].TenantKey; key != nil {
 			m.Tables[i].TenantKey = nil
@@ -186,6 +216,7 @@ const (
 	insertBooking    = `INSERT INTO public."bookings" ("id", "room_id", "status") VALUES ($1, $2, $3)`
 	insertBudget     = `INSERT INTO public."budgets" ("id", "name", "limit") VALUES ($1, 'budget', $2)`
 	insertAllocation = `INSERT INTO public."allocations" ("id", "budget_id", "amount") VALUES ($1, $2, $3)`
+	insertPeriod     = `INSERT INTO public."bookings" ("id", "room_id", "status", "starts_at", "ends_at") VALUES ($1, $2, 'active', $3, $4)`
 	// lockBudget is the statement of GetForUpdate of a fill on a budget: the SelectForUpdate of the runtime library,
 	// FOR NO KEY UPDATE (ST-SUP-RP10-LC23).
 	lockBudget = `SELECT "id" FROM public."budgets" WHERE "id" = $1 FOR NO KEY UPDATE`
@@ -520,6 +551,39 @@ func TestInvariants(t *testing.T) {
 		if _, err := tx.Exec(`UPDATE public."budgets" SET "name" = 'renamed' WHERE "id" = $1`, b); err != nil {
 			code, _ := stateOf(t, err)
 			t.Errorf("a new name of the budget at REPEATABLE READ is refused with %s", code)
+		}
+	})
+}
+
+func TestNoOverlap(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC18-T02 A no_overlap invariant refuses an overlapping range for one key", func(t *testing.T) {
+		db := serviceDatabase(t, "STEGO_TEST_POSTGRES16_DSN", overlapService)
+		var version int
+		if err := db.QueryRow("SELECT pg_catalog.current_setting('server_version_num')::integer").Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		if version/10000 != 16 {
+			t.Fatalf("the server is version %d, want PostgreSQL 16", version)
+		}
+		first, second := uuid.NewString(), uuid.NewString()
+		for _, room := range []string{first, second} {
+			if code, _ := writeRow(t, db, "tenant-a", insertRoom, room); code != "" {
+				t.Fatalf("a room is refused with %s", code)
+			}
+		}
+		at := func(hour, minute int) time.Time { return time.Date(2026, 12, 17, hour, minute, 0, 0, time.UTC) }
+		if code, _ := writeRow(t, db, "tenant-a", insertPeriod, uuid.NewString(), first, at(10, 0), at(11, 0)); code != "" {
+			t.Fatalf("the booking of room 1 from 10:00 to 11:00 is refused with %s", code)
+		}
+		if code, constraint := writeRow(t, db, "tenant-a", insertPeriod, uuid.NewString(), first, at(10, 30), at(11, 30)); code != "23P01" || constraint != "no_double_booking" {
+			t.Errorf("the overlapping booking of room 1 from 10:30 to 11:30: SQLSTATE %q on %q, want the exclusion violation 23P01 on no_double_booking", code, constraint)
+		}
+		// The range is half-open, so a booking that starts when the first ends does not overlap it.
+		if code, _ := writeRow(t, db, "tenant-a", insertPeriod, uuid.NewString(), first, at(11, 0), at(12, 0)); code != "" {
+			t.Errorf("the adjacent booking of room 1 from 11:00 to 12:00 is refused with %s", code)
+		}
+		if code, _ := writeRow(t, db, "tenant-a", insertPeriod, uuid.NewString(), second, at(10, 30), at(11, 30)); code != "" {
+			t.Errorf("the booking of room 2 from 10:30 to 11:30 is refused with %s", code)
 		}
 	})
 }

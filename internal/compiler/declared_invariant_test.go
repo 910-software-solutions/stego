@@ -38,18 +38,17 @@ func TestDeclaredInvariantRefused(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-STD-TXN-R17-T02 Generation takes unique and sum_limit with postgres-adapter, and refuses no_overlap and an invariant with no postgres-adapter", func(t *testing.T) {
+	t.Run("ST-STD-TXN-R17-T02 Generation takes unique, no_overlap and sum_limit with postgres-adapter, and refuses an invariant with no postgres-adapter", func(t *testing.T) {
 		unique := types.DeclaredInvariant{Name: "one_active", Kind: "unique", On: "Booking", By: []string{"room_id"}}
 		limit := types.DeclaredInvariant{Name: "within_budget", Kind: "sum_limit", On: "Allocation.amount", Parent: "Budget.limit"}
 		overlap := types.DeclaredInvariant{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"room_id"}, Range: "starts_at, ends_at"}
 		withAdapter := []string{"rest-api", "postgres-adapter"}
-		if err := unemittedInvariants([]types.DeclaredInvariant{unique, limit}, withAdapter); err != nil {
-			t.Errorf("postgres-adapter emits unique and sum_limit, and generation refused them: %v", err)
+		if err := unemittedInvariants([]types.DeclaredInvariant{unique, overlap, limit}, withAdapter); err != nil {
+			t.Errorf("postgres-adapter emits unique, no_overlap and sum_limit, and generation refused them: %v", err)
 		}
-		err := unemittedInvariants([]types.DeclaredInvariant{unique, overlap, limit}, withAdapter)
-		if err == nil || !strings.Contains(err.Error(), "no_double_booking (no_overlap on Booking)") || strings.Contains(err.Error(), "one_active") ||
-			strings.Contains(err.Error(), "within_budget") || !strings.Contains(err.Error(), "ST-STD-TXN-R17") {
-			t.Errorf("no_overlap with postgres-adapter gave %v; want the refusal of no_double_booking only", err)
+		err := unemittedInvariants([]types.DeclaredInvariant{overlap}, []string{"rest-api", "stub-store"})
+		if err == nil || !strings.Contains(err.Error(), "no_double_booking (no_overlap on Booking)") || !strings.Contains(err.Error(), "ST-STD-TXN-R17") {
+			t.Errorf("no_overlap with no postgres-adapter gave %v; want the refusal of no_double_booking", err)
 		}
 		err = unemittedInvariants([]types.DeclaredInvariant{unique, limit}, []string{"rest-api", "stub-store"})
 		if err == nil || !strings.Contains(err.Error(), "one_active (unique on Booking)") || !strings.Contains(err.Error(), "within_budget (sum_limit on Allocation.amount)") {

@@ -233,6 +233,13 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			fmt.Fprintf(&b, "{Name: %q, Kind: manifest.KindForeignKey, Definition: %q},\n", TenantKeyName(table.name, key),
 				"FOREIGN KEY ("+deparsedName(key)+") REFERENCES "+tenantList+"(tenant_id)")
 		}
+		// The exclusion constraint of each no_overlap, whose definition states the index that backs it
+		// (ST-SUP-RC01-OC18).
+		for _, invariant := range table.invariants {
+			if invariant.kind == invariantNoOverlap {
+				fmt.Fprintf(&b, "{Name: %q, Kind: manifest.KindExclusion, Definition: %q},\n", invariant.name, invariant.exclusionDefinition(table))
+			}
+		}
 		b.WriteString("},\nIndexes: []manifest.Index{\n")
 		fmt.Fprintf(&b, "{Name: %q, Columns: %#v},\n", primaryName(table.name), append(append([]string{}, table.lead...), keyColumn))
 		for _, columns := range table.unique {

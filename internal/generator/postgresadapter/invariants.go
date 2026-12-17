@@ -15,15 +15,18 @@ import (
 // The declared invariants of the store (ST-DECL-EN17, ST-STD-TXN-R17). From postgres-adapter 6.41.0 the adapter emits
 // a declared invariant of the kind unique as a partial unique index (ST-SUP-RC01-OC17) and one of the kind sum_limit
 // as a constraint trigger that locks the parent row (ST-SUP-RC01-OC19), each named by the invariant, in the migration
-// of the table of its entity and in the schema manifest, so the schema check of the service runtime takes them. It
-// refuses every other kind, naming the invariant and the slot the rule belongs in (ST-SUP-RC01-OC20): no_overlap
-// stays refused, because the schema check of the runtime library takes no exclusion index over the range of two
-// fields on a table with row-level security (decided in SUP-1 run 20; a follow-up of the runtime).
+// of the table of its entity and in the schema manifest, so the schema check of the service runtime takes them. From
+// postgres-adapter 7.1.0 it emits one of the kind no_overlap as an exclusion constraint EXCLUDE USING gist over the
+// key and the half-open range of its two time fields, with the btree_gist extension (ST-SUP-RC01-OC18), which the
+// schema check of the runtime library takes with the index that backs it from the runtime version of decision
+// ST-SUP-Q246 (a) on. It refuses every other kind, naming the invariant and the slot the rule belongs in
+// (ST-SUP-RC01-OC20).
 
 // Kinds of a declared invariant that the adapter emits.
 const (
-	invariantUnique   = "unique"
-	invariantSumLimit = "sum_limit"
+	invariantUnique    = "unique"
+	invariantSumLimit  = "sum_limit"
+	invariantNoOverlap = "no_overlap"
 )
 
 // invariantModel is one declared invariant as the table of its entity holds it: a partial unique index (unique) or
@@ -40,6 +43,9 @@ type invariantModel struct {
 	// that holds its limit; parentTable is the table of parent, on which a second constraint trigger runs the
 	// function when a row of it changes (security review of PR #75, M1).
 	field, parent, parentTable string
+	// starts and ends are the columns of the two time fields that bound the range of a no_overlap, which the
+	// exclusion constraint compares as the half-open range [starts, ends) after the columns of its key.
+	starts, ends string
 }
 
 // whereTermForm is one term of the where of a declared invariant, the form that checking holds it to
@@ -110,6 +116,19 @@ func (m invariantModel) sql(table tableModel) string {
 			statement += " WHERE " + m.where
 		}
 		return statement + ";\n"
+	case invariantNoOverlap:
+		// btree_gist gives the operator classes of = on the key columns in a gist index; the extension is trusted, so
+		// the owner role, which may create in the database, installs it into public, whose CREATE only the owner holds.
+		key := make([]string, 0, len(table.lead)+len(m.columns))
+		for _, column := range append(append([]string{}, table.lead...), m.columns...) {
+			key = append(key, sqlIdentifier(column)+" WITH =")
+		}
+		statement := fmt.Sprintf("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;\nALTER TABLE public.%s ADD CONSTRAINT %s EXCLUDE USING gist (%s, tstzrange(%s, %s, '[)') WITH &&)",
+			sqlIdentifier(table.name), sqlIdentifier(m.name), strings.Join(key, ", "), sqlIdentifier(m.starts), sqlIdentifier(m.ends))
+		if m.where != "" {
+			statement += " WHERE (" + m.where + ")"
+		}
+		return statement + ";\n"
 	case invariantSumLimit:
 		// The second trigger runs the function on a change of the parent row, so a limit is never lowered under the
 		// sum of its children (security review of PR #75, M1). The parent table comes before the table of the child,
@@ -121,6 +140,21 @@ func (m invariantModel) sql(table tableModel) string {
 			sqlIdentifier(m.name), sqlIdentifier(m.parentTable), sqlIdentifier(m.name))
 	}
 	return ""
+}
+
+// exclusionDefinition gives the exclusion constraint of a no_overlap as pg_get_constraintdef writes it with the search
+// path pg_catalog, pg_temp, which the schema manifest names (ST-SUP-RC01-OC18): the key columns of table with =, the
+// range with &&, and the predicate of the where.
+func (m invariantModel) exclusionDefinition(table tableModel) string {
+	key := make([]string, 0, len(table.lead)+len(m.columns))
+	for _, column := range append(append([]string{}, table.lead...), m.columns...) {
+		key = append(key, deparsedName(column)+" WITH =")
+	}
+	definition := fmt.Sprintf("EXCLUDE USING gist (%s, tstzrange(%s, %s, '[)'::text) WITH &&)", strings.Join(key, ", "), deparsedName(m.starts), deparsedName(m.ends))
+	if m.predicate != "" {
+		definition += " WHERE (" + m.predicate + ")"
+	}
+	return definition
 }
 
 // invariantField finds the field of entity that an invariant names: by its declared name, which is the column, or by
@@ -169,8 +203,8 @@ func invariantModels(ctx gen.Context, owned map[string]bool, key string) (map[st
 
 func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types.Entity, owned map[string]bool, key string) (invariantModel, string, error) {
 	model := invariantModel{name: invariant.Name, kind: invariant.Kind}
-	if invariant.Kind != invariantUnique && invariant.Kind != invariantSumLimit {
-		return model, "", fmt.Errorf("the kind %s has no emission in the store; postgres-adapter emits unique and sum_limit, so state the rule as a slot binding at before_create and before_update of the collection of %s (ST-SUP-RC01-OC20)",
+	if invariant.Kind != invariantUnique && invariant.Kind != invariantSumLimit && invariant.Kind != invariantNoOverlap {
+		return model, "", fmt.Errorf("the kind %s has no emission in the store; postgres-adapter emits unique, no_overlap and sum_limit, so state the rule as a slot binding at before_create and before_update of the collection of %s (ST-SUP-RC01-OC20)",
 			invariant.Kind, invariant.On)
 	}
 	entityName, onField, _ := strings.Cut(invariant.On, ".")
@@ -187,6 +221,9 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 			return f, fmt.Errorf("the field %s.%s is a secret, whose stored form is not its value", entity.Name, name)
 		}
 		return f, nil
+	}
+	if invariant.Kind == invariantNoOverlap {
+		return noOverlapModel(model, invariant, entity, onField, column)
 	}
 	if invariant.Kind == invariantUnique {
 		if onField != "" {
@@ -258,6 +295,67 @@ func invariantModelOf(invariant types.DeclaredInvariant, byName map[string]types
 	model.field, model.parent, model.parentTable = summed.Name, parent.Name, tableName(parent.Name)
 	model.function = sumLimitFunction(invariant.Name, tableName(entity.Name), tableName(parent.Name), summed.ColumnName(), ref.ColumnName(),
 		limit.ColumnName(), key, owned[entity.Name])
+	return model, entity.Name, nil
+}
+
+// noOverlapModel gives the model of a no_overlap on entity (ST-SUP-RC01-OC18): its key, the fields of by, each a
+// required text, enum, reference or integer field, whose = the gist operator classes of btree_gist give; its range,
+// two different required time fields, so a row with no bound never stands for an unbounded range; and its where, as
+// a unique invariant takes it. column finds a field of the entity by its name and refuses a secret.
+func noOverlapModel(model invariantModel, invariant types.DeclaredInvariant, entity types.Entity, onField string, column func(string) (types.Field, error)) (invariantModel, string, error) {
+	if onField != "" {
+		return model, "", fmt.Errorf("a no_overlap invariant is on an entity, not on %s; its key is by and its fields are range", invariant.On)
+	}
+	if invariant.Parent != "" {
+		return model, "", fmt.Errorf("a no_overlap takes no parent")
+	}
+	for _, name := range invariant.By {
+		f, err := column(name)
+		if err != nil {
+			return model, "", err
+		}
+		if slices.Contains(model.columns, f.ColumnName()) {
+			return model, "", fmt.Errorf("by names %s twice", name)
+		}
+		if f.Optional || f.Computed {
+			// = in an exclusion constraint does not compare rows with no value, so the invariant would not hold for them.
+			return model, "", fmt.Errorf("by names the field %s.%s, which may hold no value, and an exclusion constraint does not compare rows with no value; make %s required or leave it out of by",
+				entity.Name, name, name)
+		}
+		switch f.Type {
+		case types.FieldTypeString, types.FieldTypeEnum, types.FieldTypeRef, types.FieldTypeInt32, types.FieldTypeInt64:
+		default:
+			return model, "", fmt.Errorf("by names the %s field %s.%s; a no_overlap takes a text, enum, reference or integer field in by", f.Type, entity.Name, name)
+		}
+		model.columns = append(model.columns, f.ColumnName())
+	}
+	bounds := strings.Split(invariant.Range, ",")
+	if len(bounds) != 2 {
+		return model, "", fmt.Errorf("the range %q is not two fields, such as starts_at, ends_at", invariant.Range)
+	}
+	var columns [2]string
+	for i, bound := range bounds {
+		name := strings.TrimSpace(bound)
+		f, err := column(name)
+		if err != nil {
+			return model, "", err
+		}
+		if f.Type != types.FieldTypeTimestamp || f.Optional || f.Computed {
+			return model, "", fmt.Errorf("the range names %s.%s, and a bound of the range is a required timestamp field", entity.Name, name)
+		}
+		columns[i] = f.ColumnName()
+	}
+	if columns[0] == columns[1] {
+		return model, "", fmt.Errorf("the range %q names one field twice", invariant.Range)
+	}
+	model.starts, model.ends = columns[0], columns[1]
+	if invariant.Where != "" {
+		where, predicate, err := invariantWhere(invariant.Where, column)
+		if err != nil {
+			return model, "", err
+		}
+		model.where, model.predicate = where, predicate
+	}
 	return model, entity.Name, nil
 }
 

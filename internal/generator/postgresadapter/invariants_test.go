@@ -49,6 +49,41 @@ func invariantService(ns, tenancyNS string) gen.Context {
 	return ctx
 }
 
+// overlapEntities are the entities of the declared invariant of ST-SUP-RC01-OC18, owned by the tenant of a pooled
+// service: Room and the Booking of a room with its status and the two time fields that bound its period.
+func overlapEntities() []types.Entity {
+	return []types.Entity{
+		{Name: "Room", Fields: []types.Field{{Name: "name", Type: types.FieldTypeString}}},
+		{Name: "Booking", Fields: []types.Field{{Name: "room_id", Type: types.FieldTypeRef, To: "Room"},
+			{Name: "status", Type: types.FieldTypeEnum, Values: []string{"active", "cancelled"}},
+			{Name: "starts_at", Type: types.FieldTypeTimestamp}, {Name: "ends_at", Type: types.FieldTypeTimestamp}}},
+	}
+}
+
+// overlapRoomFloor gives the entities of ST-SUP-RC01-OC18 with an optional floor on Booking.
+func overlapRoomFloor() []types.Entity {
+	entities := overlapEntities()
+	entities[1].Fields = append(entities[1].Fields, types.Field{Name: "floor", Type: types.FieldTypeInt32, Optional: true})
+	return entities
+}
+
+// overlapOpenEnd gives the entities of ST-SUP-RC01-OC18 with an optional ends_at on Booking.
+func overlapOpenEnd() []types.Entity {
+	entities := overlapEntities()
+	entities[1].Fields[3].Optional = true
+	return entities
+}
+
+// overlapService is the pooled service of ST-SUP-RC01-OC18-T01 and T02 with the one declared invariant
+// no_double_booking: no_overlap on Booking by room_id with the range starts_at, ends_at, where status = 'active'.
+func overlapService(ns, tenancyNS string) gen.Context {
+	ctx := runtimeService(ns, tenancyNS, overlapEntities(), nil)
+	ctx.Invariants = []types.DeclaredInvariant{
+		{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"room_id"}, Range: "starts_at, ends_at", Where: "status = 'active'"},
+	}
+	return ctx
+}
+
 // invariantLines gives the lines of the migration body that name the invariant.
 func invariantLines(body, name string) []string {
 	var lines []string
@@ -78,6 +113,28 @@ func TestInvariantEmission(t *testing.T) {
 		manifest := generated(t, files, "bookings/schema_manifest.go")
 		if !strings.Contains(manifest, `{Name: "one_active_per_room", Columns: []string{"tenant_id", "room_id"}, Predicate: "(status = 'active'::text)"}`) {
 			t.Errorf("the schema manifest does not name the partial index with its predicate:\n%s", manifest)
+		}
+	})
+
+	t.Run("ST-SUP-RC01-OC18-T01 A no_overlap invariant renders an exclusion constraint with btree_gist", func(t *testing.T) {
+		files, _, err := new(postgresadapter.Generator).Generate(overlapService("overlaps", "overlaptenancy"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := generated(t, files, "overlaps/migrations/001_initial.sql")
+		extension := "CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;"
+		want := `ALTER TABLE public."bookings" ADD CONSTRAINT "no_double_booking" EXCLUDE USING gist ("tenant_id" WITH =, "room_id" WITH =, tstzrange("starts_at", "ends_at", '[)') WITH &&) WHERE ("status" = 'active');`
+		if lines := invariantLines(body, "no_double_booking"); len(lines) != 1 || lines[0] != want {
+			t.Errorf("the migration holds for no_double_booking:\n%s\nwant the one line\n%s", strings.Join(lines, "\n"), want)
+		}
+		at := strings.Index(body, extension)
+		if at < 0 || strings.Count(body, extension) != 1 || at > strings.Index(body, want) || strings.Count(body, "EXCLUDE USING gist") != 1 {
+			t.Errorf("the migration does not create btree_gist once before the one exclusion constraint:\n%s", body)
+		}
+		manifest := generated(t, files, "overlaps/schema_manifest.go")
+		definition := `EXCLUDE USING gist (tenant_id WITH =, room_id WITH =, tstzrange(starts_at, ends_at, '[)'::text) WITH &&) WHERE ((status = 'active'::text))`
+		if !strings.Contains(manifest, `{Name: "no_double_booking", Kind: manifest.KindExclusion, Definition: `+strconv.Quote(definition)+`}`) {
+			t.Errorf("the schema manifest does not name the exclusion constraint with its definition:\n%s", manifest)
 		}
 	})
 
@@ -178,6 +235,15 @@ func TestInvariantEmission(t *testing.T) {
 			// Security review of PR #75, L3.
 			{"an optional field in by", nil, types.DeclaredInvariant{Name: "one_per_floor", Kind: "unique", On: "Room", By: []string{"floor"}},
 				"by names the field Room.floor, which may hold no value"},
+			// A no_overlap compares a required key and a range of two required time fields (ST-SUP-RC01-OC18).
+			{"a no_overlap with an optional field in by", overlapRoomFloor(), types.DeclaredInvariant{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"floor"}, Range: "starts_at, ends_at"},
+				"by names the field Booking.floor, which may hold no value"},
+			{"a no_overlap with a bound that is no time field", overlapEntities(), types.DeclaredInvariant{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"room_id"}, Range: "starts_at, status"},
+				"the range names Booking.status, and a bound of the range is a required timestamp field"},
+			{"a no_overlap with an optional bound", overlapOpenEnd(), types.DeclaredInvariant{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"room_id"}, Range: "starts_at, ends_at"},
+				"the range names Booking.ends_at, and a bound of the range is a required timestamp field"},
+			{"a no_overlap with one bound twice", overlapEntities(), types.DeclaredInvariant{Name: "no_double_booking", Kind: "no_overlap", On: "Booking", By: []string{"room_id"}, Range: "starts_at, starts_at"},
+				`the range "starts_at, starts_at" names one field twice`},
 		} {
 			ctx := invariantService("bookings", "bookingtenancy")
 			if c.entities != nil {
@@ -198,7 +264,7 @@ func TestInvariantEmission(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC01-OC20-T01 An invariant kind with no emission is refused with the invariant and its slot named", func(t *testing.T) {
-		for _, kind := range []string{"max_count", "no_overlap"} {
+		for _, kind := range []string{"max_count"} {
 			ctx := invariantService("bookings", "bookingtenancy")
 			ctx.Invariants = []types.DeclaredInvariant{{Name: "at_most_three", Kind: kind, On: "Booking", By: []string{"room_id"}, Range: "starts_at, ends_at"}}
 			files, wiring, err := new(postgresadapter.Generator).Generate(ctx)
@@ -233,27 +299,35 @@ func invariantModule(t *testing.T) (map[string]bool, tableOutput) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	roles := map[string]any{"runtime_role": "invariants_" + suffix + "_runtime", "owner_role": "invariants_" + suffix + "_owner"}
-	ctx := invariantService("bookings", "bookingtenancy")
-	ctx.ModuleName = tablesModule
-	ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: roles}
-	files, wiring, err := new(postgresadapter.Generator).Generate(ctx)
-	if err != nil {
-		t.Fatal(err)
+	// The service of the unique and sum_limit invariants, and the service of the no_overlap of ST-SUP-RC01-OC18, each
+	// with its tenancy and the grants of its runtime role.
+	for _, service := range []struct {
+		ctx    gen.Context
+		access string
+	}{{invariantService("bookings", "bookingtenancy"), "check/access.json"}, {overlapService("overlaps", "overlaptenancy"), "check/overlap_access.json"}} {
+		ctx := service.ctx
+		ctx.ModuleName = tablesModule
+		ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: roles}
+		files, wiring, err := new(postgresadapter.Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(files)
+		own := ctx
+		own.OutputNamespace = own.PeerNamespaces[gen.TenancyComponent]
+		own.ComponentConfig = roles
+		security, _, err := new(tenancy.Generator).Generate(own)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(security)
+		access, err := json.Marshal(wiring.DatabaseAccess)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write([]gen.File{{Path: service.access, Content: access}})
 	}
-	write(files)
-	own := ctx
-	own.OutputNamespace = own.PeerNamespaces[gen.TenancyComponent]
-	own.ComponentConfig = roles
-	security, _, err := new(tenancy.Generator).Generate(own)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(security)
-	access, err := json.Marshal(wiring.DatabaseAccess)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write([]gen.File{{Path: "check/access.json", Content: access}, {Path: "check/invariants_test.go", Content: invariantsTests}})
+	write([]gen.File{{Path: "check/invariants_test.go", Content: invariantsTests}})
 	runtimeDir, err := filepath.Abs(filepath.Join("..", "..", "..", "registry", "runtime"))
 	if err != nil {
 		t.Fatal(err)
@@ -269,7 +343,9 @@ func invariantModule(t *testing.T) (map[string]bool, tableOutput) {
 	}
 	localtest.CheckSums(t, project)
 	run := exec.Command("go", "test", "-json", "-mod=readonly", "-count=1", "-timeout=300s", "./check")
-	run.Dir, run.Env = project, localtest.GoEnv(localtest.PostgresEnv(t)...)
+	// ST-SUP-RC01-OC18-T02 runs on PostgreSQL 16, the oldest version that the provisioning lifecycle takes, from the
+	// servers of the version tests.
+	run.Dir, run.Env = project, localtest.GoEnv(append(localtest.PostgresEnv(t), localtest.PostgresVersionsEnv(t)...)...)
 	output, _ := run.CombinedOutput()
 	return checkOutput(output)
 }
@@ -301,5 +377,8 @@ func TestInvariants(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC01-OC19-T07 A sum_limit refuses a write outside READ COMMITTED with a serialization failure", func(t *testing.T) {
 		onPostgres(t, "ST-SUP-RC01-OC19-T07")
+	})
+	t.Run("ST-SUP-RC01-OC18-T02 A no_overlap invariant refuses an overlapping range for one key", func(t *testing.T) {
+		passedIn(t, passed, log, "TestNoOverlap", "ST-SUP-RC01-OC18-T02")
 	})
 }

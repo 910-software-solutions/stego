@@ -1731,9 +1731,23 @@ as items of `invariants`:
   serialization failure (SQLSTATE 40001), which the runtime retries as a
   conflict.
 
-The kind `no_overlap` is accepted by checking and refused by generation until
-a generator emits it (decision ST-SUP-Q246): state the rule as a slot binding
-at `before_create` and `before_update` for now. An invariant over an entity
+From postgres-adapter 7.1.0 a third kind is emitted, such as
+`{ name: no_double_booking, kind: no_overlap, on: Booking, by: [room_id], range: 'starts_at, ends_at', where: status = 'active' }`:
+
+- `no_overlap` is an exclusion constraint `EXCLUDE USING gist` of the tenant
+  and the `by` fields with `=` and the half-open range `[starts, ends)` of the
+  two `range` fields with `&&`, partial on `where` as `unique` is. The
+  migration creates the extension `btree_gist` in `public` first; the owner
+  role may create it, because the extension is trusted. Two rows of one key
+  whose ranges overlap are refused; a range that starts where another ends is
+  not an overlap. Each `by` field is a required text, enum, reference or
+  integer field, and each `range` field a required `timestamp` field, so a row
+  never stands for an unbounded range. The schema check of the runtime library
+  takes the constraint and the index that backs it (decision ST-SUP-Q246 (a)).
+  A write that breaks it fails with SQLSTATE 23P01, which a command answers as
+  500 `internal` for now.
+
+An invariant over an entity
 that a schema change of the declaration changes is refused too: declare it in
 a release with no change of that entity. The name of an invariant is no
 column, CHECK or foreign key name of a table it is on. Add an invariant to an entity that a

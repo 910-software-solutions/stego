@@ -420,12 +420,11 @@ func declaredDestinations(svcDecl *types.ServiceDeclaration, componentNames []st
 
 // unemittedInvariants refuses, for generation, each declared invariant (ST-DECL-EN17) that no selected generator
 // emits as the constraint of the store that ST-STD-TXN-R17 names, so a generation that went on would give a service
-// that does not enforce a rule that checking accepted. From postgres-adapter 6.41.0 the adapter emits unique as a
-// partial unique index (ST-SUP-RC01-OC17) and sum_limit as a constraint trigger (ST-SUP-RC01-OC19); no_overlap is
-// not emitted yet, because the schema check of the runtime library takes no exclusion index over a range of two
-// fields on a table with row-level security, so it is refused, and so is every invariant of a service whose
-// components hold no postgres-adapter. The error names each invariant, its kind and its entity, and no file is
-// written.
+// that does not enforce a rule that checking accepted. postgres-adapter emits unique as a partial unique index
+// (ST-SUP-RC01-OC17) and sum_limit as a constraint trigger (ST-SUP-RC01-OC19) from 6.41.0, and no_overlap as an
+// exclusion constraint (ST-SUP-RC01-OC18) from 7.1.0, whose schema manifest the runtime library takes from the version
+// of decision ST-SUP-Q246 (a) on; every invariant of a service whose components hold no postgres-adapter is refused.
+// The error names each invariant, its kind and its entity, and no file is written.
 // postgresAdapter is the component that emits the declared invariants of the kinds it knows.
 const postgresAdapter = "postgres-adapter"
 
@@ -433,7 +432,7 @@ func unemittedInvariants(invariants []types.DeclaredInvariant, components []stri
 	stored := slices.Contains(components, postgresAdapter)
 	var names []string
 	for _, invariant := range invariants {
-		if stored && (invariant.Kind == "unique" || invariant.Kind == "sum_limit") {
+		if stored && (invariant.Kind == "unique" || invariant.Kind == "sum_limit" || invariant.Kind == "no_overlap") {
 			continue
 		}
 		names = append(names, fmt.Sprintf("%s (%s on %s)", invariant.Name, invariant.Kind, invariant.On))
@@ -441,7 +440,7 @@ func unemittedInvariants(invariants []types.DeclaredInvariant, components []stri
 	if len(names) == 0 {
 		return nil
 	}
-	return fmt.Errorf("no generator of this service emits %s as a constraint of the store, so the service would not enforce it; postgres-adapter emits the kinds unique and sum_limit, and no_overlap stays a slot binding until a generator emits it (ST-STD-TXN-R17)",
+	return fmt.Errorf("no generator of this service emits %s as a constraint of the store, so the service would not enforce it; postgres-adapter emits the kinds unique, no_overlap and sum_limit, so select postgres-adapter or state the rule as a slot binding (ST-STD-TXN-R17)",
 		strings.Join(names, ", "))
 }
 

@@ -532,7 +532,7 @@ func checkNamesApart(models []tableModel) error {
 			}
 		}
 		for _, invariant := range table.invariants {
-			if invariant.kind == invariantUnique {
+			if invariant.kind == invariantUnique || invariant.kind == invariantNoOverlap {
 				if err := claim(relations, invariant.name, "the index of the declared invariant "+invariant.name); err != nil {
 					return err
 				}
@@ -883,7 +883,7 @@ func indexSQL(table tableModel) string {
 	for _, columns := range table.unique {
 		out.WriteString(uniqueIndexSQL(table, columns))
 	}
-	// The declared invariants on the entity of the table (ST-SUP-RC01-OC17, ST-SUP-RC01-OC19).
+	// The declared invariants on the entity of the table (ST-SUP-RC01-OC17, ST-SUP-RC01-OC18, ST-SUP-RC01-OC19).
 	for _, invariant := range table.invariants {
 		out.WriteString(invariant.sql(table))
 	}
