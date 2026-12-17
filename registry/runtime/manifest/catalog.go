@@ -116,7 +116,8 @@ var catalogParts = []catalogPart{
     FROM pg_catalog.pg_sequence s
     WHERE s.seqrelid = pg_catalog.pg_get_serial_sequence((a.attrelid::pg_catalog.oid)::pg_catalog.regclass::text, a.attname::text)::pg_catalog.regclass) q ON true
   WHERE a.attrelid IN (SELECT oid FROM t) AND a.attnum > 0 AND NOT a.attisdropped AND a.attidentity <> ''`},
-	{kind: rowConstraint, rel: "c.conrelid", columns: []string{"c.conname", "c.contype::text", "pg_catalog.pg_get_constraintdef(c.oid)", "c.convalidated"},
+	{kind: rowConstraint, rel: "c.conrelid", columns: []string{"c.conname", "c.contype::text", "pg_catalog.pg_get_constraintdef(c.oid)", "c.convalidated",
+		"COALESCE((SELECT ic.relname FROM pg_catalog.pg_class ic WHERE ic.oid = c.conindid), '')"},
 		from: `FROM pg_catalog.pg_constraint c WHERE c.conrelid IN (SELECT oid FROM t)`},
 	{kind: rowReferring, rel: "c.confrelid", order: "rn.nspname || '.' || r.relname || '.' || c.conname",
 		columns: []string{"rn.nspname || '.' || r.relname || '.' || c.conname"},

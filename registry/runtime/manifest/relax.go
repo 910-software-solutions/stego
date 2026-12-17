@@ -299,4 +299,6 @@ func sameLiteral(ctx context.Context, tx *sql.Tx, expr, want, typ string) (bool,
 type constraintRow struct {
 	kind, definition string
 	validated        bool
+	// index is the name of the index that backs the constraint (pg_constraint.conindid), or empty for none.
+	index string
 }

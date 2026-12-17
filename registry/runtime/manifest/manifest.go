@@ -69,7 +69,7 @@ type Table struct {
 	Partitioned bool
 	// Columns are the columns that the code reads or writes, each with its type and its NOT NULL.
 	Columns []Column
-	// Constraints are the primary key, check and foreign key constraints of the table, by name.
+	// Constraints are the primary key, check, foreign key and exclusion constraints of the table, by name.
 	Constraints []Constraint
 	// Indexes are the unique indexes that the table has: the primary key and each unique and upsert key; and each
 	// lookup index with an expression or a predicate that the table has.
@@ -195,8 +195,12 @@ const (
 	KindCheck      = "c"
 	KindForeignKey = "f"
 	KindUnique     = "u"
-	// kindExclusion is the kind of an exclusion constraint, which no manifest names.
-	kindExclusion = "x"
+	// KindExclusion is the kind of an exclusion constraint, such as the EXCLUDE USING gist of a declared invariant of
+	// the kind no_overlap (ST-SUP-RC01-OC18). Its definition as pg_get_constraintdef gives it holds the access method,
+	// each key column or expression with its operator, and the predicate, so it states the index that backs it whole:
+	// on a table with row-level security, Check takes that index, which has an expression or a predicate, as the
+	// manifest's when the manifest names the constraint (decision ST-SUP-Q246 (a)).
+	KindExclusion = "x"
 )
 
 // Constraint is one constraint of a table, by name: its kind and its definition as pg_get_constraintdef gives it
@@ -420,7 +424,7 @@ func (m Manifest) Validate() error {
 			if err := named("constraint", c.Name); err != nil {
 				return err
 			}
-			if !slices.Contains([]string{KindPrimaryKey, KindCheck, KindForeignKey, KindUnique}, c.Kind) {
+			if !slices.Contains([]string{KindPrimaryKey, KindCheck, KindForeignKey, KindUnique, KindExclusion}, c.Kind) {
 				return fmt.Errorf("manifest: table %s: the constraint %s has the unknown kind %q", id, c.Name, c.Kind)
 			}
 			if c.Definition == "" {
@@ -1591,7 +1595,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 	type constraint = constraintRow
 	constraints := map[string]constraint{}
 	for _, r := range cat.of(rowConstraint, oid) {
-		constraints[r.text(0)] = constraint{kind: r.text(1), definition: r.text(2), validated: r.flag(3)}
+		constraints[r.text(0)] = constraint{kind: r.text(1), definition: r.text(2), validated: r.flag(3), index: r.text(4)}
 	}
 	// completes are the CHECKs that the manifest does not name and that are not the CHECK of a later add step, by
 	// name with their definitions; each is a fault unless it is the completeness CHECK of the accepted sync trigger.
@@ -1606,7 +1610,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		}
 		var extra []string
 		for n, c := range constraints {
-			if !namedConstraints[n] && (c.kind == KindForeignKey || c.kind == KindCheck || c.kind == kindExclusion) {
+			if !namedConstraints[n] && (c.kind == KindForeignKey || c.kind == KindCheck || c.kind == KindExclusion) {
 				extra = append(extra, n)
 			}
 		}
@@ -1619,7 +1623,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 			}
 			// On the table of a declared entity, the foreign key and the CHECK of a later add step are accepted in
 			// their exact forms (ST-SUP-RP15-LC03, ST-SUP-RP15-LC01).
-			if t.Entity && plainTable && kind != kindExclusion {
+			if t.Entity && plainTable && kind != KindExclusion {
 				accept := acceptForeignKey
 				if kind == KindCheck {
 					accept = func(ctx context.Context, tx *sql.Tx, t Table, rel uint32, n string, _ *stepState, columns map[string]tableColumn) (bool, error) {
@@ -1733,6 +1737,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		for _, want := range t.Indexes {
 			namedIndexes[want.Name] = true
 		}
+		exclusions := exclusionIndexes(t, constraints)
 		var primary []string
 		for _, i := range indexes {
 			if i.primary {
@@ -1743,6 +1748,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		for n, i := range indexes {
 			switch {
 			case namedIndexes[n]:
+			case exclusions[n] && i.valid && i.ready:
 			case i.expressions || i.predicate != "":
 				extra = append(extra, n)
 			case i.unique:
@@ -1951,6 +1957,21 @@ type catalogTrigger struct {
 
 // readTriggers gives the triggers of a table or a partition that are not internal, by name, with their functions,
 // from its rows of readCatalog (rowTrigger); ownerSame tells that the function belongs to the owner of the table.
+// exclusionIndexes gives the names of the indexes that back the exclusion constraints of the table that the manifest
+// names in Constraints, each with the kind and the definition of the manifest: the definition states the index whole,
+// so Check takes such an index, which has an expression or a predicate, as the manifest's (ST-SUP-RC01-OC18, decision
+// ST-SUP-Q246 (a)). A constraint of another definition is a fault of its own, and its index is not taken.
+func exclusionIndexes(t Table, constraints map[string]constraintRow) map[string]bool {
+	indexes := map[string]bool{}
+	for _, want := range t.Constraints {
+		got, ok := constraints[want.Name]
+		if want.Kind == KindExclusion && ok && got.kind == KindExclusion && got.definition == want.Definition && got.index != "" {
+			indexes[got.index] = true
+		}
+	}
+	return indexes
+}
+
 func readTriggers(rows []catalogRow) map[string]catalogTrigger {
 	triggers := map[string]catalogTrigger{}
 	for _, r := range rows {

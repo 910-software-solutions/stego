@@ -1199,7 +1199,8 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 
 	type constraint = constraintRow
 	constraints := map[string]constraint{}
-	rows, err = tx.QueryContext(ctx, `SELECT c.conname, c.contype::text, pg_catalog.pg_get_constraintdef(c.oid), c.convalidated
+	rows, err = tx.QueryContext(ctx, `SELECT c.conname, c.contype::text, pg_catalog.pg_get_constraintdef(c.oid), c.convalidated,
+    COALESCE((SELECT ic.relname FROM pg_catalog.pg_class ic WHERE ic.oid = c.conindid), '')
   FROM pg_catalog.pg_constraint c WHERE c.conrelid = $1`, oid)
 	if err != nil {
 		return nil, err
@@ -1207,7 +1208,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 	for rows.Next() {
 		var n string
 		var c constraint
-		if err := rows.Scan(&n, &c.kind, &c.definition, &c.validated); err != nil {
+		if err := rows.Scan(&n, &c.kind, &c.definition, &c.validated, &c.index); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1229,7 +1230,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		}
 		var extra []string
 		for n, c := range constraints {
-			if !namedConstraints[n] && (c.kind == KindForeignKey || c.kind == KindCheck || c.kind == kindExclusion) {
+			if !namedConstraints[n] && (c.kind == KindForeignKey || c.kind == KindCheck || c.kind == KindExclusion) {
 				extra = append(extra, n)
 			}
 		}
@@ -1242,7 +1243,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 			}
 			// On the table of a declared entity, the foreign key and the CHECK of a later add step are accepted in
 			// their exact forms (ST-SUP-RP15-LC03, ST-SUP-RP15-LC01).
-			if t.Entity && plainTable && kind != kindExclusion {
+			if t.Entity && plainTable && kind != KindExclusion {
 				accept := acceptForeignKey
 				if kind == KindCheck {
 					accept = func(ctx context.Context, tx *sql.Tx, t Table, rel uint32, n string, _ *stepState, columns map[string]tableColumn) (bool, error) {
@@ -1405,6 +1406,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		for _, want := range t.Indexes {
 			namedIndexes[want.Name] = true
 		}
+		exclusions := exclusionIndexes(t, constraints)
 		var primary []string
 		for _, i := range indexes {
 			if i.primary {
@@ -1415,6 +1417,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		for n, i := range indexes {
 			switch {
 			case namedIndexes[n]:
+			case exclusions[n] && i.valid && i.ready:
 			case i.expressions || i.predicate != "":
 				extra = append(extra, n)
 			case i.unique:

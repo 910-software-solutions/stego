@@ -1079,6 +1079,58 @@ func TestUnnamedCode(t *testing.T) {
 	})
 }
 
+// excludePages is an exclusion constraint of books in the form of a declared invariant of the kind no_overlap
+// (ST-SUP-RC01-OC18): the tenant column with =, a range expression with && and a predicate, so its index has an
+// expression and a predicate. pagesExclusion is its definition as pg_get_constraintdef gives it.
+const (
+	excludePages   = "ALTER TABLE public.books ADD CONSTRAINT books_pages_excl EXCLUDE USING gist (tenant_id WITH =, int4range(pages, pages + 1) WITH &&) WHERE (note IS NULL);\n"
+	pagesExclusion = "EXCLUDE USING gist (tenant_id WITH =, int4range(pages, (pages + 1)) WITH &&) WHERE ((note IS NULL))"
+)
+
+func TestNamedExclusion(t *testing.T) {
+	t.Run("ST-SUP-RP15-LC01-T24 Check takes an exclusion constraint that the manifest names, with the index that backs it, and refuses any other", func(t *testing.T) {
+		with := func(kind, definition string) Manifest {
+			m := want()
+			m.Tables[1].Constraints = append(m.Tables[1].Constraints, Constraint{Name: "books_pages_excl", Kind: kind, Definition: definition})
+			return m
+		}
+		// btree_gist gives the operator class of = on text in a gist index, as the migration of a no_overlap makes it.
+		const extension = "CREATE EXTENSION IF NOT EXISTS btree_gist;\n"
+		// pagesExclusion is the text that PostgreSQL gives for the constraint, with the search path of the catalog reads.
+		admin, _ := database(t)
+		if _, err := admin.Exec(extension + excludePages); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := admin.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var got string
+		if _, err := tx.Exec("SET LOCAL search_path = pg_catalog, pg_temp"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'books_pages_excl'").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != pagesExclusion {
+			t.Fatalf("PostgreSQL gives the definition %q, want %q", got, pagesExclusion)
+		}
+		stepCase(t, "the exclusion constraint of the manifest", extension+excludePages, with(KindExclusion, pagesExclusion), false)
+		stepCase(t, "an exclusion constraint that the manifest does not name", extension+excludePages, want(), true)
+		stepCase(t, "an exclusion constraint of another definition", extension+excludePages,
+			with(KindExclusion, strings.Replace(pagesExclusion, "(note IS NULL)", "(note IS NOT NULL)", 1)), true)
+		stepCase(t, "the exclusion constraint of the manifest under another kind", extension+excludePages, with(KindCheck, pagesExclusion), true)
+		stepCase(t, "a missing exclusion constraint", "", with(KindExclusion, pagesExclusion), true)
+		// The constraint names its own index only: another index with an expression or a predicate stays refused.
+		stepCase(t, "the exclusion constraint of the manifest and an unnamed partial index", extension+excludePages+hostileFunctions+
+			"CREATE INDEX books_y ON public.books (title) WHERE public.evil(title);\n", with(KindExclusion, pagesExclusion), true)
+		if err := with(KindExclusion, pagesExclusion).Validate(); err != nil {
+			t.Errorf("Validate refuses a manifest with an exclusion constraint: %v", err)
+		}
+	})
+}
+
 func TestBlocking(t *testing.T) {
 	t.Run("ST-SUP-RP15-LC05-T01 Check names the missing tables and columns as blocking, and no droppable column and no other fault", func(t *testing.T) {
 		ctx := context.Background()
