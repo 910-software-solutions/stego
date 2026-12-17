@@ -959,7 +959,8 @@ func (e *env) explainFailure(t *testing.T, from int, values map[string]string) {
 		if !t.Failed() {
 			return
 		}
-		logged := e.logs.String()[from:]
+		all := e.logs.String()
+		logged := all[min(from, len(all)):]
 		var lines []string
 		for _, line := range strings.Split(logged, "\n") {
 			if strings.Contains(line, `"level":"ERROR"`) || strings.Contains(line, `"level":"WARN"`) {
