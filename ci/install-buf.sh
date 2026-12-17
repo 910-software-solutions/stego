@@ -6,6 +6,11 @@
 #
 # A buf already at <folder>/buf with the pinned sha256 is kept. Else the asset is downloaded from Buf's GitHub
 # release, checked against the pinned sha256, and only then moved into place.
+#
+# One network fault must not fail a CI run (Proof run 49887781004: a 504 from GitHub, curl exit 22 in three parts). So
+# curl tries the download up to five times, on any error (--retry-all-errors: also an HTTP error such as a 504), with
+# 3 seconds between tries, and each try has its own limits: 20 seconds to connect and 180 seconds in all. A retry
+# starts the file again from the start. The sha256 check below is the same for any try: it reads the final file.
 set -eu
 
 folder="${1:?usage: sh ci/install-buf.sh <folder>}"
@@ -35,7 +40,8 @@ if [ -f "$folder/buf" ] && [ "$(sha256 "$folder/buf")" = "$sum" ]; then
 fi
 download="$(mktemp "$folder/.buf.XXXXXX")"
 trap 'rm -f "$download"' EXIT
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "$download" \
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+	--retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 180 --output "$download" \
 	"https://github.com/bufbuild/buf/releases/download/v$version/buf-$platform"
 got="$(sha256 "$download")"
 if [ "$got" != "$sum" ]; then

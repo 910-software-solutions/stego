@@ -87,7 +87,9 @@ jobs:
         part: [stego-build, stego-scaffold, stego-fill, stego, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime, compiler-builds]
     services:
       postgres:
-        image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
+        # postgres:18.6-alpine from mirror.gcr.io, Docker Hub's image by the same digest (see the step that takes
+        # Docker Hub images from mirror.gcr.io).
+        image: mirror.gcr.io/library/postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2
         env:
           POSTGRES_PASSWORD: stego_test
           POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
@@ -146,6 +148,53 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('stego/go.sum', 'stego/internal/assure/go.sum', 'stego/cmd/assure/go.sum') }}-
             go-${{ runner.os }}-${{ matrix.part }}-
+      # Docker Hub can refuse GitHub's machines for a time (from about 18:20Z on 16 Dec 2026 it answered "authentication
+      # required - incorrect username or password" to every pull). The tests start containers of Docker Hub images,
+      # each pinned by digest, with docker or podman. This step makes both take Docker Hub images from mirror.gcr.io,
+      # Google's public mirror of Docker Hub, and from Docker Hub only when the mirror lacks one: dockerd gets
+      # registry-mirrors and reloads its settings on SIGHUP (systemctl reload, not a restart, so the job's service
+      # container keeps running), and podman gets a mirror of docker.io in registries.conf.d. A pull by digest checks
+      # the content against the digest, so a mirror can give only the pinned image. The job's service image names the
+      # mirror itself, because GitHub starts it before any step.
+      - name: Take Docker Hub images from mirror.gcr.io
+        timeout-minutes: 2
+        run: |
+          daemon=/etc/docker/daemon.json
+          settings='{}'
+          if sudo test -s "$daemon"; then settings="$(sudo cat "$daemon")"; fi
+          jq '."registry-mirrors" = ((."registry-mirrors" // []) + ["https://mirror.gcr.io"] | unique)' <<< "$settings" | sudo tee "$daemon" > /dev/null
+          sudo systemctl reload docker
+          for try in $(seq 30); do
+            docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q 'mirror.gcr.io' && break
+            sleep 1
+          done
+          docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q 'mirror.gcr.io' || { echo "::error::dockerd did not take the mirror"; exit 1; }
+          sudo mkdir -p /etc/containers/registries.conf.d
+          printf '[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n\n[[registry.mirror]]\nlocation = "mirror.gcr.io"\n' |
+            sudo tee /etc/containers/registries.conf.d/50-docker-hub-mirror.conf > /dev/null
+          podman info --format '{{json .Registries}}' | grep -q 'mirror.gcr.io' || { echo "::error::podman did not take the mirror"; exit 1; }
+      # One network fault in a module download must not fail a part (Proof run 49869461294: an INTERNAL_ERROR from
+      # the Go proxy for golang.org/x/net made the compiler part's go test fail to build, so none of its tests ran).
+      # So this step fills the module cache before any test, and retries only the download: go mod download in each
+      # module that a part's go list and go test use (the root module, internal/assure, cmd/assure and the runtime
+      # library, registry/runtime), up to four tries per module, 10, 20 and 30 seconds apart. It runs no test, and no
+      # test step retries. The go command checks each module against go.sum when it downloads it, as a go test that
+      # downloads it would. A run on main still restores no cache: it downloads every module here, in the same run.
+      - name: Download the Go modules of the parts
+        timeout-minutes: 10
+        run: |
+          for module in . internal/assure cmd/assure registry/runtime; do
+            try=1
+            until (cd "$module" && go mod download); do
+              if [ "$try" -ge 4 ]; then
+                echo "::error::go mod download failed $try times in $module"
+                exit 1
+              fi
+              echo "::warning::go mod download failed in $module (try $try of 4); next try in $((try * 10)) seconds"
+              sleep "$((try * 10))"
+              try=$((try + 1))
+            done
+          done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.18.1'
@@ -177,8 +226,9 @@ jobs:
       - name: Prepare the pinned official SDK for the build tests
         run: python3 -B scripts/prepare-compiler-toolchain.py --download --output "$RUNNER_TEMP/pinned-sdk"
       # The slot contract tests (TestSlotContractChanges, ST-SUP-INV14 and ST-SUP-UC08-R02) run stego with the pinned
-      # Buf of internal/registry/buf.pin and fail without it. ci/install-buf.sh fetches it from Buf's release and checks
-      # its sha256, as the setup step of sdlc.yaml and the CI image do; it goes on PATH for the parts' Go suites.
+      # Buf of internal/registry/buf.pin and fail without it. ci/install-buf.sh fetches it from Buf's release, with
+      # curl's retries, and checks its sha256, as the setup step of sdlc.yaml and the CI image do; it goes on PATH for
+      # the parts' Go suites.
       - name: Install the pinned Buf for the slot contract tests
         run: |
           sh ci/install-buf.sh "$RUNNER_TEMP/buf"
