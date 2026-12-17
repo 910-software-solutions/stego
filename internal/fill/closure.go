@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -442,7 +443,11 @@ func GoTestSetup(check compiler.FillCheck) ([]string, []string, func(), error) {
 		}
 	}
 	modFile := filepath.Join(stage, "go.mod")
-	if _, stderr, err := runList(check.ProjectDir, modFile, "mod", runtimeProxy, overlay, []string{"./fills/..."}); err != nil {
+	complete := func() (string, error) {
+		_, stderr, err := runList(check.ProjectDir, modFile, "mod", runtimeProxy, overlay, []string{"./fills/..."})
+		return stderr, err
+	}
+	if stderr, err, _ := retryTransport(stage, complete, os.Stderr, time.Sleep); err != nil {
 		remove()
 		return nil, nil, nil, fmt.Errorf("completing the module files of the fills: %w: %s", err, strings.TrimSpace(stderr))
 	}
@@ -1095,4 +1100,76 @@ func inModules(path string, modules []string) bool {
 		}
 	}
 	return false
+}
+
+// listTries is the most runs of the go list that completes the module files of the fills (GoTestSetup), and listWait
+// the wait before the second run; each further run waits one listWait more.
+const (
+	listTries = 4
+	listWait  = 2 * time.Second
+)
+
+// The standard error of a go list that failed tells a transport fault of proxy.golang.org or sum.golang.org (an HTTP/2
+// stream error, a connection reset, a timeout, an HTTP 5xx, each on a line that names the https URL that the go command
+// read) from an answer: a checksum mismatch (SECURITY ERROR), a 404 or a 410. An answer always wins, also beside a
+// transport fault. Any other error, such as a parse error of go.mod or a package of the service that is not there, is
+// no transport fault. A go command that only could not read the sum database prints "verifying module:" or "verifying
+// go.mod:" too, before the read that failed (batch-1122); "verifying" alone tells nothing. The module sources
+// (moduleSources) do not change: GOSUMDB stays on, and each run checks each module again. The test support of
+// Building (proxytest) and Supplying (localtest) keeps the same rule for its go mod download: neither may import
+// Extending, nor Extending them (ST-STD-CODE-R03).
+var (
+	transportFault = regexp.MustCompile(`https://.*(stream error|connection reset|i/o timeout|TLS handshake timeout|Client\.Timeout exceeded|timeout awaiting response headers|connection timed out|: (5[0-9][0-9]) [A-Z][a-z])`)
+	listAnswer     = regexp.MustCompile(`SECURITY ERROR|checksum mismatch|: (404|410) `)
+)
+
+// retryTransport runs list, the go list that completes the module files go.mod and go.sum in the folder stage, and runs
+// it again, up to listTries runs with a short wait (sleep) before each, while it fails only by a transport fault: its
+// standard error matches transportFault and not listAnswer. Before each run after the first, it puts back go.mod and
+// go.sum as they were before the first run (no go.sum when there was none), so a run that stopped half-way leaves
+// nothing behind. It writes one line to notice for each run again, with the cause, and gives the standard error and the
+// error of the last run and the number of runs.
+func retryTransport(stage string, list func() (string, error), notice io.Writer, sleep func(time.Duration)) (string, error, int) {
+	type file struct {
+		data   []byte
+		exists bool
+	}
+	files := map[string]file{}
+	for _, name := range []string{"go.mod", "go.sum"} {
+		data, err := os.ReadFile(filepath.Join(stage, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err, 0
+		}
+		files[name] = file{data: data, exists: err == nil}
+	}
+	for try := 1; ; try++ {
+		if try > 1 {
+			for name, f := range files {
+				path := filepath.Join(stage, name)
+				var err error
+				if f.exists {
+					err = os.WriteFile(path, f.data, 0o600)
+				} else if err = os.Remove(path); errors.Is(err, os.ErrNotExist) {
+					err = nil
+				}
+				if err != nil {
+					return "", fmt.Errorf("putting back the staged %s before go list runs again: %w", name, err), try - 1
+				}
+			}
+		}
+		stderr, err := list()
+		if err == nil || try == listTries || listAnswer.MatchString(stderr) {
+			return stderr, err, try
+		}
+		fault := transportFault.FindStringSubmatch(stderr)
+		if fault == nil {
+			return stderr, err, try
+		}
+		cause := fault[1]
+		if fault[2] != "" {
+			cause = "HTTP " + fault[2]
+		}
+		fmt.Fprintf(notice, "stego: go list hit a network fault (%s); trying again (%d of %d)\n", cause, try+1, listTries)
+		sleep(time.Duration(try) * listWait)
+	}
 }
