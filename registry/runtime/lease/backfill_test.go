@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -990,11 +989,12 @@ func TestBackfillStall(t *testing.T) {
 			}
 			defer func() { _ = session.Close() }()
 			result := make(chan error, 1)
-			var holder atomic.Pointer[Held]
+			ran := make(chan error, 1)
 			go func() {
 				result <- cl.Hold(ctx, func(ctx context.Context, h *Held) error {
-					holder.Store(h)
-					return b.Run(ctx, session, h)
+					err := b.Run(ctx, session, h)
+					ran <- err
+					return err
 				})
 			}()
 			// The second batch waits on the busy row with less lease left than its lock timeout. Its lock wait must end
@@ -1005,12 +1005,11 @@ func TestBackfillStall(t *testing.T) {
 				select {
 				case err := <-result:
 					t.Fatalf("the holder stopped while its batch waited on the busy row with less lease left than the lock timeout: %v", err)
+				// Hold releases the lease when Run ends, and the release waits for a busy lease row, so Run's own error
+				// tells the stop before Hold returns.
+				case err := <-ran:
+					t.Fatalf("the holder stopped while its batch waited on the busy row with less lease left than the lock timeout: %v", err)
 				default:
-				}
-				// A holder that stops releases the lease, and its release waits for the busy lease row: the holder's
-				// cause tells the stop before Hold returns.
-				if h := holder.Load(); h != nil && h.Err() != nil {
-					t.Fatalf("the holder stopped while its batch waited on the busy row with less lease left than the lock timeout: %v", h.Err())
 				}
 				clock.mu.Lock()
 				waiting := len(clock.waiters)
