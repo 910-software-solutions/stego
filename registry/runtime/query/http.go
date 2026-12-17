@@ -452,7 +452,9 @@ func (rt *Runtime) AwaitWrite(w http.ResponseWriter, r *http.Request, t tenant.T
 		w.Header().Set(authz.RevocationHeader, RevocationUnknown)
 		return nil
 	case err != nil:
-		return err
+		// A read of the wait that the database ended with SQLSTATE 57014 while the caller is still there is a
+		// database that cannot serve now (timedOutNow).
+		return timedOutNow(r.Context(), err)
 	case status.OverLimit && status.State == authz.RevocationPending:
 		// Over a waiter limit with the revocation still pending: the read would not yet show the write, so it does
 		// not run, and the handler answers 503 (decision ST-SUP-Q238 (b)).

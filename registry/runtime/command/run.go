@@ -696,7 +696,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if isConflict(ctx, err) {
 			return Result{}, &conflictError{text: "the transaction did not begin before the deadline"}, true
 		}
-		if tenant.Unavailable(err) {
+		if statementUnavailable(ctx, err) {
 			logUnavailable(ctx, cmd.spec.Name, "begin", err)
 			return Result{}, unavailablef("the transaction did not begin"), false
 		}
@@ -707,7 +707,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if isConflict(ctx, err) {
 			return Result{}, &conflictError{text: "the transaction did not begin before the deadline"}, true
 		}
-		if tenant.Unavailable(err) {
+		if statementUnavailable(ctx, err) {
 			logUnavailable(ctx, cmd.spec.Name, "begin", err)
 			return Result{}, unavailablef("the transaction did not begin"), false
 		}
@@ -749,7 +749,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if isConflict(ctx, err) {
 			return Result{}, s.fail(ctx, "lock timeout", err), true
 		}
-		if tenant.Unavailable(err) {
+		if statementUnavailable(ctx, err) {
 			logUnavailable(ctx, cmd.spec.Name, "lock timeout", err)
 			return Result{}, unavailablef("the lock timeout was not set"), false
 		}
@@ -814,7 +814,7 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		return Result{}, &fillFault{err: failure.err, action: cmd.spec.Name}, false
 	case errors.As(err, &failure):
 		return Result{}, failure.err, failure.conflict
-	case err != nil && tenant.Unavailable(err):
+	case err != nil && statementUnavailable(ctx, err):
 		logUnavailable(ctx, cmd.spec.Name, "idempotency", err)
 		return Result{}, unavailablef("the idempotency wrapper failed"), false
 	case err != nil:

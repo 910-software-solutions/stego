@@ -948,8 +948,9 @@ func (e *undecidedError) Is(target error) bool { return target == ErrUndecided }
 
 // Transient reports whether err is a read that a retry may pass: one that the decision port could not decide now
 // (authz.Transient), or one that the database could not serve now, such as in an outage (tenant.Unavailable;
-// walkthrough 10, B7). A handler answers it 503 with Retry-After, and every other ErrUndecided 500 (security review
-// of PR #354, L2; ST-SUP-Q140).
+// walkthrough 10, B7), or a statement that the database ended with SQLSTATE 57014, such as at StatementTimeout,
+// while the caller was still there (timedOutError, which Run gives). A handler answers it 503 with Retry-After, and
+// every other ErrUndecided 500 (security review of PR #354, L2; ST-SUP-Q140).
 func Transient(err error) bool {
 	var undecided *undecidedError
 	if errors.As(err, &undecided) {
