@@ -169,7 +169,8 @@ func awaitAnswer(ctx context.Context, err error) (httpStatus int, code string, o
 	case errors.Is(err, ErrRevocationPending):
 		otel.SetErrorCode(ctx, ErrorCodeRevocationPending)
 		return http.StatusServiceUnavailable, ErrorCodeRevocationPending, true
-	case tenant.Unavailable(err):
+	case statementUnavailable(ctx, err):
+		// A database that cannot serve the wait now, also a read of it that the database ended with SQLSTATE 57014.
 		otel.SetErrorCode(ctx, ErrorCodeUnavailable)
 		return http.StatusServiceUnavailable, ErrorCodeUnavailable, true
 	}

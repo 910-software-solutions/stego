@@ -48,3 +48,12 @@ func Is(err error) bool {
 	}
 	return false
 }
+
+// QueryCanceled reports whether err holds SQLSTATE 57014 (query_canceled): the server ended a statement at its
+// statement_timeout, or on a cancel request. Is does not count it, as only the caller knows whether its own context
+// caused the cancel. A runtime that sees it while the context of its call is still live answers it as a database
+// that cannot serve now; a cancel of a caller that went away keeps its own answer.
+func QueryCanceled(err error) bool {
+	var coded interface{ SQLState() string }
+	return errors.As(err, &coded) && coded.SQLState() == "57014"
+}

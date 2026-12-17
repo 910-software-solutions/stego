@@ -392,6 +392,7 @@ archetype does not have the change.
 | the next stego release | the next stego release | the next stego release | **Breaking.** keycloak-provider 2.0.0. The platform that the emitted `client.go` gave the provider is the runtime library's `keycloak.HTTPSPlatform` (ST-STD-RUNTIME-R05): the HTTPS client of `registry/runtime/httpclient` to the Keycloak server (verified TLS to the CA of `CAFile`, no redirect, no `Idempotency-Key`), the private credential file read through a symbolic link too, `VerifyWithJWKS` of `registry/runtime/jwtauth` for a service-account token, and `Trace` for the client signals. The component emits no `client.go`: `Options` and `New` of `out/keycloak` go away, and with no `managed_clients` kind it emits no file. A fill that calls `New` of `out/keycloak` does not compile until it calls `keycloak.New` of the runtime package. Every default and refusal of the platform stays. | [Move a keycloak-provider fill to keycloak.HTTPSPlatform](#move-a-keycloak-provider-fill-to-keycloakhttpsplatform) |
 | the next stego release | the next stego release | the next stego release | **Breaking.** postgres-adapter 7.0.0, tenancy 2.0.0, health-check 2.0.0, idempotency 0.5.0 (alpha) and outbox 2.2.0, with the runtime library's new packages `pgconn/pgadapter` and `health`, `Isolation` added to `tenant` and `MigrationAfterFormer` added to `outbox`. The code that these components emitted the same for every declaration is the runtime library's (ST-STD-RUNTIME-R05). postgres-adapter: the database opener is `pgadapter.Open` with `Options` (its `Trace` is the database signal of a service with otel-tracing), `Configuration`, `TenantConfig`, `ReadPoolSettings`, `LoopbackTestMode`, `ErrForeignTables`, `ForeignLedger` and `CheckTables`; `database.go` emits only `OpenDatabase` and `runtime_access.go` only `TenantConfig` and `CheckLedger`, with the same signatures; `ErrForeignTables` of the storage package goes away. tenancy: the isolation suite is `tenant.Isolation` with `IsolationConfig`, `IsolationReport`, `ErrIsolation` and `ErrIsolationRole`, and `isolation.go` emits only `IsolationTables`, `IsolationTenantColumn` and `Isolation`, which now returns `tenant.IsolationReport`; `ErrIsolation`, `ErrIsolationRole` and `IsolationReport` of the tenancy package go away. health-check: the monitor is `health.Monitor` with `NewMonitor`, `NewDatabaseMonitor`, `Check` and the limits, and `health.go` emits only the constructor that the wiring calls (`NewMonitor(parent)`, or `NewDatabaseMonitor(parent, db)` with the setting `database`), which returns `*health.Monitor`; with a browser application it emits no `health.go`. idempotency: no `schema.go` (`SchemaSQL` goes away: the key table is `idempotency.Migration` of the runtime, which the migration job applies), no `purge.go` (`PurgeInterval` and `NewPurgeJob` are in `settings.go`), and `fingerprint.go` only when an operation takes the key. outbox: `Migration` of the emitted package calls `outbox.MigrationAfterFormer`; its text does not change. Every default and every refusal stays: the verified TLS, loopback and pool rules and the connect errors of the opener, the ledger check, the role, catalog, read and insert checks of the isolation suite, the bounds of the monitor, the nil-database refusal of the purge job and the former-table step. | [Move a postgres-adapter, tenancy, health-check or idempotency caller to the runtime library](#move-a-postgres-adapter-tenancy-health-check-or-idempotency-caller-to-the-runtime-library) |
 | the next stego release | the next stego release | the next stego release | `stego test` tries the `go list` that completes the module files of the fills again when it fails only on a network fault of proxy.golang.org or sum.golang.org (an HTTP/2 stream error, a connection reset, a timeout or an HTTP 5xx): at most four tries, with a wait of 2, 4 and 6 seconds. Before each try it puts back the staged `go.mod` and `go.sum`, and it writes one line to standard error, such as `stego: go list hit a network fault (stream error); trying again (2 of 4)`. A checksum mismatch (`SECURITY ERROR`), a 404, a 410 and every other error, such as an error in your own code, fail at once as before. The module sources do not change: `GOSUMDB` stays on, and each try checks each module again. | None. |
+| the next stego release | the next stego release | the next stego release | **Security fix: take it on each deployed service** (denial of service through long text on a database of a glibc locale). postgres-adapter, query and the runtime library (runtime v0.263.0). A list compares text in the code-point order, the C collation, in its `search`, its `orderBy` and the position of its cursor; before, it compared text in the collation of the database. On a database of a glibc locale, such as `en_US.utf8`, one compare of two long texts of four-byte characters takes seconds of CPU, so a client could make a search or an ordered page of a field of long text run past the statement timeout of a query, 5 s, and answer 500 (ST-SUP-Q305). The search indexes are in the C collation. The migration job of the new release builds each search index of the database again in the C collation, `CONCURRENTLY`, and puts it in place of the old one in a short transaction; a job that stops part way comes to the same indexes on its next run. A statement that runs past its statement timeout (SQLSTATE 57014) answers 503 with `Retry-After` and the code `unavailable`, and `Unavailable` over gRPC, in a query and in a command, not 500 `internal` (ST-SUP-RP10-LC43). The unique indexes of text keys stay in the collation of the database for now (work item 01a284a8). | [Take the code-point order of text](#take-the-code-point-order-of-text) |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -448,6 +449,43 @@ on the field of the dropped entity, with the text to write. Add it, also to a
 drop that the base already declares.
 
 See [Relax steps](schema-changes.md#drop-the-search-index-of-a-field).
+
+## Take the code-point order of text
+
+Do this in the release that takes the code-point order (the row with
+**Security fix** in the release notes). Take it on each deployed service.
+
+Why: a list compared text in the collation of the database. On a database of
+a glibc locale, one compare of two long texts can take seconds, so a search,
+or a page in the order of a text field, of long values ran past the
+statement timeout of a query and answered 500. From this release a list
+compares text in the code-point order, and the search indexes are in the C
+collation.
+
+1. Find the clients and the query fills that depend on the order of text in
+   the locale of the database. In the code-point order, an upper-case letter
+   comes before each lower-case letter (`B` before `a`), and a letter with an
+   accent after the letters with none (`z` before `é`). A cursor of the
+   release before still pages the list, but its next page starts at the
+   code-point position of its last row: during the rollout a client can get
+   a row twice or miss one. Read the list from its first page after the
+   rollout.
+2. Look at the size of the tables of the entities that a collection lists.
+   The migration job builds each search index of such a table again with
+   `CREATE INDEX CONCURRENTLY`, which blocks no read and no write but reads
+   the whole table; on a large table it takes some minutes, within the time
+   limit of an index build, 1 h. The job then gives the new index the name
+   of the old one in a short transaction, which waits at most 1 s for its
+   lock at a time.
+3. Deploy as usual. When the migration job stops before its end, run it
+   again: it drops a temporary index `stego_cp_...` that is not valid and
+   builds it again. Each pod of the release before goes on while the job
+   runs, on the old index until the swap.
+4. A client that got 500 for a slow search or a slow page now gets 503 with
+   `Retry-After` for a statement that runs past its timeout. Treat it as a
+   database that cannot serve now.
+
+See [The collation of the search indexes](schema-changes.md#the-collation-of-the-search-indexes).
 
 ## Give each entity a resource type of its own
 

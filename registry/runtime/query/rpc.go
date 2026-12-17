@@ -350,7 +350,7 @@ func (rt *Runtime) AwaitWriteRPC(ctx context.Context, t tenant.Tenant, p authz.P
 	switch {
 	case errors.Is(err, authz.ErrRevocationNotFound):
 	case err != nil:
-		return err
+		return timedOutNow(ctx, err)
 	case own:
 		state = string(status.State)
 	}

@@ -1096,7 +1096,15 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	migrateFile, err := generateMigrate(ctx.OutputNamespace, rowSecurity, steps, checkpoints)
+	initial, err := tablesSQL(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	collation, err := collationIndexes(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	migrateFile, err := generateMigrate(ctx.OutputNamespace, rowSecurity, steps, checkpoints, initial, collation)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating migrate: %w", err)
 	}

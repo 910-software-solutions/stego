@@ -15,6 +15,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
@@ -50,8 +51,10 @@ var (
 	// resource (ST-SUP-Q164 (b)).
 	ErrNoParent = errors.New("command: a worker's create needs the parent resource to decide on")
 	// ErrUnavailable matches every internal error of a database that cannot serve now, such as a refused or lost
-	// connection or a server that shuts down (tenant.Unavailable). OutcomeOf answers it with 503 and the code
-	// unavailable, with Retry-After, and Unavailable over gRPC, so the client tries again later (walkthrough 10, B7).
+	// connection or a server that shuts down (tenant.Unavailable), or a statement that the database ended with
+	// SQLSTATE 57014, such as at a statement timeout, while the context of the call was still live. OutcomeOf
+	// answers it with 503 and the code unavailable, with Retry-After, and Unavailable over gRPC, so the client tries
+	// again later (walkthrough 10, B7).
 	ErrUnavailable = errors.New("command: the database cannot serve now")
 )
 
@@ -78,7 +81,9 @@ const (
 // data is true for a statement that fails on the values of the row, such as for a foreign key or a check (SQLSTATE
 // classes 22 and 23): a consumer counts it for the poison bound with the cause class data.
 //
-// unavailable is true for a database that cannot serve now (tenant.Unavailable): it matches ErrUnavailable too.
+// unavailable is true for a database that cannot serve now (tenant.Unavailable), or for a statement that the
+// database ended with SQLSTATE 57014 while the context of the call was still live (statementUnavailable): it matches
+// ErrUnavailable too.
 type internalError struct {
 	text        string
 	statement   bool
@@ -1878,7 +1883,14 @@ func (s *state) fail(ctx context.Context, step string, err error) error {
 			"sqlstate_class", class, "held_back", held)
 	}
 	return s.breakWith(&internalError{text: fmt.Sprintf("the statement %s failed with SQLSTATE %q", step, code), statement: !data, data: data,
-		unavailable: !data && tenant.Unavailable(err)})
+		unavailable: !data && statementUnavailable(ctx, err)})
+}
+
+// statementUnavailable reports whether err of a statement is of a database that cannot serve now: tenant.Unavailable,
+// or SQLSTATE 57014 (query_canceled), such as at a statement timeout, while ctx is still live. A 57014 of a call
+// whose context ended is the cancel of that context, which isConflict reads first, so it keeps its answer.
+func statementUnavailable(ctx context.Context, err error) bool {
+	return tenant.Unavailable(err) || (ctx.Err() == nil && unavailable.QueryCanceled(err))
 }
 
 // statementLog holds back the log of a failed statement to one line for each action, cause class and SQLSTATE class

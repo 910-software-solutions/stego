@@ -641,7 +641,7 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A declared refusal of status 404 | 404 | `NotFound` | the code of the refusal |
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
-| A decision that the authorization provider cannot make now, or a database that cannot serve now | 503 | `Unavailable` | `undecided` or `unavailable` |
+| A decision that the authorization provider cannot make now, a database that cannot serve now, or a statement that ran past its statement timeout (SQLSTATE 57014) while the caller still waits | 503 | `Unavailable` | `undecided` or `unavailable` |
 | Any other error | 500 | `Internal` | `internal` |
 
 Thus a client that must tell a reused key from a declared refusal of
@@ -977,6 +977,17 @@ parameter, such as `limit` or `PageSize`, and the detail names the parameter
 (rest-api 4.14.0). A list query ignores `pageSize`. Give the `next` value of a response as the `cursor`
 of the next request. A cursor is valid only for the same list, tenant and
 caller. Another cursor gives 400.
+
+A list compares text in the code-point order: the C collation of
+PostgreSQL, which compares the bytes of the UTF-8 text. This holds for
+`search`, for `orderBy` and for the position of a cursor, whatever the
+locale of the database. Thus `B` comes before `a`, and `a` before `é`. The
+search indexes of the table are in the C collation, so a search and an
+order use them (decided by the owner, John, 2026-12-17, ST-SUP-Q305).
+Before, a list compared text in the collation of the database, such as
+`en_US.utf8`; a compare of long text in such a collation can take seconds.
+A query fill that orders text with its own SQL gets the collation that it
+writes.
 
 ## Commands and queries in the OpenAPI document
 
