@@ -12,7 +12,8 @@
 // 127.0.0.1 at a free port only, and with a time limit (the binary's -test.timeout and one minute, else one hour). A
 // reaper process in a process group of its own removes it when the test binary is killed (ST-STD-LOCAL-R05), as the
 // reaper of the runtime module's pgtest does. When neither podman nor docker is on PATH, each test that needs the
-// server fails with the reason: a missing result is not a pass.
+// server fails with the reason: a missing result is not a pass. OwnPostgresDSN starts a container of the same image
+// for one test alone, whatever the variable names, for a test that changes the settings of the whole server.
 //
 // SpiceDB (ST-STD-LOCAL-R04): SpiceDB starts one container of SpiceDBImage for each test that calls it, with podman
 // first and docker next, as the PostgreSQL container does: as the image's own unprivileged user (65532), with no
@@ -290,6 +291,35 @@ func startPostgres() {
 		errs = append(errs, err.Error())
 	}
 	failWhy = "start the PostgreSQL container: " + strings.Join(errs, "; then: ")
+}
+
+// OwnPostgresDSN starts a container of PostgresImage for the test alone and gives the superuser URL of its server,
+// whatever STEGO_TEST_POSTGRES_DSN names: for a test that changes the settings of the whole server, as a check that
+// turns TLS on with ALTER SYSTEM does, so that no other test sees the change and such tests need not run one at a
+// time. The container runs as the container of PostgresDSN does (podman first, then docker; unprivileged, limited,
+// with a time limit and a reaper), and the cleanup of the test removes it, as Main does when the test does not end.
+// It fails the test with the reason when the server cannot start, also when neither podman nor docker is on PATH: a
+// missing result is not a pass.
+func OwnPostgresDSN(t testing.TB) string {
+	t.Helper()
+	found := containerTools()
+	if len(found) == 0 {
+		t.Fatal("localtest: neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one")
+	}
+	var errs []string
+	for _, path := range found {
+		got, name, err := runPostgres(path)
+		if name != "" {
+			t.Cleanup(func() { removeContainer(name) })
+		}
+		if err == nil {
+			return got
+		}
+		removeContainer(name)
+		errs = append(errs, err.Error())
+	}
+	t.Fatal("localtest: start the PostgreSQL container of the test: " + strings.Join(errs, "; then: "))
+	return ""
 }
 
 // PostgresVersionsEnv gives the environment entries that hand the servers of postgresVersions to the tests of a

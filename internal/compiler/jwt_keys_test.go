@@ -87,7 +87,7 @@ func TestJWTKeySources(t *testing.T) {
 		t.Skip("builds and runs generated services")
 	}
 	t.Parallel()
-	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
+	postgres := tlsPostgres(t)
 	stego := stegoBinary(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -156,7 +156,7 @@ func TestJWTKeySources(t *testing.T) {
 	url.write("out/keyscheck/keys_test.go", string(check))
 	url.goCommand("mod", "tidy")
 	endpoint, key := startWiringSpiceDB(t)
-	output, runErr := runTLSCheck(url.dir, "./out/keyscheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
+	output, runErr := runTLSCheck(t, url.dir, "./out/keyscheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
 		"STEGO_KEYS_FILE_BINARY="+fileBinary, "STEGO_KEYS_URL_BINARY="+urlBinary, "STEGO_KEYS_MIXED_BINARY="+mixedBinary, "STEGO_KEYS_ADDRESS="+address,
 		"STEGO_KEYS_SIGNING_KEY="+private),
 		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^TestKeys$")

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
@@ -67,17 +69,48 @@ func stegoBinary(t *testing.T) string {
 	}), "stego")
 }
 
-// postgresTLS is held by each test while its check runs, when the check turns TLS on in the PostgreSQL server of
-// STEGO_TEST_POSTGRES_DSN with a certificate of its own and resets it at its end: the checks of TestRuntimeWiring,
-// TestRuntimeGRPC, TestRelationshipOutbox and TestRevocationWiring. So only one of these checks runs at a time, and
-// the builds before them run in parallel.
-var postgresTLS sync.Mutex
+// tlsServers holds the PostgreSQL servers that tlsPostgres started, by their superuser URL, with the name of the test
+// that owns each one.
+var tlsServers sync.Map
 
-// runTLSCheck builds the inner check package pkg of the module in dir with go test -c, with env, while it does not hold
-// postgresTLS, so the builds of the four checks run in parallel (security review of PR #507, I1). It then runs the
-// test binary in the folder of pkg, as go test does, with the test flags given, while it holds postgresTLS, and gives
-// the output of the build or of the run and its error.
-func runTLSCheck(dir, pkg string, env []string, flags ...string) ([]byte, error) {
+// tlsPostgres starts a PostgreSQL server for the test alone (localtest.OwnPostgresDSN) and gives the entry
+// STEGO_TEST_POSTGRES_DSN of its superuser URL, for a check that runTLSCheck runs. The checks of TestRuntimeWiring,
+// TestRuntimeGRPC, TestRelationshipOutbox, TestRevocationWiring and TestJWTKeySources turn TLS on in their server
+// with ALTER SYSTEM and a certificate of their own; on a server of its own, no other test sees that, so these checks
+// run at the same time. The cleanup of the test removes the server.
+func tlsPostgres(t *testing.T) string {
+	t.Helper()
+	dsn := localtest.OwnPostgresDSN(t)
+	tlsServers.Store(dsn, t.Name())
+	t.Cleanup(func() { tlsServers.Delete(dsn) })
+	return "STEGO_TEST_POSTGRES_DSN=" + dsn
+}
+
+// ownServer gives an error unless the PostgreSQL server that env names in STEGO_TEST_POSTGRES_DSN, by its last entry
+// as exec.Cmd takes it, is one that tlsPostgres started for the test name: never the shared server of
+// localtest.PostgresDSN, which the environment of the test can name too, nor the server of another test.
+func ownServer(name string, env []string) error {
+	dsn := ""
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "STEGO_TEST_POSTGRES_DSN="); ok {
+			dsn = value
+		}
+	}
+	if owner, ok := tlsServers.Load(dsn); dsn == "" || !ok || owner != name {
+		return fmt.Errorf("the check would turn TLS on in a server that tlsPostgres did not start for %s (started for %v); a server that other tests use must never see it", name, owner)
+	}
+	return nil
+}
+
+// runTLSCheck builds the inner check package pkg of the module in dir with go test -c, with env, then runs the test
+// binary in the folder of pkg, as go test does, with the test flags given, and gives the output of the build or of the
+// run and its error. The check turns TLS on in the PostgreSQL server of STEGO_TEST_POSTGRES_DSN in env, so it refuses
+// to build or run unless that is a server that tlsPostgres started for t (ownServer).
+func runTLSCheck(t *testing.T, dir, pkg string, env []string, flags ...string) ([]byte, error) {
+	t.Helper()
+	if err := ownServer(t.Name(), env); err != nil {
+		return nil, err
+	}
 	binary := filepath.Join(dir, "bin", strings.ReplaceAll(strings.Trim(pkg, "./"), "/", "_")+".test")
 	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
 		return nil, err
@@ -87,26 +120,49 @@ func runTLSCheck(dir, pkg string, env []string, flags ...string) ([]byte, error)
 	if output, err := build.CombinedOutput(); err != nil {
 		return output, fmt.Errorf("go test -c %s: %w", pkg, err)
 	}
-	tlsCheckStage("built")
-	postgresTLS.Lock()
-	defer postgresTLS.Unlock()
-	tlsCheckStage("run")
 	run := exec.Command(binary, flags...)
 	run.Dir, run.Env = filepath.Join(dir, pkg), env
+	t.Logf("the check %s runs from %s", pkg, time.Now().Format(time.TimeOnly))
+	defer func() { t.Logf("the check %s ended at %s", pkg, time.Now().Format(time.TimeOnly)) }()
 	return run.CombinedOutput()
 }
 
-// tlsCheckStage is called by runTLSCheck after the build of the check and just before its run; a test of the package
-// sets it to see which stage holds postgresTLS.
-var tlsCheckStage = func(string) {}
+// tlsCheckModule is a module with one check package, out/check, whose check reaches the PostgreSQL server of
+// STEGO_TEST_POSTGRES_DSN over TCP and writes its address on the line "server <host:port>".
+var tlsCheckModule = map[string]string{
+	"go.mod": "module example.com/tlscheck\n\ngo 1.26\n",
+	"out/check/check_test.go": `package check
 
-func TestTLSCheckLock(t *testing.T) {
-	t.Run("ST-STD-LOCAL-R01-T03 A check that turns TLS on in the local PostgreSQL server is built before it takes the TLS lock and runs under it", func(t *testing.T) {
+import (
+	"net"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestCheck(t *testing.T) {
+	if _, err := os.Stat("check_test.go"); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(os.Getenv("STEGO_TEST_POSTGRES_DSN"))
+	if err != nil || u.Host == "" {
+		t.Fatalf("no server in STEGO_TEST_POSTGRES_DSN: %v", err)
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	t.Log("server " + u.Host)
+}
+`,
+}
+
+func TestTLSCheckOwnServer(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R01-T03 A check that turns TLS on in a local PostgreSQL server runs on a server of its own test, which no other test uses", func(t *testing.T) {
 		dir := t.TempDir()
-		for name, text := range map[string]string{
-			"go.mod":                  "module example.com/tlslock\n\ngo 1.26\n",
-			"out/check/check_test.go": "package check\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestCheck(t *testing.T) {\n\tif _, err := os.Stat(\"check_test.go\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
-		} {
+		for name, text := range tlsCheckModule {
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -114,29 +170,70 @@ func TestTLSCheckLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// At each stage, TryLock tells whether runTLSCheck holds the lock: it must be free after the build and held
-		// at the run.
-		held := map[string]bool{}
-		tlsCheckStage = func(stage string) {
-			if postgresTLS.TryLock() {
-				postgresTLS.Unlock()
-				held[stage] = false
-				return
+		flags := []string{"-test.count=1", "-test.v", "-test.run", "^TestCheck$"}
+		shared := localtest.PostgresDSN(t)
+		// The checks of two tests run at the same time. Each test keeps its server until both checks have run, so the
+		// two servers are compared while both run.
+		var (
+			dsns    [2]string // the superuser URL of the server of each test
+			servers [2]string
+			started sync.WaitGroup
+			checked sync.WaitGroup
+		)
+		started.Add(2)
+		checked.Add(2)
+		t.Run("tests", func(t *testing.T) {
+			for i, name := range []string{"first", "second"} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					// started and checked are done also when the test fails early, so the other test does not wait
+					// for ever.
+					var once, checkedOnce sync.Once
+					defer checkedOnce.Do(checked.Done)
+					defer once.Do(started.Done)
+					env := tlsPostgres(t)
+					dsns[i] = strings.TrimPrefix(env, "STEGO_TEST_POSTGRES_DSN=")
+					once.Do(started.Done)
+					started.Wait()
+					if t.Failed() || dsns[1-i] == "" {
+						t.Fatal("the server of the other test did not start")
+					}
+					output, err := runTLSCheck(t, dir, "./out/check", localtest.GoEnv(wiringPath(), env), flags...)
+					if err != nil || !strings.Contains(string(output), "--- PASS: TestCheck ") {
+						t.Errorf("the check did not run and pass in its package folder on its own server: %v\n%s", err, output)
+					}
+					if m := regexp.MustCompile(`server (\S+)`).FindStringSubmatch(string(output)); m != nil {
+						servers[i] = m[1]
+					}
+					// The server of the other test is refused, and so are the shared server of localtest and the
+					// environment of the test alone, which names the shared server when STEGO_TEST_POSTGRES_DSN is set.
+					if _, err := runTLSCheck(t, dir, "./out/check", localtest.GoEnv(wiringPath(), "STEGO_TEST_POSTGRES_DSN="+dsns[1-i]), flags...); err == nil {
+						t.Error("the check ran on the server of the other test")
+					}
+					if _, err := runTLSCheck(t, dir, "./out/check", localtest.GoEnv(wiringPath(), "STEGO_TEST_POSTGRES_DSN="+shared), flags...); err == nil {
+						t.Error("the check ran on the shared server of localtest")
+					}
+					if _, err := runTLSCheck(t, dir, "./out/check", localtest.GoEnv(wiringPath()), flags...); err == nil {
+						t.Error("the check ran with no server")
+					}
+					checkedOnce.Do(checked.Done)
+					checked.Wait()
+				})
 			}
-			held[stage] = true
+		})
+		u, err := url.Parse(shared)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Cleanup(func() { tlsCheckStage = func(string) {} })
-		output, err := runTLSCheck(dir, "./out/check", localtest.GoEnv(wiringPath()), "-test.count=1", "-test.v", "-test.run", "^TestCheck$")
-		if err != nil || !strings.Contains(string(output), "--- PASS: TestCheck ") {
-			t.Fatalf("the check did not run and pass in its package folder: %v\n%s", err, output)
+		if servers[0] == "" || servers[1] == "" || servers[0] == servers[1] || servers[0] == u.Host || servers[1] == u.Host {
+			t.Fatalf("the checks of the two tests ran on the servers %q and %q, and the shared server is %q; want two servers of their own", servers[0], servers[1], u.Host)
 		}
-		if held["built"] || !held["run"] {
-			t.Fatalf("the TLS lock was held %v after the build and %v at the run; want free after the build and held at the run", held["built"], held["run"])
+		// The cleanup of each test forgot its server.
+		for _, dsn := range dsns {
+			if _, ok := tlsServers.Load(dsn); ok {
+				t.Errorf("the server of an ended test is still recorded")
+			}
 		}
-		if !postgresTLS.TryLock() {
-			t.Fatal("the TLS lock is still held after the check")
-		}
-		postgresTLS.Unlock()
 	})
 }
 
@@ -727,7 +824,7 @@ const (
 
 // TestRuntimeWiring generates the test service with stego apply, builds it with the pinned Go, and runs the check of
 // testdata/runtime_wiring/check in its module once: the check runs the migration job and the service binary against
-// the local PostgreSQL server of localtest (STEGO_TEST_POSTGRES_DSN, else a container that the test binary starts), a local SpiceDB container and the local Kafka broker of
+// a PostgreSQL container of localtest for this test alone (tlsPostgres), a local SpiceDB container and the local Kafka broker of
 // kafkatest, and sends collection calls, one command and one query over HTTP. A missing server fails the test: a
 // missing result is not a pass.
 func TestRuntimeWiring(t *testing.T) {
@@ -735,7 +832,7 @@ func TestRuntimeWiring(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
+	postgres := tlsPostgres(t)
 	stego := stegoBinary(t)
 	// The next release adds the entity Tag with no schema step, and declares its three modes out of order, which the
 	// check of ST-GEN-INV26 starts it with. Its apply and build run beside the apply and build of the first release:
@@ -818,7 +915,7 @@ func TestRuntimeWiring(t *testing.T) {
 		t.Fatalf("the next release: %v", err)
 	}
 	endpoint, key := startWiringSpiceDB(t)
-	output, runErr := runTLSCheck(p.dir, "./out/wiringcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_WIRING_BINARY="+binary,
+	output, runErr := runTLSCheck(t, p.dir, "./out/wiringcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_WIRING_BINARY="+binary,
 		"STEGO_WIRING_NEXT_BINARY="+nextBinary),
 		"-test.count=1", "-test.timeout=480s", "-test.v", "-test.run", "^TestWiring$")
 	passed := func(t *testing.T, id string) {
