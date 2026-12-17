@@ -194,6 +194,13 @@ var partsClassifiedFor = map[string]string{
 	// measure CPU as the least of equal-repeat runs per size in alternating order, run first, and compare a chain of
 	// sizes from the bottom up); no package source changes. Parts and WorkerParts are those of v0.260.0.
 	"v0.261.0": "h1:AUhIq6UdbBM6dubRjwNegqL5wvijoQN+owL35Bx0cOE=",
+	// v0.264.0 is v0.261.0 with a change of the package manifest: a constraint of the manifest may be an exclusion
+	// constraint (KindExclusion), and on a table with row-level security Check takes the index that backs an exclusion
+	// constraint that the manifest names with its definition (ST-SUP-RC01-OC18, decision ST-SUP-Q246 (a)). Only the
+	// source of manifest changes (catalog.go, manifest.go, relax.go; apidiff: the constant KindExclusion is added); it
+	// reads no field of Parts or WorkerParts, and service.Migrate reads the same fields, so Parts and WorkerParts are
+	// those of v0.261.0. v0.262.0 and v0.263.0 are left to the runtime changes of other open work items.
+	"v0.264.0": "h1:ccAxl0rojDBzYfOIPYXeVb7F2HSi2L3pv2ct8RWTte0=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

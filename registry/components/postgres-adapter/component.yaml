@@ -113,7 +113,12 @@ name: postgres-adapter
 # check. database.go emits only OpenDatabase over stegopgadapter.Open with the Options of the service, and
 # runtime_access.go TenantConfig and CheckLedger over the runtime. Every default and refusal stays. ErrForeignTables of
 # the storage package is stegopgadapter.ErrForeignTables now (docs/upgrade.md).
-version: 7.0.0
+# Version 7.1.0 emits a declared invariant of the kind no_overlap (ST-SUP-RC01-OC18): CREATE EXTENSION IF NOT EXISTS
+# btree_gist WITH SCHEMA public and an exclusion constraint EXCLUDE USING gist of the tenant column and the by fields
+# with = and the half-open tstzrange of the two range fields with &&, partial on where, in the migration of the first
+# release of the table, and the constraint in the schema manifest as manifest.KindExclusion, whose schema check takes
+# the index that backs it (decision ST-SUP-Q246 (a)). It needs runtime v0.264.0. No other emitted code changes.
+version: 7.1.0
 stage: ga
 output_namespace: internal/storage
 
