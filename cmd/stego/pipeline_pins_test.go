@@ -177,6 +177,7 @@ func pinVariants(key, escaped string, aliases []string) []struct {
 }
 
 func TestPipelinePinsFromRegistry(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-UC04-R01-T01 Applying the plan takes each pin and the trusted signer of the CI file from the registry's ci-pipeline component", func(t *testing.T) {
 		for _, registry := range []struct {
 			name            string
@@ -310,6 +311,7 @@ func recordedHash(t *testing.T, dir, file string) string {
 }
 
 func TestPipelinePinPatch(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-UC04-R02-T01 A ci-pipeline version that moves a pin changes only the line of the pin in the CI file", func(t *testing.T) {
 		for _, provider := range []struct{ name, old, new string }{
 			{delivery.GitHubActions, fixturePipeline, otherPipeline},
@@ -451,6 +453,7 @@ func writeVerification(t *testing.T, folder, revision string) {
 }
 
 func TestPipelinePinFollowsTheRegistry(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-PO02-T A verified compiler release moves the pipeline pin only when a ci-pipeline version names it, as the one change to the CI file", func(t *testing.T) {
 		// The registry's ci-pipeline component pins the STEGO checks at the compiler release R1 (fixtureChecks and
 		// fixtureChecksBundle); R2 is the newer release (otherChecks and otherChecksBundle).

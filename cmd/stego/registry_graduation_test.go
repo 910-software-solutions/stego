@@ -211,6 +211,7 @@ func conformanceSuite(port string) map[string]string {
 }
 
 func TestRegistryDefinePort(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC07-R01-T01 A port with fields that have no meaning is refused, naming each field", func(t *testing.T) {
 		f := newAuthoringFixture(t)
 		f.putFiles(t, conformanceSuite("new-port"))
@@ -286,6 +287,7 @@ func newAWithPort(t *testing.T) *authoringFixture {
 }
 
 func TestRegistryGraduatePort(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC07-R02-T02 The first provider of a port whose suite is missing is refused at graduation, naming the port", func(t *testing.T) {
 		f := newAWithPort(t)
 		f.recordQualityBar(t, "new-a", []string{"new-port"})
@@ -311,6 +313,7 @@ func TestRegistryGraduatePort(t *testing.T) {
 }
 
 func TestRegistryGraduate(t *testing.T) {
+	t.Parallel()
 	pieces := map[string]string{
 		"security-review":         "the security review",
 		"benchmark":               "the benchmark",
@@ -427,6 +430,7 @@ func newBetaAuthzB(t *testing.T) *authoringFixture {
 }
 
 func TestRegistryRuntimeProviderConformance(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC11-R03-T01 A runtime provider with a conformance pass at the component's digest graduates", func(t *testing.T) {
 		f := newBetaAuthzB(t)
 		reg, err := registry.LoadDirectories(f.root)
@@ -463,6 +467,7 @@ func storeSuite(tests ...string) string {
 }
 
 func TestRegistryPortCorrectnessTests(t *testing.T) {
+	t.Parallel()
 	// The run of the suite of authz-decision against a fake provider, the last part of ST-SUP-INV18-T, waits for
 	// ST-SUP-Q290 (what a conformance suite runs and how), so the record stays not automated until it is answered.
 	t.Run("ST-SUP-INV18-T A port whose suite lacks a listed correctness test is refused, naming it, and authz-decision lists new-enemy", func(t *testing.T) {
@@ -511,6 +516,7 @@ func TestRegistryPortCorrectnessTests(t *testing.T) {
 }
 
 func TestRegistryEvidence(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC05-R07-T01 A benchmark of free text only is refused, naming what a figure must hold", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.refusedUnchanged(t, false, nil, func() composeRun {
@@ -647,6 +653,7 @@ func (f *authoringFixture) stageByHand(t *testing.T) {
 }
 
 func TestRegistryQualityBar(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC05-R04-T05 Compose and plan refuse a ga component that does not hold the bar at its current digest", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.excuseGABeforeTheBar(t)
@@ -779,6 +786,7 @@ func TestRegistryQualityBar(t *testing.T) {
 }
 
 func TestRegistryEvidenceFigures(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC05-R07-T05 A figure that is not finite, repeats its metric, or changes its unit or better direction is refused", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		second := "  - {reference: ref-2, metric: throughput, value: 500, unit: requests per second, better: higher}\n"
@@ -825,6 +833,7 @@ func (f *authoringFixture) setVersionByHand(t *testing.T, version string) {
 }
 
 func TestRegistryEvidenceVersions(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC05-R07-T06 Regressions are reported against the previous version by semantic version, not against the last benchmark recorded", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		digest, _ := evidenceDigests(t, f.root, "beta-x")
@@ -847,6 +856,7 @@ func TestRegistryEvidenceVersions(t *testing.T) {
 }
 
 func TestRegistryPortIntegrity(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC07-R02-T03 A conformance suite that is empty or is not a folder under conformance/ is refused", func(t *testing.T) {
 		f := newAuthoringFixture(t)
 		f.refusedUnchanged(t, false, nil, func() composeRun {
@@ -916,6 +926,7 @@ func (f *authoringFixture) filesOf(t *testing.T, folder string) map[string]strin
 }
 
 func TestRegistryQualityBarHistory(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC05-R04-T10 A pinned source that once held evidence stays held to the bar when evidence/ is removed", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		f.excuseGABeforeTheBar(t)
@@ -1125,6 +1136,7 @@ func (f *authoringFixture) vendoredRun(t *testing.T, pin string, prepare func(ve
 }
 
 func TestRegistryGraduatePutBack(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC05-R03-T04 When the checkout does not load with the new stage, graduation puts component.yaml back and names the reason", func(t *testing.T) {
 		f := newGraduationFixture(t, "beta-x-port")
 		data, err := os.ReadFile(filepath.Join(f.root, "components", "beta-x", "component.yaml"))

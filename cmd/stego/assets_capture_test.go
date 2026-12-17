@@ -126,6 +126,7 @@ func refusedCapture(t *testing.T, folder, output, entry string) {
 }
 
 func TestRefusedEntryChangesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC07-R02-T01 A refused entry leaves the output bundle as it was", func(t *testing.T) {
 		folder := frontendBuild(t)
 		output := filepath.Join(t.TempDir(), "bundle.zip")
@@ -144,6 +145,7 @@ func TestRefusedEntryChangesNothing(t *testing.T) {
 }
 
 func TestCaptureFlow(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC07-FL-T A frontend build folder becomes one checked bundle, and a bad entry changes nothing", func(t *testing.T) {
 		folder := frontendBuild(t)
 		output := filepath.Join(t.TempDir(), "bundle.zip")

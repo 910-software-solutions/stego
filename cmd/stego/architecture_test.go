@@ -417,6 +417,7 @@ func queryRefusals(t *testing.T, project func(t *testing.T) string, env []string
 }
 
 func TestArchitectureQueries(t *testing.T) {
+	t.Parallel()
 	project, env := appliedArchitecture(t)
 
 	t.Run("ST-GEN-UC16-R06-T03 stego architecture facts refuses a missing, changed or not valid model, names the file and the cause, and gives no fact", func(t *testing.T) {

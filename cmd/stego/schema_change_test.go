@@ -32,6 +32,7 @@ schema_history:
 `
 
 func TestDeclareSchemaChanges(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DECL-UC09-R06-T01 A schema change of each kind with its steps is accepted, and a finished change stays accepted", func(t *testing.T) {
 		document, run := validateJSON(t, td02Project(t, sixChanges))
 		if run.code != 0 || !document.Accepted || len(document.Faults) != 0 {

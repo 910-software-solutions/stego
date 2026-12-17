@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -541,6 +542,9 @@ func expectStanding(t *testing.T, status, name string, standing fill.Standing) s
 }
 
 func TestFillQualification(t *testing.T) {
+	// The test runs in parallel with the other tests of the package: it is the one test that signs with a GPG key of
+	// the test keyring after the keys are made (testFillKeys), so no other test uses or stops its gpg-agent.
+	t.Parallel()
 	t.Run("ST-EXT-UC02-R01-T01 stego test writes evidence with both digests into the fill manifest of each fill whose tests pass", func(t *testing.T) {
 		p := newFillProject(t)
 		contract := contractDigest(t, p, "before_create")
@@ -738,6 +742,10 @@ func TestFillQualification(t *testing.T) {
 		}
 		// A gpg.program whose SIG_CREATED line gives no fingerprint of 40 or 64 hexadecimal digits is refused, and
 		// fill.yaml stays as it is (security review of PR #480, I1).
+		// The fake homes go into a copy of the key set of this project, not into the one that the parallel tests share.
+		keys := *p.keys
+		keys.homes = maps.Clone(p.keys.homes)
+		p.keys = &keys
 		for _, fpr := range []string{"../../etc/passwd", p.keys.keyringGPG[:39], p.keys.keyringGPG + "0"} {
 			dir := t.TempDir()
 			program := filepath.Join(dir, "fake-gpg")

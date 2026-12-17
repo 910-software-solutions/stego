@@ -167,6 +167,7 @@ const (
 )
 
 func TestEnvironmentCheck(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-UC02-R01-T01 The environment check names each unmet requirement with what is missing, and fails", func(t *testing.T) {
 		c := newEnvCase(t)
 		c.change(t, "dev.yaml", passwordLine, "")

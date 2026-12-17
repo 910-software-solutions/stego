@@ -40,6 +40,7 @@ func rpcFactory(t *testing.T) []byte {
 }
 
 func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-RC08-OC01-T02 An RPC process service with no data component builds standalone and emits no storage contract", func(t *testing.T) {
 		// An RPC process service has no data access: its archetype in the registry copy holds otel-tracing and
 		// grpc-processes, and no data component (ST-SUP-Q101).
@@ -55,14 +56,13 @@ func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
 			t.Fatal(err)
 		}
 		factory := rpcFactory(t)
+		// The commands run with the stego binary in the project folder, with the settings of the project, so the test
+		// changes neither the working directory nor the environment of the process and runs in parallel.
 		project := t.TempDir()
-		t.Chdir(project)
-		t.Setenv("STEGO_REGISTRY", registry)
-		t.Setenv("STEGO_MODULE", "example.com/grpc-test")
-		t.Setenv("STEGO_GO_VERSION", "1.26.12")
-		t.Setenv("GOWORK", "off")
+		env := []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.12", "GOWORK=off"}
 		write := func(name string, data []byte) {
 			t.Helper()
+			name = filepath.Join(project, name)
 			if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -73,27 +73,28 @@ func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
 		write("factory/rpc.go", factory)
 		write("api.proto", []byte(rpcProto))
 		write("service.yaml", []byte(rpcDeclaration))
-		for _, command := range []func([]string) error{runValidate, runApply, runDependencies, runApply, runDrift} {
-			if err := command(nil); err != nil {
+		for _, command := range []string{"validate", "apply", "deps", "apply", "drift"} {
+			if _, err := pmRun(t, project, env, command); err != nil {
 				t.Fatal(err)
 			}
 		}
 		build := exec.Command("go", "build", "-mod=readonly", "./...")
+		build.Dir = project
 		// The process and the jwt-auth telemetry import the telemetry runtime of the runtime library
 		// (registry/runtime/tracing), which the build takes from this checkout, as the other project builds do.
 		build.Env = localtest.GoEnv(localtest.RuntimeWorkspace(t, project))
 		if data, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("standalone project build: %v\n%s", err, data)
 		}
-		if _, err := os.Stat("out/grpcapi/processes/records/main.go"); err != nil {
+		if _, err := os.Stat(filepath.Join(project, "out/grpcapi/processes/records/main.go")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat("out/contracts/storage"); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(project, "out/contracts/storage")); !os.IsNotExist(err) {
 			t.Fatal("standalone RPC created storage")
 		}
 		snapshot := map[string][]byte{}
 		for _, root := range []string{"out", ".stego"} {
-			if err := filepath.WalkDir(root, func(name string, entry os.DirEntry, err error) error {
+			if err := filepath.WalkDir(filepath.Join(project, root), func(name string, entry os.DirEntry, err error) error {
 				if err != nil {
 					return err
 				}
@@ -110,8 +111,8 @@ func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
 			}
 		}
 		write("factory/rpc.go", []byte("package factory\nfunc Open(){}\n"))
-		for _, command := range []func([]string) error{runValidate, runPlan, runApply} {
-			if err := command(nil); err == nil {
+		for _, command := range []string{"validate", "plan", "apply"} {
+			if _, err := pmRun(t, project, env, command); err == nil {
 				t.Fatal("invalid process factory accepted")
 			}
 		}

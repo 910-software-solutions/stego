@@ -96,6 +96,7 @@ func keys(m map[string]string) []string {
 }
 
 func TestSupersedeNamesWhatIsMissing(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DIS-UC04-R02-T02 A supersession with no successor or no fail date is refused, and nothing is recorded", func(t *testing.T) {
 		registry := registryCopy(t)
 		base := []string{"lifecycle", "supersede", "--registry", registry, "--component", "health-check", "--digest", lifecycleDigest("1"),
@@ -113,6 +114,7 @@ func TestSupersedeNamesWhatIsMissing(t *testing.T) {
 }
 
 func TestWithdrawCarriesAFutureDate(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DIS-UC07-R02-T02 A withdrawal whose date is already past is refused, and nothing is recorded", func(t *testing.T) {
 		registry := registryCopy(t)
 		past := lifecycleDay(-1)
