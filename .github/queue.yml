@@ -26,14 +26,20 @@ work_items:
   # its request, so the hub's queue and a fresh spoke's boot count too. Stego's serial full run on the hub (ten
   # microVM docker checks) took ~123 min on 2026-12-16; the default (90 min) cut it off. Conveyor C5 (WI 01a281dd).
   hub_deadline: 3h
+  # hub_pass_only (Conveyor WI 01a28116): a batch lands on the runner hub's signed batch pass alone (every check of
+  # sdlc.yaml, runs_in: batch and the docker ones included, in microVMs; signed with openbao:transit/
+  # sdlc-conveyor-batch-aws), so checks.heavy is empty and no GitHub check gates the batch head. Proof: batch
+  # stego-2026-12-17-1148 (run-20261217-060112-2520, 33/33, 10 docker checks in microVMs, 106 min). A hub outage holds
+  # the queue (no fallback to the batch Job). Rollback: remove this line and put heavy back to ["batch-test"];
+  # batch-test.yml stays dispatchable for that.
+  hub_pass_only: true
 batch:
   max_size: 3
 # No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
 
-# checks.heavy: under trust: signed_pass, Verify batch waits for these on the batch head. batch-test runs on every
-# conveyor/batch-* push; checks.yml's compiler runs only on main (and by hand), so it never shows on a batch head
-# (agent-bridge batch 402 held the same way on a check that never ran there). Main's tip is proven by the batch that
-# landed it (the same tree); batch-test stays on conveyor/batch-* only (scripts/check-workflow-triggers.py).
+# checks.heavy: empty under work_items.hub_pass_only (above): the hub's signed batch pass is the gate. batch-test.yml
+# still runs on conveyor/batch-* pushes (scripts/check-workflow-triggers.py) and stays dispatchable, but nothing waits
+# for it. Was ["batch-test"] (rollback).
 checks:
   light: []
-  heavy: ["batch-test"]
+  heavy: []
