@@ -297,9 +297,9 @@ func startPostgres() {
 // whatever STEGO_TEST_POSTGRES_DSN names: for a test that changes the settings of the whole server, as a check that
 // turns TLS on with ALTER SYSTEM does, so that no other test sees the change and such tests need not run one at a
 // time. The container runs as the container of PostgresDSN does (podman first, then docker; unprivileged, limited,
-// with a time limit and a reaper), and the cleanup of the test removes it, as Main does when the test does not end.
-// It fails the test with the reason when the server cannot start, also when neither podman nor docker is on PATH: a
-// missing result is not a pass.
+// with a time limit and a reaper), with the smaller memory of ownSize. The cleanup of the test removes it, and Main
+// does when the test does not end. It fails the test with the reason when the server cannot start, also when
+// neither podman nor docker is on PATH: a missing result is not a pass.
 func OwnPostgresDSN(t testing.TB) string {
 	t.Helper()
 	found := containerTools()
@@ -308,7 +308,7 @@ func OwnPostgresDSN(t testing.TB) string {
 	}
 	var errs []string
 	for _, path := range found {
-		got, name, err := runPostgres(path)
+		got, name, err := runOwnPostgres(path)
 		if name != "" {
 			t.Cleanup(func() { removeContainer(name) })
 		}
@@ -380,10 +380,36 @@ func runPostgres(path string) (string, string, error) {
 	return runPostgresImage(path, PostgresImage, "")
 }
 
+// postgresSize is the memory of a PostgreSQL container: its memory limit, the size of its data tmpfs and the
+// shared_buffers of its server.
+type postgresSize struct {
+	memory, data, sharedBuffers string
+}
+
+// sharedSize is the size of the container that PostgresDSN and PostgresVersionsEnv start, which the tests of a binary
+// share: shared_buffers is the server's default.
+var sharedSize = postgresSize{memory: "2g", data: "1536m"}
+
+// ownSize is the size of a container of OwnPostgresDSN, which one test alone uses: small, so that the five TLS checks
+// of internal/compiler and the shared server fit in the memory of a CI machine at once. Measured with the limits of
+// sharedSize (WI 01a2822d), the data of a TLS check peaked at 65 MB and its container at 206 MiB (docker stats, which
+// counts the tmpfs pages): the tmpfs and the memory limit hold that with room to spare.
+var ownSize = postgresSize{memory: "512m", data: "256m", sharedBuffers: "128MB"}
+
+// runOwnPostgres starts the container of PostgresImage with the tool for one test, with ownSize.
+func runOwnPostgres(path string) (string, string, error) {
+	return runPostgresSized(path, PostgresImage, "", ownSize)
+}
+
 // runPostgresImage starts the container of the image with the tool, with initdbArgs after the authentication
 // arguments of initdb, waits until the server accepts TCP connections inside it, and gives the superuser URL on the
 // published port and the name of the container.
 func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
+	return runPostgresSized(path, image, initdbArgs, sharedSize)
+}
+
+// runPostgresSized is runPostgresImage with the memory limit, the data tmpfs and the shared_buffers of size.
+func runPostgresSized(path, image, initdbArgs string, size postgresSize) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
 	defer cancel()
 	password := suffix() + suffix()
@@ -393,8 +419,8 @@ func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
 	// sticky bit, as the image's own folders are.
 	args := []string{"run", "--detach", "--rm", "--name", name,
 		"--user", "70:70", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--memory", "2g", "--cpus", "2", "--pids-limit", "1024", "--shm-size", "256m",
-		"--tmpfs", "/var/lib/postgresql:rw,size=1536m,mode=1777",
+		"--memory", size.memory, "--cpus", "2", "--pids-limit", "1024", "--shm-size", "256m",
+		"--tmpfs", "/var/lib/postgresql:rw,size=" + size.data + ",mode=1777",
 		"--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777",
 		"--publish", "127.0.0.1::5432",
 		// The password is in the environment of the tool, not in its arguments, which any local user can read.
@@ -404,6 +430,9 @@ func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
 		image,
 		fmt.Sprintf("%ds", int(life.Seconds())), "docker-entrypoint.sh", "postgres",
 		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"}
+	if size.sharedBuffers != "" {
+		args = append(args, "-c", "shared_buffers="+size.sharedBuffers)
+	}
 	if err := runContainer(ctx, path, name, life, append(os.Environ(), "POSTGRES_PASSWORD="+password), args); err != nil {
 		return "", name, err
 	}
