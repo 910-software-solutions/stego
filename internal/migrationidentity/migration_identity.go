@@ -194,6 +194,10 @@ var partsClassifiedFor = map[string]string{
 	// measure CPU as the least of equal-repeat runs per size in alternating order, run first, and compare a chain of
 	// sizes from the bottom up); no package source changes. Parts and WorkerParts are those of v0.260.0.
 	"v0.261.0": "h1:AUhIq6UdbBM6dubRjwNegqL5wvijoQN+owL35Bx0cOE=",
+	// v0.262.0 is v0.261.0 with a test of the package lease changed (TestReleaseStall reads which backend serves the
+	// reports after the long stall from the statements of the pool, not from pg_stat_activity); no package source
+	// changes. Parts and WorkerParts are those of v0.261.0.
+	"v0.262.0": "h1:4rzDU+spS7n/EhJoRKsquf1O+jX0sydgMhHqadzvp4U=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
