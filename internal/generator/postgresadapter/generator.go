@@ -850,12 +850,17 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 	if _, err := conn.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, false), pg_catalog.set_config('statement_timeout', $2, false)", stepLockTimeout, longStatementTimeout); err != nil {
 		return err
 	}
-	if current == i.Definition {
-		_, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp)
-		return err
-	}
 	temp, valid, err := indexDefinition(ctx, conn, i.Temp)
 	if err != nil {
+		return err
+	}
+	if current == i.Definition {
+		// The index is done. A temporary index that a run of another definition left goes; with none, the job runs
+		// no DDL at all, so a database whose indexes are in their C form sees no drop.
+		if temp == "" {
+			return nil
+		}
+		_, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp)
 		return err
 	}
 	if temp != "" && (!valid || temp != i.TempDefinition) {
