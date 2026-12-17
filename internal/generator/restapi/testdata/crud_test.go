@@ -17,12 +17,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -899,17 +902,92 @@ func (e *env) cliWarn(t *testing.T, c caller, serve func(w http.ResponseWriter, 
 func newTenant() string { return "t-" + uuid.NewString()[:8] }
 
 // boundText gives n random characters of four bytes each in UTF-8 from U+20000 to U+2A6DF (CJK Unified Ideographs
-// Extension B), so a value is 4n bytes and no compression of an index entry makes it much smaller.
-func boundText(n int) string {
-	raw := make([]byte, 2*n)
-	if _, err := rand.Read(raw); err != nil {
-		panic(err)
-	}
+// Extension B), drawn from source, so a value is 4n bytes and no compression of an index entry makes it much smaller.
+func boundText(source *mathrand.Rand, n int) string {
 	var b strings.Builder
 	for i := 0; i < n; i++ {
-		b.WriteRune(rune(0x20000 + (int(raw[2*i])<<8|int(raw[2*i+1]))%0xA6E0))
+		b.WriteRune(rune(0x20000 + source.IntN(0xA6E0)))
 	}
 	return b.String()
+}
+
+// boundTextSeedVariable names the seed of the random values of boundText, a whole number, so a failed run of a check
+// that draws them replays with the same values; when it is not set, each run draws a new seed at random.
+const boundTextSeedVariable = "STEGO_CRUD_BOUNDTEXT_SEED"
+
+// boundTextDraws counts the sources that boundTextSource gave in this test binary.
+var boundTextDraws atomic.Uint64
+
+// boundTextSource gives the source of boundText for one check and its seed: the seed of boundTextSeedVariable, plus
+// the number of sources given before in this test binary, so a run of -count=n draws new values each time and its
+// first run replays the seed; or, when the variable is not set, a new random seed. When the check fails it logs the
+// seed, so the run replays with the same values in a new run of the test binary, whose database is new.
+func boundTextSource(t *testing.T) *mathrand.Rand {
+	t.Helper()
+	var seed uint64
+	if text := os.Getenv(boundTextSeedVariable); text != "" {
+		n, err := strconv.ParseUint(text, 10, 64)
+		if err != nil {
+			t.Fatalf("%s=%q is not a whole number: %v", boundTextSeedVariable, text, err)
+		}
+		seed = n + boundTextDraws.Add(1) - 1
+	} else {
+		raw := make([]byte, 8)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range raw {
+			seed = seed<<8 | uint64(c)
+		}
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the random values of the check came from the seed %d: set %s=%d to replay them", seed, boundTextSeedVariable, seed)
+		}
+	})
+	return mathrand.New(mathrand.NewPCG(seed, seed))
+}
+
+// explainFailure logs, when the check fails, what the service logged at WARN or ERROR since the offset from of its
+// log, and what the database is: its version, the collation and character class of its database, and the time of
+// one comparison of each pair of values in the database's collation and in the C collation, since a slow collation
+// of long texts can run a statement past the statement timeout of the query runtime, which answers 500. It changes
+// nothing that the check sees.
+func (e *env) explainFailure(t *testing.T, from int, values map[string]string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		logged := e.logs.String()[from:]
+		var lines []string
+		for _, line := range strings.Split(logged, "\n") {
+			if strings.Contains(line, `"level":"ERROR"`) || strings.Contains(line, `"level":"WARN"`) {
+				lines = append(lines, line)
+			}
+		}
+		t.Logf("the service logged %d WARN or ERROR lines during the check:\n%s", len(lines), strings.Join(lines, "\n"))
+		ctx, cancel := context.WithTimeout(e.ctx, time.Minute)
+		defer cancel()
+		var version, provider, collate, ctype string
+		if err := e.admin.QueryRowContext(ctx, `SELECT pg_catalog.version(), d.datlocprovider::text, d.datcollate, d.datctype FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()`).Scan(&version, &provider, &collate, &ctype); err != nil {
+			t.Logf("the database does not tell its version and collation: %v", err)
+		} else {
+			t.Logf("the database is %s, with the locale provider %s, the collation %s and the character class %s", version, provider, collate, ctype)
+		}
+		names := slices.Sorted(maps.Keys(values))
+		for i, a := range names {
+			t.Logf("the value %s is %q", a, values[a])
+			for _, b := range names[i+1:] {
+				for _, collation := range []string{"default", "C"} {
+					start := time.Now()
+					var less bool
+					err := e.admin.QueryRowContext(ctx, `SELECT $1::text COLLATE `+strconv.Quote(collation)+` < $2::text`, values[a], values[b]).Scan(&less)
+					t.Logf("one comparison of %s and %s in the collation %s took %v (%v)", a, b, collation, time.Since(start).Round(time.Millisecond), err)
+				}
+			}
+		}
+	})
 }
 
 // memoIDs gives the IDs of the items of a list of memos, in their order.
@@ -3703,15 +3781,18 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 
 	t.Run("ST-SUP-RC20-OC57-T03 A value of 500 four-byte characters with a tenant of 255 bytes writes, reads, searches and orders through the API", func(t *testing.T) {
 		e := service(t)
+		logged := len(e.logs.String())
+		source := boundTextSource(t)
 		// The tenant has authn.MaxTenantBytes bytes: 63 random characters of four bytes and three letters. The entry of
 		// the search index memos_lead_search is then the tenant and 2000 bytes of lead, about 2271 bytes, under the
 		// 2704 bytes of a b-tree entry (security review of PR #22, (d) and test gap 6).
-		tenantID := "t-" + boundText(63) + "x"
+		tenantID := "t-" + boundText(source, 63) + "x"
 		if len(tenantID) != authn.MaxTenantBytes {
 			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
 		}
 		a := e.as("u-1", tenantID)
-		first, second, summary := boundText(500), boundText(500), boundText(500)
+		first, second, summary := boundText(source, 500), boundText(source, 500), boundText(source, 500)
+		e.explainFailure(t, logged, map[string]string{"tenant": tenantID, "first": first, "second": second, "summary": summary})
 		if len(first) != 2000 || len(second) != 2000 || len(summary) != 2000 {
 			t.Fatalf("the values have %d, %d and %d bytes, want 2000 each", len(first), len(second), len(summary))
 		}
