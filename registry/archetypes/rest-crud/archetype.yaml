@@ -1,14 +1,14 @@
 kind: archetype
 name: rest-crud
 language: go
-version: 3.350.0
+version: 3.351.0
 # The runtime library that every service of this archetype imports (ST-SUP-INV10). It is the module in
 # registry/runtime, released with the common registry by the tag registry/runtime/<version>; sum is the go.sum hash
 # of that folder at the version. A new runtime version moves it in a new archetype version.
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
-  version: v0.260.0
-  sum: h1:RD2MBNDsHO5qI/3vbhMaLCZPA16SVEwOZ7+nkt3/e84=
+  version: v0.261.0
+  sum: h1:AUhIq6UdbBM6dubRjwNegqL5wvijoQN+owL35Bx0cOE=
 # The official Go SDK that every service of this archetype builds with (ST-SUP-INV08): its release and the inventory
 # of its contents, the SHA-256 digest of its ordered file list with the file count and the byte count. stego build
 # refuses any other SDK (ST-BLD-INV05). A new Go release moves it in a new archetype version.
