@@ -243,10 +243,10 @@ func TestSchemaSteps(t *testing.T) {
 		for name, want := range map[string]string{
 			names[1]: "ALTER TABLE public.\"boards\" ADD COLUMN \"note\" character varying(40);\n" +
 				"ALTER TABLE public.\"boards\" ADD CONSTRAINT \"boards_note_check\" CHECK (char_length(\"note\") >= 1) NOT VALID;\n",
-			names[1] + "_index_01": "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"boards_note_search\" ON public.\"boards\" (\"tenant_id\", \"note\");\n",
+			names[1] + "_index_01": "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"boards_note_search\" ON public.\"boards\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"note\" COLLATE pg_catalog.\"C\");\n",
 			names[1] + "_validate": "ALTER TABLE public.\"boards\" VALIDATE CONSTRAINT \"boards_note_check\";\n",
 			names[2]:               "ALTER TABLE public.\"boards\" ADD COLUMN \"rank\" integer NOT NULL DEFAULT 0;\n",
-			names[2] + "_index_01": "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"boards_rank_search\" ON public.\"boards\" (\"tenant_id\", \"rank\");\n",
+			names[2] + "_index_01": "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"boards_rank_search\" ON public.\"boards\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"rank\");\n",
 		} {
 			if got := generated(t, files, "boards/migrations/"+name+".sql"); got != want {
 				t.Errorf("%s is\n%s\nwant\n%s", name, got, want)

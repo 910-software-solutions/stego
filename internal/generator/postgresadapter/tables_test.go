@@ -513,7 +513,7 @@ func TestTables(t *testing.T) {
 		}
 		// Decision on ST-SUP-Q123 (b): a plain lookup index is part of the manifest.
 		source := generated(t, files, "boardsnote/schema_manifest.go")
-		if want := `{Name: "boards_note_search", Columns: []string{"tenant_id", "note"}, Lookup: true}`; !strings.Contains(source, want) {
+		if want := `{Name: "boards_note_search", Columns: []string{"tenant_id", "note"}, Collations: []string{"C", "C"}, Lookup: true}`; !strings.Contains(source, want) {
 			t.Errorf("the schema manifest does not hold %s:\n%s", want, source)
 		}
 		onPostgres(t, "ST-SUP-RC01-OC12-T10")

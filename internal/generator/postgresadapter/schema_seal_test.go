@@ -186,7 +186,7 @@ func TestSealSteps(t *testing.T) {
 			}
 			files[i] = out
 		}
-		const index = `CREATE INDEX "vaults_code_search" ON public."vaults" ("tenant_id", "code");`
+		const index = `CREATE INDEX "vaults_code_search" ON public."vaults" ("tenant_id" COLLATE pg_catalog."C", "code" COLLATE pg_catalog."C");`
 		initial := generated(t, files[0], "pubbase/migrations/001_initial.sql")
 		if !strings.Contains(initial, index) {
 			t.Fatalf("the base does not give the search index of code:\n%s", initial)
