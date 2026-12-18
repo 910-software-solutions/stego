@@ -1425,12 +1425,19 @@ func buildReconcilerInput() (compiler.ReconcilerInput, error) {
 
 // reconcilerInputAt creates a ReconcilerInput for the project in projectDir from the environment.
 func reconcilerInputAt(projectDir string) (compiler.ReconcilerInput, error) {
-	result, err := registry.ResolveRegistry(registry.ResolveOptions{ProjectDir: projectDir})
+	return reconcilerInputWith(projectDir, os.Getenv)
+}
+
+// reconcilerInputWith creates a ReconcilerInput for the project in projectDir, with getenv reading the variables
+// STEGO_REGISTRY, STEGO_MODULE and STEGO_GO_VERSION, so a test can plan in process without the environment of the
+// process.
+func reconcilerInputWith(projectDir string, getenv func(string) string) (compiler.ReconcilerInput, error) {
+	result, err := registry.ResolveRegistry(registry.ResolveOptions{ProjectDir: projectDir, Getenv: getenv})
 	if err != nil {
 		return compiler.ReconcilerInput{}, &registryResolveError{err: err}
 	}
 
-	moduleName, goVersion, err := compiler.ProjectModuleSettings(projectDir, os.Getenv("STEGO_MODULE"), os.Getenv("STEGO_GO_VERSION"))
+	moduleName, goVersion, err := compiler.ProjectModuleSettings(projectDir, getenv("STEGO_MODULE"), getenv("STEGO_GO_VERSION"))
 	if err != nil {
 		return compiler.ReconcilerInput{}, err
 	}

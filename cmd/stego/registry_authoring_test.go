@@ -212,6 +212,7 @@ func (f *authoringFixture) putNewA(t *testing.T, name, namespace string, changes
 }
 
 func TestRegistryAdd(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC01-R01-T01 A component with no config schema is refused, and its generator does not run", func(t *testing.T) {
 		f := newAuthoringFixture(t)
 		f.putNewA(t, "new-a", "internal/newa", map[string]string{"config": ""}, newATemplate)
@@ -344,6 +345,7 @@ func afterCreateComponent(name, template string) map[string]string {
 }
 
 func TestRegistryAddDeadSlot(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-INV06-T A slot that no generator of its component invokes is refused", func(t *testing.T) {
 		f := newAuthoringFixture(t)
 		// The generator of api-a names after_create only in a comment: that is not a call of the slot.
@@ -362,6 +364,7 @@ func TestRegistryAddDeadSlot(t *testing.T) {
 }
 
 func TestRegistryRelease(t *testing.T) {
+	t.Parallel()
 	changedStore := map[string]string{"components/store-a/templates/store.go.tmpl": storeTemplate + "\n// Rows are kept in order.\n"}
 	t.Run("ST-SUP-UC01-R03-T01 A release whose emitted code changed under the old version is refused", func(t *testing.T) {
 		f := newAuthoringFixture(t)
@@ -565,6 +568,7 @@ var shippedKnownFaults = map[string][]string{
 // specification in data/ (01a2797e, ST-SUP-UC01-R01): add checks only the form of the ID, so a made-up ID would pass
 // it.
 func TestShippedEmitsNoCodeRecordsExist(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC01-R01 Each emits_no_code of the shipped registry names a record of the specification", func(t *testing.T) {
 		reg, err := registry.LoadDirectories(shippedRegistryCopy(t))
 		if err != nil {
@@ -607,6 +611,7 @@ func shippedFault(fault string) string {
 // generator must accept both declarations. Each component must be accepted, or refused with exactly its faults in
 // shippedKnownFaults.
 func TestShippedComponentsRender(t *testing.T) {
+	t.Parallel()
 	reg, err := registry.LoadDirectories(filepath.Join("..", "..", "registry"))
 	if err != nil {
 		t.Fatal(err)
@@ -720,6 +725,7 @@ func (f *authoringFixture) putAuthz(t *testing.T, name, namespace string, templa
 }
 
 func TestRegistryRuntimeProvider(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC11-R01-T01 A component with a runtime provider names the runtime package that holds it", func(t *testing.T) {
 		shipped := shippedRegistryCopy(t)
 		f := &authoringFixture{cache: filepath.Join(t.TempDir(), "cache"), marker: filepath.Join(t.TempDir(), "marker")}

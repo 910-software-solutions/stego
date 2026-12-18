@@ -741,8 +741,8 @@ var partCommands = []string{
 	`stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS|$STEGO_FILL_TESTS") ;;`,
 	`compiler-runtime) select=(-run "$COMPILER_RUNTIME_TESTS") ;;`,
 	`compiler) select=(-skip "$COMPILER_RUNTIME_TESTS") ;;`,
-	`go test -json -race -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true`,
-	`stego | compiler) go test -json -race -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;`,
+	`go test -json "${race[@]}" -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true`,
+	`stego | compiler) go test -json "${race[@]}" -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;`,
 }
 
 // commandLine finds a line of the step that selects tests, sets a pattern, sets GOFLAGS or runs go test.

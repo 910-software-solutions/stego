@@ -243,7 +243,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(workflow["permissions"], {"contents": "read"})
             self.assertNotIn("secrets.", text)
             jobs = workflow["jobs"]
-            self.assertEqual(list(jobs), ["plan", "check", "compare"])
+            self.assertEqual(list(jobs), ["plan", "check", "compare", "race-stego"])
             self.assertEqual(jobs["plan"]["if"], "github.ref == 'refs/heads/main'")
             self.assertEqual(jobs["check"]["strategy"]["matrix"]["check"], "${{ fromJSON(needs.plan.outputs.checks) }}")
             self.assertFalse(jobs["check"]["strategy"]["fail-fast"])
@@ -273,6 +273,29 @@ class Workflow(unittest.TestCase):
             settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text(encoding="utf-8"))
             self.assertEqual(settings["nightly"], {"workflow": ".github/workflows/sdlc-nightly.yml", "job": "compare"})
             self.assertEqual(jobs["compare"]["name"], "compare")
+            # The race run of cmd/stego, which the per-change cmd/stego checks leave out: on main only, with -race over
+            # ./cmd/stego/..., and on a failure an issue (labels race and nightly, assignee latheasaurus) or a comment
+            # on the open one. Only this job can write issues, with the workflow's own token.
+            race = jobs["race-stego"]
+            self.assertEqual(race["if"], "github.ref == 'refs/heads/main'")
+            self.assertEqual(race["permissions"], {"contents": "read", "issues": "write"})
+            self.assertEqual([name for name, job in jobs.items() if "issues" in (job.get("permissions") or {})], ["race-stego"])
+            race_steps = {step.get("name"): step for step in race["steps"]}
+            self.assertIn('["setup"]', race_steps["Run the setup of sdlc.yaml"]["run"])
+            tests = race_steps["Run the cmd/stego tests with -race"]
+            self.assertIn("go test -race -count=1 -mod=readonly", tests["run"])
+            self.assertTrue(tests["run"].endswith(" ./cmd/stego/..."))
+            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego")["env"]
+            self.assertLessEqual(go_test_env.items(), tests["env"].items())
+            issue = race_steps["Open or update the race issue"]
+            self.assertEqual(issue["if"], "failure()")
+            self.assertEqual(issue["env"]["GH_TOKEN"], "${{ github.token }}")
+            for part in ["--label race --label nightly", "gh issue comment", "--assignee latheasaurus"]:
+                self.assertIn(part, issue["run"])
+            stego_checks = [c for c in settings["checks"] if str(c["id"]).startswith("go-test-stego")]
+            self.assertEqual(len(stego_checks), 6)
+            for check in stego_checks:
+                self.assertNotIn("-race", check["run"], check["id"])
 
 
 

@@ -256,13 +256,17 @@ func builtApplication(t *testing.T) applicationFixture {
 		goTool := pinnedGo(t)
 		cache := filepath.Join(root, "cache")
 		servers := proxytest.Start(t, goTool, checkedModules(t), tinyModule+"@"+tinyVersion)
+		// The stand-ins are global to the process: the fixture holds them as each parallel test does (standInMu).
+		standInMu.Lock()
 		restore, err := appbuild.UseTestModuleSources(servers.ProxyURL, servers.SumDBKey, servers.SumDBURL)
 		if err != nil {
+			standInMu.Unlock()
 			return "", err
 		}
 		record, err := appbuild.Download(context.Background(), appbuild.DownloadOptions{Source: source, Revision: revision, Module: ".",
 			Target: "out/internal/api/tiny", Go: goTool, Output: cache})
 		restore()
+		standInMu.Unlock()
 		if err != nil {
 			if strings.Contains(err.Error(), "is not the pinned official release") {
 				return "the Go SDK of this run is not the pinned one; set STEGO_TEST_PINNED_GO: " + err.Error(), nil

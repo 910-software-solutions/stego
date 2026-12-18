@@ -478,6 +478,7 @@ func registryWithBypassMark(t *testing.T) string {
 
 // TestNoBypass runs the system tests of the no-bypass rule over the settings of a component (ST-DECL-UC06-R03).
 func TestNoBypass(t *testing.T) {
+	t.Parallel()
 	td03 := td03Service(t)
 	marked := registryWithBypassMark(t)
 	settings := func(value string) string {

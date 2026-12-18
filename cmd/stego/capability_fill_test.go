@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,51 +42,6 @@ func newCapabilityProject(t *testing.T) *fillProject {
 		p.must(t, "no-key", "fill", "create", f.name, "--slot", f.slot)
 	}
 	return p
-}
-
-// signingSettings sets the Git configuration with which stego fill sign signs in this process: that of listed-ssh,
-// and no SSH agent.
-func signingSettings(t *testing.T, keys *fillKeys) {
-	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(keys.homes["listed-ssh"], ".gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("SSH_AUTH_SOCK", "")
-}
-
-// qualifyInProcess qualifies the fills of the project in the working folder in this process, as the service author
-// does: it writes the SIGNERS file of ST-EXT-TD02, runs stego test, and signs each fill with evidence with listed-ssh, a key that
-// the test run makes for the test only. Plan and apply then accept the fills (ST-GEN-INV10).
-func qualifyInProcess(t *testing.T) {
-	t.Helper()
-	keys := testFillKeys(t)
-	writeProjectFile(t, "SIGNERS", keys.signers)
-	signingSettings(t, keys)
-	mustRun(t, runTest)
-	entries, err := os.ReadDir("fills")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		// A fill with no evidence, such as one that holds only fill.yaml, has nothing to sign.
-		if f, err := fill.ParseFill(filepath.Join("fills", entry.Name(), fill.ManifestFile)); err == nil && f.Evidence != nil {
-			mustRun(t, runFillSign, entry.Name())
-		}
-	}
-}
-
-// writeWalkthroughFills writes the fills of the walkthrough project (walkthroughFills), each with its manifest, its
-// Go file and a test file, so that stego test can qualify it.
-func writeWalkthroughFills(t *testing.T) {
-	t.Helper()
-	for name, f := range walkthroughFills {
-		writeProjectFile(t, "fills/"+name+"/fill.yaml", "kind: fill\nname: "+name+"\nimplements: "+f.implements+"\n")
-		writeProjectFile(t, "fills/"+name+"/fill.go", f.source)
-		pkg := strings.ReplaceAll(name, "-", "_")
-		writeProjectFile(t, "fills/"+name+"/fill_test.go", "package "+pkg+"\n\nimport \"testing\"\n\n// TestBuilds holds that the fill builds against its contract.\nfunc TestBuilds(t *testing.T) {}\n")
-	}
 }
 
 func TestCapabilityFillQualification(t *testing.T) {
@@ -215,13 +171,14 @@ func TestCapabilityFillQualification(t *testing.T) {
 }
 
 func TestCapabilityContractDigest(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-DS01-T06 The contract digest of the fill of a command, a query or a worker changes exactly when the contract that the fill compiles against changes", func(t *testing.T) {
-		walkthroughProject(t)
+		p := wpWalkthrough(t)
 		for _, f := range capabilityFills {
-			writeProjectFile(t, "fills/"+f.name+"/fill.yaml", "kind: fill\nname: "+f.name+"\nimplements: "+f.slot+"\n")
+			p.write(t, "fills/"+f.name+"/fill.yaml", "kind: fill\nname: "+f.name+"\nimplements: "+f.slot+"\n")
 		}
 		// place-order uses the shared repository of Order too.
-		writeProjectFile(t, "fills/place-order/fill.go", `package place_order
+		p.write(t, "fills/place-order/fill.go", `package place_order
 
 import (
 	"context"
@@ -237,15 +194,12 @@ func New() commands.PlaceOrderFill {
 	}
 }
 `)
+		// The input of the compiler takes this copy of the registry, as STEGO_REGISTRY names it to a run of stego.
 		registryDir := shippedRegistryCopy(t)
-		t.Setenv("STEGO_REGISTRY", registryDir)
+		p.registry = registryDir
 		digests := func() map[string]string {
 			t.Helper()
-			input, err := buildReconcilerInput()
-			if err != nil {
-				t.Fatal(err)
-			}
-			check, err := compiler.ResolveFillCheck(input)
+			check, err := compiler.ResolveFillCheck(p.reconcilerInput(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,6 +221,7 @@ func New() commands.PlaceOrderFill {
 		}
 		replaceIn := func(name, old, new string) {
 			t.Helper()
+			name = p.path(name)
 			data, err := os.ReadFile(name)
 			if err != nil {
 				t.Fatal(err)
@@ -292,7 +247,7 @@ func New() commands.PlaceOrderFill {
 			{"a description-only edit of the command component manifest", filepath.Join(registryDir, "components/command/component.yaml"), "kind: component", "# A comment.\nkind: component", nil, []string{"place-order", "open-orders", "fulfill-orders"}},
 		} {
 			if c.change == "a new command in the same contract package" {
-				writeProjectFile(t, "fills/grant-clerk/fill.yaml", "kind: fill\nname: grant-clerk\nimplements: command.command\n")
+				p.write(t, "fills/grant-clerk/fill.yaml", "kind: fill\nname: grant-clerk\nimplements: command.command\n")
 			}
 			before := digests()
 			replaceIn(c.file, c.old, c.new)
@@ -355,23 +310,23 @@ func probeContractDigest(t *testing.T) {
 }
 
 func TestBuildRefusesUnqualifiedFill(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-UC02-R02-T06 A fill written after the apply of its contract does not reach a build until it is qualified", func(t *testing.T) {
-		walkthroughProject(t)
+		p := wpWalkthrough(t)
 		for name, f := range walkthroughFills {
-			writeProjectFile(t, "fills/"+name+"/fill.yaml", "kind: fill\nname: "+name+"\nimplements: "+f.implements+"\n")
+			p.write(t, "fills/"+name+"/fill.yaml", "kind: fill\nname: "+name+"\nimplements: "+f.implements+"\n")
 		}
 		// Fills that hold no Go code do not stop apply, which writes their contracts and names what to do next.
-		if printed, err := capture(t, runApply); err == nil || !strings.Contains(err.Error(), "holds no Go code yet") ||
-			!strings.Contains(err.Error(), "then run stego test, stego fill sign place-order and stego apply") {
-			t.Fatalf("apply did not name the fills to write and what to run next: %v\n%s", err, printed)
+		if printed, stderr, err := p.stego(t, "apply"); err == nil || !strings.Contains(wpError(stderr), "holds no Go code yet") ||
+			!strings.Contains(wpError(stderr), "then run stego test, stego fill sign place-order and stego apply") {
+			t.Fatalf("apply did not name the fills to write and what to run next: %v\n%s\n%s", err, printed, stderr)
 		}
 		// The author writes the fills and builds without stego test or stego fill sign.
-		writeWalkthroughFills(t)
-		project, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		wpWriteWalkthroughFills(t, p)
+		project := p.dir
 		git(t, project, "init", "-q")
+		// build runs stego build as a subprocess and gives its error as the command gave it in process: the text
+		// after "error: " on standard error.
 		build := func() error {
 			t.Helper()
 			git(t, project, "add", "-A")
@@ -382,29 +337,36 @@ func TestBuildRefusesUnqualifiedFill(t *testing.T) {
 			if err := os.Mkdir(cache, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			_, err := capture(t, runBuild, "--source", project, "--revision", revision, "--target", "out", "--go", pinnedGo(t),
+			_, stderr, err := p.stego(t, "build", "--source", project, "--revision", revision, "--target", "out", "--go", pinnedGo(t),
 				"--work", filepath.Join(root, "work"), "--output", filepath.Join(root, "result"), "--module-cache", cache)
-			if err != nil && strings.Contains(err.Error(), "binds fills that are not qualified") {
+			if err == nil {
+				return nil
+			}
+			failure := wpError(stderr)
+			if failure == "" {
+				failure = err.Error() + "\n" + stderr
+			}
+			if strings.Contains(failure, "binds fills that are not qualified") {
 				for _, folder := range []string{"work", "result"} {
 					if _, statErr := os.Stat(filepath.Join(root, folder)); statErr == nil {
 						t.Errorf("the refused build wrote %s", folder)
 					}
 				}
 			}
-			return err
+			return errors.New(failure)
 		}
 		if err := build(); err == nil || !strings.Contains(err.Error(), `fill "place-order" is untested`) || !strings.Contains(err.Error(), "run stego test, then stego fill sign place-order") {
 			t.Fatalf("stego build did not refuse the unqualified fill and name what to run: %v", err)
 		}
 		// stego deps refuses the fill too.
-		if _, err := capture(t, runDependencies); err == nil || !strings.Contains(err.Error(), "run stego test, then stego fill sign place-order") {
-			t.Fatalf("stego deps did not refuse the unqualified fill: %v", err)
+		if _, stderr, err := p.stego(t, "deps"); err == nil || !strings.Contains(wpError(stderr), "run stego test, then stego fill sign place-order") {
+			t.Fatalf("stego deps did not refuse the unqualified fill: %v\n%s", err, stderr)
 		}
 
 		// Once the fills are qualified, the fill check of the build passes; the build then stops at the empty module
 		// cache, which is no fill fault.
-		qualifyInProcess(t)
-		mustRun(t, runApply)
+		wpQualify(t, p)
+		p.must(t, "apply")
 		if err := build(); err == nil || strings.Contains(err.Error(), "not qualified") {
 			t.Fatalf("stego build refused qualified fills, or built from an empty module cache: %v", err)
 		}
@@ -412,40 +374,37 @@ func TestBuildRefusesUnqualifiedFill(t *testing.T) {
 		// A sign-off by a key that SIGNERS does not list stops the build. The fill holds a current sign-off by a listed
 		// key, which fill sign keeps, so the unlisted key signs over it with --force.
 		keys := testFillKeys(t)
-		t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(keys.homes["unlisted-ssh"], ".gitconfig"))
-		mustRun(t, runFillSign, "--force", "place-order")
+		p.mustWith(t, append(wpSigningEnv(keys), "GIT_CONFIG_GLOBAL="+filepath.Join(keys.homes["unlisted-ssh"], ".gitconfig")), "fill", "sign", "--force", "place-order")
 		if err := build(); err == nil || !strings.Contains(err.Error(), "SIGNERS does not list its key") {
 			t.Fatalf("stego build did not refuse the sign-off of an unlisted key: %v", err)
 		}
-		qualifyInProcess(t)
+		wpQualify(t, p)
 
 		// A fill signed against an older contract stops the build: its Go files go, the command changes, apply
 		// writes the new contract and passes the fill that holds no code, and the same files come back.
 		saved := map[string][]byte{}
 		for _, name := range []string{"fill.go", "fill_test.go"} {
-			data, err := os.ReadFile(filepath.Join("fills", "place-order", name))
+			path := p.path(filepath.Join("fills", "place-order", name))
+			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			saved[name] = data
-			if err := os.Remove(filepath.Join("fills", "place-order", name)); err != nil {
+			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
 		}
-		declaration, err := os.ReadFile("service.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
+		declaration := p.read(t, "service.yaml")
 		changed := strings.Replace(string(declaration), "{name: not_draft, code: order.not_draft, status: 409}", "{name: not_draft, code: order.not_draft, status: 422}", 1)
 		if changed == string(declaration) {
 			t.Fatal("the declaration holds no refusal not_draft")
 		}
-		writeProjectFile(t, "service.yaml", changed)
-		if _, err := capture(t, runApply); err == nil || !strings.Contains(err.Error(), "holds no Go code yet") {
-			t.Fatalf("apply did not pass the fill that holds no code: %v", err)
+		p.write(t, "service.yaml", changed)
+		if _, stderr, err := p.stego(t, "apply"); err == nil || !strings.Contains(wpError(stderr), "holds no Go code yet") {
+			t.Fatalf("apply did not pass the fill that holds no code: %v\n%s", err, stderr)
 		}
 		for name, data := range saved {
-			writeProjectFile(t, filepath.Join("fills", "place-order", name), string(data))
+			p.write(t, filepath.Join("fills", "place-order", name), string(data))
 		}
 		if err := build(); err == nil || !strings.Contains(err.Error(), "signed against an older contract") || !strings.Contains(err.Error(), "run stego test, then stego fill sign place-order") {
 			t.Fatalf("stego build did not refuse the fill signed against an older contract: %v", err)

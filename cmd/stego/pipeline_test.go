@@ -52,6 +52,7 @@ func pipelineRegistry(t *testing.T) string {
 }
 
 func TestPipelineApply(t *testing.T) {
+	t.Parallel()
 	registry := pipelineRegistry(t)
 	env := requirementsEnv(registry)
 	read := func(t *testing.T, dir, file string) map[string]any {

@@ -306,6 +306,12 @@ jobs:
             *) echo "::error::Unknown part $PART"; exit 1 ;;
           esac
           select=()
+          # The cmd/stego parts run without -race, as sdlc.yaml's cmd/stego checks do: races on the CLI's own code are
+          # found by the nightly race-stego job of sdlc-nightly.yml, not per change. Every other part keeps -race.
+          race=(-race)
+          case "$PART" in
+            stego-build | stego-scaffold | stego-fill | stego) race=() ;;
+          esac
           case "$PART" in
             stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;
             stego-scaffold) select=(-run "$STEGO_SCAFFOLD_TESTS") ;;
@@ -314,9 +320,9 @@ jobs:
             compiler-runtime) select=(-run "$COMPILER_RUNTIME_TESTS") ;;
             compiler) select=(-skip "$COMPILER_RUNTIME_TESTS") ;;
           esac
-          go test -json -race -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true
+          go test -json "${race[@]}" -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true
           case "$PART" in
-            stego | compiler) go test -json -race -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;
+            stego | compiler) go test -json "${race[@]}" -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;
           esac
       - name: Run the Python suites
         if: matrix.part == 'assure'

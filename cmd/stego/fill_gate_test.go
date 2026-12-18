@@ -271,6 +271,7 @@ func expectNoEvidence(t *testing.T, p *fillProject, stdout, name string, before 
 }
 
 func TestFillBinding(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-UC01-R02-T01 Plan and apply refuse a qualified fill bound at a slot it does not implement, naming the fill, the slot and the collection", func(t *testing.T) {
 		p := newFillProject(t)
 		p.bind(t, slotBinding{"other-slot-fill", "before_create", "org-users"})
@@ -808,52 +809,54 @@ func TestFirstGenerationRecheck(t *testing.T) {
 }
 
 func TestCapabilityFillFolderFailsClosed(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-UC01-R03-T14 Validate and deps refuse a command fill whose folder is a symbolic link or cannot be read", func(t *testing.T) {
-		walkthroughProject(t)
-		writeWalkthroughFills(t)
-		qualifyInProcess(t)
-		mustRun(t, runApply)
+		p := wpWalkthrough(t)
+		wpWriteWalkthroughFills(t, p)
+		wpQualify(t, p)
+		p.must(t, "apply")
 		// The fill folder place-order is a link to a folder outside fills that holds code which imports os/exec.
 		outside := filepath.Join(t.TempDir(), "evil")
-		writeProjectFile(t, filepath.Join(outside, "fill.yaml"), "kind: fill\nname: place-order\nimplements: command.command\n")
-		writeProjectFile(t, filepath.Join(outside, "fill.go"), strings.Replace(walkthroughFills["place-order"].source, "\t\"errors\"\n", "\t\"errors\"\n\t_ \"os/exec\"\n", 1))
-		if err := os.RemoveAll("fills/place-order"); err != nil {
+		p.write(t, filepath.Join(outside, "fill.yaml"), "kind: fill\nname: place-order\nimplements: command.command\n")
+		p.write(t, filepath.Join(outside, "fill.go"), strings.Replace(walkthroughFills["place-order"].source, "\t\"errors\"\n", "\t\"errors\"\n\t_ \"os/exec\"\n", 1))
+		if err := os.RemoveAll(p.path("fills/place-order")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, "fills/place-order"); err != nil {
+		if err := os.Symlink(outside, p.path("fills/place-order")); err != nil {
 			t.Fatal(err)
 		}
-		for _, command := range []func([]string) error{runValidate, runDependencies} {
-			printed, err := capture(t, command)
-			if err == nil || !strings.Contains(printed+err.Error(), "place-order") {
-				t.Fatalf("a linked fill folder passed: %v\n%s", err, printed)
+		for _, command := range []string{"validate", "deps"} {
+			printed, stderr, err := p.stego(t, command)
+			failure := wpError(stderr)
+			if err == nil || !strings.Contains(printed+failure, "place-order") {
+				t.Fatalf("a linked fill folder passed: %v\n%s\n%s", err, printed, stderr)
 			}
 			// The rules refuse the link itself and the code behind it, not only some other fault of the fill.
 			for _, rule := range []string{`[fill-files] commands[0].fill: fill "place-order" holds the file ., which is not a Go source file`, `[fill-imports] commands[0].fill: fill "place-order" may not import os/exec`} {
-				if !strings.Contains(printed+err.Error(), rule) {
-					t.Errorf("a linked fill folder is not refused by %q: %v\n%s", rule, err, printed)
+				if !strings.Contains(printed+failure, rule) {
+					t.Errorf("a linked fill folder is not refused by %q: %v\n%s\n%s", rule, err, printed, stderr)
 				}
 			}
 		}
 		// A fill folder with a sub folder that cannot be read is held to the fill rules too.
-		if err := os.Remove("fills/place-order"); err != nil {
+		if err := os.Remove(p.path("fills/place-order")); err != nil {
 			t.Fatal(err)
 		}
-		writeProjectFile(t, "fills/place-order/fill.yaml", "kind: fill\nname: place-order\nimplements: command.command\n")
-		writeProjectFile(t, "fills/place-order/a/b.go", "package b\n\nimport _ \"os/exec\"\n")
-		if err := os.Chmod("fills/place-order/a", 0); err != nil {
+		p.write(t, "fills/place-order/fill.yaml", "kind: fill\nname: place-order\nimplements: command.command\n")
+		p.write(t, "fills/place-order/a/b.go", "package b\n\nimport _ \"os/exec\"\n")
+		if err := os.Chmod(p.path("fills/place-order/a"), 0); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { os.Chmod(filepath.Join("fills", "place-order", "a"), 0o755) })
-		if _, err := os.ReadDir("fills/place-order/a"); err == nil {
+		t.Cleanup(func() { os.Chmod(p.path("fills/place-order/a"), 0o755) })
+		if _, err := os.ReadDir(p.path("fills/place-order/a")); err == nil {
 			t.Skip("the test runs with a user that reads a folder of mode 0, so no walk fails")
 		}
-		printed, err := capture(t, runValidate)
+		printed, stderr, err := p.stego(t, "validate")
 		if err == nil {
 			t.Fatalf("a fill folder that cannot be read passed:\n%s", printed)
 		}
-		if !strings.Contains(err.Error(), "reading the files of the fill place-order") {
-			t.Errorf("a fill folder that cannot be read is refused for another reason: %v\n%s", err, printed)
+		if !strings.Contains(wpError(stderr), "reading the files of the fill place-order") {
+			t.Errorf("a fill folder that cannot be read is refused for another reason: %v\n%s\n%s", err, printed, stderr)
 		}
 	})
 }

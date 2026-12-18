@@ -101,6 +101,7 @@ func containersOf(t *testing.T, resources []map[string]any) []map[string]any {
 }
 
 func TestKubernetesBaseApply(t *testing.T) {
+	t.Parallel()
 	dir, env, printed := appliedBase(t)
 	base := filepath.Join(dir, delivery.BaseFolder)
 
@@ -515,6 +516,7 @@ func deliveryProject(t *testing.T, stanza string) string {
 }
 
 func TestDeliveryObjectApply(t *testing.T) {
+	t.Parallel()
 	registry := requirementsRegistry(t)
 	env := requirementsEnv(registry)
 	dir := deliveryProject(t, deliveryStanza)
@@ -664,6 +666,7 @@ func TestDeliveryObjectApply(t *testing.T) {
 }
 
 func TestDeliveryStanzaChecks(t *testing.T) {
+	t.Parallel()
 	registry := requirementsRegistry(t)
 	env := requirementsEnv(registry)
 	t.Run("ST-DLV-UC07-R04-T03 The project default and an unknown CI provider are refused by stego validate and stego apply, naming the path", func(t *testing.T) {
@@ -692,6 +695,7 @@ func TestDeliveryStanzaChecks(t *testing.T) {
 }
 
 func TestContainerfileLocalModules(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-UC03-R04-T05 Apply copies each local module folder that go.mod replaces a module with into the build stage, and names a replacement out of the project", func(t *testing.T) {
 		dir, env, _ := appliedBase(t)
 		module, err := os.ReadFile(filepath.Join(dir, "go.mod"))
@@ -745,6 +749,7 @@ func TestContainerfileLocalModules(t *testing.T) {
 }
 
 func TestDeployFolderLink(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-UC01-R05-T05 Apply refuses a deploy folder that is a symbolic link and writes nothing through it", func(t *testing.T) {
 		registry := requirementsRegistry(t)
 		env := requirementsEnv(registry)
@@ -774,6 +779,7 @@ func TestDeployFolderLink(t *testing.T) {
 }
 
 func TestDeliveryStateInVersionControl(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DLV-A4-SR01-T01 Applying the plan writes the delivery object into the project folder, as a new file for version control to keep", func(t *testing.T) {
 		dir := deliveryProject(t, deliveryStanza)
 		printed := mustRunInProject(t, dir, requirementsEnv(requirementsRegistry(t)), "apply")

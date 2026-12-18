@@ -18,6 +18,7 @@ import (
 )
 
 func TestMixinAlias(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC10-R04-T01 Binding event-publisher gives durable-events and kafka-events", func(t *testing.T) {
 		// tree gives each file of the generated output of a project and of its go.mod, by path, after stego apply.
 		tree := func(service string) map[string]string {
@@ -93,6 +94,7 @@ func TestMixinAlias(t *testing.T) {
 }
 
 func TestMixinAliasNotice(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC10-R04-T02 Binding event-publisher gives a notice that names both mixins and the sunset date", func(t *testing.T) {
 		shipped, err := registry.Load(filepath.Join("..", "..", "registry"))
 		if err != nil {
@@ -124,6 +126,7 @@ func TestMixinAliasNotice(t *testing.T) {
 }
 
 func TestEventPublisherIsADeprecatedAlias(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-INV17-T event-publisher resolves to durable-events and kafka-events, with a sunset one ga window after its deprecation", func(t *testing.T) {
 		shipped, err := registry.Load(filepath.Join("..", "..", "registry"))
 		if err != nil {
@@ -232,6 +235,7 @@ func TestEventPublisherIsADeprecatedAlias(t *testing.T) {
 var declarationVersion = regexp.MustCompile(`DeclarationVersion = "[0-9a-f]{64}"`)
 
 func TestScopedAccessWarning(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-RC20-OC24-T14 stego validate and stego plan warn about each permission of a scoped collection that does not need the read of its parent", func(t *testing.T) {
 		top, err := exec.Command("git", slices.Concat(noMaintenance, []string{"rev-parse", "--show-toplevel"})...).Output()
 		if err != nil {

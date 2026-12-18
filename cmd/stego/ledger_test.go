@@ -126,6 +126,7 @@ func TestDeclareALedger(t *testing.T) {
 }
 
 func TestLedgerNotMounted(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-RC31-OC14-T01 Generation refuses a ledger entity while the service does not mount the ledger", func(t *testing.T) {
 		collection := "  transfers:\n    entity: Wallet\n    operations: [create, post, void, reverse, read, list]\n"
 		acceptance := acceptanceOf("ledger", "the ledger of ST-DECL-TD04")

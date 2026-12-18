@@ -6,6 +6,7 @@ import (
 )
 
 func TestStegoTestFlags(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-UC02-R01-T05 stego test takes its go test flags before or after --, and -h prints its usage", func(t *testing.T) {
 		project := declaringProject(t)
 		help := stegoIn(t, project, nil, "test", "-h")

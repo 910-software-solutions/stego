@@ -67,6 +67,7 @@ func promotedStage(t *testing.T, folder, name string) string {
 }
 
 func TestRegistryPromote(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC06-R01-T01 Promotion copies the component at its exact digest, with the config schema, the ports, the slots, the output contracts and the generator unchanged", func(t *testing.T) {
 		f := newSupplyingFixture(t)
 		// local-a carries a slot contract and template data beside its declaration.
@@ -170,6 +171,7 @@ func TestRegistryPromote(t *testing.T) {
 }
 
 func TestRegistryPromoteSourceFolder(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC06-R03-T03 Promotion into a folder that the project's composition reads is refused, and the folder does not change", func(t *testing.T) {
 		f := newSupplyingFixture(t)
 		// A plain-folder registry that STEGO_REGISTRY names: a copy of the common registry with local-a beside it.
@@ -197,6 +199,7 @@ func TestRegistryPromoteSourceFolder(t *testing.T) {
 }
 
 func TestRegistryPromoteFlow(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC06-FL-T A service author promotes a local component, and after review it is in the common registry at alpha", func(t *testing.T) {
 		f := newSupplyingFixture(t)
 		checkout := promoteCheckout(t, f)

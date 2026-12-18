@@ -14,11 +14,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/mod/sumdb/dirhash"
 
 	"github.com/910-software-solutions/stego/internal/appbuild"
 	"github.com/910-software-solutions/stego/internal/appbuild/proxytest"
@@ -26,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/registry"
+	"golang.org/x/mod/sumdb/dirhash"
 )
 
 // These tests run stego build and its subcommands, in process or through the
@@ -187,11 +187,13 @@ func cachedZips(t *testing.T, output string) []string {
 }
 
 func TestBuildDownloadWritesAStatedRecordedCache(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC02-R01-T01 A downloaded cache holds only the zips whose hashes go.sum states", func(t *testing.T) {
+		t.Parallel()
 		source, revision := tinySource(t, nil)
 		output := filepath.Join(t.TempDir(), "cache")
-		localModuleSources(t, tinyModule+"@"+tinyVersion)
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), output)...)
+		servers := moduleStandIns(t, tinyModule+"@"+tinyVersion)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), output)...)
 		skipUnlessPinned(t, err)
 		if err != nil {
 			t.Fatal(err)
@@ -201,12 +203,13 @@ func TestBuildDownloadWritesAStatedRecordedCache(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R01-T02 A zip whose hash differs from go.sum stops the download, which names both hashes", func(t *testing.T) {
+		t.Parallel()
 		wrong := "h1:" + strings.Repeat("A", 43) + "="
 		source, revision := tinySource(t, map[string]string{"go.sum": tinyModule + " " + tinyVersion + " " + wrong + "\n" + tinyModule + " " + tinyVersion + "/go.mod " + tinyModSum + "\n"})
 		parent := t.TempDir()
 		output := filepath.Join(parent, "cache")
-		localModuleSources(t, tinyModule+"@"+tinyVersion)
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), output)...)
+		servers := moduleStandIns(t, tinyModule+"@"+tinyVersion)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), output)...)
 		skipUnlessPinned(t, err)
 		if err == nil {
 			t.Fatal("a download with a zip that differs from go.sum succeeded")
@@ -221,10 +224,11 @@ func TestBuildDownloadWritesAStatedRecordedCache(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R02-T01 The cache record lists each module by path, version and hash, and the revision it serves", func(t *testing.T) {
+		t.Parallel()
 		source, revision := tinySource(t, nil)
 		output := filepath.Join(t.TempDir(), "cache")
-		localModuleSources(t, tinyModule+"@"+tinyVersion)
-		printed, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), output)...)
+		servers := moduleStandIns(t, tinyModule+"@"+tinyVersion)
+		printed, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), output)...)
 		skipUnlessPinned(t, err)
 		if err != nil {
 			t.Fatal(err)
@@ -345,13 +349,15 @@ func realRuntime(t *testing.T) (map[string]string, string, string) {
 }
 
 func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
+	t.Parallel()
 	const version = "v0.263.0"
 	t.Run("ST-BLD-UC02-R05-T01 The runtime folder that is STEGO's registry pin supplies it with no module proxy", func(t *testing.T) {
-		runtimeModuleSources(t)
+		t.Parallel()
+		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
 		source, revision, sum := commitRuntimeSource(t, files, pinned, "", goSum, "money")
 		output := filepath.Join(t.TempDir(), "cache")
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), output)...)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), output)...)
 		skipUnlessPinned(t, err)
 		if err != nil {
 			t.Fatal(err)
@@ -365,11 +371,12 @@ func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R05-T04 The cache record names the runtime folder as the source of the runtime pin", func(t *testing.T) {
-		runtimeModuleSources(t)
+		t.Parallel()
+		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
 		source, revision, sum := commitRuntimeSource(t, files, pinned, "", goSum, "money")
 		output := filepath.Join(t.TempDir(), "cache")
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), output)...)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), output)...)
 		skipUnlessPinned(t, err)
 		if err != nil {
 			t.Fatal(err)
@@ -381,12 +388,13 @@ func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R05-T09 A changed runtime folder at a pinned version is refused although go.sum agrees with it", func(t *testing.T) {
-		runtimeModuleSources(t)
+		t.Parallel()
+		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
 		files["money/changed.go"] = "package money\n\n// Changed is not in the pin.\nconst Changed = true\n"
 		source, revision, sum := commitRuntimeSource(t, files, pinned, "", goSum, "money")
 		parent := t.TempDir()
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache"))...)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache"))...)
 		skipUnlessPinned(t, err)
 		if err == nil {
 			t.Fatal("a changed runtime folder at a pinned version was taken because go.sum agrees with it")
@@ -401,11 +409,12 @@ func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R05-T02 A runtime folder that differs from go.sum stops the download, which names both hashes and leaves nothing", func(t *testing.T) {
-		runtimeModuleSources(t)
+		t.Parallel()
+		servers := runtimeStandIns(t)
 		wrong := "h1:" + strings.Repeat("A", 43) + "="
 		source, revision, sum := commitRuntimeSource(t, fixtureRuntime(), version, wrong, "", "probe")
 		parent := t.TempDir()
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache"))...)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache"))...)
 		skipUnlessPinned(t, err)
 		if err == nil {
 			t.Fatal("a download whose runtime folder differs from go.sum succeeded")
@@ -420,10 +429,11 @@ func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R05-T03 A runtime folder that holds a link stops the download, which leaves nothing", func(t *testing.T) {
-		runtimeModuleSources(t)
+		t.Parallel()
+		servers := runtimeStandIns(t)
 		source, revision, _ := commitRuntimeSource(t, fixtureRuntime(), version, "", "", "probe", "probe/linked.go")
 		parent := t.TempDir()
-		_, err := capture(t, runBuild, downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache"))...)
+		_, err := standInBuild(t, servers, downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache"))...)
 		skipUnlessPinned(t, err)
 		if err == nil || !strings.Contains(err.Error(), "link") {
 			t.Fatalf("a download whose runtime folder holds a link was not refused for the link: %v", err)
@@ -509,9 +519,13 @@ func TestAnArchetypePinsOneGoSDK(t *testing.T) {
 	})
 }
 
-func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
+// TestBuildDownloadTakesTheRuntimePinFromACheckoutIntoACleanCache runs stego build download and stego build in
+// process with the GOMODCACHE of the developer set to an empty folder (t.Setenv), so it does not run in parallel: a go
+// command of a subprocess can be given only the checked module cache of localtest (ST-STD-LOCAL-R03), which holds the
+// runtime pin, and the test must show that nothing comes from the developer's cache.
+func TestBuildDownloadTakesTheRuntimePinFromACheckoutIntoACleanCache(t *testing.T) {
 	t.Run("ST-BLD-UC02-R05-T10 A user project with no runtime folder takes the pin from --runtime-folder into a clean module cache and builds", func(t *testing.T) {
-		runtimeModuleSources(t)
+		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
 		folder, sum, modSum := runtimeCheckout(t, files, pinned)
 		source, revision := generatedSourceIn(t, t.TempDir(), pinned, sum, registry.RuntimeModule+"/money", "",
@@ -519,7 +533,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 		// The module cache of the developer is empty, so nothing can come from it.
 		t.Setenv("GOMODCACHE", t.TempDir())
 		output := filepath.Join(t.TempDir(), "cache")
-		_, err := capture(t, runBuild, "download", "--source", source, "--revision", revision, "--target", "out/internal/api/tiny",
+		_, err := standInBuild(t, servers, "download", "--source", source, "--revision", revision, "--target", "out/internal/api/tiny",
 			"--go", pinnedGo(t), "--output", output, "--runtime-folder", folder)
 		skipUnlessPinned(t, err)
 		if err != nil {
@@ -568,14 +582,18 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 			t.Fatalf("the build record does not name %s as the source of the runtime pin: %v", appbuild.RuntimeCheckoutSource, built.Modules)
 		}
 	})
+}
+
+func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC02-R05-T11 A --runtime-folder whose module sum is not the pin is refused although go.sum agrees, and leaves nothing", func(t *testing.T) {
-		runtimeModuleSources(t)
+		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
 		files["money/changed.go"] = "package money\n\n// Changed is not in the pin.\nconst Changed = true\n"
 		folder, sum, modSum := runtimeCheckout(t, files, pinned)
 		source, revision := commitUserSource(t, pinned, sum, modSum, goSum, "money")
 		parent := t.TempDir()
-		_, err := capture(t, runBuild, append(downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache")), "--runtime-folder", folder)...)
+		_, err := standInBuild(t, servers, append(downloadArgs(source, revision, pinnedGo(t), filepath.Join(parent, "cache")), "--runtime-folder", folder)...)
 		skipUnlessPinned(t, err)
 		if err == nil {
 			t.Fatal("a changed runtime folder at a pinned version was taken from --runtime-folder because go.sum agrees with it")
@@ -590,7 +608,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 		}
 	})
 	t.Run("ST-BLD-UC02-R05-T12 A --runtime-folder is refused for a source with its own runtime folder, a module with no runtime pin, and a folder with no go.mod", func(t *testing.T) {
-		runtimeModuleSources(t)
+		servers := runtimeStandIns(t)
 		const version = "v0.263.0"
 		folder, sum, modSum := runtimeCheckout(t, fixtureRuntime(), version)
 		own, ownRevision, _ := commitRuntimeSource(t, fixtureRuntime(), version, "", "", "probe")
@@ -615,7 +633,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				parent := t.TempDir()
-				_, err := capture(t, runBuild, append(downloadArgs(testCase.source, testCase.revision, pinnedGo(t), filepath.Join(parent, "cache")), "--runtime-folder", testCase.folder)...)
+				_, err := standInBuild(t, servers, append(downloadArgs(testCase.source, testCase.revision, pinnedGo(t), filepath.Join(parent, "cache")), "--runtime-folder", testCase.folder)...)
 				skipUnlessPinned(t, err)
 				if err == nil {
 					t.Fatal("the download was not refused")
@@ -1562,4 +1580,49 @@ func TestBuildDownloadFromTheRealProxy(t *testing.T) {
 			t.Fatalf("the record names the proxy %q, want %s", record.DependencyProxy, appbuild.ProxySource)
 		}
 	})
+}
+
+// standInMu lets one test at a time point the downloads of this process at its local module proxy and sum database
+// (appbuild.UseTestModuleSources), which are global to the process: a second holder is refused. A test that runs in
+// parallel starts its servers (moduleStandIns) without the lock, and holds it only for the in-process step that must
+// take them (withStandIns), such as a stego build download; its offline builds run through the stego binary, which
+// takes no stand-in, so they run while another test downloads.
+var standInMu sync.Mutex
+
+// moduleStandIns starts the local module proxy and sum database of proxytest with the modules mods, module@version, as
+// localModuleSources does, and does not point the downloads of the process at them: withStandIns does, for one step.
+func moduleStandIns(t *testing.T, mods ...string) *proxytest.Servers {
+	t.Helper()
+	return proxytest.Start(t, pinnedGo(t), checkedModules(t), mods...)
+}
+
+// runtimeStandIns starts the local stand-ins with each module that the go.sum of registry/runtime names, as
+// runtimeModuleSources does, for withStandIns.
+func runtimeStandIns(t *testing.T) *proxytest.Servers {
+	t.Helper()
+	return moduleStandIns(t, proxytest.ModulesOf(t, filepath.Join("..", "..", "registry", "runtime", "go.sum"))...)
+}
+
+// withStandIns runs step while the downloads and builds of this process take the servers in place of
+// proxy.golang.org and sum.golang.org, and no other test of the binary holds them.
+func withStandIns(t *testing.T, servers *proxytest.Servers, step func()) {
+	t.Helper()
+	standInMu.Lock()
+	defer standInMu.Unlock()
+	restore, err := appbuild.UseTestModuleSources(servers.ProxyURL, servers.SumDBKey, servers.SumDBURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	step()
+}
+
+// standInBuild runs stego build in process with the arguments, as capture does, while the downloads take the servers
+// (withStandIns), and gives what it printed and its error.
+func standInBuild(t *testing.T, servers *proxytest.Servers, args ...string) (string, error) {
+	t.Helper()
+	var printed string
+	var err error
+	withStandIns(t, servers, func() { printed, err = capture(t, runBuild, args...) })
+	return printed, err
 }

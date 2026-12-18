@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
@@ -156,9 +157,10 @@ func contractFixtures(t *testing.T) []string {
 	return names
 }
 
-// contractProject makes the project of testdata/generator-contract/name in a new working directory, with a copy of
-// the shipped registry whose archetype has the changes of the fixture.
-func contractProject(t *testing.T, name string) {
+// contractProject makes the project of testdata/generator-contract/name in a new folder, with a copy of the shipped
+// registry whose archetype has the changes of the fixture. It gives the folder and the settings of the stego
+// commands for it: STEGO_REGISTRY, STEGO_MODULE and STEGO_GO_VERSION.
+func contractProject(t *testing.T, name string) (string, map[string]string) {
 	t.Helper()
 	_, source, _, _ := runtime.Caller(0)
 	dir := filepath.Join(filepath.Dir(source), "testdata/generator-contract", name)
@@ -200,18 +202,16 @@ func contractProject(t *testing.T, name string) {
 	if err := os.WriteFile(archetype, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(serviceFolder(t))
-	t.Setenv("STEGO_REGISTRY", registryDir)
-	t.Setenv("STEGO_MODULE", fixture.Module)
-	t.Setenv("STEGO_GO_VERSION", "1.26.12")
-	if err := os.CopyFS(".", os.DirFS(filepath.Join(dir, "project"))); err != nil {
+	project := serviceFolder(t)
+	if err := os.CopyFS(project, os.DirFS(filepath.Join(dir, "project"))); err != nil {
 		t.Fatal(err)
 	}
-	declaration, err := os.ReadFile("service.yaml")
+	declaration, err := os.ReadFile(filepath.Join(project, "service.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	withRuntimeSchema(t, ".", "service.yaml", string(declaration))
+	withRuntimeSchema(t, project, "service.yaml", string(declaration))
+	return project, map[string]string{"STEGO_REGISTRY": registryDir, "STEGO_MODULE": fixture.Module, "STEGO_GO_VERSION": "1.26.12"}
 }
 
 // unplannedComponents are the components that no plan can reach, with the reason. The test reaches their generator
@@ -262,58 +262,76 @@ func contrastGenerations(t *testing.T) map[string][]generation {
 // built-in archetypes do not, so that together the projects reach the generator of every component that a plan can
 // reach. It also runs the generator of every component ten times on each contrast declaration of the release check.
 func TestGenerationIgnoresMapOrder(t *testing.T) {
-	projects := map[string]func(t *testing.T){
-		"rest-crud": func(t *testing.T) { generatingProject(t, generatingDeclaration) },
-		"rpc-service": func(t *testing.T) {
+	// The projects are planned in process with explicit settings (reconcilerInputWith), in their own folders, so
+	// the test changes neither the working directory nor the environment and runs in parallel.
+	t.Parallel()
+	generating := func(t *testing.T, declaration string) (string, map[string]string) {
+		t.Helper()
+		return pmProject(t, declaration), map[string]string{"STEGO_REGISTRY": shippedRegistry(t), "STEGO_MODULE": "example.com/generating", "STEGO_GO_VERSION": "1.26.12"}
+	}
+	projects := map[string]func(t *testing.T) (string, map[string]string){
+		"rest-crud": func(t *testing.T) (string, map[string]string) { return generating(t, generatingDeclaration) },
+		"rpc-service": func(t *testing.T) (string, map[string]string) {
 			// The service of the compiler's gRPC test on the runtime data path (ST-SUP-RC07-OC19).
 			_, source, _, _ := runtime.Caller(0)
 			fixture := filepath.Join(filepath.Dir(source), "../../internal/compiler/testdata/runtime_grpc/project")
-			generatingProject(t, "")
-			t.Setenv("STEGO_MODULE", "example.com/shop")
+			dir, settings := generating(t, "")
+			settings["STEGO_MODULE"] = "example.com/shop"
 			for _, name := range []string{"service.yaml", "authz"} {
-				if err := os.RemoveAll(name); err != nil {
+				if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := os.CopyFS(".", os.DirFS(fixture)); err != nil {
+			if err := os.CopyFS(dir, os.DirFS(fixture)); err != nil {
 				t.Fatal(err)
 			}
+			return dir, settings
 		},
-		"browser-service": func(t *testing.T) {
-			generatingProject(t, browserDeclaration)
-			writeProjectFile(t, "ui/index.html", "<html><head></head><body>Private application</body></html>")
+		"browser-service": func(t *testing.T) (string, map[string]string) {
+			dir, settings := generating(t, browserDeclaration)
+			pmWrite(t, dir, "ui/index.html", "<html><head></head><body>Private application</body></html>")
+			return dir, settings
 		},
 	}
 	for _, name := range contractFixtures(t) {
-		projects["generator-contract/"+name] = func(t *testing.T) { contractProject(t, name) }
+		projects["generator-contract/"+name] = func(t *testing.T) (string, map[string]string) { return contractProject(t, name) }
 	}
 	plans := map[string][][]gen.File{}
 	covered := map[string]bool{}
+	// The projects are planned at the same time, each in its own goroutine; t.Run returns when its subtest ends.
+	var mu sync.Mutex
+	var group sync.WaitGroup
 	for _, archetype := range slices.Sorted(maps.Keys(projects)) {
-		t.Run(archetype, func(t *testing.T) {
-			projects[archetype](t)
-			var components []string
-			for range 10 {
-				input, err := buildReconcilerInput()
-				if err != nil {
-					t.Fatal(err)
+		group.Go(func() {
+			t.Run(archetype, func(t *testing.T) {
+				dir, settings := projects[archetype](t)
+				getenv := func(key string) string { return settings[key] }
+				var components []string
+				for range 10 {
+					input, err := reconcilerInputWith(dir, getenv)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// The test holds generation to the map order; the fixture's fills are not qualified, and the
+					// qualification of fills is proved elsewhere (ST-GEN-INV10).
+					input.QualifyFills = nil
+					plan, err := compiler.Reconcile(input)
+					if err != nil {
+						t.Fatal(err)
+					}
+					mu.Lock()
+					plans[archetype] = append(plans[archetype], plan.GeneratedFiles)
+					for component := range plan.NewState.LastApplied.Components {
+						covered[component] = true
+					}
+					mu.Unlock()
+					components = slices.Sorted(maps.Keys(plan.NewState.LastApplied.Components))
 				}
-				// The test holds generation to the map order; the fixture's fills are not qualified, and the
-				// qualification of fills is proved elsewhere (ST-GEN-INV10).
-				input.QualifyFills = nil
-				plan, err := compiler.Reconcile(input)
-				if err != nil {
-					t.Fatal(err)
-				}
-				plans[archetype] = append(plans[archetype], plan.GeneratedFiles)
-				for component := range plan.NewState.LastApplied.Components {
-					covered[component] = true
-				}
-				components = slices.Sorted(maps.Keys(plan.NewState.LastApplied.Components))
-			}
-			t.Logf("components: %v", components)
+				t.Logf("components: %v", components)
+			})
 		})
 	}
+	group.Wait()
 	if len(plans) != len(projects) {
 		t.Fatal("an archetype could not be planned")
 	}

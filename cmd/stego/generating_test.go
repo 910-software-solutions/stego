@@ -4,23 +4,28 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/910-software-solutions/stego/internal/localtest"
 	"gopkg.in/yaml.v3"
 )
 
-// These tests run the stego commands in process against the built-in
+// These tests run the stego commands against the built-in
 // registry, as a service author does, and read only what the commands leave
 // on disk and print.
 
@@ -116,9 +121,15 @@ func projectTree(t *testing.T) map[string]string {
 	return files
 }
 
+// captureMu makes one capture at a time: capture swaps os.Stdout, which is global to the process, so two tests that
+// run in parallel and capture at once would read each other's output, or write to a closed pipe.
+var captureMu sync.Mutex
+
 // capture runs a command and returns what it printed.
 func capture(t *testing.T, command func([]string) error, args ...string) (string, error) {
 	t.Helper()
+	captureMu.Lock()
+	defer captureMu.Unlock()
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -171,11 +182,12 @@ func recordedFiles(t *testing.T) map[string]any {
 }
 
 func TestRecordReadsWithoutStego(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC01-R03-T01 A YAML parser alone reads every file and hash from the record", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		for path, hash := range recordedFiles(t) {
-			data, err := os.ReadFile(filepath.Join("out", path))
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		for path, hash := range pmRecordedFiles(t, dir) {
+			data, err := os.ReadFile(filepath.Join(dir, "out", path))
 			if err != nil {
 				t.Fatalf("the record names %s, which apply did not write: %v", path, err)
 			}
@@ -188,11 +200,12 @@ func TestRecordReadsWithoutStego(t *testing.T) {
 }
 
 func TestNoOutputWithoutRecord(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC01-R02-T01 Every file apply leaves in the output folder is in the record", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		files := recordedFiles(t)
-		for path := range projectTree(t) {
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		files := pmRecordedFiles(t, dir)
+		for path := range pmTree(t, dir) {
 			name, ok := strings.CutPrefix(path, "out/")
 			if ok && files[name] == nil {
 				t.Fatalf("%s is generated output with no entry in the record", path)
@@ -202,10 +215,11 @@ func TestNoOutputWithoutRecord(t *testing.T) {
 }
 
 func TestRecordFormatIsVersioned(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC01-R04-T01 The record carries format version 7 and exactly the fields documented for it", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		record := plainRecord(t)
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		record := pmRecord(t, dir)
 		if record["format_version"] != 7 {
 			t.Fatalf("format version is %v, not 7", record["format_version"])
 		}
@@ -248,32 +262,33 @@ func TestRecordFormatIsVersioned(t *testing.T) {
 
 		// A record of format version 4 held the data path, and no digest; the next apply reads it and writes the
 		// current version without it.
-		data, err := os.ReadFile(".stego/state.yaml")
+		data, err := os.ReadFile(filepath.Join(dir, ".stego/state.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		legacy := regexp.MustCompile(`(?m)^format_version: [0-9]+\n`).ReplaceAllString(unsealRecord(string(data)), "format_version: 4\n")
 		legacy = strings.Replace(legacy, "last_applied:\n", "last_applied:\n    data_path: runtime\n", 1)
-		writeProjectFile(t, ".stego/state.yaml", legacy)
-		mustRun(t, runApply)
-		if upgraded := plainRecord(t); upgraded["format_version"] != 7 || upgraded["last_applied"].(map[string]any)["data_path"] != nil {
+		pmWrite(t, dir, ".stego/state.yaml", legacy)
+		pmMustRun(t, dir, env, "apply")
+		if upgraded := pmRecord(t, dir); upgraded["format_version"] != 7 || upgraded["last_applied"].(map[string]any)["data_path"] != nil {
 			t.Fatalf("apply on a record of format version 4 did not write version 7 without the data path: %v", upgraded["format_version"])
 		}
 	})
 }
 
 func TestDriftNamesEditedFile(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC02-R01-T02 The drift command fails and names a generated file that no longer matches its hash", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		mustRun(t, runDrift)
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		pmMustRun(t, dir, env, "drift")
 		var edited string
-		for path := range recordedFiles(t) {
+		for path := range pmRecordedFiles(t, dir) {
 			edited = path
 			break
 		}
-		writeProjectFile(t, filepath.Join("out", edited), "// edited by hand\n")
-		printed, err := capture(t, runDrift)
+		pmWrite(t, dir, filepath.Join("out", edited), "// edited by hand\n")
+		printed, err := pmRun(t, dir, env, "drift")
 		if err == nil || !strings.Contains(printed, edited) {
 			t.Fatalf("drift did not report %s: %v\n%s", edited, err, printed)
 		}
@@ -281,16 +296,17 @@ func TestDriftNamesEditedFile(t *testing.T) {
 }
 
 func TestSameInputsGiveSameCode(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC04-R01-T01 Two projects from one declaration get identical files, and a repeated apply changes nothing", func(t *testing.T) {
 		trees := []map[string]string{}
 		for range 2 {
-			generatingProject(t, generatingDeclaration)
-			mustRun(t, runApply)
-			first := projectTree(t)
-			if printed := mustRun(t, runApply); !strings.Contains(printed, "No changes") {
+			dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+			pmMustRun(t, dir, env, "apply")
+			first := pmTree(t, dir)
+			if printed := pmMustRun(t, dir, env, "apply"); !strings.Contains(printed, "No changes") {
 				t.Fatalf("a second apply from the same inputs made changes:\n%s", printed)
 			}
-			second := projectTree(t)
+			second := pmTree(t, dir)
 			if !reflect.DeepEqual(first, second) {
 				for path := range second {
 					if first[path] != second[path] {
@@ -299,10 +315,10 @@ func TestSameInputsGiveSameCode(t *testing.T) {
 				}
 				t.Fatal("a second apply changed the project")
 			}
-			if printed := mustRun(t, runApply); !strings.Contains(printed, "No changes") {
+			if printed := pmMustRun(t, dir, env, "apply"); !strings.Contains(printed, "No changes") {
 				t.Fatalf("a third apply from the same inputs made changes:\n%s", printed)
 			}
-			if !reflect.DeepEqual(second, projectTree(t)) {
+			if !reflect.DeepEqual(second, pmTree(t, dir)) {
 				t.Fatal("a third apply changed the project")
 			}
 			trees = append(trees, first)
@@ -319,20 +335,21 @@ func TestSameInputsGiveSameCode(t *testing.T) {
 }
 
 func TestApplyRemovesWhatItNoLongerGenerates(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC04-R02-T01 Apply deletes the files of a removed collection", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		before := recordedFiles(t)
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
-		mustRun(t, runApply)
-		after := recordedFiles(t)
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		before := pmRecordedFiles(t, dir)
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
+		pmMustRun(t, dir, env, "apply")
+		after := pmRecordedFiles(t, dir)
 		removed := 0
 		for path := range before {
 			if after[path] != nil {
 				continue
 			}
 			removed++
-			if _, err := os.Stat(filepath.Join("out", path)); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dir, "out", path)); !os.IsNotExist(err) {
 				t.Fatalf("%s is no longer generated but is still in the output: %v", path, err)
 			}
 		}
@@ -342,10 +359,10 @@ func TestApplyRemovesWhatItNoLongerGenerates(t *testing.T) {
 
 		// A file that the new plan no longer generates, and that was edited
 		// by hand, stops the apply, which names it and keeps it.
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
+		dir, env = pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
 		var edited string
-		for path := range recordedFiles(t) {
+		for path := range pmRecordedFiles(t, dir) {
 			if strings.Contains(path, "notes") {
 				edited = path
 			}
@@ -353,49 +370,51 @@ func TestApplyRemovesWhatItNoLongerGenerates(t *testing.T) {
 		if edited == "" {
 			t.Fatal("no generated file belongs to the collection notes")
 		}
-		writeProjectFile(t, filepath.Join("out", edited), "// edited by hand\n")
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
-		project := projectTree(t)
-		if printed, err := capture(t, runApply); err == nil || !strings.Contains(err.Error(), edited) {
+		pmWrite(t, dir, filepath.Join("out", edited), "// edited by hand\n")
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
+		project := pmTree(t, dir)
+		if printed, err := pmRun(t, dir, env, "apply"); err == nil || !strings.Contains(err.Error(), edited) {
 			t.Fatalf("apply deleted or did not name the hand-edited file %s: %v\n%s", edited, err, printed)
 		}
-		if !reflect.DeepEqual(project, projectTree(t)) {
+		if !reflect.DeepEqual(project, pmTree(t, dir)) {
 			t.Fatal("a refused apply changed the project")
 		}
 	})
 }
 
 func TestFailedApplyChangesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC04-R03-T01 An apply that fails validation names the failure and changes no project file", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "{name: title, type: string}", "{name: title, type: string, min_length: 10, max_length: 1}", 1))
-		project := projectTree(t)
-		printed, err := capture(t, runApply)
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "{name: title, type: string}", "{name: title, type: string, min_length: 10, max_length: 1}", 1))
+		project := pmTree(t, dir)
+		printed, err := pmRun(t, dir, env, "apply")
 		if err == nil || !strings.Contains(err.Error(), "min_length") {
 			t.Fatalf("apply did not name the failure: %v\n%s", err, printed)
 		}
-		if !reflect.DeepEqual(project, projectTree(t)) {
+		if !reflect.DeepEqual(project, pmTree(t, dir)) {
 			t.Fatal("a failed apply changed the project")
 		}
 	})
 }
 
 func TestPlanWritesNothing(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC05-R01-T01 Plan leaves the output folder and the record unchanged", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runPlan)
-		tree := projectTree(t)
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "plan")
+		tree := pmTree(t, dir)
 		if paths := slices.Sorted(maps.Keys(tree)); !slices.Equal(paths, []string{".stego/plan.yaml", "authz/schema.zed", "service.yaml"}) || tree["service.yaml"] != generatingDeclaration {
 			t.Fatalf("plan on a new project wrote other files than the saved plan: %v", paths)
 		}
-		mustRun(t, runApply)
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "{name: body, type: string}", "{name: body, type: string}, {name: author, type: string}", 1))
-		project := projectTree(t)
-		if printed := mustRun(t, runPlan); !strings.Contains(printed, "update:") {
+		pmMustRun(t, dir, env, "apply")
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "{name: body, type: string}", "{name: body, type: string}, {name: author, type: string}", 1))
+		project := pmTree(t, dir)
+		if printed := pmMustRun(t, dir, env, "plan"); !strings.Contains(printed, "update:") {
 			t.Fatalf("the plan shows no change for a changed declaration:\n%s", printed)
 		}
-		after := projectTree(t)
+		after := pmTree(t, dir)
 		if after[".stego/plan.yaml"] == "" {
 			t.Fatal("plan saved no plan under .stego")
 		}
@@ -407,19 +426,20 @@ func TestPlanWritesNothing(t *testing.T) {
 }
 
 func TestPlanNamesEveryChange(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC05-R02-T01 The plan names each file that apply then creates, updates or deletes, and the record change", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		mustRun(t, runApply)
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
+		pmMustRun(t, dir, env, "apply")
 		// Remove one collection and add a field to another, so the next run
 		// creates nothing new but updates and deletes files.
 		changed := strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1)
 		changed = strings.Replace(changed, "{name: title, type: string}", "{name: title, type: string}, {name: done, type: bool}", 1)
-		writeProjectFile(t, "service.yaml", changed)
-		before := projectTree(t)
-		plan := mustRun(t, runPlan)
-		mustRun(t, runApply)
-		after := projectTree(t)
+		pmWrite(t, dir, "service.yaml", changed)
+		before := pmTree(t, dir)
+		plan := pmMustRun(t, dir, env, "plan")
+		pmMustRun(t, dir, env, "apply")
+		after := pmTree(t, dir)
 
 		named := map[string]string{}
 		for _, line := range strings.Split(plan, "\n") {
@@ -461,26 +481,23 @@ func TestPlanNamesEveryChange(t *testing.T) {
 }
 
 func TestStrictPlanRefusesPendingChanges(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-GEN-UC05-R02-T03 plan --strict refuses a plan that would change a generated file, names the counts and the remedy, and saves no plan", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		dir, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
 		git(t, dir, "init", "-q")
 		git(t, dir, "add", "-A")
 		git(t, dir, "commit", "-q", "-m", "applied")
 		// The generated files are those of the declaration: plan --strict passes (walkthrough 23, T-N).
-		if printed := mustRun(t, runPlan, "--strict", "--base", "HEAD"); !strings.Contains(printed, "No changes") {
+		if printed := pmMustRun(t, dir, env, "plan", "--strict", "--base", "HEAD"); !strings.Contains(printed, "No changes") {
 			t.Fatalf("plan --strict on a current project shows a change:\n%s", printed)
 		}
 		// A branch that changes the declaration and does not run apply: its generated files are stale.
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
-		if err := os.Remove(filepath.Join(".stego", "plan.yaml")); err != nil && !os.IsNotExist(err) {
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
+		if err := os.Remove(filepath.Join(dir, ".stego", "plan.yaml")); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		printed, err := capture(t, runPlan, "--strict", "--base", "HEAD")
+		printed, err := pmRun(t, dir, env, "plan", "--strict", "--base", "HEAD")
 		if err == nil {
 			t.Fatalf("plan --strict passes a project whose generated files are not those of its declaration:\n%s", printed)
 		}
@@ -492,39 +509,32 @@ func TestStrictPlanRefusesPendingChanges(t *testing.T) {
 		if !strings.Contains(printed, "delete:") {
 			t.Errorf("plan --strict does not print the plan that it refuses:\n%s", printed)
 		}
-		if _, err := os.Stat(filepath.Join(".stego", "plan.yaml")); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(dir, ".stego", "plan.yaml")); !os.IsNotExist(err) {
 			t.Errorf("plan --strict saved a plan although it refuses: %v", err)
 		}
 		// Without --strict, the same plan is printed and saved, and plan exits 0.
-		if printed := mustRun(t, runPlan, "--base", "HEAD"); !strings.Contains(printed, "Saved the plan") {
+		if printed := pmMustRun(t, dir, env, "plan", "--base", "HEAD"); !strings.Contains(printed, "Saved the plan") {
 			t.Fatalf("plan without --strict does not save the plan:\n%s", printed)
 		}
 	})
 
 	t.Run("ST-GEN-UC05-R02-T04 plan --strict --show refuses a saved plan that no longer applies, and without --strict exits 0", func(t *testing.T) {
-		// The flags of plan are package variables: a run with --strict that ends early leaves --strict set for the
-		// tests after it.
-		t.Cleanup(func() { strictSecretSources = false })
-		generatingProject(t, generatingDeclaration)
-		mustRun(t, runApply)
-		dir, err := os.Getwd()
-		if err != nil {
-			t.Fatal(err)
-		}
+		dir, env := pmProject(t, generatingDeclaration), pmGenerating(t)
+		pmMustRun(t, dir, env, "apply")
 		git(t, dir, "init", "-q")
 		git(t, dir, "add", "-A")
 		git(t, dir, "commit", "-q", "-m", "applied")
 		// A plan is saved for a declaration, and the declaration then changes, so the saved plan no longer applies
 		// (security review of PR #490, I4).
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
-		if printed := mustRun(t, runPlan, "--base", "HEAD"); !strings.Contains(printed, "Saved the plan") {
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1))
+		if printed := pmMustRun(t, dir, env, "plan", "--base", "HEAD"); !strings.Contains(printed, "Saved the plan") {
 			t.Fatalf("plan does not save the plan:\n%s", printed)
 		}
-		writeProjectFile(t, "service.yaml", generatingDeclaration)
-		if printed := mustRun(t, runPlan, "--show"); !strings.Contains(printed, "The saved plan does not apply") {
+		pmWrite(t, dir, "service.yaml", generatingDeclaration)
+		if printed := pmMustRun(t, dir, env, "plan", "--show"); !strings.Contains(printed, "The saved plan does not apply") {
 			t.Fatalf("plan --show does not say that the saved plan does not apply:\n%s", printed)
 		}
-		printed, err := capture(t, runPlan, "--strict", "--show")
+		printed, err := pmRun(t, dir, env, "plan", "--strict", "--show")
 		if err == nil || !strings.Contains(err.Error(), "--strict refuses: the saved plan does not apply") {
 			t.Fatalf("plan --strict --show of a saved plan that does not apply gave %v:\n%s", err, printed)
 		}
@@ -690,4 +700,177 @@ func withRuntimeSchema(t testing.TB, project, name, declaration string) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// These helpers let a test that ran the stego commands in process, in a working directory and an environment that
+// it set (generatingProject, and the dependencyProject that the stego deps tests used), run them with the stego binary in a project folder with an
+// environment of its own, so it can run in parallel: t.Chdir and t.Setenv change the whole process.
+
+// pmProject makes an empty project with the declaration in a new folder, as generatingProject does, without changing
+// the working directory or the environment, and gives the folder.
+func pmProject(t *testing.T, declaration string) string {
+	t.Helper()
+	dir := serviceFolder(t)
+	pmWrite(t, dir, "service.yaml", declaration)
+	return dir
+}
+
+// pmGenerating is the environment that generatingProject sets, for a run of the stego binary.
+func pmGenerating(t testing.TB) []string {
+	t.Helper()
+	return []string{"STEGO_REGISTRY=" + shippedRegistry(t), "STEGO_MODULE=example.com/generating", "STEGO_GO_VERSION=1.26.12"}
+}
+
+// pmOffline is the environment of a run of stego deps on top of pmGenerating, as offlineModules sets it in process.
+// The settings that offlineModules sets are those of localtest.GoEnv, which stegoEnv gives each run: GOWORK=off,
+// GOTOOLCHAIN=local, the checked module cache of localtest as GOMODCACHE and no sum database, private or insecure
+// module. Its GOPROXY is off, the one module proxy that ST-STD-LOCAL-R03 lets an entry after GoEnv set: the go
+// commands of stego deps take each module from the checked module cache.
+func pmOffline(t testing.TB) []string {
+	t.Helper()
+	localtest.RequireModules(t)
+	return pmGenerating(t)
+}
+
+// pmWrite writes a file of the project in dir, as writeProjectFile does in the working directory. A name that is
+// absolute is written where it names.
+func pmWrite(t testing.TB, dir, name, data string) {
+	t.Helper()
+	path := name
+	if !filepath.IsAbs(name) {
+		path = filepath.Join(dir, name)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withRuntimeSchema(t, dir, name, data)
+}
+
+// pmTree returns every file in the project folder with its content, by its path in the folder, as projectTree does
+// for the working directory.
+func pmTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		relative, _ := filepath.Rel(dir, path)
+		files[filepath.ToSlash(relative)] = string(data)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// pmRun runs the stego binary in the project folder with the environment added and gives what it printed on
+// standard output and the error that the command returned: the text that stego printed after "error: " on standard
+// error, which is the text of the error of the command in process, or nil when stego exits 0.
+func pmRun(t *testing.T, dir string, env []string, args ...string) (string, error) {
+	t.Helper()
+	stdout, stderr, err := runInProject(t, dir, env, args...)
+	if err == nil {
+		return stdout, nil
+	}
+	if _, text, ok := strings.Cut("\n"+stderr, "\nerror: "); ok {
+		return stdout, errors.New(strings.TrimSuffix(text, "\n"))
+	}
+	return stdout, errors.New(err.Error() + "\n" + stderr)
+}
+
+// pmMustRun runs the stego binary as pmRun does and fails the test when it fails; it gives standard output.
+func pmMustRun(t *testing.T, dir string, env []string, args ...string) string {
+	t.Helper()
+	printed, err := pmRun(t, dir, env, args...)
+	if err != nil {
+		t.Fatalf("stego %s: %v\n%s", strings.Join(args, " "), err, printed)
+	}
+	return printed
+}
+
+// pmRecord reads the record of the project with a YAML parser only, as plainRecord does.
+func pmRecord(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, ".stego/state.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	if err := yaml.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+// pmRecordedFiles gives the generated files that the record of the project names, as recordedFiles does.
+func pmRecordedFiles(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	applied, _ := pmRecord(t, dir)["last_applied"].(map[string]any)
+	files, _ := applied["files"].(map[string]any)
+	if len(files) == 0 {
+		t.Fatal("the record lists no generated files")
+	}
+	return files
+}
+
+// pmModuleFiles gives the go.mod and go.sum of the project, as moduleFiles does.
+func pmModuleFiles(t *testing.T, dir string) (string, string) {
+	t.Helper()
+	module, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile(filepath.Join(dir, "go.sum"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(module), string(sums)
+}
+
+// pmNoPendingTransaction fails the test when the project holds an apply journal, as noPendingTransaction does.
+func pmNoPendingTransaction(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := os.Lstat(filepath.Join(dir, ".stego/transaction.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("a resolution left an apply journal: %v", err)
+	}
+}
+
+// pmDependencyProject makes the project of generatingDeclaration in a new folder, applied with the stego binary in the
+// environment of pmOffline, and gives the folder and the environment of its runs.
+func pmDependencyProject(t *testing.T) (string, []string) {
+	t.Helper()
+	dir := pmProject(t, generatingDeclaration)
+	env := pmOffline(t)
+	pmMustRun(t, dir, env, "apply")
+	return dir, env
+}
+
+// pmInterrupted runs the stego binary as pmRun does and sends it an interrupt (SIGINT) after the delay, as a person
+// who presses Ctrl-C does. Only the stego process gets the signal, so other tests of the process go on. It gives
+// standard output and the error of the run: the text after "error: " when stego names one, else the exit status.
+func pmInterrupted(t *testing.T, dir string, env []string, delay time.Duration, args ...string) (string, error) {
+	t.Helper()
+	command := exec.Command(stegoBinary(t), args...)
+	command.Dir = dir
+	command.Env = stegoEnv(env...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(delay, func() { _ = command.Process.Signal(os.Interrupt) })
+	err := command.Wait()
+	timer.Stop()
+	if err == nil {
+		return stdout.String(), nil
+	}
+	if _, text, ok := strings.Cut("\n"+stderr.String(), "\nerror: "); ok {
+		return stdout.String(), errors.New(strings.TrimSuffix(text, "\n"))
+	}
+	return stdout.String(), errors.New(err.Error() + "\n" + stderr.String())
 }

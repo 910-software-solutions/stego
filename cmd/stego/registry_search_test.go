@@ -21,6 +21,7 @@ func searchRows(t *testing.T, output string) [][]string {
 }
 
 func TestRegistrySearchNamesStage(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC09-R01-T01 The search names every provider of a port with its stage", func(t *testing.T) {
 		f := newSupplyingFixture(t)
 		storeB := strings.ReplaceAll(commonRegistryFiles()["components/store-a/component.yaml"], "store-a", "store-b")

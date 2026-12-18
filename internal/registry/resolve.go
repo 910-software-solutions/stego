@@ -40,6 +40,9 @@ type ResolveOptions struct {
 	// CacheDir overrides stego/registries in the operating system's user cache.
 	// Used for testing.
 	CacheDir string
+	// Getenv reads the environment variable STEGO_REGISTRY. Nil reads the
+	// environment of the process (os.Getenv).
+	Getenv func(string) string
 }
 
 // ResolveRegistry determines the registry directory from config and environment.
@@ -57,8 +60,13 @@ func ResolveRegistry(opts ResolveOptions) (*ResolveResult, error) {
 		stderr = os.Stderr
 	}
 
+	getenv := opts.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+
 	// 1. Check STEGO_REGISTRY env var override.
-	if envReg := os.Getenv("STEGO_REGISTRY"); envReg != "" {
+	if envReg := getenv("STEGO_REGISTRY"); envReg != "" {
 		// An override that names the one plain folder that config.yaml configures replaces nothing, so it gives no
 		// warning: stego init writes the folder of STEGO_REGISTRY there, and the README keeps the variable set
 		// (ST-SUP-UC02-R05, walkthrough 6 U5).
