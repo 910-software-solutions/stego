@@ -200,6 +200,14 @@ var partsClassifiedFor = map[string]string{
 	// not a deadline. Only the source of httpclient changes (client.go, and completion_test.go; no change of
 	// the exported API); it reads no field of Parts or WorkerParts, so Parts and WorkerParts are those of v0.261.0.
 	"v0.262.0": "h1:nwzazYgYonzBUIz9FSFkNcI7tWo8dsOgXCFxOVDUmzM=",
+	// v0.263.0 (ST-SUP-Q305) is v0.262.0 with changes of the packages query (query.Spec CodePoint and Collated: the
+	// text of a list compared, ordered and paged in the C collation; SQLSTATE 57014 with a live caller answered 503),
+	// command (57014 with a live caller answered 503), internal/unavailable (QueryCanceled) and manifest
+	// (Index.Collations: Check refuses an index key in another collation than the C collation that the manifest
+	// names). service.Migrate does not change, and the manifest check that it runs reads the schema manifest of Parts,
+	// a field that the job already reads, so no field of partsNotRead or workerPartsNotRead is read: Parts and
+	// WorkerParts are those of v0.262.0.
+	"v0.263.0": "h1:qvAl7JQtNx7g17hC5QGYXNXM+nJ91SjZ0XyHH9XPtS8=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

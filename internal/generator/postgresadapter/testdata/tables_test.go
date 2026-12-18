@@ -550,6 +550,13 @@ WHERE k.contype = 'f' AND k.confrelid = 'public.stego_tenants'::regclass ORDER B
 			{"a dropped search index", `DROP INDEX public."boards_note_search"`, "table public.boards: index boards_note_search is missing"},
 			{"a search index on other columns", `CREATE INDEX "boards_note_search" ON public."boards" ("note")`,
 				"table public.boards: index boards_note_search does not have the columns (tenant_id, note) of the manifest"},
+			// Text order is code-point order (decision of the Product owner, 2026-12-17): the manifest names the C
+			// collation of each key, so a search index of the release before, in the collation of the database, is a
+			// fault until the migration job builds it again.
+			{"a search index in the default collation", `DROP INDEX public."boards_note_search"; CREATE INDEX "boards_note_search" ON public."boards" ("tenant_id", "note")`,
+				"table public.boards: index boards_note_search does not have the C collation that the manifest needs on the keys (tenant_id, note)"},
+			{"a search index with the default collation of the column note", `DROP INDEX public."boards_note_search"; CREATE INDEX "boards_note_search" ON public."boards" ("tenant_id" COLLATE pg_catalog."C", "note")`,
+				"table public.boards: index boards_note_search does not have the C collation that the manifest needs on the keys (tenant_id, note)"},
 		} {
 			if _, err := noted.Exec(c.change); err != nil {
 				t.Fatalf("%s: %v", c.name, err)
@@ -560,7 +567,7 @@ WHERE k.contype = 'f' AND k.confrelid = 'public.stego_tenants'::regclass ORDER B
 				t.Errorf("%s: Check gave %v, want the one fault %q of the class other", c.name, err, c.fault)
 			}
 		}
-		if _, err := noted.Exec(`DROP INDEX public."boards_note_search"; CREATE INDEX "boards_note_search" ON public."boards" ("tenant_id", "note")`); err != nil {
+		if _, err := noted.Exec(`DROP INDEX public."boards_note_search"; CREATE INDEX "boards_note_search" ON public."boards" ("tenant_id" COLLATE pg_catalog."C", "note" COLLATE pg_catalog."C")`); err != nil {
 			t.Fatal(err)
 		}
 		if err := manifest.Check(ctx, reader, owned(boardsnote.SchemaManifest)); err != nil {

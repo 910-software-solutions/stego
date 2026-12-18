@@ -515,7 +515,12 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 			set[kv[0]] = true
 		}
 	}
-	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed)
+	// The search indexes of each table are in the C collation, so its Spec names it (decision of the Product owner,
+	// 2026-12-17: text order is code-point order).
+	search := func(e types.Entity) (bool, []string) {
+		return postgresadapter.CodePointSearch(e, ctx.Collections, ctx.Tenancy.Key)
+	}
+	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search)
 	if err != nil {
 		return nil, fmt.Errorf("rest-api: %w", err)
 	}

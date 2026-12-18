@@ -15,6 +15,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -289,6 +290,30 @@ func logFillFailure(ctx context.Context, query string, err error) {
 	}
 }
 
+// timedOutError is the error of a fill whose statement the database ended with SQLSTATE 57014 while the context of
+// the request was still live, such as at StatementTimeout: the database cannot serve the read now. It reports
+// Unavailable, so tenant.Unavailable and Transient report it too, and the read is answered 503 with Retry-After and
+// the code unavailable, Unavailable over gRPC, and writes no line query.fill.failed (walkthrough 10, B7). It keeps
+// err for errors.Is and errors.As.
+type timedOutError struct{ err error }
+
+func (e *timedOutError) Error() string     { return e.err.Error() }
+func (e *timedOutError) Unwrap() error     { return e.err }
+func (e *timedOutError) Unavailable() bool { return true }
+
+// timedOutNow gives err as a timedOutError when it holds SQLSTATE 57014 (unavailable.QueryCanceled) and ctx, the
+// context of the request, is still live, and err as it is otherwise. A cancel of a caller that went away keeps its
+// answer: 499 when err holds the cancel (CallerGone), and 500 else. A failed read audit (errAudit) keeps its answer
+// 500 and its line query.fill.failed with the cause audit (ST-SUP-RP11-LC08).
+func timedOutNow(ctx context.Context, err error) error {
+	var timedOut *timedOutError
+	if err == nil || errors.As(err, &timedOut) || ctx.Err() != nil || !unavailable.QueryCanceled(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errAudit) {
+		return err
+	}
+	return &timedOutError{err: err}
+}
+
 // errPanic is the error of a fill that panicked or did not return normally, such as one that called
 // runtime.Goexit. It does not carry the panic value (ST-SUP-RP11-LC10).
 var errPanic = errors.New("query: the fill panicked")
@@ -333,6 +358,13 @@ func Run[Req, Res, P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P]
 // the transaction. The end of the handle, of the probe and of a transaction that did not commit is in a deferred
 // function, so it also runs when the fill leaves through runtime.Goexit.
 func runFill[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], body func(context.Context, *Handle[P]) error) error {
+	// A statement that the database ended with SQLSTATE 57014 while the caller is still there, also of the begin, the
+	// bind or the commit, is a database that cannot serve now (timedOutNow).
+	return timedOutNow(ctx, runFillOnce(ctx, rt, q, b, body))
+}
+
+// runFillOnce is runFill before timedOutNow.
+func runFillOnce[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], body func(context.Context, *Handle[P]) error) error {
 	switch {
 	case rt == nil:
 		return errors.New("query: no runtime")
@@ -398,6 +430,7 @@ func runFill[P any](ctx context.Context, rt *Runtime, q *Query, b Bound[P], body
 		if pgconn.StalePlan(fillErr) {
 			pgconn.ResetStatements()
 		}
+		fillErr = timedOutNow(ctx, fillErr)
 		logFillFailure(ctx, q.name, fillErr)
 		return fillErr
 	}

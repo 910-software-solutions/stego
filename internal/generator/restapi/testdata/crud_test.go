@@ -3504,8 +3504,10 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE todos`); err != nil {
 			t.Fatal(err)
 		}
-		// The statement of the first page of a filtered list, as the query runtime writes it.
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.todos WHERE tenant_id = $1 AND title = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), "t-7")
+		// The statement of the first page of a filtered list, as the query runtime writes it. The search index orders the
+		// tenant column and title in the C collation (text order is code-point order, decision of the Product owner,
+		// 2026-12-17), so the runtime compares both in it, beside the plain tenant predicate.
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.todos WHERE tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1 AND title COLLATE pg_catalog."C" = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), "t-7")
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {
@@ -3591,7 +3593,9 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
+		// The search index leads with the tenant column in the C collation, which the runtime compares beside the plain
+		// tenant predicate; a uuid has no collation (text order is code-point order, 2026-12-17).
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {
@@ -3825,8 +3829,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			t.Errorf("the search of the lead answered %d with the memos %v, want 200 with %s: %.200s", search.status, items, two, search.body)
 		}
 		// A list in the order of lead gives one memo a page; the cursor of the next page holds the 2000 bytes of the
-		// order position and is read back. The order of the two values follows the collation of the database, so the
-		// check takes the two pages together.
+		// order position and is read back. The values are random, so the check takes the two pages together; the order
+		// itself is the code-point order, which ST-SUP-RC20-OC57-T04 checks with fixed values.
 		page := e.send(a, http.MethodGet, "/api/v1/memos?orderBy=lead&pageSize=1", "", "")
 		next := ""
 		if page.status == http.StatusOK {
@@ -3843,6 +3847,70 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		slices.Sort(want)
 		if page.status != http.StatusOK || !slices.Equal(pages, want) {
 			t.Errorf("the second page in the order of lead answered %d, and the two pages hold the memos %v, want 200 and %v: %.200s", page.status, pages, want, page.body)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC57-T04 Fixed values of 500 four-byte characters with a tenant of 255 bytes search and order in the code-point order within the statement timeout", func(t *testing.T) {
+		e := service(t)
+		// The values are fixed: a source of a fixed seed draws them, so each run compares the same texts. On a database
+		// of a glibc locale one compare of two such texts in its collation takes seconds of CPU, so before the
+		// code-point order a search and an ordered page of lead ran past the statement timeout of a query, 5 s, and
+		// answered 500 (ST-SUP-Q305). The check runs on any server; the regression it guards shows on a glibc locale,
+		// such as the pgvector image of the runner, and in the C collation each statement takes milliseconds.
+		source := mathrand.New(mathrand.NewPCG(20261217, 1))
+		fixed := func(n int) string {
+			var b strings.Builder
+			for range n {
+				b.WriteRune(rune(0x20000 + source.IntN(0xA6E0)))
+			}
+			return b.String()
+		}
+		tenantID := "t-" + fixed(63) + "x"
+		if len(tenantID) != authn.MaxTenantBytes {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		}
+		a := e.as("u-1", tenantID)
+		leads := []string{fixed(500), fixed(500), fixed(500), fixed(500)}
+		ids := map[string]string{}
+		for i, lead := range leads {
+			data, err := json.Marshal(map[string]string{"title": fmt.Sprintf("fixed-%d", i), "lead": lead})
+			must(t, err)
+			ids[lead] = e.create(a, "memos", "memo", string(data))
+		}
+		// The code-point order of the leads, which the order of UTF-8 bytes is.
+		sorted := slices.Clone(leads)
+		slices.Sort(sorted)
+		var want []string
+		for _, lead := range sorted {
+			want = append(want, ids[lead])
+		}
+		limit := 2 * query.StatementTimeout
+		for i, lead := range leads {
+			started := time.Now()
+			search := e.send(a, http.MethodGet, "/api/v1/memos?search="+url.QueryEscape("lead = '"+lead+"'"), "", "")
+			if took := time.Since(started); search.status != http.StatusOK || !slices.Equal(memoIDs(t, search), []string{ids[lead]}) || took > limit {
+				t.Errorf("the search of the lead %d answered %d with %v in %v, want 200 with %s within %v: %.200s", i, search.status, memoIDs(t, search), took, ids[lead], limit, search.body)
+			}
+		}
+		// Pages of one memo in the order of lead, each from the cursor of the page before: the code-point order, each
+		// memo once.
+		var got []string
+		cursor := ""
+		for range len(leads) + 1 {
+			started := time.Now()
+			page := e.send(a, http.MethodGet, "/api/v1/memos?orderBy=lead&pageSize=1"+cursor, "", "")
+			if took := time.Since(started); page.status != http.StatusOK || took > limit {
+				t.Fatalf("a page in the order of lead answered %d in %v, want 200 within %v: %.200s", page.status, took, limit, page.body)
+			}
+			got = append(got, memoIDs(t, page)...)
+			next := page.member(t, "next")
+			if next == "" {
+				break
+			}
+			cursor = "&cursor=" + url.QueryEscape(next)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the pages in the order of lead gave %v, want the code-point order %v", got, want)
 		}
 	})
 

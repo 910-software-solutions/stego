@@ -46,6 +46,15 @@ var longTextStepsTests []byte
 //go:embed testdata/prefix_steps_test.go
 var prefixStepsTests []byte
 
+//go:embed testdata/collation_steps_test.go
+var collationStepsTests []byte
+
+// boardsBeforeCodePoint are the migration bodies of boardSteps that the adapter wrote before the code-point order,
+// with the search indexes in the default collation of the database.
+//
+//go:embed testdata/golden/boards_steps_before_code_point.sql
+var boardsBeforeCodePoint []byte
+
 const tablesModule = "example.com/tables-check"
 
 // runtimeService gives the context of a pooled service on the runtime data path whose adapter writes to ns and
@@ -254,7 +263,8 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string][]byte{"tables_test.go": tablesTests, "table_steps_test.go": tableStepsTests, "relax_steps_test.go": relaxStepsTests, "drop_steps_test.go": dropStepsTests,
-		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests} {
+		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests,
+		"collation_steps_test.go": collationStepsTests, "boards_steps_before_code_point.sql": boardsBeforeCodePoint} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -513,7 +523,7 @@ func TestTables(t *testing.T) {
 		}
 		// Decision on ST-SUP-Q123 (b): a plain lookup index is part of the manifest.
 		source := generated(t, files, "boardsnote/schema_manifest.go")
-		if want := `{Name: "boards_note_search", Columns: []string{"tenant_id", "note"}, Lookup: true}`; !strings.Contains(source, want) {
+		if want := `{Name: "boards_note_search", Columns: []string{"tenant_id", "note"}, Collations: []string{"C", "C"}, Lookup: true}`; !strings.Contains(source, want) {
 			t.Errorf("the schema manifest does not hold %s:\n%s", want, source)
 		}
 		onPostgres(t, "ST-SUP-RC01-OC12-T10")
@@ -675,6 +685,15 @@ func TestTables(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC53-T03 A new service stores long text, and the upgrade from postgres-adapter 6.32.0 drops the search indexes of the fields out of the search and keeps each row", func(t *testing.T) {
 		passedIn(t, passed, log, "TestLongTextSteps", "ST-SUP-RC01-OC53-T03")
 	})
+	// The cases of testdata/collation_steps_test.go run in the same generated module, under TestCollationSteps.
+	for _, c := range []struct{ id, title string }{
+		{"ST-SUP-RC01-OC56-T01", "The migration job takes the search indexes of a database of a release before to the C collation, which the search, the ordered page and the next page use"},
+		{"ST-SUP-RC01-OC56-T02", "A rebuild that stops part way, at the build or after the build, converges on the next run of the job, and a missing index beside a valid temporary index is not made"},
+		{"ST-SUP-RC01-OC56-T03", "The swap waits behind a reader of the table at most its lock timeout at a time, so a write behind it waits no longer, and the job completes"},
+		{"ST-SUP-RC01-OC56-T04", "The migration job converts only a search index of its earlier form, and leaves a missing index, one on other columns or with a predicate as it is"},
+	} {
+		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestCollationSteps", c.id) })
+	}
 	t.Run("ST-SUP-RC01-OC44-T02 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC44-T02") })
 	// The case of testdata/prefix_steps_test.go runs in the same generated module, under TestPrefixSteps.
 	t.Run("ST-SUP-RC01-OC55-T02 The index steps add the lower-case copy and build the prefix index of a character varying and of a text column, which the migration job and the schema check take, on a new database and on one with rows", func(t *testing.T) {

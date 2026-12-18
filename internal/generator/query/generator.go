@@ -17,6 +17,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/capability"
+	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -105,6 +106,12 @@ type entity struct {
 	// prefixed tells whether a field of the entity has a prefix index (gen.Context.PrefixIndexed): its Spec names the
 	// column in Prefixed, so the runtime takes a prefix condition on it (ST-SUP-RC01-OC55). Nil names none.
 	prefixed func(entity, field string) bool
+	// codePoint and collated are what the query runtime reads of the search indexes of the entity's table
+	// (postgresadapter.CodePointSearch): its Spec names them in CodePoint and Collated, so a list compares the tenant
+	// column and each text column of the search in the C collation of the indexes (decision of the Product owner,
+	// 2026-12-17: text order is code-point order).
+	codePoint bool
+	collated  []string
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -278,6 +285,7 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 			return nil, refuse("reads %s twice", name)
 		}
 		e.prefixed = ctx.PrefixIndexed
+		e.codePoint, e.collated = postgresadapter.CodePointSearch(declared[name], ctx.Collections, ctx.Tenancy.Key)
 		q.reads = append(q.reads, e)
 	}
 	if ctx.Authorization != nil {

@@ -239,7 +239,20 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v},\n", uniqueName(table.name, columns), append(append([]string{}, table.lead...), columns...))
 		}
 		for _, column := range table.search {
-			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", searchName(table.name, column), append(append([]string{}, table.lead...), column))
+			// The manifest names the C collation of each key that the search index orders in it, so the schema check
+			// refuses a search index in the collation of the database (searchIndexSQL).
+			keys, collated := searchKeys(table, column)
+			collations, named := make([]string, len(keys)), false
+			for i := range keys {
+				if collated[i] {
+					collations[i], named = "C", true
+				}
+			}
+			if named {
+				fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Collations: %#v, Lookup: true},\n", searchName(table.name, column), keys, collations)
+				continue
+			}
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", searchName(table.name, column), keys)
 		}
 		for _, column := range table.prefix {
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", prefixName(table.name, column),

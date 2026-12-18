@@ -1319,7 +1319,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 	}
 
 	type index struct {
-		columns                                   []string
+		columns, collations                       []string
 		predicate                                 string
 		unique, valid, ready, immediate, distinct bool
 		expressions, plainKeys, primary           bool
@@ -1348,7 +1348,7 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		return nil, err
 	}
 	// The key columns of each index, one row each in order, so no name of a column can stand for two.
-	rows, err = tx.QueryContext(ctx, `SELECT ic.relname, COALESCE(a.attname, '')
+	rows, err = tx.QueryContext(ctx, `SELECT ic.relname, COALESCE(a.attname, ''), CASE WHEN (i.indcollation::pg_catalog.oid[])[k.o - 1] = 950 THEN 'C' ELSE '' END
   FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
   CROSS JOIN LATERAL pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(n, o)
   LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.n AND k.n > 0
@@ -1357,13 +1357,14 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		return nil, err
 	}
 	for rows.Next() {
-		var n, column string
-		if err := rows.Scan(&n, &column); err != nil {
+		var n, column, collation string
+		if err := rows.Scan(&n, &column, &collation); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if i := indexes[n]; i != nil {
 			i.columns = append(i.columns, column)
+			i.collations = append(i.collations, collation)
 		}
 	}
 	if err := closed(rows); err != nil {
@@ -1390,6 +1391,8 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 			fault("index %s treats nulls as not distinct", want.Name)
 		case !got.plainKeys:
 			fault("index %s has an operator class or a collation that is not the default", want.Name)
+		case !collationsMatch(want.Collations, got.collations):
+			fault("index %s does not have the C collation that the manifest needs on the keys (%s)", want.Name, strings.Join(cKeys(want), ", "))
 		}
 	}
 

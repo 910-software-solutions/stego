@@ -15,7 +15,10 @@ name: query
 # code revocation_pending and Retry-After: 1 (ST-SUP-RC33-OC10; decision ST-SUP-Q238 (b)). It needs runtime v0.218.0.
 # Version 1.11.0 gives every entity the declared type of each column, so the runtime takes a prefix condition only on
 # a column of the type text (ST-SUP-RC33-OC14; security review sec-73, L1). It needs runtime v0.220.0.
-version: 1.11.0
+# Version 1.12.0 names, in the Spec of an entity whose table has search indexes, CodePoint and the text columns of its
+# search in Collated: the search indexes order them in the C collation (text order is code-point order, ST-SUP-Q305),
+# so the runtime compares them in it. It needs the runtime with query.Spec CodePoint and Collated.
+version: 1.12.0
 stage: ga
 output_namespace: queries
 
