@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,7 +64,7 @@ func TestFillWorkflowBuild(t *testing.T) {
 		registry := shippedRegistryCopy(t)
 		project := serviceFolder(t)
 		p := &wpProject{dir: project, registry: registry, goVersion: "1.26.12",
-			env: []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/fill-workflow", "STEGO_GO_VERSION=1.26.12", "GOWORK=off"}}
+			env: []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/fill-workflow", "STEGO_GO_VERSION=1.26.12"}}
 		p.must(t, "init", "--archetype", "rest-crud")
 		p.must(t, "fill", "create", "policy", "--slot", "before_create", "--collection", "widgets")
 		source, err := os.ReadFile(filepath.Join(project, "fills/policy/fill.go"))
@@ -119,12 +120,12 @@ func TestScaffoldDeniesUnimplementedPolicy(t *testing.T) {
 		if err := os.WriteFile(p.path(fill.SignersFile), []byte(keys.signers), 0644); err != nil {
 			t.Fatal(err)
 		}
-		// The signing run has the home of listed-ssh, the Go settings of the key holders and the checked module
-		// cache of localtest (stegoEnv gives it).
-		signing := append(append([]string{}, keys.goEnv...), "HOME="+keys.homes["listed-ssh"],
-			"XDG_CONFIG_HOME="+filepath.Join(keys.homes["listed-ssh"], ".config"))
-		signing = append(signing, wpSigningEnv(keys)...)
-		p.mustWith(t, signing, "fill", "sign", "policy")
+		// The signing run has the home of listed-ssh and the checked module cache of localtest (stegoEnv gives it).
+		// GOCACHE and GOPATH stay those of the test run (keys.goEnv gives the same values), as HOME changes.
+		home := keys.homes["listed-ssh"]
+		p.mustWith(t, []string{wpKeyGoSetting(keys, "GOCACHE"), wpKeyGoSetting(keys, "GOPATH"), "HOME=" + home,
+			"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"), "GIT_CONFIG_GLOBAL=" + filepath.Join(home, ".gitconfig"),
+			"GIT_CONFIG_NOSYSTEM=1", "SSH_AUTH_SOCK="}, "fill", "sign", "policy")
 		if err := os.WriteFile(p.path("service.yaml"), []byte(declaration+binding), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -569,7 +570,18 @@ type wpProject struct {
 
 // wpWalkthroughEnv is the environment of walkthroughSettings for the registry: the project of the fifth walkthrough.
 func wpWalkthroughEnv(registry string) []string {
-	return []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/inventory", "STEGO_GO_VERSION=1.26.12", "GOWORK=off", "GOTOOLCHAIN=local"}
+	return []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/inventory", "STEGO_GO_VERSION=1.26.12"}
+}
+
+// wpKeyGoSetting gives the entry name=value of the key holders' Go setting name (GOCACHE or GOPATH, keys.goEnv): those
+// of the test run, which a run with the home of a key holder keeps.
+func wpKeyGoSetting(keys *fillKeys, name string) string {
+	for _, entry := range keys.goEnv {
+		if value, ok := strings.CutPrefix(entry, name+"="); ok {
+			return name + "=" + value
+		}
+	}
+	return name + "="
 }
 
 // wpSigningEnv is the environment of signingSettings: the Git configuration of listed-ssh, and no SSH agent.
@@ -621,16 +633,10 @@ func wpRun(t *testing.T, dir string, env []string, args ...string) (string, stri
 	return stdout.String(), stderr.String(), err
 }
 
-// run runs stego in the project with its environment and the entries extra, added last.
-func (p *wpProject) run(t *testing.T, extra []string, args ...string) (string, string, error) {
-	t.Helper()
-	return wpRun(t, p.dir, append(append([]string{}, p.env...), extra...), args...)
-}
-
 // stego runs stego in the project with its environment.
 func (p *wpProject) stego(t *testing.T, args ...string) (string, string, error) {
 	t.Helper()
-	return p.run(t, nil, args...)
+	return wpRun(t, p.dir, slices.Clone(p.env), args...)
 }
 
 // must runs stego in the project, fails the test when it fails, and gives its standard output.
@@ -642,7 +648,7 @@ func (p *wpProject) must(t *testing.T, args ...string) string {
 // mustWith runs stego as must does, with the entries extra added last.
 func (p *wpProject) mustWith(t *testing.T, extra []string, args ...string) string {
 	t.Helper()
-	stdout, stderr, err := p.run(t, extra, args...)
+	stdout, stderr, err := wpRun(t, p.dir, append(slices.Clone(p.env), extra...), args...)
 	if err != nil {
 		t.Fatalf("stego %s: %v\n%s\n%s", strings.Join(args, " "), err, stdout, stderr)
 	}
@@ -739,8 +745,7 @@ func wpQualify(t *testing.T, p *wpProject) {
 	t.Helper()
 	keys := testFillKeys(t)
 	p.write(t, "SIGNERS", keys.signers)
-	signing := wpSigningEnv(keys)
-	p.mustWith(t, signing, "test")
+	p.mustWith(t, wpSigningEnv(keys), "test")
 	entries, err := os.ReadDir(p.path("fills"))
 	if err != nil {
 		t.Fatal(err)
@@ -751,7 +756,7 @@ func wpQualify(t *testing.T, p *wpProject) {
 		}
 		// A fill with no evidence, such as one that holds only fill.yaml, has nothing to sign.
 		if f, err := fill.ParseFill(filepath.Join(p.path("fills"), entry.Name(), fill.ManifestFile)); err == nil && f.Evidence != nil {
-			p.mustWith(t, signing, "fill", "sign", entry.Name())
+			p.mustWith(t, wpSigningEnv(keys), "fill", "sign", entry.Name())
 		}
 	}
 }

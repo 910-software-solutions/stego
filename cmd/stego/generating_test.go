@@ -721,21 +721,15 @@ func pmGenerating(t testing.TB) []string {
 	return []string{"STEGO_REGISTRY=" + shippedRegistry(t), "STEGO_MODULE=example.com/generating", "STEGO_GO_VERSION=1.26.12"}
 }
 
-// pmOffline is the environment of a run of stego deps on top of pmGenerating, as offlineModules sets it in process: GOWORK=off, GOTOOLCHAIN=local and
-// the module settings of localtest.GoEnv that offlineModules sets, with its module proxy (the checked module cache),
-// which takes the place of the GOPROXY=off of stegoEnv, as offlineModules sets it in process.
+// pmOffline is the environment of a run of stego deps on top of pmGenerating, as offlineModules sets it in process.
+// The settings that offlineModules sets are those of localtest.GoEnv, which stegoEnv gives each run: GOWORK=off,
+// GOTOOLCHAIN=local, the checked module cache of localtest as GOMODCACHE and no sum database, private or insecure
+// module. Its GOPROXY is off, the one module proxy that ST-STD-LOCAL-R03 lets an entry after GoEnv set: the go
+// commands of stego deps take each module from the checked module cache.
 func pmOffline(t testing.TB) []string {
 	t.Helper()
 	localtest.RequireModules(t)
-	env := append(pmGenerating(t), "GOWORK=off", "GOTOOLCHAIN=local")
-	for _, entry := range localtest.GoEnv() {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "GOMODCACHE", "GOPROXY", "GOSUMDB", "GONOSUMDB", "GONOSUMCHECK", "GOPRIVATE", "GONOPROXY", "GOINSECURE", "GOVCS", "GOAUTH", "GOENV":
-			env = append(env, entry)
-		}
-	}
-	return env
+	return pmGenerating(t)
 }
 
 // pmWrite writes a file of the project in dir, as writeProjectFile does in the working directory. A name that is

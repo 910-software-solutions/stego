@@ -59,7 +59,7 @@ func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
 		// The commands run with the stego binary in the project folder, with the settings of the project, so the test
 		// changes neither the working directory nor the environment of the process and runs in parallel.
 		project := t.TempDir()
-		env := []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.12", "GOWORK=off"}
+		env := []string{"STEGO_REGISTRY=" + registry, "STEGO_MODULE=example.com/grpc-test", "STEGO_GO_VERSION=1.26.12"}
 		write := func(name string, data []byte) {
 			t.Helper()
 			name = filepath.Join(project, name)

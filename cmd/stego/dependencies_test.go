@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,17 +190,22 @@ func TestGeneratedFolderRefusedBeforeBuild(t *testing.T) {
 	})
 }
 
+// TestDependenciesFollowTheCapturedSource sets GOENV, GOPROXY, GOFLAGS and GOWORK in the environment of stego deps, in process, to show
+// that they change nothing; a stego subprocess may not be given a go setting after the environment of localtest
+// (ST-STD-LOCAL-R03), so the test runs as on main, in process and serial.
 func TestDependenciesFollowTheCapturedSource(t *testing.T) {
-	t.Parallel()
 	t.Run("ST-BLD-UC01-R02-T01 A saved overlay flag and ambient GOFLAGS cannot change what resolution reads", func(t *testing.T) {
-		t.Parallel()
-		project, env := pmDependencyProject(t)
-		pmMustRun(t, project, env, "deps")
-		localtest.CheckSums(t, project)
+		dependencyProject(t)
+		mustRun(t, runDependencies)
+		localtest.CheckSums(t, ".")
+		project, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
 		dependency := t.TempDir()
-		pmWrite(t, project, filepath.Join(dependency, "go.mod"), "module example.com/overlay\ngo 1.26.12\n")
-		pmWrite(t, project, filepath.Join(dependency, "overlay.go"), "package overlay\n")
-		raw, err := os.ReadFile(filepath.Join(project, "go.mod"))
+		writeProjectFile(t, filepath.Join(dependency, "go.mod"), "module example.com/overlay\ngo 1.26.12\n")
+		writeProjectFile(t, filepath.Join(dependency, "overlay.go"), "package overlay\n")
+		raw, err := os.ReadFile("go.mod")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,25 +219,26 @@ func TestDependenciesFollowTheCapturedSource(t *testing.T) {
 		if raw, err = module.Format(); err != nil {
 			t.Fatal(err)
 		}
-		pmWrite(t, project, "go.mod", string(raw))
+		writeProjectFile(t, "go.mod", string(raw))
 		const source = "package extra\n"
-		pmWrite(t, project, "extra/extra.go", source)
+		writeProjectFile(t, "extra/extra.go", source)
 		outside := t.TempDir()
 		virtual := filepath.Join(outside, "virtual.go")
-		pmWrite(t, project, virtual, "package extra\n\nimport _ \"example.com/overlay\"\n")
+		writeProjectFile(t, virtual, "package extra\n\nimport _ \"example.com/overlay\"\n")
 		encoded, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(project, "extra/extra.go"): virtual}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		overlay := filepath.Join(outside, "overlay.json")
-		pmWrite(t, project, overlay, string(encoded))
+		writeProjectFile(t, overlay, string(encoded))
 		config := filepath.Join(outside, "go.env")
-		pmWrite(t, project, config, "GOFLAGS=-overlay="+overlay+"\nGOPROXY=off\n")
-		// The later entries of the environment of a run win over the earlier ones, as t.Setenv did in process.
-		ambient := append(slices.Clone(env), "GOENV="+config, "GOPROXY=", "GOFLAGS=-stego-invalid-ambient-flag")
-		pmMustRun(t, project, ambient, "deps")
-		localtest.CheckSums(t, project)
-		raw, err = os.ReadFile(filepath.Join(project, "go.mod"))
+		writeProjectFile(t, config, "GOFLAGS=-overlay="+overlay+"\nGOPROXY=off\n")
+		t.Setenv("GOENV", config)
+		t.Setenv("GOPROXY", "")
+		t.Setenv("GOFLAGS", "-stego-invalid-ambient-flag")
+		mustRun(t, runDependencies)
+		localtest.CheckSums(t, ".")
+		raw, err = os.ReadFile("go.mod")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,29 +251,29 @@ func TestDependenciesFollowTheCapturedSource(t *testing.T) {
 				t.Fatal("a saved overlay flag reached the module requirements")
 			}
 		}
-		if actual, err := os.ReadFile(filepath.Join(project, "extra/extra.go")); err != nil || string(actual) != source {
+		if actual, err := os.ReadFile("extra/extra.go"); err != nil || string(actual) != source {
 			t.Fatal("resolution changed the source", err)
 		}
 	})
 	t.Run("ST-BLD-UC01-R02-T02 Resolution ignores an ambient vendor flag and a missing go.work", func(t *testing.T) {
-		t.Parallel()
-		dir, env := pmDependencyProject(t)
-		pmWrite(t, dir, "local/go.mod", "module example.com/local\ngo 1.26.12\n")
-		pmWrite(t, dir, "local/local.go", "package local\n")
-		raw, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		dependencyProject(t)
+		writeProjectFile(t, "local/go.mod", "module example.com/local\ngo 1.26.12\n")
+		writeProjectFile(t, "local/local.go", "package local\n")
+		raw, err := os.ReadFile("go.mod")
 		if err != nil {
 			t.Fatal(err)
 		}
 		raw = append(raw, []byte("\nrequire example.com/local v0.0.0\nreplace example.com/local => ./local\n")...)
-		pmWrite(t, dir, "go.mod", string(raw))
-		pmWrite(t, dir, "extra/extra.go", "package extra\n\nimport _ \"example.com/local\"\n")
-		ambient := append(slices.Clone(env), "GOWORK="+filepath.Join(t.TempDir(), "missing.work"), "GOFLAGS=-mod=vendor")
+		writeProjectFile(t, "go.mod", string(raw))
+		writeProjectFile(t, "extra/extra.go", "package extra\n\nimport _ \"example.com/local\"\n")
+		t.Setenv("GOWORK", filepath.Join(t.TempDir(), "missing.work"))
+		t.Setenv("GOFLAGS", "-mod=vendor")
 		var first string
 		for i := 0; i < 2; i++ {
-			pmMustRun(t, dir, ambient, "deps")
-			localtest.CheckSums(t, dir)
-			localtest.CheckSums(t, dir)
-			module, _ := pmModuleFiles(t, dir)
+			mustRun(t, runDependencies)
+			localtest.CheckSums(t, ".")
+			localtest.CheckSums(t, ".")
+			module, _ := moduleFiles(t)
 			if i == 0 {
 				first = module
 			} else if module != first {
@@ -412,4 +417,26 @@ func TestDependenciesCheckTheFillsWithTheResolvedModules(t *testing.T) {
 		}
 		p.must(t, "validate")
 	})
+}
+
+func dependencyProject(t *testing.T) {
+	t.Helper()
+	generatingProject(t, generatingDeclaration)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+	offlineModules(t)
+	mustRun(t, runApply)
+}
+
+func moduleFiles(t *testing.T) (string, string) {
+	t.Helper()
+	module, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sums, err := os.ReadFile("go.sum")
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(module), string(sums)
 }
