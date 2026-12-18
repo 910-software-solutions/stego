@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -219,6 +220,104 @@ func TestRegistryPromoteFlow(t *testing.T) {
 		}
 		if stage := promotedStage(t, f.common, "local-a"); stage != "alpha" {
 			t.Fatalf("local-a is at %s in the common registry, want alpha", stage)
+		}
+	})
+}
+
+// promotedComponent is the component that the pin move of ST-GEN-UC11 takes to the common registry: audit-log, which
+// the audit setting of the small service selects. A promoted component enters the common registry at alpha
+// (ST-SUP-UC06-R02), and an archetype or a mixin includes only ga components (ST-SUP-SP01), so the component is one
+// that no archetype or mixin includes, as component A (jwt-auth, the default_auth of rest-crud) is not.
+const promotedComponent = "audit-log"
+
+// splitRegistry makes, from the registry copy of the small service at R1, a common registry that does not hold the
+// promoted component and a team's local registry that holds only that component, at beta with a sunset date, each
+// in its own repository. It gives the two repositories, their commits and the sunset date.
+func splitRegistry(t *testing.T, s *smallService) (common, commonSHA, local, localSHA, sunset string) {
+	t.Helper()
+	common = filepath.Join(t.TempDir(), "common-registry")
+	git(t, filepath.Dir(common), "clone", "-q", s.registry, common)
+	git(t, common, "checkout", "-q", "-B", "main", s.r1)
+	commonSHA = commitRegistry(t, common, map[string]string{"components/" + promotedComponent: ""})
+	local = filepath.Join(t.TempDir(), "local-registry")
+	if err := os.MkdirAll(filepath.Join(local, "components"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := s.registryAt(t, s.r1)
+	if output, err := exec.Command("cp", "-a", filepath.Join(source, "components", promotedComponent), filepath.Join(local, "components", promotedComponent)).CombinedOutput(); err != nil {
+		t.Fatalf("copy %s: %v\n%s", promotedComponent, err, output)
+	}
+	definition := filepath.Join(local, "components", promotedComponent, "component.yaml")
+	data, err := os.ReadFile(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "\nstage: ga\n") {
+		t.Fatalf("%s is not ga in the registry copy:\n%s", promotedComponent, data)
+	}
+	sunset = daysFromToday(90)
+	writeFile(t, filepath.Dir(definition), "component.yaml", strings.Replace(string(data), "\nstage: ga\n", "\nstage: beta\nsunset: "+sunset+"\n", 1), 0o644)
+	git(t, local, "init", "-q")
+	localSHA = commitRegistry(t, local, nil)
+	return common, commonSHA, local, localSHA, sunset
+}
+
+func TestRegistryPromotePinMove(t *testing.T) {
+	t.Parallel()
+	t.Run("ST-GEN-UC11-R01-T01 Moving the pin to the promoted component with the same digest changes no generated file", func(t *testing.T) {
+		s := newSmallService(t)
+		common, commonSHA, local, localSHA, sunset := splitRegistry(t, s)
+		// The service builds the component from the team's local registry, at beta, which its declaration accepts by
+		// name. Its first apply on these pins records go.mod as it writes it, so a second apply settles the record
+		// (as in ST-DIS-UC04-R01-T01).
+		registryProject(t, s.service, "", pinned(common, commonSHA), pinned(local, localSHA))
+		s.write(t, "service.yaml", smallServiceDeclaration+"experimental_acceptances:\n  - {component: "+promotedComponent+", accepted_until: "+sunset+", reason: the team's own audit component until the platform team accepts it}\n")
+		s.must(t, "apply")
+		s.must(t, "apply")
+		if plan := s.must(t, "plan"); !strings.Contains(plan, "No changes") && !strings.Contains(plan, "0 to generate, 0 to update, 0 to delete") {
+			t.Fatalf("the record on the local pin does not settle:\n%s", plan)
+		}
+		git(t, s.service, "add", "-A")
+		git(t, s.service, "commit", "-q", "--allow-empty", "-m", "the component from the local registry")
+		before := tree(t, filepath.Join(s.service, "out"))
+		digest := pinnedDigest(t, s, promotedComponent)
+
+		// The service author promotes the component into a checkout of the common registry; the platform engineer
+		// accepts it, and the common registry holds it at alpha and at the same digest.
+		checkout := filepath.Join(t.TempDir(), "common-checkout")
+		git(t, filepath.Dir(checkout), "clone", "-q", common, checkout)
+		s.must(t, "registry", "promote", promotedComponent, "--to", checkout)
+		git(t, checkout, "add", "-A")
+		git(t, checkout, "commit", "-q", "-m", "promote "+promotedComponent)
+		git(t, common, "pull", "-q", "--ff-only", checkout, "HEAD")
+		accepted := git(t, common, "rev-parse", "HEAD")
+		if promoted := promotedDigest(t, common, promotedComponent); promoted != digest {
+			t.Fatalf("the common registry holds %s at the digest %s, and the service applied it at %s", promotedComponent, promoted, digest)
+		}
+
+		// The service moves its pin to the promoted component: the common registry alone.
+		registryProject(t, s.service, "", pinned(common, accepted))
+		plan := s.must(t, "plan")
+		if !strings.Contains(plan, "No changes") && !strings.Contains(plan, "0 to generate, 0 to update, 0 to delete") {
+			t.Errorf("stego plan lists generated files to change after the pin move:\n%s", plan)
+		}
+		s.must(t, "apply")
+		after := tree(t, filepath.Join(s.service, "out"))
+		for name, sum := range before {
+			if after[name] != sum {
+				t.Errorf("the pin move changed out/%s", name)
+			}
+		}
+		for name := range after {
+			if _, held := before[name]; !held {
+				t.Errorf("the pin move wrote out/%s", name)
+			}
+		}
+		if moved := pinnedDigest(t, s, promotedComponent); moved != digest {
+			t.Errorf("the record holds %s at the digest %s after the pin move, want %s", promotedComponent, moved, digest)
+		}
+		if stdout, stderr, err := s.stego(t, "drift"); err != nil {
+			t.Errorf("stego drift after the pin move: %v\n%s%s", err, stdout, stderr)
 		}
 	})
 }
