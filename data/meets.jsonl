@@ -45,6 +45,7 @@
 {"source_id":"ST-DIS-EV04-ET","target_id":"ST-STD-TRUST-R06"}
 {"source_id":"ST-DIS-EV06-ET","target_id":"ST-STD-TRUST-R06"}
 {"source_id":"ST-DIS-TOOL01","target_id":"ST-STD-TRUST-R04"}
+{"source_id":"ST-DIS-TOOL06","target_id":"ST-STD-TRUST-R04"}
 {"source_id":"ST-DLV-CMD03-H","target_id":"ST-STD-OBS-R03"}
 {"source_id":"ST-DLV-EV02-ET","target_id":"ST-STD-TRUST-R06"}
 {"source_id":"ST-DLV-EV05-ET","target_id":"ST-STD-TRUST-R06"}

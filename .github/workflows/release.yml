@@ -1,0 +1,438 @@
+name: Release
+
+# Cut STEGO's semantic-version releases from main, with no person in the loop (ST-DIS-UC11; John, 2026-12-17; D1 and
+# D3, 2026-12-18). On each push to main:
+#
+# - the evidence job waits, within a bound, for the proof run and the signed compiler artifact at the commit, which
+#   start from the same push, and requires the proof run's suites job and the compiler-artifact run to succeed. It
+#   reads Conveyor's commit status sdlc/signed-pass on the commit: only a status whose creator is 910conveyor[bot]
+#   counts, the newest such, and only when its state is success. Until the repository variable
+#   RELEASE_REQUIRE_SIGNED_PASS is true, a commit with no such status still counts when the push came from
+#   910conveyor[bot] and .github/queue.yml lands only on the hub's signed batch pass (evidence C). The release gate's
+#   result (assure gate release) is read for the notes only: it does not block a release (D1);
+# - the plan job (read only) runs scripts/release-plan.py and scripts/runtime-apidiff.sh at the commit, which compute
+#   the versions and write the release notes, and keeps them as an artifact;
+# - the publish job, the only job that can write, runs no code of the repository (ST-DIS-UC11-R05). It verifies the
+#   four compiler assets of the signed compiler-artifact run as proof-run.yml's publish-release job did before it, creates the
+#   immutable release vX.Y.Z at the full commit, made latest, and the runtime release registry/runtime/vX.Y.Z, never
+#   latest, each with its notes. It never replaces a tag or a release (ST-DIS-INV10).
+# - the qualify job qualifies the published compiler release through the consumer path (ST-DIS-PO05).
+#
+# Nothing is released when nothing landed on an artifact's paths since its last tag. Runs go one at a time in push
+# order and a running one is never cancelled; GitHub keeps one pending run of the group, so a pending run that a newer
+# push replaces releases nothing of its own, and its changes are in the next release, whose notes list every change
+# since the last tag. A re-run of a run that published part of its plan goes on: a planned tag that exists at this
+# commit is skipped, one at another commit stops publishing. Conveyor sees each tag through its release_published
+# webhook.
+#
+# The token: the 910-stego-release App's token (contents: write on stego) when the repository variable
+# STEGO_RELEASE_APP_ID and the secret STEGO_RELEASE_APP_KEY of the environment release are set, else this job's
+# GITHUB_TOKEN with contents: write, as proof-run.yml's publish-release job had.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One release run at a time, in push order; a running one is never cancelled (a pending one may be replaced by a
+  # newer push: see above). The group is fixed, so no pull request can name it (no pull_request trigger).
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  COMMIT: ${{ github.sha }}
+  REPOSITORY: 910-software-solutions/stego
+  LANDING_BOT: 910conveyor[bot]
+
+jobs:
+  evidence:
+    name: evidence
+    if: github.ref == 'refs/heads/main' && github.repository == '910-software-solutions/stego'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PUSHED_BY: ${{ github.actor }}
+      REQUIRE_SIGNED_PASS: ${{ vars.RELEASE_REQUIRE_SIGNED_PASS }}
+    outputs:
+      landed-by: ${{ steps.evidence.outputs.landed-by }}
+      signed-pass: ${{ steps.evidence.outputs.signed-pass }}
+      gate: ${{ steps.runs.outputs.gate }}
+      artifact-run: ${{ steps.runs.outputs.artifact-run }}
+    steps:
+      - name: Wait for the proof run, the checks and the signed compiler artifact at the commit
+        id: runs
+        env:
+          RUN_WAIT_SECONDS: '4800'
+          RUN_POLL_SECONDS: '60'
+        run: |
+          set -euo pipefail
+          case "$COMMIT" in ''|*[!0-9a-f]*) echo "::error::$COMMIT is not a full commit ID."; exit 1 ;; esac
+          test "${#COMMIT}" -eq 40
+          work="$RUNNER_TEMP/evidence"
+          mkdir -p "$work"
+          deadline=$((SECONDS + RUN_WAIT_SECONDS))
+          while :; do
+            gh api --hostname github.com "repos/$REPOSITORY/actions/runs?head_sha=$COMMIT&per_page=100" > "$work/runs.json"
+            if ! jq -e '.total_count <= 100 and (.workflow_runs | type == "array") and (.workflow_runs | length) == .total_count' "$work/runs.json" > /dev/null; then
+              echo "::error::The run list at $COMMIT is not one complete page. Nothing is released."
+              exit 1
+            fi
+            pick() {
+              jq -r --arg path "$1" --arg commit "$COMMIT" '[.workflow_runs[] | select(.path == $path
+                  and .head_sha == $commit and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch"))]
+                | max_by(.id) | if . == null then "" else "\(.id) \(.run_attempt) \(.status) \(.conclusion // "none")" end' "$work/runs.json"
+            }
+            proof="$(pick .github/workflows/proof-run.yml)"
+            artifact="$(pick .github/workflows/compiler-artifact.yml)"
+            checks="$(pick .github/workflows/checks.yml)"
+            read -r proof_id _ proof_status _ <<< "${proof:-0 0 none none}"
+            read -r artifact_id artifact_attempt artifact_status artifact_conclusion <<< "${artifact:-0 0 none none}"
+            read -r checks_id _ checks_status checks_conclusion <<< "${checks:-0 0 none none}"
+            if [ "$proof_status" = completed ] && [ "$artifact_status" = completed ] && [ "$checks_status" = completed ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::The proof run (${proof:-none}), the compiler-artifact run (${artifact:-none}) or the checks run (${checks:-none}) at $COMMIT did not complete within $RUN_WAIT_SECONDS seconds. Nothing is released."
+              exit 1
+            fi
+            sleep "$RUN_POLL_SECONDS"
+          done
+          if [ "$artifact_conclusion" != success ]; then
+            echo "::error::The compiler-artifact run $artifact_id at $COMMIT ended $artifact_conclusion. Nothing is released."
+            exit 1
+          fi
+          # Qualification of the compiler release requires the checks run at the commit (ST-DIS-UC08-R02).
+          if [ "$checks_conclusion" != success ]; then
+            echo "::error::The checks run $checks_id at $COMMIT ended $checks_conclusion. Nothing is released."
+            exit 1
+          fi
+          # The proof run's suites job must succeed: every test and package passed. The run itself may end green with
+          # a refused release gate, which is information only (D1).
+          gh api --hostname github.com "repos/$REPOSITORY/actions/runs/$proof_id/jobs?per_page=100" > "$work/jobs.json"
+          if ! jq -e '[.jobs[] | select(.name == "suites")] | length == 1 and .[0].conclusion == "success"' "$work/jobs.json" > /dev/null; then
+            echo "::error::The suites job of proof run $proof_id at $COMMIT did not succeed. Nothing is released."
+            exit 1
+          fi
+          gate="$(jq -r '[.jobs[] | select(.name == "gate release")] | if length == 1 then .[0].conclusion // "none" else "none" end' "$work/jobs.json")"
+          echo "gate=the gate-release job of proof run $proof_id ended $gate (https://github.com/$REPOSITORY/actions/runs/$proof_id)" >> "$GITHUB_OUTPUT"
+          echo "artifact-run=$artifact_id $artifact_attempt" >> "$GITHUB_OUTPUT"
+          echo "Proof run $proof_id (suites passed) and compiler-artifact run $artifact_id, attempt $artifact_attempt, at $COMMIT."
+      - name: Read the signed-pass evidence of the commit
+        id: evidence
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/evidence"
+          # Conveyor's sdlc/signed-pass status: from the statuses list, never the combined status, which hides the
+          # creator. Anything with statuses: write can post that context, so only 910conveyor[bot]'s counts.
+          gh api --hostname github.com --paginate "repos/$REPOSITORY/commits/$COMMIT/statuses?per_page=100" > "$work/statuses.json"
+          signed="$(jq -s -r --arg bot "$LANDING_BOT" '[.[][] | select(.context == "sdlc/signed-pass" and .creator.login == $bot)]
+            | sort_by(.created_at, .id) | last | if . != null and .state == "success" then (.description // "success") else "" end' "$work/statuses.json")"
+          if [ "$REQUIRE_SIGNED_PASS" = true ] && [ -z "$signed" ]; then
+            echo "::error::$COMMIT has no successful sdlc/signed-pass status from $LANDING_BOT. Nothing is released."
+            exit 1
+          fi
+          {
+            echo "landed-by=$PUSHED_BY"
+            printf 'signed-pass=%s\n' "$(printf '%s' "$signed" | tr -d '\r\n' | cut -c1-300)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Pushed by $PUSHED_BY; sdlc/signed-pass: ${signed:-none}."
+
+  plan:
+    name: plan
+    needs: evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      count: ${{ steps.plan.outputs.count }}
+    env:
+      GOWORK: 'off'
+      APIDIFF_VERSION: v0.0.0-20251023183803-a4bb9ffd2546
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.COMMIT }}
+          # The versions come from the tags, and the notes from the history since them.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Compare the runtime API with its last tag
+        env:
+          RUNTIME_APIDIFF_REPORT: ${{ runner.temp }}/apidiff.json
+        run: scripts/runtime-apidiff.sh "$RUNNER_TEMP"
+      - name: Map each work item to its pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A Conveyor squash commit names no pull request: a work item's pull request is the one of its branch
+          # wi/<id>. The map is of every pull request of a wi/ branch, newest first; release-plan.py names the one of
+          # each work item in the notes.
+          gh api --hostname github.com --paginate "repos/$REPOSITORY/pulls?state=all&per_page=100&sort=created&direction=desc" \
+            > "$RUNNER_TEMP/pulls.json"
+          jq -s '[.[][] | select(.head.ref | test("^wi/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))
+              | {key: (.head.ref | ltrimstr("wi/")), value: .number}]
+            | reverse | from_entries' "$RUNNER_TEMP/pulls.json" > "$RUNNER_TEMP/prs.json"
+          echo "$(jq length "$RUNNER_TEMP/prs.json") work items have a pull request."
+      - name: Plan the releases and write their notes
+        id: plan
+        env:
+          LANDED_BY: ${{ needs.evidence.outputs.landed-by }}
+          SIGNED_PASS: ${{ needs.evidence.outputs.signed-pass }}
+          GATE: ${{ needs.evidence.outputs.gate }}
+          REQUIRE_SIGNED_PASS: ${{ vars.RELEASE_REQUIRE_SIGNED_PASS }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SIGNED_PASS" > "$RUNNER_TEMP/signed-pass.txt"
+          printf '%s\n' "$GATE" > "$RUNNER_TEMP/gate.txt"
+          require=()
+          if [ "$REQUIRE_SIGNED_PASS" = true ]; then require=(--require-signed-pass); fi
+          python3 -B scripts/release-plan.py --commit "$COMMIT" --output "$RUNNER_TEMP/plan" --landed-by "$LANDED_BY" \
+            --signed-pass "$RUNNER_TEMP/signed-pass.txt" --gate "$RUNNER_TEMP/gate.txt" --apidiff "$RUNNER_TEMP/apidiff.json" \
+            --prs "$RUNNER_TEMP/prs.json" "${require[@]}"
+          echo "count=$(jq '.releases | length' "$RUNNER_TEMP/plan/plan.json")" >> "$GITHUB_OUTPUT"
+          {
+            echo '```text'
+            jq -r '.releases[] | "\(.tag): \(.reason)"' "$RUNNER_TEMP/plan/plan.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan/
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: [evidence, plan]
+    if: ${{ needs.plan.outputs.count != '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      compiler: ${{ steps.publish.outputs.compiler }}
+    steps:
+      - name: Mint the release App's token
+        id: app
+        if: ${{ vars.STEGO_RELEASE_APP_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.STEGO_RELEASE_APP_ID }}
+          private-key: ${{ secrets.STEGO_RELEASE_APP_KEY }}
+          permission-contents: write
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+      - name: Fetch the four compiler assets by their artifact IDs and verify them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN: ${{ needs.evidence.outputs.artifact-run }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/publish"
+          mkdir -p "$work"
+          read -r run attempt <<< "$ARTIFACT_RUN"
+          case "$run$attempt" in ''|*[!0-9]*) echo "::error::No signed artifact run. Nothing is published."; exit 1 ;; esac
+          if ! jq -e --arg commit "$COMMIT" '.commit == $commit and (.releases | type == "array" and length > 0)' "$RUNNER_TEMP/plan/plan.json" > /dev/null; then
+            echo "::error::The release plan is not about $COMMIT. Nothing is published."
+            exit 1
+          fi
+          if ! jq -e '.releases | any(.artifact == "compiler")' "$RUNNER_TEMP/plan/plan.json" > /dev/null; then
+            echo "No compiler release in the plan: no assets are needed."
+            exit 0
+          fi
+          gh api --hostname github.com "repos/$REPOSITORY/actions/runs/$run/artifacts?per_page=100" > "$work/artifacts.json"
+          jq -e '.total_count <= 100 and (.artifacts | type == "array") and (.artifacts | length) == .total_count' "$work/artifacts.json" > /dev/null
+          for kind in compiler-linux-amd64 compiler-attestation; do
+            name="$kind-$COMMIT"
+            if ! jq -e --arg name "$name" '[.artifacts[] | select(.name == $name)] | length == 1' "$work/artifacts.json" > /dev/null; then
+              echo "::error::Run $run does not hold exactly one artifact $name. Nothing is published."
+              exit 1
+            fi
+            jq -r --arg name "$name" '.artifacts[] | select(.name == $name) | "\(.id) \(.digest) \(.expired)"' "$work/artifacts.json" > "$work/$kind.identity"
+            read -r id digest expired < "$work/$kind.identity"
+            case "$id" in ''|*[!0-9]*) echo "::error::The artifact $name has no valid ID. Nothing is published."; exit 1 ;; esac
+            if [ "$expired" != false ] || ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::The artifact $name (ID $id) expired or has no valid digest. Nothing is published."
+              exit 1
+            fi
+            # A fixed API path with the immutable artifact ID, never a name or a URL from a response.
+            gh api --hostname github.com "repos/$REPOSITORY/actions/artifacts/$id/zip" > "$work/$kind.zip"
+            if [ "sha256:$(sha256sum "$work/$kind.zip" | cut -d ' ' -f 1)" != "$digest" ]; then
+              echo "::error::The artifact $name (ID $id) does not match the digest that run $run lists for it. Nothing is published."
+              exit 1
+            fi
+          done
+          if [ "$(unzip -Z1 "$work/compiler-linux-amd64.zip" | LC_ALL=C sort | tr '\n' ' ')" != "SHA256SUMS build.json stego-linux-amd64 " ] \
+            || [ "$(unzip -Z1 "$work/compiler-attestation.zip" | tr '\n' ' ')" != "attestation.json " ]; then
+            echo "::error::The artifacts of run $run do not hold exactly the executable, its build record, SHA256SUMS and the signature bundle. Nothing is published."
+            exit 1
+          fi
+          assets="$work/assets"
+          rm -rf "$assets"
+          mkdir "$assets"
+          unzip -q "$work/compiler-linux-amd64.zip" -d "$assets"
+          unzip -p "$work/compiler-attestation.zip" attestation.json > "$assets/provenance.jsonl"
+          cd "$assets"
+          if ! sha256sum stego-linux-amd64 build.json | cmp -s - SHA256SUMS; then
+            echo "::error::SHA256SUMS of run $run does not match the executable and the build record. Nothing is published."
+            exit 1
+          fi
+          for file in stego-linux-amd64 build.json; do
+            if ! gh attestation verify "$file" --bundle provenance.jsonl --hostname github.com --repo "$REPOSITORY" \
+              --signer-digest "$COMMIT" \
+              --cert-identity "https://github.com/$REPOSITORY/.github/workflows/compiler-artifact.yml@refs/heads/main" \
+              --cert-oidc-issuer https://token.actions.githubusercontent.com \
+              --source-ref refs/heads/main --source-digest "$COMMIT" \
+              --predicate-type https://slsa.dev/provenance/v1 \
+              --digest-alg sha256 --deny-self-hosted-runners --format json > "$work/$file.verified.json"; then
+              echo "::error::The signature of $file from run $run does not verify. Nothing is published."
+              exit 1
+            fi
+            if ! jq -e --arg run "https://github.com/$REPOSITORY/actions/runs/$run/attempts/$attempt" --arg commit "$COMMIT" \
+              'type == "array" and length > 0 and all(.[];
+                .verificationResult.signature.certificate.runInvocationURI == $run
+                and .verificationResult.signature.certificate.sourceRepositoryDigest == $commit)' "$work/$file.verified.json" > /dev/null; then
+              echo "::error::The signature of $file does not name run $run, attempt $attempt, at $COMMIT. Nothing is published."
+              exit 1
+            fi
+          done
+          binary_sha256="$(sha256sum stego-linux-amd64 | cut -d ' ' -f 1)"
+          if ! jq -e --arg commit "$COMMIT" --arg sha256 "$binary_sha256" --argjson size "$(stat -c %s stego-linux-amd64)" '
+              .format == 1 and .source_revision == $commit
+              and .artifact == {"name": "stego-linux-amd64", "sha256": $sha256, "size": $size}
+              and .version.build.goos == "linux" and .version.build.goarch == "amd64"
+              and .version.build.revision == $commit and .version.build.vcs == "git"
+              and .version.build.source_state == "clean"' build.json > /dev/null; then
+            echo "::error::The signed build record does not describe this executable at $COMMIT. Nothing is published."
+            exit 1
+          fi
+          echo "$run $attempt" > "$work/run"
+          echo "The four assets of run $run are verified."
+      - name: Publish the planned releases
+        id: publish
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/publish"
+          plan="$RUNNER_TEMP/plan"
+          jq -c '.releases[]' "$plan/plan.json" > "$work/releases.jsonl"
+          while IFS= read -r release; do
+            artifact="$(jq -r .artifact <<< "$release")"
+            tag="$(jq -r .tag <<< "$release")"
+            notes="$(jq -r .notes <<< "$release")"
+            latest="$(jq -r .latest <<< "$release")"
+            case "$artifact:$tag:$notes:$latest" in
+              compiler:v[0-9]*.[0-9]*.[0-9]*:compiler.md:true|runtime:registry/runtime/v[0-9]*.[0-9]*.[0-9]*:runtime.md:false) ;;
+              *) echo "::error::The plan names an unexpected release ($artifact $tag $notes $latest). Nothing more is published."; exit 1 ;;
+            esac
+            if [[ "$tag" =~ [^A-Za-z0-9./-] ]]; then echo "::error::The tag $tag has an unexpected character."; exit 1; fi
+            # A release or a tag is never replaced (ST-DIS-INV10). A tag that exists at another commit stops publishing.
+            # One at this commit is a re-run of a run that published it: the release is checked below as a new one
+            # would be, and not created again.
+            gh api --hostname github.com "repos/$REPOSITORY/git/matching-refs/tags/$tag" > "$work/tags.json"
+            existing="$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then [.[] | select(.ref == $ref)
+              | "\(.object.type) \(.object.sha)"] | join(", ") else error("not a list of refs") end' "$work/tags.json")"
+            if [ -n "$existing" ] && [ "$existing" != "commit $COMMIT" ]; then
+              echo "::error::The tag $tag exists ($existing). A tag is never replaced. Nothing more is published."
+              exit 1
+            fi
+            files=()
+            if [ "$artifact" = compiler ]; then
+              read -r run attempt < "$work/run"
+              assets="$work/assets"
+              {
+                cat "$plan/$notes"
+                echo "### Assets"
+                echo
+                echo "- Built and signed by compiler-artifact workflow run $run, attempt $attempt: https://github.com/$REPOSITORY/actions/runs/$run/attempts/$attempt"
+                echo "- Binary sha256: $(sha256sum "$assets/stego-linux-amd64" | cut -d ' ' -f 1)"
+                echo "- Build record sha256: $(sha256sum "$assets/build.json" | cut -d ' ' -f 1)"
+                echo "- Commit: $COMMIT"
+              } > "$work/$notes"
+              files=("$assets/stego-linux-amd64" "$assets/build.json" "$assets/SHA256SUMS" "$assets/provenance.jsonl")
+              title="STEGO $tag"
+            else
+              { cat "$plan/$notes"; echo "- Commit: $COMMIT"; } > "$work/$notes"
+              title="Runtime library ${tag#registry/runtime/}"
+            fi
+            if [ -z "$existing" ]; then
+              gh release create "$tag" --repo "$REPOSITORY" --target "$COMMIT" --latest="$latest" \
+                --title "$title" --notes-file "$work/$notes" "${files[@]}"
+            else
+              echo "The tag $tag exists at $COMMIT: a re-run checks its release and does not create it again."
+            fi
+            gh api --hostname github.com "repos/$REPOSITORY/releases/tags/$tag" > "$work/release.json"
+            if ! jq -e --arg tag "$tag" --arg commit "$COMMIT" '.tag_name == $tag and .target_commitish == $commit
+                and .draft == false and .prerelease == false and .immutable == true' "$work/release.json" > /dev/null; then
+              echo "::error::The release $tag is not an immutable release at $COMMIT. The owner must enable release immutability; the tag cannot be used again."
+              exit 1
+            fi
+            if [ "$artifact" = compiler ]; then
+              ( cd "$work/assets" && for file in stego-linux-amd64 build.json SHA256SUMS provenance.jsonl; do
+                  echo "$file sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+                done ) | LC_ALL=C sort > "$work/expected-assets"
+              jq -r '.assets[] | select(.state == "uploaded") | "\(.name) \(.digest)"' "$work/release.json" | LC_ALL=C sort > "$work/published-assets"
+              if ! cmp -s "$work/expected-assets" "$work/published-assets"; then
+                echo "::error::The release $tag is not exactly the four verified assets at $COMMIT."
+                exit 1
+              fi
+              echo "compiler=$tag" >> "$GITHUB_OUTPUT"
+            fi
+            gh api --hostname github.com "repos/$REPOSITORY/git/matching-refs/tags/$tag" > "$work/tags.json"
+            if ! jq -e --arg ref "refs/tags/$tag" --arg commit "$COMMIT" '[.[] | select(.ref == $ref)]
+                | length == 1 and .[0].object.type == "commit" and .[0].object.sha == $commit' "$work/tags.json" > /dev/null; then
+              echo "::error::The tag $tag does not point at $COMMIT."
+              exit 1
+            fi
+            echo "Released $tag: $(jq -r .html_url "$work/release.json")" | tee -a "$GITHUB_STEP_SUMMARY"
+          done < "$work/releases.jsonl"
+
+  # Qualify the published compiler release through the consumer path (ST-DIS-PO05): install it by its tag, verify
+  # every asset against its signatures and the attestation store, and the notes against the verified bytes.
+  qualify:
+    name: qualify
+    needs: publish
+    if: ${{ needs.publish.outputs.compiler != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - name: Qualify the published release through the consumer path
+        env:
+          RELEASE: ${{ needs.publish.outputs.compiler }}
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=5s 15m python3 -B scripts/qualify-compiler-release.py \
+            --tag "$RELEASE" --revision "$COMMIT" --output "$RUNNER_TEMP/qualification" --gh "$(command -v gh)" --verify-release
+          echo "The release $RELEASE is qualified at $COMMIT."

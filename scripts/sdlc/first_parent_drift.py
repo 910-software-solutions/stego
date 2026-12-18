@@ -24,6 +24,12 @@ unless its first parent has one: a commit that removes sdlc.yaml is a gap
 unless a valid batch pass lists it.
 Every other commit is a gap: listed, and the job fails. It fails closed:
 an unreachable Cockpit or GitHub is a failure, never "no gaps".
+
+Parked (Dale, 9:20 PM ET 5 Dec): while the pinned file pins no keys at all
+(`"keys": {}`), signing is parked under v1 and nothing can be signed, so the
+check says "signing parked under v1" and passes, before any request. It
+enforces again by itself as soon as one key is pinned. A pinned file that is
+missing, unreadable or malformed still fails closed.
 """
 import json
 import os
@@ -174,6 +180,15 @@ def assess(repo, rows, pinned_doc, signers, attestations_for, info=commit_info, 
     return gaps, lines
 
 
+PARKED = "signing parked under v1"
+
+
+def parked(pinned_doc):
+    """Whether the pinned file pins no keys: exactly `"keys": {}`. Anything else (a key, or a
+    missing or malformed list) is checked, and load_pinned refuses what it can't read."""
+    return isinstance(pinned_doc, dict) and isinstance(pinned_doc.get("keys"), dict) and not pinned_doc["keys"]
+
+
 def main():
     v.env_guard()  # first: git is found on PATH, and git reads GIT_* config
     cockpit = v.cockpit_url()
@@ -185,6 +200,10 @@ def main():
     span = f"{ref} above {since_sha[:12]}" if since_sha else f"{ref} in the last 7 days"
     with open(os.environ["SDLC_PINNED_SIGNERS_FILE"]) as f:
         pinned_doc = v.read_pinned(f.read())
+    if parked(pinned_doc):
+        print(f"::notice::Skipped: {PARKED} (no signer keys are pinned in {os.environ['SDLC_PINNED_SIGNERS_FILE']}), "
+              f"so no first-parent commit on {span} can have a signed pass. This check enforces again once a key is pinned.")
+        return 0
     rows = [(sha, tree, parent, msg, settings_at(sha)) for sha, tree, parent, msg in commits(ref, since_sha or None)]
     base_settings = settings_at(rows[0][2]) if rows and rows[0][2] else None
     if base_settings is None and all(r[4] is None for r in rows):

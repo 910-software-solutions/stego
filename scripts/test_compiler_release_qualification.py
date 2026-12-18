@@ -194,7 +194,7 @@ class QualificationChecks(unittest.TestCase):
             return runs[path].encode()
         raise AssertionError("Unexpected API path: " + path)
 
-    def install(self, revision, package, gh):
+    def install(self, revision, package, gh, tag=None):
         package.mkdir(parents=True)
         binary = b"fixture compiler; do not execute"
         record = {"format": 1, "source_revision": self.revision,
@@ -285,20 +285,29 @@ class QualificationChecks(unittest.TestCase):
             self.assertEqual(release["signatures_name_signed_artifact_run"], 202)
             self.assertTrue(result["signed_artifact"]["artifacts_retained"])
 
-    def test_qualification_requires_a_passed_release_decision(self):
+    def test_qualification_records_the_release_decision(self):
+        # Since 2026-12-18 (D1) the release gate is information only: qualification records the decision attested
+        # at the commit, passed or not, or none, and fails only on a signature about another commit or a broken one.
         with patch.object(qualification, "api", self.api):
             result = self.qualify()
         self.assertEqual(result["release_decision"]["commit"], self.revision)
         self.assertTrue(result["release_decision"]["passed"])
+        for decisions, passed in [
+                ([], None),
+                ([decision_result(self.revision, passed=False)], False),
+                ([decision_result(self.revision, commit="b" * 40)], False),
+                ([decision_result(self.revision, kind="change")], False)]:
+            with self.subTest(passed=passed, decisions=len(decisions)):
+                self.output.joinpath("qualification.json").unlink()
+                self.output.rmdir()
+                self.decisions = decisions
+                with patch.object(qualification, "api", self.api):
+                    self.assertIs(self.qualify()["release_decision"]["passed"], passed)
         self.output.joinpath("qualification.json").unlink()
         self.output.rmdir()
         other = decision_result(self.revision)
         other["verificationResult"]["signature"]["certificate"]["sourceRepositoryDigest"] = "b" * 40
         for decisions, message in [
-                ([], "No release decision attested at"),
-                ([decision_result(self.revision, passed=False)], "No passed release decision"),
-                ([decision_result(self.revision, commit="b" * 40)], "No passed release decision"),
-                ([decision_result(self.revision, kind="change")], "No passed release decision"),
                 ([other], "names another commit"),
                 ([{"verificationResult": {}}], "no certificate or statement")]:
             with self.subTest(message=message, decisions=len(decisions)):

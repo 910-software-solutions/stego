@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Install an authenticated Linux amd64 compiler from an explicit source commit."""
+"""Install an authenticated Linux amd64 compiler from an explicit source commit.
+
+A release is tagged vX.Y.Z (ST-DIS-UC11-R02, 2026-12-18), or compiler-<full commit> for the releases published
+before semantic versions. --tag names the release; without it the tag is compiler-<revision>. Either way the release
+must target exactly the revision.
+"""
 
 import argparse
 import hashlib
@@ -23,6 +28,16 @@ CheckError = verification.CheckError
 ASSETS = {verification.BINARY: 128 << 20, "build.json": 1 << 20,
           "SHA256SUMS": 1024, "provenance.jsonl": 4 << 20}
 API = "repos/" + verification.REPOSITORY + "/releases/"
+SEMVER_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def release_tag(revision, tag=None):
+    """The tag of the release of the revision: the given vX.Y.Z or compiler-<revision>, else compiler-<revision>."""
+    if tag is None or tag == "compiler-" + revision:
+        return "compiler-" + revision
+    if not isinstance(tag, str) or not SEMVER_TAG.fullmatch(tag):
+        raise CheckError("Select a release tag vX.Y.Z or compiler-<full commit>")
+    return tag
 
 
 def api(gh, path, directory, *, limit, binary=False):
@@ -33,10 +48,10 @@ def api(gh, path, directory, *, limit, binary=False):
         directory, verification.verifier_environment(), timeout=90, limit=limit)
 
 
-def release_assets(record, revision):
+def release_assets(record, revision, tag=None):
     if not isinstance(record, dict):
         raise CheckError("The release record is invalid")
-    if (record.get("tag_name") != "compiler-" + revision
+    if (record.get("tag_name") != release_tag(revision, tag)
             or record.get("target_commitish") != revision
             or record.get("draft") is not False
             or record.get("immutable") is not True
@@ -66,7 +81,7 @@ def release_assets(record, revision):
     return found
 
 
-def install(revision, output, gh, package=None):
+def install(revision, output, gh, package=None, tag=None):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise CheckError("Select a full lowercase source commit ID")
     if sys.platform != "linux" or platform.machine().lower() not in ["x86_64", "amd64"]:
@@ -81,11 +96,11 @@ def install(revision, output, gh, package=None):
     with tempfile.TemporaryDirectory(prefix=".stego-download-", dir=output.parent) as temporary:
         stage = Path(temporary)
         try:
-            raw = api(gh, API + "tags/compiler-" + revision, stage, limit=1 << 20)
+            raw = api(gh, API + "tags/" + release_tag(revision, tag), stage, limit=1 << 20)
         except CheckError:
             raise CheckError("Compiler release metadata retrieval failed; private command output is withheld") from None
         record = json.loads(raw, object_pairs_hook=verification.unique_object)
-        assets = release_assets(record, revision)
+        assets = release_assets(record, revision, tag)
         # Use fixed repository API paths and integer IDs. Never use an input URL
         # or an input file name as a download destination.
         for name in ASSETS:
@@ -111,6 +126,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gh", type=Path, required=True)
+    parser.add_argument("--tag", help="the release tag, vX.Y.Z (default: compiler-<revision>)")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--release", action="store_true")
     source.add_argument("--package", type=Path)
@@ -120,7 +136,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     os.umask(0o077)
-    print(json.dumps(install(args.revision, args.output, args.gh, args.package), indent=2))
+    print(json.dumps(install(args.revision, args.output, args.gh, args.package, args.tag), indent=2))
 
 
 if __name__ == "__main__":

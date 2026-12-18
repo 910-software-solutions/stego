@@ -6,7 +6,9 @@ that needs an action from you, and the steps of each action. For the
 operations after the upgrade, such as a rotation of a secret or a restore,
 see [Day-2 operations](operations.md).
 
-A release of STEGO is a commit of this repository. The archetypes
+A release of STEGO is a tag vX.Y.Z of this repository, which `.github/workflows/release.yml` cuts from main with
+release notes; the runtime library has its own tags, `registry/runtime/vX.Y.Z`. Earlier releases were commits of
+this repository, with no version. The archetypes
 `rest-crud`, `rpc-service` and `browser-service` have their own versions. The
 release notes below name the first archetype versions that hold each change.
 The version of an archetype is in `registry/archetypes/<archetype>/archetype.yaml`,

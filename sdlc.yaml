@@ -17,9 +17,11 @@ project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
 engineer: bot-7a84ccb0-0fb0-485a-bcf1-1cb0a16aeb18
 review: skip
 reviewer: stego-reviewer
-# go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag (registry/runtime/v…), with no image or
-# GitOps change of its own. A work item goes Merge > Publish > Promoted, and passes Publish on the first release tag
-# that contains its merge (ci, docs, test, chore, refactor and style changes pass at merge).
+# go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag, with no image or GitOps change of its
+# own: .github/workflows/release.yml cuts vX.Y.Z (the compiler and the common registry) and registry/runtime/vX.Y.Z
+# from main with no person in the loop (ST-DIS-UC11, 2026-12-18). A work item goes Merge > Publish > Promoted, and
+# passes Publish on the first release tag that contains its merge (ci, docs, test, chore, refactor and style changes
+# pass at merge).
 go_live: published
 merge: squash
 # checks_run_in: workspace (Request 01a26b85): no item-level Conveyor Job per work item (Cockpit's item check requests
