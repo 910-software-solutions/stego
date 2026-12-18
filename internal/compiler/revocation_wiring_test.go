@@ -130,17 +130,17 @@ queries:
 
 // TestRevocationWiring generates the service of revocationService with stego apply, builds it with the pinned Go,
 // reads its emitted table and router, and runs the check of testdata/revocation_wiring/check in its module once,
-// against the local PostgreSQL server of localtest (STEGO_TEST_POSTGRES_DSN, else a container that the test binary starts). A missing server fails the test: a missing result
+// against a PostgreSQL container of localtest for this test alone (tlsPostgres). A missing server fails the test: a missing result
 // is not a pass.
 func TestRevocationWiring(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs a generated service")
 	}
-	// The check turns TLS on at the server and off again, as the checks of TestRuntimeWiring and TestRuntimeGRPC do,
-	// so it does not run at the same time as them: the test runs in parallel, and its check holds postgresTLS
-	// (runTLSCheck).
+	// The check turns TLS on in its PostgreSQL server with a certificate of its own and resets it at its end, as the
+	// checks of TestRuntimeWiring and TestRuntimeGRPC do, so it runs on a server of its own (tlsPostgres), which no
+	// other test sees: the test and its check run in parallel with them.
 	t.Parallel()
-	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
+	postgres := tlsPostgres(t)
 	p := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
 	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(revocationFixture, "project"))); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestRevocationWiring(t *testing.T) {
 	p.goCommand("mod", "tidy")
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-o", binary, "./out")
-	output, runErr := runTLSCheck(p.dir, "./out/revocationcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_REVOCATION_BINARY="+binary),
+	output, runErr := runTLSCheck(t, p.dir, "./out/revocationcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_REVOCATION_BINARY="+binary),
 		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestRevocationWiring$")
 	// passed fails the subtest when the check of the same name did not run and pass in the generated module.
 	passed := func(t *testing.T) {
