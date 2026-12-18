@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"golang.org/x/mod/semver"
 )
 
@@ -458,9 +459,15 @@ func TestSchemaStepPlan(t *testing.T) {
 		if migration != "ALTER TABLE public.\"notes\" ADD COLUMN \"body\" text;\n" {
 			t.Errorf("the migration of the add step is\n%s", migration)
 		}
-		// The search index of the field is a migration of its own, built CONCURRENTLY (decision on finding F2).
-		if index := s.read(t, "out/internal/storage/migrations/step_0001_add-note-body_expand_index_01.sql"); index != "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"notes_body_search\" ON public.\"notes\" (\"tenant_id\", \"body\");\n" {
+		// The search index of the field is a migration of its own, built CONCURRENTLY (decision on finding F2), with the
+		// tenant column and the text column in the C collation (ST-SUP-RC01-OC56). The body of a release before the
+		// code-point order is that text with no COLLATE clause, which the ledger accepts as an earlier digest.
+		index := s.read(t, "out/internal/storage/migrations/step_0001_add-note-body_expand_index_01.sql")
+		if index != "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"notes_body_search\" ON public.\"notes\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"body\" COLLATE pg_catalog.\"C\");\n" {
 			t.Errorf("the index migration of the add step is\n%s", index)
+		}
+		if old := postgresadapter.DefaultCollationBody(index); old != "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"notes_body_search\" ON public.\"notes\" (\"tenant_id\", \"body\");\n" {
+			t.Errorf("the index migration of the add step in the default collation is\n%s", old)
 		}
 		// 001_initial is the baseline, the body of the release that runs, so its ledger digest does not change.
 		if base := git(t, s.service, "show", "HEAD:out/internal/storage/migrations/001_initial.sql"); strings.TrimSpace(base) != strings.TrimSpace(s.read(t, "out/internal/storage/migrations/001_initial.sql")) {

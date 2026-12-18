@@ -90,6 +90,18 @@ type Spec struct {
 	// (ST-SUP-RP11-LC25; decision on the security review sec-73, M2). NewEntity refuses a name that is not one of
 	// Columns, that Types does not declare ColumnText or that is out of the search.
 	Prefixed []string
+	// CodePoint is true when the search indexes of the entity's table are in the C collation, with the tenant column
+	// first in that collation. Each list statement then holds the tenant predicate twice: tenant_id = $1, in the
+	// default collation of the primary key and of the row-level security policy, and tenant_id COLLATE
+	// pg_catalog."C" = $1, so that the planner can use a search index of the C collation. False keeps each statement
+	// as it was before CodePoint.
+	CodePoint bool
+	// Collated are the text columns (text or character varying) whose comparisons in a list use the C collation:
+	// the order of their text is the order of the code points, and a comparison costs the same for each text. An
+	// equality filter, the order and each comparison of the cursor of such a column take COLLATE pg_catalog."C" on
+	// the column. NewEntity refuses a name that is not one of Columns, the key, a column that Types declares with a
+	// type that is not ColumnText, and Collated without CodePoint.
+	Collated []string
 	// ValidID is the generated check of the form of a key, such as ValidUUID. Get runs no statement for a key that
 	// it refuses, decides it as a missing row, and answers ErrNotFound, so a malformed key never fails the read
 	// statement with 500 (walkthrough 10, B4). Nil checks no form.
@@ -455,7 +467,16 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			return nil, fmt.Errorf("query: the entity %s declares %q with a prefix index, which is not one of its text columns in the search", spec.Name, column)
 		}
 	}
+	if len(spec.Collated) > 0 && !spec.CodePoint {
+		return nil, fmt.Errorf("query: the entity %s declares collated columns and its search indexes are not in the C collation", spec.Name)
+	}
+	for _, column := range spec.Collated {
+		if t, typed := spec.Types[column]; !seen[column] || column == spec.Key || (typed && t != ColumnText) {
+			return nil, fmt.Errorf("query: the entity %s declares %q in the C collation, which is not one of its text columns other than the key", spec.Name, column)
+		}
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
+	spec.Collated = append([]string(nil), spec.Collated...)
 	spec.Unsearched = append([]string(nil), spec.Unsearched...)
 	spec.Prefixed = append([]string(nil), spec.Prefixed...)
 	spec.Types = maps.Clone(spec.Types)

@@ -413,19 +413,18 @@ class Fix(unittest.TestCase):
 			t.Fatalf("the suites job's permissions are %v, want only contents: read: it runs the repository's code", suites.Permissions)
 		}
 		// No release job runs unless the suites job succeeded, since the proof run records only tests whose names
-		// carry an ID: gate-release and publish-release need it to succeed, and attest-release and
-		// qualify-release run only after one of them.
-		for _, name := range []string{"gate-release", "publish-release"} {
-			job := workflow.Jobs[name]
-			if !slices.Contains(job.Needs, "suites") || !strings.Contains(job.If, "needs.suites.result == 'success'") {
-				t.Fatalf("the %s job needs %v and runs if %q: it does not require a successful suites job", name, job.Needs, job.If)
-			}
+		// carry an ID: gate-release needs it to succeed, and attest-release runs only after it. Publishing is
+		// release.yml's (ST-DIS-UC11, 2026-12-18): no job of the proof run publishes or qualifies a release.
+		if job := workflow.Jobs["gate-release"]; !slices.Contains(job.Needs, "suites") || !strings.Contains(job.If, "needs.suites.result == 'success'") {
+			t.Fatalf("the gate-release job needs %v and runs if %q: it does not require a successful suites job", job.Needs, job.If)
 		}
 		if needs := workflow.Jobs["attest-release"].Needs; !slices.Equal([]string(needs), []string{"gate-release"}) {
 			t.Fatalf("the attest-release job needs %v, want only gate-release", needs)
 		}
-		if needs := workflow.Jobs["qualify-release"].Needs; !slices.Equal([]string(needs), []string{"publish-release"}) {
-			t.Fatalf("the qualify-release job needs %v, want only publish-release", needs)
+		for _, name := range []string{"publish-release", "qualify-release"} {
+			if _, ok := workflow.Jobs[name]; ok {
+				t.Fatalf("the proof run has a %s job; release.yml publishes and qualifies releases", name)
+			}
 		}
 		// The tests jobs run the suites in parts, the change's code: they may only read the repository too.
 		tests := workflow.Jobs["tests"]

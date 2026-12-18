@@ -32,7 +32,7 @@ func TestSearchedRef(t *testing.T) {
 			{Name: "purchase-orders", Entity: "PurchaseOrder", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpList}},
 		}
 		searched := migrationsText(t, runtimeService("internal/storage", "internal/tenancy", orderEntities(&yes), collections))
-		index := `CREATE INDEX "purchase_orders_vendor_id_search" ON public."purchase_orders" ("tenant_id", "vendor_id");`
+		index := `CREATE INDEX "purchase_orders_vendor_id_search" ON public."purchase_orders" ("tenant_id" COLLATE pg_catalog."C", "vendor_id");`
 		if !strings.Contains(searched, index) {
 			t.Errorf("the migrations of a ref with searchable: true have no search index of it:\n%s", searched)
 		}

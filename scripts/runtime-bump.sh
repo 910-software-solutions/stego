@@ -3,7 +3,14 @@
 # of it: the module zip of a version holds each file of the folder, so any change gives a new h1, and the sdlc.yaml
 # check runtime-h1 (scripts/runtime-h1.go -check) refuses the old pin.
 #
-# Usage, from the root of a checkout: scripts/runtime-bump.sh "NOTE" [SCRATCH_DIR]
+# Usage, from the root of a checkout: scripts/runtime-bump.sh [--level auto|patch|minor|major] "NOTE" [SCRATCH_DIR]
+#
+# The level of the new version is computed (ST-STD-RUNTIME-R03, John, D3, 2026-12-18): the pinned apidiff (the
+# APIDIFF_VERSION of .github/workflows/runtime-library.yml) compares registry/runtime in the working tree with its code
+# at the commit that pinned the old version. An incompatible change is a major version (a minor one while the major
+# version is 0), a compatible addition is a minor version, and anything else is a patch version. --level may raise the
+# level, never lower it; auto (the default) takes the computed one. The work item that bumps should say the same with a
+# Release: trailer when it raises the level.
 #
 # NOTE completes the sentence "Runtime vNEW is vOLD with NOTE", such as "a test of the package audit changed (the
 # test roles get a per-run suffix and are dropped)". The script writes it in docs/upgrade.md and in the comment of the
@@ -12,7 +19,8 @@
 # SCRATCH_DIR holds the stego binary and the logs; with none, the script makes a temporary folder and removes it.
 #
 # The script moves, together:
-#   - the runtime version v0.N.0 to v0.N+1.0 and its h1 (scripts/runtime-h1.go) in the three archetypes, and the
+#   - the runtime version vX.Y.Z to the next version of its level, and its h1 (scripts/runtime-h1.go), in the three
+#     archetypes, and the
 #     archetype versions 3.R.0 (rest-crud) and 1.R.0 (browser-service, rpc-service) to R+1;
 #   - the pin of internal/appbuild/download.go and the versions that its tests and cmd/stego/build_test.go name;
 #   - the version that internal/registry/archetype_test.go names;
@@ -23,8 +31,17 @@
 # fail. It commits nothing.
 set -euo pipefail
 
+requested=auto
+if [ "${1:-}" = --level ]; then
+  requested="${2:-}"
+  shift 2 || true
+fi
+case "$requested" in
+  auto|patch|minor|major) ;;
+  *) echo "runtime-bump: --level must be auto, patch, minor or major" >&2; exit 2 ;;
+esac
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
-  echo 'usage: scripts/runtime-bump.sh "NOTE" [SCRATCH_DIR]' >&2
+  echo 'usage: scripts/runtime-bump.sh [--level auto|patch|minor|major] "NOTE" [SCRATCH_DIR]' >&2
   exit 2
 fi
 note="$1"
@@ -36,30 +53,84 @@ root="$PWD"
 if [ "$#" -eq 2 ]; then
   mkdir -p "$2"
   scratch="$(cd "$2" && pwd)"
+  own_scratch=0
 else
   scratch="$(mktemp -d)"
-  trap 'rm -rf "$scratch"' EXIT
+  own_scratch=1
 fi
+cleanup() {
+  git worktree remove --force "$scratch/runtime-old" 2>/dev/null || true
+  if [ "$own_scratch" = 1 ]; then rm -rf "$scratch"; fi
+}
+trap cleanup EXIT
 export GOWORK=off
 
 rest=registry/archetypes/rest-crud/archetype.yaml
 browser=registry/archetypes/browser-service/archetype.yaml
-old_version="$(awk '/^  version: v0\./ {print $2; exit}' "$rest")"
+old_version="$(awk '/^  version: v[0-9]/ {print $2; exit}' "$rest")"
 old_sum="$(awk '/^  sum: h1:/ {print $2; exit}' "$rest")"
 old_rest="$(awk '/^version: / {print $2; exit}' "$rest")"
 old_browser="$(awk '/^version: / {print $2; exit}' "$browser")"
-case "$old_version" in
-  v0.*.0) ;;
-  *) echo "runtime-bump: $rest pins the runtime version '$old_version', not v0.N.0" >&2; exit 1 ;;
-esac
-n="${old_version#v0.}"
-n="${n%.0}"
+if ! [[ "$old_version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  echo "runtime-bump: $rest pins the runtime version '$old_version', not vX.Y.Z" >&2
+  exit 1
+fi
+old_major="${BASH_REMATCH[1]}" old_minor="${BASH_REMATCH[2]}" old_patch="${BASH_REMATCH[3]}"
 r="$(printf '%s\n' "$old_rest" | cut -d. -f2)"
 if [ "$old_rest" != "3.$r.0" ] || [ "$old_browser" != "1.$r.0" ]; then
   echo "runtime-bump: the archetype versions are out of step: $old_rest and $old_browser" >&2
   exit 1
 fi
-new_version="v0.$((n + 1)).0"
+# The computed level: apidiff of the working tree against the code of the old version, at the commit that pinned it.
+apidiff_version="$(awk '/^  APIDIFF_VERSION: / {print $2; exit}' .github/workflows/runtime-library.yml)"
+pinned_at="$(git log -1 --format=%H -S"  version: $old_version" -- "$rest")"
+if [ -z "$apidiff_version" ] || [ -z "$pinned_at" ]; then
+  echo "runtime-bump: no APIDIFF_VERSION in runtime-library.yml, or no commit pinned $old_version" >&2
+  exit 1
+fi
+module="$(cd registry/runtime && go list -m)"
+git worktree add --quiet --detach "$scratch/runtime-old" "$pinned_at"
+GOBIN="$scratch/bin" go install "golang.org/x/exp/cmd/apidiff@$apidiff_version"
+if ! (cd "$scratch/runtime-old/registry/runtime" && "$scratch/bin/apidiff" -m -w "$scratch/old.export" "$module") \
+    2>"$scratch/apidiff-old.err"; then
+  echo "runtime-bump: apidiff could not export the API of $old_version:" >&2
+  grep -v '^Ignoring internal package' "$scratch/apidiff-old.err" >&2 || true
+  exit 1
+fi
+# apidiff fails when it cannot load the module; its output decides the level, and a failure with no
+# "Incompatible changes:" heading (a load error on standard error) stops the bump.
+status=0
+changes="$(cd registry/runtime && "$scratch/bin/apidiff" -m "$scratch/old.export" "$module" 2>"$scratch/apidiff.err")" || status=$?
+if [ "$status" != 0 ] && ! printf '%s\n' "$changes" | grep -q '^Incompatible changes:$'; then
+  echo "runtime-bump: apidiff failed on registry/runtime:" >&2
+  grep -v '^Ignoring internal package' "$scratch/apidiff.err" >&2 || true
+  exit 1
+fi
+if printf '%s\n' "$changes" | grep -q '^Incompatible changes:$'; then
+  computed=major
+elif printf '%s\n' "$changes" | grep -q '^Compatible changes:$'; then
+  computed=minor
+else
+  computed=patch
+fi
+level="$computed"
+rank() { case "$1" in patch) echo 0 ;; minor) echo 1 ;; major) echo 2 ;; esac; }
+if [ "$requested" != auto ]; then
+  if [ "$(rank "$requested")" -lt "$(rank "$computed")" ]; then
+    echo "runtime-bump: apidiff asks for a $computed version; --level $requested may not lower it" >&2
+    exit 1
+  fi
+  level="$requested"
+fi
+case "$level" in
+  major) if [ "$old_major" = 0 ]; then new_version="v0.$((old_minor + 1)).0"; else
+           echo "runtime-bump: an incompatible change of v$old_major ships as a new major module path (ST-STD-RUNTIME-R03)" >&2
+           exit 1
+         fi ;;
+  minor) new_version="v$old_major.$((old_minor + 1)).0" ;;
+  patch) new_version="v$old_major.$old_minor.$((old_patch + 1))" ;;
+esac
+echo "runtime-bump: apidiff against $old_version (at ${pinned_at:0:12}) asks for a $computed version; the level is $level"
 new_rest="3.$((r + 1)).0"
 new_browser="1.$((r + 1)).0"
 new_sum="$(go run -mod=readonly scripts/runtime-h1.go -version "$new_version")"

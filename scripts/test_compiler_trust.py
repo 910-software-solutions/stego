@@ -3,8 +3,8 @@
 
 GitHub stands behind the fake gh of test_release_publishing.py, which answers from fixed records: the release
 decision and the signatures (the local stand-in for the provider's trusted signer), the runs, their jobs and
-artifacts, the tags and the releases. The publish-release job of proof-run.yml publishes the release first, as CI
-does. No test reaches GitHub. These tests run in the Python suites, not in the bounded checks of the artifact and
+artifacts, the tags and the releases. The publish job of release.yml publishes the release first, as CI does, and
+the tag of a release is vX.Y.Z (--tag). No test reaches GitHub. These tests run in the Python suites, not in the bounded checks of the artifact and
 qualification jobs.
 """
 
@@ -48,20 +48,31 @@ class QualificationAsAProcess(unittest.TestCase):
         folder = self.root / ("world-" + str(self.count))
         folder.mkdir()
         world = publishing.World(folder)
+        # The release is vX.Y.Z (release.yml); qualification names it with --tag.
+        world.tag = publishing.VERSION
+        world.state["api"]["repos/" + qualification.REPOSITORY + "/git/matching-refs/tags/" + world.tag] = []
+        world.save()
         if published:
-            empty = folder / "workspace"
-            empty.mkdir()
-            run = publishing.run_job(world, "publish-release", empty)
-            self.assertEqual(run.status, 0, run.log)
-            world.load()
+            self.publish(world)
         return world
+
+    def publish(self, world):
+        empty = world.root / "workspace"
+        empty.mkdir(exist_ok=True)
+        run = publishing.run_job(world, "publish", empty, file=publishing.RELEASE,
+                                 needs={"evidence": {"artifact-run": str(publishing.ARTIFACT_RUN) + " 1"}},
+                                 before=lambda temp: publishing.plan_files(world, temp / "plan", ("compiler",)))
+        self.assertEqual(run.status, 0, run.log)
+        world.load()
+        return run
 
     def qualify(self, world, *extra):
         world.save()
         world.clear_calls()
         output = world.root / ("qualification-" + str(len(list(world.root.glob("qualification-*")))))
         done = subprocess.run([sys.executable, "-B", str(SCRIPTS / "qualify-compiler-release.py"), *extra,
-                               "--revision", world.commit, "--output", str(output), "--gh", str(world.gh)],
+                               "--tag", world.tag, "--revision", world.commit, "--output", str(output),
+                               "--gh", str(world.gh)],
                               cwd=world.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
                               env={"PATH": "/usr/bin:/bin", "HOME": str(world.root)})
         return done.returncode, done.stdout.decode(), output
@@ -230,7 +241,8 @@ class QualificationAsAProcess(unittest.TestCase):
     def verify_again(self, world, folder):
         world.save()
         done = subprocess.run([sys.executable, "-B", str(SCRIPTS / "qualify-compiler-release.py"), "--verify-release",
-                               "--revision", world.commit, "--output", str(folder), "--gh", str(world.gh)],
+                               "--tag", world.tag, "--revision", world.commit, "--output", str(folder),
+                               "--gh", str(world.gh)],
                               cwd=world.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
                               env={"PATH": "/usr/bin:/bin", "HOME": str(world.root)})
         return done.returncode, done.stdout.decode()
@@ -309,11 +321,7 @@ class QualificationAsAProcess(unittest.TestCase):
             self.assertEqual(decision[0][decision[0].index("--source-digest") + 1], world.commit)
             qualified = {artifact["name"]: artifact["digest"] for artifact in record["signed_artifact"]["artifacts"]}
             # The release is published, and verification installs it as a consumer does.
-            empty = world.root / "workspace"
-            empty.mkdir()
-            run = publishing.run_job(world, "publish-release", empty)
-            self.assertEqual(run.status, 0, run.log)
-            world.load()
+            self.publish(world)
             status, log, output = self.qualify(world, "--verify-release")
             self.assertEqual(status, 0, log)
             verified = json.loads((output / "qualification.json").read_text())
@@ -334,9 +342,12 @@ class QualificationAsAProcess(unittest.TestCase):
             world = self.world(published=True)
             self.api(world)[self.prefix(world) + "git/matching-refs/tags/" + world.tag][0]["object"]["sha"] = "b" * 40
             self.refused(world, "The compiler tag does not point at the source commit", "--verify-release")
+            # With no release decision attested, qualification records that and does not fail (D1).
             world = self.world()
             world.decide()
-            self.refused(world, "No release decision attested at " + world.commit)
+            status, log, output = self.qualify(world)
+            self.assertEqual(status, 0, log)
+            self.assertIsNone(json.loads((output / "qualification.json").read_text())["release_decision"]["passed"])
 
 
 # A machine that reports aarch64: Python on it answers platform.machine() with aarch64. The installer runs
@@ -352,9 +363,14 @@ class InstallationAsAProcess(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.world = publishing.World(self.root)
+        self.world.tag = publishing.VERSION
+        self.world.state["api"]["repos/" + qualification.REPOSITORY + "/git/matching-refs/tags/" + self.world.tag] = []
+        self.world.save()
         empty = self.root / "workspace"
         empty.mkdir()
-        run = publishing.run_job(self.world, "publish-release", empty)
+        run = publishing.run_job(self.world, "publish", empty, file=publishing.RELEASE,
+                                 needs={"evidence": {"artifact-run": str(publishing.ARTIFACT_RUN) + " 1"}},
+                                 before=lambda temp: publishing.plan_files(self.world, temp / "plan", ("compiler",)))
         self.assertEqual(run.status, 0, run.log)
         self.world.load()
         self.output = self.root / "installed"
@@ -364,7 +380,7 @@ class InstallationAsAProcess(unittest.TestCase):
         self.world.clear_calls()
         done = subprocess.run([*prefix, sys.executable, "-B", str(SCRIPTS / "install-compiler.py"),
                                "--revision", self.world.commit, "--output", str(self.output),
-                               "--gh", str(self.world.gh), "--release"],
+                               "--gh", str(self.world.gh), "--tag", self.world.tag, "--release"],
                               cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120,
                               env=dict({"PATH": "/usr/bin:/bin", "HOME": str(self.root)}, **(environment or {})))
         return done.returncode, done.stdout.decode()

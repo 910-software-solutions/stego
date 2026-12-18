@@ -907,6 +907,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC57-T01 A create stores a long text value of 4000 characters and of 1000 four-byte characters",
 	"ST-SUP-RC20-OC57-T02 A search or an order of a field out of the search answers 400 that names the field, and the table has no search index of it",
 	"ST-SUP-RC20-OC57-T03 A value of 500 four-byte characters with a tenant of 255 bytes writes, reads, searches and orders through the API",
+	"ST-SUP-RC20-OC57-T04 Fixed values of 500 four-byte characters with a tenant of 255 bytes search and order in the code-point order within the statement timeout",
 	"ST-SUP-RC20-OC17-T05 A client-set timestamp keeps the client's time in UTC and refuses a value that is not an RFC 3339 time",
 	"ST-SUP-RC33-OC09-T02 A search of an entity of small expected cardinality reads only the rows that the caller may see, so hidden rows that match do not fill its pages",
 }

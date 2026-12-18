@@ -132,7 +132,8 @@ var catalogParts = []catalogPart{
     WHERE k.o <= i.indnkeyatts AND k.coll NOT IN (0, 100, 950))`},
 		from: `FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid IN (SELECT oid FROM t)`},
 	{kind: rowIndexKey, rel: "i.indrelid", order: "ic.relname, k.o", columns: []string{"ic.relname",
-		"COALESCE((SELECT a.attname FROM pg_catalog.pg_attribute a WHERE a.attrelid = i.indrelid AND a.attnum = k.n AND k.n > 0), '')"},
+		"COALESCE((SELECT a.attname FROM pg_catalog.pg_attribute a WHERE a.attrelid = i.indrelid AND a.attnum = k.n AND k.n > 0), '')",
+		"CASE WHEN (i.indcollation::pg_catalog.oid[])[k.o - 1] = 950 THEN 'C' ELSE '' END"},
 		from: `FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
   CROSS JOIN LATERAL pg_catalog.unnest(i.indkey::pg_catalog.int2[]) WITH ORDINALITY AS k(n, o)
   WHERE i.indrelid IN (SELECT oid FROM t) AND k.o <= i.indnkeyatts`},
