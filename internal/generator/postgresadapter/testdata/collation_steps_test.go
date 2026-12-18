@@ -361,6 +361,43 @@ func TestCollationSteps(t *testing.T) {
 		}
 		converged(t, db, "after the job behind a reader")
 	})
+
+	t.Run("ST-SUP-RC01-OC56-T04 The migration job converts only a search index of its earlier form, and leaves a missing index, one on other columns or with a predicate as it is", func(t *testing.T) {
+		var title string
+		for _, i := range boards.CollationIndexes() {
+			if strings.HasSuffix(i.Name, `"boards_title_search"`) {
+				title = i.Name
+			}
+		}
+		if title == "" {
+			t.Fatal("the release rebuilds no index boards_title_search")
+		}
+		for _, c := range []struct{ name, statement, want string }{
+			{"a missing index", "DROP INDEX " + title, "missing"},
+			{"an index on other columns", "DROP INDEX " + title + `; CREATE INDEX boards_title_search ON public.boards (tenant_id, id)`,
+				"CREATE INDEX boards_title_search ON public.boards USING btree (tenant_id, id)"},
+			{"an index with a predicate", "DROP INDEX " + title + `; CREATE INDEX boards_title_search ON public.boards (tenant_id, title) WHERE title <> ''`,
+				"CREATE INDEX boards_title_search ON public.boards USING btree (tenant_id, title) WHERE (title <> ''::text)"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				own, db := database(t, cfg, admin)
+				migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return boards.Migrate(ctx, conn) }, "boards_access.json")
+				if _, err := db.Exec(c.statement); err != nil {
+					t.Fatal(err)
+				}
+				// The job of the release passes, and changes nothing of the index: the check of the schema manifest
+				// (ST-SUP-RC01-OC12), which the migration job of the service runs before its backfills, refuses it.
+				migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return boards.Migrate(ctx, conn) }, "boards_access.json")
+				got, temps := collationState(t, db)
+				if got[title] != c.want || len(temps) != 0 {
+					t.Errorf("after the job the index is %q and the temporary indexes are %v, want %q and none", got[title], temps, c.want)
+				}
+				if err := boards.VerifySchema(ctx, db); err != nil {
+					t.Errorf("the marker check refuses the database: %v", err)
+				}
+			})
+		}
+	})
 }
 
 // oldBodies reads the migration bodies of boards as the release before the code-point order wrote them: the golden

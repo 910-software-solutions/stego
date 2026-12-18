@@ -829,8 +829,9 @@ func indexDefinition(ctx context.Context, conn *sql.Conn, name string) (string, 
 	return definition, valid, err
 }
 
-// rebuildCollationIndex gives the index i its C form, so that each step can
-// stop and the next run goes on:
+// rebuildCollationIndex gives the index i its C form when the database holds
+// it in its earlier form, so that each step can stop and the next run goes on;
+// it changes no other form of the index (see the switch below):
 //
 //   - Name has the definition: the index is done; a leftover Temp is dropped.
 //   - Else an invalid Temp, which a stopped build left, is dropped, and Temp is
@@ -843,7 +844,7 @@ func indexDefinition(ctx context.Context, conn *sql.Conn, name string) (string, 
 // The old index serves the release before until the swap, and the C index
 // serves the new release after it.
 func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) error {
-	current, _, err := indexDefinition(ctx, conn, i.Name)
+	current, currentValid, err := indexDefinition(ctx, conn, i.Name)
 	if err != nil {
 		return err
 	}
@@ -862,6 +863,21 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 		}
 		_, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp)
 		return err
+	}
+	// The job converts only an index that it knows (earlierForm): the index of
+	// the earlier form, valid and ready; or, after a run that stopped between
+	// the drop and the rename, no index of the name and the valid temporary
+	// index of exactly TempDefinition, which only the job builds. It leaves
+	// every other state as it is: no index of the name, an index on other
+	// columns, with another predicate, of another uniqueness, or that is not
+	// valid. The check of the schema manifest then refuses the database
+	// (ST-SUP-RC01-OC12): the rebuild never makes an index that is not there
+	// and never replaces one that is not the earlier form.
+	switch {
+	case current != "" && currentValid && current == earlierForm(i.Definition):
+	case current == "" && temp == i.TempDefinition && valid:
+	default:
+		return nil
 	}
 	if temp != "" && (!valid || temp != i.TempDefinition) {
 		// A build that stopped part way leaves an invalid index; an index of another definition under the
@@ -890,6 +906,13 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 		}
 	}
 	return swapCollationIndex(ctx, conn, i)
+}
+
+// earlierForm gives the definition of an index of the C collation as a
+// release before the code-point order built it: the same name, uniqueness,
+// columns and predicate, with no COLLATE clause, as pg_get_indexdef writes it.
+func earlierForm(definition string) string {
+	return strings.ReplaceAll(definition, " COLLATE \"C\"", "")
 }
 
 // swapCollationIndex drops the index Name and renames the valid index Temp to

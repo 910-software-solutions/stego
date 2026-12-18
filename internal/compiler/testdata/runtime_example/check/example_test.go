@@ -536,6 +536,17 @@ CREATE UNIQUE INDEX org_settings_org_id_key_key ON public.org_settings (tenant_i
 			{"an upsert key index with a predicate", `DROP INDEX public.org_settings_org_id_key_key;
 CREATE UNIQUE INDEX org_settings_org_id_key_key ON public.org_settings (tenant_id, org_id, key) WHERE generation > 0`,
 				"table public.org_settings: index org_settings_org_id_key_key does not have the predicate of the manifest", false},
+			// A search index of the C collation (ST-SUP-RC01-OC56) that is gone or is not the index of the manifest:
+			// the rebuild of the migration job converts only an index of its earlier form, so it leaves each of these
+			// as it is, and the job refuses the database before it changes anything.
+			{"a dropped search index", `DROP INDEX public.users_email_search`,
+				"table public.users: index users_email_search is missing", false},
+			{"a search index on other columns", `DROP INDEX public.users_email_search;
+CREATE INDEX users_email_search ON public.users (tenant_id COLLATE pg_catalog."C", display_name COLLATE pg_catalog."C")`,
+				"table public.users: index users_email_search does not have the columns (tenant_id, email) of the manifest", false},
+			{"a search index with a predicate", `DROP INDEX public.users_email_search;
+CREATE INDEX users_email_search ON public.users (tenant_id COLLATE pg_catalog."C", email COLLATE pg_catalog."C") WHERE role = 'admin'`,
+				"table public.users: index users_email_search does not have the predicate of the manifest", false},
 			{"a dropped trigger of the audit record", `DROP TRIGGER audit_event_reject_row ON public.audit_event`,
 				"table public.audit_event: trigger audit_event_reject_row is missing", true},
 			{"disabled row-level security", `ALTER TABLE public.users DISABLE ROW LEVEL SECURITY`,
