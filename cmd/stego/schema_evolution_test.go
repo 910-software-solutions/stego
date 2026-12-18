@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -225,6 +228,7 @@ func newEvolution(t *testing.T) *evolution {
 	e.git(t, "commit", "-q", "-m", "v3")
 	e.git(t, "tag", "v3")
 	v3Built := e.buildBeside(t, goBin, "v3", root)
+	e.sameSpiceDBSchema(t, "v1", "v2", "v3")
 	// A head that removes the finished change and its steps: the check against v3 refuses it, as only a new
 	// baseline may fold a finished change (ST-GEN-UC15-R03).
 	removed := strings.Replace(strings.Replace(strings.Replace(v3, "  - {id: user-email-rename, kind: rename, entity: User, field: contact_email, from: email}\n", "", 1),
@@ -278,6 +282,27 @@ var (
 )
 
 // git runs git in the repository and gives its output.
+// sharedSchemaFiles are the files of a release that hold the schema its migration job writes to SpiceDB: the
+// declared one and the one the service embeds.
+var sharedSchemaFiles = []string{"authz/schema.zed", "out/internal/authz/schema.zed"}
+
+// sameSpiceDBSchema fails the test unless each file of sharedSchemaFiles is byte for byte the same at each tag. The
+// checks of the releases share one SpiceDB (mainSpiceDB of the check), which is safe only while their migration jobs
+// write the same schema and the checks only add relationships to it.
+func (e *evolution) sameSpiceDBSchema(t *testing.T, tags ...string) {
+	t.Helper()
+	for _, file := range sharedSchemaFiles {
+		first := e.git(t, "show", tags[0]+":"+file)
+		for _, tag := range tags[1:] {
+			if other := e.git(t, "show", tag+":"+file); other != first {
+				t.Fatalf("%s of %s differs from that of %s: the checks of %s share one SpiceDB, which is safe only while "+
+					"their schema is the same; give the release of the new schema a SpiceDB of its own (as relateSpiceDB "+
+					"does for v1r) before it changes", file, tag, tags[0], strings.Join(tags, ", "))
+			}
+		}
+	}
+}
+
 func (e *evolution) git(t *testing.T, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", slices.Concat(noMaintenance, args)...)
@@ -359,9 +384,9 @@ func (e *evolution) buildBeside(t *testing.T, goBin, tag, root string) func() er
 }
 
 // startEvolutionSpiceDB starts a local SpiceDB container, unprivileged, with the memory datastore, and gives its
-// address and preshared key. The container is removed when the test ends.
-func startEvolutionSpiceDB(t *testing.T) (string, string) {
-	t.Helper()
+// address and preshared key. The container is removed when the test ends. It calls no method of t that must run
+// in the goroutine of the test, so two can start at once.
+func startEvolutionSpiceDB(t *testing.T) (string, string, error) {
 	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix)
 	name, key := "stego-td04-spicedb-"+hex.EncodeToString(suffix), "td04-"+hex.EncodeToString(suffix)
@@ -369,17 +394,16 @@ func startEvolutionSpiceDB(t *testing.T) (string, string) {
 		"--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--stop-timeout", "1",
 		"-p", "127.0.0.1::50051", evolutionSpiceDBImage, "serve", "--grpc-preshared-key", key, "--datastore-engine", "memory")
 	if output, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("docker run SpiceDB: %v\n%s", err, output)
+		return "", "", fmt.Errorf("docker run SpiceDB: %v\n%s", err, output)
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		out, err := exec.Command("docker", "port", name, "50051/tcp").Output()
 		if err == nil && len(out) > 0 {
-			return strings.TrimSpace(strings.Split(string(out), "\n")[0]), key
+			return strings.TrimSpace(strings.Split(string(out), "\n")[0]), key, nil
 		}
 	}
-	t.Fatal("the SpiceDB container publishes no port")
-	return "", ""
+	return "", "", fmt.Errorf("the SpiceDB container %s publishes no port", name)
 }
 
 // userSchema gives the schema of User in the OpenAPI document of the release at the tag.
@@ -428,33 +452,44 @@ func TestSchemaEvolution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "out", "evolutioncheck", "evolution_test.go"), check, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	endpoint, key := startEvolutionSpiceDB(t)
-	// STEGO_TD04_CHECK_RUN narrows the check to the tests it names, for a run by hand; CI runs every check.
-	args := []string{"test", "-count=1", "-timeout=1500s", "-v"}
+	// The checks of the relate steps of v1r write the schema of v1r and delete relationships, so they have a SpiceDB
+	// of their own, and the other checks, which run beside them, keep the schema of v1, v2 and v3.
+	var relateEndpoint, relateKey string
+	var relateErr error
+	spiceDBs := make(chan struct{})
+	go func() {
+		defer close(spiceDBs)
+		relateEndpoint, relateKey, relateErr = startEvolutionSpiceDB(t)
+	}()
+	endpoint, key, err := startEvolutionSpiceDB(t)
+	<-spiceDBs
+	if err = errors.Join(err, relateErr); err != nil {
+		t.Fatal(err)
+	}
+	// STEGO_TD04_CHECK_RUN narrows the check to the tests it names, for a run by hand; CI runs every check. The
+	// check reports in the JSON of test2json, so the result of each check is its pass event, with its time. Its
+	// scenarios run in parallel, each on a database of its own, and mostly wait (on a lease TTL, a lock timeout or a
+	// process), so -parallel=8 runs as many at once on a runner with few cores too. Not more: the connections of the
+	// release processes of 8 scenarios peak near 65, and a PostgreSQL server has 100 by default.
+	args := []string{"test", "-count=1", "-timeout=1500s", "-json", "-parallel=8"}
 	if only := os.Getenv("STEGO_TD04_CHECK_RUN"); only != "" {
 		args = append(args, "-run", only)
 	}
 	run := exec.Command(pinnedGo(t), append(args, "./out/evolutioncheck")...)
 	run.Dir = dir
-	run.Env = evolutionEnv(e, append(postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_TD04_SEED="+seed,
+	run.Env = evolutionEnv(e, append(postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key,
+		"STEGO_TEST_SPICEDB_RELATE="+relateEndpoint, "STEGO_TEST_SPICEDB_RELATE_KEY="+relateKey, "STEGO_TD04_SEED="+seed,
 		"STEGO_TD04_V1="+filepath.Join(e.bin, "v1"), "STEGO_TD04_V2="+filepath.Join(e.bin, "v2"), "STEGO_TD04_V3="+filepath.Join(e.bin, "v3"),
 		"STEGO_TD04_V1R="+filepath.Join(e.bin, "v1r"))...)
 	var output bytes.Buffer
 	run.Stdout, run.Stderr = &output, &output
 	runErr := run.Run()
-	passed := func(id string) bool {
-		for _, line := range strings.Split(output.String(), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "--- PASS: ") && strings.Contains(line, "/"+id+"_") {
-				return true
-			}
-		}
-		return false
-	}
+	report := readCheckEvents(output.Bytes())
+	t.Logf("the tests of the check, longest first:\n%s", report.table())
 	result := func(t *testing.T, id string) {
 		t.Helper()
-		if !passed(id) {
-			t.Fatalf("the check %s did not run and pass (go test: %v):\n%s", id, runErr, output.String())
+		if !report.passed(id) {
+			t.Fatalf("the check %s did not run and pass (go test: %v):\n%s", id, runErr, report.text.String())
 		}
 	}
 
@@ -560,4 +595,71 @@ func TestSchemaEvolution(t *testing.T) {
 	t.Run("ST-GEN-INV35-T A new database and an upgraded one give the same catalog", func(t *testing.T) {
 		result(t, "ST-GEN-INV35-T")
 	})
+}
+
+// checkEvent is one event of test2json, as go test -json writes it.
+type checkEvent struct {
+	Action  string
+	Test    string
+	Elapsed float64
+	Output  string
+}
+
+// checkReport is the run of the check of ST-GEN-TD04: the tests that passed with their times, and the text of the run.
+type checkReport struct {
+	// passes holds the time in seconds of each test, top-level or subtest, with a pass event.
+	passes map[string]float64
+	// text is the output of the run as go test -v writes it, with each line that is not an event, such as an error
+	// of the build.
+	text strings.Builder
+}
+
+// readCheckEvents reads the output of go test -json of the check.
+func readCheckEvents(output []byte) *checkReport {
+	r := &checkReport{passes: map[string]float64{}}
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		var event checkEvent
+		if len(line) == 0 || line[0] != '{' || json.Unmarshal(line, &event) != nil || event.Action == "" {
+			if len(line) > 0 {
+				r.text.Write(line)
+				r.text.WriteByte('\n')
+			}
+			continue
+		}
+		r.text.WriteString(event.Output)
+		if event.Action == "pass" && event.Test != "" {
+			r.passes[event.Test] = event.Elapsed
+		}
+	}
+	return r
+}
+
+// passed tells whether a subtest of the check with the ID passed: go test names it <Test>/<ID>_<words>.
+func (r *checkReport) passed(id string) bool {
+	for name := range r.passes {
+		if strings.Contains(name, "/"+id+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+// table gives the passed tests of the check with their times, longest first.
+func (r *checkReport) table() string {
+	names := slices.Collect(maps.Keys(r.passes))
+	slices.SortFunc(names, func(a, b string) int {
+		if c := cmp.Compare(r.passes[b], r.passes[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	var text strings.Builder
+	for _, name := range names {
+		short := name
+		if len(short) > 100 {
+			short = short[:100] + "..."
+		}
+		fmt.Fprintf(&text, "%8.1fs  %s\n", r.passes[name], short)
+	}
+	return text.String()
 }
