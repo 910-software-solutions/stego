@@ -161,6 +161,13 @@ func testFillKeys(t *testing.T) *fillKeys {
 					return "", fmt.Errorf("git config: %v\n%s", err, out)
 				}
 			}
+			// Go telemetry is off in the home, so the go commands that the tests run as this holder write no counters
+			// into it (GOTELEMETRY is a setting of the home, not of the environment: go telemetry off writes it).
+			off := exec.Command(pinnedGo(t), "telemetry", "off")
+			off.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+			if out, err := off.CombinedOutput(); err != nil {
+				return "", fmt.Errorf("go telemetry off: %v\n%s", err, out)
+			}
 			k.homes[name] = home
 		}
 		goSettings := exec.Command(pinnedGo(t), "env", "GOCACHE", "GOPATH")
@@ -485,6 +492,25 @@ func newFillProject(t *testing.T) *fillProject {
 		return "", nil
 	})
 	return &fillProject{dir: copyFolder(t, fillProjectMaster), keys: keys}
+}
+
+// privateHome gives the project a copy of the home of the key holder key, in a folder of the test, and makes it the
+// home of that holder for the runs of this project (a copy of the key set, so the shared one is not changed). A test
+// that lists the files of a home before and after a run takes it: the shared homes are used by tests that run in
+// parallel, whose go and git commands can write into them.
+func (p *fillProject) privateHome(t *testing.T, key string) string {
+	t.Helper()
+	shared, ok := p.keys.homes[key]
+	if !ok {
+		t.Fatalf("no home for the key %q", key)
+	}
+	home := copyFolder(t, shared)
+	// The Git configuration of the home names no path of the home, so the copy is the same holder.
+	keys := *p.keys
+	keys.homes = maps.Clone(p.keys.homes)
+	keys.homes[key] = home
+	p.keys = &keys
+	return home
 }
 
 // sshVerify verifies an SSH sign-off outside STEGO, with ssh-keygen -Y verify
@@ -986,7 +1012,9 @@ func TestFillQualification(t *testing.T) {
 		if err := os.Mkdir(gnupg, 0700); err != nil {
 			t.Fatal(err)
 		}
-		home := p.keys.homes["no-key"]
+		// The home of the run is a private copy, so no other test that runs a go command or git with the shared
+		// no-key home (such as Go's telemetry counters under .config/go) can change it between the two listings.
+		home := p.privateHome(t, "no-key")
 		listing := func() string {
 			return fmt.Sprint(listFiles(t, p.dir), listFiles(t, home), listFiles(t, gnupg))
 		}
@@ -1009,7 +1037,8 @@ func TestFillQualification(t *testing.T) {
 
 	t.Run("ST-EXT-UC02-R04-T02 A sign-off by stego fill sign verifies with the person's public key alone, and the run stores no key", func(t *testing.T) {
 		p := newFillProject(t)
-		home := p.keys.homes["listed-ssh"]
+		// A private copy of the home, as in R04-T01: the listings see only what this run of fill sign writes.
+		home := p.privateHome(t, "listed-ssh")
 		before := map[string]map[string]string{"project": listFiles(t, p.dir), "home": listFiles(t, home)}
 		p.must(t, "listed-ssh", "fill", "sign", "unsigned-fill")
 		after := map[string]map[string]string{"project": listFiles(t, p.dir), "home": listFiles(t, home)}
