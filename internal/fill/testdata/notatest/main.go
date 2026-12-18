@@ -5,5 +5,5 @@ package main
 import "github.com/910-software-solutions/stego/internal/fill"
 
 func main() {
-	_, _ = fill.UseTestModuleSources("file:///nonexistent")
+	_, _ = fill.UseTestModuleSources("file:///nonexistent", "/nonexistent/go.sum")
 }
