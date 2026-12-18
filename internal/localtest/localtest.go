@@ -386,10 +386,100 @@ func runPostgres(path string) (string, string, error) {
 	return runPostgresImage(path, PostgresImage, "")
 }
 
+// GlibcPostgresImage is the PostgreSQL server of the job of the runner: pgvector/pgvector of PostgreSQL 18.6 on
+// Debian, by digest, whose databases have the glibc locale en_US.utf8 of the libc provider. In that locale one compare
+// of two long texts of rare characters costs seconds of CPU, which a test of the code-point order of text measures.
+const GlibcPostgresImage = "docker.io/pgvector/pgvector@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47"
+
+// GlibcPostgresVariable names a running server of a glibc locale in place of the container of GlibcPostgresImage.
+const GlibcPostgresVariable = "STEGO_TEST_GLIBC_POSTGRES_DSN"
+
+// glibcCPUs is the CPU of the container of GlibcPostgresImage: 0.4 of one CPU, so a statement whose compares of text
+// cost seconds runs past a time limit of a test that a statement of the C collation stays far under.
+const glibcCPUs = "0.4"
+
+// glibcSize is the container of GlibcPostgresImage: the size of the shared server, the user postgres of the Debian
+// image (999) and glibcCPUs.
+var glibcSize = postgresSize{memory: "2g", data: "1536m", owner: "999:999", cpus: glibcCPUs}
+
+var (
+	glibcOnce sync.Once
+	glibcDSN  string
+	glibcWhy  string
+)
+
+// GlibcPostgresEnv gives the environment entries that hand a server of a glibc locale to the tests of a generated
+// module: its superuser URL in GlibcPostgresVariable. When the variable is set, it names the server and no
+// container starts; else a container of GlibcPostgresImage starts the first time a test of the binary asks, with
+// 0.4 of one CPU. It fails the test with the reason when the server cannot start.
+func GlibcPostgresEnv(t testing.TB) []string {
+	t.Helper()
+	return []string{GlibcPostgresVariable + "=" + GlibcPostgresDSN(t)}
+}
+
+// GlibcPostgresDSN gives the superuser URL of the server of a glibc locale that GlibcPostgresEnv hands out: the value of
+// GlibcPostgresVariable when it is set, else the server of a container of GlibcPostgresImage that it starts the first
+// time a test of the binary asks. A test that gives it to an inner go command writes the entry as
+// "STEGO_TEST_GLIBC_POSTGRES_DSN=" + GlibcPostgresDSN(t), a form that the scan of ST-STD-LOCAL-R03 reads.
+func GlibcPostgresDSN(t testing.TB) string {
+	t.Helper()
+	glibcOnce.Do(func() {
+		if v := os.Getenv(GlibcPostgresVariable); v != "" {
+			if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+				glibcWhy = GlibcPostgresVariable + " must be a postgres:// URL"
+				return
+			}
+			glibcDSN = v
+			return
+		}
+		found := containerTools()
+		if len(found) == 0 {
+			glibcWhy = "neither podman nor docker is on PATH, so the PostgreSQL container of a glibc locale cannot start; install one, or set " +
+				GlibcPostgresVariable + " to a local server"
+			return
+		}
+		var errs []string
+		for _, path := range found {
+			// The user of the image is postgres, 999 in the Debian image.
+			got, name, err := runPostgresSized(path, GlibcPostgresImage, "", glibcSize)
+			if err == nil {
+				glibcDSN = got
+				return
+			}
+			removeContainer(name)
+			errs = append(errs, err.Error())
+		}
+		glibcWhy = "start the PostgreSQL container of a glibc locale: " + strings.Join(errs, "; then: ")
+	})
+	if glibcDSN == "" {
+		t.Fatal("localtest: " + glibcWhy)
+	}
+	return glibcDSN
+}
+
 // postgresSize is the memory of a PostgreSQL container: its memory limit, the size of its data tmpfs and the
 // shared_buffers of its server.
 type postgresSize struct {
 	memory, data, sharedBuffers string
+	// owner is the user of the image as uid:gid, and cpus the CPUs of the container; empty for the alpine image of
+	// postgres (70:70) and 2 CPUs.
+	owner, cpus string
+}
+
+// user gives the user of the image of the container of size.
+func (s postgresSize) user() string {
+	if s.owner == "" {
+		return "70:70"
+	}
+	return s.owner
+}
+
+// cpu gives the CPUs of the container of size.
+func (s postgresSize) cpu() string {
+	if s.cpus == "" {
+		return "2"
+	}
+	return s.cpus
 }
 
 // sharedSize is the size of the container that PostgresDSN and PostgresVersionsEnv start, which the tests of a binary
@@ -421,11 +511,11 @@ func runPostgresSized(path, image, initdbArgs string, size postgresSize) (string
 	password := suffix() + suffix()
 	life := lifeLimit()
 	name := fmt.Sprintf("stego-localtest-pg-%d-%s", os.Getpid(), suffix())
-	// The image's user postgres (uid 70) owns its data on the tmpfs; the tmpfs folders are open to it with the
-	// sticky bit, as the image's own folders are.
+	// The image's user postgres (uid 70 in the alpine image) owns its data on the tmpfs; the tmpfs folders are open
+	// to it with the sticky bit, as the image's own folders are.
 	args := []string{"run", "--detach", "--rm", "--name", name,
-		"--user", "70:70", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--memory", size.memory, "--cpus", "2", "--pids-limit", "1024", "--shm-size", "256m",
+		"--user", size.user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--memory", size.memory, "--cpus", size.cpu(), "--pids-limit", "1024", "--shm-size", "256m",
 		"--tmpfs", "/var/lib/postgresql:rw,size=" + size.data + ",mode=1777",
 		"--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777",
 		"--publish", "127.0.0.1::5432",

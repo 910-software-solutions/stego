@@ -714,12 +714,23 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 			return ListPlan{}, fmt.Errorf("command: the list %s, the term on %s: %w", list.Name, term.Field, err)
 		}
 		plan.Values = append(plan.Values, value)
+		if field.decl.Type == types.FieldTypeString || field.decl.Type == types.FieldTypeEnum {
+			// A text term compares in code-point order, the C collation of the unique, upsert and search indexes of
+			// the column: under a glibc locale the comparison of two long values of the default collation costs time
+			// that grows with the square of their length, so a long value would stall the list and its write. The C
+			// collation is deterministic, so an equality matches the same rows (ST-SUP-RC32-OC16).
+			column += ` COLLATE pg_catalog."C"`
+		}
 		terms = append(terms, fmt.Sprintf("%s %s $%d", column, op, len(plan.Values)+2))
 	}
 	plan.Child, plan.References = e.resourceType == "" && len(e.references) > 0, len(e.references)
 	filter := " AND " + strings.Join(terms, " AND ")
 	statements := func(e *entity) (read, lock string) {
-		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1", e.columns(), quote(e.table), quote(tenantKey))
+		// The tenant is compared twice: plainly, which the primary key and the row-level security policy take, and in
+		// the C collation, which leads the unique and search indexes of the C collation, so they serve the list.
+		// The collation is named with its schema, so no collation of another schema on the search path takes its place
+		// (security review sec-73, I1).
+		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey))
 		read = from + filter + ` ORDER BY "id" LIMIT $2`
 		if list.Lock {
 			lock = from + ` AND "id" = ANY($2::text[]::uuid[])` + filter + ` ORDER BY "id" FOR NO KEY UPDATE`

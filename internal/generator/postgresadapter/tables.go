@@ -878,7 +878,40 @@ func prefixIndexDefinition(table tableModel, column string) string {
 
 func uniqueIndexSQL(table tableModel, columns []string) string {
 	return fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s);\n", sqlIdentifier(uniqueName(table.name, columns)),
-		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), columns...)), ", "))
+		sqlIdentifier(table.name), uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), false))
+}
+
+// textColumn tells whether the column of the table holds text, of the type text or character varying, whose key in a
+// unique index takes the C collation.
+func textColumn(table tableModel, name string) bool {
+	c, ok := findColumn(table, name)
+	return ok && (c.typ == "text" || strings.HasPrefix(c.typ, "character varying"))
+}
+
+// uniqueKeySQL gives the key of a unique index of the table over columns: each column quoted, as the migration writes
+// it (deparsed false), or as pg_get_indexdef writes it (deparsed true), and each text column with the C collation.
+// Under a glibc locale a compare of two long text values of the default collation costs time that grows with the
+// square of their length, and an insert compares the new key with a key on each level of the index, so a client
+// could stall the writes of the table with long values; the C collation compares bytes, in code-point order (decision
+// of John, 2026-12-17). It is deterministic, as the default collation is, so the index refuses the same duplicates.
+func uniqueKeySQL(table tableModel, columns []string, deparsed bool) string {
+	out := make([]string, len(columns))
+	for i, column := range columns {
+		if deparsed {
+			out[i] = deparsedName(column)
+		} else {
+			out[i] = sqlIdentifier(column)
+		}
+		// The statement names the collation with its schema, as searchIndexSQL does, so no collation of another schema
+		// on the search path of the migration takes its place (security review sec-73, I1); pg_get_indexdef names a
+		// collation of pg_catalog with no schema.
+		if textColumn(table, column) && deparsed {
+			out[i] += ` COLLATE "C"`
+		} else if textColumn(table, column) {
+			out[i] += ` COLLATE pg_catalog."C"`
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // searchIndexDefinition and uniqueIndexDefinition give the definitions of a search index and of a unique index of a
@@ -900,7 +933,7 @@ func searchIndexDefinition(table tableModel, column string) string {
 
 func uniqueIndexDefinition(table tableModel, columns []string) string {
 	return "CREATE UNIQUE INDEX " + deparsedName(uniqueName(table.name, columns)) + " ON public." + deparsedName(table.name) +
-		" USING btree (" + deparsedList(append(append([]string{}, table.lead...), columns...)) + ")"
+		" USING btree (" + uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), true) + ")"
 }
 
 // createTableSQL gives the CREATE TABLE of one table and its indexes: the text of the table in 001_initial, and in

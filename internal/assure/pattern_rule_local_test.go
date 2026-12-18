@@ -1226,6 +1226,11 @@ func (p localProof) pinnedServiceFaults() []string {
 		if strings.Contains(text, "localtest.PostgresEnv(") {
 			sets[folder]["STEGO_TEST_POSTGRES_DSN"] = true
 		}
+		// localtest.GlibcPostgresEnv and localtest.GlibcPostgresDSN start the PostgreSQL server of a glibc locale and give
+		// STEGO_TEST_GLIBC_POSTGRES_DSN to the module that a test generates (ST-SUP-RC01-OC57-T03).
+		if strings.Contains(text, "localtest.GlibcPostgresEnv(") || strings.Contains(text, "localtest.GlibcPostgresDSN(") {
+			sets[folder]["STEGO_TEST_GLIBC_POSTGRES_DSN"] = true
+		}
 		// localtest.PostgresVersionsEnv starts the servers of the version tests of the provisioning lifecycle.
 		if strings.Contains(text, "localtest.PostgresVersionsEnv(") {
 			for _, variable := range []string{"STEGO_TEST_POSTGRES16_DSN", "STEGO_TEST_POSTGRES_NEWEST_DSN", "STEGO_TEST_POSTGRES15_DSN"} {

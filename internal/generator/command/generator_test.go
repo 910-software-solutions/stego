@@ -294,7 +294,7 @@ func TestContract(t *testing.T) {
 		handlers := strings.Join(strings.Fields(string(files["commands/handlers/handlers.go"])), " ")
 		for _, want := range []string{
 			`var ReserveAndChargeOfOrder = command.Must(command.NewList(ReservationEntity, command.ListSpec{Name: "of-order",`,
-			`Read: "SELECT \"id\"::text, \"order_id\", \"sku\", \"qty\", \"version\", ''::text FROM public.\"reservations\" WHERE \"tenant_id\" = $1 AND \"order_id\" = $3 AND \"qty\" > $4 ORDER BY \"id\" LIMIT $2",`,
+			`Read: "SELECT \"id\"::text, \"order_id\", \"sku\", \"qty\", \"version\", ''::text FROM public.\"reservations\" WHERE \"tenant_id\" = $1 AND \"tenant_id\" COLLATE pg_catalog.\"C\" = $1 AND \"order_id\" COLLATE pg_catalog.\"C\" = $3 AND \"qty\" > $4 ORDER BY \"id\" LIMIT $2",`,
 			`Values: command.DeclaredValues(command.ListValue{Param: "order_id"}, command.ListValue{Constant: int32(0)})}))`,
 			`func ReserveAndChargeOfOrderWith(orderID string) *command.List[Reservation] { return ReserveAndChargeOfOrder.With(orderID) }`,
 			// The spec takes the lists that the contract package held when it started, before a fill could set the

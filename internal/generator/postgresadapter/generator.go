@@ -237,6 +237,7 @@ var reservedTypeNames = map[string]bool{
 	"SchemaRelease": true, "SchemaSteps": true, "BackfillCopies": true,
 	"BackfillDuplicates": true, "DuplicateCount": true, "duplicateQuote": true, "duplicateTenantList": true, "checkUnique": true, "tenantCount": true, "duplicatesWait": true,
 	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
+	"CollationIndex": true, "BoundKey": true, "qualified": true, "validateBoundKeys": true, "boundKeysKnown": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
 	"stegopgadapter":           true,
@@ -766,6 +767,25 @@ func Migrate(ctx context.Context, db Database) error {
 // compare of long text can take seconds (decision of John, 2026-12-17).
 type CollationIndex struct {
 	Name, Temp, Build, Definition, TempDefinition string
+	// Keys are the foreign keys bound to the unique index Name, such as the
+	// key of a within reference: the swap drops them, swaps the index and
+	// adds them again NOT VALID onto the index of the C collation in its one
+	// transaction, and the job then validates each (validateBoundKeys).
+	Keys []BoundKey
+}
+
+// BoundKey is a foreign key bound to a unique index: Schema and Table, the
+// schema and the name of the table that holds it, its Name, Definition, its
+// FOREIGN KEY clause, and Constraint, the clause as pg_get_constraintdef
+// writes it.
+type BoundKey struct {
+	Schema, Table, Name, Definition, Constraint string
+}
+
+// qualified gives the table of the key, its schema and its name each quoted,
+// so each statement names the table with its schema.
+func (k BoundKey) qualified() string {
+	return quoteIdentifier(k.Schema) + "." + quoteIdentifier(k.Table)
 }
 
 var collationIndexes []CollationIndex
@@ -857,11 +877,13 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 	if current == i.Definition {
 		// The index is done. A temporary index that a run of another definition left goes; with none, the job runs
 		// no DDL at all, so a database whose indexes are in their C form sees no drop.
-		if temp == "" {
-			return nil
+		if temp != "" {
+			if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp); err != nil {
+				return err
+			}
 		}
-		_, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp)
-		return err
+		// A run that stopped after the swap and before the validation left a bound key NOT VALID.
+		return validateBoundKeys(ctx, conn, i)
 	}
 	// The job converts only an index that it knows (earlierForm): the index of
 	// the earlier form, valid and ready. It leaves every other state as it is:
@@ -875,6 +897,16 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 	// earlier form.
 	if current == "" || !currentValid || current != earlierForm(i.Definition) {
 		return nil
+	}
+	// The swap drops each key bound to the index and adds it again, so it
+	// converts the index only when each key is there as the release made it:
+	// a foreign key of exactly its definition, validated or NOT VALID, bound
+	// to the index. A key that is not there, or one of another definition or
+	// bound to another index, was changed by hand: the job changes nothing of
+	// the index, its temporary index or its keys, and the check of the schema
+	// manifest refuses the database (ST-SUP-RC01-OC12).
+	if ok, err := boundKeysKnown(ctx, conn, i); err != nil || !ok {
+		return err
 	}
 	if temp != "" && (!valid || temp != i.TempDefinition) {
 		// A build that stopped part way leaves an invalid index; an index of another definition under the
@@ -902,7 +934,94 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 			return err
 		}
 	}
-	return swapCollationIndex(ctx, conn, i)
+	if err := swapCollationIndex(ctx, conn, i); err != nil {
+		return err
+	}
+	return validateBoundKeys(ctx, conn, i)
+}
+
+// validateBoundKeys validates each key of i that is NOT VALID, each in its
+// own transaction under the lock timeout of a step and the long statement
+// timeout, retried on a wait for the lock that ends: VALIDATE CONSTRAINT
+// blocks no read and no write of either table. A key that the swap added NOT
+// VALID checks each new write already; the validation checks the rows that
+// were there, which the old key checked, past row-level security
+// (runtimetenant.ValidateForeignKey). A row that breaks it stops the job, so
+// a job that ends leaves no key NOT VALID, and the next run validates it.
+func validateBoundKeys(ctx context.Context, conn *sql.Conn, i CollationIndex) error {
+	for _, k := range i.Keys {
+		var validated bool
+		err := conn.QueryRowContext(ctx, "SELECT c.convalidated FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2 AND c.contype = 'f'", k.qualified(), k.Name).Scan(&validated)
+		if errors.Is(err, sql.ErrNoRows) {
+			// A key that is not there is not made again, as no index is (rebuildCollationIndex): the check of the
+			// schema manifest refuses the database. The swap adds each key in its own transaction, so no run of the
+			// job leaves one out.
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if validated {
+			continue
+		}
+		for tries := 1; ; tries++ {
+			err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", stepLockTimeout, longStatementTimeout); err != nil {
+					return err
+				}
+				return runtimetenant.ValidateForeignKey(ctx, tx, k.qualified(), k.Name)
+			})
+			var coded interface{ SQLState() string }
+			if errors.As(err, &coded) && coded.SQLState() == "23503" {
+				return &keyRefusal{text: fmt.Sprintf("the rebuild of the index %s does not validate the foreign key %s of %s: a row of the table breaks it; correct or remove the rows that break it, then run the migration job again", i.Name, k.Name, k.Table), err: err, key: foreignKeyFault, name: k.Name}
+			}
+			if err == nil || !lockTimedOut(err) || tries >= stepAttempts {
+				if err != nil {
+					return fmt.Errorf("the validation of the foreign key %s of %s: %w", k.Name, k.Table, err)
+				}
+				break
+			}
+			if err := pause(ctx, tries); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// boundKeysKnown tells whether each key of i is a foreign key of its table,
+// of exactly its Constraint, validated or not, and bound to the index Name.
+// pg_get_constraintdef names a table with its schema when the schema is not
+// on the search path, so it reads the keys with the search path pg_catalog,
+// pg_temp, as the check of the schema manifest does.
+func boundKeysKnown(ctx context.Context, conn *sql.Conn, i CollationIndex) (bool, error) {
+	if len(i.Keys) == 0 {
+		return true, nil
+	}
+	known := true
+	err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog, pg_temp"); err != nil {
+			return err
+		}
+		for _, k := range i.Keys {
+			var definition string
+			var bound bool
+			err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_constraintdef(c.oid), c.conindid = pg_catalog.to_regclass($3) FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2 AND c.contype = 'f'", k.qualified(), k.Name, i.Name).Scan(&definition, &bound)
+			if errors.Is(err, sql.ErrNoRows) {
+				known = false
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if strings.TrimSuffix(definition, " NOT VALID") != k.Constraint || !bound {
+				known = false
+				return nil
+			}
+		}
+		return nil
+	})
+	return known && err == nil, err
 }
 
 // earlierForm gives the definition of an index of the C collation as a
@@ -924,11 +1043,32 @@ func swapCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) e
 			if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", stepLockTimeout, stepStatementTimeout); err != nil {
 				return err
 			}
+			// PostgreSQL binds a foreign key to the unique index of the key it refers to and refuses to drop that
+			// index, so each bound key goes first; it comes back NOT VALID, which scans no row under the lock, onto
+			// the index of the C collation, the only unique index of its key once the old one is gone. A transaction
+			// that fails leaves the old key and the old index as they were.
+			for _, k := range i.Keys {
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE "+quoteIdentifier(k.Schema)+"."+quoteIdentifier(k.Table)+" DROP CONSTRAINT IF EXISTS "+quoteIdentifier(k.Name)); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS "+i.Name); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "ALTER INDEX "+i.Temp+" RENAME TO "+bare); err != nil {
 				return err
+			}
+			for _, k := range i.Keys {
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE "+quoteIdentifier(k.Schema)+"."+quoteIdentifier(k.Table)+" ADD CONSTRAINT "+quoteIdentifier(k.Name)+" "+k.Definition+" NOT VALID"); err != nil {
+					return err
+				}
+				var bound bool
+				if err := tx.QueryRowContext(ctx, "SELECT c.conindid = pg_catalog.to_regclass($3) FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2", k.qualified(), k.Name, i.Name).Scan(&bound); err != nil {
+					return err
+				}
+				if !bound {
+					return fmt.Errorf("the foreign key %s of %s is not bound to the index %s after the swap", k.Name, k.Table, i.Name)
+				}
 			}
 			return indexBuilt(ctx, tx, i.Name, i.Definition)
 		})
@@ -2242,8 +2382,14 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 	fmt.Fprintf(&buf, "\tRegisterSQL(\"001_initial\", %s)\n", tablesConstant)
 	// A database that a release before the code-point order migrated holds 001_initial with the search indexes in
 	// the default collation: its ledger row keeps that digest, and the job rebuilds the indexes.
+	// A database of release 3.353.0 holds it with the search indexes in the C collation and the unique indexes in the
+	// default collation (SearchCollationBody), which is another digest of its own.
 	if earlier := earlierCollation(initial); len(earlier) > 0 {
-		fmt.Fprintf(&buf, "\tRegisterEarlierDigests(\"001_initial\", %q)\n", earlier[0])
+		quoted := make([]string, len(earlier))
+		for i, d := range earlier {
+			quoted[i] = strconv.Quote(d)
+		}
+		fmt.Fprintf(&buf, "\tRegisterEarlierDigests(\"001_initial\", %s)\n", strings.Join(quoted, ", "))
 	}
 	if rowSecurity != "" {
 		// The row-level security of the tenancy component comes after every table it covers (ST-SUP-RC27-OC03).
@@ -2319,8 +2465,16 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 	// The indexes that the job holds in the C collation, which it rebuilds after the ledger on a database where a
 	// release before the code-point order built them in the default collation (decision of John, 2026-12-17).
 	for _, i := range collation {
-		fmt.Fprintf(&buf, "\tRegisterCollationIndex(CollationIndex{Name: %q, Temp: %q, Build: %q, Definition: %q, TempDefinition: %q})\n",
-			i.name, i.temp, i.build, i.definition, i.tempDefinition)
+		keys := ""
+		if len(i.keys) > 0 {
+			parts := make([]string, len(i.keys))
+			for n, k := range i.keys {
+				parts[n] = fmt.Sprintf("{Schema: %q, Table: %q, Name: %q, Definition: %q, Constraint: %q}", k.schema, k.table, k.name, k.definition, k.constraint)
+			}
+			keys = ", Keys: []BoundKey{" + strings.Join(parts, ", ") + "}"
+		}
+		fmt.Fprintf(&buf, "\tRegisterCollationIndex(CollationIndex{Name: %q, Temp: %q, Build: %q, Definition: %q, TempDefinition: %q%s})\n",
+			i.name, i.temp, i.build, i.definition, i.tempDefinition, keys)
 	}
 	fmt.Fprintf(&buf, "}\n")
 

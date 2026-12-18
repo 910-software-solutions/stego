@@ -786,7 +786,9 @@ func TestEvolution(t *testing.T) {
 		if c, ok := columnsAfter["contact_email"]; !ok || c.notNull || c.typ != columnsBefore["email"].typ {
 			t.Errorf("the new column contact_email is %v (there %v), want nullable and of the type of email", c, ok)
 		}
-		if !strings.Contains(uniqueAfter["users_contact_email_key"], `(tenant_id, contact_email)`) {
+		// The unique index compares text in the code-point order: pg_get_indexdef names the C collation of each key
+		// (ST-SUP-RC01-OC57).
+		if !strings.Contains(uniqueAfter["users_contact_email_key"], `(tenant_id COLLATE "C", contact_email COLLATE "C")`) {
 			t.Errorf("contact_email has no valid unique index users_contact_email_key: %v", uniqueAfter)
 		}
 		if strings.Join(triggers, ",") != "users_contact_email_sync" {
@@ -1367,7 +1369,7 @@ func TestContract(t *testing.T) {
 		}
 		columns, unique, triggers := d.catalog()
 		if _, ok := columns["email"]; ok || len(triggers) != 0 || !columns["contact_email"].notNull ||
-			!strings.Contains(unique["users_contact_email_key"], "(tenant_id, contact_email)") {
+			!strings.Contains(unique["users_contact_email_key"], `(tenant_id COLLATE "C", contact_email COLLATE "C")`) {
 			t.Fatalf("after the contract the users table has the columns %v, the unique indexes %v and the triggers %v; want no email, no trigger, contact_email NOT NULL with its unique index",
 				columns, unique, triggers)
 		}
