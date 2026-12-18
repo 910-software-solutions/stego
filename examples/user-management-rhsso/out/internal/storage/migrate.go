@@ -473,6 +473,25 @@ func Migrate(ctx context.Context, db Database) error {
 // compare of long text can take seconds (decision of John, 2026-12-17).
 type CollationIndex struct {
 	Name, Temp, Build, Definition, TempDefinition string
+	// Keys are the foreign keys bound to the unique index Name, such as the
+	// key of a within reference: the swap drops them, swaps the index and
+	// adds them again NOT VALID onto the index of the C collation in its one
+	// transaction, and the job then validates each (validateBoundKeys).
+	Keys []BoundKey
+}
+
+// BoundKey is a foreign key bound to a unique index: Schema and Table, the
+// schema and the name of the table that holds it, its Name, Definition, its
+// FOREIGN KEY clause, and Constraint, the clause as pg_get_constraintdef
+// writes it.
+type BoundKey struct {
+	Schema, Table, Name, Definition, Constraint string
+}
+
+// qualified gives the table of the key, its schema and its name each quoted,
+// so each statement names the table with its schema.
+func (k BoundKey) qualified() string {
+	return quoteIdentifier(k.Schema) + "." + quoteIdentifier(k.Table)
 }
 
 var collationIndexes []CollationIndex
@@ -564,11 +583,13 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 	if current == i.Definition {
 		// The index is done. A temporary index that a run of another definition left goes; with none, the job runs
 		// no DDL at all, so a database whose indexes are in their C form sees no drop.
-		if temp == "" {
-			return nil
+		if temp != "" {
+			if _, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp); err != nil {
+				return err
+			}
 		}
-		_, err := conn.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+i.Temp)
-		return err
+		// A run that stopped after the swap and before the validation left a bound key NOT VALID.
+		return validateBoundKeys(ctx, conn, i)
 	}
 	// The job converts only an index that it knows (earlierForm): the index of
 	// the earlier form, valid and ready. It leaves every other state as it is:
@@ -582,6 +603,16 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 	// earlier form.
 	if current == "" || !currentValid || current != earlierForm(i.Definition) {
 		return nil
+	}
+	// The swap drops each key bound to the index and adds it again, so it
+	// converts the index only when each key is there as the release made it:
+	// a foreign key of exactly its definition, validated or NOT VALID, bound
+	// to the index. A key that is not there, or one of another definition or
+	// bound to another index, was changed by hand: the job changes nothing of
+	// the index, its temporary index or its keys, and the check of the schema
+	// manifest refuses the database (ST-SUP-RC01-OC12).
+	if ok, err := boundKeysKnown(ctx, conn, i); err != nil || !ok {
+		return err
 	}
 	if temp != "" && (!valid || temp != i.TempDefinition) {
 		// A build that stopped part way leaves an invalid index; an index of another definition under the
@@ -609,7 +640,94 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 			return err
 		}
 	}
-	return swapCollationIndex(ctx, conn, i)
+	if err := swapCollationIndex(ctx, conn, i); err != nil {
+		return err
+	}
+	return validateBoundKeys(ctx, conn, i)
+}
+
+// validateBoundKeys validates each key of i that is NOT VALID, each in its
+// own transaction under the lock timeout of a step and the long statement
+// timeout, retried on a wait for the lock that ends: VALIDATE CONSTRAINT
+// blocks no read and no write of either table. A key that the swap added NOT
+// VALID checks each new write already; the validation checks the rows that
+// were there, which the old key checked, past row-level security
+// (runtimetenant.ValidateForeignKey). A row that breaks it stops the job, so
+// a job that ends leaves no key NOT VALID, and the next run validates it.
+func validateBoundKeys(ctx context.Context, conn *sql.Conn, i CollationIndex) error {
+	for _, k := range i.Keys {
+		var validated bool
+		err := conn.QueryRowContext(ctx, "SELECT c.convalidated FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2 AND c.contype = 'f'", k.qualified(), k.Name).Scan(&validated)
+		if errors.Is(err, sql.ErrNoRows) {
+			// A key that is not there is not made again, as no index is (rebuildCollationIndex): the check of the
+			// schema manifest refuses the database. The swap adds each key in its own transaction, so no run of the
+			// job leaves one out.
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if validated {
+			continue
+		}
+		for tries := 1; ; tries++ {
+			err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", stepLockTimeout, longStatementTimeout); err != nil {
+					return err
+				}
+				return runtimetenant.ValidateForeignKey(ctx, tx, k.qualified(), k.Name)
+			})
+			var coded interface{ SQLState() string }
+			if errors.As(err, &coded) && coded.SQLState() == "23503" {
+				return &keyRefusal{text: fmt.Sprintf("the rebuild of the index %s does not validate the foreign key %s of %s: a row of the table breaks it; correct or remove the rows that break it, then run the migration job again", i.Name, k.Name, k.Table), err: err, key: foreignKeyFault, name: k.Name}
+			}
+			if err == nil || !lockTimedOut(err) || tries >= stepAttempts {
+				if err != nil {
+					return fmt.Errorf("the validation of the foreign key %s of %s: %w", k.Name, k.Table, err)
+				}
+				break
+			}
+			if err := pause(ctx, tries); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// boundKeysKnown tells whether each key of i is a foreign key of its table,
+// of exactly its Constraint, validated or not, and bound to the index Name.
+// pg_get_constraintdef names a table with its schema when the schema is not
+// on the search path, so it reads the keys with the search path pg_catalog,
+// pg_temp, as the check of the schema manifest does.
+func boundKeysKnown(ctx context.Context, conn *sql.Conn, i CollationIndex) (bool, error) {
+	if len(i.Keys) == 0 {
+		return true, nil
+	}
+	known := true
+	err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog, pg_temp"); err != nil {
+			return err
+		}
+		for _, k := range i.Keys {
+			var definition string
+			var bound bool
+			err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_constraintdef(c.oid), c.conindid = pg_catalog.to_regclass($3) FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2 AND c.contype = 'f'", k.qualified(), k.Name, i.Name).Scan(&definition, &bound)
+			if errors.Is(err, sql.ErrNoRows) {
+				known = false
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if strings.TrimSuffix(definition, " NOT VALID") != k.Constraint || !bound {
+				known = false
+				return nil
+			}
+		}
+		return nil
+	})
+	return known && err == nil, err
 }
 
 // earlierForm gives the definition of an index of the C collation as a
@@ -631,11 +749,32 @@ func swapCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) e
 			if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", stepLockTimeout, stepStatementTimeout); err != nil {
 				return err
 			}
+			// PostgreSQL binds a foreign key to the unique index of the key it refers to and refuses to drop that
+			// index, so each bound key goes first; it comes back NOT VALID, which scans no row under the lock, onto
+			// the index of the C collation, the only unique index of its key once the old one is gone. A transaction
+			// that fails leaves the old key and the old index as they were.
+			for _, k := range i.Keys {
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE "+quoteIdentifier(k.Schema)+"."+quoteIdentifier(k.Table)+" DROP CONSTRAINT IF EXISTS "+quoteIdentifier(k.Name)); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS "+i.Name); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "ALTER INDEX "+i.Temp+" RENAME TO "+bare); err != nil {
 				return err
+			}
+			for _, k := range i.Keys {
+				if _, err := tx.ExecContext(ctx, "ALTER TABLE "+quoteIdentifier(k.Schema)+"."+quoteIdentifier(k.Table)+" ADD CONSTRAINT "+quoteIdentifier(k.Name)+" "+k.Definition+" NOT VALID"); err != nil {
+					return err
+				}
+				var bound bool
+				if err := tx.QueryRowContext(ctx, "SELECT c.conindid = pg_catalog.to_regclass($3) FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2", k.qualified(), k.Name, i.Name).Scan(&bound); err != nil {
+					return err
+				}
+				if !bound {
+					return fmt.Errorf("the foreign key %s of %s is not bound to the index %s after the swap", k.Name, k.Table, i.Name)
+				}
 			}
 			return indexBuilt(ctx, tx, i.Name, i.Definition)
 		})
@@ -1896,7 +2035,7 @@ func dropInvalid(ctx context.Context, conn *sql.Conn, index string) error {
 // registerGenerated registers the generated migrations in their fixed order.
 func registerGenerated() {
 	RegisterSQL("001_initial", InitialTables)
-	RegisterEarlierDigests("001_initial", "ab78775163028811859a9a67ca89769c43529c4a72451340e6551134668393f9")
+	RegisterEarlierDigests("001_initial", "ab78775163028811859a9a67ca89769c43529c4a72451340e6551134668393f9", "64e7cc352cc24bc5537429f36c8d340299716340f533119115c9d9f30dc8723c")
 	RegisterSQL("100_tenancy_row_security", stegotenancy.RowSecurity)
 	RegisterStep("step_0001_organization-description-relax_expand", "CREATE TABLE IF NOT EXISTS stego_schema.releases (\n\tholder text PRIMARY KEY,\n\trelease text NOT NULL,\n\tversion text NOT NULL,\n\tevery_ms integer NOT NULL,\n\tseen_at timestamptz NOT NULL\n);\nCREATE INDEX IF NOT EXISTS releases_seen_at ON stego_schema.releases (seen_at);\nREVOKE ALL ON TABLE stego_schema.releases FROM PUBLIC;\nCREATE OR REPLACE FUNCTION stego_schema.release_beat(text, text, text, integer)\n RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'\n AS $stego_release$BEGIN\n  IF $1 IS NULL OR $2 IS NULL OR $3 IS NULL OR $4 IS NULL OR $1 !~ '^[0-9a-f]{32}$' OR $2 !~ '^[0-9a-z_-]{1,200}$'\n   OR $3 !~ '^[ -~]{0,64}$' OR $4 < 1000 OR $4 > 60000 THEN\n    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'stego release report: an argument is out of range';\n  END IF;\n  INSERT INTO stego_schema.releases AS r (holder, release, version, every_ms, seen_at)\n   VALUES ($1, $2, $3, $4, pg_catalog.clock_timestamp())\n   ON CONFLICT (holder) DO UPDATE SET release = EXCLUDED.release, version = EXCLUDED.version, every_ms = EXCLUDED.every_ms,\n   seen_at = EXCLUDED.seen_at;\nEND$stego_release$;\nCREATE OR REPLACE FUNCTION stego_schema.release_stop(text)\n RETURNS void LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'\n AS $stego_release$DELETE FROM stego_schema.releases r WHERE r.holder = $1$stego_release$;\nREVOKE ALL ON FUNCTION stego_schema.release_beat(text, text, text, integer) FROM PUBLIC;\nREVOKE ALL ON FUNCTION stego_schema.release_stop(text) FROM PUBLIC;\nGRANT USAGE ON SCHEMA stego_schema TO \"user_management_runtime\";\nGRANT EXECUTE ON FUNCTION stego_schema.release_beat(text, text, text, integer) TO \"user_management_runtime\";\nGRANT EXECUTE ON FUNCTION stego_schema.release_stop(text) TO \"user_management_runtime\";\n")
 	RegisterCollationIndex(CollationIndex{Name: "public.\"organizations_name_search\"", Temp: "public.\"stego_cp_c1f9835715d5f6aa\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_c1f9835715d5f6aa\" ON public.\"organizations\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"name\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX organizations_name_search ON public.organizations USING btree (tenant_id COLLATE \"C\", name COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_c1f9835715d5f6aa ON public.organizations USING btree (tenant_id COLLATE \"C\", name COLLATE \"C\")"})
@@ -1907,4 +2046,7 @@ func registerGenerated() {
 	RegisterCollationIndex(CollationIndex{Name: "public.\"users_display_name_search\"", Temp: "public.\"stego_cp_a45f1e4891c39839\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_a45f1e4891c39839\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"display_name\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX users_display_name_search ON public.users USING btree (tenant_id COLLATE \"C\", display_name COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_a45f1e4891c39839 ON public.users USING btree (tenant_id COLLATE \"C\", display_name COLLATE \"C\")"})
 	RegisterCollationIndex(CollationIndex{Name: "public.\"users_role_search\"", Temp: "public.\"stego_cp_7d33bd31daaef228\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_7d33bd31daaef228\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"role\" COLLATE pg_catalog.\"C\")", Definition: "CREATE INDEX users_role_search ON public.users USING btree (tenant_id COLLATE \"C\", role COLLATE \"C\")", TempDefinition: "CREATE INDEX stego_cp_7d33bd31daaef228 ON public.users USING btree (tenant_id COLLATE \"C\", role COLLATE \"C\")"})
 	RegisterCollationIndex(CollationIndex{Name: "public.\"users_org_id_search\"", Temp: "public.\"stego_cp_a5a5fbce1be88c01\"", Build: "CREATE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_a5a5fbce1be88c01\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"org_id\")", Definition: "CREATE INDEX users_org_id_search ON public.users USING btree (tenant_id COLLATE \"C\", org_id)", TempDefinition: "CREATE INDEX stego_cp_a5a5fbce1be88c01 ON public.users USING btree (tenant_id COLLATE \"C\", org_id)"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"organizations_name_key\"", Temp: "public.\"stego_cp_9cbc8298917fb553\"", Build: "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_9cbc8298917fb553\" ON public.\"organizations\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"name\" COLLATE pg_catalog.\"C\")", Definition: "CREATE UNIQUE INDEX organizations_name_key ON public.organizations USING btree (tenant_id COLLATE \"C\", name COLLATE \"C\")", TempDefinition: "CREATE UNIQUE INDEX stego_cp_9cbc8298917fb553 ON public.organizations USING btree (tenant_id COLLATE \"C\", name COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"org_settings_org_id_key_key\"", Temp: "public.\"stego_cp_2c7892e416873ba6\"", Build: "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_2c7892e416873ba6\" ON public.\"org_settings\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"org_id\", \"key\" COLLATE pg_catalog.\"C\")", Definition: "CREATE UNIQUE INDEX org_settings_org_id_key_key ON public.org_settings USING btree (tenant_id COLLATE \"C\", org_id, key COLLATE \"C\")", TempDefinition: "CREATE UNIQUE INDEX stego_cp_2c7892e416873ba6 ON public.org_settings USING btree (tenant_id COLLATE \"C\", org_id, key COLLATE \"C\")"})
+	RegisterCollationIndex(CollationIndex{Name: "public.\"users_email_key\"", Temp: "public.\"stego_cp_494eeb230c68103a\"", Build: "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS \"stego_cp_494eeb230c68103a\" ON public.\"users\" (\"tenant_id\" COLLATE pg_catalog.\"C\", \"email\" COLLATE pg_catalog.\"C\")", Definition: "CREATE UNIQUE INDEX users_email_key ON public.users USING btree (tenant_id COLLATE \"C\", email COLLATE \"C\")", TempDefinition: "CREATE UNIQUE INDEX stego_cp_494eeb230c68103a ON public.users USING btree (tenant_id COLLATE \"C\", email COLLATE \"C\")"})
 }

@@ -290,7 +290,7 @@ func TestSchemaSteps(t *testing.T) {
 		}
 		// The unique index of heading is built before the trigger copies title into it (decision on ST-GEN-Q18 (a)).
 		indexes := generated(t, files, "boards/migrations/"+name+"_index_01.sql") + generated(t, files, "boards/migrations/"+name+"_index_02.sql")
-		if !strings.Contains(indexes, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "boards_heading_key" ON public."boards" ("tenant_id", "heading")`) {
+		if !strings.Contains(indexes, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "boards_heading_key" ON public."boards" ("tenant_id" COLLATE pg_catalog."C", "heading" COLLATE pg_catalog."C")`) {
 			t.Errorf("the index migrations of the rename do not build the unique key of heading:\n%s", indexes)
 		}
 		body, sync := generated(t, files, "boards/migrations/"+name+".sql"), generated(t, files, "boards/migrations/"+name+"_sync.sql")
@@ -589,7 +589,7 @@ func TestWithinKeys(t *testing.T) {
 		if initial := bodies["001_initial"]; strings.Contains(initial, "within") || strings.Contains(initial, "sprints_project_id_id_key") {
 			t.Errorf("001_initial holds the key that the step adds:\n%s", initial)
 		}
-		if body := bodies[want[1]]; !strings.Contains(body, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "sprints_project_id_id_key" ON public."sprints" ("tenant_id", "project_id", "id")`) {
+		if body := bodies[want[1]]; !strings.Contains(body, `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "sprints_project_id_id_key" ON public."sprints" ("tenant_id" COLLATE pg_catalog."C", "project_id", "id")`) {
 			t.Errorf("the index migration does not build the unique key of sprints:\n%s", body)
 		}
 		if body := bodies[want[2]]; body != `ALTER TABLE public."tickets" ADD CONSTRAINT "tickets_sprint_id_within_fkey" FOREIGN KEY ("tenant_id", "project_id", "sprint_id") REFERENCES public."sprints" ("tenant_id", "project_id", "id") NOT VALID;`+"\n" {
@@ -609,7 +609,7 @@ func TestWithinKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		initial := generated(t, fresh, "withinfresh/migrations/001_initial.sql")
-		for _, part := range []string{`CREATE UNIQUE INDEX "sprints_project_id_id_key" ON public."sprints" ("tenant_id", "project_id", "id")`,
+		for _, part := range []string{`CREATE UNIQUE INDEX "sprints_project_id_id_key" ON public."sprints" ("tenant_id" COLLATE pg_catalog."C", "project_id", "id")`,
 			`CONSTRAINT "tickets_sprint_id_within_fkey" FOREIGN KEY ("tenant_id", "project_id", "sprint_id") REFERENCES public."sprints" ("tenant_id", "project_id", "id")`} {
 			if !strings.Contains(initial, part) {
 				t.Errorf("001_initial of a first release does not hold %s:\n%s", part, initial)
@@ -741,7 +741,7 @@ func TestUniqueOfFieldStep(t *testing.T) {
 		}
 		bodies := migrations(uniqueHead("uniquestep", "uniquesteptenancy"))
 		const index = "step_0001_site-name-unique_expand_index_01"
-		if want := `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "sites_name_key" ON public."sites" ("tenant_id", "name");` + "\n"; bodies[index] != want {
+		if want := `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "sites_name_key" ON public."sites" ("tenant_id" COLLATE pg_catalog."C", "name" COLLATE pg_catalog."C");` + "\n"; bodies[index] != want {
 			t.Errorf("the index migration %s is %q, want %q (all: %v)", index, bodies[index], want, bodies)
 		}
 		if body, ok := bodies["step_0001_site-name-unique_expand"]; !ok || body != "" {
@@ -758,7 +758,7 @@ func TestUniqueOfFieldStep(t *testing.T) {
 		// A unique_composite: the index of the group, in the order of the group, after the tenant column.
 		composite := uniqueHead("uniquegroup", "uniquegrouptenancy")
 		composite.Entities = siteEntities(types.Field{UniqueComposite: []string{"region", "name"}})
-		if body := migrations(composite)["step_0001_site-name-unique_expand_index_01"]; !strings.Contains(body, `"sites_region_name_key" ON public."sites" ("tenant_id", "region", "name")`) {
+		if body := migrations(composite)["step_0001_site-name-unique_expand_index_01"]; !strings.Contains(body, `"sites_region_name_key" ON public."sites" ("tenant_id" COLLATE pg_catalog."C", "region" COLLATE pg_catalog."C", "name" COLLATE pg_catalog."C")`) {
 			t.Errorf("the index migration of the unique_composite is %q", body)
 		}
 		// A contract step is not built, and the release of the unique step names its index in its manifest.

@@ -104,8 +104,9 @@ func openUnique(ctx gen.Context, invariant string) bool {
 func (m invariantModel) sql(table tableModel) string {
 	switch m.kind {
 	case invariantUnique:
+		// Each text column of the key takes the C collation, as the key of each unique index does (uniqueKeySQL).
 		statement := fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s)", sqlIdentifier(m.name), sqlIdentifier(table.name),
-			strings.Join(quoted(append(append([]string{}, table.lead...), m.columns...)), ", "))
+			uniqueKeySQL(table, append(append([]string{}, table.lead...), m.columns...), false))
 		if m.where != "" {
 			statement += " WHERE " + m.where
 		}
@@ -121,6 +122,16 @@ func (m invariantModel) sql(table tableModel) string {
 			sqlIdentifier(m.name), sqlIdentifier(m.parentTable), sqlIdentifier(m.name))
 	}
 	return ""
+}
+
+// definition gives the definition of the unique index of the invariant on table as pg_get_indexdef writes it.
+func (m invariantModel) definition(table tableModel) string {
+	definition := "CREATE UNIQUE INDEX " + deparsedName(m.name) + " ON public." + deparsedName(table.name) + " USING btree (" +
+		uniqueKeySQL(table, append(append([]string{}, table.lead...), m.columns...), true) + ")"
+	if m.predicate != "" {
+		definition += " WHERE " + m.predicate
+	}
+	return definition
 }
 
 // invariantField finds the field of entity that an invariant names: by its declared name, which is the column, or by
@@ -619,10 +630,7 @@ func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types
 	if old.owned {
 		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), "public"
 	}
-	definition := "CREATE UNIQUE INDEX " + deparsedName(model.name) + " ON public." + deparsedName(next.name) + " USING btree (" + deparsedList(key) + ")"
-	if model.predicate != "" {
-		definition += " WHERE " + model.predicate
-	}
+	definition := model.definition(next)
 	index := stepIndex{name: "public." + sqlIdentifier(model.name), statement: concurrently(model.sql(next)), definition: definition,
 		then: "DROP INDEX CONCURRENTLY IF EXISTS " + duplicateIndex(next, model).name + ";\n"}
 	return out, index, nil

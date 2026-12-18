@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -16,7 +17,15 @@ import (
 // under its name and under the temporary name as pg_get_indexdef gives them.
 type collationIndex struct {
 	name, temp, build, definition, tempDefinition string
+	// keys are the foreign keys bound to the index, which the swap drops and adds again NOT VALID onto the index of
+	// the C collation, and which the job then validates (BoundKey of migrate.go).
+	keys []boundKey
 }
+
+// boundKey is a foreign key of another table, or of the same, that refers to the key of a unique index: the schema and
+// the name of the table that holds it, its name, its FOREIGN KEY clause as the migration writes it, and as pg_get_constraintdef writes
+// it, as the schema manifest names it.
+type boundKey struct{ schema, table, name, definition, constraint string }
 
 // collationTemp gives the name of the temporary index of the rebuild of the index name: stego_cp_ and the first 16
 // hexadecimal digits of the SHA-256 digest of the name, a plain name of 25 bytes that no generated name has.
@@ -66,7 +75,65 @@ func collationIndexes(ctx gen.Context) ([]collationIndex, error) {
 				build: build, definition: definition, tempDefinition: tempDefinition})
 		}
 	}
+	// The unique indexes: of each unique field, unique_composite group, upsert key and within key, and of each
+	// declared unique invariant, whose key compares in the C collation too (uniqueKeySQL). A unique index is the
+	// arbiter of a write, which compares the new key with a key on each level of the index, so under a glibc locale
+	// a long text value in the default collation would stall each write of the table.
+	for _, table := range models {
+		for _, columns := range table.unique {
+			item, ok, err := uniqueCollationIndex(uniqueName(table.name, columns), uniqueIndexSQL(table, columns), uniqueIndexDefinition(table, columns))
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			// The foreign keys of the within keys refer to the unique key (tenant column, within field, id) of the
+			// referenced table, and PostgreSQL binds each to the index of that key, so the swap moves them with it.
+			key := append(append([]string{}, table.lead...), columns...)
+			for _, referring := range models {
+				for _, fk := range referring.foreign {
+					if fk.table == table.name && slices.Equal(fk.to, key) {
+						item.keys = append(item.keys, boundKey{schema: "public", table: referring.name, name: fk.name, definition: foreignSQL(fk),
+							constraint: "FOREIGN KEY (" + deparsedList(fk.from) + ") REFERENCES public." + deparsedName(fk.table) + "(" + deparsedList(fk.to) + ")"})
+					}
+				}
+			}
+			out = append(out, item)
+		}
+		for _, invariant := range table.invariants {
+			if invariant.kind != invariantUnique {
+				continue
+			}
+			item, ok, err := uniqueCollationIndex(invariant.name, invariant.sql(table), invariant.definition(table))
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				out = append(out, item)
+			}
+		}
+	}
 	return out, nil
+}
+
+// uniqueCollationIndex gives the rebuild of the unique index name, whose statement is statement and whose definition
+// as pg_get_indexdef writes it is definition; false when its key holds no text column, so that both forms are one.
+func uniqueCollationIndex(name, statement, definition string) (collationIndex, bool, error) {
+	if !strings.Contains(definition, ` COLLATE "C"`) {
+		return collationIndex{}, false, nil
+	}
+	temp := collationTemp(name)
+	build, err := renamedIndex(strings.TrimSuffix(concurrently(statement), ";\n"), "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ", sqlIdentifier(name), sqlIdentifier(temp))
+	if err != nil {
+		return collationIndex{}, false, err
+	}
+	tempDefinition, err := renamedIndex(definition, "CREATE UNIQUE INDEX ", deparsedName(name), deparsedName(temp))
+	if err != nil {
+		return collationIndex{}, false, err
+	}
+	return collationIndex{name: "public." + sqlIdentifier(name), temp: "public." + sqlIdentifier(temp), build: build,
+		definition: definition, tempDefinition: tempDefinition}, true, nil
 }
 
 // DefaultCollationBody gives the body of a migration as a release before the code-point order wrote it: each line
@@ -84,14 +151,37 @@ func DefaultCollationBody(body string) string {
 	return strings.Join(lines, "")
 }
 
-// earlierCollation gives the earlier digest of a migration whose body holds an index in the C collation: the
-// digest of its body with the default collation (DefaultCollationBody), which the ledger accepts as well as the
-// digest of the body, so a database where a release before applied the migration passes the ledger check, and the
-// migration job then rebuilds its indexes (rebuildCollationIndexes). A body with no such index gives none.
-func earlierCollation(body string) []string {
-	old := DefaultCollationBody(body)
-	if old == body {
-		return nil
+// SearchCollationBody gives the body of a migration as release 3.353.0 wrote it, the first release of the code-point
+// order: its search indexes in the C collation and its unique indexes in the default collation of the database. That
+// release put COLLATE only in the keys of its search indexes, the lines that start with CREATE INDEX, and this release
+// adds it to the keys of the unique indexes, the lines that start with CREATE UNIQUE INDEX (ST-SUP-RC01-OC57), so the
+// body with the clauses taken out of those lines only is the body that a database of 3.353.0 applied.
+func SearchCollationBody(body string) string {
+	lines := strings.SplitAfter(body, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "CREATE UNIQUE INDEX ") {
+			line = strings.ReplaceAll(line, ` COLLATE pg_catalog."C"`, "")
+			lines[i] = strings.ReplaceAll(line, ` COLLATE "C"`, "")
+		}
 	}
-	return []string{ledgerDigest(old)}
+	return strings.Join(lines, "")
+}
+
+// earlierCollation gives the earlier digests of a migration whose body holds an index in the C collation, which the
+// ledger accepts as well as the digest of the body, so a database where a release before applied the migration passes
+// the ledger check and the migration job then rebuilds its indexes (rebuildCollationIndexes): the digest of its body
+// with the default collation (DefaultCollationBody), as a release before the code-point order wrote it, and the digest
+// of its body as release 3.353.0 wrote it (SearchCollationBody), when that is another body. A body with no such index
+// gives none.
+func earlierCollation(body string) []string {
+	var digests []string
+	for _, earlier := range []string{DefaultCollationBody(body), SearchCollationBody(body)} {
+		if earlier == body {
+			continue
+		}
+		if digest := ledgerDigest(earlier); !slices.Contains(digests, digest) {
+			digests = append(digests, digest)
+		}
+	}
+	return digests
 }

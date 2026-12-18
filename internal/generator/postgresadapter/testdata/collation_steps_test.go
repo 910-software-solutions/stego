@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,11 +56,15 @@ func oldRelease(t *testing.T, db *sql.DB, old map[string]string) {
 			t.Errorf("the release registers an earlier digest of %s, which the release before did not apply", name)
 			continue
 		}
+		// A body that holds a unique index of text has a second earlier digest, of its form in release 3.353.0, whose
+		// search indexes were in the C collation already (ST-SUP-RC01-OC57); the body of the release before the
+		// code-point order is one of them.
 		sum := sha256.Sum256([]byte(body))
-		if want := hex.EncodeToString(sum[:]); len(digests) != 1 || digests[0] != want {
-			t.Errorf("the earlier digests of %s are %v, want the digest %s of the body of the release before", name, digests, want)
+		want := hex.EncodeToString(sum[:])
+		if !slices.Contains(digests, want) || len(digests) > 2 {
+			t.Errorf("the earlier digests of %s are %v, want the digest %s of the body of the release before among at most two", name, digests, want)
 		}
-		if _, err := db.Exec(`UPDATE stego_schema.migrations SET digest = $1 WHERE version = $2`, digests[0], name); err != nil {
+		if _, err := db.Exec(`UPDATE stego_schema.migrations SET digest = $1 WHERE version = $2`, want, name); err != nil {
 			t.Fatal(err)
 		}
 	}

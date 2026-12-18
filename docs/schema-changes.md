@@ -1261,6 +1261,37 @@ at any point comes to the same indexes on its next run. On a table with
 many rows the build takes time, within the statement timeout of an index
 build, 1 h. No declaration and no schema step is needed.
 
+### The collation of the unique indexes
+
+Each unique index of a table is in the C collation too, on each key of the
+type `text` or `character varying`: the index of a `unique` field, of a
+`unique_composite` group, of the `upsert_key` of a collection with its scope
+and implicit fields, of the key `(tenant_id, <within field>, id)` that a
+`within` reference refers to, and of a declared invariant of kind `unique`,
+such as `CREATE UNIQUE INDEX "folders_code_key" ON public."folders"
+("tenant_id" COLLATE "C", "code" COLLATE "C")`. A write compares its key
+with a key on each level of the index, so in the collation of a glibc locale
+a long value made each write of the table take seconds. The C collation is
+deterministic, as the default collation is, so the index refuses the same
+duplicates with the same constraint (ST-SUP-RC01-OC57, decision
+ST-SUP-Q305). The upsert lookup and each declared list of a command or a
+worker compare the tenant and each text term in the C collation, so the
+index serves them.
+
+The ledger accepts the digests of `001_initial` and of each step body in two
+earlier forms: as a release before the code-point order wrote them, with no
+collation in an index, and as release 3.353.0 wrote them, with the search
+indexes in the C collation and the unique indexes in the default collation.
+So a database of either takes the release. The migration job rebuilds a
+unique index of another form as it rebuilds a search index. A `within` foreign key is bound to the unique index that it
+refers to, and PostgreSQL drops no such index, so the short transaction of
+the swap drops the key, drops the old index, renames the new one and adds
+the key again `NOT VALID`, which checks each new write at once and reads no
+row. Then the job validates the key in its own transaction, which blocks no
+write. A job that stops before the validation leaves the key `NOT VALID`,
+and its next run validates it; a row that breaks the key stops the job with
+the refusal that names the key, as the validation of a within step does.
+
 ## Retype and require
 
 A retype gives a field a new type. Declare the conversion to the new type

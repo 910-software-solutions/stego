@@ -6,7 +6,7 @@ CREATE TABLE public."catalogs" (
   "version" bigint NOT NULL DEFAULT 1,
   CONSTRAINT "catalogs_pkey" PRIMARY KEY ("id")
 );
-CREATE UNIQUE INDEX "catalogs_code_key" ON public."catalogs" ("code");
+CREATE UNIQUE INDEX "catalogs_code_key" ON public."catalogs" ("code" COLLATE pg_catalog."C");
 CREATE TABLE public."marks" (
   "id" uuid NOT NULL,
   "note" text,
@@ -43,10 +43,10 @@ CREATE TABLE public."widgets" (
   CONSTRAINT "widgets_total_check" CHECK ("total" >= 1),
   CONSTRAINT "widgets_a_long_field_name_that_pushes_the_chec_102c61d509823c93" CHECK (char_length("a_long_field_name_that_pushes_the_check_name_past_the_limit") >= 1)
 );
-CREATE UNIQUE INDEX "widgets_name_key" ON public."widgets" ("tenant_id", "name");
-CREATE UNIQUE INDEX "widgets_serial_key" ON public."widgets" ("tenant_id", "serial");
-CREATE UNIQUE INDEX "widgets_code_kind_key" ON public."widgets" ("tenant_id", "code", "kind");
-CREATE UNIQUE INDEX "widgets_name_code_key" ON public."widgets" ("tenant_id", "name", "code");
+CREATE UNIQUE INDEX "widgets_name_key" ON public."widgets" ("tenant_id" COLLATE pg_catalog."C", "name" COLLATE pg_catalog."C");
+CREATE UNIQUE INDEX "widgets_serial_key" ON public."widgets" ("tenant_id" COLLATE pg_catalog."C", "serial" COLLATE pg_catalog."C");
+CREATE UNIQUE INDEX "widgets_code_kind_key" ON public."widgets" ("tenant_id" COLLATE pg_catalog."C", "code" COLLATE pg_catalog."C", "kind" COLLATE pg_catalog."C");
+CREATE UNIQUE INDEX "widgets_name_code_key" ON public."widgets" ("tenant_id" COLLATE pg_catalog."C", "name" COLLATE pg_catalog."C", "code" COLLATE pg_catalog."C");
 CREATE TABLE public."orders" (
   "tenant_id" text NOT NULL DEFAULT current_setting('app.tenant'),
   "id" uuid NOT NULL,
