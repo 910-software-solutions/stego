@@ -723,15 +723,16 @@ func partFiles() map[string]string {
 // a pattern, or run go test. The parts of each package that runs in parts select its top-level tests by the same
 // patterns, with -run in the parts named after them and -skip in the part that runs every other test, and the
 // assure-local parts run the packages that the assure part's -skip applies to (./...). No other line adds -run,
-// -skip or a flag to go test, so each top-level test runs in exactly one part.
+// -skip or a flag to go test, so each top-level test runs in exactly one part; the assure part's race array is -race
+// for cmd/assure and empty for internal/assure, whose code shares no memory between goroutines.
 var partCommands = []string{
 	`pattern="$ASSURE_LOCAL_A_TESTS"`,
 	`if [ "$PART" = assure-local-b ]; then pattern="$ASSURE_LOCAL_B_TESTS"; fi`,
-	`go test -C internal/assure -json -race -count=1 -mod=readonly -timeout=20m -run "$pattern" ./... > "$out" || true`,
+	`go test -C internal/assure -json -count=1 -mod=readonly -timeout=20m -run "$pattern" ./... > "$out" || true`,
 	`select=()`,
 	`if [ "$module" = internal/assure ]; then select=(-skip "$ASSURE_LOCAL_A_TESTS|$ASSURE_LOCAL_B_TESTS"); fi`,
-	`go test -C "$module" -json -race -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true`,
-	`go test -C "$module" -json -race -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true`,
+	`go test -C "$module" -json "${race[@]}" -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true`,
+	`go test -C "$module" -json "${race[@]}" -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true`,
 	`go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m ./... > "$out" || true`,
 	`select=()`,
 	`stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;`,
