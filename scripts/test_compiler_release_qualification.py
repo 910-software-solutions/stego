@@ -510,6 +510,36 @@ class QualificationChecks(unittest.TestCase):
             self.assertFalse(self.output.exists())
 
 
+
+def workflow_job_names(path):
+    """The job names of a workflow as GitHub shows them: a matrix job's name expanded for each matrix value."""
+    import yaml
+    names = []
+    for key, job in yaml.safe_load(path.read_text())["jobs"].items():
+        name = job.get("name", key)
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        values = [(axis, value) for axis, items in matrix.items() if isinstance(items, list) for value in items]
+        if "${{" not in name:
+            names.append(name)
+        for axis, value in values:
+            expanded = name.replace("${{ matrix." + axis + " }}", str(value))
+            if "${{" not in expanded:
+                names.append(expanded)
+    return names
+
+
+class RequiredJobNames(unittest.TestCase):
+    """The jobs qualification requires are jobs the workflows run, so a green run at main qualifies."""
+
+    def test_required_jobs_are_the_workflow_jobs(self):
+        root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        with self.subTest("In process: every required checks job is a job of checks.yml, and every checks.yml job is required"):
+            self.assertEqual(sorted(qualification.CHECKS_JOB_NAMES),
+                             sorted(workflow_job_names(root / "checks.yml")))
+        with self.subTest("In process: every required artifact job is a job of compiler-artifact.yml"):
+            self.assertLessEqual(set(qualification.ARTIFACT_JOB_NAMES),
+                                 set(workflow_job_names(root / "compiler-artifact.yml")))
+
 class SignatureRunChecks(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

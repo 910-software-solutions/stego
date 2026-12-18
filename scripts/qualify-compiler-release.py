@@ -41,9 +41,10 @@ CHECKS_WORKFLOW = ".github/workflows/checks.yml"
 DECISION_WORKFLOW = ".github/workflows/proof-run.yml"
 DECISION_PREDICATE = "https://github.com/jsell-rh/stego/assure/release-decision/v1"
 ARTIFACT_WORKFLOW = ".github/workflows/compiler-artifact.yml"
+# The job names of checks.yml, each of which must succeed (ST-DIS-UC08-R02). A test reads them from checks.yml, so a
+# job the workflow drops, as the resource-state-storage job went with ST-SUP-RC20-OC39, can't stay required here.
 CHECKS_JOB_NAMES = ["examples (user-management)", "examples (user-management-rhsso)",
-                    "compiler", "postgres-provisioning", "keycloak-provider",
-                    "resource-state-storage"]
+                    "compiler", "postgres-provisioning", "keycloak-provider"]
 ARTIFACT_JOB_NAMES = ["linux-amd64", "provenance"]
 # The signed artifact run must come from the main branch because its provenance
 # job signs only on main-branch events that are not pull requests.

@@ -324,9 +324,13 @@ jobs:
           case "$PART" in
             stego | compiler) go test -json "${race[@]}" -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;
           esac
+      # UntaggedArtifact (ST-STD-LOCAL-R03-T35) builds with the pinned official SDK; STEGO_REQUIRE_PINNED_GO=1 (the
+      # job's) makes it fail, not skip, without that SDK.
       - name: Run the Python suites
         if: matrix.part == 'assure'
         timeout-minutes: 5
+        env:
+          STEGO_TEST_PINNED_GO: ${{ runner.temp }}/pinned-sdk/go/bin/go
         run: python3 -B scripts/run-python-tests.py --output "$RUNNER_TEMP/part/python-tests.json"
       # ST-DIS-INV09-T alone, with the pinned official SDK; STEGO_REQUIRE_PINNED_GO=1 (the job's) makes it fail, not
       # skip, without that SDK. The two builds take about two minutes on a runner (compiler-artifact.yml).
