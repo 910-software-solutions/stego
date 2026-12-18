@@ -1038,17 +1038,16 @@ func stegoBuild(t *testing.T, env []string, args ...string) error {
 }
 
 func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
-	// The test runs stego build download in process (runBuild), against the local module proxy and sum database of
-	// proxytest, which play proxy.golang.org and sum.golang.org (ST-STD-LOCAL-R03); stego build and stego build verify
-	// run through the binary, offline from the recorded cache. A build reads no ambient setting: appbuild runs each go
-	// command with the fixed environment of the build (fixedEnvironment), with paths in its own work folder. The
-	// environment of each build's stego process holds a credential and a GOFLAGS that the record must not name, the
-	// same for both builds; it is given to the process, not set on this one, so the test runs in parallel.
-	// TestBuildDownloadFromTheRealProxy runs the binary against proxy.golang.org as a second, external proof.
-	t.Parallel()
+	// The test runs stego build download and stego build in process (runBuild), against the local module proxy and
+	// sum database of proxytest, which play proxy.golang.org and sum.golang.org (ST-STD-LOCAL-R03); stego build verify
+	// runs through the binary. A build reads no ambient setting: appbuild runs each go command with the fixed
+	// environment of the build (fixedEnvironment), with paths in its own work folder. The caller's environment of each
+	// build is set to a credential and a GOFLAGS that the record must not name, and the same for both builds. The test
+	// sets the environment, so it does not run in parallel. TestBuildDownloadFromTheRealProxy runs the binary against
+	// proxy.golang.org as a second, external proof.
 	// The source is made through a recorder, so its failure too is the outcome of each check below.
 	source, revision, sourceErr := recordedSource(t)
-	servers := moduleStandIns(t, tinyModule+"@"+tinyVersion)
+	localModuleSources(t, tinyModule+"@"+tinyVersion)
 	goTool := pinnedGo(t)
 	root := t.TempDir()
 	// A build keeps its work folders, which hold the read-only module
@@ -1077,7 +1076,7 @@ func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
 	}
 	err := sourceErr
 	if err == nil {
-		_, err = standInBuild(t, servers, "download", "--source", source, "--revision", revision, "--target", "out/internal/api/tiny", "--go", goTool, "--output", cache)
+		_, err = capture(t, runBuild, "download", "--source", source, "--revision", revision, "--target", "out/internal/api/tiny", "--go", goTool, "--output", cache)
 	}
 	if err == sourceErr && err != nil {
 		setupErr = err
@@ -1086,25 +1085,16 @@ func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
 	} else if err != nil {
 		setupErr = fmt.Errorf("download: %v", err)
 	}
-	// A credential in the caller's environment must not reach the record: the environment of each build's stego.
-	callerEnv := []string{"GH_TOKEN=stego-test-credential", "GOFLAGS=-race"}
+	// A credential in the caller's environment must not reach the record.
+	t.Setenv("GH_TOKEN", "stego-test-credential")
+	t.Setenv("GOFLAGS", "-race")
 	results := []string{filepath.Join(root, "first"), filepath.Join(root, "second")}
-	// The two builds are independent, each with its own work and result folder from the same recorded cache, so they
-	// run at once; a build that ran first cannot make the second the same.
-	if notPinned == "" && setupErr == nil {
-		stegoBinary(t)
-		buildErrs := make([]error, len(results))
-		var builds sync.WaitGroup
-		for index, result := range results {
-			builds.Go(func() {
-				buildErrs[index] = stegoBuild(t, callerEnv, buildArgs(source, revision, goTool, filepath.Join(root, "work"+string(rune('a'+index))), result, cache)...)
-			})
+	for index, result := range results {
+		if notPinned != "" || setupErr != nil {
+			break
 		}
-		builds.Wait()
-		for index, err := range buildErrs {
-			if err != nil && setupErr == nil {
-				setupErr = fmt.Errorf("build %d: %v", index+1, err)
-			}
+		if _, err := capture(t, runBuild, buildArgs(source, revision, goTool, filepath.Join(root, "work"+string(rune('a'+index))), result, cache)...); err != nil {
+			setupErr = fmt.Errorf("build %d: %v", index+1, err)
 		}
 	}
 	// brokenCache copies the cache, with its one zip removed or changed, and
@@ -1130,7 +1120,7 @@ func TestBuildIsReproducibleAndRecordsEveryInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = stegoBuild(t, nil, buildArgs(source, revision, goTool, filepath.Join(parent, "work"), filepath.Join(parent, "result"), copied)...)
+		_, err = capture(t, runBuild, buildArgs(source, revision, goTool, filepath.Join(parent, "work"), filepath.Join(parent, "result"), copied)...)
 		names := folderNames(t, parent)
 		return err, names
 	}
