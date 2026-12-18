@@ -237,7 +237,9 @@ checks:
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   # go-test-rest is every other package of the root module, from go list at the tree, so a new package always runs:
-  # the generators whose names start a to k in go-test-rest-generators, every other package in go-test-rest.
+  # the generators whose names start a to k in go-test-rest-generators, those that start p to z in go-test-rest-b, every
+  # other package in go-test-rest. go-test-rest-b and go-test-rest each take about half of what the two took as one
+  # check (measured per package on a runner): a check is bounded by its longest packages, which run at once.
   - id: go-test-rest-generators
     run: |
       prefix=github.com/910-software-solutions/stego
@@ -252,13 +254,28 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+  - id: go-test-rest-b
+    run: |
+      prefix=github.com/910-software-solutions/stego
+      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
+        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
+        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[p-z]")"
+      test -n "$packages"
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
+    env: *go-test
+    needs: [postgres, docker]
+    timeout: 25m
+    runs_in: batch
+    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-rest
     run: |
       prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/[a-k]")"
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/[a-k]" \
+        | grep -v -E "^$prefix/internal/generator/[p-z]")"
       test -n "$packages"
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test

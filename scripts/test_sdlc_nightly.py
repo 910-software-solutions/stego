@@ -487,6 +487,23 @@ def top_level_tests(package):
     return names
 
 
+def module_packages(module):
+    """The import paths of the folders of the Go module in the folder that hold a .go file, outside testdata, hidden
+    folders, node_modules and nested modules: the packages that go list ./... gives, and those it leaves out by build
+    constraints."""
+    base = ROOT / module
+    path = re.search(r"^module (\S+)$", (base / "go.mod").read_text(), re.MULTILINE).group(1)
+    packages = []
+    for folder in sorted({f.parent for f in base.rglob("*.go")}):
+        parts = folder.relative_to(base).parts
+        if any(p == "testdata" or p == "node_modules" or p.startswith((".", "_")) for p in parts):
+            continue
+        if any((base.joinpath(*parts[:i]) / "go.mod").exists() for i in range(1, len(parts) + 1)):
+            continue
+        packages.append("/".join((path,) + parts))
+    return packages
+
+
 def proof_run_rest_skips(workflow):
     """The -skip pattern of the proof run part that runs every other top-level test of each package that the proof run
     splits by test names, by package, with the pattern variables of the tests job put in."""
@@ -548,13 +565,24 @@ class SplitChecks(unittest.TestCase):
             self.assertEqual(len(six), len(set(six)))
             excluded = sorted("./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks["go-test-rest"]))
             self.assertEqual(excluded, sorted(six + ["./cmd/stego", "./internal/compiler"]))
-            # The rest of the root module and the runtime module: one check takes the packages that a pattern
-            # matches, the other every other package, from the same go list.
-            for first, second in [("go-test-rest-generators", "go-test-rest"), ("go-test-runtime-a", "go-test-runtime")]:
-                a, b = checks[first], checks[second]
-                self.assertEqual(a.split("grep -E", 1)[0].split("packages=")[1], b.split("grep -v -E", 1)[0].split("packages=")[1])
-                self.assertEqual(re.search(r"grep -E (\S+)\)", a).group(1), re.search(r"grep -v -E (\S+)\)", b).group(1))
+            # The rest of the root module and the runtime module: each split-off check takes the packages that its
+            # pattern matches, the rest check every other package, from the same go list. The rest check leaves out
+            # exactly the split-off checks' patterns, and no package matches two of them.
+            quoted = r"(\"[^\"]+\"|'[^']+')"
+            for rest, firsts, module in [("go-test-rest", ["go-test-rest-generators", "go-test-rest-b"], "."),
+                                         ("go-test-runtime", ["go-test-runtime-a"], "registry/runtime")]:
+                b = checks[rest]
+                listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
+                taken = []
+                for first in firsts:
+                    a = checks[first]
+                    self.assertEqual(a.split("grep -E", 1)[0].split("packages=")[1], listing, first)
+                    taken.append(re.search(r"grep -E " + quoted + r"\)", a).group(1))
+                self.assertEqual(sorted(re.findall(r"grep -v -E " + quoted, b)), sorted(taken), rest)
                 self.assertIn("test -n \"$packages\"", b)
+                patterns = [re.compile(t[1:-1].replace("$prefix", "github.com/910-software-solutions/stego")) for t in taken]
+                for package in module_packages(module):
+                    self.assertLessEqual(sum(1 for pattern in patterns if pattern.search(package)), 1, package)
 
 if __name__ == "__main__":
     unittest.main()
