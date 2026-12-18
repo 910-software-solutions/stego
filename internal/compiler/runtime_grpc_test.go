@@ -56,18 +56,18 @@ var grpcCheckIDs = []string{
 }
 
 // TestRuntimeGRPC generates the gRPC test service with stego apply, reads its routes and its gRPC registration, builds
-// it with the pinned Go, and runs the check of testdata/runtime_grpc/check in its module once against the local
-// PostgreSQL server of localtest and a local SpiceDB container. A missing server fails the test: a
+// it with the pinned Go, and runs the check of testdata/runtime_grpc/check in its module once against a PostgreSQL
+// container of localtest for this test alone (tlsPostgres) and a local SpiceDB container. A missing server fails the test: a
 // missing result is not a pass.
 func TestRuntimeGRPC(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs a generated service")
 	}
-	// The check turns TLS on in the PostgreSQL server with a certificate of its own and resets it at its end, as the
-	// check of TestRuntimeWiring does, so the two must not run at the same time: the test runs in parallel, and its
-	// check holds postgresTLS (runTLSCheck).
+	// The check turns TLS on in its PostgreSQL server with a certificate of its own and resets it at its end, as the
+	// checks of TestRuntimeWiring and TestRuntimeGRPC do, so it runs on a server of its own (tlsPostgres), which no
+	// other test sees: the test and its check run in parallel with them.
 	t.Parallel()
-	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
+	postgres := tlsPostgres(t)
 	p := newGRPCProject(t, stegoBinary(t))
 	t.Run("ST-DECL-INV92-T stego validate refuses a collection of the rpc-service, which no component serves", func(t *testing.T) {
 		declared := p.read("service.yaml")
@@ -107,7 +107,7 @@ func TestRuntimeGRPC(t *testing.T) {
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-o", binary, "./out")
 	endpoint, key := startWiringSpiceDB(t)
-	output, runErr := runTLSCheck(p.dir, "./out/grpccheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_GRPC_BINARY="+binary),
+	output, runErr := runTLSCheck(t, p.dir, "./out/grpccheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_GRPC_BINARY="+binary),
 		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestGRPC$")
 	for _, id := range grpcCheckIDs {
 		t.Run(id, func(t *testing.T) {

@@ -311,3 +311,43 @@ func TestContainerRemovalDuringItsRun(t *testing.T) {
 		}
 	})
 }
+
+// TestOwnPostgresSize holds the memory of a container of OwnPostgresDSN (ownSize) and that the shared container keeps
+// its own (sharedSize): the TLS checks of internal/compiler start up to five such containers beside the shared one.
+func TestOwnPostgresSize(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "docker.log")
+	fakeTool(t, dir, "docker", log, runStarts, "127.0.0.1:43124")
+	for _, c := range []struct {
+		name  string
+		start func(string) (string, string, error)
+		want  [][2]string
+		extra string
+	}{
+		{"own", runOwnPostgres, [][2]string{{"--memory", "512m"}, {"--tmpfs", "/var/lib/postgresql:rw,size=256m,mode=1777"}, {"-c", "shared_buffers=128MB"}}, ""},
+		{"shared", runPostgres, [][2]string{{"--memory", "2g"}, {"--tmpfs", "/var/lib/postgresql:rw,size=1536m,mode=1777"}}, "shared_buffers"},
+	} {
+		if err := os.Remove(log); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		dsn, name, err := c.start(filepath.Join(dir, "docker"))
+		if name != "" {
+			removeContainer(name)
+		}
+		if err != nil || !strings.Contains(dsn, "127.0.0.1:43124") {
+			t.Fatalf("%s: got %q, %v", c.name, dsn, err)
+		}
+		run := calls(t, log)[0]
+		for _, pair := range c.want {
+			if !hasPair(run, pair[0], pair[1]) {
+				t.Errorf("the %s container has no %s %s: %v", c.name, pair[0], pair[1], run)
+			}
+		}
+		if c.extra != "" && slices.ContainsFunc(run, func(a string) bool { return strings.Contains(a, c.extra) }) {
+			t.Errorf("the %s container sets %s: %v", c.name, c.extra, run)
+		}
+		if run[slices.Index(run, "--entrypoint")+2] != PostgresImage {
+			t.Errorf("the %s container does not run the pinned image: %v", c.name, run)
+		}
+	}
+}
