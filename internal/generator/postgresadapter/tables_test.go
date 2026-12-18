@@ -688,7 +688,7 @@ func TestTables(t *testing.T) {
 	// The cases of testdata/collation_steps_test.go run in the same generated module, under TestCollationSteps.
 	for _, c := range []struct{ id, title string }{
 		{"ST-SUP-RC01-OC56-T01", "The migration job takes the search indexes of a database of a release before to the C collation, which the search, the ordered page and the next page use"},
-		{"ST-SUP-RC01-OC56-T02", "A rebuild that stops part way, at the build, after the build or after the drop, converges on the next run of the job"},
+		{"ST-SUP-RC01-OC56-T02", "A rebuild that stops part way, at the build or after the build, converges on the next run of the job, and a missing index beside a valid temporary index is not made"},
 		{"ST-SUP-RC01-OC56-T03", "The swap waits behind a reader of the table at most its lock timeout at a time, so a write behind it waits no longer, and the job completes"},
 		{"ST-SUP-RC01-OC56-T04", "The migration job converts only a search index of its earlier form, and leaves a missing index, one on other columns or with a predicate as it is"},
 	} {

@@ -147,7 +147,7 @@ last_applied:
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
         internal/stegoruntime/runtime.go: 99db7b192d262e203553311ea1b977326feada6a92ee3f5d81e88ef77ad53828
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
-        internal/storage/migrate.go: 23082bba50782b81010ff27b26ea8da347e5d1f1a547320b9a4f062a878d7555
+        internal/storage/migrate.go: 81912ab47c7fa7bd9b93f2654d0a84208a93fdf5d605847bfe19577e7eb81047
         internal/storage/migrations/001_initial.sql: 64e7cc352cc24bc5537429f36c8d340299716340f533119115c9d9f30dc8723c
         internal/storage/migrations/step_0001_organization-description-relax_expand.sql: 7927ef57399a576dbfb97723ca030cc397b386b7abd4e28bfd9bb8ccf640890a
         internal/storage/runtime_access.go: f1c87ef0b725fa0f8c003e3351c1fbcf6c743696e3a7c17890a7a033bbc6e08f
@@ -221,4 +221,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: c7703e30bfc7a6a0f1b226527f1c560c22e311ec11d6e9a7576c86c77c6f9bb4
+record_sha256: 7e1092be221792c31049b77d278baff05855b2ee5b519f38a6083f5365343bf9

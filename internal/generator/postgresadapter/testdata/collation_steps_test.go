@@ -240,7 +240,7 @@ func TestCollationSteps(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC01-OC56-T02 A rebuild that stops part way, at the build, after the build or after the drop, converges on the next run of the job", func(t *testing.T) {
+	t.Run("ST-SUP-RC01-OC56-T02 A rebuild that stops part way, at the build or after the build, converges on the next run of the job, and a missing index beside a valid temporary index is not made", func(t *testing.T) {
 		own, db := upgraded(t)
 		// The index of the rebuild is found by its name, not its place, so an index that a later change adds to the
 		// list before it does not change the case.
@@ -303,7 +303,9 @@ func TestCollationSteps(t *testing.T) {
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return boards.Migrate(ctx, conn) }, "boards_access.json")
 		converged(t, db, "after the run after a stop before the swap")
 
-		// A job that stopped after the drop of the old index and before the rename: only the temporary index.
+		// No index of the name with a valid temporary index beside it: the swap drops and renames in one transaction,
+		// so no run of the job leaves this state, and the job does not make the index from the temporary one. It leaves
+		// both as they are, and the check of the schema manifest refuses the database (ST-SUP-RC01-OC12-T08).
 		oldRelease(t, db, old)
 		if _, err := db.Exec(strings.Replace(title.Build, "CONCURRENTLY IF NOT EXISTS ", "", 1)); err != nil {
 			t.Fatal(err)
@@ -311,11 +313,10 @@ func TestCollationSteps(t *testing.T) {
 		if _, err := db.Exec("DROP INDEX " + title.Name); err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := collationState(t, db); got[title.Name] != "missing" {
-			t.Fatalf("the index is %q after its drop", got[title.Name])
-		}
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return boards.Migrate(ctx, conn) }, "boards_access.json")
-		converged(t, db, "after the run after a stop between the drop and the rename")
+		if got, temps := collationState(t, db); got[title.Name] != "missing" || len(temps) != 1 {
+			t.Errorf("after the job over a missing index with a valid temporary index the index is %q and the temporary indexes are %v, want it missing and the temporary index left as it was", got[title.Name], temps)
+		}
 	})
 
 	t.Run("ST-SUP-RC01-OC56-T03 The swap waits behind a reader of the table at most its lock timeout at a time, so a write behind it waits no longer, and the job completes", func(t *testing.T) {

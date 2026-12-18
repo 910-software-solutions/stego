@@ -547,6 +547,12 @@ CREATE INDEX users_email_search ON public.users (tenant_id COLLATE pg_catalog."C
 			{"a search index with a predicate", `DROP INDEX public.users_email_search;
 CREATE INDEX users_email_search ON public.users (tenant_id COLLATE pg_catalog."C", email COLLATE pg_catalog."C") WHERE role = 'admin'`,
 				"table public.users: index users_email_search does not have the predicate of the manifest", false},
+			// No search index of the name beside a valid temporary index of the rebuild (stego_cp_ and 16 hexadecimal
+			// digits of the SHA-256 of the name) of exactly its C definition: no run of the job leaves this state, as
+			// its swap drops and renames in one transaction, and the job does not make the index from it.
+			{"a dropped search index beside a valid temporary index of the rebuild", `DROP INDEX public.users_email_search;
+CREATE INDEX stego_cp_0acbb8fdd4c6353d ON public.users (tenant_id COLLATE pg_catalog."C", email COLLATE pg_catalog."C")`,
+				"table public.users: index users_email_search is missing", false},
 			{"a dropped trigger of the audit record", `DROP TRIGGER audit_event_reject_row ON public.audit_event`,
 				"table public.audit_event: trigger audit_event_reject_row is missing", true},
 			{"disabled row-level security", `ALTER TABLE public.users DISABLE ROW LEVEL SECURITY`,

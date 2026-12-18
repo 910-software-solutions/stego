@@ -838,8 +838,7 @@ func indexDefinition(ctx context.Context, conn *sql.Conn, name string) (string, 
 //     built CONCURRENTLY, which blocks no read and no write, and checked to be
 //     valid, ready and of TempDefinition before anything else changes.
 //   - Then one short transaction drops Name and renames Temp to Name
-//     (swapCollationIndex). When Name is not there, as after a run that
-//     stopped between the drop and the rename, the rename alone runs.
+//     (swapCollationIndex), so no run leaves Name without its index.
 //
 // The old index serves the release before until the swap, and the C index
 // serves the new release after it.
@@ -865,18 +864,16 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 		return err
 	}
 	// The job converts only an index that it knows (earlierForm): the index of
-	// the earlier form, valid and ready; or, after a run that stopped between
-	// the drop and the rename, no index of the name and the valid temporary
-	// index of exactly TempDefinition, which only the job builds. It leaves
-	// every other state as it is: no index of the name, an index on other
-	// columns, with another predicate, of another uniqueness, or that is not
-	// valid. The check of the schema manifest then refuses the database
-	// (ST-SUP-RC01-OC12): the rebuild never makes an index that is not there
-	// and never replaces one that is not the earlier form.
-	switch {
-	case current != "" && currentValid && current == earlierForm(i.Definition):
-	case current == "" && temp == i.TempDefinition && valid:
-	default:
+	// the earlier form, valid and ready. It leaves every other state as it is:
+	// no index of the name, also with a valid temporary index beside it, an
+	// index on other columns, with another predicate, of another uniqueness, or
+	// that is not valid. The swap drops the old index and renames the
+	// temporary one in one transaction, so no run of the job leaves the name
+	// without its index; such a database was changed by hand, and the check of
+	// the schema manifest refuses it (ST-SUP-RC01-OC12): the rebuild never
+	// makes an index that is not there and never replaces one that is not the
+	// earlier form.
+	if current == "" || !currentValid || current != earlierForm(i.Definition) {
 		return nil
 	}
 	if temp != "" && (!valid || temp != i.TempDefinition) {
