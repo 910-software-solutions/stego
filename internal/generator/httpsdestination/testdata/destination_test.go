@@ -66,8 +66,13 @@ type env struct {
 	name, runtimeRole, workerRole string
 	relayRole                     string
 	owner, runtime, worker        *sql.DB
-	dir                           string
-	logs                          *records
+	// admin is the superuser pool, which sees the backends of every role.
+	admin *sql.DB
+	dir   string
+	logs  *records
+	// errs keeps the statements of the worker role that failed, with their error, so a test that fails on a
+	// database failure of the worker names it: the worker counts DatabaseFailures but keeps no error text.
+	errs *statementErrors
 }
 
 func newEnv(t *testing.T) *env {
@@ -89,7 +94,8 @@ func newEnv(t *testing.T) *env {
 	}
 	tag := hex.EncodeToString(suffix[:])
 	e := &env{t: t, ctx: ctx, cfg: base, name: "partner_" + tag, runtimeRole: "pt_runtime_" + tag, workerRole: "pt_worker_" + tag,
-		relayRole: "pt_" + tag + outbox.RelaySuffix, dir: t.TempDir(), logs: &records{}}
+		relayRole: "pt_" + tag + outbox.RelaySuffix, dir: t.TempDir(), logs: &records{}, errs: &statementErrors{}}
+	e.admin = admin
 	ownerRole := "pt_owner_" + tag
 	exec := func(statement string) {
 		t.Helper()
@@ -112,7 +118,8 @@ func newEnv(t *testing.T) *env {
 			t.Logf("cleanup failed: drop the database %s: %v", e.name, err)
 		}
 	})
-	e.owner, e.runtime, e.worker = e.open(ownerRole), e.open(e.runtimeRole), e.open(e.workerRole)
+	e.owner, e.runtime = e.open(ownerRole), e.open(e.runtimeRole)
+	e.worker = e.openTraced(e.workerRole, e.errs)
 	text, err := Migration(e.relayRole, e.runtimeRole, e.workerRole)
 	if err != nil {
 		t.Fatal(err)
@@ -123,12 +130,104 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-func (e *env) open(role string) *sql.DB {
+func (e *env) open(role string) *sql.DB { return e.openTraced(role, nil) }
+
+// openTraced opens a pool of role whose failed statements and connects, if errs is not nil, go to errs.
+func (e *env) openTraced(role string, errs *statementErrors) *sql.DB {
 	cfg := e.cfg.Copy()
 	cfg.Database, cfg.User, cfg.Password = e.name, role, rolePassword
+	if errs != nil {
+		cfg.Tracer = errs
+	}
 	db := stdlib.OpenDB(*cfg)
 	e.t.Cleanup(func() { db.Close() })
 	return db
+}
+
+// statementErrors is a pgx tracer that keeps the last failed statements of a pool and their errors, with the
+// SQLSTATE, so the failure of a test names the database failure of the worker that its stats only count.
+type statementErrors struct {
+	mu       sync.Mutex
+	text     []string
+	connects atomic.Int64
+	// statements and spent count the statements of the worker and their time, so a failure tells a slow database
+	// from a worker that did not ask.
+	statements, spent atomic.Int64
+}
+
+type statementKey struct{}
+
+type statementStart struct {
+	sql   string
+	start time.Time
+}
+
+// slowStatement is the time after which a statement or a connect of the worker that did not fail is kept as well.
+const slowStatement = time.Second
+
+func (s *statementErrors) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, statementKey{}, statementStart{data.SQL, time.Now()})
+}
+
+func (s *statementErrors) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	started, _ := ctx.Value(statementKey{}).(statementStart)
+	took := time.Since(started.start).Round(time.Millisecond)
+	statement := strings.Join(strings.Fields(started.sql), " ")
+	s.statements.Add(1)
+	s.spent.Add(int64(took))
+	switch {
+	case data.Err != nil:
+		s.add(fmt.Sprintf("%s (after %s): %s", statement, took, describe(data.Err)))
+	case took >= slowStatement:
+		s.add(fmt.Sprintf("%s: slow, %s", statement, took))
+	}
+}
+
+func (s *statementErrors) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
+	return context.WithValue(ctx, statementKey{}, statementStart{"connect", time.Now()})
+}
+
+func (s *statementErrors) TraceConnectEnd(ctx context.Context, data pgx.TraceConnectEndData) {
+	started, _ := ctx.Value(statementKey{}).(statementStart)
+	took := time.Since(started.start).Round(time.Millisecond)
+	if data.Err != nil {
+		s.add(fmt.Sprintf("connect (after %s): %s", took, describe(data.Err)))
+		return
+	}
+	s.connects.Add(1)
+	if took >= slowStatement {
+		s.add(fmt.Sprintf("connect: slow, %s", took))
+	}
+}
+
+func (s *statementErrors) add(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.text = append(s.text, time.Now().Format("15:04:05.000")+" "+line)
+	if len(s.text) > 20 {
+		s.text = s.text[len(s.text)-20:]
+	}
+}
+
+func (s *statementErrors) all() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := max(s.statements.Load(), 1)
+	opened := fmt.Sprintf("(%d connections opened, %d statements, mean %s)", s.connects.Load(), s.statements.Load(),
+		(time.Duration(s.spent.Load()) / time.Duration(n)).Round(time.Millisecond))
+	if len(s.text) == 0 {
+		return "none " + opened
+	}
+	return opened + "\n\t" + strings.Join(s.text, "\n\t")
+}
+
+// describe gives the error with its SQLSTATE, when PostgreSQL gave one.
+func describe(err error) string {
+	var coded interface{ SQLState() string }
+	if errors.As(err, &coded) {
+		return fmt.Sprintf("SQLSTATE %s: %v", coded.SQLState(), err)
+	}
+	return err.Error()
 }
 
 // tn returns the tenant of the ID, as the tenant runtime builds it from a column that a statement read.
@@ -216,6 +315,20 @@ func (e *env) row(id uuid.UUID) row {
 		}
 	})
 	return r
+}
+
+// queueRows gives the state, lease and counts of each message, for the failure of a wait.
+func (e *env) queueRows() string {
+	e.t.Helper()
+	var text string
+	e.relay(func(tx *sql.Tx) {
+		if err := tx.QueryRowContext(e.ctx, `SELECT coalesce(string_agg(format('%s %s %s code=%s attempts=%s lookups=%s lease_until=%s (now %s) available_at=%s',
+			m.destination, m.id, m.state, m.failure_code, m.attempts, m.lookups, m.lease_until, clock_timestamp(), m.available_at), '; ' ORDER BY m.sequence), 'empty')
+			FROM stego_outbox.messages m`).Scan(&text); err != nil {
+			text = "unread: " + err.Error()
+		}
+	})
+	return text
 }
 
 // queueText gives every column of every message as text, to look for a value that must not be stored.
@@ -311,6 +424,11 @@ func (e *env) newWorker(targets partners.Targets, retry time.Duration) (*outbox.
 	config.PollInterval, config.RetryMin, config.RetryMax, config.MaxAttempts = 20*time.Millisecond, retry, retry, 3
 	config.AttemptTimeout, config.LookupBound = attemptTimeout, 2
 	config.Logger = sdklog.NewLoggerProvider(sdklog.WithProcessor(e.logs))
+	// The pool keeps idle the Concurrency + 2 connections that NewWorker asks of it (a slot each, the claims and the
+	// purge timer), as the pool of a service keeps idle connections. With database/sql's default of two, each poll of
+	// the slots closed connections and opened new ones, each a backend and a SCRAM exchange, which on a busy machine
+	// took seconds and ran claims past the operation timeout of the queue (DatabaseFailures).
+	e.worker.SetMaxIdleConns(config.Concurrency + 2)
 	return NewWorker(queue, config, Ports{Partners: targets})
 }
 
@@ -333,10 +451,37 @@ func (e *env) run(targets partners.Targets, retry, limit time.Duration, done fun
 	if err := <-ended; err != nil && !errors.Is(err, context.Canceled) {
 		e.t.Fatalf("the worker ended with %v", err)
 	}
+	e.settled()
 	if !held {
-		e.t.Fatalf("the worker did not reach the expected state in %s: stats %+v", limit, w.Stats())
+		e.t.Fatalf("the worker did not reach the expected state in %s: stats %+v; the queue: %s; failed or slow statements of the worker: %s",
+			limit, w.Stats(), e.queueRows(), e.errs.all())
 	}
 	return w
+}
+
+// settled waits until the database runs no statement of the stopped worker. The cancellation of the worker ends its
+// statements on the client at once, and the driver closes their connections, but on a busy machine the backend of
+// such a connection can run its claim later: one leased, more than a second after the cancellation, the message that
+// the next case had staged, so the worker of that case could not claim it within its wait (the leases of a claim
+// whose result the worker never read expire after the lease, ST-SUP-RP01-LC04). The next case stages its message only
+// when the worker role has no backend beyond the open connections of its pool, which hold no statement.
+func (e *env) settled() {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var backends, active int
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT count(*), count(*) FILTER (WHERE state <> 'idle')
+			FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND usename = $2`, e.name, e.workerRole).Scan(&backends, &active); err != nil {
+			e.t.Fatal(err)
+		}
+		if active == 0 && backends <= e.worker.Stats().OpenConnections {
+			return
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("the stopped worker still has %d backends, %d of them running, after 30s", backends, active)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // targets merges the targets of fake partners.
