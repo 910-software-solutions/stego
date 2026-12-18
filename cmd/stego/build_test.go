@@ -19,14 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/mod/sumdb/dirhash"
-
 	"github.com/910-software-solutions/stego/internal/appbuild"
 	"github.com/910-software-solutions/stego/internal/appbuild/proxytest"
 	"github.com/910-software-solutions/stego/internal/compiler"
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/registry"
+	"golang.org/x/mod/sumdb/dirhash"
 )
 
 // These tests run stego build and its subcommands, in process or through the
@@ -520,18 +519,19 @@ func TestAnArchetypePinsOneGoSDK(t *testing.T) {
 	})
 }
 
-func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
-	t.Parallel()
+// TestBuildDownloadTakesTheRuntimePinFromACheckoutIntoACleanCache runs stego build download and stego build in
+// process with the GOMODCACHE of the developer set to an empty folder (t.Setenv), so it does not run in parallel: a go
+// command of a subprocess can be given only the checked module cache of localtest (ST-STD-LOCAL-R03), which holds the
+// runtime pin, and the test must show that nothing comes from the developer's cache.
+func TestBuildDownloadTakesTheRuntimePinFromACheckoutIntoACleanCache(t *testing.T) {
 	t.Run("ST-BLD-UC02-R05-T10 A user project with no runtime folder takes the pin from --runtime-folder into a clean module cache and builds", func(t *testing.T) {
 		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
 		folder, sum, modSum := runtimeCheckout(t, files, pinned)
 		source, revision := generatedSourceIn(t, t.TempDir(), pinned, sum, registry.RuntimeModule+"/money", "",
 			registry.RuntimeModule+" "+pinned+" "+sum+"\n"+registry.RuntimeModule+" "+pinned+"/go.mod "+modSum+"\n"+goSum)
-		// The module cache of the developer is empty, so nothing can come from it. The download runs each go command
-		// with its own fixed environment (appbuild environment), which reads no GOMODCACHE of the caller; the build
-		// below runs through the binary with the empty cache as its GOMODCACHE, as the caller's setting.
-		developerCache := "GOMODCACHE=" + t.TempDir()
+		// The module cache of the developer is empty, so nothing can come from it.
+		t.Setenv("GOMODCACHE", t.TempDir())
 		output := filepath.Join(t.TempDir(), "cache")
 		_, err := standInBuild(t, servers, "download", "--source", source, "--revision", revision, "--target", "out/internal/api/tiny",
 			"--go", pinnedGo(t), "--output", output, "--runtime-folder", folder)
@@ -558,7 +558,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 				return nil
 			})
 		})
-		err = stegoBuild(t, []string{developerCache}, buildArgs(source, revision, pinnedGo(t), filepath.Join(root, "work"), filepath.Join(root, "result"), output)...)
+		_, err = capture(t, runBuild, buildArgs(source, revision, pinnedGo(t), filepath.Join(root, "work"), filepath.Join(root, "result"), output)...)
 		if err != nil {
 			t.Fatalf("the user project does not build from the cache: %v", err)
 		}
@@ -582,6 +582,10 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 			t.Fatalf("the build record does not name %s as the source of the runtime pin: %v", appbuild.RuntimeCheckoutSource, built.Modules)
 		}
 	})
+}
+
+func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC02-R05-T11 A --runtime-folder whose module sum is not the pin is refused although go.sum agrees, and leaves nothing", func(t *testing.T) {
 		servers := runtimeStandIns(t)
 		files, pinned, goSum := realRuntime(t)
@@ -1586,4 +1590,49 @@ func TestBuildDownloadFromTheRealProxy(t *testing.T) {
 			t.Fatalf("the record names the proxy %q, want %s", record.DependencyProxy, appbuild.ProxySource)
 		}
 	})
+}
+
+// standInMu lets one test at a time point the downloads of this process at its local module proxy and sum database
+// (appbuild.UseTestModuleSources), which are global to the process: a second holder is refused. A test that runs in
+// parallel starts its servers (moduleStandIns) without the lock, and holds it only for the in-process step that must
+// take them (withStandIns), such as a stego build download; its offline builds run through the stego binary, which
+// takes no stand-in, so they run while another test downloads.
+var standInMu sync.Mutex
+
+// moduleStandIns starts the local module proxy and sum database of proxytest with the modules mods, module@version, as
+// localModuleSources does, and does not point the downloads of the process at them: withStandIns does, for one step.
+func moduleStandIns(t *testing.T, mods ...string) *proxytest.Servers {
+	t.Helper()
+	return proxytest.Start(t, pinnedGo(t), checkedModules(t), mods...)
+}
+
+// runtimeStandIns starts the local stand-ins with each module that the go.sum of registry/runtime names, as
+// runtimeModuleSources does, for withStandIns.
+func runtimeStandIns(t *testing.T) *proxytest.Servers {
+	t.Helper()
+	return moduleStandIns(t, proxytest.ModulesOf(t, filepath.Join("..", "..", "registry", "runtime", "go.sum"))...)
+}
+
+// withStandIns runs step while the downloads and builds of this process take the servers in place of
+// proxy.golang.org and sum.golang.org, and no other test of the binary holds them.
+func withStandIns(t *testing.T, servers *proxytest.Servers, step func()) {
+	t.Helper()
+	standInMu.Lock()
+	defer standInMu.Unlock()
+	restore, err := appbuild.UseTestModuleSources(servers.ProxyURL, servers.SumDBKey, servers.SumDBURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	step()
+}
+
+// standInBuild runs stego build in process with the arguments, as capture does, while the downloads take the servers
+// (withStandIns), and gives what it printed and its error.
+func standInBuild(t *testing.T, servers *proxytest.Servers, args ...string) (string, error) {
+	t.Helper()
+	var printed string
+	var err error
+	withStandIns(t, servers, func() { printed, err = capture(t, runBuild, args...) })
+	return printed, err
 }

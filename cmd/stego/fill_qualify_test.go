@@ -164,7 +164,7 @@ func testFillKeys(t *testing.T) *fillKeys {
 			// Go telemetry is off in the home, so the go commands that the tests run as this holder write no counters
 			// into it (GOTELEMETRY is a setting of the home, not of the environment: go telemetry off writes it).
 			off := exec.Command(pinnedGo(t), "telemetry", "off")
-			off.Env = append(os.Environ(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+			off.Env = localtest.GoEnv("HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
 			if out, err := off.CombinedOutput(); err != nil {
 				return "", fmt.Errorf("go telemetry off: %v\n%s", err, out)
 			}
