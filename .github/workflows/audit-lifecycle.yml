@@ -1,0 +1,44 @@
+name: STEGO lifecycle audit
+on:
+  push:
+    branches: [audit/lifecycle-0653403]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 0653403a41be1ee81ffa075cad365af3d02f5eff
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: |
+          set -euo pipefail
+          nproc
+          python3 - <<'PY'
+          import pathlib,json,os
+          p=pathlib.Path('internal/compiler/lifecycle_test.go').resolve()
+          d=pathlib.Path(os.environ['RUNNER_TEMP'])
+          s=p.read_text()
+          i=s.index('command := exec.Command("go", "test"')
+          j=s.index('if os.Getenv("STEGO_CROSS_COMPILE")',i)
+          import re
+          b=s[i:j].replace('"-skip", "^TestStartStageLines$"', '"-count=1", "-v"').replace('if output, err := command.CombinedOutput(); err != nil {','output, err := command.CombinedOutput()\n if err != nil {')
+          b,n=re.subn(r'command := exec.Command\("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run".*?output, err := command.CombinedOutput\(\)', '',b,flags=re.S)
+          assert n==4
+          (d/'new.go').write_text(s[:i]+b+s[j:])
+          (d/'ov.json').write_text(json.dumps({'Replace':{str(p):str(d/'new.go')}}))
+          PY
+          for variant in warm base shared shared2 base2; do
+            args=()
+            if [[ "$variant" == shared* ]]; then args+=("-overlay=$RUNNER_TEMP/ov.json"); fi
+            /usr/bin/time -f "$variant %e %U %S %M" go test -json -race -count=1 -mod=readonly "${args[@]}" -run '^TestGeneratedHTTPLifecycle$' ./internal/compiler > "$RUNNER_TEMP/$variant.log" || { tail -20 "$RUNNER_TEMP/$variant.log"; exit 1; }
+            jq -r 'select(.Test and (.Action=="pass" or .Action=="skip"))|[.Test,.Action]|@tsv' "$RUNNER_TEMP/$variant.log" | sort > "$RUNNER_TEMP/$variant.tsv"
+            cat "$RUNNER_TEMP/$variant.tsv"
+            diff "$RUNNER_TEMP/warm.tsv" "$RUNNER_TEMP/$variant.tsv"
+          done
