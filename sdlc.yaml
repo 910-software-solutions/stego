@@ -101,141 +101,6 @@ setup: |
   npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
   python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
-  if [ "${SDLC_RUNNER:-}" = 1 ]; then
-    cat > ../sample-cpu.py <<'PYTHON'
-  """Measure CPU work by category inside one isolated check during this benchmark.
-  Only emit numeric counts, a fixed set of labels, and truncated digests of Go build action IDs.
-  """
-  import collections, os, signal, sys, time, hashlib
-  from pathlib import Path
-  root=int(sys.argv[1])
-  me=os.getpid()
-  ticks=os.sysconf('SC_CLK_TCK')
-  start=last=time.monotonic()
-  done=False
-  def stop(*_):
-      global done
-      done=True
-  signal.signal(signal.SIGTERM,stop)
-  ds=collections.defaultdict(lambda: collections.Counter())
-  counts=collections.Counter()
-  actions=collections.Counter()
-  tally=collections.Counter()
-  previous={}
-  commands={'go','stego','compile','link','vet','MainThread','node','postgres','npm','as','gcc','buf','git','pg_ctl','python3','govulncheck','ssh-keygen','docker','gpg'}
-  gosub={'test','build','install','run','list','env','vet','tool','version'}
-  modsub={'download','verify','tidy','graph','edit'}
-  stegosub={'test','apply','build','plan','deps','fill','registry','validate','init'}
-  def getval(cmd,key):
-      if key in cmd:
-          i=cmd.index(key)
-          if len(cmd)>i+1:return cmd[i+1]
-      return b''
-  def category(p,proc,parent):
-      role='root' if p.name==str(root) else 'other'
-      action=''
-      flag=''
-      group=parent
-      if proc.endswith('.test'):
-          role='test-binary'
-      if proc in commands:
-          role=proc
-      if proc in {'compile','link','go','stego'}:
-          cmd=(p/'cmdline').read_bytes().split(b'\0')
-          if proc=='compile' or proc=='link':
-              action=getval(cmd,b'-buildid').split(b'/')[0]
-              if action:
-                  action=hashlib.sha256(action).hexdigest()[:18]
-              path=getval(cmd,b'-p')
-              mode='-race' if b'-race' in cmd else ''
-              if getval(cmd,b'-trimpath').count(b'=>')>1: mode+='-trim'
-              origin='other'
-              if path.startswith(b'example.') or path.startswith(b'example/'): origin='gen'
-              elif path.startswith(b'github.com/910-software-solutions/stego/'): origin='repo'
-              elif b'.' in path.split(b'/')[0]:origin='ext'
-              elif path:origin='std'
-              role=proc+'/'+origin+mode
-          elif proc=='go':
-              clean=[b.decode('utf8','replace') for b in cmd[1:5]]
-              if clean[:1]==['mod'] and len(clean)>1 and clean[1] in modsub:
-                  role='go/mod-'+clean[1]
-              elif clean and clean[0] in gosub:role='go/'+clean[0]
-              if group in ('other','test-binary','root',''):
-                  group=role
-          elif proc=='stego' and len(cmd)>1 and cmd[1].decode('utf8','replace') in stegosub:
-              role='stego/'+cmd[1].decode()
-              group=role
-      if role=='test-binary':group='test-binary'
-      counts[role]+=1
-      return role,group,action
-  def sample():
-      current={}
-      stack=[(root,'root')]
-      seen={me}
-      while stack:
-          pid,parent=stack.pop()
-          if pid in seen:continue
-          seen.add(pid)
-          p=Path('/proc')/str(pid)
-          try:
-              s=(p/'stat').read_text()
-              proc=s[s.index('(')+1:s.rindex(')')]
-              f=s.rsplit(')',1)[1].split()
-              ident=(pid,f[19],proc)
-              cpu=int(f[11])+int(f[12])
-              descendants=int(f[13])+int(f[14])
-              if ident in previous:cat,prev,oldk=previous[ident]
-              else:cat,prev,oldk=category(p,proc,parent),0,0
-              role,group,action=cat
-              current[ident]=(cat,cpu,descendants)
-              incr=max(0,cpu-prev)
-              tally[role]+=incr
-              if action:actions[(action,role)]+=incr
-              ds[group][role]+=incr
-              for task in (p/'task').iterdir():
-                  try:
-                      for child in (task/'children').read_text().split():stack.append((int(child),group))
-                  except OSError:pass
-          except (OSError,ValueError,IndexError):pass
-      return current
-  def summary(what,data):
-      print(what,round(time.monotonic()-start,1),' '.join(f'{k}={v/ticks:.2f}' for k,v in data.most_common() if v>=2),flush=True)
-  while not done and os.getppid()==root:
-      previous=sample()
-      now=time.monotonic()
-      if now-last>=90:
-          summary('cpu_sample',tally)
-          last=now
-      time.sleep(.09)
-  summary('cpu_summary',tally)
-  for k,data in sorted(ds.items()):
-      if k and sum(data.values())>ticks:summary('cpu_group_'+k,data)
-  print("cpu_counts"," ".join(f"{k}={v}" for k,v in counts.most_common() if v>0),flush=True)
-  vals=[f"{k}/{role}={v}" for (k,role),v in actions.most_common() if v>=10]
-  for i in range(0,len(vals),24):print("cpu_acts",*vals[i:i+24],flush=True)
-  PYTHON
-    cat > ../measure.sh <<'SHELL'
-  python3 -B ../sample-cpu.py "$$" &
-  sampler=$!
-  trap 'kill -TERM "$sampler" 2>/dev/null || true; wait "$sampler" || true' EXIT
-  go() {
-    if [ "$1" != test ]; then
-      command go "$@"
-      return
-    fi
-    records="$(mktemp)"
-    if command go "$@" >"$records" 2>&1; then
-      awk '/^--- (PASS|SKIP|FAIL):/ || /^ok[[:space:]]/ || /^FAIL/ {print}' "$records"
-    else
-      failure=$?
-      cat "$records"
-      rm -f "$records"
-      return "$failure"
-    fi
-    rm -f "$records"
-  }
-  SHELL
-  fi
   sh ci/install-buf.sh ../buf
   if [ -n "$preparing" ]; then
     wait "$preparing"
@@ -258,13 +123,13 @@ checks:
     timeout: 2m
   - id: build
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; go build -mod=readonly ./...
+      go build -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go build -C "$module" -mod=readonly ./...; done
     env: &go-build {GOWORK: 'off', GOMAXPROCS: '4', GOGC: '300', GOMEMLIMIT: '1024MiB'}
     timeout: 15m
   - id: vet
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; go vet -mod=readonly ./...
+      go vet -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go vet -C "$module" -mod=readonly ./...; done
     env: *go-build
     timeout: 20m
@@ -324,56 +189,49 @@ checks:
   # compiler, generators and rest parts keep -race on each push to main. registry/runtime,
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-build
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -run '^Test(Build|Dependencies)' -skip '^TestBuildRecordThroughTheCommand$' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Build|Dependencies)' -skip '^TestBuildRecordThroughTheCommand$' ./cmd/stego
     env: &go-test {GOWORK: 'off', GOMAXPROCS: '3', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-artifacts
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -run '^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)' ./cmd/stego
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-scaffold
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -run '^TestSchemaEvolution' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^TestSchemaEvolution' ./cmd/stego
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-apply
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-qualification
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -run '^Test(Capability|Fill)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Capability|Fill)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-projects
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -run '^Test(Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)' ./cmd/stego
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-commands
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -v -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^TestSchemaEvolution|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)|^Test(Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^TestSchemaEvolution|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)|^Test(Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)' ./cmd/stego
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -382,32 +240,28 @@ checks:
   # Use the compiler-runtime selection of proof-run. Its three parallel
   # tests can share the compiler binary. Each builds a separate service.
   - id: go-test-compiler-wiring
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-compiler
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-generators
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m ./internal/generator/browserbackend ./internal/generator/keycloakprovider ./internal/generator/kubernetesclient
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m ./internal/generator/browserbackend ./internal/generator/keycloakprovider ./internal/generator/kubernetesclient
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-generators-b
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/oidcauth
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/oidcauth
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -418,13 +272,13 @@ checks:
   # The last check takes all other packages, including any new package outside the groups.
   - id: go-test-rest-generators
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; prefix=github.com/910-software-solutions/stego
+      prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
         -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[a-k]")"
       test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m $packages
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -432,13 +286,13 @@ checks:
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-generators-l-p
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; prefix=github.com/910-software-solutions/stego
+      prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
         -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[l-p]")"
       test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m $packages
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -446,13 +300,13 @@ checks:
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-generators-q-z
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; prefix=github.com/910-software-solutions/stego
+      prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
         -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[q-z]")"
       test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m $packages
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -460,7 +314,7 @@ checks:
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-core
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; prefix=github.com/910-software-solutions/stego
+      prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
@@ -468,7 +322,7 @@ checks:
         | grep -v -E "^$prefix/internal/generator/[l-p]" \
         | grep -v -E "^$prefix/internal/generator/[q-z]")"
       test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -v -mod=readonly -timeout=20m $packages
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -479,8 +333,7 @@ checks:
   # channel outside its tests), and its slowest tests, the local-pattern proofs, scan the repository's text, where the
   # race detector made them about ten times slower. cmd/assure keeps -race.
   - id: go-test-assure-local
-    run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -v -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
     env: *go-test
     needs: [postgres]
     timeout: 25m
@@ -488,8 +341,8 @@ checks:
     runs_in_reason: the tests run lathe check --json, and lathe's DuckDB binary stops with Illegal instruction on the gateway's CPU
   - id: go-test-assure
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -v -mod=readonly -timeout=20m -skip '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C cmd/assure -race -count=1 -v -mod=readonly -timeout=11m ./...
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -skip '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C cmd/assure -race -count=1 -mod=readonly -timeout=11m ./...
     env: *go-test
     needs: [postgres]
     timeout: 35m
@@ -522,9 +375,9 @@ checks:
   # server to postgres-provisioning.
   - id: go-test-runtime-command
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 1
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -v -mod=readonly -timeout=11m $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB'}
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
@@ -533,9 +386,9 @@ checks:
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime-a
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 3
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -v -mod=readonly -timeout=11m $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: *go-build
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
@@ -544,9 +397,9 @@ checks:
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
       test -n "$packages"
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -v -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages
     env: *go-build
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
@@ -558,7 +411,7 @@ checks:
   # the base: SDLC_BASE when the checker gives it, else origin/main, else a local main.
   - id: examples
     run: |
-      if [ "${SDLC_RUNNER:-}" = 1 ]; then . ../measure.sh; fi; go build -mod=readonly -trimpath -buildvcs=true -o ../stego-bin ./cmd/stego
+      go build -mod=readonly -trimpath -buildvcs=true -o ../stego-bin ./cmd/stego
       base="${SDLC_BASE:-}"
       if [ -z "$base" ]; then
         base="$(git rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' || git rev-parse --verify 'refs/heads/main^{commit}')"
