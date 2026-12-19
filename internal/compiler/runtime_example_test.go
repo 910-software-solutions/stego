@@ -45,15 +45,13 @@ func TestRuntimeExample(t *testing.T) {
 	p.write("out/examplecheck/example_test.go", string(check))
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	// The build of the service runs beside its vet: both only read the tidied module.
+	// Build before vet so both commands can use the same compiled packages.
+	// The independent services still build in parallel.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-o", binary, "./out") })
-	p.goCommand("vet", "./out/...")
-	if err := built(); err != nil {
-		t.Fatal(err)
-	}
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	p.goCommand("vet", "-trimpath", "./out/...")
 	endpoint, key := startWiringSpiceDB(t)
-	cmd := exec.Command(wiringPinnedGo(), "test", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
+	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
 	cmd.Dir = p.dir
 	cmd.Env = localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_EXAMPLE_BINARY="+binary)
 	// The inner run and each process it starts are in a process group of their own, which the cleanup stops.

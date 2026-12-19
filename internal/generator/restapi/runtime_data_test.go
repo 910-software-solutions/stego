@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +42,17 @@ func TestMain(m *testing.M) {
 	if os.Getenv(legacyMuxMarker) == "1" && slices.Contains(os.Args[1:], legacyMuxRun) {
 		os.Exit(localtest.Main(m))
 	}
-	os.Exit(localtest.MainModules(m))
+	code := localtest.MainModules(m)
+	for _, dir := range []string{validationChecks.dir, answerChecks.dir} {
+		if dir == "" {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
 }
 
 //go:embed testdata/crud_test.go
@@ -429,7 +438,12 @@ func (p *crudProject) mustGo(args ...string) string {
 // module that requires the runtime library from this repository's registry/runtime folder.
 func newCrudProject(t *testing.T, ctx gen.Context, files map[string][]byte) *crudProject {
 	t.Helper()
-	p := &crudProject{t: t, dir: t.TempDir()}
+	return writeCrudProject(t, t.TempDir(), ctx, files)
+}
+
+func writeCrudProject(t *testing.T, dir string, ctx gen.Context, files map[string][]byte) *crudProject {
+	t.Helper()
+	p := &crudProject{t: t, dir: dir}
 	for name, data := range files {
 		p.write("out/"+name, data)
 	}
@@ -471,7 +485,7 @@ func (run *crudRun) passed(t *testing.T, p *crudProject, endpoint, key, id strin
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 	run.once.Do(func() {
 		run.output, run.err = p.goCommand([]string{postgres, "STEGO_TEST_SPICEDB=" + endpoint, "STEGO_TEST_SPICEDB_KEY=" + key, "STEGO_TEST_CLI=" + run.cli},
-			"test", "-count=1", "-timeout=300s", "-v", "-run", "^TestCrud$", "./check")
+			"test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestCrud$", "./check")
 	})
 	if !ownPass(run.output, "TestCrud", id) {
 		t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", id, run.err, run.output)
@@ -615,7 +629,7 @@ func TestCrudService(t *testing.T) {
 	})
 	p := newCrudProject(t, ctx, files)
 	cli := p.addCLI()
-	p.mustGo("vet", "./...")
+	p.mustGo("vet", "-trimpath", "./...")
 	endpoint, key := startCrudSpiceDB(t)
 	run := &crudRun{cli: cli}
 	for _, id := range crudCheckIDs {
@@ -672,7 +686,7 @@ func (p *crudProject) addCLI() string {
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(p.t, p.dir)
 	program := filepath.Join(p.dir, "bin", "crud-cli")
-	p.mustGo("build", "-o", program, "./out/cli/cmd")
+	p.mustGo("build", "-trimpath", "-ldflags=-w", "-o", program, "./out/cli/cmd")
 	return program
 }
 
@@ -1209,60 +1223,113 @@ func TestKeyFirst(t *testing.T) {
 }
 `
 
+// Each service has its own compiled tests. Start each test in a separate
+// process so that a change to the OpenAPI document stays in that test.
+type apiChecks struct {
+	once        sync.Once
+	dir, binary string
+}
+
+var validationChecks, answerChecks apiChecks
+
+func (a *apiChecks) run(t *testing.T, name string, prepare func(string) *crudProject) {
+	t.Helper()
+	a.once.Do(func() {
+		var err error
+		a.dir, err = os.MkdirTemp("", "stego-api-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := prepare(a.dir)
+		binary := filepath.Join(a.dir, "api.test")
+		p.mustGo("test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, "./out/api")
+		a.binary = binary
+	})
+	if a.binary == "" {
+		t.Fatalf("the API tests for %s did not build", name)
+	}
+	cmd := exec.Command(a.binary, "-test.count=1", "-test.timeout=10m", "-test.v", "-test.run=^"+regexp.QuoteMeta(name)+"$")
+	cmd.Dir = filepath.Join(a.dir, "out", "api")
+	cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod")
+	output, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(output, []byte("\n--- PASS: "+name+" (")) {
+		t.Fatalf("the API test %s did not pass (%v)\n%s", name, err, output)
+	}
+}
+
+func checkValidation(t *testing.T, name string) {
+	t.Helper()
+	validationChecks.run(t, name, func(dir string) *crudProject {
+		ctx := crudContext()
+		ctx.Conventions.RequestValidation = "openapi-schema"
+		p := writeCrudProject(t, dir, ctx, crudFiles(t, ctx))
+		for file, source := range map[string]string{
+			"key_first":   strings.NewReplacer("KEY_BASE", ctx.ErrorTypeBase, "KEY_REQUIRED", "true").Replace(keyFirstCheck),
+			"every_field": everyFieldCheck, "required_member": requiredMemberCheck,
+			"unknown_member": unknownMemberCheck, "null_member": nullMemberCheck,
+			"broken_document": brokenDocumentCheck, "cap": validationCapCheck,
+			"marked": markedValueCheck, "bound": integerBoundCheck,
+			"limit": bodyLimitCheck, "token_limit": tokenLimitCheck,
+		} {
+			p.write("out/api/"+file+"_test.go", []byte(strings.ReplaceAll(source, "\\x60", "`")))
+		}
+		return p
+	})
+}
+
+// Each answer test inspects the generated handlers before it runs. Check
+// that the files of those handlers match the ones in the compiled program.
+var answerSources map[string][]byte
+
+func checkAnswer(t *testing.T, files map[string][]byte, name string) {
+	t.Helper()
+	answerChecks.run(t, name, func(dir string) *crudProject {
+		p := writeCrudProject(t, dir, crudContext(), files)
+		p.write("out/api/wait_failure_test.go", []byte(waitFailureCheck))
+		p.write("out/api/caller_gone_test.go", []byte(callerGoneCheck))
+		p.write("out/api/unavailable_test.go", []byte(unavailableCheck))
+		answerSources = files
+		return p
+	})
+	if !maps.EqualFunc(files, answerSources, bytes.Equal) {
+		t.Fatal("the generated files differ from those used for the answer tests")
+	}
+}
+
 // TestValidationKeyFirst runs keyFirstCheck on the generated service of crudContext, with the idempotency component and
 // Required on create and patch, and with no idempotency component, whose key types sit under the problem base too.
 func TestValidationKeyFirst(t *testing.T) {
 	t.Run("ST-SUP-RC30-OC02-T04 A create or a patch with a malformed Idempotency-Key gets idempotency-key-invalid under the problem base before the check of its body, with or without the idempotency component", func(t *testing.T) {
-		for _, component := range []bool{true, false} {
-			ctx := crudContext()
-			ctx.Conventions.RequestValidation = "openapi-schema"
-			if !component {
-				ctx.Idempotency = nil
-				delete(ctx.PeerNamespaces, "idempotency")
-			}
-			p := newCrudProject(t, ctx, crudFiles(t, ctx))
-			check := strings.ReplaceAll(strings.ReplaceAll(keyFirstCheck, "KEY_BASE", ctx.ErrorTypeBase), "KEY_REQUIRED", strconv.FormatBool(component))
-			p.write("out/api/key_first_test.go", []byte(strings.ReplaceAll(check, "\\x60", "`")))
-			if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestKeyFirst$", "./out/api"); err != nil {
-				t.Fatalf("with the idempotency component %v, the check of the key before the body failed: %v\n%s", component, err, output)
-			}
+		checkValidation(t, "TestKeyFirst")
+		ctx := crudContext()
+		ctx.Conventions.RequestValidation = "openapi-schema"
+		ctx.Idempotency = nil
+		delete(ctx.PeerNamespaces, "idempotency")
+		p := newCrudProject(t, ctx, crudFiles(t, ctx))
+		check := strings.NewReplacer("KEY_BASE", ctx.ErrorTypeBase, "KEY_REQUIRED", "false", "\\x60", "`").Replace(keyFirstCheck)
+		p.write("out/api/key_first_test.go", []byte(check))
+		output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-v", "-run", "^TestKeyFirst$", "./out/api")
+		if err != nil || !strings.Contains(output, "\n--- PASS: TestKeyFirst (") {
+			t.Fatalf("the key check without idempotency did not pass (%v)\n%s", err, output)
 		}
 	})
 }
 
 func TestValidationEveryField(t *testing.T) {
-	ctx := crudContext()
-	ctx.Conventions.RequestValidation = "openapi-schema"
-	p := newCrudProject(t, ctx, crudFiles(t, ctx))
-	p.write("out/api/every_field_test.go", []byte(strings.ReplaceAll(everyFieldCheck, "\\x60", "`")))
-	p.write("out/api/required_member_test.go", []byte(strings.ReplaceAll(requiredMemberCheck, "\\x60", "`")))
-	p.write("out/api/unknown_member_test.go", []byte(strings.ReplaceAll(unknownMemberCheck, "\\x60", "`")))
-	p.write("out/api/null_member_test.go", []byte(strings.ReplaceAll(nullMemberCheck, "\\x60", "`")))
-	p.write("out/api/broken_document_test.go", []byte(brokenDocumentCheck))
 	t.Run("ST-SUP-RC20-OC05-T04 A body with two bad members gets a validation problem with one entry for each", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestEveryField$", "./out/api"); err != nil {
-			t.Fatalf("the check of every field failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestEveryField")
 	})
 	t.Run("ST-SUP-RC20-OC05-T07 A create or a PUT that leaves out a required member gets a validation problem that names it", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestRequiredMember$", "./out/api"); err != nil {
-			t.Fatalf("the check of a missing required member failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestRequiredMember")
 	})
 	t.Run("ST-SUP-RC20-OC15-T08 The request check of a patch passes null of an optional member, answers 422 for null of a required one before the schema check, and keeps 400 for null of kind and of a create member", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestNullMember$", "./out/api"); err != nil {
-			t.Fatalf("the check of a null member failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestNullMember")
 	})
 	t.Run("ST-SUP-RC20-OC21-T09 The middleware of a document that does not load, validate or route panics when main wraps the handler, each time, with the text of the load", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestBrokenDocument$", "./out/api"); err != nil {
-			t.Fatalf("the check of a broken document failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestBrokenDocument")
 	})
 	t.Run("ST-SUP-RC20-OC55-T06 The request check names an unknown member of a create, an update, an upsert and a patch in the field of its entry", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestUnknownMember$", "./out/api"); err != nil {
-			t.Fatalf("the check of an unknown member failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestUnknownMember")
 	})
 }
 
@@ -1429,27 +1496,15 @@ func TestIntegerBound(t *testing.T) {
 `
 
 func TestValidationBounds(t *testing.T) {
-	ctx := crudContext()
-	ctx.Conventions.RequestValidation = "openapi-schema"
-	p := newCrudProject(t, ctx, crudFiles(t, ctx))
-	p.write("out/api/cap_test.go", []byte(validationCapCheck))
-	p.write("out/api/marked_test.go", []byte(markedValueCheck))
-	p.write("out/api/bound_test.go", []byte(integerBoundCheck))
 	t.Run("ST-SUP-RC20-OC05-T08 The entry of a min or a max of an integer field gives the bound as an integer", func(t *testing.T) {
 		// Walkthrough 28, MSG-MAX: the 400 above the int32 range said number must be at most 2.147483647e+09.
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestIntegerBound$", "./out/api"); err != nil {
-			t.Fatalf("the check of the integer bounds failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestIntegerBound")
 	})
 	t.Run("ST-SUP-RC20-OC05-T05 A validation problem lists at most 50 failed members and one entry that counts the rest", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestValidationCap$", "./out/api"); err != nil {
-			t.Fatalf("the check of the cap failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestValidationCap")
 	})
 	t.Run("ST-SUP-RC20-OC05-T06 No validation entry quotes a value of the request", func(t *testing.T) {
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestNoMarkedValue$", "./out/api"); err != nil {
-			t.Fatalf("the check of the marked values failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestNoMarkedValue")
 	})
 }
 
@@ -1461,24 +1516,13 @@ func TestValidationBodyLimit(t *testing.T) {
 		if !strings.Contains(string(files["api/validation.go"]), "http.MaxBytesReader(w, r.Body, MaxRequestBody)") {
 			t.Fatalf("the middleware does not bound the body:\n%s", files["api/validation.go"])
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/limit_test.go", []byte(bodyLimitCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestBodyLimit$", "./out/api"); err != nil {
-			t.Fatalf("the body limit check failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestBodyLimit")
 	})
 }
 
 func TestValidationTokenLimit(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC21-T05 A body with more JSON values than MaxBodyTokens is refused before the schema check builds its failures", func(t *testing.T) {
-		ctx := crudContext()
-		ctx.Conventions.RequestValidation = "openapi-schema"
-		files := crudFiles(t, ctx)
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/token_limit_test.go", []byte(tokenLimitCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestTokenLimit$", "./out/api"); err != nil {
-			t.Fatalf("the token limit check failed: %v\n%s", err, output)
-		}
+		checkValidation(t, "TestTokenLimit")
 	})
 }
 
@@ -1651,7 +1695,7 @@ func TestCORSOrigins(t *testing.T) {
 		}
 		p.write("api/cors_test.go", []byte(corsCheck))
 		p.write("go.mod", []byte("module example.com/cors\n\ngo 1.26.12\n"))
-		if output, err := p.goCommand(nil, "test", "-count=1", "./api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "./api"); err != nil {
 			t.Fatalf("the CORS check failed: %v\n%s", err, output)
 		}
 	})
@@ -1852,11 +1896,7 @@ func TestWaitFailureAnswer(t *testing.T) {
 		if checked == 0 {
 			t.Fatal("the rest-api component emits no handler file")
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/wait_failure_test.go", []byte(waitFailureCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestWaitFailure$", "./out/api"); err != nil {
-			t.Fatalf("the generated answer of a failed wait: %v\n%s", err, output)
-		}
+		checkAnswer(t, files, "TestWaitFailure")
 	})
 }
 
@@ -1957,11 +1997,7 @@ func TestCallerGoneAnswer(t *testing.T) {
 		if lists == 0 {
 			t.Fatal("the rest-api component emits no list")
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/caller_gone_test.go", []byte(callerGoneCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestCallerGone$", "./out/api"); err != nil {
-			t.Fatalf("the generated answer of a read whose caller went away: %v\n%s", err, output)
-		}
+		checkAnswer(t, files, "TestCallerGone")
 	})
 }
 
@@ -1981,10 +2017,6 @@ func TestUnavailableAnswer(t *testing.T) {
 		if helpers != 1 {
 			t.Fatalf("the rest-api component emits %d files with answerUndecided, want 1", helpers)
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/unavailable_test.go", []byte(unavailableCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestUnavailable$", "./out/api"); err != nil {
-			t.Fatalf("the generated answer of an unavailable read: %v\n%s", err, output)
-		}
+		checkAnswer(t, files, "TestUnavailable")
 	})
 }

@@ -183,7 +183,7 @@ func stegoBinary(t *testing.T) string {
 		stegoPath = filepath.Join(fixtureRoot, "bin", "stego")
 		// The test build of the module sources (stegotestmodules): its fill checks take the checked module cache of
 		// localtest and its checked go.sum lines from localtest.GoEnv, and reach no network (ST-STD-LOCAL-R03-T34).
-		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-tags", "stegotestmodules", "-o", stegoPath, "./cmd/stego")
+		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-tags", "stegotestmodules", "-ldflags=-w", "-o", stegoPath, "./cmd/stego")
 		build.Dir = snapshot
 		build.Env = localtest.GoEnv()
 		if output, err := build.CombinedOutput(); err != nil {

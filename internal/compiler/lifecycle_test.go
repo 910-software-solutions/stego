@@ -3,6 +3,7 @@ package compiler
 import (
 	"bytes"
 	_ "embed"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,41 +72,15 @@ func TestGeneratedHTTPLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, "stages_test.go"), startStagesTests, 0644); err != nil {
 		t.Fatal(err)
 	}
-	// The stage lines run in their own subtest below, so that its record holds their outcome.
-	command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-skip", "^TestStartStageLines$", "./...")
-	command.Dir = project
-	command.Env = localtest.GoEnv()
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("generated HTTP lifecycle: %v\n%s", err, output)
-	}
+	passed := generatedPasses(t, project, "")
 	t.Run("ST-GEN-INV16-T The emitted failure record never formats its cause", func(t *testing.T) {
-		// The failure tests of the generated project, run on their own so that
-		// this record's outcome is theirs.
-		command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^(TestFailureRecordDoesNotFormatCause|TestFailureOutputHasDeadline|TestFailureOutputDoesNotRetry|TestFailureTaskNamesAreData)$", "-v", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil || !strings.Contains(string(output), "--- PASS: TestFailureRecordDoesNotFormatCause") {
-			t.Fatalf("generated failure record: %v\n%s", err, output)
-		}
+		requireGeneratedPass(t, passed, "TestFailureRecordDoesNotFormatCause", "TestFailureOutputHasDeadline", "TestFailureOutputDoesNotRetry", "TestFailureTaskNamesAreData")
 	})
 	t.Run("ST-SUP-RC02-OC57-T02 The failure record names a fault class and object of the strict form and drops any other", func(t *testing.T) {
-		command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^TestFailureRecordFaultClass$", "-v", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil || !strings.Contains(string(output), "--- PASS: TestFailureRecordFaultClass/ST-SUP-RC02-OC57-T02") {
-			t.Fatalf("generated failure record: %v\n%s", err, output)
-		}
+		requireGeneratedPass(t, passed, "TestFailureRecordFaultClass/ST-SUP-RC02-OC57-T02")
 	})
 	t.Run("ST-SUP-RC02-OC57-T03 The failure record names the remedy of a classified fault, a fixed text of printable ASCII, and drops any other", func(t *testing.T) {
-		command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^TestFailureRecordRemedy$", "-v", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil || !strings.Contains(string(output), "--- PASS: TestFailureRecordRemedy/ST-SUP-RC02-OC57-T03") {
-			t.Fatalf("generated failure record: %v\n%s", err, output)
-		}
+		requireGeneratedPass(t, passed, "TestFailureRecordRemedy/ST-SUP-RC02-OC57-T03")
 	})
 	t.Run("ST-SUP-RP03-LC16-T14 The emitted main logs the duration of each stage of the start once the server listens", func(t *testing.T) {
 		main := ""
@@ -120,17 +95,11 @@ func TestGeneratedHTTPLifecycle(t *testing.T) {
 			!strings.Contains(main, "func main() {\n\tstegoMainStarted = time.Now()\n") {
 			t.Fatal("the emitted main does not mark the stages of its start and log them after the listener line")
 		}
-		command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^TestStartStageLines$", "-v", "./...")
-		command.Dir = project
-		command.Env = localtest.GoEnv()
-		output, err := command.CombinedOutput()
-		if err != nil || !strings.Contains(string(output), "--- PASS: TestStartStageLines") {
-			t.Fatalf("generated stage lines: %v\n%s", err, output)
-		}
+		requireGeneratedPass(t, passed, "TestStartStageLines")
 	})
 	if os.Getenv("STEGO_CROSS_COMPILE") == "1" {
 		for _, target := range []struct{ os, arch string }{{"windows", "amd64"}, {"darwin", "arm64"}} {
-			command := exec.Command("go", "test", "-c", "-mod=readonly", "-o", filepath.Join(t.TempDir(), "http-test"))
+			command := exec.Command("go", "test", "-c", "-mod=readonly", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "http-test"))
 			command.Dir = project
 			command.Env = localtest.GoEnv("CGO_ENABLED=0", "GOOS="+target.os, "GOARCH="+target.arch)
 			if output, err := command.CombinedOutput(); err != nil {
@@ -242,6 +211,59 @@ func TestWiringReferencesUseGoSyntax(t *testing.T) {
 		}
 		if got := replaceIdentRef(test.source, "handler", "handler2"); got != test.want {
 			t.Errorf("rename = %s, want %s", got, test.want)
+		}
+	}
+}
+
+// generatedPasses runs a fixture once per environment. Only the root package
+// can supply evidence for a record of the generated application.
+func generatedPasses(t *testing.T, project, pattern string, env ...string) map[string]bool {
+	t.Helper()
+	command := exec.Command("go", "test", "-json", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", pattern, "./...")
+	command.Dir = project
+	command.Env = localtest.GoEnv(env...)
+	output, err := command.Output()
+	if err != nil {
+		if exit, ok := err.(*exec.ExitError); ok {
+			t.Log(string(exit.Stderr))
+		}
+		t.Fatalf("generated lifecycle: %v\n%s", err, output)
+	}
+	module, err := os.ReadFile(filepath.Join(project, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(module))
+	if len(fields) < 2 || fields[0] != "module" {
+		t.Fatal("missing generated module name")
+	}
+	root := fields[1]
+	passed := map[string]bool{}
+	for _, line := range bytes.Split(bytes.TrimSpace(output), []byte("\n")) {
+		var event struct{ Package, Action, Test string }
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Package == root && event.Action == "pass" && event.Test != "" {
+			passed[event.Test] = true
+		}
+	}
+	return passed
+}
+
+func requireGeneratedPass(t *testing.T, passed map[string]bool, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		found := passed[name]
+		if strings.Contains(name, "/") {
+			for test := range passed {
+				if strings.HasPrefix(test, name+"_") && strings.Count(test, "/") == 1 {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no pass for %s", name)
 		}
 	}
 }

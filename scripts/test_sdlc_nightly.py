@@ -21,6 +21,10 @@ spec = importlib.util.spec_from_file_location("nightly", Path(__file__).with_nam
 nightly = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nightly)
 
+batch_spec = importlib.util.spec_from_file_location("batch", Path(__file__).with_name("sdlc-batch.py"))
+batch = importlib.util.module_from_spec(batch_spec)
+batch_spec.loader.exec_module(batch)
+
 ROOT = Path(__file__).resolve().parent.parent
 REPO_NAME = "910-software-solutions/stego"
 TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -285,7 +289,7 @@ class Workflow(unittest.TestCase):
             tests = race_steps["Run the cmd/stego tests with -race"]
             self.assertIn("go test -race -count=1 -mod=readonly", tests["run"])
             self.assertTrue(tests["run"].endswith(" ./cmd/stego/..."))
-            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego")["env"]
+            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego-commands")["env"]
             self.assertLessEqual(go_test_env.items(), tests["env"].items())
             issue = race_steps["Open or update the race issue"]
             self.assertEqual(issue["if"], "failure()")
@@ -293,7 +297,7 @@ class Workflow(unittest.TestCase):
             for part in ["--label race --label nightly", "gh issue comment", "--assignee latheasaurus"]:
                 self.assertIn(part, issue["run"])
             stego_checks = [c for c in settings["checks"] if str(c["id"]).startswith("go-test-stego")]
-            self.assertEqual(len(stego_checks), 6)
+            self.assertEqual(len(stego_checks), 7)
             for check in stego_checks:
                 self.assertNotIn("-race", check["run"], check["id"])
             # The compiler, generator and rest checks run without -race per change and with -race in the nightly's
@@ -301,7 +305,7 @@ class Workflow(unittest.TestCase):
             # assure and examples checks keep -race per change.
             run_env = next(s for s in jobs["check"]["steps"] if s.get("name") == "Run the setup and the check")["env"]
             self.assertEqual(run_env["STEGO_TEST_RACE"], "-race")
-            raced = {"go-test-compiler-runtime", "go-test-compiler-example", "go-test-compiler", "go-test-generators",
+            raced = {"go-test-compiler-wiring", "go-test-compiler", "go-test-generators",
                      "go-test-generators-b", "go-test-rest-generators", "go-test-generators-l-p", "go-test-generators-q-z",
                      "go-test-core"}
             for check in settings["checks"]:
@@ -310,7 +314,7 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(check["run"].count("go test ${STEGO_TEST_RACE:-} -count=1"), 1, check["id"])
                 else:
                     self.assertNotIn("STEGO_TEST_RACE", check["run"], check["id"])
-            for check_id in ["go-test-runtime-a", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
+            for check_id in ["go-test-runtime-command", "go-test-runtime-a", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
                 self.assertRegex("\n".join(c["run"] for c in settings["checks"] if c["id"] == check_id),
                                  r"go test (-C \S+ )?-race ", check_id)
             # The compiler's reproducibility proof and the vulnerability scan run in the nightly, not per change.
@@ -378,6 +382,84 @@ class WindowStart(unittest.TestCase):
                     code, out, output, _ = self.run_step(folder, since=bad)
                     self.assertEqual((code, output), (2, ""), bad)
                     self.assertIn("::error::since_sha must be a full commit sha", out)
+
+
+class GoBatchResults(unittest.TestCase):
+    def test_go_check_reports_results(self):
+        with self.subTest("ST-ASR-UC02-R13-T06 named test results come from the Go tool"):
+            def check(*events):
+                data = "".join(json.dumps(dict(Package="sample", **event)) + "\n" for event in events)
+                return subprocess.run(["python3", "-I", "scripts/sdlc-go-results.py"], input=data,
+                                      text=True, cwd=ROOT, capture_output=True, timeout=10)
+
+            start = dict(Action="start")
+            run = dict(Action="run", Test="TestOne")
+            output = dict(Action="output", Test="TestOne", Output="--- PASS: TestFake (1s)")
+            passed = dict(Action="pass", Test="TestOne")
+            end = dict(Action="pass")
+            ok = check(start, run, output, passed, dict(Action="run", Test="TestTwo"),
+                       dict(Action="skip", Test="TestTwo"), end)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("--- PASS: TestOne ", ok.stdout)
+            self.assertIn("--- SKIP: TestTwo ", ok.stdout)
+            self.assertNotIn("TestFake", ok.stdout)
+            for bad in [(), (start, end), (start, run, output, end), (start, run, passed), (start, run, passed, passed, end),
+                        (start, run, output, dict(Action="fail", Test="TestOne"), end)]:
+                self.assertNotEqual(check(*bad).returncode, 0, bad)
+
+
+class OneHostBatch(unittest.TestCase):
+    def test_plan(self):
+        with self.subTest("ST-ASR-UC02-R13-T05 the settings select the checks"):
+            checks = nightly.settings_of(ROOT / "sdlc.yaml")["checks"] + [{"id": "new", "run": "true"}]
+            self.assertCountEqual(batch.plan(checks), checks)
+            for invalid in (checks[0], {"id": "../outside"}):
+                with self.assertRaises(ValueError):
+                    batch.plan(checks + [invalid])
+
+    def test_results(self):
+        with self.subTest("ST-ASR-UC02-R13-T05 a failure or a missing result fails the batch"):
+            for exit_code in (0, 3):
+                with tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    (root / "scripts").symlink_to(ROOT / "scripts")
+                    checks = [{"id": "go-test-stego", "run": f"exit {exit_code}"},
+                              {"id": "new", "run": "echo ran >> times"}]
+                    (root / "sdlc.yaml").write_text(yaml.safe_dump({"checks": checks}))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        ok = batch.run_checks(root, root, checks, {"PATH": "/usr/bin:/bin"}, 1, None)
+                    self.assertEqual(ok, exit_code == 0)
+                    self.assertEqual((root / "times").read_text(), "ran\n")
+                    if exit_code:
+                        continue
+                    codes = {c["id"]: 0 for c in checks}
+                    results = root / "results"
+                    self.assertFalse(batch.passed(checks, dict(codes, new=1), results))
+                    record = results / "new.json"
+                    data = json.loads(record.read_text())
+                    for change in ({"id": "wrong"}, {"timed_out": True}, {"exit_code": 2}, {"result": "fail"}):
+                        record.write_text(json.dumps({**data, **change}))
+                        self.assertFalse(batch.passed(checks, codes, results))
+                    record.unlink()
+                    self.assertFalse(batch.passed(checks, codes, results))
+
+    def test_containers(self):
+        with self.subTest("ST-ASR-UC02-R13-T05 the services use the same CPUs as the tests"):
+            image = batch.postgres_image(ROOT)
+            self.assertIn(image, (ROOT / "ci/guest-images.txt").read_text().splitlines())
+            with tempfile.TemporaryDirectory() as folder:
+                tool = Path(folder) / "echo-args"
+                cpus = batch.cpu_set(range(1, 25, 2))
+                self.assertEqual(cpus, [1, 3, 5, 7, 9, 11, 13, 15])
+                batch.limit_tool(tool, "/bin/echo", cpus, "batch=one")
+                for action in ("run", "create"):
+                    self.assertEqual(batch.output(tool, action, "test-image"),
+                                     f"{action} --cpuset-cpus=1,3,5,7,9,11,13,15 --label batch=one test-image")
+                    # Pass invalid options to the wrapper of /bin/echo. No engine runs here.
+                    for option in ("cpuset-cpus=0", "privileged"):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            batch.output(tool, action, f"--{option}", "test-image")
+                self.assertEqual(batch.output(tool, "ps", "-q"), "ps -q")
 
 
 class BatchTest(unittest.TestCase):
@@ -702,7 +784,26 @@ class SplitChecks(unittest.TestCase):
     def test_each_package_runs_in_exactly_one_go_test_check(self):
         with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a module by package run each package"
                           " in exactly one check"):
-            checks = {str(c["id"]): c["run"] for c in yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]}
+            # Database access and outbox claims now depend on their package checks.
+            # Refuse a missing test, a new filter or the loss of PostgreSQL or race instrumentation.
+            settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
+            by_id = {c["id"]: c for c in settings}
+            checks = {name: c["run"] for name, c in by_id.items()}
+            for check_id, package, required in [
+                ("go-test-compiler", "./internal/compiler",
+                 ["TestDatabaseAccessDeclaration", "TestDatabaseAccessStartup", "TestGeneratedDatabaseAccess"]),
+                ("go-test-generators-l-p", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
+            ]:
+                check = by_id[check_id]
+                self.assertIn("postgres", check["needs"])
+                self.assertEqual(check["env"]["STEGO_REQUIRE_POSTGRES"], "1")
+                self.assertIn('STEGO_TEST_POSTGRES_DSN="$DATABASE_URL"', check["run"])
+                self.assertIn("go test ${STEGO_TEST_RACE:-} ", check["run"])
+                _, run, skip = go_test_selection(check["run"])
+                for name in required:
+                    self.assertIn(name, top_level_tests(package))
+                    self.assertTrue(run is None or re.search(run, name), name)
+                    self.assertFalse(skip and re.search(skip, name), name)
             # The six generator packages: in go-test-generators or go-test-generators-b, and excluded from the rest.
             generators = [go_test_selection(checks[i])[0] for i in ("go-test-generators", "go-test-generators-b")]
             six = sorted(p for packages in generators for p in packages)
@@ -715,7 +816,7 @@ class SplitChecks(unittest.TestCase):
             quoted = r"(\"[^\"]+\"|'[^']+')"
             for rest, firsts, module in [("go-test-core", ["go-test-rest-generators", "go-test-generators-l-p",
                                                                 "go-test-generators-q-z"], "."),
-                                         ("go-test-runtime", ["go-test-runtime-a"], "registry/runtime")]:
+                                         ("go-test-runtime", ["go-test-runtime-command", "go-test-runtime-a"], "registry/runtime")]:
                 b = checks[rest]
                 listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
                 taken = []
@@ -733,7 +834,7 @@ class SplitChecks(unittest.TestCase):
         runs = go_test_runs()
         with self.subTest("ST-ASR-UC02-R13-T04 every go test check of sdlc.yaml, split or not, together runs each"
                           " top-level test of each Go module of the repository in exactly one check"):
-            self.assertGreater(len(runs), 20)
+            self.assertGreaterEqual(len(runs), 20)  # One shared local pattern scan replaces two.
             counted = 0
             for module in GO_MODULES:
                 for path in module_packages(module):

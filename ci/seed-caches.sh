@@ -28,19 +28,35 @@ copy() {
 }
 
 gopath="$(go env GOPATH)"
-copy "$seed/go/pkg/mod/cache/download" "$(go env GOMODCACHE)/cache/download"
-copy "$seed/go/pkg/sumdb" "$gopath/pkg/sumdb"
-copy "$seed/npm" "$(npm config get cache)"
+# The three destinations are separate. Copy the downloads and the
+# compiler files at the same time. Check every copy before setup ends.
+(
+	set -e
+	modules="$(go env GOMODCACHE)"
+	npm_cache="$(npm config get cache)"
+	test -n "$modules" && test -n "$npm_cache" || exit 1
+	copy "$seed/go/pkg/mod/cache/download" "$modules/cache/download"
+	copy "$seed/go/pkg/sumdb" "$gopath/pkg/sumdb"
+	copy "$seed/npm" "$npm_cache"
+) &
+downloads=$!
 # internal/localtest keeps its module cache in STEGO_TEST_RUNS, else in the user cache folder (os.UserCacheDir), and
 # its checksum database state in localtest-gopath beside it.
 runs="${STEGO_TEST_RUNS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
-copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
-copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"
+(
+	set -e
+	copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
+	copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"
+) &
+checked=$!
 
 # Use the compiler artifacts from the signed image only in an empty job
 # cache. The job owns its copy. No test result or application build moves
 # between jobs. Older images have only the download caches.
-if [ -d "$seed/go-build" ]; then
+load_objects() {
+	if [ ! -d "$seed/go-build" ]; then
+		return 0
+	fi
 	objects="$(go env GOCACHE)"
 	case "$objects" in
 		/*)
@@ -49,4 +65,12 @@ if [ -d "$seed/go-build" ]; then
 			fi
 			;;
 	esac
-fi
+}
+(set -e; load_objects) &
+compiler=$!
+
+failed=0
+wait "$downloads" || failed=1
+wait "$checked" || failed=1
+wait "$compiler" || failed=1
+exit "$failed"

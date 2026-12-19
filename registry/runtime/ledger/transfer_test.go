@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -21,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -1507,7 +1507,7 @@ func typeCheck(t *testing.T) (*types.Package, []*ast.File, *types.Info) {
 		files = append(files, file)
 	}
 	info := &types.Info{Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}}
-	config := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	pkg, err := config.Check("github.com/910-software-solutions/stego/registry/runtime/ledger", fset, files, info)
 	if err != nil {
 		t.Fatalf("type-check the package: %v", err)

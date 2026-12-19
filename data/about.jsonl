@@ -10,6 +10,7 @@
 {"source_id":"ST-ASR-Q05","target_id":"ST-ASR-UC02-R13"}
 {"source_id":"ST-ASR-Q06","target_id":"ST-PAT-LOCAL-TEST-R06"}
 {"source_id":"ST-ASR-Q06","target_id":"ST-STD-LOCAL-R06"}
+{"source_id":"ST-ASR-Q07","target_id":"ST-ASR-UC02-R13"}
 {"source_id":"ST-BLD-Q01","target_id":"ST-BLD-UC02-R03"}
 {"source_id":"ST-BLD-Q01","target_id":"ST-SUP-INV10"}
 {"source_id":"ST-BLD-Q02","target_id":"ST-BLD-CLI02"}
