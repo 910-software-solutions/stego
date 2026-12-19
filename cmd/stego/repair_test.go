@@ -229,7 +229,7 @@ func stegoIn(t *testing.T, folder string, environment []string, args ...string) 
 	}
 	// An empty STEGO_REGISTRY is no registry override, as an unset one is.
 	command.Env = stegoEnv(append([]string{"STEGO_REGISTRY=", "HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache")}, environment...)...)
+		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache")}, commandSettings(args, environment)...)...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()

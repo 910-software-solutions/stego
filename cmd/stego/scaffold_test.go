@@ -626,7 +626,7 @@ func wpRun(t *testing.T, dir string, env []string, args ...string) (string, stri
 	defer cancel()
 	command := exec.CommandContext(ctx, stegoBinary(t), args...)
 	command.Dir = dir
-	command.Env = stegoEnv(env...)
+	command.Env = stegoEnv(commandSettings(args, env)...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
