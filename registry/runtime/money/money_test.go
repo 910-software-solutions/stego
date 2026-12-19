@@ -3,7 +3,6 @@ package money
 import (
 	"errors"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -14,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 )
 
 func must(t *testing.T, amount int64, code string) Money {
@@ -463,7 +464,7 @@ func typeCheck(t *testing.T) *types.Package {
 		}
 		files = append(files, file)
 	}
-	config := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	pkg, err := config.Check("github.com/910-software-solutions/stego/registry/runtime/money", fset, files, nil)
 	if err != nil {
 		t.Fatalf("type-check the package: %v", err)

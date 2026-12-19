@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -16,19 +15,14 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
-)
-
-// One file set and one source importer serve every type-check, so the imports are read once.
-var (
-	checkFiles    = token.NewFileSet()
-	checkImporter = importer.ForCompiler(checkFiles, "source", nil)
 )
 
 // typeCheck type-checks the package source files that are not tests, with go/types.
 func typeCheck(t *testing.T) *types.Package {
 	t.Helper()
-	fset := checkFiles
+	fset := token.NewFileSet()
 	names, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +38,7 @@ func typeCheck(t *testing.T) *types.Package {
 		}
 		files = append(files, file)
 	}
-	config := types.Config{Importer: checkImporter}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	pkg, err := config.Check("github.com/910-software-solutions/stego/registry/runtime/authn", fset, files, nil)
 	if err != nil {
 		t.Fatalf("type-check the package: %v", err)
@@ -55,12 +49,12 @@ func typeCheck(t *testing.T) *types.Package {
 // checkOutside type-checks one file of a package outside the runtime module.
 func checkOutside(t *testing.T, src string) error {
 	t.Helper()
-	fset := checkFiles
+	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "outside.go", src, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := types.Config{Importer: checkImporter}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	_, err = config.Check("example.com/outside", fset, []*ast.File{file}, nil)
 	return err
 }
