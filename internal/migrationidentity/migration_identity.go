@@ -208,6 +208,10 @@ var partsClassifiedFor = map[string]string{
 	// a field that the job already reads, so no field of partsNotRead or workerPartsNotRead is read: Parts and
 	// WorkerParts are those of v0.262.0.
 	"v0.263.0": "h1:qvAl7JQtNx7g17hC5QGYXNXM+nJ91SjZ0XyHH9XPtS8=",
+	// v0.263.1 is v0.263.0 with a change to the tests of the package pgconn and the test helper internal/pgtest (the
+	// TLS test of pgconn turns TLS on in a PostgreSQL container of its own, pgtest.OwnDSN, never in the shared
+	// server); no package source changes. Parts and WorkerParts are those of v0.263.0.
+	"v0.263.1": "h1:4+DtsP78xlr9c9jocHHNNgQdDjwt6876iNG9T7ZFRIE=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
