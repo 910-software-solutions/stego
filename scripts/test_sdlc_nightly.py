@@ -423,16 +423,17 @@ class OneHostBatch(unittest.TestCase):
             image = batch.postgres_image(ROOT)
             self.assertIn(image, (ROOT / "ci/guest-images.txt").read_text().splitlines())
             with tempfile.TemporaryDirectory() as folder:
-                tool = Path(folder) / "docker"
+                tool = Path(folder) / "echo-args"
                 cpus = batch.cpu_set(range(1, 25, 2))
                 self.assertEqual(cpus, [1, 3, 5, 7, 9, 11, 13, 15])
                 batch.limit_tool(tool, "/bin/echo", cpus, "batch=one")
                 for action in ("run", "create"):
                     self.assertEqual(batch.output(tool, action, "test-image"),
                                      f"{action} --cpuset-cpus=1,3,5,7,9,11,13,15 --label batch=one test-image")
-                    for flag in ("--cpuset-cpus=0", "--privileged"):
+                    # Pass invalid options to the wrapper of /bin/echo. No engine runs here.
+                    for option in ("cpuset-cpus=0", "privileged"):
                         with self.assertRaises(subprocess.CalledProcessError):
-                            batch.output(tool, action, flag, "test-image")
+                            batch.output(tool, action, f"--{option}", "test-image")
                 self.assertEqual(batch.output(tool, "ps", "-q"), "ps -q")
 
 
