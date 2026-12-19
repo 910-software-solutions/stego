@@ -43,8 +43,11 @@ func TestMain(m *testing.M) {
 		os.Exit(localtest.Main(m))
 	}
 	code := localtest.MainModules(m)
-	if validationDir != "" {
-		if err := os.RemoveAll(validationDir); err != nil {
+	for _, dir := range []string{validationChecks.dir, answerChecks.dir} {
+		if dir == "" {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			code = 1
 		}
@@ -1220,26 +1223,46 @@ func TestKeyFirst(t *testing.T) {
 }
 `
 
-// The checks with the same schema and idempotency settings use the same generated
-// service. Build its test binary once. Start a new process for each selected test
-// so that a change to the OpenAPI document cannot affect another test.
-var (
-	validationBuild  sync.Once
-	validationDir    string
-	validationBinary string
-)
+// Each service has its own compiled tests. Start each test in a separate
+// process so that a change to the OpenAPI document stays in that test.
+type apiChecks struct {
+	once        sync.Once
+	dir, binary string
+}
 
-func checkValidation(t *testing.T, name string) {
+var validationChecks, answerChecks apiChecks
+
+func (a *apiChecks) run(t *testing.T, name string, prepare func(string) *crudProject) {
 	t.Helper()
-	validationBuild.Do(func() {
-		ctx := crudContext()
-		ctx.Conventions.RequestValidation = "openapi-schema"
+	a.once.Do(func() {
 		var err error
-		validationDir, err = os.MkdirTemp("", "stego-validation-")
+		a.dir, err = os.MkdirTemp("", "stego-api-")
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := writeCrudProject(t, validationDir, ctx, crudFiles(t, ctx))
+		p := prepare(a.dir)
+		binary := filepath.Join(a.dir, "api.test")
+		p.mustGo("test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, "./out/api")
+		a.binary = binary
+	})
+	if a.binary == "" {
+		t.Fatalf("the API tests for %s did not build", name)
+	}
+	cmd := exec.Command(a.binary, "-test.count=1", "-test.timeout=10m", "-test.v", "-test.run=^"+regexp.QuoteMeta(name)+"$")
+	cmd.Dir = filepath.Join(a.dir, "out", "api")
+	cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod")
+	output, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(output, []byte("\n--- PASS: "+name+" (")) {
+		t.Fatalf("the API test %s did not pass (%v)\n%s", name, err, output)
+	}
+}
+
+func checkValidation(t *testing.T, name string) {
+	t.Helper()
+	validationChecks.run(t, name, func(dir string) *crudProject {
+		ctx := crudContext()
+		ctx.Conventions.RequestValidation = "openapi-schema"
+		p := writeCrudProject(t, dir, ctx, crudFiles(t, ctx))
 		for file, source := range map[string]string{
 			"key_first":   strings.NewReplacer("KEY_BASE", ctx.ErrorTypeBase, "KEY_REQUIRED", "true").Replace(keyFirstCheck),
 			"every_field": everyFieldCheck, "required_member": requiredMemberCheck,
@@ -1250,19 +1273,26 @@ func checkValidation(t *testing.T, name string) {
 		} {
 			p.write("out/api/"+file+"_test.go", []byte(strings.ReplaceAll(source, "\\x60", "`")))
 		}
-		binary := filepath.Join(validationDir, "validation.test")
-		p.mustGo("test", "-trimpath", "-c", "-o", binary, "./out/api")
-		validationBinary = binary
+		return p
 	})
-	if validationBinary == "" {
-		t.Fatal("the validation tests did not build")
-	}
-	cmd := exec.Command(validationBinary, "-test.count=1", "-test.timeout=10m", "-test.v", "-test.run=^"+regexp.QuoteMeta(name)+"$")
-	cmd.Dir = filepath.Join(validationDir, "out", "api")
-	cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod")
-	output, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(output, []byte("\n--- PASS: "+name+" (")) {
-		t.Fatalf("the validation test %s did not pass (%v)\n%s", name, err, output)
+}
+
+// Each answer test inspects the generated handlers before it runs. Check
+// that the files of those handlers match the ones in the compiled program.
+var answerSources map[string][]byte
+
+func checkAnswer(t *testing.T, files map[string][]byte, name string) {
+	t.Helper()
+	answerChecks.run(t, name, func(dir string) *crudProject {
+		p := writeCrudProject(t, dir, crudContext(), files)
+		p.write("out/api/wait_failure_test.go", []byte(waitFailureCheck))
+		p.write("out/api/caller_gone_test.go", []byte(callerGoneCheck))
+		p.write("out/api/unavailable_test.go", []byte(unavailableCheck))
+		answerSources = files
+		return p
+	})
+	if !maps.EqualFunc(files, answerSources, bytes.Equal) {
+		t.Fatal("the generated files differ from those used for the answer tests")
 	}
 }
 
@@ -1866,11 +1896,7 @@ func TestWaitFailureAnswer(t *testing.T) {
 		if checked == 0 {
 			t.Fatal("the rest-api component emits no handler file")
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/wait_failure_test.go", []byte(waitFailureCheck))
-		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", "^TestWaitFailure$", "./out/api"); err != nil {
-			t.Fatalf("the generated answer of a failed wait: %v\n%s", err, output)
-		}
+		checkAnswer(t, files, "TestWaitFailure")
 	})
 }
 
@@ -1971,11 +1997,7 @@ func TestCallerGoneAnswer(t *testing.T) {
 		if lists == 0 {
 			t.Fatal("the rest-api component emits no list")
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/caller_gone_test.go", []byte(callerGoneCheck))
-		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", "^TestCallerGone$", "./out/api"); err != nil {
-			t.Fatalf("the generated answer of a read whose caller went away: %v\n%s", err, output)
-		}
+		checkAnswer(t, files, "TestCallerGone")
 	})
 }
 
@@ -1995,10 +2017,6 @@ func TestUnavailableAnswer(t *testing.T) {
 		if helpers != 1 {
 			t.Fatalf("the rest-api component emits %d files with answerUndecided, want 1", helpers)
 		}
-		p := newCrudProject(t, ctx, files)
-		p.write("out/api/unavailable_test.go", []byte(unavailableCheck))
-		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", "^TestUnavailable$", "./out/api"); err != nil {
-			t.Fatalf("the generated answer of an unavailable read: %v\n%s", err, output)
-		}
+		checkAnswer(t, files, "TestUnavailable")
 	})
 }
