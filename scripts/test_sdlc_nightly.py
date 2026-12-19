@@ -21,6 +21,10 @@ spec = importlib.util.spec_from_file_location("nightly", Path(__file__).with_nam
 nightly = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(nightly)
 
+batch_spec = importlib.util.spec_from_file_location("batch", Path(__file__).with_name("sdlc-batch.py"))
+batch = importlib.util.module_from_spec(batch_spec)
+batch_spec.loader.exec_module(batch)
+
 ROOT = Path(__file__).resolve().parent.parent
 REPO_NAME = "910-software-solutions/stego"
 TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -377,6 +381,59 @@ class WindowStart(unittest.TestCase):
                     code, out, output, _ = self.run_step(folder, since=bad)
                     self.assertEqual((code, output), (2, ""), bad)
                     self.assertIn("::error::since_sha must be a full commit sha", out)
+
+
+class OneHostBatch(unittest.TestCase):
+    def test_plan(self):
+        with self.subTest("ST-ASR-UC02-R13-T05 the settings select the checks"):
+            checks = nightly.settings_of(ROOT / "sdlc.yaml")["checks"] + [{"id": "new", "run": "true"}]
+            self.assertCountEqual(batch.plan(checks), checks)
+            for invalid in (checks[0], {"id": "../outside"}):
+                with self.assertRaises(ValueError):
+                    batch.plan(checks + [invalid])
+
+    def test_results(self):
+        with self.subTest("ST-ASR-UC02-R13-T05 a failure or a missing result fails the batch"):
+            for exit_code in (0, 3):
+                with tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    (root / "scripts").symlink_to(ROOT / "scripts")
+                    checks = [{"id": "go-test-stego", "run": f"exit {exit_code}"},
+                              {"id": "new", "run": "echo ran >> times"}]
+                    (root / "sdlc.yaml").write_text(yaml.safe_dump({"checks": checks}))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        ok = batch.run_checks(root, root, checks, {"PATH": "/usr/bin:/bin"}, 1, None)
+                    self.assertEqual(ok, exit_code == 0)
+                    self.assertEqual((root / "times").read_text(), "ran\n")
+                    if exit_code:
+                        continue
+                    codes = {c["id"]: 0 for c in checks}
+                    results = root / "results"
+                    self.assertFalse(batch.passed(checks, dict(codes, new=1), results))
+                    record = results / "new.json"
+                    data = json.loads(record.read_text())
+                    for change in ({"id": "wrong"}, {"timed_out": True}, {"exit_code": 2}, {"result": "fail"}):
+                        record.write_text(json.dumps({**data, **change}))
+                        self.assertFalse(batch.passed(checks, codes, results))
+                    record.unlink()
+                    self.assertFalse(batch.passed(checks, codes, results))
+
+    def test_containers(self):
+        with self.subTest("ST-ASR-UC02-R13-T05 the services use the same CPUs as the tests"):
+            image = batch.postgres_image(ROOT)
+            self.assertIn(image, (ROOT / "ci/guest-images.txt").read_text().splitlines())
+            with tempfile.TemporaryDirectory() as folder:
+                tool = Path(folder) / "docker"
+                cpus = batch.cpu_set(range(1, 25, 2))
+                self.assertEqual(cpus, [1, 3, 5, 7, 9, 11, 13, 15])
+                batch.limit_tool(tool, "/bin/echo", cpus, "batch=one")
+                for action in ("run", "create"):
+                    self.assertEqual(batch.output(tool, action, "test-image"),
+                                     f"{action} --cpuset-cpus=1,3,5,7,9,11,13,15 --label batch=one test-image")
+                    for flag in ("--cpuset-cpus=0", "--privileged"):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            batch.output(tool, action, flag, "test-image")
+                self.assertEqual(batch.output(tool, "ps", "-q"), "ps -q")
 
 
 class BatchTest(unittest.TestCase):
