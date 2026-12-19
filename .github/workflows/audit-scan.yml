@@ -1,0 +1,43 @@
+name: STEGO scan audit
+on:
+  push:
+    branches: [audit/scan-0653403]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 0653403a41be1ee81ffa075cad365af3d02f5eff
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: internal/assure/go.mod
+          cache: false
+      - run: |
+          set -euo pipefail
+          nproc
+          go test -C internal/assure -mod=readonly -run '^$' ./...
+          a='^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$'
+          b='^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$'
+          scan() {
+            /usr/bin/time -f "$1 %e %U %S %M" go test -C internal/assure -json -count=1 -mod=readonly -run "$2" ./... > "$RUNNER_TEMP/$1.json" || { tail -20 "$RUNNER_TEMP/$1.json"; return 1; }
+          }
+          for i in 1 2; do
+            if [ "$i" = 2 ]; then scan merged$i "$a|$b"; fi
+            scan a$i "$a" & p=$!
+            scan b$i "$b" & q=$!
+            wait "$p"
+            wait "$q"
+            if [ "$i" = 1 ]; then scan merged$i "$a|$b"; fi
+            for variant in 'a' merged; do
+              files=("$RUNNER_TEMP/$variant$i.json")
+              if [ "$variant" = a ]; then files+=("$RUNNER_TEMP/b$i.json"); fi
+              jq -r 'select(.Test and (.Action=="pass" or .Action=="skip"))|[.Package,.Test,.Action]|@tsv' "${files[@]}" | sort > "$RUNNER_TEMP/$variant.tsv"
+            done
+            diff "$RUNNER_TEMP/a.tsv" "$RUNNER_TEMP/merged.tsv"
+            cut -f3 "$RUNNER_TEMP/a.tsv" | sort | uniq -c
+          done
