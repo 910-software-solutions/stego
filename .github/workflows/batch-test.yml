@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: ["postgres-provisioning"]
+        lane: ["go-test-compiler"]
     services:
       postgres:
         # postgres:18.6-alpine from mirror.gcr.io, Docker Hub's image by the same digest (see the step that takes
@@ -196,18 +196,11 @@ jobs:
         run: |
           nproc
           free -m
-          if [[ $(git rev-parse HEAD) == 0d6579c0d177b76306077cd2fece8fe6d98ddc7e ]]; then
-            LANE="${LANE/go-test-assure-local/go-test-assure-local-a go-test-assure-local-b}"
-          else
-            LANE="${LANE/ database-access/}"
-            LANE="${LANE/ outbox-claims/}"
-          fi
-          read -r -a ids <<< "$LANE"
-          args=()
-          for id in "${ids[@]}"; do args+=(--check "$id"); done
-          /usr/bin/time -f "TOTAL %e %U %S" /usr/bin/python3 -u -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup "${args[@]}" --results "$RUNNER_TEMP/result"
-
-      - if: always()
-        run: |
-          jq -r '[.id,.result,.duration_ms]|@tsv' "$RUNNER_TEMP"/result/*.json
-          df -h .
+          for version in base candidate candidate base; do
+            if [ "$version" = base ]; then
+              git checkout f2c5823bf -- internal/compiler/lifecycle_test.go internal/compiler/task_lifecycle_test.go
+            else
+              git checkout HEAD -- internal/compiler/lifecycle_test.go internal/compiler/task_lifecycle_test.go
+            fi
+            /usr/bin/time -f "$version %e %U %S" go test -race -count=1 -v -mod=readonly -run '^TestGenerated(HTTP|Background)Lifecycle$' ./internal/compiler
+          done
