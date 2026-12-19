@@ -130,7 +130,7 @@ func TestScaffoldDeniesUnimplementedPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.must(t, "apply")
-		for _, args := range [][]string{{"test", "-mod=readonly", "./..."}, {"build", "-mod=readonly", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out"}} {
+		for _, args := range [][]string{{"test", "-mod=readonly", "./..."}, {"build", "-mod=readonly", "-trimpath", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out"}} {
 			cmd := exec.Command("go", args...)
 			cmd.Dir, cmd.Env = project, localtest.GoEnv()
 			if output, err := cmd.CombinedOutput(); err != nil {
@@ -506,7 +506,7 @@ func TestCapabilityAddedLater(t *testing.T) {
 		wpQualify(t, p)
 		p.must(t, "apply")
 		p.must(t, "deps")
-		p.goMust(t, "build", "-ldflags=-w", "-o", binary, "./out")
+		p.goMust(t, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 		// A worker with an every trigger whose fill folder holds only its manifest: apply writes the worker's
 		// contract and then names the fill, which the service needs to build.
 		schema := p.read(t, "authz/schema.zed")
@@ -548,7 +548,7 @@ func New() workers.LowStockScanFill {
 			t.Fatalf("apply after the fill was written changed files:\n%s", printed)
 		}
 		p.must(t, "deps")
-		p.goMust(t, "build", "-ldflags=-w", "-o", binary, "./out")
+		p.goMust(t, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 		p.goMust(t, "test", "./fills/...")
 	})
 }
@@ -825,7 +825,7 @@ func wpFlow(t *testing.T) (*wpProject, string) {
 	p.must(t, "apply")
 	p.must(t, "deps")
 	binary := filepath.Join(t.TempDir(), "inventory")
-	p.goMust(t, "build", "-ldflags=-w", "-o", binary, "./out")
+	p.goMust(t, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goMust(t, "vet", "./fills/...")
 	p.goMust(t, "test", "./fills/...")
 	return p, binary

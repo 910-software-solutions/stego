@@ -176,7 +176,7 @@ func TestRevocationWiring(t *testing.T) {
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
 	binary := filepath.Join(p.dir, "bin", "service")
-	p.goCommand("build", "-ldflags=-w", "-o", binary, "./out")
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	output, runErr := runTLSCheck(t, p.dir, "./out/revocationcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_REVOCATION_BINARY="+binary),
 		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestRevocationWiring$")
 	// passed fails the subtest when the check of the same name did not run and pass in the generated module.

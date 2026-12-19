@@ -261,7 +261,7 @@ func (p *project) build() string {
 	command(t, p.dir, env, pinnedGo(), "mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	binary := filepath.Join(p.dir, "bin", "service")
-	command(t, p.dir, env, pinnedGo(), "build", "-ldflags=-w", "-o", binary, "./out")
+	command(t, p.dir, env, pinnedGo(), "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	return binary
 }
 

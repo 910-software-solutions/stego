@@ -533,7 +533,7 @@ func (p *wiringProject) release(binary string) error {
 	if err := p.goRun("mod", "tidy"); err != nil {
 		return err
 	}
-	return p.goRun("build", "-ldflags=-w", "-o", binary, "./out")
+	return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 }
 
 // afterSlotBinding binds the fill order-created of testdata/runtime_wiring/after at orders.after_create.
@@ -861,7 +861,7 @@ func TestRuntimeWiring(t *testing.T) {
 	p.goCommand("mod", "tidy")
 	// The build of the service runs beside its vet: both only read the tidied module.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-ldflags=-w", "-o", binary, "./out") })
+	built := buildBeside(t, func() error { return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out") })
 	p.goCommand("vet", "./out/...")
 	if err := built(); err != nil {
 		t.Fatal(err)

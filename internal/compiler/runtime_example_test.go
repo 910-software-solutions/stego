@@ -47,7 +47,7 @@ func TestRuntimeExample(t *testing.T) {
 	p.goCommand("mod", "tidy")
 	// The build of the service runs beside its vet: both only read the tidied module.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-ldflags=-w", "-o", binary, "./out") })
+	built := buildBeside(t, func() error { return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out") })
 	p.goCommand("vet", "./out/...")
 	if err := built(); err != nil {
 		t.Fatal(err)
