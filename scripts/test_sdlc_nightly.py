@@ -384,6 +384,30 @@ class WindowStart(unittest.TestCase):
                     self.assertIn("::error::since_sha must be a full commit sha", out)
 
 
+class GoBatchResults(unittest.TestCase):
+    def test_go_check_reports_results(self):
+        with self.subTest("ST-ASR-UC02-R13-T06 named test results come from the Go tool"):
+            def check(*events):
+                data = "".join(json.dumps(dict(Package="sample", **event)) + "\n" for event in events)
+                return subprocess.run(["python3", "-I", "scripts/sdlc-go-results.py"], input=data,
+                                      text=True, cwd=ROOT, capture_output=True, timeout=10)
+
+            start = dict(Action="start")
+            run = dict(Action="run", Test="TestOne")
+            output = dict(Action="output", Test="TestOne", Output="--- PASS: TestFake (1s)")
+            passed = dict(Action="pass", Test="TestOne")
+            end = dict(Action="pass")
+            ok = check(start, run, output, passed, dict(Action="run", Test="TestTwo"),
+                       dict(Action="skip", Test="TestTwo"), end)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("--- PASS: TestOne ", ok.stdout)
+            self.assertIn("--- SKIP: TestTwo ", ok.stdout)
+            self.assertNotIn("TestFake", ok.stdout)
+            for bad in [(), (start, end), (start, run, output, end), (start, run, passed), (start, run, passed, passed, end),
+                        (start, run, output, dict(Action="fail", Test="TestOne"), end)]:
+                self.assertNotEqual(check(*bad).returncode, 0, bad)
+
+
 class OneHostBatch(unittest.TestCase):
     def test_plan(self):
         with self.subTest("ST-ASR-UC02-R13-T05 the settings select the checks"):

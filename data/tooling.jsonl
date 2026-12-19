@@ -18,6 +18,7 @@
 {"id":"ST-ASR-TOOL26","title":"queue.yml","domain_id":"ST-ASR","file":".github/queue.yml"}
 {"id":"ST-ASR-TOOL27","title":"check-guest-images.py","domain_id":"ST-ASR","file":"scripts/check-guest-images.py"}
 {"id":"ST-ASR-TOOL28","title":"sdlc-batch.py","domain_id":"ST-ASR","file":"scripts/sdlc-batch.py"}
+{"id":"ST-ASR-TOOL29","title":"sdlc-go-results.py","domain_id":"ST-ASR","file":"scripts/sdlc-go-results.py"}
 {"id":"ST-BLD-TOOL01","title":"application-images.py","domain_id":"ST-BLD","file":"scripts/application-images.py"}
 {"id":"ST-BLD-TOOL02","title":"capture-image-ca.py","domain_id":"ST-BLD","file":"scripts/capture-image-ca.py"}
 {"id":"ST-BLD-TOOL03","title":"check-application-build.py","domain_id":"ST-BLD","file":"scripts/check-application-build.py"}
