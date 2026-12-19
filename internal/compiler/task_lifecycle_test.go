@@ -87,30 +87,14 @@ func TestGeneratedBackgroundLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "./...")
-			command.Dir = project
-			command.Env = localtest.GoEnv()
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("generated lifecycle: %v\n%s", err, output)
-			}
-			// The supervisor tests of the generated project, run on their own
-			// so that each record's outcome is theirs.
-			emitted := func(t *testing.T, tests string, env ...string) {
-				t.Helper()
-				command := exec.Command("go", "test", "-race", "-mod=readonly", "-timeout=20s", "-count=1", "-run", "^("+tests+")$", "-v", "./...")
-				command.Dir = project
-				command.Env = localtest.GoEnv(env...)
-				output, err := command.CombinedOutput()
-				if err != nil || strings.Count(string(output), "--- PASS: ") < strings.Count(tests, "|")+1 {
-					t.Fatalf("generated supervisor %s %v: %v\n%s", tests, env, err, output)
-				}
-			}
+			passed := generatedPasses(t, project, "")
 			t.Run("ST-GEN-INV17-T The emitted supervisor waits for a canceled task", func(t *testing.T) {
-				emitted(t, "TestCancellationWaits|TestCanceledStart|TestTaskSignal|TestParentCancellationBeforeChildPropagation|TestCancellationKeepsOtherErrors")
+				requireGeneratedPass(t, passed, strings.Split("TestCancellationWaits|TestCanceledStart|TestTaskSignal|TestParentCancellationBeforeChildPropagation|TestCancellationKeepsOtherErrors", "|")...)
 			})
 			t.Run("ST-GEN-INV18-T The emitted supervisor contains every kind of task abort", func(t *testing.T) {
-				emitted(t, "TestAbnormalTaskExitStopsAndJoinsPeers|TestTaskFailureNamesExcludeCauses")
-				emitted(t, "TestAbnormalTaskExitStopsAndJoinsPeers", "GODEBUG=panicnil=1")
+				requireGeneratedPass(t, passed, strings.Split("TestAbnormalTaskExitStopsAndJoinsPeers|TestTaskFailureNamesExcludeCauses", "|")...)
+				const test = "TestAbnormalTaskExitStopsAndJoinsPeers"
+				requireGeneratedPass(t, generatedPasses(t, project, "^"+test+"$", "GODEBUG=panicnil=1"), test)
 			})
 			if os.Getenv("STEGO_CROSS_COMPILE") == "1" {
 				for _, target := range []struct{ os, arch string }{{"windows", "amd64"}, {"darwin", "arm64"}} {
