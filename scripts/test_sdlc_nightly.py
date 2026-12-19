@@ -306,7 +306,8 @@ class Workflow(unittest.TestCase):
             run_env = next(s for s in jobs["check"]["steps"] if s.get("name") == "Run the setup and the check")["env"]
             self.assertEqual(run_env["STEGO_TEST_RACE"], "-race")
             raced = {"go-test-compiler-runtime", "go-test-compiler-example", "go-test-compiler", "go-test-generators",
-                     "go-test-generators-b", "go-test-rest-generators", "go-test-rest-b", "go-test-rest"}
+                     "go-test-generators-b", "go-test-rest-generators", "go-test-generators-l-p", "go-test-generators-q-z",
+                     "go-test-core"}
             for check in settings["checks"]:
                 if check["id"] in raced:
                     self.assertNotIn("go test -race", check["run"], check["id"])
@@ -767,7 +768,7 @@ class SplitChecks(unittest.TestCase):
             for check_id, package, required in [
                 ("go-test-compiler", "./internal/compiler",
                  ["TestDatabaseAccessDeclaration", "TestDatabaseAccessStartup", "TestGeneratedDatabaseAccess"]),
-                ("go-test-rest", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
+                ("go-test-generators-l-p", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
             ]:
                 check = by_id[check_id]
                 self.assertIn("postgres", check["needs"])
@@ -783,13 +784,14 @@ class SplitChecks(unittest.TestCase):
             generators = [go_test_selection(checks[i])[0] for i in ("go-test-generators", "go-test-generators-b")]
             six = sorted(p for packages in generators for p in packages)
             self.assertEqual(len(six), len(set(six)))
-            excluded = sorted("./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks["go-test-rest"]))
+            excluded = sorted("./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks["go-test-core"]))
             self.assertEqual(excluded, sorted(six + ["./cmd/stego", "./internal/compiler"]))
             # The rest of the root module and the runtime module: each split-off check takes the packages that its
             # pattern matches, the rest check every other package, from the same go list. The rest check leaves out
             # exactly the split-off checks' patterns, and no package matches two of them.
             quoted = r"(\"[^\"]+\"|'[^']+')"
-            for rest, firsts, module in [("go-test-rest", ["go-test-rest-generators", "go-test-rest-b"], "."),
+            for rest, firsts, module in [("go-test-core", ["go-test-rest-generators", "go-test-generators-l-p",
+                                                                "go-test-generators-q-z"], "."),
                                          ("go-test-runtime", ["go-test-runtime-a"], "registry/runtime")]:
                 b = checks[rest]
                 listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
