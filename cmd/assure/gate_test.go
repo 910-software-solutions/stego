@@ -238,6 +238,48 @@ func newGateRepository(t *testing.T) gateRepository {
 	return g
 }
 
+// repeatedProofs runs the gate with different attestations of the same fixture.
+// Keep one real Lathe input for each tree of this subtest. The gate still exports
+// each commit from Git and makes every decision in a new process. The tree
+// comparison includes paths, file data, executable bits and link targets.
+// Tests of the Lathe tool, changes to a spec and repeatability use the CLI directly.
+func (g gateRepository) repeatedProofs(t *testing.T) gateRepository {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink(g.lathe, filepath.Join(dir, "cli")); err != nil {
+		t.Fatal(err)
+	}
+	g.lathe = filepath.Join(dir, "lathe")
+	// The calls in one proof table are sequential. A failed measurement
+	// leaves no fixture. A difference or a comparison error requires Lathe.
+	writeFile(t, g.lathe, `#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+if [ "$#" != 2 ] || [ "$1" != check ] || [ "$2" != --json ]; then
+    exec "$dir/cli" "$@"
+fi
+sameTree() {
+    git -c maintenance.auto=false -c gc.auto=0 diff --no-index --no-ext-diff --no-textconv --quiet -- . "$entry/tree"
+}
+for entry in "$dir"/spec.*; do
+    if [ -f "$entry/input" ] && sameTree; then
+        exec cat "$entry/input"
+    fi
+done
+entry=$(mktemp -d "$dir/spec.XXXXXXXX")
+cp -R . "$entry/tree"
+"$dir/cli" "$@" > "$entry/result" || { status=$?; cat "$entry/result"; exit "$status"; }
+cat "$entry/result"
+if sameTree; then
+    mv "$entry/result" "$entry/input"
+fi
+`)
+	if err := os.Chmod(g.lathe, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
 func (g gateRepository) git(t *testing.T, args ...string) string {
 	t.Helper()
 	command := exec.Command("git", slices.Concat(noMaintenance, []string{"-C", g.root}, args)...)
@@ -326,7 +368,7 @@ func (g gateRepository) gate(t *testing.T, commit, base, attestations string, en
 		"HOME=" + g.runnerTemp,
 		"TMPDIR=" + g.runnerTemp,
 		// Share the compiled JavaScript of the pinned Lathe CLI only in this
-		// fixture. Each invocation still reads and checks the complete tree.
+		// fixture. Each invocation still reads the complete tree.
 		"NODE_COMPILE_CACHE=" + filepath.Join(filepath.Dir(g.runnerTemp), "lathe-bytecode"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
@@ -480,7 +522,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R02-T01 A change with no verified proof run at its commit, or with an automated test record not passed there, is refused", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		change := g.commit(t, g.base, map[string]string{"README.md": "Fixture.\n"})
 		none := noVerifiedProofRunAt(change)
 		decided(t, "no attestation", g.gate(t, change, g.base, g.keep(t, "none")), 1, none+": the provider keeps no proof run attestation for it")
@@ -507,6 +549,46 @@ func TestGateChange(t *testing.T) {
 
 		passed := proofRun(change, pullRef, 8, "FX-LEND-INV01-T passed", "FX-LEND-INV02-T passed")
 		decided(t, "every automated test passed", g.gate(t, change, g.base, g.keep(t, "passed", passed)), 0)
+	})
+
+	t.Run("ST-ASR-UC02-R02-T02 Only the same tree of a proof fixture gives the same measurement", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		tool, count := filepath.Join(dir, "tool"), filepath.Join(dir, "calls")
+		writeFile(t, tool, "#!/bin/sh\nset -eu\necho call >> \"$COUNT\"\ntest ! -e invalid\necho measured\n")
+		if err := os.Chmod(tool, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		tool = (gateRepository{lathe: tool}).repeatedProofs(t).lathe
+		tree := t.TempDir()
+		measure := func(want int, valid bool) {
+			t.Helper()
+			cmd := exec.Command(tool, "check", "--json")
+			cmd.Env = append(os.Environ(), "COUNT="+count)
+			cmd.Dir = tree
+			out, err := cmd.CombinedOutput()
+			got, readErr := os.ReadFile(count)
+			if (err == nil) != valid || (valid && string(out) != "measured\n") || readErr != nil || string(got) != strings.Repeat("call\n", want) {
+				t.Fatalf("measure the fixture: %v, %q, calls %q (%v), want %d, valid %v", err, out, got, readErr, want, valid)
+			}
+		}
+		file := filepath.Join(tree, "rule")
+		writeFile(t, file, "one")
+		measure(1, true)
+		measure(1, true)
+		writeFile(t, file, "two")
+		measure(2, true)
+		if err := os.Chmod(file, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		measure(3, true)
+		if err := os.Rename(file, filepath.Join(tree, "other")); err != nil {
+			t.Fatal(err)
+		}
+		measure(4, true)
+		writeFile(t, filepath.Join(tree, "invalid"), "invalid")
+		measure(5, false)
+		measure(6, false)
 	})
 
 	t.Run("ST-ASR-UC02-R03-T01 A refusal names each obligation that fell with its share and each test record that did not pass, and exits non-zero", func(t *testing.T) {
@@ -606,7 +688,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R06-T02 A proof run signed at the change's own ref by a run at a merge of another commit, or into another branch, is refused", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		outcomes := []string{"FX-LEND-INV01-T passed", "FX-LEND-INV02-T passed"}
 		// The earlier head of the pull request alters the proof run workflow; the later head leaves the workflows
 		// folder as the base has it.
@@ -1353,7 +1435,7 @@ func (g gateRepository) release(t *testing.T, commit, attestations, predicate st
 		"HOME=" + g.runnerTemp,
 		"TMPDIR=" + g.runnerTemp,
 		// Share the compiled JavaScript of the pinned Lathe CLI only in this
-		// fixture. Each invocation still reads and checks the complete tree.
+		// fixture. Each invocation still reads the complete tree.
 		"NODE_COMPILE_CACHE=" + filepath.Join(filepath.Dir(g.runnerTemp), "lathe-bytecode"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
@@ -1454,7 +1536,7 @@ func TestGateRelease(t *testing.T) {
 
 	t.Run("ST-ASR-UC03-R02-T01 A release commit with no verified proof run, or with an automated test record not passed there, is refused", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		predicate := g.releasePredicate(t)
 		full := g.commit(t, g.base, fullyProved)
 		none := noVerifiedProofRunAt(full)
@@ -1557,7 +1639,7 @@ func TestGateRelease(t *testing.T) {
 
 	t.Run("ST-ASR-UC03-R05-T01 A release takes only a proof run signed at main, and one signed at any other ref is refused with the ref named", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		predicate := g.releasePredicate(t)
 		full := g.commit(t, g.base, fullyProved)
 		refusal := func(logIndex, reference string) string {
@@ -1580,7 +1662,7 @@ func TestGateRelease(t *testing.T) {
 
 	t.Run("ST-ASR-INV09-T A passed release decision is handed to the attestation action about its commit, for the trusted signer at main, and nothing else is", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		full := g.commit(t, g.base, fullyProved)
 		passed := g.keep(t, "passed", proofRun(full, mainRef, 51, allPassed...))
 		predicate := g.releasePredicate(t)
