@@ -166,6 +166,22 @@ def run_checks(root, folder, checks, env, workers, image):
     return passed(checks, codes, results)
 
 
+def verify_checkout(root, commit, examples=False):
+    paths = ["."]
+    if examples:
+        # Each apply records the compiler revision and a new record checksum.
+        # The examples check itself compares generated output and checks drift.
+        for name in ("user-management", "user-management-rhsso"):
+            state = f"examples/{name}/.stego/state.yaml"
+            build = yaml.safe_load((root / state).read_text())["last_applied"]["compiler_build"]
+            if build["revision"] != commit or build["source_state"] != "clean":
+                raise RuntimeError(f"{name} was not built by the compiler from {commit}")
+            paths.append(f":(exclude){state}")
+    if (output("git", "rev-parse", "HEAD", cwd=root) != commit or
+            output("git", "status", "--porcelain", "--", *paths, cwd=root)):
+        raise RuntimeError(f"the tested tree changed in {root}")
+
+
 def cpu_set(available):
     return sorted(available)[:8]
 
@@ -210,9 +226,9 @@ def main():
         # The database and browser checks wait for services. Keep work ready for
         # the same CPUs while these checks wait.
         ok = run_checks(root, folder, settings["checks"], env, min(6, len(cpus)), image)
-        for tree in (root, folder / "examples-check"):
-            if output("git", "status", "--porcelain", cwd=tree) or output("git", "rev-parse", "HEAD", cwd=tree) != commit:
-                raise RuntimeError(f"the tested tree changed in {tree}")
+        verify_checkout(root, commit)
+        if ok:
+            verify_checkout(folder / "examples-check", commit, examples=True)
     summary = dict(commit=commit, base=base, cpus=cpus, checks=len(settings["checks"]),
                    elapsed_ms=round((time.monotonic() - start) * 1000), result="pass" if ok else "fail")
     (folder / "batch.json").write_text(json.dumps(summary) + "\n")
