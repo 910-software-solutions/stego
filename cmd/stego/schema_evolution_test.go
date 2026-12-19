@@ -462,7 +462,7 @@ func TestSchemaEvolution(t *testing.T) {
 		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-30*time.Second))
 	}
 	defer cancel()
-	args := []string{"test", "-count=1", "-timeout=" + timeout.Round(time.Second).String(), "-json", "-parallel=8"}
+	args := []string{"test", "-trimpath", "-count=1", "-timeout=" + timeout.Round(time.Second).String(), "-json", "-parallel=8"}
 	if only := os.Getenv("STEGO_TD04_CHECK_RUN"); only != "" {
 		args = append(args, "-run", only)
 	}

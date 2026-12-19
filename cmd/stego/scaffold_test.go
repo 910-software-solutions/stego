@@ -130,7 +130,7 @@ func TestScaffoldDeniesUnimplementedPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.must(t, "apply")
-		for _, args := range [][]string{{"test", "-mod=readonly", "./..."}, {"build", "-mod=readonly", "-trimpath", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out"}} {
+		for _, args := range [][]string{{"test", "-trimpath", "-count=1", "-mod=readonly", "./..."}, {"build", "-mod=readonly", "-trimpath", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "service"), "./out"}} {
 			cmd := exec.Command("go", args...)
 			cmd.Dir, cmd.Env = project, localtest.GoEnv()
 			if output, err := cmd.CombinedOutput(); err != nil {
@@ -145,7 +145,7 @@ func TestScaffoldDeniesUnimplementedPolicy(t *testing.T) {
 			t.Fatalf("repeated apply changed the resolved module: %v", err)
 		}
 		p.must(t, "deps")
-		for _, args := range [][]string{{"test", "-mod=readonly", "./..."}, {"mod", "tidy"}} {
+		for _, args := range [][]string{{"test", "-trimpath", "-count=1", "-mod=readonly", "./..."}, {"mod", "tidy"}} {
 			cmd := exec.Command("go", args...)
 			cmd.Dir = project
 			cmd.Env = localtest.GoEnv()
@@ -465,7 +465,7 @@ func TestCapabilityFillScaffold(t *testing.T) {
 			t.Fatalf("fills/place-order/fill.go has no unfinished return:\n%s", source)
 		}
 		p.write(t, "fills/place-order/fill.go", written)
-		command := exec.Command("go", "test", "-mod=readonly", "-count=1", "./fills/place-order")
+		command := exec.Command("go", "test", "-trimpath", "-mod=readonly", "-count=1", "./fills/place-order")
 		command.Dir, command.Env = p.dir, localtest.GoEnv()
 		output, err := command.CombinedOutput()
 		p.write(t, "fills/place-order/fill.go", string(source))
@@ -549,7 +549,7 @@ func New() workers.LowStockScanFill {
 		}
 		p.must(t, "deps")
 		p.goMust(t, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
-		p.goMust(t, "test", "./fills/...")
+		p.goMust(t, "test", "-trimpath", "-count=1", "./fills/...")
 	})
 }
 
@@ -826,8 +826,8 @@ func wpFlow(t *testing.T) (*wpProject, string) {
 	p.must(t, "deps")
 	binary := filepath.Join(t.TempDir(), "inventory")
 	p.goMust(t, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
-	p.goMust(t, "vet", "./fills/...")
-	p.goMust(t, "test", "./fills/...")
+	p.goMust(t, "vet", "-trimpath", "./fills/...")
+	p.goMust(t, "test", "-trimpath", "-count=1", "./fills/...")
 	return p, binary
 }
 

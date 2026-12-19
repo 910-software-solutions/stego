@@ -482,7 +482,7 @@ func (run *crudRun) passed(t *testing.T, p *crudProject, endpoint, key, id strin
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 	run.once.Do(func() {
 		run.output, run.err = p.goCommand([]string{postgres, "STEGO_TEST_SPICEDB=" + endpoint, "STEGO_TEST_SPICEDB_KEY=" + key, "STEGO_TEST_CLI=" + run.cli},
-			"test", "-count=1", "-timeout=300s", "-v", "-run", "^TestCrud$", "./check")
+			"test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestCrud$", "./check")
 	})
 	if !ownPass(run.output, "TestCrud", id) {
 		t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", id, run.err, run.output)
@@ -626,7 +626,7 @@ func TestCrudService(t *testing.T) {
 	})
 	p := newCrudProject(t, ctx, files)
 	cli := p.addCLI()
-	p.mustGo("vet", "./...")
+	p.mustGo("vet", "-trimpath", "./...")
 	endpoint, key := startCrudSpiceDB(t)
 	run := &crudRun{cli: cli}
 	for _, id := range crudCheckIDs {
@@ -683,7 +683,7 @@ func (p *crudProject) addCLI() string {
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(p.t, p.dir)
 	program := filepath.Join(p.dir, "bin", "crud-cli")
-	p.mustGo("build", "-ldflags=-w", "-o", program, "./out/cli/cmd")
+	p.mustGo("build", "-trimpath", "-ldflags=-w", "-o", program, "./out/cli/cmd")
 	return program
 }
 
@@ -1251,7 +1251,7 @@ func checkValidation(t *testing.T, name string) {
 			p.write("out/api/"+file+"_test.go", []byte(strings.ReplaceAll(source, "\\x60", "`")))
 		}
 		binary := filepath.Join(validationDir, "validation.test")
-		p.mustGo("test", "-c", "-o", binary, "./out/api")
+		p.mustGo("test", "-trimpath", "-c", "-o", binary, "./out/api")
 		validationBinary = binary
 	})
 	if validationBinary == "" {
@@ -1278,7 +1278,7 @@ func TestValidationKeyFirst(t *testing.T) {
 		p := newCrudProject(t, ctx, crudFiles(t, ctx))
 		check := strings.NewReplacer("KEY_BASE", ctx.ErrorTypeBase, "KEY_REQUIRED", "false", "\\x60", "`").Replace(keyFirstCheck)
 		p.write("out/api/key_first_test.go", []byte(check))
-		output, err := p.goCommand(nil, "test", "-count=1", "-v", "-run", "^TestKeyFirst$", "./out/api")
+		output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-v", "-run", "^TestKeyFirst$", "./out/api")
 		if err != nil || !strings.Contains(output, "\n--- PASS: TestKeyFirst (") {
 			t.Fatalf("the key check without idempotency did not pass (%v)\n%s", err, output)
 		}
@@ -1665,7 +1665,7 @@ func TestCORSOrigins(t *testing.T) {
 		}
 		p.write("api/cors_test.go", []byte(corsCheck))
 		p.write("go.mod", []byte("module example.com/cors\n\ngo 1.26.12\n"))
-		if output, err := p.goCommand(nil, "test", "-count=1", "./api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "./api"); err != nil {
 			t.Fatalf("the CORS check failed: %v\n%s", err, output)
 		}
 	})
@@ -1868,7 +1868,7 @@ func TestWaitFailureAnswer(t *testing.T) {
 		}
 		p := newCrudProject(t, ctx, files)
 		p.write("out/api/wait_failure_test.go", []byte(waitFailureCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestWaitFailure$", "./out/api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", "^TestWaitFailure$", "./out/api"); err != nil {
 			t.Fatalf("the generated answer of a failed wait: %v\n%s", err, output)
 		}
 	})
@@ -1973,7 +1973,7 @@ func TestCallerGoneAnswer(t *testing.T) {
 		}
 		p := newCrudProject(t, ctx, files)
 		p.write("out/api/caller_gone_test.go", []byte(callerGoneCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestCallerGone$", "./out/api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", "^TestCallerGone$", "./out/api"); err != nil {
 			t.Fatalf("the generated answer of a read whose caller went away: %v\n%s", err, output)
 		}
 	})
@@ -1997,7 +1997,7 @@ func TestUnavailableAnswer(t *testing.T) {
 		}
 		p := newCrudProject(t, ctx, files)
 		p.write("out/api/unavailable_test.go", []byte(unavailableCheck))
-		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestUnavailable$", "./out/api"); err != nil {
+		if output, err := p.goCommand(nil, "test", "-trimpath", "-count=1", "-run", "^TestUnavailable$", "./out/api"); err != nil {
 			t.Fatalf("the generated answer of an unavailable read: %v\n%s", err, output)
 		}
 	})

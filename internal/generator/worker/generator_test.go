@@ -265,7 +265,7 @@ func TestContract(t *testing.T) {
 	t.Run("ST-SUP-RC35-OC01-T01 The worker fill gets its input and one command handle", func(t *testing.T) {
 		p := newProject(t, workerContext(workerSlot))
 		// The runners bind each fill: the whole module builds.
-		p.mustGo("build", "./...")
+		p.mustGo("build", "-trimpath", "./...")
 		fset := token.NewFileSet()
 		pkg, err := exportImporter(p, fset, "./out/workers").Import(testModule + "/out/workers")
 		if err != nil {
@@ -775,6 +775,6 @@ func New() workers.RecordWalletsFill {
 }
 `)
 		p := newProject(t, ctx, map[string][]byte{"fills/sync-orders/fill.go": fill, "fills/apply-replies/fill.go": apply})
-		p.mustGo("vet", "./...")
+		p.mustGo("vet", "-trimpath", "./...")
 	})
 }

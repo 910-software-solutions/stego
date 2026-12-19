@@ -103,7 +103,7 @@ func TestRuntimeGRPC(t *testing.T) {
 	p.write("out/grpccheck/grpc_test.go", string(check))
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	p.goCommand("vet", "./out/...")
+	p.goCommand("vet", "-trimpath", "./out/...")
 	binary := filepath.Join(p.dir, "bin", "service")
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	endpoint, key := startWiringSpiceDB(t)
