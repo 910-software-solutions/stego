@@ -208,6 +208,9 @@ var partsClassifiedFor = map[string]string{
 	// a field that the job already reads, so no field of partsNotRead or workerPartsNotRead is read: Parts and
 	// WorkerParts are those of v0.262.0.
 	"v0.263.0": "h1:qvAl7JQtNx7g17hC5QGYXNXM+nJ91SjZ0XyHH9XPtS8=",
+	// In v0.263.1 the tests of authn, tenant, ledger and money read compiler export data for imports.
+	// Only tests and their internal helper change. Parts and WorkerParts are those of v0.263.0.
+	"v0.263.1": "h1:NS3bqP3bC4WHDBFvhll8b40xUBZ2qJUaY7Xr278GLSQ=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

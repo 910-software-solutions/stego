@@ -273,19 +273,12 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  # The assure, assure-local-a and assure-local-b parts of proof-run.yml: every test of Assuring's two modules.
+  # Run all nine local pattern tests in one process. They share one checked workspace.
   # internal/assure runs without -race: its code starts no goroutine and shares no memory (no go statement, sync or
   # channel outside its tests), and its slowest tests, the local-pattern proofs, scan the repository's text, where the
   # race detector made them about ten times slower. cmd/assure keeps -race.
-  - id: go-test-assure-local-a
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$' ./...
-    env: *go-test
-    needs: [postgres]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: the tests run lathe check --json, and lathe's DuckDB binary stops with Illegal instruction on the gateway's CPU
-  - id: go-test-assure-local-b
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -run '^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
+  - id: go-test-assure-local
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
     env: *go-test
     needs: [postgres]
     timeout: 25m

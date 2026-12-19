@@ -237,12 +237,15 @@ func (s *service) goTool(args ...string) ([]byte, error) {
 
 // run runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
 // that subtest did not pass: a missing result is not a pass, and a skip is not a pass.
-func (s *service) run(id string) {
+func (s *service) run(binary, id string) {
 	s.t.Helper()
 	pattern := "^Test[A-Za-z]+$/^" + id + "(_|$)"
-	out, err := s.goTool("test", "-count=1", "-timeout=120s", "-v", "-run", pattern, "./"+outboxNamespace)
+	cmd := exec.Command(binary, "-test.count=1", "-test.timeout=120s", "-test.v", "-test.run", pattern)
+	cmd.Dir = filepath.Join(s.dir, outboxNamespace)
+	cmd.Env = localtest.GoEnv(append([]string{"GOFLAGS=-mod=mod"}, localtest.PostgresEnv(s.t)...)...)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		s.t.Fatalf("go test -run %s: %v\n%s", pattern, err, out)
+		s.t.Fatalf("outbox test %s: %v\n%s", pattern, err, out)
 	}
 	text := string(out)
 	passed := ownPass(text, `Test[A-Za-z]+`, id)
@@ -262,11 +265,16 @@ func TestGeneratedRuntimeOutbox(t *testing.T) {
 	if out, err := s.goTool("vet", "./..."); err != nil {
 		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
 	}
+	// Compile once. Each record still runs in a separate process in the package folder.
+	binary := filepath.Join(t.TempDir(), "outbox.test")
+	if out, err := s.goTool("test", "-c", "-o", binary, "./"+outboxNamespace); err != nil {
+		t.Fatalf("compile generated outbox tests: %v\n%s", err, out)
+	}
 	for _, id := range []string{"ST-SUP-RC18-OC30-T01", "ST-SUP-RC18-OC30-T02", "ST-SUP-RC18-OC30-T03", "ST-SUP-RC18-OC30-T04", "ST-SUP-RC18-OC30-T07", "ST-SUP-RC18-OC11-T01",
 		"ST-SUP-RC18-OC26-T01", "ST-SUP-RC18-OC26-T02", "ST-SUP-RC18-OC26-T03", "ST-SUP-RC18-OC28-T03", "ST-SUP-RC18-OC29-T01", "ST-SUP-RC18-OC27-T01", "ST-SUP-RC18-OC25-T01"} {
 		t.Run(id, func(t *testing.T) {
 			s.t = t
-			s.run(id)
+			s.run(binary, id)
 		})
 	}
 }

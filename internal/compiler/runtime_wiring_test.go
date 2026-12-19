@@ -879,7 +879,8 @@ func TestRuntimeWiring(t *testing.T) {
 			t.Fatalf("the generated service does not link the Kafka destination, so the check proves nothing:\n%s", output)
 		}
 		for _, dep := range deps {
-			if strings.HasSuffix(dep, "/kafkatest") || strings.HasSuffix(dep, "/pgtest") || strings.HasSuffix(dep, "/authntest") {
+			if strings.HasSuffix(dep, "/kafkatest") || strings.HasSuffix(dep, "/pgtest") || strings.HasSuffix(dep, "/authntest") ||
+				strings.HasSuffix(dep, "/typetest") {
 				t.Errorf("the generated service links the test support %s", dep)
 			}
 		}
