@@ -60,6 +60,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1431,6 +1432,9 @@ func downloadModules() {
 		fail(root, err, out)
 		return
 	} else if versions := strings.Fields(string(out)); len(versions) > 0 {
+		// The list has one line per package. Download each module version once.
+		slices.Sort(versions)
+		versions = slices.Compact(versions)
 		output, stderr, err, _ := retryTransport(ctx, func() ([]byte, []byte, error) {
 			download := exec.CommandContext(ctx, goTool, append([]string{"mod", "download", "-json"}, versions...)...)
 			download.Dir, download.Env = root, list.Env
@@ -1670,6 +1674,8 @@ const verifiedFile = "verified-dirs.json"
 // each entry. A file that is added, removed or written changes it.
 func dirStamp(dir string) (string, error) {
 	h := sha256.New()
+	// Keep the stamp format. Reuse the buffer for each file of the module.
+	line := make([]byte, 0, 256)
 	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -1684,7 +1690,11 @@ func dirStamp(dir string) (string, error) {
 		if !entry.IsDir() && !info.Mode().IsRegular() {
 			return fmt.Errorf("%s holds %s, which is not a regular file or a folder", dir, rel)
 		}
-		fmt.Fprintf(h, "%q %d %o %d\n", rel, info.Size(), info.Mode(), info.ModTime().UnixNano())
+		line = strconv.AppendQuote(line[:0], rel)
+		line = strconv.AppendInt(append(line, ' '), info.Size(), 10)
+		line = strconv.AppendUint(append(line, ' '), uint64(info.Mode()), 8)
+		line = strconv.AppendInt(append(line, ' '), info.ModTime().UnixNano(), 10)
+		h.Write(append(line, '\n'))
 		return nil
 	})
 	return hex.EncodeToString(h.Sum(nil)), err
