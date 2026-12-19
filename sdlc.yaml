@@ -352,8 +352,8 @@ checks:
   # go-test-generators.
   - id: postgres-provisioning
     run: |
-      out="$(STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -C registry/runtime -race -count=1 -mod=readonly -timeout=8m -v -run '^TestDatabaseProvisioningLifecycle$' ./pgconn/pgclient)" || { printf '%s\n' "$out"; exit 1; }
-      printf '%s\n' "$out" | grep -E -- '^(--- |ok|PASS|FAIL)'
+      out="$(STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -C registry/runtime -race -count=1 -mod=readonly -timeout=8m -json -run '^TestDatabaseProvisioningLifecycle$' ./pgconn/pgclient | python3 -I scripts/sdlc-go-results.py)" || { printf '%s\n' "$out"; exit 1; }
+      printf '%s\n' "$out"
       printf '%s\n' "$out" | grep -q -- '^--- PASS: TestDatabaseProvisioningLifecycle '
     env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
     needs: [postgres]
