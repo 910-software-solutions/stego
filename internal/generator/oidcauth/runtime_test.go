@@ -261,7 +261,7 @@ func (p *project) build() string {
 	command(t, p.dir, env, pinnedGo(), "mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	binary := filepath.Join(p.dir, "bin", "service")
-	command(t, p.dir, env, pinnedGo(), "build", "-trimpath", localtest.FixtureSymbols, "-ldflags=-w", "-o", binary, "./out")
+	command(t, p.dir, env, pinnedGo(), "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	return binary
 }
 
@@ -293,7 +293,7 @@ var postgresDSN string
 // pass.
 func (p *project) checkRuns(binary, provider, issuerPath, endpoint, key string, ids ...string) {
 	t := p.t
-	cmd := exec.Command(pinnedGo(), "test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=300s", "-v", "-run", "^TestOIDC$", "./out/oidccheck")
+	cmd := exec.Command(pinnedGo(), "test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestOIDC$", "./out/oidccheck")
 	cmd.Dir = p.dir
 	cmd.Env = goEnv("GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+postgresDSN, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_OIDC_BINARY="+binary,
 		"STEGO_OIDC_ADDRESS="+p.address, "STEGO_OIDC_ISSUER_PATH="+issuerPath, "STEGO_OIDC_FORM="+provider)

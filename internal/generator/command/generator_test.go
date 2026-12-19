@@ -387,7 +387,7 @@ func TestContract(t *testing.T) {
 			}
 		}
 		// The contract with the parent row compiles.
-		newProject(t, ctx, map[string][]byte{"fills/reserve-and-charge/fill.go": serviceFill}).mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./out/commands/...")
+		newProject(t, ctx, map[string][]byte{"fills/reserve-and-charge/fill.go": serviceFill}).mustGo("vet", "-trimpath", "./out/commands/...")
 		// A key parameter of a reference is checked with the key check (security review of PR #416, L1).
 		key := strings.Join(strings.Fields(string(generated(t, child(func(s *types.ServiceDeclaration) {
 			s.Commands[0].Lists = append(s.Commands[0].Lists, types.WorkerList{Name: "holds", Entity: "Hold",
@@ -1203,7 +1203,7 @@ func buildEntityFile(t *testing.T, source []byte) {
 	p.write("data/entities.go", source)
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(t, p.dir)
-	p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
+	p.mustGo("vet", "-trimpath", "./...")
 }
 
 func TestCounterEmission(t *testing.T) {
@@ -1282,7 +1282,7 @@ func TestResetEmission(t *testing.T) {
 		p := newProject(t, ctx, map[string][]byte{"fills/reserve-and-charge/fill.go": serviceFill, "fills/unlock-pin/fill.go": []byte(reset),
 			"fills/release-hold/fill.go": []byte(releaseFill), "fills/wrongreset/fill.go": []byte(wrong),
 			"fills/unlockpinbyid/fill.go": []byte(resetByID), "fills/wrongresetbyid/fill.go": []byte(wrongByID)})
-		if output, err := p.goCommand("build", "-trimpath", localtest.FixtureSymbols, "./out/...", "./fills/unlock-pin", "./fills/unlockpinbyid"); err != nil {
+		if output, err := p.goCommand("build", "-trimpath", "./out/...", "./fills/unlock-pin", "./fills/unlockpinbyid"); err != nil {
 			t.Errorf("the code with the reset does not build: %v\n%s", err, output)
 		}
 		for _, fill := range []string{"./fills/wrongreset", "./fills/wrongresetbyid"} {
@@ -1358,7 +1358,7 @@ func TestTypedRepository(t *testing.T) {
 		}
 		p := newProject(t, commandContext(t, declaration(t), commandSlot), extra)
 		for _, c := range cases {
-			output, err := p.goCommand("build", "-trimpath", localtest.FixtureSymbols, "./fills/"+c.pkg)
+			output, err := p.goCommand("build", "-trimpath", "./fills/"+c.pkg)
 			switch {
 			case c.refusal == "" && err != nil:
 				t.Errorf("%s: go build gave %v:\n%s", c.pkg, err, output)

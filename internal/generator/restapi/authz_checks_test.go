@@ -21,11 +21,11 @@ func TestCrudAuthorization(t *testing.T) {
 	ctx := crudContext()
 	p := newCrudProject(t, ctx, crudFiles(t, ctx))
 	p.write("check/authz_checks_test.go", authzChecks)
-	p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
+	p.mustGo("vet", "-trimpath", "./...")
 	endpoint, key := startCrudSpiceDB(t)
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 	output, err := p.goCommand([]string{postgres, "STEGO_TEST_SPICEDB=" + endpoint, "STEGO_TEST_SPICEDB_KEY=" + key},
-		"test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=300s", "-v", "-run", "^TestCrudAuthz$", "./check")
+		"test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestCrudAuthz$", "./check")
 	passed := func(t *testing.T) {
 		t.Helper()
 		id := strings.SplitN(strings.ReplaceAll(t.Name(), "_", " "), "/", 2)[1]

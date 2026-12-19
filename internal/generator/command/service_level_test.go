@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
-	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/types"
 	"gopkg.in/yaml.v3"
 )
@@ -150,7 +149,7 @@ func TestServiceLevelCommand(t *testing.T) {
 		// The fill compiles against the contract, and the handle has no method that reads a row with a lock, updates
 		// or deletes it, or that gives the command handle or a repository.
 		p := newProject(t, ctx, map[string][]byte{"fills/place-order/fill.go": placeFill})
-		p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
+		p.mustGo("vet", "-trimpath", "./...")
 		fset := token.NewFileSet()
 		pkg, err := exportImporter(t, p, fset, "./out/commands").Import(testModule + "/out/commands")
 		if err != nil {

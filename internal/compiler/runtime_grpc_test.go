@@ -103,9 +103,9 @@ func TestRuntimeGRPC(t *testing.T) {
 	p.write("out/grpccheck/grpc_test.go", string(check))
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	p.goCommand("vet", "-trimpath", localtest.FixtureSymbols, "./out/...")
+	p.goCommand("vet", "-trimpath", "./out/...")
 	binary := filepath.Join(p.dir, "bin", "service")
-	p.goCommand("build", "-trimpath", localtest.FixtureSymbols, "-ldflags=-w", "-o", binary, "./out")
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	endpoint, key := startWiringSpiceDB(t)
 	output, runErr := runTLSCheck(t, p.dir, "./out/grpccheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_GRPC_BINARY="+binary),
 		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestGRPC$")

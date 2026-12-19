@@ -352,7 +352,7 @@ func (e *evolution) buildWith(goBin, tag, root string) error {
 	for _, args := range [][]string{
 		{"mod", "edit", "-replace", "github.com/910-software-solutions/stego/registry/runtime=" + filepath.Join(root, "registry", "runtime")},
 		{"mod", "tidy"},
-		{"build", "-trimpath", localtest.FixtureSymbols, "-ldflags=-w", "-o", filepath.Join(e.bin, tag), "./out"},
+		{"build", "-trimpath", "-ldflags=-w", "-o", filepath.Join(e.bin, tag), "./out"},
 	} {
 		cmd := exec.Command(goBin, args...)
 		cmd.Dir, cmd.Env = dir, evolutionEnv(e)
@@ -462,7 +462,7 @@ func TestSchemaEvolution(t *testing.T) {
 		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-30*time.Second))
 	}
 	defer cancel()
-	args := []string{"test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=" + timeout.Round(time.Second).String(), "-json", "-parallel=8"}
+	args := []string{"test", "-trimpath", "-count=1", "-timeout=" + timeout.Round(time.Second).String(), "-json", "-parallel=8"}
 	if only := os.Getenv("STEGO_TD04_CHECK_RUN"); only != "" {
 		args = append(args, "-run", only)
 	}

@@ -146,7 +146,7 @@ func runCheck(t *testing.T, p *project, run *checkRun, endpoint, key, id string)
 	t.Helper()
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 	run.once.Do(func() {
-		cmd := exec.Command(pinnedGo(), "test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=300s", "-v", "-run", "^(TestCommand|TestCommandLists)$", "./check")
+		cmd := exec.Command(pinnedGo(), "test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^(TestCommand|TestCommandLists)$", "./check")
 		cmd.Dir = p.dir
 		cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod", postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key)
 		output, err := cmd.CombinedOutput()
@@ -161,7 +161,7 @@ func runCheck(t *testing.T, p *project, run *checkRun, endpoint, key, id string)
 // its HTTP and gRPC handlers against PostgreSQL and SpiceDB.
 func TestCommandService(t *testing.T) {
 	p := commandService(t)
-	p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
+	p.mustGo("vet", "-trimpath", "./...")
 	endpoint, key := startSpiceDB(t)
 	run := &checkRun{}
 	t.Run("ST-SUP-RC32-OC04-T01 The fill runs in one transaction with the caller's tenant", func(t *testing.T) { runCheck(t, p, run, endpoint, key, "ST-SUP-RC32-OC04-T01") })
@@ -326,7 +326,7 @@ func TestCounterService(t *testing.T) {
 		postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 		p := counterService(t)
 		endpoint, key := startSpiceDB(t)
-		cmd := exec.Command(pinnedGo(), "test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=300s", "-v", "-run", "^TestCounterReset$", "./check")
+		cmd := exec.Command(pinnedGo(), "test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestCounterReset$", "./check")
 		cmd.Dir = p.dir
 		cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod", postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key)
 		output, err := cmd.CombinedOutput()

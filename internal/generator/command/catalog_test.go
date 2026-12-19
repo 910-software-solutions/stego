@@ -253,9 +253,9 @@ func TestCatalogService(t *testing.T) {
 			"check/catalog_test.go":        []byte(strings.Replace(string(catalogChecks), "const schema = ``", "const schema = `"+catalogSchema+"`", 1)),
 			"check/tables.sql":             tablesMigration(t, ctx),
 		})
-		p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
+		p.mustGo("vet", "-trimpath", "./...")
 		endpoint, key := startSpiceDB(t)
-		cmd := exec.Command(pinnedGo(), "test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=300s", "-v", "-run", "^TestCatalog$", "./check")
+		cmd := exec.Command(pinnedGo(), "test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestCatalog$", "./check")
 		cmd.Dir = p.dir
 		cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod", postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key)
 		output, err := cmd.CombinedOutput()

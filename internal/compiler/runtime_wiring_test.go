@@ -117,7 +117,7 @@ func runTLSCheck(t *testing.T, dir, pkg string, env []string, flags ...string) (
 	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
 		return nil, err
 	}
-	build := exec.Command(wiringPinnedGo(), "test", "-trimpath", localtest.FixtureSymbols, "-c", "-ldflags=-w", "-o", binary, pkg)
+	build := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, pkg)
 	build.Dir, build.Env = dir, env
 	if output, err := build.CombinedOutput(); err != nil {
 		return output, fmt.Errorf("go test -c %s: %w", pkg, err)
@@ -533,7 +533,7 @@ func (p *wiringProject) release(binary string) error {
 	if err := p.goRun("mod", "tidy"); err != nil {
 		return err
 	}
-	return p.goRun("build", "-trimpath", localtest.FixtureSymbols, "-ldflags=-w", "-o", binary, "./out")
+	return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 }
 
 // afterSlotBinding binds the fill order-created of testdata/runtime_wiring/after at orders.after_create.
@@ -862,8 +862,8 @@ func TestRuntimeWiring(t *testing.T) {
 	// Build before vet so both commands can use the same compiled packages.
 	// The independent services still build in parallel.
 	binary := filepath.Join(p.dir, "bin", "service")
-	p.goCommand("build", "-trimpath", localtest.FixtureSymbols, "-ldflags=-w", "-o", binary, "./out")
-	p.goCommand("vet", "-trimpath", localtest.FixtureSymbols, "./out/...")
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	p.goCommand("vet", "-trimpath", "./out/...")
 	t.Run("ST-SUP-RC18-OC31-T03 The generated service links no test support of the runtime library", func(t *testing.T) {
 		cmd := exec.Command(wiringPinnedGo(), "list", "-deps", "./out")
 		cmd.Dir = p.dir
