@@ -1347,13 +1347,12 @@ func RequireModules(t testing.TB) {
 
 // CompileTests builds the test binaries of the packages of the module in dir, with env and the build flags that the
 // timed run of those tests gives (such as -race and -mod=readonly), before the time limit of that run starts. The run
-// then takes the binaries from the build cache, so its limit covers the tests alone and not a compile under load. It
-// runs no test (-run ^$) and has no time limit of its own: the go test that runs the calling test bounds it. It gives
-// the time the compile took, and fails the test with the output of go on a failure.
+// then takes compiled packages from the build cache. Use -c so no TestMain or race detector starts during the
+// compile. Only the calling test limits this step. Give the time the compile took and the output of go on a failure.
 func CompileTests(t testing.TB, dir string, env []string, buildFlags ...string) time.Duration {
 	t.Helper()
 	started := time.Now()
-	cmd := exec.Command("go", append(append([]string{"test", "-count=1", "-run=^$"}, buildFlags...), "./...")...)
+	cmd := exec.Command("go", append(append([]string{"test", "-c", "-o", os.DevNull}, buildFlags...), "./...")...)
 	cmd.Dir = dir
 	cmd.Env = env
 	if output, err := cmd.CombinedOutput(); err != nil {
