@@ -180,6 +180,16 @@ checks:
   - id: python-tests
     run: |
       python3 -B scripts/run-python-tests.py --output ../python-tests.json
+      # The runner reports the duration of the check. Also show which
+      # Python tests used that time. Subtests have no separate clock.
+      python3 -B - ../python-tests.json <<'PYTHON'
+      import json, sys
+      with open(sys.argv[1], encoding="utf-8") as source:
+          tests = json.load(source)["tests"]
+      for result in sorted(tests, key=lambda row: row["elapsed"] or 0, reverse=True)[:12]:
+          if result["elapsed"]:
+              print("Python test", result["elapsed"], result["test"])
+      PYTHON
       python3 -B -c 'import json, sys; bad = [t["test"] for t in json.load(open(sys.argv[1]))["tests"] if t["result"] == "failed"]; print("\n".join(bad)); sys.exit(1 if bad else 0)' ../python-tests.json
     timeout: 10m
   # The go test checks split the long packages by the names of their top-level tests, so each check runs in about
