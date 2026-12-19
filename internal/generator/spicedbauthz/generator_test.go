@@ -725,7 +725,8 @@ func TestGeneratedAuthzWiring(t *testing.T) {
 	ctx.ComponentConfig["alert_bound"] = "1s"
 	ctx.ComponentConfig["watch_interval"] = "100ms"
 	s := generateService(t, ctx)
-	run := localtest.GeneratedChecks(t, s.dir, "internal/authz", "180s", "STEGO_TEST_SPICEDB_ENDPOINT="+startSpiceDB(t))
+	services := append(localtest.PostgresEnv(t), "STEGO_TEST_SPICEDB_ENDPOINT="+startSpiceDB(t))
+	run := localtest.GeneratedChecks(t, s.dir, "internal/authz", "180s", services)
 	for _, id := range []string{
 		"ST-SUP-RC29-OC05-T04",
 		"ST-SUP-RC29-OC06-T01", "ST-SUP-RC29-OC06-T02", "ST-SUP-RC29-OC06-T03", "ST-SUP-RC29-OC06-T06",

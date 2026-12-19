@@ -544,7 +544,7 @@ func TestGeneratedLedger(t *testing.T) {
 		t.Skip("builds a generated module")
 	}
 	s := generateService(t, walletContext(t))
-	run := localtest.GeneratedChecks(t, s.dir, "internal/ledger", "240s")
+	run := localtest.GeneratedChecks(t, s.dir, "internal/ledger", "240s", localtest.PostgresEnv(t))
 	for _, id := range generatedTests {
 		t.Run(id, func(t *testing.T) {
 			runCheck(t, run, id)
@@ -625,7 +625,7 @@ func TestMoneyConstraint(t *testing.T) {
 			t.Fatalf("checking refused the minimum balance 0 EUR: %+v", faults)
 		}
 		s := generateService(t, walletContext(t))
-		run := localtest.GeneratedChecks(t, s.dir, "internal/ledger", "240s")
+		run := localtest.GeneratedChecks(t, s.dir, "internal/ledger", "240s", localtest.PostgresEnv(t))
 		runCheck(t, run, moneyConstraint)
 	})
 }

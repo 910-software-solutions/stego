@@ -381,7 +381,7 @@ func TestGeneratedAuditWiring(t *testing.T) {
 		t.Skip("builds a generated module")
 	}
 	s := generateService(t, customerContext(t, nil))
-	run := localtest.GeneratedChecks(t, s.dir, "internal/auditlog", "120s")
+	run := localtest.GeneratedChecks(t, s.dir, "internal/auditlog", "120s", localtest.PostgresEnv(t))
 	for _, id := range []string{"ST-SUP-RC28-OC06-T01", "ST-SUP-RC28-OC06-T02", "ST-SUP-RC28-OC06-T03",
 		"ST-SUP-RC28-OC06-T04", "ST-SUP-RC28-OC01-T01", "ST-SUP-RC28-OC08-T02", "ST-SUP-RC28-OC09-T01", "ST-SUP-RC28-OC09-T02"} {
 		t.Run(id, func(t *testing.T) {

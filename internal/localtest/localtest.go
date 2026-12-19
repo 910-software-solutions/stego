@@ -1349,14 +1349,13 @@ func RequireModules(t testing.TB) {
 // GeneratedChecks vets a generated module and builds its test package once.
 // Each call of the returned function starts a new process in the package folder.
 // The caller checks the exit status and the pass line of its own test record.
-func GeneratedChecks(t testing.TB, dir, pkg, timeout string, extra ...string) func(string) ([]byte, error) {
+func GeneratedChecks(t testing.TB, dir, pkg, timeout string, services []string) func(string) ([]byte, error) {
 	t.Helper()
 	tool := os.Getenv("STEGO_TEST_PINNED_GO")
 	if tool == "" {
 		tool = filepath.Join(runtime.GOROOT(), "bin", "go")
 	}
-	env := append([]string{"GOFLAGS=-mod=mod"}, PostgresEnv(t)...)
-	env = GoEnv(append(env, extra...)...)
+	env := GoEnv(append([]string{"GOFLAGS=-mod=mod"}, services...)...)
 	binary := filepath.Join(t.TempDir(), filepath.Base(pkg)+".test")
 	for _, args := range [][]string{
 		{"vet", "-trimpath", "./..."},

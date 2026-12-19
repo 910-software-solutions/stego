@@ -157,7 +157,7 @@ func TestPartnerDestinations(t *testing.T) {
 		t.Skip("builds a generated module")
 	}
 	s := generateService(t)
-	run := localtest.GeneratedChecks(t, s.dir, outboxNamespace, "240s")
+	run := localtest.GeneratedChecks(t, s.dir, outboxNamespace, "240s", localtest.PostgresEnv(t))
 	t.Run("ST-SUP-RC36-OC01-T01 A destination is registered with the delivery that it declares, and an idempotent one needs a partner that accepts the key", func(t *testing.T) {
 		refused(t, func(d map[string]any) { d["accepts_idempotency_key"] = false }, "Idempotency-Key")
 		refused(t, func(d map[string]any) { delete(d, "idempotent") }, "idempotent")
