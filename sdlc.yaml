@@ -172,8 +172,8 @@ checks:
   # The code they generate stays race-tested per change: each test that builds a generated module runs its tests with
   # go test -race (the nested runs). The nightly runs these nine checks with -race: its check job sets
   # STEGO_TEST_RACE=-race, which each of them puts in its go test, and a failure there is drift. proof-run.yml's
-  # compiler, generators and rest parts keep -race on each push to main. registry/runtime (go-test-runtime-a,
-  # go-test-runtime), cmd/assure (go-test-assure) and each example's tests keep -race per change.
+  # compiler, generators and rest parts keep -race on each push to main. registry/runtime,
+  # cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-artifacts
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Build|Image|Policy|Dependencies)' ./cmd/stego
     env: &go-test {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
@@ -351,14 +351,27 @@ checks:
     timeout: 10m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  # runtime-library.yml: the runtime library's own module, every package from go list at the tree in one of two
-  # checks, so a new package always runs: command, ledger, manifest and the Kafka outbox in go-test-runtime-a, every
-  # other package in go-test-runtime, which skips the one test that postgres-provisioning runs (it would skip there
-  # anyway, with no dedicated server).
+  # Run the command package with its own PostgreSQL and CPU allowance.
+  # Its tests issue concurrent requests under a real lock timeout. Other
+  # packages must not share its database or throttle its test process.
+  # Run ledger, manifest and the Kafka outbox together. The last check
+  # covers all other packages and leaves the test that needs a dedicated
+  # server to postgres-provisioning.
+  - id: go-test-runtime-command
+    run: |
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
+      test "$(printf '%s\n' "$packages" | wc -l)" -eq 1
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
+    env: *go-build
+    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
+    needs: [postgres, docker]
+    timeout: 15m
+    runs_in: batch
+    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime-a
     run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
-      test "$(printf '%s\n' "$packages" | wc -l)" -eq 4
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
+      test "$(printf '%s\n' "$packages" | wc -l)" -eq 3
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
     env: *go-build
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
@@ -368,7 +381,7 @@ checks:
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime
     run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
       test -n "$packages"
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages
     env: *go-build
