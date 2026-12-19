@@ -106,7 +106,9 @@ class Stand_in(http.server.BaseHTTPRequestHandler):
 @contextlib.contextmanager
 def server():
     httpd = http.server.HTTPServer(("127.0.0.1", 0), Stand_in)
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # Check for shutdown every 10 ms. The default half-second poll
+    # held each test open after the final response.
+    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield f"http://127.0.0.1:{httpd.server_port}"
