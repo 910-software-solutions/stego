@@ -238,11 +238,11 @@ func newGateRepository(t *testing.T) gateRepository {
 	return g
 }
 
-// repeatedProofs runs the gate with different attestations of the same fixture.
+// repeatedProofs runs a table of changes or attestations on one gate fixture.
 // Keep one real Lathe input for each tree of this subtest. The gate still exports
 // each commit from Git and makes every decision in a new process. The tree
 // comparison includes paths, file data, executable bits and link targets.
-// Tests of the Lathe tool, changes to a spec and repeatability use the CLI directly.
+// A new tree always runs Lathe. Tool and repeatability tests use the CLI directly.
 func (g gateRepository) repeatedProofs(t *testing.T) gateRepository {
 	t.Helper()
 	dir := t.TempDir()
@@ -423,7 +423,7 @@ func TestGateChange(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-ASR-UC02-R01-T01 A change under which an obligation falls is refused, and one that only adds unbuilt, unproved obligations passes", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		grows := g.commit(t, g.base, map[string]string{"data/invariant.jsonl": gateSpec["data/invariant.jsonl"] + newInvariant})
 		passed := g.keep(t, "grows", proofRun(grows, pullRef, 1, "FX-LEND-INV01-T passed", "FX-LEND-INV02-T passed"))
 		result := g.gate(t, grows, g.base, passed)
@@ -497,7 +497,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R01-T05 A retirement with no successor admits the removal of the obligation it names, and a removal that no retirement names is still refused", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		retires := with(retirementKind, map[string]string{
 			"data/invariant.jsonl":  strings.Join(strings.SplitAfter(gateSpec["data/invariant.jsonl"], "\n")[:2], ""),
 			"data/retirement.jsonl": `{"id":"FX-LEND-RT01","title":"FX-LEND-INV03 goes","domain_id":"FX-LEND","retired_id":"FX-LEND-INV03","reason":"Lending does not check the borrower.","retired_on":"2026-11-04"}` + "\n",
@@ -593,7 +593,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R03-T01 A refusal names each obligation that fell with its share and each test record that did not pass, and exits non-zero", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		change := g.commit(t, g.base, map[string]string{
 			"data/invariant.jsonl":      strings.Replace(gateSpec["data/invariant.jsonl"], `{"id":"FX-LEND-INV03"`, `{"id":"FX-LEND-INV09"`, 1),
 			"data/invariant_test.jsonl": invariantTest02,
@@ -665,7 +665,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R06-T01 A proof run signed at the change's own ref counts only while the workflows folder is the base's, and one signed at main counts for any tree", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		change := g.commit(t, g.base, map[string]string{
 			".github/workflows/checks.yml":    "name: Checks\non: push\n",
 			".github/workflows/extra.yml":     "name: Extra\n",
@@ -794,7 +794,7 @@ func TestGateChange(t *testing.T) {
 			}
 		}
 
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		change := g.commit(t, g.base, map[string]string{"README.md": "Fixture.\n"})
 		fetches := filepath.Join(g.runnerTemp, "fetches")
 		before := g.gate(t, change, g.base, g.keep(t, "store"), "ASSURE_TEST_FETCHES="+fetches)
@@ -1835,7 +1835,7 @@ func TestGateChangeCodeStandard(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-ASR-UC02-R05-T01 A change is refused for a code-standard fault the base head does not have, and a fault the base has is reported, not refused", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t)
 		base := g.commit(t, g.base, map[string]string{"internal/lend/old.go": "package lend\n\nconst old = 1\n"})
 		outcomes := []string{"FX-LEND-INV01-T passed", "FX-LEND-INV02-T passed"}
 		// Each fault as the decision lists it, given whether the base head has it.
