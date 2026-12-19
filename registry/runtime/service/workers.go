@@ -363,6 +363,28 @@ func (w *Workers) track(name string) *component {
 	return c
 }
 
+// maxIdleConnectionsSetting is the idle bound of the database pools that the PostgreSQL adapter reads
+// (pgadapter.ReadPoolSettings). The worker mode reads only whether the operator set it.
+const maxIdleConnectionsSetting = "STEGO_DATABASE_MAX_IDLE_CONNECTIONS"
+
+// workerIdleLimit gives the idle bound of the worker role's pool: its open bound open, or slots+2 when the pool has
+// no open bound, so the connections of the claim slots, the purge timer and the gauge stay open between the poll
+// cycles. With a lower idle bound each cycle closed the connections over it and opened new ones, each a new backend
+// with its SCRAM exchange, and under load the reconnects and the claims ran past the queue's statement timeout and
+// counted as database failures. An operator who sets maxIdleConnectionsSetting in the process environment, whatever
+// its value, still bounds the pool at the idle bound that the adapter read from it (adapterIdle, also 0); the default
+// of the adapter (4, when the variable is not set) does not.
+func workerIdleLimit(open, adapterIdle, slots int) int {
+	idle := open
+	if idle <= 0 {
+		idle = slots + 2
+	}
+	if _, set := os.LookupEnv(maxIdleConnectionsSetting); set {
+		idle = min(idle, max(adapterIdle, 0))
+	}
+	return idle
+}
+
 // startWorker opens the worker role's pool and builds the outbox worker, the relay and its watch.
 func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) ([]modes.Component, error) {
 	p := svc.parts.Workers
@@ -473,6 +495,8 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		w.workerDB.Stats().MaxOpenConnections > 0 {
 		w.workerDB.SetMaxOpenConns(slots + 2)
 	}
+	w.workerDB.SetMaxIdleConns(workerIdleLimit(w.workerDB.Stats().MaxOpenConnections, cfg.Pool.MaxIdle,
+		max(config.Concurrency, len(w.worker.Registrations()))+len(inboxes)))
 	set := []modes.Component{{Name: OutboxWorkerName, Run: w.worker.Run}}
 	for _, inbox := range inboxes {
 		// Each inbox runs in the worker mode; a start that it refuses for good, such as a topic retention longer than

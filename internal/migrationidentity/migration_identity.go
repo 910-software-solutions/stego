@@ -208,6 +208,18 @@ var partsClassifiedFor = map[string]string{
 	// a field that the job already reads, so no field of partsNotRead or workerPartsNotRead is read: Parts and
 	// WorkerParts are those of v0.262.0.
 	"v0.263.0": "h1:qvAl7JQtNx7g17hC5QGYXNXM+nJ91SjZ0XyHH9XPtS8=",
+	// v0.263.1 is v0.263.0 with a change to the tests of the package pgconn and the test helper internal/pgtest (the
+	// TLS test of pgconn turns TLS on in a PostgreSQL container of its own, pgtest.OwnDSN, never in the shared
+	// server); no package source changes. Parts and WorkerParts are those of v0.263.0.
+	"v0.263.1": "h1:4+DtsP78xlr9c9jocHHNNgQdDjwt6876iNG9T7ZFRIE=",
+	// v0.263.2 is v0.263.1 with a fix of the package service (workers.go): in the worker mode the idle bound of the
+	// worker role's pool follows its open bound (at least its claim slots and 2), and an operator who sets
+	// STEGO_DATABASE_MAX_IDLE_CONNECTIONS still bounds it; and a change to a test of the package audit (TestEvent
+	// RP05-LC05-T04 bounds the CPU time of its thread and its allocations, not the wall clock; event_test.go). The
+	// source of the package service changes only in Start (startWorker and the new workerIdleLimit), which the
+	// migration job does not run; service.Migrate and the fields of Parts and WorkerParts that it reads are those of
+	// v0.263.1, so Parts and WorkerParts are those of v0.263.1.
+	"v0.263.2": "h1:gFO3EOfM4gulRFe/FDh/Xs9d6Q1qQOKGuLZ+TUDFg54=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

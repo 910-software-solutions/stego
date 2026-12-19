@@ -244,7 +244,7 @@ environment:
   - name: STEGO_DATABASE_MAX_IDLE_CONNECTIONS
     type: integer
     required: false
-    description: "The largest number of idle connections in the database pool, at most the open limit. When it has no value, the limit is 4, or the open limit when it is less."
+    description: "The largest number of idle connections in a database pool; a value bounds every pool, the worker pool too. With no value, it is 4, or the open limit if less; the worker pool keeps all open ones idle."
     secret: false
     example: "8"
     allowed: {min: "0", max: "1024"}
