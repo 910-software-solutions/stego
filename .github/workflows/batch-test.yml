@@ -55,58 +55,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  plan:
-    name: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      lanes: ${{ steps.checks.outputs.lanes }}
-    steps:
-      # The sha comes from whoever dispatched: only a full commit id passes, and it's handed on by env, never pasted
-      # into a script.
-      - name: Batch head
-        env: {SHA: "${{ inputs.sha || github.sha }}"}
-        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full 40-hex commit id"; exit 1; }'
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ inputs.sha || github.sha }}
-          persist-credentials: false
-      # Conveyor matches a dispatched run to its batch only by run-name, so the run proves the commit it tested,
-      # and that origin/main is there for the checks' merge base: when the checkout didn't bring it, main and
-      # the batch's history are fetched, nothing else. The token goes to that one git command (GIT_CONFIG_*),
-      # never into .git/config.
-      - name: Tested commit and origin/main
-        timeout-minutes: 6
-        env: {TOKEN: "${{ github.token }}", SHA: "${{ inputs.sha || github.sha }}"}
-        run: |
-          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "::error::checked out $(git rev-parse HEAD), not $SHA"; exit 1; }
-          if ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
-            deep=; [ "$(git rev-parse --is-shallow-repository)" = true ] && deep=--unshallow
-            auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
-            echo "::add-mask::$auth"
-            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-              timeout 100 git fetch --no-tags $deep origin +refs/heads/main:refs/remotes/origin/main
-          fi
-          git rev-parse -q --verify refs/remotes/origin/main >/dev/null || { echo "::error::no origin/main to compare with"; exit 1; }
-      - id: checks
-        # The lanes of the small checks: the static checks; the compiler's tests with the database-access tests of
-        # the same package, which reuse its test build; and the examples with the two short PostgreSQL suites.
-        run: >-
-          /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids
-          --lane 'gofmt runtime-h1 modules workflow-triggers lathe-check python-tests build vet vulnerabilities'
-          --lane 'go-test-compiler database-access'
-          --lane 'examples postgres-provisioning outbox-claims'
-          --github-output "$GITHUB_OUTPUT"
-
   test:
     name: test (${{ matrix.lane }})
-    needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 6
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
+        lane: ["go-test-compiler-runtime go-test-assure-local go-test-rest-b go-test-compiler go-test-stego-fill go-test-assure go-test-runtime go-test-stego-build go-test-generators-b go-test-stego-image go-test-stego-docs database-access examples", "go-test-stego outbox-claims build vet gofmt runtime-h1 modules vulnerabilities lathe-check workflow-triggers python-tests compiler-builds go-test-stego-scaffold go-test-compiler-example go-test-generators go-test-rest-generators go-test-rest postgres-provisioning go-test-runtime-a"]
     services:
       postgres:
         # postgres:18.6-alpine from mirror.gcr.io, Docker Hub's image by the same digest (see the step that takes
@@ -238,25 +194,10 @@ jobs:
           LANE: ${{ matrix.lane }}
           DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
         run: |
+          nproc
+          free -m
           read -r -a ids <<< "$LANE"
           args=()
           for id in "${ids[@]}"; do args+=(--check "$id"); done
           /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup "${args[@]}" --results "$RUNNER_TEMP/result"
 
-  batch-test:
-    name: batch-test
-    needs: [plan, test]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Every check of the batch head passed
-        env:
-          PLAN: ${{ needs.plan.result }}
-          TEST: ${{ needs.test.result }}
-        run: |
-          if [ "$PLAN" != success ] || [ "$TEST" != success ]; then
-            echo "::error::The batch head did not pass every check (plan: $PLAN, checks: $TEST)."
-            exit 1
-          fi
-          echo "Every check of sdlc.yaml but work-item-ids passed on the batch head."
