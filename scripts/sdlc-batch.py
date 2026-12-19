@@ -29,10 +29,11 @@ import yaml
 
 
 # This order starts the long checks first. The settings alone select the checks.
-FIRST = """go-test-stego go-test-runtime-a go-test-rest-b go-test-stego-fill
-go-test-compiler-runtime go-test-runtime go-test-compiler go-test-rest-generators
-go-test-generators-b go-test-rest go-test-assure go-test-stego-build go-test-generators
-examples go-test-stego-scaffold go-test-stego-image go-test-stego-docs""".split()
+FIRST = """go-test-runtime-a go-test-runtime go-test-stego go-test-compiler-runtime
+go-test-assure go-test-generators go-test-stego-fill go-test-rest-b go-test-compiler
+go-test-generators-b go-test-rest-generators go-test-stego-scaffold python-tests
+go-test-stego-build examples go-test-stego-image go-test-rest go-test-compiler-example
+go-test-stego-docs go-test-assure-local postgres-provisioning vet build""".split()
 
 
 def plan(checks):
@@ -206,7 +207,9 @@ def main():
                            stdout=log, stderr=subprocess.STDOUT, timeout=3600, check=True)
         env["PATH"] = str(folder / "pinned-sdk/go/bin") + os.pathsep + path
         checkout(source, folder / "examples-check", commit, base)
-        ok = run_checks(root, folder, settings["checks"], env, min(4, len(cpus)), image)
+        # The database and browser checks wait for services. Keep work ready for
+        # the same CPUs while these checks wait.
+        ok = run_checks(root, folder, settings["checks"], env, min(6, len(cpus)), image)
         for tree in (root, folder / "examples-check"):
             if output("git", "status", "--porcelain", cwd=tree) or output("git", "rev-parse", "HEAD", cwd=tree) != commit:
                 raise RuntimeError(f"the tested tree changed in {tree}")
