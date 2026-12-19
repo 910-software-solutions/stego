@@ -312,7 +312,7 @@ jobs:
         env:
           GOWORK: 'off'
           GOMAXPROCS: '2'
-          GOGC: '300'
+          GOGC: '800'
           GOMEMLIMIT: '1024MiB'
           STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1'
           STEGO_REQUIRE_POSTGRES: '1'
