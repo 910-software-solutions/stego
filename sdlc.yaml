@@ -50,8 +50,9 @@ cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:6f1246595d35c54308fd65946a6953bfc140beda267c60576c2d860dadd7de77
   # On an eight-vCPU host, the hub keeps one CPU for the host. Three checks
   # fit in the other seven. It can reserve more memory for a check from its
-  # measured use. The memory limit below the checks applies per Go process.
-  cpu: "2250m"
+  # measured use. Limit each Go process to two threads for Go code. This
+  # keeps several nested builds from each using the whole CPU allowance.
+  cpu: "2330m"
   memory: 4Gi
   services: [postgres]
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
@@ -121,7 +122,7 @@ checks:
     run: |
       go build -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go build -C "$module" -mod=readonly ./...; done
-    env: &go-build {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB'}
+    env: &go-build {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB'}
     timeout: 15m
   - id: vet
     run: |
@@ -183,7 +184,7 @@ checks:
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-artifacts
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Build|Image|Policy|Dependencies)' ./cmd/stego
-    env: &go-test {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    env: &go-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
@@ -353,7 +354,7 @@ checks:
       out="$(STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -C registry/runtime -race -count=1 -mod=readonly -timeout=8m -v -run '^TestDatabaseProvisioningLifecycle$' ./pgconn/pgclient)" || { printf '%s\n' "$out"; exit 1; }
       printf '%s\n' "$out" | grep -E -- '^(--- |ok|PASS|FAIL)'
       printf '%s\n' "$out" | grep -q -- '^--- PASS: TestDatabaseProvisioningLifecycle '
-    env: {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
+    env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
     needs: [postgres]
     timeout: 10m
     runs_in: batch
