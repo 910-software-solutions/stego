@@ -100,16 +100,6 @@ setup: |
       go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
     ) &
     runtime_build=$!
-    # Extract the pinned test modules before the hub copies this job
-    # to the guest. Each process still checks its own cache on use.
-    # This is the same fill that builds the offline image. The full
-    # module test also runs in its normal check.
-    (
-      set -e
-      export GOWORK=off GOMAXPROCS=2 GOGC=300 GOMEMLIMIT=1024MiB
-      go test -count=1 -mod=readonly -timeout=20m -run '^TestModuleCacheTakesOnlyCheckedModules$/ST-STD-LOCAL-R03-T10' ./internal/localtest
-    ) &
-    checked_modules=$!
     (set -e; prepare_tools) &
     tools=$!
   fi
@@ -128,7 +118,6 @@ setup: |
     failed=0
     wait "$preparing" || failed=1
     wait "$runtime_build" || failed=1
-    wait "$checked_modules" || failed=1
     wait "$tools" || failed=1
     test "$failed" = 0
   else
