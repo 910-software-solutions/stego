@@ -1,9 +1,12 @@
 package compiler_test
 
 import (
+	"bytes"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"go/version"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,41 +73,82 @@ func NewHandler()http.Handler{return http.HandlerFunc(func(w http.ResponseWriter
 
 func TestGeneratedApplicationEndpoint(t *testing.T) {
 	t.Parallel()
-	testGeneratedApplicationEndpoint(t, "")
+	testGeneratedApplicationEndpoint(t)
 }
 
 func TestGeneratedAcceptedDeletionEndpoint(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-SUP-RC10-OC13-T01 and ST-SUP-RC10-OC14-T01 the emitted endpoints keep the status and body rules of an empty status and a dynamic reply", func(t *testing.T) {
-		testGeneratedApplicationEndpoint(t, "^Test(NoContentEndpoint|DynamicReplyPreservesStatusAndBodyRules)$")
+		testGeneratedApplicationEndpoint(t, "TestNoContentEndpoint", "TestDynamicReplyPreservesStatusAndBodyRules")
 	})
 }
 
 func TestGeneratedHTTPSPeerCertificatePin(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-SUP-RC10-OC07-T01 A certificate pin is copied and does not replace CA trust", func(t *testing.T) {
-		testGeneratedApplicationEndpoint(t, "^TestHTTPSPeerCertificatePin$")
+		testGeneratedApplicationEndpoint(t, "TestHTTPSPeerCertificatePin")
 	})
 }
 
-// httpApplicationFixture is the generated HTTP application project that the tests of the HTTP application share.
-var httpApplicationFixture compiler.SharedFixture
+// The selectors of each application used to run a subset of the same race
+// suite a second time. Run all packages of each generated module once. Each
+// selector must find an explicit pass for its tests in the correct package.
+type applicationChecks struct {
+	project compiler.SharedFixture
+	passed  map[string]bool
+}
 
-// testGeneratedApplicationEndpoint runs the tests of the generated HTTP application project, or the ones that match
-// the pattern.
-func testGeneratedApplicationEndpoint(t *testing.T, pattern string) {
+func (c *applicationChecks) run(t *testing.T, generate func(*testing.T, string), required ...string) string {
 	t.Helper()
-	project := httpApplicationFixture.Dir(t, makeHTTPApplication)
-	args := []string{"test", "-race", "-mod=readonly", "-count=1", "-timeout=30s", "./..."}
-	if pattern != "" {
-		args = append(args, "-run="+pattern)
+	project := c.project.Dir(t, func(t *testing.T, dir string) {
+		generate(t, dir)
+		cmd := exec.Command("go", "test", "-json", "-race", "-mod=readonly", "-count=1", "-timeout=30s", "./...")
+		cmd.Dir = dir
+		cmd.Env = localtest.GoEnv()
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("generated application: %v\n%s\n%s", err, out, stderr.String())
+		}
+		passed := make(map[string]bool)
+		events := json.NewDecoder(bytes.NewReader(out))
+		for {
+			var event struct{ Action, Package, Test string }
+			if err := events.Decode(&event); err == io.EOF {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if event.Action == "fail" || event.Action == "skip" && event.Test != "" {
+				t.Fatal("generated application test did not pass", event)
+			}
+			if event.Action == "pass" && event.Test != "" {
+				passed[event.Package+"."+event.Test] = true
+			}
+		}
+		if len(passed) == 0 {
+			t.Fatal("the generated application ran no tests")
+		}
+		c.passed = passed
+	})
+	for _, name := range required {
+		if !c.passed[name] {
+			t.Fatalf("the generated application has no pass for %s", name)
+		}
 	}
-	command := exec.Command("go", args...)
-	command.Dir = project
-	command.Env = localtest.GoEnv()
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("generated HTTP application: %v\n%s", err, output)
+	return project
+}
+
+var httpApplicationFixture applicationChecks
+
+func testGeneratedApplicationEndpoint(t *testing.T, tests ...string) {
+	t.Helper()
+	var required []string
+	for _, test := range tests {
+		required = append(required, "example.com/http-test/sample."+test)
 	}
+	project := httpApplicationFixture.run(t, makeHTTPApplication, required...)
 	if os.Getenv("STEGO_BENCH_PROJECTION") == "1" {
 		command := exec.Command("go", "test", "-run=^$", "-bench=^BenchmarkProjectionPage$", "-benchtime=200ms", "-count=3", "./sample")
 		command.Dir = project
@@ -218,7 +262,11 @@ func TestGeneratedStreamCompletion(t *testing.T) {
 		for _, telemetry := range []bool{false, true} {
 			t.Run(fmt.Sprint(telemetry), func(t *testing.T) {
 				t.Parallel()
-				testGeneratedGRPCApplication(t, telemetry, "^(TestBoundedStreamTerminalObservation|TestGeneratedClientTracesCompleteCallsAndStreams)$")
+				required := []string{"example.com/grpc-test/out/grpcapi/client.TestBoundedStreamTerminalObservation"}
+				if telemetry {
+					required = append(required, "example.com/grpc-test/sample.TestGeneratedClientTracesCompleteCallsAndStreams")
+				}
+				testGeneratedGRPCApplication(t, telemetry, required...)
 			})
 		}
 	})
@@ -226,38 +274,27 @@ func TestGeneratedStreamCompletion(t *testing.T) {
 
 func TestGeneratedAuthorityRejection(t *testing.T) {
 	t.Parallel()
-	testGeneratedGRPCApplication(t, false, "^TestRuntime$")
+	testGeneratedGRPCApplication(t, false, "example.com/grpc-test/sample.TestRuntime")
 }
 
 func TestGeneratedTLSProbe(t *testing.T) {
 	t.Parallel()
 	t.Run("ST-SUP-RC07-OC17-T01 The emitted TLS probe refuses an incomplete configuration", func(t *testing.T) {
-		testGeneratedGRPCApplication(t, false, "^TestTLSProbe$")
+		testGeneratedGRPCApplication(t, false, "example.com/grpc-test/sample.TestTLSProbe")
 	})
 }
 
 // grpcApplicationFixtures are the generated gRPC application projects, without and with telemetry, that the tests
 // of the gRPC application share.
-var grpcApplicationFixtures [2]compiler.SharedFixture
+var grpcApplicationFixtures [2]applicationChecks
 
-// testGeneratedGRPCApplication runs the tests of the generated gRPC application project, or only the selected ones.
-func testGeneratedGRPCApplication(t *testing.T, watch bool, selected ...string) {
+func testGeneratedGRPCApplication(t *testing.T, watch bool, required ...string) {
 	t.Helper()
 	fixture := &grpcApplicationFixtures[0]
 	if watch {
 		fixture = &grpcApplicationFixtures[1]
 	}
-	project := fixture.Dir(t, func(t *testing.T, project string) { makeGRPCApplication(t, project, watch) })
-	args := []string{"test", "-race", "-mod=readonly", "-count=1", "-timeout=30s", "./..."}
-	if len(selected) != 0 {
-		args = append(args[:len(args)-1], "-run", selected[0], "./...")
-	}
-	cmd := exec.Command("go", args...)
-	cmd.Dir = project
-	cmd.Env = localtest.GoEnv()
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated gRPC application: %v\n%s", err, output)
-	}
+	fixture.run(t, func(t *testing.T, dir string) { makeGRPCApplication(t, dir, watch) }, required...)
 }
 
 // makeGRPCApplication generates the project of the gRPC transport, the client and the stream helpers into the folder
