@@ -51,7 +51,7 @@ cluster:
   # The hub reserves one of eight vCPUs for the host. In a full
   # reservation, checks can use idle CPU time within the seven workers.
   # Keep a bound on each Go process because several builds can run at
-  # the same time. Keep the command concurrency check on two threads.
+  # the same time. Use two threads for each test process.
   cpu: "2330m"
   memory: 4Gi
   services: [postgres]
@@ -183,7 +183,7 @@ checks:
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-build
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -json -mod=readonly -timeout=20m -run '^Test(Build|Dependencies)' -skip '^TestBuildRecordThroughTheCommand$' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: &go-test {GOWORK: 'off', GOMAXPROCS: '3', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    env: &go-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
