@@ -11,13 +11,25 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 )
 
 // TestMain fills the checked module cache of localtest first and runs no test without it (ST-STD-LOCAL-R03).
-func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+func TestMain(m *testing.M) {
+	code := localtest.MainModules(m)
+	for _, build := range []*controllerBuild{&controllerPlain, &controllerTraced, &controllerRuntime} {
+		if build.root != "" {
+			if err := os.RemoveAll(build.root); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				code = 1
+			}
+		}
+	}
+	os.Exit(code)
+}
 
 //go:embed testdata/telemetry_test.go
 var telemetryTests []byte
@@ -165,7 +177,66 @@ func TestGeneratedControllerProcessTelemetry(t *testing.T) {
 	}
 }
 
-func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
+// Only the test selection changes between runs of a given module. Keep a
+// separate race build for each generated module and the runtime library.
+// Start a new process for each selection, in its package folder.
+type controllerBuild struct {
+	once              sync.Once
+	root, dir, binary string
+}
+
+var controllerPlain, controllerTraced, controllerRuntime controllerBuild
+
+func (b *controllerBuild) run(t *testing.T, telemetry bool, pattern string, verbose bool) []byte {
+	t.Helper()
+	b.once.Do(func() {
+		var err error
+		b.root, err = os.MkdirTemp("", "stego-controller-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		project, packages := b.root, "./..."
+		if b == &controllerRuntime {
+			project, packages = runtimeDir(t), "./controller"
+		} else {
+			writeController(t, project, telemetry)
+		}
+		binaries := filepath.Join(b.root, ".tests")
+		if err := os.Mkdir(binaries, 0700); err != nil {
+			t.Fatal(err)
+		}
+		build := exec.Command("go", "test", "-race", "-c", "-o", binaries, packages)
+		build.Dir = project
+		build.Env = localtest.GoEnv()
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build the controller tests: %v\n%s", err, out)
+		}
+		// If another package gains tests, require a runner for it too.
+		entries, err := os.ReadDir(binaries)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "controller.test" {
+			t.Fatalf("want only controller.test in %s, got %v (%v)", binaries, entries, err)
+		}
+		b.dir = filepath.Join(project, "controller")
+		b.binary = filepath.Join(binaries, "controller.test")
+	})
+	if b.binary == "" {
+		t.Fatal("the controller tests did not build")
+	}
+	cmd := exec.Command(b.binary, "-test.count=1", "-test.timeout=45s", "-test.run="+pattern)
+	if verbose {
+		cmd.Args = append(cmd.Args, "-test.v")
+	}
+	cmd.Dir = b.dir
+	cmd.Env = localtest.GoEnv()
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("controller tests in %s: %v\n%s", b.dir, err, output)
+	}
+	return output
+}
+
+func writeController(t *testing.T, project string, telemetry bool) {
+	t.Helper()
 	ctx := gen.Context{OutputNamespace: "controller", ModuleName: "example.com/records", ServiceName: "records"}
 	if telemetry {
 		ctx.PeerNamespaces = map[string]string{"otel-tracing": "telemetry"}
@@ -201,7 +272,6 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 		}
 		module.WriteString(")\n")
 	}
-	project := t.TempDir()
 	for _, file := range files {
 		name := filepath.Join(project, file.Path)
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
@@ -228,38 +298,25 @@ func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
 		t.Fatalf("resolve modules: %v %s", err, output)
 	}
 	localtest.CheckSums(t, project)
-	cmd := exec.Command("go", "test", "-race", "-count=1", "-timeout=45s", "./...")
-	if len(patterns) != 0 {
-		cmd.Args = append(cmd.Args, "-run="+strings.Join(patterns, "|"))
-	}
+}
+
+func testGeneratedController(t *testing.T, telemetry bool, patterns ...string) {
+	t.Helper()
+	runtime := runtimeDir(t)
 	retryCheck := len(patterns) == 1 && patterns[0] == "^TestCycleRetry"
 	traceCheck := len(patterns) == 1 && patterns[0] == "^TestControllerCleanupWorkTelemetry$"
 	runCheck := len(patterns) == 1 && strings.Contains(patterns[0], "TestRunOwnsLogsMetricsAndIndependentTraces")
-	if retryCheck || traceCheck || runCheck {
-		cmd.Args = append(cmd.Args, "-v")
+	verbose := retryCheck || traceCheck || runCheck
+	build := &controllerPlain
+	if telemetry {
+		build = &controllerTraced
 	}
-	cmd.Dir = project
-	cmd.Env = localtest.GoEnv()
-	generated, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("generated controller: %v\n%s", err, generated)
+	pattern := strings.Join(patterns, "|")
+	generated := build.run(t, telemetry, pattern, verbose)
+	if len(patterns) == 0 {
+		pattern = movedTests(t)
 	}
-	// The same pattern, or every moved test, runs on the runtime library's controller package that the module
-	// requires, with the flags of the generated module's run.
-	pattern := movedTests(t)
-	if len(patterns) != 0 {
-		pattern = strings.Join(patterns, "|")
-	}
-	moved := exec.Command("go", "test", "-race", "-count=1", "-timeout=45s", "-run="+pattern, "./controller")
-	if retryCheck || traceCheck || runCheck {
-		moved.Args = append(moved.Args, "-v")
-	}
-	moved.Dir = runtime
-	moved.Env = localtest.GoEnv()
-	runtimeOutput, err := moved.CombinedOutput()
-	if err != nil {
-		t.Fatalf("controller runtime: %v\n%s", err, runtimeOutput)
-	}
+	runtimeOutput := controllerRuntime.run(t, false, pattern, verbose)
 	output := append(generated, runtimeOutput...)
 	if runCheck {
 		required := []string{"TestWatchBeforeScanAndSerialActions", "TestTransientFailureIsRecoveredByScan", "TestSlowScanCompletesWithoutOverlap", "TestOverflowCancelsActionJoinsWorkersAndRescans", "TestPermissionFailureIsNotHiddenByCancellation", "TestActionDeadlineAndCancellationJoin", "TestDisconnectRecoversBeforeRetry", "TestInvalidOptionsDoNotOpenSource", "TestActionTimeoutSchedulesAnotherPass", "TestWatchSetupHasDeadline", "TestEmptyReceiverStops"}
