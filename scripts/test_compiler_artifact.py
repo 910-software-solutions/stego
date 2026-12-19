@@ -110,9 +110,16 @@ class ArtifactChecks(unittest.TestCase):
                   f"marker=Path({str(marker)!r})\n"
                   "while not marker.exists(): time.sleep(.005)\n"
                   "os._exit(0)")
+        # The parent exits only once its child has started (the marker), and the child keeps the output pipe open.
+        # command() then ends the wait within its 2 s grace after the parent's exit, which is the path under test.
+        # Its own limit is far longer than two interpreter starts on a packed runner, so the timeout path is asserted
+        # only after the child started, never instead of it (run 3873 failed with a 1 s limit that had to cover both).
         try:
-            with self.assertRaises(artifact.CheckError):
-                artifact.command([sys.executable, "-c", parent], self.root, {}, timeout=1)
+            started = time.monotonic()
+            with self.assertRaisesRegex(artifact.CheckError, "exceeded its time limit"):
+                artifact.command([sys.executable, "-c", parent], self.root, {}, timeout=60)
+            self.assertLess(time.monotonic() - started, 30,
+                            "The grace after the parent's exit, not the command's own limit, ended the wait")
             self.assertTrue(marker.is_file(), "The child did not start")
             pid, group = json.loads(marker.read_text())
             status = Path(f"/proc/{pid}/stat")
