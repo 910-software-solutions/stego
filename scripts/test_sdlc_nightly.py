@@ -581,7 +581,26 @@ class SplitChecks(unittest.TestCase):
     def test_each_package_runs_in_exactly_one_go_test_check(self):
         with self.subTest("ST-ASR-UC02-R13-T03 the go test checks that split a module by package run each package"
                           " in exactly one check"):
-            checks = {str(c["id"]): c["run"] for c in yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]}
+            # Database access and outbox claims now depend on their package checks.
+            # Refuse a missing test, a new filter or the loss of PostgreSQL or race instrumentation.
+            settings = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
+            by_id = {c["id"]: c for c in settings}
+            checks = {name: c["run"] for name, c in by_id.items()}
+            for check_id, package, required in [
+                ("go-test-compiler", "./internal/compiler",
+                 ["TestDatabaseAccessDeclaration", "TestDatabaseAccessStartup", "TestGeneratedDatabaseAccess"]),
+                ("go-test-rest", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
+            ]:
+                check = by_id[check_id]
+                self.assertIn("postgres", check["needs"])
+                self.assertEqual(check["env"]["STEGO_REQUIRE_POSTGRES"], "1")
+                self.assertIn('STEGO_TEST_POSTGRES_DSN="$DATABASE_URL"', check["run"])
+                self.assertIn("go test -race ", check["run"])
+                _, run, skip = go_test_selection(check["run"])
+                for name in required:
+                    self.assertIn(name, top_level_tests(package))
+                    self.assertTrue(run is None or re.search(run, name), name)
+                    self.assertFalse(skip and re.search(skip, name), name)
             # The six generator packages: in go-test-generators or go-test-generators-b, and excluded from the rest.
             generators = [go_test_selection(checks[i])[0] for i in ("go-test-generators", "go-test-generators-b")]
             six = sorted(p for packages in generators for p in packages)

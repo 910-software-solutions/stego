@@ -89,13 +89,11 @@ jobs:
           fi
           git rev-parse -q --verify refs/remotes/origin/main >/dev/null || { echo "::error::no origin/main to compare with"; exit 1; }
       - id: checks
-        # The lanes of the small checks: the static checks; the compiler's tests with the database-access tests of
-        # the same package, which reuse its test build; and the examples with the two short PostgreSQL suites.
+        # The small checks share two runners.
         run: >-
           /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids
           --lane 'gofmt runtime-h1 modules workflow-triggers lathe-check python-tests build vet vulnerabilities'
-          --lane 'go-test-compiler database-access'
-          --lane 'examples postgres-provisioning outbox-claims'
+          --lane 'examples postgres-provisioning'
           --github-output "$GITHUB_OUTPUT"
 
   test:

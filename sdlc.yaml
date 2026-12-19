@@ -321,22 +321,8 @@ checks:
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  # database-access.yml.
-  - id: database-access
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=5m -run '^Test(DatabaseAccessDeclaration|DatabaseAccessStartup|GeneratedDatabaseAccess)$' ./internal/compiler
-    env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
-    needs: [postgres]
-    timeout: 10m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  # outbox-claims.yml.
-  - id: outbox-claims
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=5m -run '^TestGeneratedOutbox$' ./internal/generator/outbox
-    env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_BENCH_OUTBOX: '0'}
-    needs: [postgres]
-    timeout: 10m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+  # go-test-compiler includes the database access tests. go-test-rest includes
+  # the outbox package. Both use PostgreSQL and the race detector.
   # runtime-library.yml: the runtime library's own module, every package from go list at the tree in one of two
   # checks, so a new package always runs: command, ledger, manifest and the Kafka outbox in go-test-runtime-a, every
   # other package in go-test-runtime.
