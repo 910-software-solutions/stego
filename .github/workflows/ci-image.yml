@@ -292,16 +292,6 @@ jobs:
           echo "reference=$ref" >> "$GITHUB_OUTPUT"
       - name: Every image the container checks start is preloaded
         run: /usr/bin/python3 -I scripts/check-guest-images.py
-      - name: Use the Docker image store on the disposable GitHub runner
-        run: |
-          set -euo pipefail
-          if ! docker info --format '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'; then
-            daemon=/etc/docker/daemon.json
-            settings='{}'
-            if sudo test -s "$daemon"; then settings="$(sudo cat "$daemon")"; fi
-            jq '.features["containerd-snapshotter"] = true' <<< "$settings" | sudo tee "$daemon" >/dev/null
-            sudo systemctl restart docker
-          fi
       - name: Build the guest image
         env:
           CI_IMAGE: ${{ steps.ci.outputs.reference }}

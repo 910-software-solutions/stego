@@ -21,7 +21,24 @@ trap 'rm -rf "$w"' EXIT
 mkdir -p "$w/images"
 # The job has a Docker engine on a disposable runner. Use its image store
 # to preserve the manifests and the digest of each image.
-docker info --format '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'
+has_containerd_store() {
+  docker info --format '{{json .DriverStatus}}' | grep -q 'io.containerd.snapshotter.v1'
+}
+# Only the disposable runner of this image job can change its daemon.
+# Local runs and self-hosted runners require an existing image store.
+if ! has_containerd_store; then
+  if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${GITHUB_ACTIONS:-} != true ||
+        ${GITHUB_WORKFLOW_REF:-} != 910-software-solutions/stego/.github/workflows/ci-image.yml@* ]]; then
+    echo 'The guest build needs the containerd image store of Docker' >&2
+    exit 1
+  fi
+  daemon=/etc/docker/daemon.json
+  settings='{}'
+  if sudo test -s "$daemon"; then settings="$(sudo cat "$daemon")"; fi
+  jq '.features["containerd-snapshotter"] = true' <<< "$settings" | sudo tee "$daemon" >/dev/null
+  sudo systemctl restart docker
+  has_containerd_store
+fi
 n=0
 grep -Ev '^\s*(#|$)' "$list" | sort -u | while read -r ref; do
   case "$ref" in *@sha256:*) ;; *) echo "$list: $ref isn't pinned by digest" >&2; exit 1 ;; esac
