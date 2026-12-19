@@ -61,7 +61,19 @@ load_objects() {
 	case "$objects" in
 		/*)
 			if [ ! -e "$objects" ] || [ -z "$(ls -A "$objects")" ]; then
-				copy "$seed/go-build" "$objects"
+				# Each top-level entry has a separate destination. Copy
+				# four groups at a time on the hub. A failed list or a
+				# failed copy stops setup before any compiler starts.
+				if [ "${SDLC_RUNNER:-}" = 1 ]; then
+					mkdir -p "$objects"
+					names=$(mktemp)
+					trap 'rm -f "$names"' EXIT
+					find "$seed/go-build" -mindepth 1 -maxdepth 1 -print0 >"$names"
+					xargs -0 -r -P 4 -n 16 -a "$names" cp -R --update=none -t "$objects" --
+					echo "seed-caches: $seed/go-build -> $objects"
+				else
+					copy "$seed/go-build" "$objects"
+				fi
 			fi
 			;;
 	esac
