@@ -62,6 +62,31 @@ cluster:
 # user, so a cold run downloads nothing the locks name; anywhere else it does nothing.
 setup: |
   sh ci/seed-caches.sh
+  # The hub copies the setup cache into the Docker VM. Build the shared
+  # dependencies before that copy. Each Go build uses the checks' flags.
+  # The cache belongs to this run. Each check still builds and runs its tests.
+  # Install the independent tools while Go builds the packages.
+  preparing=
+  if [ "${SDLC_RUNNER:-}" = 1 ]; then
+    (
+      set -e
+      export GOWORK=off GOGC=300 GOMEMLIMIT=1024MiB
+      build_dependencies() {
+        module=$1
+        target=$2
+        shift 2
+        packages="$(go list -C "$module" -mod=readonly "$@" -deps -f '{{if and .Module (not .Module.Main)}}{{.ImportPath}}{{end}}' "$target")"
+        if [ -n "$packages" ]; then
+          echo "Build dependencies of $target in $module $*"
+          go build -C "$module" -mod=readonly "$@" -o /dev/null $packages
+        fi
+      }
+      build_dependencies . ./cmd/stego
+      build_dependencies . ./cmd/stego -trimpath -tags stegotestmodules
+      build_dependencies registry/runtime ./... -race
+    ) &
+    preparing=$!
+  fi
   ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)"
   test -n "$ref"
   rm -rf ../lathe
@@ -73,26 +98,8 @@ setup: |
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
   python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
   sh ci/install-buf.sh ../buf
-  # The hub copies the setup cache into the Docker VM. Build the shared
-  # dependencies before that copy. Each Go build uses the checks' flags.
-  # The cache belongs to this run. Each check still builds and runs its tests.
-  if [ "${SDLC_RUNNER:-}" = 1 ]; then
-    (
-      export GOWORK=off GOGC=300 GOMEMLIMIT=1024MiB
-      build_dependencies() {
-        module=$1
-        target=$2
-        shift 2
-        packages="$(go list -C "$module" -mod=readonly "$@" -deps -f '{{if and .Module (not .Module.Main)}}{{.ImportPath}}{{end}}' "$target")"
-        if [ -n "$packages" ]; then
-          echo "Build dependencies of $target in $module $*"
-          time go build -C "$module" -mod=readonly "$@" -o /dev/null $packages
-        fi
-      }
-      build_dependencies . ./cmd/stego
-      build_dependencies . ./cmd/stego -trimpath -tags stegotestmodules
-      build_dependencies registry/runtime ./... -race
-    )
+  if [ -n "$preparing" ]; then
+    wait "$preparing"
   fi
 # Lint and typecheck first, then every test but end-to-end. The go test checks are the parts of proof-run.yml's tests
 # matrix, split further by the same kind of patterns, so each part's tests are a subset of one CI part. A test that needs PostgreSQL gets the
