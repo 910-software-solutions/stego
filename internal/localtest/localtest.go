@@ -175,7 +175,6 @@ const checkedSumsFile = "checked-sums.txt"
 //
 //	func TestMain(m *testing.M) { os.Exit(localtest.Main(m)) }
 func Main(m *testing.M) int {
-	defer measureBatchCPU()("tests")
 	before := readGitConfigs()
 	code := m.Run()
 	remove()
@@ -1397,28 +1396,9 @@ func ModulesFolder() string {
 	return filepath.Join(filepath.Dir(source), "testdata", "modules")
 }
 
-// measureBatchCPU measures the CPU time of a test process and the commands it waited for.
-// This probe is temporary. Only elapsed times and counts leave the process.
-func measureBatchCPU() func(string) {
-	read := func(who int) int64 {
-		var u syscall.Rusage
-		if syscall.Getrusage(who, &u) != nil {
-			return 0
-		}
-		return (u.Utime.Nano() + u.Stime.Nano()) / 1000000
-	}
-	start, self, children := time.Now(), read(syscall.RUSAGE_SELF), read(syscall.RUSAGE_CHILDREN)
-	return func(stage string) {
-		fmt.Fprintf(os.Stderr, "batch-cpu %s %d %d %d %d %d\n", stage, time.Since(start).Milliseconds(), read(syscall.RUSAGE_SELF)-self, read(syscall.RUSAGE_CHILDREN)-children, verifiedDirs, hashedDirs)
-	}
-}
-
 // downloadModules downloads each module that testdata/modules needs, with the go command of the test binary and the
 // proxy of the environment, and checks that its go.mod and go.sum are tidy. It sets modulesWhy on a failure.
 func downloadModules() {
-	measure := measureBatchCPU()
-	defer measure("filled")
-
 	goTool := os.Getenv("STEGO_TEST_PINNED_GO")
 	if goTool == "" {
 		goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
@@ -1505,7 +1485,6 @@ func downloadModules() {
 			dirs = append(dirs, module)
 		}
 	}
-	measure("root")
 	var checked []string
 	defer func() {
 		if modulesWhy != "" {
@@ -1677,7 +1656,6 @@ func downloadModules() {
 	// is hashed again, on each fill and on each reuse of the cache, as go mod verify does (security review of PR #7).
 	// So is each other folder of the cache whose version has a checked hash: the fill of this run did not list it, but
 	// a go command of GoEnv builds from it when a go.sum names its version (security review of PR #7, round 3, I4).
-	measure("resolved")
 	if err := verifyFilled(moduleCache, root, dirs, checked); err != nil {
 		fail(moduleCache, err, nil)
 	}
