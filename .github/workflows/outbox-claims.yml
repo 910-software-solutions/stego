@@ -66,7 +66,8 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/outbox-claims/source-commit"
           git archive HEAD | sha256sum > "$RUNNER_TEMP/outbox-claims/source-archive.sha256"
           go test -json -race -count=1 -mod=readonly -timeout=5m ./internal/generator/outbox \
-            -run '^TestGeneratedOutbox$' | tee "$RUNNER_TEMP/outbox-claims/tests.jsonl"
+            -run '^TestGeneratedRuntimeOutbox$' | tee "$RUNNER_TEMP/outbox-claims/tests.jsonl"
+          jq -es '[.[] | select(.Action == "pass" and .Test == "TestGeneratedRuntimeOutbox")] | length == 1' "$RUNNER_TEMP/outbox-claims/tests.jsonl"
           git diff --exit-code
       - name: Retain claim test results
         if: always()

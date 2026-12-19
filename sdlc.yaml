@@ -331,7 +331,11 @@ checks:
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   # outbox-claims.yml.
   - id: outbox-claims
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=5m -run '^TestGeneratedOutbox$' ./internal/generator/outbox
+    run: |
+      result="$(mktemp)"
+      trap 'rm -f "$result"' EXIT
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -json -race -count=1 -mod=readonly -timeout=5m -run '^TestGeneratedRuntimeOutbox$' ./internal/generator/outbox > "$result" || { cat "$result"; exit 1; }
+      python3 -c 'import json, sys; sys.exit(sum(e.get("Action") == "pass" and e.get("Test") == "TestGeneratedRuntimeOutbox" for e in map(json.loads, sys.stdin)) != 1)' < "$result"
     env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_BENCH_OUTBOX: '0'}
     needs: [postgres]
     timeout: 10m
