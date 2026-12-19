@@ -208,6 +208,9 @@ func TestGeneratedApplicationLoginDocument(t *testing.T) {
 }
 func testLocalApplicationRuntime(t *testing.T, captured, declared bool, pattern ...string) {
 	t.Helper()
+	// Each application has its own listener, generated module, database
+	// and roles. It can wait for a service while another one builds.
+	t.Parallel()
 	var healthStatus atomic.Int32
 	healthStatus.Store(200)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
