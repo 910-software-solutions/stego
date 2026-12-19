@@ -192,7 +192,7 @@ jobs:
           case "${LANE%% *}" in
             go-test-stego-build | go-test-stego-artifacts) part=stego-build ;;
             go-test-stego-scaffold | go-test-stego-projects) part=stego-scaffold ;;
-            go-test-stego-qualification | go-test-stego-apply) part=stego-fill ;;
+            go-test-stego-qualification) part=stego-fill ;;
             go-test-stego-commands) part=stego ;;
             go-test-compiler-wiring) part=compiler-runtime ;;
             go-test-compiler) part=compiler ;;
