@@ -2,6 +2,7 @@
 """Report each top-level Go test from go test -json. Reject incomplete runs."""
 
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -19,6 +20,8 @@ def report(stream, log):
         event = json.loads(line)
         action = event["Action"]
         if action in ("build-output", "output"):
+            if re.fullmatch(r"batch-cpu (root|resolved|filled|tests)( [0-9]+){5}\n", event["Output"]):
+                print(event["Output"].strip(), event["Package"])
             log.write(event["Output"])
             continue
         if action in ("fail", "build-fail"):
