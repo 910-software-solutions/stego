@@ -84,6 +84,9 @@ setup: |
       }
       build_dependencies . ./cmd/stego
       build_dependencies . ./cmd/stego -trimpath -tags stegotestmodules
+      # The generated services import runtime packages. Compile their
+      # external dependencies with the same flags before the checks start.
+      build_dependencies registry/runtime ./... -trimpath
       build_dependencies registry/runtime ./... -race
     ) &
     preparing=$!
