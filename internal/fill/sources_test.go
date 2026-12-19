@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -176,6 +177,16 @@ func TestTestModuleSourcesOffline(t *testing.T) {
 			GoCommand = pinned
 			t.Cleanup(func() { GoCommand = before })
 		}
+		// Before the test selects the local sources, callers get the
+		// ordinary flags even when the environment names a local cache.
+		plain, _, cleanup, err := GoTestSetup(compiler.FillCheck{ProjectDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanup()
+		if slices.Contains(plain, "-trimpath") || slices.Contains(plain, "-count=1") {
+			t.Fatalf("test flags without test sources: %v", plain)
+		}
 		proxy := t.TempDir()
 		checkedZip, checkedMod := proxyModule(t, proxy, "example.com/checked", "v1.0.0", "package p\n")
 		proxyModule(t, proxy, "example.com/unchecked", "v1.0.0", "package p\n")
@@ -221,7 +232,10 @@ func TestTestModuleSourcesOffline(t *testing.T) {
 				return err.Error(), err
 			}
 			defer remove()
-			test := exec.Command(GoCommand, append(append([]string{"test", "-count=1"}, flags...), "./fills/...")...)
+			if !slices.Contains(flags, "-trimpath") || !slices.Contains(flags, "-count=1") {
+				t.Fatalf("the test module sources must share package builds and run fresh tests, got %v", flags)
+			}
+			test := exec.Command(GoCommand, append(append([]string{"test"}, flags...), "./fills/...")...)
 			test.Dir = project
 			test.Env = append(os.Environ(), env...)
 			output, err := test.CombinedOutput()
