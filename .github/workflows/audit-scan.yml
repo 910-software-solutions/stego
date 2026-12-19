@@ -12,12 +12,29 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: 0653403a41be1ee81ffa075cad365af3d02f5eff
+          path: stego
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version-file: internal/assure/go.mod
+          go-version-file: stego/internal/assure/go.mod
           cache: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: Jared4Robertson/lathe
+          ref: c9a591d85abc350f0d9854f6e7af11e4a1b5f777
+          path: lathe
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.18.1'
       - run: |
+          cd lathe/lathe
+          npm ci --ignore-scripts --no-audit --no-fund
+          ./node_modules/.bin/tsc -p tsconfig.build.json
+          chmod +x dist/bin/lathe.js
+          cd ../../stego
+          npm ci --ignore-scripts --no-audit --no-fund
+          export STEGO_REQUIRE_LATHE=1
           set -euo pipefail
           nproc
           go test -C internal/assure -mod=readonly -run '^$' ./...
@@ -41,3 +58,5 @@ jobs:
             diff "$RUNNER_TEMP/a.tsv" "$RUNNER_TEMP/merged.tsv"
             cut -f3 "$RUNNER_TEMP/a.tsv" | sort | uniq -c
           done
+          grep -q pass "$RUNNER_TEMP/a.tsv"
+          ! grep -q skip "$RUNNER_TEMP/a.tsv"
