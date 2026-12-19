@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,7 +32,16 @@ import (
 
 // TestMain fills the checked module cache of localtest first and runs no test without it (ST-STD-LOCAL-R03), and
 // removes the PostgreSQL container that localtest started for the tests of the package, if any (ST-STD-LOCAL-R04, R05).
-func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+func TestMain(m *testing.M) {
+	code := localtest.MainModules(m)
+	if defaultProject != "" {
+		if err := os.RemoveAll(defaultProject); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 func fixture() gen.Context {
 	return gen.Context{ModuleName: "example.com/browser-test", OutDirName: "out", OutputNamespace: "browser", PeerNamespaces: map[string]string{"postgres-adapter": "store", "otel-tracing": "tracing", "health-check": "health"}, ComponentConfig: map[string]any{"api_prefix": "/api/records/v1", "routes": []any{"/", "/records/{id}"}, "assets": []any{map[string]any{"source": "ui/index.html", "path": "/index.html"}, map[string]any{"source": "ui/main.js", "path": "/assets/main.js"}, map[string]any{"source": "ui/symbols.ttf", "path": "/assets/symbols.ttf"}}}, Inputs: map[string][]byte{"ui/index.html": []byte(`<!doctype html><html><head></head><body><script src="/assets/main.js"></script><script>window.ready=true;</script></body></html>`), "ui/main.js": []byte(`"use strict";`), "ui/symbols.ttf": {0, 1, 0, 0, 255, 128}}}
@@ -99,7 +110,8 @@ func TestStartupAssembly(t *testing.T) {
 	}
 }
 func TestGeneratedBrowserStartup(t *testing.T) {
-	testGeneratedRuntime(t, new(Generator), fixture(), false, "^(TestBrowserStartup.*|TestBackendSessionKeyRotation)$")
+	testDefaultBrowser(t, "^(TestBrowserStartup.*|TestBackendSessionKeyRotation)$",
+		"TestBrowserStartupDiagnostics", "TestBrowserStartupPreservesErrorsAndPanic", "TestBackendSessionKeyRotation")
 }
 
 func TestAuthorizationScopes(t *testing.T) {
@@ -291,22 +303,78 @@ func testLocalApplicationRuntime(t *testing.T, captured, declared bool, pattern 
 	testGeneratedRuntime(t, g, ctx, true, pattern...)
 }
 func TestGeneratedManagedBrowserSchema(t *testing.T) {
-	testGeneratedRuntime(t, new(Generator), fixture(), false, "^Test(ManagedBrowserSchema|BrowserSchemaRefusesDrift|BrowserSchemaRefusesRuntimeGrantDrift|BrowserSchemaBootstrapRollsBack)$")
+	testDefaultBrowser(t, "^Test(ManagedBrowserSchema|BrowserSchemaRefusesDrift|BrowserSchemaRefusesRuntimeGrantDrift|BrowserSchemaBootstrapRollsBack)$",
+		"TestManagedBrowserSchema", "TestBrowserSchemaRefusesDrift", "TestBrowserSchemaRefusesRuntimeGrantDrift", "TestBrowserSchemaBootstrapRollsBack")
 }
 
 // TestGeneratedBrowserSchemaMigrate runs the mode migrate, the fault classes of the schema check and the role move of
 // the upgrade guide against the local PostgreSQL server (ST-SUP-RC02-OC56, ST-SUP-RC02-OC57).
 func TestGeneratedBrowserSchemaMigrate(t *testing.T) {
-	testGeneratedRuntime(t, new(Generator), fixture(), false, "^Test(BrowserSchemaMigrate|BrowserSchemaFaultClass|BrowserSchemaAccessFault|ReadmeDatabaseSetup|UpgradeRoleMove|ManagedAdminLayout)$")
+	testDefaultBrowser(t, "^Test(BrowserSchemaMigrate|BrowserSchemaFaultClass|BrowserSchemaAccessFault|ReadmeDatabaseSetup|UpgradeRoleMove|ManagedAdminLayout)$",
+		"TestBrowserSchemaMigrate", "TestBrowserSchemaFaultClass", "TestBrowserSchemaAccessFault",
+		"TestReadmeDatabaseSetup", "TestUpgradeRoleMove", "TestManagedAdminLayout")
 }
 
 func TestGeneratedSchemaInputs(t *testing.T) {
-	testGeneratedRuntime(t, new(Generator), fixture(), false, "^TestSchemaInputValidation$")
+	testDefaultBrowser(t, "^TestSchemaInputValidation$", "TestSchemaInputValidation")
 }
 
-func testGeneratedRuntime(t *testing.T, g *Generator, ctx gen.Context, local bool, pattern ...string) {
+// Only the four checks of the unmodified fixture share a binary. Each starts a new process
+// in the package folder. The other checks generate different modules or need a live browser.
+var (
+	defaultBuild                  sync.Once
+	defaultProject, defaultBinary string
+)
+
+func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 	t.Helper()
-	project := t.TempDir()
+	postgres := localtest.PostgresEnv(t)
+	defaultBuild.Do(func() {
+		var err error
+		defaultProject, err = os.MkdirTemp("", "stego-browser-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeRuntime(t, defaultProject, new(Generator), fixture(), false)
+		binaries := filepath.Join(defaultProject, ".tests")
+		if err := os.Mkdir(binaries, 0700); err != nil {
+			t.Fatal(err)
+		}
+		// Build all packages. If another package gains tests, update the runner before it can pass.
+		cmd := exec.Command("go", "test", "-race", "-mod=readonly", "-c", "-o", binaries, "./...")
+		cmd.Dir = defaultProject
+		cmd.Env = localtest.GoEnv(postgres...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("compile the generated browser tests: %v\n%s", err, out)
+		}
+		entries, err := os.ReadDir(binaries)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "browser.test" {
+			t.Fatalf("expected only browser.test, got %v (%v)", entries, err)
+		}
+		defaultBinary = filepath.Join(binaries, "browser.test")
+	})
+	if defaultBinary == "" {
+		t.Fatal("the generated browser tests did not compile")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, defaultBinary, "-test.count=1", "-test.timeout=90s", "-test.v", "-test.run", pattern)
+	cmd.Dir = filepath.Join(defaultProject, "out", "browser")
+	cmd.Env = localtest.GoEnv(postgres...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("generated browser tests %s: %v\n%s", pattern, err, out)
+	}
+	t.Logf("%s", out)
+	for _, name := range required {
+		if !bytes.Contains(out, []byte("\n--- PASS: "+name+" (")) {
+			t.Errorf("generated browser test %s did not pass", name)
+		}
+	}
+}
+
+func writeRuntime(t *testing.T, project string, g *Generator, ctx gen.Context, local bool) {
+	t.Helper()
 	files, wiring, err := g.Generate(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -422,9 +490,24 @@ func testGeneratedRuntime(t *testing.T, g *Generator, ctx gen.Context, local boo
 			t.Fatal(err)
 		}
 	}
-	checks := [][]string{{"mod", "tidy"}, {"test", "-race", "-count=1", "-mod=readonly", "-timeout=90s", "-v", "./..."}}
+	ctxTidy, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctxTidy, "go", "mod", "tidy")
+	cmd.Dir = project
+	cmd.Env = localtest.GoEnv(localtest.PostgresEnv(t)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generated runtime go mod tidy: %v\n%s", err, out)
+	}
+	localtest.CheckSums(t, project)
+}
+
+func testGeneratedRuntime(t *testing.T, g *Generator, ctx gen.Context, local bool, pattern ...string) {
+	t.Helper()
+	project := t.TempDir()
+	writeRuntime(t, project, g, ctx, local)
+	checks := [][]string{{"test", "-race", "-count=1", "-mod=readonly", "-timeout=90s", "-v", "./..."}}
 	if len(pattern) == 1 {
-		checks[1] = append(checks[1], "-run", pattern[0])
+		checks[0] = append(checks[0], "-run", pattern[0])
 	}
 	if local && os.Getenv("STEGO_REQUIRE_POSTGRES") == "1" {
 		checks = append(checks, []string{"run", "golang.org/x/vuln/cmd/govulncheck@v1.4.0", "./..."})
@@ -453,9 +536,6 @@ func testGeneratedRuntime(t *testing.T, g *Generator, ctx gen.Context, local boo
 		cancel()
 		if err != nil {
 			t.Fatalf("generated runtime %v: %v\n%s", args, err, out)
-		}
-		if args[0] == "mod" {
-			localtest.CheckSums(t, project)
 		}
 		t.Logf("%s", out)
 	}
