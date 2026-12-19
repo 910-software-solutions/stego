@@ -199,8 +199,7 @@ jobs:
             go-test-compiler-runtime | go-test-compiler-example) part=compiler-runtime ;;
             go-test-compiler) part=compiler ;;
             go-test-generators | go-test-generators-b) part=generators ;;
-            go-test-assure-local-a) part=assure-local-a ;;
-            go-test-assure-local-b) part=assure-local-b ;;
+            go-test-assure-local) part=assure-local-a ;;
             go-test-assure) part=assure ;;
             *) part=rest ;;
           esac
