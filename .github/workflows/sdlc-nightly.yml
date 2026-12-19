@@ -311,7 +311,7 @@ jobs:
         timeout-minutes: 120
         env:
           GOWORK: 'off'
-          GOMAXPROCS: '2'
+          GOMAXPROCS: '3'
           GOGC: '300'
           GOMEMLIMIT: '1024MiB'
           STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1'

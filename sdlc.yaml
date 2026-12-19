@@ -48,10 +48,10 @@ batch:
   guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:038c8151a83358a9a807b9c0dea6918ce94d531493b5cf2b0a370ddd839b2501
 cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:6f1246595d35c54308fd65946a6953bfc140beda267c60576c2d860dadd7de77
-  # On an eight-vCPU host, the hub keeps one CPU for the host. Three checks
-  # fit in the other seven. It can reserve more memory for a check from its
-  # measured use. Limit each Go process to two threads for Go code. This
-  # keeps several nested builds from each using the whole CPU allowance.
+  # The hub reserves one of eight vCPUs for the host. In a full
+  # reservation, checks can use idle CPU time within the seven workers.
+  # Keep a bound on each Go process because several builds can run at
+  # the same time. Keep the command concurrency check on two threads.
   cpu: "2330m"
   memory: 4Gi
   services: [postgres]
@@ -125,7 +125,7 @@ checks:
     run: |
       go build -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go build -C "$module" -mod=readonly ./...; done
-    env: &go-build {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB'}
+    env: &go-build {GOWORK: 'off', GOMAXPROCS: '4', GOGC: '300', GOMEMLIMIT: '1024MiB'}
     timeout: 15m
   - id: vet
     run: |
@@ -190,7 +190,7 @@ checks:
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-build
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Build|Dependencies)' -skip '^TestBuildRecordThroughTheCommand$' ./cmd/stego
-    env: &go-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    env: &go-test {GOWORK: 'off', GOMAXPROCS: '3', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
@@ -378,7 +378,7 @@ checks:
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 1
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
-    env: *go-build
+    env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '300', GOMEMLIMIT: '1024MiB'}
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
     timeout: 15m
