@@ -64,19 +64,23 @@ cluster:
 # compiler and download caches (Go modules, the checksum database, localtest modules and npm) into the cache folders of the
 # user, so a cold run downloads nothing the locks name; anywhere else it does nothing.
 setup: |
+  printf "clock_%s %s\n" start "$(date +%s.%N)"
   sh ci/seed-caches.sh
+  printf "clock_%s %s\n" seed "$(date +%s.%N)"
   # The hub copies the setup cache into the Docker VM. Build the shared
   # dependencies before that copy. Each Go build uses the checks' flags.
   # The cache belongs to this run. Each check still builds and runs its tests.
   # Install the independent tools while Go builds the packages.
   prepare_tools() {
     python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
+    printf "clock_%s %s\n" sdk "$(date +%s.%N)"
     # Use the copy in a fresh hub job when the CI image supplies it.
     # The installer checks the digest in the checkout before it accepts it.
     if [ "${SDLC_RUNNER:-}" = 1 ] && [ -x /usr/local/bin/buf ] && mkdir ../buf; then
       cp /usr/local/bin/buf ../buf/buf
     fi
     sh ci/install-buf.sh ../buf
+    printf "clock_%s %s\n" buf "$(date +%s.%N)"
   }
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
     cat > ../sample-cpu.py <<'PYTHON'
@@ -231,11 +235,15 @@ setup: |
       # Compile the test packages without running TestMain. The checks still
       # link and run the tests with -count=1 and the original race settings.
       go test -c -o /dev/null -mod=readonly ./cmd/stego ./internal/compiler
+      printf "clock_%s %s\n" tests "$(date +%s.%N)"
       # The generated projects use the test build of the command. The two
       # reproducibility builds have their own empty caches.
       go build -mod=readonly -trimpath -tags stegotestmodules -o /dev/null ./cmd/stego
+      printf "clock_%s %s\n" stego "$(date +%s.%N)"
       go build -C registry/runtime -mod=readonly -trimpath -o /dev/null ./...
+      printf "clock_%s %s\n" runtime "$(date +%s.%N)"
       go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
+      printf "clock_%s %s\n" race "$(date +%s.%N)"
     ) &
     preparing=$!
     (set -e; prepare_tools) &
@@ -248,10 +256,13 @@ setup: |
   git -C ../lathe fetch --quiet --no-tags --depth=1 https://github.com/Jared4Robertson/lathe "$ref"
   git -C ../lathe checkout --quiet --detach "$ref"
   test "$(git -C ../lathe rev-parse HEAD)" = "$ref"
+  printf "clock_%s %s\n" fetch "$(date +%s.%N)"
   (cd ../lathe/lathe && npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/tsc -p tsconfig.build.json && chmod +x dist/bin/lathe.js)
+  printf "clock_%s %s\n" lathe "$(date +%s.%N)"
   npm ci --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
+  printf "clock_%s %s\n" npm "$(date +%s.%N)"
   if [ -n "$preparing" ]; then
     failed=0
     wait "$preparing" || failed=1
