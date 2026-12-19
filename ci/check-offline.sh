@@ -49,6 +49,21 @@ touch "$HOME/writable"
 echo "== seeds"
 sh ci/seed-caches.sh
 
+# Probe with the same cache locations and flags as the hub. With an
+# empty or incompatible cache the -x log would show a compiler command.
+echo "== Go compiler artifacts, offline"
+test -d /opt/stego-seed/go-build
+test -w "$(go env GOCACHE)"
+for flags in "" -trimpath -race; do
+	GOWORK=off GOPROXY=off go build -C registry/runtime -mod=readonly -x $flags \
+		-o /dev/null net/http github.com/jackc/pgx/v5 2>"$TMPDIR/compiler.log" ||
+		{ cat "$TMPDIR/compiler.log"; exit 1; }
+	if grep -Eq '/compile[[:space:]].*-p (net/http|github.com/jackc/pgx/v5) ' "$TMPDIR/compiler.log"; then
+		echo "Missing compiler artifacts for go build $flags" >&2
+		cat "$TMPDIR/compiler.log" >&2
+		exit 1
+	fi
+done
 echo "== Go modules, offline"
 export GOWORK=off GOPROXY=off
 for module in . internal/assure cmd/assure registry/runtime; do
