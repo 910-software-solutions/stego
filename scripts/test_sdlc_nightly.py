@@ -305,7 +305,7 @@ class Workflow(unittest.TestCase):
             # assure and examples checks keep -race per change.
             run_env = next(s for s in jobs["check"]["steps"] if s.get("name") == "Run the setup and the check")["env"]
             self.assertEqual(run_env["STEGO_TEST_RACE"], "-race")
-            raced = {"go-test-compiler-runtime", "go-test-compiler-example", "go-test-compiler", "go-test-generators",
+            raced = {"go-test-compiler-wiring", "go-test-compiler", "go-test-generators",
                      "go-test-generators-b", "go-test-rest-generators", "go-test-generators-l-p", "go-test-generators-q-z",
                      "go-test-core"}
             for check in settings["checks"]:

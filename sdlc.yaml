@@ -180,7 +180,7 @@ checks:
   # The compiler, generator and rest checks run without -race per change too (John, 18 Dec 2026): their packages are
   # mostly generators, whose own code runs on one goroutine, and the race detector made them several times slower.
   # The code they generate stays race-tested per change: each test that builds a generated module runs its tests with
-  # go test -race (the nested runs). The nightly runs these nine checks with -race: its check job sets
+  # go test -race (the nested runs). The nightly runs these eight checks with -race: its check job sets
   # STEGO_TEST_RACE=-race, which each of them puts in its go test, and a failure there is drift. proof-run.yml's
   # compiler, generators and rest parts keep -race on each push to main. registry/runtime,
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
@@ -226,22 +226,17 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-compiler-runtime
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -run '^TestRuntimeWiring' ./internal/compiler
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  - id: go-test-compiler-example
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeExample|RevocationWiring)' ./internal/compiler
+  # Use the compiler-runtime selection of proof-run. Its three parallel
+  # tests can share the compiler binary. Each builds a separate service.
+  - id: go-test-compiler-wiring
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-compiler
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -skip '^TestRuntimeWiring|^Test(RuntimeExample|RevocationWiring)' ./internal/compiler
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m

@@ -194,7 +194,7 @@ jobs:
             go-test-stego-scaffold | go-test-stego-projects) part=stego-scaffold ;;
             go-test-stego-qualification | go-test-stego-apply) part=stego-fill ;;
             go-test-stego-commands) part=stego ;;
-            go-test-compiler-runtime | go-test-compiler-example) part=compiler-runtime ;;
+            go-test-compiler-wiring) part=compiler-runtime ;;
             go-test-compiler) part=compiler ;;
             go-test-generators | go-test-generators-b) part=generators ;;
             go-test-assure-local) part=assure-local-a ;;
