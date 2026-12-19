@@ -721,6 +721,7 @@ func TestTables(t *testing.T) {
 		{"ST-SUP-RC01-OC57-T03", "On a database of a glibc locale at 0.4 of one CPU, an insert, an upsert lookup and a conflict of 500 four-byte characters with a tenant of 255 bytes each end far within the statement timeout"},
 		{"ST-SUP-RC01-OC57-T05", "The migration job takes a database of release 3.353.0, with its search indexes in the C collation and its unique indexes in the default collation, through the ledger check to the C unique indexes"},
 		{"ST-SUP-RC01-OC57-T07", "The migration job converts only a unique index of its earlier form, and leaves a missing unique index, one on other columns or with a predicate as it is"},
+		{"ST-SUP-RC01-OC57-T08", "A change by hand to the bound key or to the index during the build leaves the swap to change nothing, and the check of the schema manifest refuses the database"},
 	} {
 		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestUniqueCollation", c.id) })
 	}

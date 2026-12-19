@@ -793,4 +793,124 @@ func TestUniqueCollation(t *testing.T) {
 			t.Errorf("the job made the dropped within key again (%d, %v)", keys, err)
 		}
 	})
+
+	t.Run("ST-SUP-RC01-OC57-T08 A change by hand to the bound key or to the index during the build leaves the swap to change nothing, and the check of the schema manifest refuses the database", func(t *testing.T) {
+		var sprints uniquecp.CollationIndex
+		for _, i := range uniquecp.CollationIndexes() {
+			if strings.HasSuffix(i.Name, `"sprints_project_id_id_key"`) {
+				sprints = i
+			}
+		}
+		if len(sprints.Keys) != 1 || sprints.Keys[0].Table != "tickets" {
+			t.Fatalf("the rebuild of sprints_project_id_id_key has the keys %v, want the within key of tickets", sprints.Keys)
+		}
+		earlierIndex := strings.ReplaceAll(sprints.Definition, ` COLLATE "C"`, "")
+		dropKey := `ALTER TABLE public.tickets DROP CONSTRAINT tickets_sprint_id_within_fkey`
+		addKey := `ALTER TABLE public.tickets ADD CONSTRAINT tickets_sprint_id_within_fkey FOREIGN KEY (tenant_id, project_id, sprint_id) REFERENCES public.sprints (tenant_id, project_id, id)`
+		otherIndex := `CREATE UNIQUE INDEX sprints_project_id_id_key ON public.sprints USING btree (tenant_id, project_id, id) INCLUDE (name)`
+		for _, c := range []struct {
+			name         string
+			changes      []string
+			index, fault string
+		}{
+			{"the bound key dropped", []string{dropKey}, earlierIndex, "tickets_sprint_id_within_fkey"},
+			{"the bound key replaced by one with ON DELETE CASCADE", []string{dropKey, addKey + ` ON DELETE CASCADE`}, earlierIndex, "tickets_sprint_id_within_fkey"},
+			{"the index replaced by one of another definition", []string{dropKey, `DROP INDEX public.sprints_project_id_id_key`, otherIndex, addKey}, otherIndex, "table public.sprints"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				own, db, _ := upgraded(t)
+				keyOf := func() string {
+					var definition string
+					err := db.QueryRow(`SELECT pg_catalog.pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint WHERE conname = 'tickets_sprint_id_within_fkey'`).Scan(&definition)
+					if errors.Is(err, sql.ErrNoRows) {
+						return "missing"
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					return definition
+				}
+				// A session holds the lock of tickets, the table of the bound key, which the swap locks first, from
+				// before the job starts. The check of the job before the build and the build CONCURRENTLY of the index
+				// of sprints take no lock of tickets, so they run; the swap then waits for the lock. The session makes
+				// its change by hand and commits while the swap waits: a change that commits after the check before the
+				// build and before the swap.
+				holder, err := db.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer holder.Close()
+				if _, err := holder.ExecContext(ctx, "BEGIN; LOCK TABLE public.tickets IN ACCESS EXCLUSIVE MODE"); err != nil {
+					t.Fatal(err)
+				}
+				job := make(chan error, 1)
+				conn := jobConn(t, own)
+				go func() { job <- uniquecp.Migrate(ctx, conn) }()
+				deadline := time.Now().Add(2 * time.Minute)
+				for {
+					var waiting, built bool
+					if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE relation = 'public.tickets'::pg_catalog.regclass AND NOT granted),
+	EXISTS (SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = pg_catalog.to_regclass($1) AND indisvalid AND indisready)`, sprints.Temp).Scan(&waiting, &built); err != nil {
+						t.Fatal(err)
+					}
+					if waiting && built {
+						break
+					}
+					select {
+					case err := <-job:
+						t.Fatalf("the job ended with %v before its swap of sprints_project_id_id_key waited for the lock of tickets", err)
+					default:
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("the swap of sprints_project_id_id_key does not wait for the lock of tickets after the build within 2 minutes")
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				for _, s := range c.changes {
+					if _, err := holder.ExecContext(ctx, s); err != nil {
+						t.Fatalf("%s: %v", s, err)
+					}
+				}
+				if _, err := holder.ExecContext(ctx, "COMMIT"); err != nil {
+					t.Fatal(err)
+				}
+				changedKey := keyOf()
+				if err := <-job; err != nil {
+					t.Fatalf("the job over the change during the build: %v", err)
+				}
+				// The swap checked the index and the key again under its locks and rolled back: the index, the key and
+				// the temporary index are as the change left them.
+				if got := indexDef(t, db, sprints.Name); got != c.index {
+					t.Errorf("after the job the index is %q, want it as the change left it, %q", got, c.index)
+				}
+				if got := keyOf(); got != changedKey {
+					t.Errorf("after the job the key is %q, want it as the change left it, %q", got, changedKey)
+				}
+				if got := indexDef(t, db, sprints.Temp); got != sprints.TempDefinition {
+					t.Errorf("after the job the temporary index is %q, want the one the build made, %q", got, sprints.TempDefinition)
+				}
+				// A next run changes nothing either: the index is no longer of its earlier form, or its key is not the
+				// key of the release.
+				migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return uniquecp.Migrate(ctx, conn) }, "uniquecp_access.json")
+				if got := indexDef(t, db, sprints.Name); got != c.index {
+					t.Errorf("after the next job the index is %q, want %q", got, c.index)
+				}
+				if got := keyOf(); got != changedKey {
+					t.Errorf("after the next job the key is %q, want %q", got, changedKey)
+				}
+				if _, err := db.Exec("ALTER ROLE " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + " LOGIN PASSWORD 'unique-check'"); err != nil {
+					t.Fatal(err)
+				}
+				runtime := own.Copy()
+				runtime.User, runtime.Password = tenancy.RuntimeRole, "unique-check"
+				reader := stdlib.OpenDB(*runtime)
+				defer reader.Close()
+				// The check names the first fault it finds: the key, or for the index of another definition its table,
+				// which holds that index and the unique temporary index that the manifest names neither of.
+				if err := manifest.Check(ctx, reader, owned(uniquecp.SchemaManifest)); err == nil || !strings.Contains(err.Error(), c.fault) {
+					t.Errorf("the check of the schema manifest gives %v, want a fault that names %s", err, c.fault)
+				}
+			})
+		}
+	})
 }

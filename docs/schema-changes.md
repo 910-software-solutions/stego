@@ -1291,6 +1291,13 @@ row. Then the job validates the key in its own transaction, which blocks no
 write. A job that stops before the validation leaves the key `NOT VALID`,
 and its next run validates it; a row that breaks the key stops the job with
 the refusal that names the key, as the validation of a within step does.
+The build of the new index can take long, so the swap locks the table of
+the index and of each bound key first and then checks again, under the
+locks, what the job checked before the build: the old index in its earlier
+form, the new index valid, and each key as the release made it. A key or an
+index that was changed by hand during the build makes the swap roll back
+and change nothing, and the check of the schema manifest refuses the
+database (ST-SUP-RC01-OC57-T08).
 
 ## Retype and require
 

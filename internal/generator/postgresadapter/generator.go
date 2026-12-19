@@ -237,7 +237,7 @@ var reservedTypeNames = map[string]bool{
 	"SchemaRelease": true, "SchemaSteps": true, "BackfillCopies": true,
 	"BackfillDuplicates": true, "DuplicateCount": true, "duplicateQuote": true, "duplicateTenantList": true, "checkUnique": true, "tenantCount": true, "duplicatesWait": true,
 	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
-	"CollationIndex": true, "BoundKey": true, "qualified": true, "validateBoundKeys": true, "boundKeysKnown": true,
+	"CollationIndex": true, "BoundKey": true, "qualified": true, "validateBoundKeys": true, "boundKeysKnown": true, "boundKeysIn": true, "indexIs": true, "errSwapChanged": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
 	"stegopgadapter":           true,
@@ -934,7 +934,9 @@ func rebuildCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex
 			return err
 		}
 	}
-	if err := swapCollationIndex(ctx, conn, i); err != nil {
+	// The swap checks the index, the temporary index and the keys again under its locks: a change by hand during the
+	// build leaves all as it is, as the check before the build does.
+	if swapped, err := swapCollationIndex(ctx, conn, i); err != nil || !swapped {
 		return err
 	}
 	return validateBoundKeys(ctx, conn, i)
@@ -990,39 +992,80 @@ func validateBoundKeys(ctx context.Context, conn *sql.Conn, i CollationIndex) er
 }
 
 // boundKeysKnown tells whether each key of i is a foreign key of its table,
-// of exactly its Constraint, validated or not, and bound to the index Name.
-// pg_get_constraintdef names a table with its schema when the schema is not
-// on the search path, so it reads the keys with the search path pg_catalog,
-// pg_temp, as the check of the schema manifest does.
+// of exactly its Constraint, validated or not, and bound to the index Name
+// (boundKeysIn), in a read-only transaction of its own. The swap checks the
+// same again under its locks (swapCollationIndex).
 func boundKeysKnown(ctx context.Context, conn *sql.Conn, i CollationIndex) (bool, error) {
 	if len(i.Keys) == 0 {
 		return true, nil
 	}
 	known := true
 	err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = pg_catalog, pg_temp"); err != nil {
-			return err
-		}
-		for _, k := range i.Keys {
-			var definition string
-			var bound bool
-			err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_constraintdef(c.oid), c.conindid = pg_catalog.to_regclass($3) FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2 AND c.contype = 'f'", k.qualified(), k.Name, i.Name).Scan(&definition, &bound)
-			if errors.Is(err, sql.ErrNoRows) {
-				known = false
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if strings.TrimSuffix(definition, " NOT VALID") != k.Constraint || !bound {
-				known = false
-				return nil
-			}
-		}
-		return nil
+		var err error
+		known, err = boundKeysIn(ctx, tx, i)
+		return err
 	})
 	return known && err == nil, err
 }
+
+// boundKeysIn tells, in the transaction tx, whether each key of i is a
+// foreign key of its table, of exactly its Constraint, validated or not, and
+// bound to the index Name. pg_get_constraintdef names a table with its schema
+// when the schema is not on the search path, so it reads the keys with the
+// search path pg_catalog, pg_temp, as the check of the schema manifest does,
+// and then sets the search path of tx back as it was.
+func boundKeysIn(ctx context.Context, tx *sql.Tx, i CollationIndex) (bool, error) {
+	if len(i.Keys) == 0 {
+		return true, nil
+	}
+	var path string
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('search_path')").Scan(&path); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)"); err != nil {
+		return false, err
+	}
+	known := true
+	for _, k := range i.Keys {
+		var definition string
+		var bound bool
+		err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_constraintdef(c.oid), c.conindid = pg_catalog.to_regclass($3) FROM pg_catalog.pg_constraint c WHERE c.conrelid = pg_catalog.to_regclass($1) AND c.conname = $2 AND c.contype = 'f'", k.qualified(), k.Name, i.Name).Scan(&definition, &bound)
+		if errors.Is(err, sql.ErrNoRows) {
+			known = false
+			break
+		}
+		if err != nil {
+			return false, err
+		}
+		if strings.TrimSuffix(definition, " NOT VALID") != k.Constraint || !bound {
+			known = false
+			break
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('search_path', $1, true)", path); err != nil {
+		return false, err
+	}
+	return known, nil
+}
+
+// indexIs tells whether the index name is there, valid and ready, with the
+// definition as pg_get_indexdef gives it.
+func indexIs(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, name, definition string) (bool, error) {
+	var got string
+	var valid bool
+	err := q.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_indexdef(i.indexrelid), i.indisvalid AND i.indisready FROM pg_catalog.pg_index i WHERE i.indexrelid = pg_catalog.to_regclass($1)", name).Scan(&got, &valid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && valid && got == definition, err
+}
+
+// errSwapChanged ends the transaction of a swap whose check under its locks
+// finds the index, the temporary index or a bound key changed since the
+// build: the transaction rolls back and the swap changes nothing.
+var errSwapChanged = errors.New("the index or a key bound to it changed during the build")
 
 // earlierForm gives the definition of an index of the C collation as a
 // release before the code-point order built it: the same name, uniqueness,
@@ -1036,12 +1079,63 @@ func earlierForm(definition string) string {
 // lock that ends runs again after a pause, at most stepAttempts times, so the
 // statements that queue behind the swap wait at most stepLockTimeout. Before
 // it commits, it checks that Name has the definition.
-func swapCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) error {
+//
+// The build CONCURRENTLY before it can take long, and a change by hand to the
+// index or to a key bound to it can commit while it runs. So the swap first
+// locks the table of the index and the table of each key, which keeps every
+// other change out until it commits, and checks again what the job checked
+// before the build: Name valid and ready in its earlier form, Temp valid and
+// ready of TempDefinition, and each key as the release made it (boundKeysIn).
+// When any of them differs, it rolls back and tells that it swapped nothing:
+// the index, the temporary index and the keys stay as they are, and the check
+// of the schema manifest refuses the database (ST-SUP-RC01-OC57-T08).
+func swapCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) (bool, error) {
 	bare := i.Name[strings.LastIndex(i.Name, ".")+1:]
 	for tries := 1; ; tries++ {
 		err := inTransaction(ctx, conn, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", stepLockTimeout, stepStatementTimeout); err != nil {
 				return err
+			}
+			// The table of each key first, then the table of the index, in the order of the statements below, each
+			// named with its schema. A table that is gone, or an index that is no longer there, is a change by hand;
+			// an index that a change after its read moved to another table fails the check of its definition below,
+			// which names its table.
+			for _, k := range i.Keys {
+				var there bool
+				if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", k.qualified()).Scan(&there); err != nil {
+					return err
+				}
+				if !there {
+					return errSwapChanged
+				}
+				if _, err := tx.ExecContext(ctx, "LOCK TABLE "+quoteIdentifier(k.Schema)+"."+quoteIdentifier(k.Table)+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+					return err
+				}
+			}
+			var schema, table string
+			err := tx.QueryRowContext(ctx, "SELECT n.nspname, r.relname FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class r ON r.oid = i.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace WHERE i.indexrelid = pg_catalog.to_regclass($1)", i.Name).Scan(&schema, &table)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errSwapChanged
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+quoteIdentifier(schema)+"."+quoteIdentifier(table)+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+				return err
+			}
+			for _, c := range [][2]string{{i.Name, earlierForm(i.Definition)}, {i.Temp, i.TempDefinition}} {
+				if ok, err := indexIs(ctx, tx, c[0], c[1]); err != nil || !ok {
+					if err != nil {
+						return err
+					}
+					return errSwapChanged
+				}
+			}
+			if ok, err := boundKeysIn(ctx, tx, i); err != nil || !ok {
+				if err != nil {
+					return err
+				}
+				return errSwapChanged
 			}
 			// PostgreSQL binds a foreign key to the unique index of the key it refers to and refuses to drop that
 			// index, so each bound key goes first; it comes back NOT VALID, which scans no row under the lock, onto
@@ -1072,11 +1166,14 @@ func swapCollationIndex(ctx context.Context, conn *sql.Conn, i CollationIndex) e
 			}
 			return indexBuilt(ctx, tx, i.Name, i.Definition)
 		})
+		if errors.Is(err, errSwapChanged) {
+			return false, nil
+		}
 		if err == nil || !lockTimedOut(err) || tries >= stepAttempts {
-			return err
+			return err == nil, err
 		}
 		if err := pause(ctx, tries); err != nil {
-			return err
+			return false, err
 		}
 	}
 }
