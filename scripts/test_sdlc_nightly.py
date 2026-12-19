@@ -289,7 +289,7 @@ class Workflow(unittest.TestCase):
             tests = race_steps["Run the cmd/stego tests with -race"]
             self.assertIn("go test -race -count=1 -mod=readonly", tests["run"])
             self.assertTrue(tests["run"].endswith(" ./cmd/stego/..."))
-            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego")["env"]
+            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego-commands")["env"]
             self.assertLessEqual(go_test_env.items(), tests["env"].items())
             issue = race_steps["Open or update the race issue"]
             self.assertEqual(issue["if"], "failure()")
