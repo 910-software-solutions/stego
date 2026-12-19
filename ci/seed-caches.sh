@@ -1,5 +1,5 @@
 #!/bin/sh
-# Load the download caches that STEGO's CI image seeds in /opt/stego-seed (ci/Containerfile) into the cache folders of
+# Load the dependency and compiler caches that STEGO's CI image seeds in /opt/stego-seed (ci/Containerfile) into the cache folders of
 # the user that runs the checks: the first step of sdlc.yaml's setup. A cold run in the image then downloads no Go
 # module, checksum database entry, localtest module or npm tarball that the locks name; a module that the seed lacks
 # still comes from its proxy or registry as before.
@@ -36,3 +36,17 @@ copy "$seed/npm" "$(npm config get cache)"
 runs="${STEGO_TEST_RUNS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
 copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
 copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"
+
+# Use the compiler artifacts from the signed image only in an empty job
+# cache. The job owns its copy. No test result or application build moves
+# between jobs. Older images have only the download caches.
+if [ -d "$seed/go-build" ]; then
+	objects="$(go env GOCACHE)"
+	case "$objects" in
+		/*)
+			if [ ! -e "$objects" ] || [ -z "$(ls -A "$objects")" ]; then
+				copy "$seed/go-build" "$objects"
+			fi
+			;;
+	esac
+fi

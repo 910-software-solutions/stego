@@ -33,4 +33,5 @@ docker run --rm --network=none --user 65532:65532 --read-only --tmpfs /tmp \
 	--cap-drop ALL --security-opt no-new-privileges \
 	--volume "$work:/work" --workdir /work/stego \
 	--env HOME=/work/home --env TMPDIR=/work/tmp --env ARCH="$arch" \
+	--env XDG_CACHE_HOME=/work/cache --env GOMODCACHE=/work/cache/gomod \
 	"$image" bash ci/check-offline.sh

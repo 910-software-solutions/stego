@@ -13,9 +13,9 @@
 #   pinned SDK of stego build is a linux/amd64 program, so this image sets no STEGO_TEST_PINNED_GO; the setup step of
 #   sdlc.yaml still prepares and checks it.
 #
-# The image holds no source of STEGO and no credential. The seed stage alone sees the tree: it fills the download
+# The image holds no source of STEGO and no credential. The seed and compiler stages read the tree. The first fills the download
 # caches in /opt/stego-seed (Go modules and the checksum database, the module cache of internal/localtest, npm), and
-# the image takes only that folder from it. ci/seed-caches.sh, the first step of sdlc.yaml's setup, copies the seeds
+# the second compiles the dependencies offline. The image takes only the seeds. ci/seed-caches.sh, the first step of sdlc.yaml's setup, copies the seeds
 # into the cache folders of the user that runs the checks, so a cold run downloads nothing that the locks name. The
 # checks' setup step builds Lathe at proof-run.yml's LATHE_REF and runs the npm installs on the tree being checked.
 
@@ -149,8 +149,53 @@ RUN set -eu \
  && du -sh /opt/stego-seed/* \
  && rm -rf /tmp/seed-home /tmp/seed-config /tmp/seed-gocache
 
+# Build only packages of the SDK and the external modules. The compiler has
+# no network. It can read only the verified downloads and the source tree.
+# Keep this cache separate from all jobs and tools that run test code.
+FROM tools AS compiler
+COPY --from=seed /opt/stego-seed/go/pkg/mod/cache/download/ /work/cache/gomod/cache/download/
+COPY . /work/src
+WORKDIR /work/src
+RUN --network=none <<'BUILD'
+set -eu
+export HOME=/tmp/compiler-home GOWORK=off GOPROXY=off GOTOOLCHAIN=local
+export GOMODCACHE=/work/cache/gomod GOCACHE=/opt/stego-compiler
+# Do not copy the module index or an action of the checkout to the image.
+# Inspect the graph in a separate cache. Reject local replacements.
+dependencies() {
+    module=$1
+    shift
+    packages="$(GOCACHE=/tmp/graph go list -C "$module" -mod=readonly "$@" -deps -test \
+        -f '{{if and .Module (not .Module.Main) (not .Module.Replace) (not .ForTest)}}{{.ImportPath}}{{end}}' ./...)"
+    test -n "$packages"
+    if printf '%s\n' "$packages" | grep -Eq '^github.com/910-software-solutions/stego(/|$)'; then
+        echo "The seed must not contain STEGO packages" >&2
+        exit 1
+    fi
+    # One import path per line. All paths come from the Go tool.
+    go build -C "$module" -mod=readonly "$@" -o /dev/null $packages
+}
+dependencies .
+dependencies . -trimpath
+dependencies internal/assure
+dependencies cmd/assure -race
+dependencies registry/runtime
+dependencies registry/runtime -race
+dependencies registry/runtime -trimpath
+# Without -trimpath, Go includes the module folder in its action keys.
+# Compile for the checked module folder of generated fixtures as well.
+# Move only this stage's private copy. No extracted modules enter the image.
+mv "$GOMODCACHE" /work/cache/localtest-modules
+export GOMODCACHE=/work/cache/localtest-modules
+dependencies registry/runtime
+dependencies registry/runtime -race
+chmod -R a+rX,go-w "$GOCACHE"
+du -sh "$GOCACHE"
+BUILD
+
 FROM tools
 COPY --from=seed /opt/stego-seed /opt/stego-seed
+COPY --from=compiler /opt/stego-compiler /opt/stego-seed/go-build
 
 # An unprivileged user; the Job may also run as any other uid, so HOME is writable by all. The base image's useradd is
 # in /usr/sbin, which this image's PATH leaves out (run 47365194508: "useradd: not found"); the entries are written
