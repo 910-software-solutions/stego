@@ -66,7 +66,9 @@ def output(*args, **options):
 def checkout(source, root, commit, base):
     # The settings install tools beside the checkout. Keep that folder private to this run.
     output("git", "clone", "--quiet", "--local", "--no-checkout", source, root)
-    output("git", "checkout", "--quiet", "--detach", commit, cwd=root)
+    # The examples record the file modes of the checkout. Use the CI checkout modes
+    # even on a host where the default makes new files writable by the group.
+    output("git", "checkout", "--quiet", "--detach", commit, cwd=root, umask=0o022)
     output("git", "update-ref", "refs/remotes/origin/main", base, cwd=root)
     if output("git", "rev-parse", "HEAD", cwd=root) != commit:
         raise RuntimeError(f"wrong commit in {root}")
