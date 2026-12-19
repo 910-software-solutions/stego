@@ -10,6 +10,10 @@
 //     127.0.0.1 at a free port, and with a time limit (the binary's -test.timeout and one minute, else one
 //     hour), so that it stops also when the test binary is killed.
 //
+// A test that changes the settings of the whole server, as one that turns TLS on with ALTER SYSTEM, calls OwnDSN
+// instead: a container of Image for that test alone, whatever the variable names, which the test's cleanup removes;
+// Owned lets such a test refuse any other server.
+//
 // When neither podman nor docker is on PATH, each test that needs the server fails: a missing result is not a
 // pass. Only when STEGO_TEST_NO_CONTAINERS=1 is set does such a test skip, and Main then says on standard error
 // how many tests skipped.
@@ -469,7 +473,13 @@ func run(path string) (string, error) {
 	mu.Lock()
 	container = strings.TrimSpace(out)
 	mu.Unlock()
-	out, err = command(ctx, path, "port", name, "5432/tcp")
+	return ready(ctx, path, name, password)
+}
+
+// ready reads the published port of the container name, waits until its server accepts TCP connections inside it,
+// and gives the superuser URL with the password on that port.
+func ready(ctx context.Context, path, name, password string) (string, error) {
+	out, err := command(ctx, path, "port", name, "5432/tcp")
 	if err != nil {
 		return "", err
 	}
@@ -550,6 +560,150 @@ func command(ctx context.Context, path string, args ...string) (string, error) {
 		return "", fmt.Errorf("%s %s: %w", path, args[0], err)
 	}
 	return stdout.String(), nil
+}
+
+// ownImageUser is the uid and gid of the user postgres of Image, as whom OwnDSN runs the server.
+const ownImageUser = "999:999"
+
+var (
+	// owned holds the servers that OwnDSN started, by their superuser URL, with the name of the test that owns each.
+	owned sync.Map
+	// ownStart is OwnDSN's start of a container with one tool; a test of the package replaces it.
+	ownStart = runOwn
+)
+
+// OwnDSN starts a container of Image for the test alone and gives the superuser URL of its server, whatever
+// DSNVariable names: for a test that changes the settings of the whole server, as one that turns TLS on with ALTER
+// SYSTEM does, so that no other test, of this binary or of another package that shares the server of DSNVariable,
+// sees the change. The container runs as the user postgres of the image with no capability, with 512 MiB of memory,
+// one CPU, shared_buffers of 128 MB, its data on a small tmpfs, published on 127.0.0.1 at a free port, and with the
+// time limit of the shared container; Reap takes it, and the cleanup of the test removes it, so a killed binary leaves
+// none either. It fails the test when the server cannot start, and skips it only as DSN does. Owned tells whether a
+// URL is one that OwnDSN started for a test.
+func OwnDSN(t testing.TB) string {
+	t.Helper()
+	var found []string
+	for _, name := range []string{"podman", "docker"} {
+		if p, err := exec.LookPath(name); err == nil {
+			found = append(found, p)
+		}
+	}
+	if len(found) == 0 {
+		why := "neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one"
+		if os.Getenv(NoContainersVariable) == "1" {
+			skipped.Add(1)
+			t.Skip("pgtest: " + why + " (" + NoContainersVariable + "=1)")
+		}
+		t.Fatal("pgtest: " + why + ". Set " + NoContainersVariable + "=1 to skip these tests instead")
+	}
+	var errs []string
+	for _, path := range found {
+		got, name, err := ownStart(path)
+		if name != "" {
+			t.Cleanup(func() { release(name) })
+		}
+		if err == nil {
+			owned.Store(got, t.Name())
+			t.Cleanup(func() { owned.Delete(got) })
+			return got
+		}
+		errs = append(errs, err.Error())
+	}
+	t.Fatal("pgtest: start the PostgreSQL container of the test: " + strings.Join(errs, "; then: "))
+	return ""
+}
+
+// Owned gives an error unless server is the superuser URL of a server that OwnDSN started for t and that t still
+// holds: never the server of DSN, which other tests and packages share, nor the server of another test. A test that
+// changes the settings of the whole server calls it first and stops on the error.
+func Owned(t testing.TB, server string) error {
+	if owner, ok := owned.Load(server); !ok || owner != t.Name() {
+		return fmt.Errorf("pgtest: the server %s is not one that OwnDSN started for %s (started for %v); a server that other tests use must never see a change of its whole settings",
+			redact(server), t.Name(), owner)
+	}
+	return nil
+}
+
+// redact gives the URL without its password.
+func redact(server string) string {
+	if u, err := url.Parse(server); err == nil {
+		return u.Redacted()
+	}
+	return "(not a URL)"
+}
+
+// release removes the container name that Reap took, at once, and stops its reaper; Main removes it when the
+// removal fails, and the reaper when the binary is killed.
+func release(name string) {
+	mu.Lock()
+	var mine *reapedContainer
+	for i, other := range reaped {
+		if other.kind == kindContainer && other.name == name {
+			mine = &reapedContainer{}
+			*mine = other
+			reaped = append(reaped[:i:i], reaped[i+1:]...)
+			break
+		}
+	}
+	mu.Unlock()
+	if mine == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := command(ctx, mine.path, "rm", "--force", mine.name); err != nil {
+		fmt.Fprintf(os.Stderr, "pgtest: remove the PostgreSQL container %s: %v\n", mine.name, err)
+		mu.Lock()
+		reaped = append(reaped, *mine)
+		mu.Unlock()
+		return
+	}
+	if mine.reaper != nil {
+		mine.reaper.done()
+	}
+}
+
+// runOwn starts a container of Image for one test with the tool, as OwnDSN says, and gives the superuser URL and the
+// name of the container, which is set once Reap took the container, also with an error.
+func runOwn(path string) (string, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
+	defer cancel()
+	password := suffix() + suffix()
+	life := defaultLife
+	if f := flag.Lookup("test.timeout"); f != nil {
+		if d, err := time.ParseDuration(f.Value.String()); err == nil && d > 0 {
+			life = d + time.Minute
+		}
+	}
+	name := fmt.Sprintf("stego-pgtest-own-%d-%s", os.Getpid(), suffix())
+	args := []string{"run", "--detach", "--rm", "--name", name,
+		"--user", ownImageUser, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--memory", "512m", "--cpus", "1", "--pids-limit", "256", "--shm-size", "160m",
+		// The tmpfs holds the image's data volume; the server's data is a folder of the user postgres in it, which
+		// initdb may make with the mode it needs.
+		"--tmpfs", "/var/lib/postgresql/data:rw,size=256m,mode=1777",
+		"--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777",
+		"--env", "PGDATA=/var/lib/postgresql/data/pgdata",
+		"--publish", "127.0.0.1::5432",
+		// The password is in the environment of the tool, not in its arguments, which any local user can read.
+		"--env", "POSTGRES_PASSWORD",
+		"--env", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust",
+		"--entrypoint", "timeout",
+		Image,
+		fmt.Sprintf("%ds", int(life.Seconds())), "docker-entrypoint.sh", "postgres",
+		"-c", "shared_buffers=128MB",
+		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"}
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD="+password)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		_, _ = command(context.Background(), path, "rm", "--force", name)
+		return "", "", fmt.Errorf("%s run: %v: %s", path, err, strings.TrimSpace(stderr.String()))
+	}
+	Reap(path, name)
+	got, err := ready(ctx, path, name, password)
+	return got, name, err
 }
 
 // VersionServer is one server of the version tests of the PostgreSQL client of the runtime library: the variable
@@ -682,30 +836,7 @@ func runVersion(path string, server VersionServer) (string, error) {
 		return "", fmt.Errorf("%s run: %v: %s", path, err, strings.TrimSpace(stderr.String()))
 	}
 	Reap(path, name)
-	out, err := command(ctx, path, "port", name, "5432/tcp")
-	if err != nil {
-		return "", err
-	}
-	host, port, err := net.SplitHostPort(strings.TrimSpace(strings.SplitN(out, "\n", 2)[0]))
-	if err != nil {
-		return "", fmt.Errorf("read the published port from %q: %w", out, err)
-	}
-	// The image's entrypoint first runs a server for initdb that listens only on its socket; a TCP connection
-	// inside the container reaches only the final server.
-	for {
-		if _, err := command(ctx, path, "exec", name, "pg_isready", "--host", "127.0.0.1", "--username", "postgres", "--timeout", "2"); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			logs, _ := command(context.Background(), path, "logs", "--tail", "40", name)
-			return "", fmt.Errorf("the server is not ready after %v; its last log lines:\n%s", startLimit, logs)
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	u := url.URL{Scheme: "postgres", User: url.UserPassword("postgres", password), Host: net.JoinHostPort(host, port),
-		Path: "/postgres", RawQuery: "sslmode=disable"}
-	return u.String(), nil
+	return ready(ctx, path, name, password)
 }
 
 // suffix is 12 random hexadecimal digits.

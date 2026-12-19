@@ -72,7 +72,13 @@ const rolePassword = "tenant-test-password"
 // binary starts and removes.
 func newPG(t *testing.T) *pgEnv {
 	t.Helper()
-	adminURL, err := url.Parse(pgtest.DSN(t))
+	return newPGOn(t, pgtest.DSN(t))
+}
+
+// newPGOn makes the database of one test, as newPG does, on the server whose superuser URL is server.
+func newPGOn(t *testing.T, server string) *pgEnv {
+	t.Helper()
+	adminURL, err := url.Parse(server)
 	if err != nil || adminURL.Scheme == "" {
 		t.Fatalf("the server URL must be a postgres:// URL: %v", err)
 	}
@@ -550,13 +556,20 @@ func TestOpened(t *testing.T) {
 
 // serverTLS makes a CA and a server certificate for localhost and 127.0.0.1, writes the server's certificate and key
 // into the data folder of the test server with COPY TO PROGRAM, and turns TLS on with ALTER SYSTEM and a reload. It turns TLS
-// off again when the test ends. It gives the pool of the CA.
+// off again when the test ends. It gives the pool of the CA. The change is to the whole server, so env must be on a
+// server that pgtest.OwnDSN started for this test alone (pgtest.Owned): serverTLS fails the test, and changes
+// nothing, on the server of pgtest.DSN, which the other tests and the other packages of the module share.
 // reloadReads bounds the reads of serverTLS that wait for the reload by their count, not by a time, so a server that
 // does not reload fails the test and does not hang it.
 const reloadReads = 100000
 
-func serverTLS(t *testing.T, admin *sql.DB) *x509.CertPool {
+func serverTLS(t *testing.T, env *pgEnv) *x509.CertPool {
 	t.Helper()
+	server := *env.adminURL
+	if err := pgtest.Owned(t, server.String()); err != nil {
+		t.Fatal(err)
+	}
+	admin := env.admin
 	ctx := context.Background()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -703,9 +716,10 @@ func TestOpener(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC09-T01 A pool from the adapter's configuration keeps verified TLS and its bounds", func(t *testing.T) {
-		env := newPG(t)
+		// The test turns TLS on in its server, so it makes its database on a server of its own.
+		env := newPGOn(t, pgtest.OwnDSN(t))
 		ctx := context.Background()
-		roots := serverTLS(t, env.admin)
+		roots := serverTLS(t, env)
 		// The opener's configuration: the role and database of the test, verified TLS to localhost, no fallback.
 		opener := func(role string) *pgx.ConnConfig {
 			t.Helper()

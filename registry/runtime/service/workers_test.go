@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
+	"github.com/google/uuid"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
 
@@ -27,7 +30,10 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // recordingSink is the audit sink of the test: it keeps each event and each anchor that the outbox delivers.
@@ -434,3 +440,165 @@ func TestWorkers(t *testing.T) {
 // relayRelations are the relations that the relay of the tests may write: those of spiceSchema.
 var relayRelations = []authz.Relation{{ResourceType: "order", Name: "owner"}, {ResourceType: "service", Name: "operator"},
 	{ResourceType: "outbox_destination", Name: "operator"}}
+
+func TestWorkerPoolIdle(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC04-T04 The worker role's pool keeps its connections between the poll cycles under steady load", func(t *testing.T) {
+		// The pool bounds of the adapter's defaults: no bound variable of the process reaches the test.
+		for _, name := range []string{"STEGO_DATABASE_MAX_OPEN_CONNECTIONS", maxIdleConnectionsSetting} {
+			t.Setenv(name, "")
+			os.Unsetenv(name)
+		}
+		ctx := context.Background()
+		endpoint, key := startSpiceDB(t)
+		f := newFixture(t)
+		spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
+		if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range []string{
+			"ALTER ROLE " + f.worker + " LOGIN PASSWORD '" + rolePassword + "'",
+			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')",
+		} {
+			if _, err := f.admin.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("%.60s: %v", statement, err)
+			}
+		}
+		signing := authntest.NewKey(t, "k1")
+		settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
+			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
+			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
+		var delivered atomic.Int64
+		p := parts([]command.Declared{orderEntity(t)}, nil)
+		// The pool bounds that the PostgreSQL adapter reads from the process environment, as pgadapter.TenantConfig
+		// gives them: an open bound of 16 and an idle bound of 4 when no variable is set.
+		p.TenantConfig = func(dsn string) (pgconn.Config, error) {
+			bounds, err := pgadapter.ReadPoolSettings()
+			if err != nil {
+				return pgconn.Config{}, err
+			}
+			return pgconn.Config{DSN: dsn, InsecureLoopback: true, Pool: pgconn.PoolBounds{MaxOpen: bounds.MaxOpen,
+				MaxIdle: bounds.MaxIdle, MaxLifetime: bounds.MaxLifetime, MaxIdleTime: bounds.MaxIdleTime}}, nil
+		}
+		p.Workers = WorkerParts{
+			NewWorker: func(queue *outbox.Queue, config outbox.WorkerConfig, _ audit.Sink) (*outbox.Worker, error) {
+				w, err := outbox.NewWorker(queue, config)
+				if err != nil {
+					return nil, err
+				}
+				return w, w.Register(outbox.Destination{Name: "notify", Idempotent: true,
+					Handler: func(context.Context, *sql.Tx, outbox.Delivery) error {
+						time.Sleep(5 * time.Millisecond)
+						delivered.Add(1)
+						return nil
+					}})
+			},
+			AnchorPeriod: time.Hour, RetentionMonths: 12, TenantSchema: "public",
+		}
+		svc, err := New(ctx, settings, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+		t1 := mustTenant(t, "t1")
+
+		// run starts the worker mode with 8 claim slots, enqueues 8 messages each 20 ms for 3 s, waits until each
+		// is delivered, and gives the pool statistics of the worker role's pool and the distinct backends of the
+		// worker role that pg_stat_activity showed meanwhile.
+		run := func(name string) (sql.DBStats, int) {
+			config := outbox.DefaultWorkerConfig()
+			config.Concurrency, config.PollInterval = 8, 20*time.Millisecond
+			w, err := svc.Start(ctx, StartConfig{Selection: modes.Selection{modes.Worker},
+				Workers: WorkerSettings{WorkerDatabaseURL: f.loginURL(f.worker)}, WorkerConfig: &config})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			defer func() { _ = w.Shutdown(ctx) }()
+			backends := map[string]bool{}
+			stop := make(chan struct{})
+			sampled := make(chan struct{})
+			go func() {
+				defer close(sampled)
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(5 * time.Millisecond):
+					}
+					rows, err := f.admin.QueryContext(ctx, `SELECT pid::text || '@' || backend_start::text FROM pg_catalog.pg_stat_activity WHERE usename = $1`, f.worker)
+					if err != nil {
+						continue
+					}
+					for rows.Next() {
+						var b string
+						if rows.Scan(&b) == nil {
+							backends[b] = true
+						}
+					}
+					rows.Close()
+				}
+			}()
+			start, sent := delivered.Load(), int64(0)
+			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				tx, err := tenant.Begin(ctx, svc.pool, t1, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				messages := make([]outbox.Message, 8)
+				for i := range messages {
+					id := uuid.New()
+					messages[i] = outbox.Message{ID: id, Destination: "notify", ResourceKey: id.String(), Kind: "order.shared",
+						Payload: json.RawMessage(`{}`), Idempotent: true}
+				}
+				if err := svc.Queue().Enqueue(ctx, tx, messages...); err != nil {
+					_ = tx.Rollback()
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				sent += int64(len(messages))
+			}
+			eventually(t, name+": each message is delivered", func() bool { return delivered.Load()-start >= sent })
+			close(stop)
+			<-sampled
+			return w.workerDB.Stats(), len(backends)
+		}
+
+		// With no idle setting, the idle bound follows the open bound: no connection is closed for the idle bound,
+		// and the worker opens no more backends than its open bound over the whole run.
+		stats, backends := run("the default idle bound")
+		if stats.MaxOpenConnections != 16 {
+			t.Fatalf("the worker role's pool has the open bound %d, want the adapter's 16", stats.MaxOpenConnections)
+		}
+		if stats.MaxIdleClosed != 0 || backends > stats.MaxOpenConnections {
+			t.Fatalf("under steady load the worker role's pool closed %d connections for its idle bound and opened %d backends, want 0 and at most the open bound %d",
+				stats.MaxIdleClosed, backends, stats.MaxOpenConnections)
+		}
+
+		// An idle bound that the operator sets still bounds the pool, also below the claim slots.
+		t.Setenv(maxIdleConnectionsSetting, "2")
+		if stats, _ := run("an idle bound of 2"); stats.MaxIdleClosed == 0 {
+			t.Fatal("with STEGO_DATABASE_MAX_IDLE_CONNECTIONS=2 the worker role's pool closed no connection for its idle bound, want the setting to bound it")
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC04-T04 The idle bound of the worker role's pool follows its open bound unless the operator sets it", func(t *testing.T) {
+		t.Setenv(maxIdleConnectionsSetting, "")
+		os.Unsetenv(maxIdleConnectionsSetting)
+		for _, c := range []struct{ open, adapter, slots, want int }{
+			{16, 4, 8, 16}, {10, 4, 8, 10}, {0, 4, 8, 10}, {0, 2, 1, 3},
+		} {
+			if got := workerIdleLimit(c.open, c.adapter, c.slots); got != c.want {
+				t.Errorf("unset: workerIdleLimit(%d, %d, %d) = %d, want %d", c.open, c.adapter, c.slots, got, c.want)
+			}
+		}
+		t.Setenv(maxIdleConnectionsSetting, "set")
+		for _, c := range []struct{ open, adapter, slots, want int }{
+			{16, 4, 8, 4}, {16, 0, 8, 0}, {10, 32, 8, 10}, {0, 6, 8, 6}, {0, 64, 8, 10},
+		} {
+			if got := workerIdleLimit(c.open, c.adapter, c.slots); got != c.want {
+				t.Errorf("set: workerIdleLimit(%d, %d, %d) = %d, want %d", c.open, c.adapter, c.slots, got, c.want)
+			}
+		}
+	})
+}

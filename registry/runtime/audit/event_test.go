@@ -467,17 +467,43 @@ func probe(e Event, u Untrusted) bool {
 			{"1000 changes under 1 KB keys", `{` + strings.Replace(members(1000, "1"), `":`, strings.Repeat("k", 1000)+`":`, -1) + `}`, `{` + strings.Replace(members(1000, "2"), `":`, strings.Repeat("k", 1000)+`":`, -1) + `}`},
 		}
 		for _, c := range cases {
-			start := time.Now()
-			e := sampleEvent("t1", "update")
-			if err := e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": json.RawMessage(c.before)}, map[string]any{"doc": json.RawMessage(c.after)}); err != nil {
+			input := len(c.before) + len(c.after)
+			var e Event
+			var err error
+			run := func() {
+				e = sampleEvent("t1", "update")
+				err = e.SetStates(Settings{Level: LevelChange}, Fields{}, map[string]any{"doc": json.RawMessage(c.before)}, map[string]any{"doc": json.RawMessage(c.after)})
+			}
+			// The work is bounded by the CPU time of the thread of the run and by the bytes it allocates, not by the
+			// wall clock, which a packed runner stretches (runner run 3227 took 3 s of wall clock for a run of 1.2 s
+			// of CPU). A run may use at most patchCPUPerByte of CPU and patchAllocPerByte bytes for each byte of its
+			// input; see their comment for the measured room.
+			var cpu time.Duration
+			var ok bool
+			alloc := allocated(func() { cpu, ok = threadCPU(run) })
+			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
-			input := len(c.before) + len(c.after)
 			if n := len(e.Patch.JSON()); n > 3*input+4096 {
 				t.Errorf("%s: the patch is %d bytes for an input of %d, want at most 3 times the input and 4 KiB", c.name, n, input)
 			}
-			if d := time.Since(start); d > 2*time.Second {
-				t.Errorf("%s took %v, want under 2 s, also under the race detector", c.name, d)
+			if alloc > patchAllocPerByte*uint64(input) {
+				t.Errorf("%s allocated %d bytes for an input of %d, want at most %d times the input", c.name, alloc, input, patchAllocPerByte)
+			}
+			// The CPU count of a thread also takes page faults and steps of the collector, and a sibling thread of
+			// the core slows it; the bound takes the least of up to patchCPURounds measurements. It stops at the first
+			// one under the bound, which gives the verdict of the least of all of them, so this is no retry: work over
+			// the bound is over it in each measurement.
+			limit := time.Duration(input) * patchCPUPerByte
+			for round := 1; ok && cpu > limit && round < patchCPURounds; round++ {
+				var again time.Duration
+				again, ok = threadCPU(run)
+				cpu = min(cpu, again)
+			}
+			if !ok {
+				t.Logf("%s: no CPU time of one thread on this system; only the allocations are bounded", c.name)
+			} else if cpu > limit {
+				t.Errorf("%s used at least %v of CPU in %d measurements for an input of %d bytes, want at most %v (%v per byte), also under the race detector", c.name, cpu, patchCPURounds, input, limit, patchCPUPerByte)
 			}
 			// The patch applied to before gives after.
 			before, _ := decodeJSON("before", e.Before.JSON())
@@ -1036,6 +1062,20 @@ const (
 	cpuMeasure = 50 * time.Millisecond
 	cpuMaxReps = 4096
 	cpuRounds  = 5
+)
+
+// patchCPUPerByte bounds the CPU time of one thread for each byte of the input of a case of ST-SUP-RP05-LC05-T04,
+// patchAllocPerByte bounds its heap allocations, and patchCPURounds is the most measurements whose least time is
+// compared. Measured on 24 cores (12 with two threads each), five runs of each case: under the race detector the cases
+// used 0.37 to 0.42 µs of CPU and 20 to 28 bytes for each byte of input, 0.84 s of CPU at most for the case of 2 MB;
+// with 48 busy loops beside them, which share each core, 0.61 to 0.66 µs (1.23 s). Without the race detector they
+// used 0.03 µs, 0.05 µs under the same load. The bounds leave more than twice the room of the loaded race runs: 1.5
+// µs is 1.2 s for an input of 0.8 MB and 3 s for 2 MB. A patch whose work grows with the members times a key of 400
+// KB takes far more, and the patch with no budget of a field ran out of memory at 4 GB.
+const (
+	patchCPUPerByte   = 1500 * time.Nanosecond
+	patchAllocPerByte = 64
+	patchCPURounds    = 3
 )
 
 // capped fails the test when f allocates more than perByte bytes on the heap for each byte of its input of size

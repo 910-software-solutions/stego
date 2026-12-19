@@ -105,3 +105,69 @@ func TestReap(t *testing.T) {
 		<-r.ended
 	})
 }
+
+func TestOwnDSN(t *testing.T) {
+	t.Run("A server that OwnDSN started is owned by its test alone, and its container is removed when the test ends", func(t *testing.T) {
+		// A fake docker on PATH records its calls; the start gives a URL of its own and takes the container as runOwn
+		// does, so the test needs no container.
+		tool, calls := fakeTool(t)
+		dir := filepath.Dir(tool)
+		if err := os.Rename(tool, filepath.Join(dir, "docker")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		previous := ownStart
+		t.Cleanup(func() { ownStart = previous })
+		started := 0
+		ownStart = func(path string) (string, string, error) {
+			started++
+			name := "own-" + string(rune('a'+started-1))
+			Reap(path, name)
+			return "postgres://postgres:secret@127.0.0.1:1/postgres?n=" + name, name, nil
+		}
+		shared := "postgres://postgres:secret@127.0.0.1:2/postgres"
+		var mine, theirs string
+		t.Run("mine", func(t *testing.T) {
+			mine = OwnDSN(t)
+			t.Run("theirs", func(t *testing.T) {
+				theirs = OwnDSN(t)
+				if err := Owned(t, theirs); err != nil {
+					t.Fatalf("Owned refused the server of its own test: %v", err)
+				}
+				if err := Owned(t, mine); err == nil {
+					t.Fatal("Owned took the server of another test")
+				}
+			})
+			if mine == theirs {
+				t.Fatalf("two tests got the same server %s", mine)
+			}
+			if err := Owned(t, mine); err != nil {
+				t.Fatalf("Owned refused the server of its own test: %v", err)
+			}
+			for _, server := range []string{shared, "", theirs} {
+				if err := Owned(t, server); err == nil {
+					t.Fatalf("Owned took %q, which OwnDSN did not start for the test", server)
+				} else if strings.Contains(err.Error(), "secret") {
+					t.Fatalf("the refusal shows the password: %v", err)
+				}
+			}
+			// The inner test ended: its container is removed, and its server is forgotten.
+			if data, err := os.ReadFile(calls); err != nil || strings.TrimSpace(string(data)) != "rm --force own-b" {
+				t.Fatalf("the end of the inner test called the tool with %q, %v; want rm --force own-b", data, err)
+			}
+		})
+		if err := Owned(t, mine); err == nil {
+			t.Fatal("Owned took a server whose test ended")
+		}
+		if data, err := os.ReadFile(calls); err != nil || strings.TrimSpace(string(data)) != "rm --force own-b\nrm --force own-a" {
+			t.Fatalf("the ends of the tests called the tool with %q, %v; want rm --force own-b, then own-a", data, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, r := range reaped {
+			if strings.HasPrefix(r.name, "own-") {
+				t.Fatalf("the container %s stays for Main after its test removed it", r.name)
+			}
+		}
+	})
+}
