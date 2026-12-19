@@ -205,7 +205,7 @@ func (b *controllerBuild) run(t *testing.T, telemetry bool, pattern string, verb
 		if err := os.Mkdir(binaries, 0700); err != nil {
 			t.Fatal(err)
 		}
-		build := exec.Command("go", "test", "-race", "-c", "-o", binaries, packages)
+		build := exec.Command("go", "test", "-race", "-c", "-ldflags=-w", "-o", binaries, packages)
 		build.Dir = project
 		build.Env = localtest.GoEnv()
 		if out, err := build.CombinedOutput(); err != nil {

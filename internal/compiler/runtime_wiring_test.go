@@ -62,7 +62,7 @@ func stegoBinary(t *testing.T) string {
 	return filepath.Join(stegoFixture.Dir(t, func(t *testing.T, dir string) {
 		// The test build of the module sources (stegotestmodules): the fill checks of stego test take the checked module
 		// cache of localtest and its checked go.sum lines from localtest.GoEnv, and reach no network (ST-STD-LOCAL-R03-T34).
-		cmd := exec.Command(wiringPinnedGo(), "build", "-tags", "stegotestmodules", "-o", filepath.Join(dir, "stego"), "./cmd/stego")
+		cmd := exec.Command(wiringPinnedGo(), "build", "-tags", "stegotestmodules", "-ldflags=-w", "-o", filepath.Join(dir, "stego"), "./cmd/stego")
 		cmd.Dir = filepath.Join("..", "..")
 		cmd.Env = localtest.GoEnv(wiringPath())
 		if output, err := cmd.CombinedOutput(); err != nil {
@@ -117,7 +117,7 @@ func runTLSCheck(t *testing.T, dir, pkg string, env []string, flags ...string) (
 	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
 		return nil, err
 	}
-	build := exec.Command(wiringPinnedGo(), "test", "-c", "-o", binary, pkg)
+	build := exec.Command(wiringPinnedGo(), "test", "-c", "-ldflags=-w", "-o", binary, pkg)
 	build.Dir, build.Env = dir, env
 	if output, err := build.CombinedOutput(); err != nil {
 		return output, fmt.Errorf("go test -c %s: %w", pkg, err)
@@ -533,7 +533,7 @@ func (p *wiringProject) release(binary string) error {
 	if err := p.goRun("mod", "tidy"); err != nil {
 		return err
 	}
-	return p.goRun("build", "-o", binary, "./out")
+	return p.goRun("build", "-ldflags=-w", "-o", binary, "./out")
 }
 
 // afterSlotBinding binds the fill order-created of testdata/runtime_wiring/after at orders.after_create.
@@ -861,7 +861,7 @@ func TestRuntimeWiring(t *testing.T) {
 	p.goCommand("mod", "tidy")
 	// The build of the service runs beside its vet: both only read the tidied module.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-o", binary, "./out") })
+	built := buildBeside(t, func() error { return p.goRun("build", "-ldflags=-w", "-o", binary, "./out") })
 	p.goCommand("vet", "./out/...")
 	if err := built(); err != nil {
 		t.Fatal(err)

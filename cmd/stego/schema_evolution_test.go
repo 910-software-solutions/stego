@@ -352,7 +352,7 @@ func (e *evolution) buildWith(goBin, tag, root string) error {
 	for _, args := range [][]string{
 		{"mod", "edit", "-replace", "github.com/910-software-solutions/stego/registry/runtime=" + filepath.Join(root, "registry", "runtime")},
 		{"mod", "tidy"},
-		{"build", "-o", filepath.Join(e.bin, tag), "./out"},
+		{"build", "-ldflags=-w", "-o", filepath.Join(e.bin, tag), "./out"},
 	} {
 		cmd := exec.Command(goBin, args...)
 		cmd.Dir, cmd.Env = dir, evolutionEnv(e)

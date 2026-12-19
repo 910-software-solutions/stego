@@ -683,7 +683,7 @@ func (p *crudProject) addCLI() string {
 	p.mustGo("mod", "tidy")
 	localtest.CheckSums(p.t, p.dir)
 	program := filepath.Join(p.dir, "bin", "crud-cli")
-	p.mustGo("build", "-o", program, "./out/cli/cmd")
+	p.mustGo("build", "-ldflags=-w", "-o", program, "./out/cli/cmd")
 	return program
 }
 

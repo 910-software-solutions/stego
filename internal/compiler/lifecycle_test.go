@@ -99,7 +99,7 @@ func TestGeneratedHTTPLifecycle(t *testing.T) {
 	})
 	if os.Getenv("STEGO_CROSS_COMPILE") == "1" {
 		for _, target := range []struct{ os, arch string }{{"windows", "amd64"}, {"darwin", "arm64"}} {
-			command := exec.Command("go", "test", "-c", "-mod=readonly", "-o", filepath.Join(t.TempDir(), "http-test"))
+			command := exec.Command("go", "test", "-c", "-mod=readonly", "-ldflags=-w", "-o", filepath.Join(t.TempDir(), "http-test"))
 			command.Dir = project
 			command.Env = localtest.GoEnv("CGO_ENABLED=0", "GOOS="+target.os, "GOARCH="+target.arch)
 			if output, err := command.CombinedOutput(); err != nil {

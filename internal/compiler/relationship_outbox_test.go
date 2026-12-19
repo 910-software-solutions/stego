@@ -89,7 +89,7 @@ func TestRelationshipOutbox(t *testing.T) {
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
 	binary := filepath.Join(p.dir, "bin", "service")
-	p.goCommand("build", "-o", binary, "./out")
+	p.goCommand("build", "-ldflags=-w", "-o", binary, "./out")
 	output, runErr := runTLSCheck(t, p.dir, "./out/relationshipcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_RELATIONSHIP_BINARY="+binary),
 		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestRelationshipOutbox$")
 	// passed fails the subtest when the check of the same name did not run and pass in the generated module.

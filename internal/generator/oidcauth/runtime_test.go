@@ -261,7 +261,7 @@ func (p *project) build() string {
 	command(t, p.dir, env, pinnedGo(), "mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	binary := filepath.Join(p.dir, "bin", "service")
-	command(t, p.dir, env, pinnedGo(), "build", "-o", binary, "./out")
+	command(t, p.dir, env, pinnedGo(), "build", "-ldflags=-w", "-o", binary, "./out")
 	return binary
 }
 
@@ -319,7 +319,7 @@ func TestOIDCService(t *testing.T) {
 	stego := filepath.Join(t.TempDir(), "stego")
 	// The test build of the module sources (stegotestmodules): the fill checks of stego test reach no network
 	// (ST-STD-LOCAL-R03-T34).
-	command(t, filepath.Join("..", "..", ".."), goEnv(), pinnedGo(), "build", "-tags", "stegotestmodules", "-o", stego, "./cmd/stego")
+	command(t, filepath.Join("..", "..", ".."), goEnv(), pinnedGo(), "build", "-tags", "stegotestmodules", "-ldflags=-w", "-o", stego, "./cmd/stego")
 	endpoint, key := startSpiceDB(t)
 
 	sso := newProject(t, stego, "rh-sso-auth")

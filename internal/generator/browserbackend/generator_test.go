@@ -341,7 +341,7 @@ func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 			t.Fatal(err)
 		}
 		// Build all packages. If another package gains tests, update the runner before it can pass.
-		cmd := exec.Command("go", "test", "-race", "-mod=readonly", "-c", "-o", binaries, "./...")
+		cmd := exec.Command("go", "test", "-race", "-mod=readonly", "-c", "-ldflags=-w", "-o", binaries, "./...")
 		cmd.Dir = defaultProject
 		cmd.Env = localtest.GoEnv(postgres...)
 		if out, err := cmd.CombinedOutput(); err != nil {

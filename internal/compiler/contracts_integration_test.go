@@ -452,7 +452,7 @@ func makeGRPCProcesses(t *testing.T, project string) {
 	// The process executable is built once, with the race detector, outside the time limit of the inner tests:
 	// they run it through processBinaryVariable, so their limit bounds the scenarios and not a build. The folder
 	// _bin is one that go vet and go test leave out.
-	build := exec.Command("go", "build", "-race", "-mod=readonly", "-o", filepath.Join(project, "_bin", "records"), "./out/grpcapi/processes/records")
+	build := exec.Command("go", "build", "-race", "-mod=readonly", "-ldflags=-w", "-o", filepath.Join(project, "_bin", "records"), "./out/grpcapi/processes/records")
 	build.Dir = project
 	build.Env = localtest.GoEnv()
 	if output, err := build.CombinedOutput(); err != nil {

@@ -36,7 +36,7 @@ func stegoHookBinary(t *testing.T) string {
 	stegoBinary(t)
 	hookFixture.get(t, func() (string, error) {
 		hookPath = filepath.Join(fixtureRoot, "bin", "stego-hook")
-		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-tags", "stegotesthook,stegotestmodules", "-o", hookPath, "./cmd/stego")
+		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-tags", "stegotesthook,stegotestmodules", "-ldflags=-w", "-o", hookPath, "./cmd/stego")
 		build.Dir = filepath.Join(fixtureRoot, "stego-source")
 		build.Env = localtest.GoEnv()
 		if output, err := build.CombinedOutput(); err != nil {
