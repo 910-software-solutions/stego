@@ -859,13 +859,11 @@ func TestRuntimeWiring(t *testing.T) {
 	}
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	// The build of the service runs beside its vet: both only read the tidied module.
+	// Build before vet so both commands can use the same compiled packages.
+	// The independent services still build in parallel.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out") })
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
-	if err := built(); err != nil {
-		t.Fatal(err)
-	}
 	t.Run("ST-SUP-RC18-OC31-T03 The generated service links no test support of the runtime library", func(t *testing.T) {
 		cmd := exec.Command(wiringPinnedGo(), "list", "-deps", "./out")
 		cmd.Dir = p.dir

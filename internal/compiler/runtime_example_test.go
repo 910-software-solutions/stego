@@ -45,13 +45,11 @@ func TestRuntimeExample(t *testing.T) {
 	p.write("out/examplecheck/example_test.go", string(check))
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	// The build of the service runs beside its vet: both only read the tidied module.
+	// Build before vet so both commands can use the same compiled packages.
+	// The independent services still build in parallel.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out") })
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
-	if err := built(); err != nil {
-		t.Fatal(err)
-	}
 	endpoint, key := startWiringSpiceDB(t)
 	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
 	cmd.Dir = p.dir
