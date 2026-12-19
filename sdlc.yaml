@@ -72,22 +72,15 @@ setup: |
     (
       set -e
       export GOWORK=off GOGC=300 GOMEMLIMIT=1024MiB
-      build_dependencies() {
-        module=$1
-        target=$2
-        shift 2
-        packages="$(go list -C "$module" -mod=readonly "$@" -deps -f '{{if and .Module (not .Module.Main)}}{{.ImportPath}}{{end}}' "$target")"
-        if [ -n "$packages" ]; then
-          echo "Build dependencies of $target in $module $*"
-          go build -C "$module" -mod=readonly "$@" -o /dev/null $packages
-        fi
-      }
-      build_dependencies . ./cmd/stego
-      build_dependencies . ./cmd/stego -trimpath -tags stegotestmodules
-      # The generated services import runtime packages. Compile their
-      # external dependencies with the same flags before the checks start.
-      build_dependencies registry/runtime ./... -trimpath
-      build_dependencies registry/runtime ./... -race
+      # These checks otherwise start several compilers for the same packages.
+      # Compile the test packages without running TestMain. The checks still
+      # link and run the tests with -count=1 and the original race settings.
+      go test -c -o /dev/null -mod=readonly ./cmd/stego ./internal/compiler
+      # The generated projects use the test build of the command. The two
+      # reproducibility builds have their own empty caches.
+      go build -mod=readonly -trimpath -tags stegotestmodules -o /dev/null ./cmd/stego
+      go build -C registry/runtime -mod=readonly -trimpath -o /dev/null ./...
+      go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
     ) &
     preparing=$!
   fi
