@@ -71,6 +71,22 @@ func must(t testing.TB, err error) {
 
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
+// ownGroup makes the release process the leader of a process group of its own, which the kernel kills when the
+// process of this check ends, also when it ends without its cleanups (a panic of its -timeout, a SIGKILL): a release
+// process never outlives the check (ST-STD-LOCAL). The check runs only on Linux, as its test in cmd/stego does.
+func ownGroup(process *exec.Cmd) {
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+}
+
+// killGroup kills the process group of a release process that ownGroup set up: the process and any process it
+// started. The caller calls it only while the process runs, before its Wait returns, so the group id is not one that
+// the system gave to another process since.
+func killGroup(process *exec.Cmd) {
+	if process.Process != nil {
+		_ = syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
+	}
+}
+
 func writeFile(t *testing.T, name string, data []byte) string {
 	file := filepath.Join(t.TempDir(), name)
 	must(t, os.WriteFile(file, data, 0o600))
@@ -148,6 +164,23 @@ var (
 // rolesLock is the key of the advisory lock, in the database of STEGO_TEST_POSTGRES_DSN, under which a scenario sets
 // up the roles of the server: two scenarios that create or alter the same roles at once fail.
 const rolesLock = "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.td04.roles', 0))"
+
+// init tells the kernel to kill this check binary when its parent, the go test of the outer test, ends: a go test
+// that the outer test kills leaves no check binary, and so no release process (ownGroup), behind. The parent-death
+// signal is an attribute of the thread that sets it, and the main goroutine runs on the main thread while the
+// packages initialize, so it is set here and not in TestMain. A parent that ended before the call is caught by the
+// check of the parent process after it.
+func init() {
+	parent := os.Getppid()
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0); errno != 0 {
+		fmt.Fprintln(os.Stderr, "evolutioncheck: prctl PR_SET_PDEATHSIG:", errno)
+		os.Exit(2)
+	}
+	if os.Getppid() != parent {
+		fmt.Fprintln(os.Stderr, "evolutioncheck: the go test that started the check has ended")
+		os.Exit(2)
+	}
+}
 
 // TestMain runs the checks and then drops the roles of the tenancy component, which the scenarios share: a scenario
 // that dropped them when it ended would take them from the scenarios that still run. The database of each scenario
@@ -253,6 +286,7 @@ func (d *database) migrate(release string) *job {
 	j.cmd = exec.Command(binary(release), "migrate")
 	j.cmd.Env = append(append(os.Environ(), d.env...), "STEGO_MIGRATION_DATABASE_URL="+d.as(stegoruntime.OwnerRole), "STEGO_PROBE_CONSOLE=json")
 	j.cmd.Stdout, j.cmd.Stderr = j.out, j.out
+	ownGroup(j.cmd)
 	must(t, j.cmd.Start())
 	go func() { j.err = j.cmd.Wait(); close(j.done) }()
 	t.Cleanup(func() {
@@ -274,8 +308,10 @@ FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() A
 			}
 			t.Logf("migration job of %s (running %v): checkpoint %+v, lease %s %d, sessions:\n%s\noutput:\n%s", release, j.running(), d.checkpoint(), holder, token, strings.Join(activity, "\n"), out)
 		}
-		_ = j.cmd.Process.Signal(syscall.SIGCONT)
-		_ = j.cmd.Process.Kill()
+		if j.running() {
+			_ = j.cmd.Process.Signal(syscall.SIGCONT)
+			killGroup(j.cmd)
+		}
 		<-j.done
 	})
 	return j
@@ -353,6 +389,7 @@ func (d *database) start(release, mode string) *api {
 		process.Env = append(process.Env, "STEGO_KAFKA_TOPIC=td04", "STEGO_KAFKA_BROKERS=127.0.0.1:1", "STEGO_KAFKA_INSECURE_LOOPBACK=1")
 	}
 	process.Stdout, process.Stderr = a.log, a.log
+	ownGroup(process)
 	must(t, process.Start())
 	exited := make(chan struct{})
 	go func() { _ = process.Wait(); close(exited) }()
@@ -363,7 +400,8 @@ func (d *database) start(release, mode string) *api {
 			select {
 			case <-exited:
 			case <-time.After(10 * time.Second):
-				_ = process.Process.Kill()
+				killGroup(process)
+				<-exited
 			}
 		})
 	}
@@ -403,6 +441,7 @@ func (d *database) refusedStart(release, mode string) string {
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience,
 		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION="+release)
 	process.Stdout, process.Stderr = log, log
+	ownGroup(process)
 	must(t, process.Start())
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
@@ -417,12 +456,12 @@ func (d *database) refusedStart(release, mode string) string {
 		default:
 		}
 		if a.live() {
-			_ = process.Process.Kill()
+			killGroup(process)
 			<-exited
 			t.Fatalf("the %s %s process answers /livez, want a refused start:\n%s", release, mode, log)
 		}
 		if time.Now().After(deadline) {
-			_ = process.Process.Kill()
+			killGroup(process)
 			<-exited
 			t.Fatalf("the %s %s process neither stopped nor answered /livez within 30 s:\n%s", release, mode, log)
 		}

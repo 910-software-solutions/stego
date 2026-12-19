@@ -320,15 +320,15 @@ class IsolatedBuilds(unittest.TestCase):
     """Build the compiler twice from one commit on the workstation (ST-STD-LOCAL), as the CI job does.
 
     The two builds take minutes, more than the Python suites' own step and check hold. So the test runs only where
-    STEGO_RUN_COMPILER_BUILDS=1: in the compiler-builds part of proof-run.yml and the compiler-builds check of
-    sdlc.yaml, each with a timeout of its own. Everywhere else it skips; the method's name carries no test record
+    STEGO_RUN_COMPILER_BUILDS=1: in the compiler-builds part of proof-run.yml and the compiler-builds job of
+    sdlc-nightly.yml, each with a timeout of its own. Everywhere else it skips; the method's name carries no test record
     ID, so the skip gives ST-DIS-INV09-T no outcome, and the outcome comes from that part.
     """
 
     def setUp(self):
         if os.environ.get("STEGO_RUN_COMPILER_BUILDS") != "1":
             self.skipTest("builds the compiler twice: runs only with STEGO_RUN_COMPILER_BUILDS=1 (the compiler-builds "
-                          "part of proof-run.yml and check of sdlc.yaml)")
+                          "part of proof-run.yml and job of sdlc-nightly.yml)")
         self.go = pinned_go()
         if self.go is None:
             message = "no pinned Go SDK: run the setup of sdlc.yaml or set STEGO_TEST_PINNED_GO"
