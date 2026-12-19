@@ -8,7 +8,7 @@ version: 3.356.0
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
   version: v0.263.3
-  sum: h1:jVgMAK3+AXt5BkwwhF4b7xRBZLteDeyjlvhI08soDQw=
+  sum: h1:ldRSXl7lxZrXlcY13k4iq2/6bQ5GHKw98oY1LUNq+wY=
 # The official Go SDK that every service of this archetype builds with (ST-SUP-INV08): its release and the inventory
 # of its contents, the SHA-256 digest of its ordered file list with the file count and the byte count. stego build
 # refuses any other SDK (ST-BLD-INV05). A new Go release moves it in a new archetype version.
