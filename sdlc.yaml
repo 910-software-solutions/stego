@@ -388,7 +388,8 @@ checks:
   # Run the command package with its own PostgreSQL and CPU allowance.
   # Its tests issue concurrent requests under a real lock timeout. Other
   # packages must not share its database or throttle its test process.
-  # Run ledger, manifest and the Kafka outbox together. The last check
+  # Put audit, lease and money with ledger, manifest and the Kafka
+  # outbox to balance them with service and authorization. The last check
   # covers all other packages and leaves the test that needs a dedicated
   # server to postgres-provisioning.
   - id: go-test-runtime-command
@@ -404,8 +405,8 @@ checks:
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime-a
     run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
-      test "$(printf '%s\n' "$packages" | wc -l)" -eq 3
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(audit|lease|ledger|manifest|money|outbox/kafkaoutbox)$')"
+      test "$(printf '%s\n' "$packages" | wc -l)" -eq 6
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=3 -json -mod=readonly -timeout=11m $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-build
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
@@ -415,7 +416,7 @@ checks:
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime
     run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/(ledger|manifest|outbox/kafkaoutbox)$')"
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/(audit|lease|ledger|manifest|money|outbox/kafkaoutbox)$')"
       test -n "$packages"
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=3 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-build
