@@ -325,6 +325,9 @@ func (g gateRepository) gate(t *testing.T, commit, base, attestations string, en
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + g.runnerTemp,
 		"TMPDIR=" + g.runnerTemp,
+		// Share the compiled JavaScript of the pinned Lathe CLI only in this
+		// fixture. Each invocation still reads and checks the complete tree.
+		"NODE_COMPILE_CACHE=" + filepath.Join(filepath.Dir(g.runnerTemp), "lathe-bytecode"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GITHUB_ACTIONS=true",
@@ -1349,6 +1352,9 @@ func (g gateRepository) release(t *testing.T, commit, attestations, predicate st
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + g.runnerTemp,
 		"TMPDIR=" + g.runnerTemp,
+		// Share the compiled JavaScript of the pinned Lathe CLI only in this
+		// fixture. Each invocation still reads and checks the complete tree.
+		"NODE_COMPILE_CACHE=" + filepath.Join(filepath.Dir(g.runnerTemp), "lathe-bytecode"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GITHUB_ACTIONS=true",
