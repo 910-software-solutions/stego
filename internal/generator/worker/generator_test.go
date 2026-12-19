@@ -775,6 +775,6 @@ func New() workers.RecordWalletsFill {
 }
 `)
 		p := newProject(t, ctx, map[string][]byte{"fills/sync-orders/fill.go": fill, "fills/apply-replies/fill.go": apply})
-		p.mustGo("vet", "-trimpath", "./...")
+		p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
 	})
 }

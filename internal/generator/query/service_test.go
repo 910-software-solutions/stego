@@ -139,7 +139,7 @@ func shopProject(t *testing.T) string {
 		"\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.236.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeFolder+"\n"))
 	goCommand(t, project, nil, "mod", "tidy")
 	localtest.CheckSums(t, project)
-	goCommand(t, project, nil, "vet", "-trimpath", "./...")
+	goCommand(t, project, nil, "vet", "-trimpath", localtest.FixtureSymbols, "./...")
 	goCommand(t, project, nil, "build", "-trimpath", "./...")
 	return project
 }
@@ -175,7 +175,7 @@ func TestService(t *testing.T) {
 
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 	endpoint, key := startSpiceDB(t)
-	cmd := exec.Command(pinnedGo(), "test", "-trimpath", "-json", "-count=1", "-timeout=300s", "-run", "^TestService$", "./e2e")
+	cmd := exec.Command(pinnedGo(), "test", "-trimpath", localtest.FixtureSymbols, "-json", "-count=1", "-timeout=300s", "-run", "^TestService$", "./e2e")
 	cmd.Dir = project
 	cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod", postgres,
 		"STEGO_TEST_SPICEDB_ENDPOINT="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key)

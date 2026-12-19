@@ -139,7 +139,7 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 	path := "PATH=" + filepath.Dir(goBinary) + string(os.PathListSeparator) + os.Getenv("PATH")
 	workspace := localtest.RuntimeWorkspace(t, project)
 	binary := filepath.Join(project, "bin", "service")
-	build := exec.Command(goBinary, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	build := exec.Command(goBinary, "build", "-trimpath", localtest.FixtureSymbols, "-ldflags=-w", "-o", binary, "./out")
 	build.Dir, build.Env = project, localtest.GoEnv(path, workspace)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build of the generated service: %v\n%s", err, output)
@@ -158,7 +158,7 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 			t.Fatalf("the outer go test has %s left before its deadline, too little for the check %s of the generated service: its package runs more tests than its -timeout holds", time.Until(deadline).Round(time.Second), test)
 		}
 	}
-	check := exec.Command(goBinary, "test", "-trimpath", "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
+	check := exec.Command(goBinary, "test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
 	check.Dir = project
 	check.Env = localtest.GoEnv(path, workspace, postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_SERVICE_BINARY="+binary)
 	check.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

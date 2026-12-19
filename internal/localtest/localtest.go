@@ -1346,6 +1346,11 @@ func RequireModules(t testing.TB) {
 	}
 }
 
+// FixtureSymbols omits the DWARF records for generated example packages.
+// The test executables omit these records at link time. The flag does not
+// change optimization, race detection, or the build of STEGO itself.
+const FixtureSymbols = "-gcflags=example.com/...=-dwarf=false"
+
 // GeneratedChecks vets a generated module and builds its test package once.
 // Each call of the returned function starts a new process in the package folder.
 // The caller checks the exit status and the pass line of its own test record.
@@ -1358,8 +1363,8 @@ func GeneratedChecks(t testing.TB, dir, pkg, timeout string, services []string) 
 	env := GoEnv(append([]string{"GOFLAGS=-mod=mod"}, services...)...)
 	binary := filepath.Join(t.TempDir(), filepath.Base(pkg)+".test")
 	for _, args := range [][]string{
-		{"vet", "-trimpath", "./..."},
-		{"test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, "./" + pkg},
+		{"vet", "-trimpath", FixtureSymbols, "./..."},
+		{"test", "-trimpath", FixtureSymbols, "-c", "-ldflags=-w", "-o", binary, "./" + pkg},
 	} {
 		cmd := exec.Command(tool, args...)
 		cmd.Dir, cmd.Env = dir, env

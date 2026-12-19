@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/types"
 	"gopkg.in/yaml.v3"
 )
@@ -135,7 +136,7 @@ func TestCommandReads(t *testing.T) {
 		}
 		p := newProject(t, commandContext(t, readsDeclaration(t), commandSlot), extra)
 		for _, c := range cases {
-			output, err := p.goCommand("build", "-trimpath", "./fills/"+c.pkg)
+			output, err := p.goCommand("build", "-trimpath", localtest.FixtureSymbols, "./fills/"+c.pkg)
 			switch {
 			case c.refusal == "" && err != nil:
 				t.Errorf("%s: go build gave %v:\n%s", c.pkg, err, output)
@@ -202,7 +203,7 @@ func TestCommandReads(t *testing.T) {
 		ctx.Inputs["authz/schema.zed"] = []byte(placeSchema + "\ndefinition customer {\n\trelation owner: user\n\tpermission view = owner\n}\n")
 		fill := []byte(strings.Replace(string(placeFill), "\t\torder, err := h.CreateOrder(", "\t\tif _, err := h.GetCustomerView(ctx, request.Sku); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\torder, err := h.CreateOrder(", 1))
 		p := newProject(t, ctx, map[string][]byte{"fills/place-order/fill.go": fill})
-		p.mustGo("vet", "-trimpath", "./...")
+		p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
 		fset := token.NewFileSet()
 		pkg, err := exportImporter(t, p, fset, "./out/commands").Import(testModule + "/out/commands")
 		if err != nil {

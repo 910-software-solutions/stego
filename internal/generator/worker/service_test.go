@@ -105,7 +105,7 @@ func runCheck(t *testing.T, p *project, run *checkRun, id string) {
 	t.Helper()
 	postgres := "STEGO_TEST_POSTGRES_DSN=" + localtest.PostgresDSN(t)
 	run.once.Do(func() {
-		cmd := exec.Command("go", "test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestWorker$", "./check")
+		cmd := exec.Command("go", "test", "-trimpath", localtest.FixtureSymbols, "-count=1", "-timeout=300s", "-v", "-run", "^TestWorker$", "./check")
 		cmd.Dir = p.dir
 		cmd.Env = localtest.GoEnv("GOFLAGS=-mod=mod", postgres)
 		output, err := cmd.CombinedOutput()
@@ -133,7 +133,7 @@ func TestService(t *testing.T) {
 		"check/worker_test.go":        serviceChecks,
 		"check/tables.sql":            tablesMigration(t, ctx),
 	})
-	p.mustGo("vet", "-trimpath", "./...")
+	p.mustGo("vet", "-trimpath", localtest.FixtureSymbols, "./...")
 	run := &checkRun{}
 	t.Run("ST-SUP-RC27-OC05-T03 A worker opens no transaction without a tenant, and none for an empty tenant list", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC27-OC05-T03") })
 	t.Run("ST-SUP-RC27-OC05-T01 A worker runs once per tenant in its own transaction, which starts with the tenant set", func(t *testing.T) { runCheck(t, p, run, "ST-SUP-RC27-OC05-T01") })
