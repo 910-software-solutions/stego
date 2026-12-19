@@ -3,10 +3,8 @@ package httpsdestination_test
 import (
 	_ "embed"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -137,24 +135,12 @@ func (s *service) write(name, content string) {
 	}
 }
 
-// goTool runs the pinned Go SDK, STEGO_TEST_PINNED_GO, else the SDK of the test, in the module.
-func (s *service) goTool(args ...string) ([]byte, error) {
-	name := os.Getenv("STEGO_TEST_PINNED_GO")
-	if name == "" {
-		name = filepath.Join(runtime.GOROOT(), "bin", "go")
-	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir = s.dir
-	cmd.Env = localtest.GoEnv(append([]string{"GOFLAGS=-mod=mod"}, localtest.PostgresEnv(s.t)...)...)
-	return cmd.CombinedOutput()
-}
-
-// run runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when that
+// runCheck runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when that
 // subtest did not pass: a missing result is not a pass, and a skip is not a pass.
-func (s *service) run(t *testing.T, id string) {
+func runCheck(t *testing.T, run func(string) ([]byte, error), id string) {
 	t.Helper()
 	pattern := "^TestPartnerDestinations$/^" + id + "(_|$)"
-	out, err := s.goTool("test", "-count=1", "-timeout=240s", "-v", "-run", pattern, "./"+outboxNamespace)
+	out, err := run(pattern)
 	if err != nil {
 		t.Fatalf("go test -run %s: %v\n%s", pattern, err, out)
 	}
@@ -171,18 +157,16 @@ func TestPartnerDestinations(t *testing.T) {
 		t.Skip("builds a generated module")
 	}
 	s := generateService(t)
-	if out, err := s.goTool("vet", "./..."); err != nil {
-		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
-	}
+	run := localtest.GeneratedChecks(t, s.dir, outboxNamespace, "240s")
 	t.Run("ST-SUP-RC36-OC01-T01 A destination is registered with the delivery that it declares, and an idempotent one needs a partner that accepts the key", func(t *testing.T) {
 		refused(t, func(d map[string]any) { d["accepts_idempotency_key"] = false }, "Idempotency-Key")
 		refused(t, func(d map[string]any) { delete(d, "idempotent") }, "idempotent")
-		s.run(t, "ST-SUP-RC36-OC01-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC01-T01")
 	})
 	t.Run("ST-SUP-RC36-OC02-T01 Only an answer that echoes the key reconciles an unknown outcome", func(t *testing.T) {
 		refused(t, func(d map[string]any) { d["settle"] = "0s" }, "settle")
 		refused(t, func(d map[string]any) { delete(d, "settle") }, "settle")
-		s.run(t, "ST-SUP-RC36-OC02-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC02-T01")
 	})
 	t.Run("ST-SUP-RC36-OC03-T01 A plain HTTP origin is refused, and an unverified partner gets no request", func(t *testing.T) {
 		for _, origin := range []string{"http://partner.test", "https://partner.test/v1", "https://user@partner.test", "https://partner.test?x=1", "https://partner.test#f"} {
@@ -198,24 +182,24 @@ func TestPartnerDestinations(t *testing.T) {
 				t.Fatalf("the named origin %s was refused: %v", origin, err)
 			}
 		}
-		s.run(t, "ST-SUP-RC36-OC03-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC03-T01")
 	})
 	t.Run("ST-SUP-RC36-OC04-T01 A slow partner ends the attempt at the timeout as an unknown outcome", func(t *testing.T) {
 		for _, timeout := range []string{"0s", "31s", "500ms"} {
 			refused(t, func(d map[string]any) { d["timeout"] = timeout }, "timeout", timeout)
 		}
-		s.run(t, "ST-SUP-RC36-OC04-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC04-T01")
 	})
 	t.Run("ST-SUP-RC36-OC05-T01 The partner's body and headers reach no record, span or log", func(t *testing.T) {
-		s.run(t, "ST-SUP-RC36-OC05-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC05-T01")
 	})
 	t.Run("ST-SUP-RC36-OC06-T01 A credential is read from a private mounted file on each request, and an inline value is refused", func(t *testing.T) {
 		refused(t, func(d map[string]any) { d["token"] = "t-1" }, "token")
 		refused(t, func(d map[string]any) { d["credential"] = "Bearer t-1" }, "credential")
-		s.run(t, "ST-SUP-RC36-OC06-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC06-T01")
 	})
 	t.Run("ST-SUP-RC36-OC07-T01 Each partner answer moves the message to the state that the outbox gives it", func(t *testing.T) {
-		s.run(t, "ST-SUP-RC36-OC07-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC07-T01")
 	})
 	t.Run("ST-SUP-RC36-OC08-T01 The emitted fake partner records requests and plays each answer", func(t *testing.T) {
 		// The fake partner is in a test package of its own, beside the handlers and the client.
@@ -230,13 +214,13 @@ func TestPartnerDestinations(t *testing.T) {
 		if got := strings.Join(paths, ","); got != "internal/partners/destinations.go,internal/partners/partnertest/partnertest.go" {
 			t.Fatalf("the component emits %s", got)
 		}
-		s.run(t, "ST-SUP-RC36-OC08-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC08-T01")
 	})
 	t.Run("ST-SUP-RC36-OC09-T01 Every attempt and every lookup carry the same derived key", func(t *testing.T) {
-		s.run(t, "ST-SUP-RC36-OC09-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC09-T01")
 	})
 	t.Run("ST-SUP-RC36-OC10-T01 A request carries the effect payload as canonical JSON", func(t *testing.T) {
 		refused(t, func(d map[string]any) { d["method"] = "GET" }, "method")
-		s.run(t, "ST-SUP-RC36-OC10-T01")
+		runCheck(t, run, "ST-SUP-RC36-OC10-T01")
 	})
 }

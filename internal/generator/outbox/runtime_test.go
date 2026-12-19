@@ -3,10 +3,8 @@ package outbox
 import (
 	_ "embed"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -223,36 +221,21 @@ func (s *service) write(name, content string) {
 	}
 }
 
-// goTool runs the pinned Go SDK, STEGO_TEST_PINNED_GO, else the SDK of the test, in the module.
-func (s *service) goTool(args ...string) ([]byte, error) {
-	name := os.Getenv("STEGO_TEST_PINNED_GO")
-	if name == "" {
-		name = filepath.Join(runtime.GOROOT(), "bin", "go")
-	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir = s.dir
-	cmd.Env = localtest.GoEnv(append([]string{"GOFLAGS=-mod=mod"}, localtest.PostgresEnv(s.t)...)...)
-	return cmd.CombinedOutput()
-}
-
-// run runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
+// runCheck runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
 // that subtest did not pass: a missing result is not a pass, and a skip is not a pass.
-func (s *service) run(binary, id string) {
-	s.t.Helper()
+func runCheck(t *testing.T, run func(string) ([]byte, error), id string) {
+	t.Helper()
 	pattern := "^Test[A-Za-z]+$/^" + id + "(_|$)"
-	cmd := exec.Command(binary, "-test.count=1", "-test.timeout=120s", "-test.v", "-test.run", pattern)
-	cmd.Dir = filepath.Join(s.dir, outboxNamespace)
-	cmd.Env = localtest.GoEnv(append([]string{"GOFLAGS=-mod=mod"}, localtest.PostgresEnv(s.t)...)...)
-	out, err := cmd.CombinedOutput()
+	out, err := run(pattern)
 	if err != nil {
-		s.t.Fatalf("outbox test %s: %v\n%s", pattern, err, out)
+		t.Fatalf("outbox test %s: %v\n%s", pattern, err, out)
 	}
 	text := string(out)
 	passed := ownPass(text, `Test[A-Za-z]+`, id)
 	if !passed {
-		s.t.Fatalf("the generated test %s did not pass\n%s", id, out)
+		t.Fatalf("the generated test %s did not pass\n%s", id, out)
 	}
-	s.t.Log(text)
+	t.Log(text)
 }
 
 // TestGeneratedRuntimeOutbox builds the generated outbox wiring against the runtime module and runs the tests of
@@ -262,19 +245,11 @@ func TestGeneratedRuntimeOutbox(t *testing.T) {
 		t.Skip("builds a generated module")
 	}
 	s := generateService(t)
-	if out, err := s.goTool("vet", "./..."); err != nil {
-		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
-	}
-	// Compile once. Each record still runs in a separate process in the package folder.
-	binary := filepath.Join(t.TempDir(), "outbox.test")
-	if out, err := s.goTool("test", "-c", "-o", binary, "./"+outboxNamespace); err != nil {
-		t.Fatalf("compile generated outbox tests: %v\n%s", err, out)
-	}
+	run := localtest.GeneratedChecks(t, s.dir, outboxNamespace, "120s")
 	for _, id := range []string{"ST-SUP-RC18-OC30-T01", "ST-SUP-RC18-OC30-T02", "ST-SUP-RC18-OC30-T03", "ST-SUP-RC18-OC30-T04", "ST-SUP-RC18-OC30-T07", "ST-SUP-RC18-OC11-T01",
 		"ST-SUP-RC18-OC26-T01", "ST-SUP-RC18-OC26-T02", "ST-SUP-RC18-OC26-T03", "ST-SUP-RC18-OC28-T03", "ST-SUP-RC18-OC29-T01", "ST-SUP-RC18-OC27-T01", "ST-SUP-RC18-OC25-T01"} {
 		t.Run(id, func(t *testing.T) {
-			s.t = t
-			s.run(binary, id)
+			runCheck(t, run, id)
 		})
 	}
 }

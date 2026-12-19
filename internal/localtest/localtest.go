@@ -1346,6 +1346,35 @@ func RequireModules(t testing.TB) {
 	}
 }
 
+// GeneratedChecks vets a generated module and builds its test package once.
+// Each call of the returned function starts a new process in the package folder.
+// The caller checks the exit status and the pass line of its own test record.
+func GeneratedChecks(t testing.TB, dir, pkg, timeout string, extra ...string) func(string) ([]byte, error) {
+	t.Helper()
+	tool := os.Getenv("STEGO_TEST_PINNED_GO")
+	if tool == "" {
+		tool = filepath.Join(runtime.GOROOT(), "bin", "go")
+	}
+	env := append([]string{"GOFLAGS=-mod=mod"}, PostgresEnv(t)...)
+	env = GoEnv(append(env, extra...)...)
+	binary := filepath.Join(t.TempDir(), filepath.Base(pkg)+".test")
+	for _, args := range [][]string{
+		{"vet", "-trimpath", "./..."},
+		{"test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, "./" + pkg},
+	} {
+		cmd := exec.Command(tool, args...)
+		cmd.Dir, cmd.Env = dir, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+	return func(pattern string) ([]byte, error) {
+		cmd := exec.Command(binary, "-test.count=1", "-test.timeout="+timeout, "-test.v", "-test.run", pattern)
+		cmd.Dir, cmd.Env = filepath.Join(dir, pkg), env
+		return cmd.CombinedOutput()
+	}
+}
+
 // CompileTests builds the test binaries of the packages of the module in dir, with env and the build flags that the
 // timed run of those tests gives (such as -race and -mod=readonly), before the time limit of that run starts. The run
 // then takes compiled packages from the build cache. Use -c so no TestMain or race detector starts during the

@@ -6,10 +6,8 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -359,33 +357,21 @@ func (s *service) write(name, content string) {
 	}
 }
 
-// goTool runs the pinned Go SDK, STEGO_TEST_PINNED_GO, else the SDK of the test, in the module.
-func (s *service) goTool(args ...string) ([]byte, error) {
-	name := os.Getenv("STEGO_TEST_PINNED_GO")
-	if name == "" {
-		name = filepath.Join(runtime.GOROOT(), "bin", "go")
-	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir = s.dir
-	cmd.Env = localtest.GoEnv(append([]string{"GOFLAGS=-mod=mod"}, localtest.PostgresEnv(s.t)...)...)
-	return cmd.CombinedOutput()
-}
-
-// run runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
+// runCheck runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
 // that subtest did not pass: a missing result is not a pass, and a skip is not a pass.
-func (s *service) run(id string) {
-	s.t.Helper()
+func runCheck(t *testing.T, run func(string) ([]byte, error), id string) {
+	t.Helper()
 	pattern := "^Test[A-Za-z]+$/^" + id + "(_|$)"
-	out, err := s.goTool("test", "-count=1", "-timeout=120s", "-v", "-run", pattern, "./internal/auditlog")
+	out, err := run(pattern)
 	if err != nil {
-		s.t.Fatalf("go test -run %s: %v\n%s", pattern, err, out)
+		t.Fatalf("go test -run %s: %v\n%s", pattern, err, out)
 	}
 	text := string(out)
 	passed := ownPass(text, `Test[A-Za-z]+`, id)
 	if !passed {
-		s.t.Fatalf("the generated test %s did not pass\n%s", id, out)
+		t.Fatalf("the generated test %s did not pass\n%s", id, out)
 	}
-	s.t.Log(text)
+	t.Log(text)
 }
 
 // TestGeneratedAuditWiring builds the generated audit wiring against the runtime module and runs the tests of the
@@ -395,14 +381,11 @@ func TestGeneratedAuditWiring(t *testing.T) {
 		t.Skip("builds a generated module")
 	}
 	s := generateService(t, customerContext(t, nil))
-	if out, err := s.goTool("vet", "./..."); err != nil {
-		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
-	}
+	run := localtest.GeneratedChecks(t, s.dir, "internal/auditlog", "120s")
 	for _, id := range []string{"ST-SUP-RC28-OC06-T01", "ST-SUP-RC28-OC06-T02", "ST-SUP-RC28-OC06-T03",
 		"ST-SUP-RC28-OC06-T04", "ST-SUP-RC28-OC01-T01", "ST-SUP-RC28-OC08-T02", "ST-SUP-RC28-OC09-T01", "ST-SUP-RC28-OC09-T02"} {
 		t.Run(id, func(t *testing.T) {
-			s.t = t
-			s.run(id)
+			runCheck(t, run, id)
 		})
 	}
 }
