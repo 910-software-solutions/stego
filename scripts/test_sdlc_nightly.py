@@ -297,7 +297,11 @@ class Workflow(unittest.TestCase):
             for part in ["--label race --label nightly", "gh issue comment", "--assignee latheasaurus"]:
                 self.assertIn(part, issue["run"])
             stego_checks = [c for c in settings["checks"] if str(c["id"]).startswith("go-test-stego")]
-            self.assertEqual(len(stego_checks), 7)
+            self.assertCountEqual(
+                [check["id"] for check in stego_checks],
+                ["go-test-stego-" + suffix for suffix in
+                 ("build", "artifacts", "scaffold", "qualification", "projects", "commands")],
+            )
             for check in stego_checks:
                 self.assertNotIn("-race", check["run"], check["id"])
             # The compiler, generator and rest checks run without -race per change and with -race in the nightly's
