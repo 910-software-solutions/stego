@@ -82,7 +82,7 @@ setup: |
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
     (
       set -e
-      export GOWORK=off GOGC=300 GOMEMLIMIT=1024MiB
+      export GOWORK=off GOMAXPROCS=3 GOGC=300 GOMEMLIMIT=1024MiB
       # These checks otherwise start several compilers for the same packages.
       # Compile the test packages without running TestMain. The checks still
       # link and run the tests with -count=1 and the original race settings.
@@ -90,10 +90,16 @@ setup: |
       # The generated projects use the test build of the command. The two
       # reproducibility builds have their own empty caches.
       go build -mod=readonly -trimpath -tags stegotestmodules -o /dev/null ./cmd/stego
+    ) &
+    preparing=$!
+    # The runtime uses a separate module. Compile it at the same time.
+    (
+      set -e
+      export GOWORK=off GOMAXPROCS=3 GOGC=300 GOMEMLIMIT=1024MiB
       go build -C registry/runtime -mod=readonly -trimpath -o /dev/null ./...
       go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
     ) &
-    preparing=$!
+    runtime_build=$!
     (set -e; prepare_tools) &
     tools=$!
   fi
@@ -111,6 +117,7 @@ setup: |
   if [ -n "$preparing" ]; then
     failed=0
     wait "$preparing" || failed=1
+    wait "$runtime_build" || failed=1
     wait "$tools" || failed=1
     test "$failed" = 0
   else
