@@ -48,11 +48,11 @@ batch:
   guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:038c8151a83358a9a807b9c0dea6918ce94d531493b5cf2b0a370ddd839b2501
 cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:6f1246595d35c54308fd65946a6953bfc140beda267c60576c2d860dadd7de77
-  cpu: "6"
-  # 8Gi: Conveyor's batch Job refuses more (CONVEYOR_BATCHCHECK_MAX_MEMORY, 8Gi) and quota 910 has no room for 12Gi of
-  # requests. The Job runs only the checks without runs_in: batch (build, vet, gofmt, modules, ...);
-  # batch-test runs the rest on GitHub.
-  memory: 8Gi
+  # On an eight-vCPU host, the hub keeps one CPU for the host. Three checks
+  # fit in the other seven. It can reserve more memory for a check from its
+  # measured use. The memory limit below the checks applies per Go process.
+  cpu: "2250m"
+  memory: 4Gi
   services: [postgres]
 # Once per tree, not attested. Lathe at the LATHE_REF that .github/workflows/proof-run.yml pins, built beside the
 # checkout as package.json names it (file:../lathe/lathe); the npm test data of two generators; the pinned official
@@ -93,13 +93,13 @@ checks:
     run: |
       go build -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go build -C "$module" -mod=readonly ./...; done
-    env: {GOWORK: 'off'}
+    env: &go-build {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB'}
     timeout: 15m
   - id: vet
     run: |
       go vet -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go vet -C "$module" -mod=readonly ./...; done
-    env: {GOWORK: 'off'}
+    env: *go-build
     timeout: 20m
   - id: gofmt
     # testdata holds sources that tests compare or copy as they are.
@@ -111,13 +111,13 @@ checks:
   # long run (batches 943, 967, 971, 980).
   - id: runtime-h1
     run: go run -mod=readonly scripts/runtime-h1.go -check
-    env: {GOWORK: 'off'}
+    env: *go-build
     timeout: 5m
   - id: modules
     run: |
       go mod verify
       for module in internal/assure cmd/assure registry/runtime; do (cd "$module" && go mod verify); done
-    env: {GOWORK: 'off'}
+    env: *go-build
     timeout: 10m
   - id: lathe-check
     run: ./node_modules/.bin/lathe check
@@ -151,7 +151,7 @@ checks:
   # go-test-runtime), cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-build
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^TestBuild' ./cmd/stego
-    env: &go-test {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    env: &go-test {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
@@ -321,7 +321,7 @@ checks:
       out="$(STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -C registry/runtime -race -count=1 -mod=readonly -timeout=8m -v -run '^TestDatabaseProvisioningLifecycle$' ./pgconn/pgclient)" || { printf '%s\n' "$out"; exit 1; }
       printf '%s\n' "$out" | grep -E -- '^(--- |ok|PASS|FAIL)'
       printf '%s\n' "$out" | grep -q -- '^--- PASS: TestDatabaseProvisioningLifecycle '
-    env: {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
+    env: {GOWORK: 'off', GOGC: '300', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
     needs: [postgres]
     timeout: 10m
     runs_in: batch
@@ -335,7 +335,7 @@ checks:
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 4
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m $packages
-    env: {GOWORK: 'off'}
+    env: *go-build
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
     timeout: 15m
@@ -346,7 +346,7 @@ checks:
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/(command|ledger|manifest|outbox/kafkaoutbox)$')"
       test -n "$packages"
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages
-    env: {GOWORK: 'off'}
+    env: *go-build
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
     timeout: 15m
@@ -377,7 +377,7 @@ checks:
           go test -race -count=1 -mod=readonly -timeout=3m ./...
         )
       done
-    env: {GOWORK: 'off'}
+    env: *go-build
     timeout: 20m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there (each example's go test -race)

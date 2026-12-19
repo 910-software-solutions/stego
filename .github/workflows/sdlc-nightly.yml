@@ -311,6 +311,8 @@ jobs:
         timeout-minutes: 120
         env:
           GOWORK: 'off'
+          GOGC: '300'
+          GOMEMLIMIT: '1024MiB'
           STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1'
           STEGO_REQUIRE_POSTGRES: '1'
           STEGO_REQUIRE_NODE: '1'
