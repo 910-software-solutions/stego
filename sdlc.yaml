@@ -67,6 +67,15 @@ setup: |
   # dependencies before that copy. Each Go build uses the checks' flags.
   # The cache belongs to this run. Each check still builds and runs its tests.
   # Install the independent tools while Go builds the packages.
+  prepare_tools() {
+    python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
+    # Use the copy in a fresh hub job when the CI image supplies it.
+    # The installer checks the digest in the checkout before it accepts it.
+    if [ "${SDLC_RUNNER:-}" = 1 ] && [ -x /usr/local/bin/buf ] && mkdir ../buf; then
+      cp /usr/local/bin/buf ../buf/buf
+    fi
+    sh ci/install-buf.sh ../buf
+  }
   preparing=
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
     (
@@ -83,20 +92,27 @@ setup: |
       go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
     ) &
     preparing=$!
+    (set -e; prepare_tools) &
+    tools=$!
   fi
   ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)"
   test -n "$ref"
   rm -rf ../lathe
-  git clone --quiet --filter=blob:none https://github.com/Jared4Robertson/lathe ../lathe
+  git init --quiet ../lathe
+  git -C ../lathe fetch --quiet --no-tags --depth=1 https://github.com/Jared4Robertson/lathe "$ref"
   git -C ../lathe checkout --quiet --detach "$ref"
+  test "$(git -C ../lathe rev-parse HEAD)" = "$ref"
   (cd ../lathe/lathe && npm ci --ignore-scripts --no-audit --no-fund && ./node_modules/.bin/tsc -p tsconfig.build.json && chmod +x dist/bin/lathe.js)
   npm ci --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
-  python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
-  sh ci/install-buf.sh ../buf
   if [ -n "$preparing" ]; then
-    wait "$preparing"
+    failed=0
+    wait "$preparing" || failed=1
+    wait "$tools" || failed=1
+    test "$failed" = 0
+  else
+    prepare_tools
   fi
 # Lint and typecheck first, then every test but end-to-end. The go test checks are the parts of proof-run.yml's tests
 # matrix, split further by the same kind of patterns, so each part's tests are a subset of one CI part. A test that needs PostgreSQL gets the
