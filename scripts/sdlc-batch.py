@@ -3,7 +3,8 @@
 
   taskset -c 0-7 /usr/bin/python3 -I scripts/sdlc-batch.py --base origin/main --out /runs/new
 
-Use a dedicated host with local Docker, the batch tools and a persistent STEGO_TEST_RUNS.
+Use a dedicated host with local Docker, Chrome or Chromium, the batch tools and a
+persistent STEGO_TEST_RUNS.
 The output folder must be new. It keeps the source, logs, results and times. TMPDIR holds
 only temporary files. Use a fast volume for it and a trusted Go build cache for GOCACHE.
 This run includes work-item-ids. It cannot sign a result or authorize a merge.
@@ -188,7 +189,13 @@ def main():
     settings = runpy.run_path(str(root / "scripts/sdlc-nightly.py"))["settings_of"](root / "sdlc.yaml")
     image = postgres_image(root)
     with tools(folder / "bin", cpus) as path:
-        env = dict(os.environ, PATH=path, SDLC_BASE=base, SDLC_BRANCH=branch, GOMAXPROCS="2", GOWORK="off")
+        # Keep CI's stricter ledger checks and require the architecture view in a real browser.
+        browser = (os.environ.get("STEGO_BROWSER") or shutil.which("google-chrome") or
+                   shutil.which("chromium") or shutil.which("chromium-browser"))
+        if not browser:
+            raise RuntimeError("the batch needs Chrome or Chromium")
+        env = dict(os.environ, PATH=path, SDLC_BASE=base, SDLC_BRANCH=branch, GOMAXPROCS="2", GOWORK="off",
+                   CI="true", STEGO_BROWSER=browser, STEGO_REQUIRE_BROWSER_VIEW="1")
         env.pop("DATABASE_URL", None)
         for key in ("GITHUB_TOKEN", "GH_TOKEN", "SSH_AUTH_SOCK"):
             env.pop(key, None)
