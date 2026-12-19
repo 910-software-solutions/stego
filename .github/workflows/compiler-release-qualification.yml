@@ -40,9 +40,9 @@ jobs:
           persist-credentials: false
       - name: Check qualification rejection paths
         run: timeout --signal=TERM --kill-after=5s 20s python3 -B scripts/test_compiler_release_qualification.py
-      # Qualification of a published release reads the passed release
-      # decision attested at its commit (ST-DIS-UC08-R04). The releases that
+      # Qualification of a published release records the release decision
+      # attested at its commit, for the record only (ST-DIS-UC08-R04, D1). The releases that
       # were published by hand before the release gate have no such decision,
-      # so this workflow does not qualify one of them again. The qualify-release
-      # job of proof-run.yml qualifies each release that the publish-release job
+      # so this workflow does not qualify one of them again. The qualify job of
+      # release.yml qualifies each compiler release that its publish job
       # publishes, in the same run, through the consumer path (ST-DIS-PO05).

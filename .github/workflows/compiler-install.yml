@@ -40,34 +40,30 @@ jobs:
           persist-credentials: false
       - name: Check installation rejection paths
         run: timeout --signal=TERM --kill-after=5s 20s python3 -B scripts/test_compiler_install.py
-      - name: Install the released compiler and verify its local package again
+      - name: Install the newest compiler release and verify its local package again
         timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          revision=00573709fb15a2a54de4242aa8fdbabee325179a
-          # The repository moved to 910-software-solutions/stego on 2026-11-26, and the pinned release is on
-          # jsell-rh/stego only. Until the first compiler release of this repository exists, the check skips with a
-          # notice. It skips only when the pinned release is not found AND this repository has no release at all; any
-          # other error fails. The pin moves to the first release of this repository, and this skip goes, after that.
-          found=0
-          if view_error="$(gh release view "compiler-$revision" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1 >/dev/null)"; then
-            found=1
-          elif ! grep -q 'release not found' <<<"$view_error"; then
-            echo "The lookup of the release compiler-$revision failed: $view_error" >&2
-            exit 1
-          fi
-          if [ "$found" = 0 ]; then
-            count="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" --jq 'if type=="array" then length else error("the release list is not a list") end')"
-            if [ "$count" != 0 ]; then
-              echo "The release compiler-$revision is not on $GITHUB_REPOSITORY, which has other releases: move the pin" >&2
-              exit 1
-            fi
-            echo "::notice title=Compiler installation check skipped::$GITHUB_REPOSITORY has no compiler release yet, so the pinned release compiler-$revision cannot be installed. The check runs again when the pin names a release of this repository."
+          # The newest compiler release vX.Y.Z of this repository, which release.yml cuts from main (ST-DIS-UC11):
+          # no revision is pinned here, so no person moves a pin. Until the first vX.Y.Z release exists, the check
+          # skips with a notice; any error of the lookup fails.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          tag="$(jq -s -r '[.[][] | select(.draft == false and .prerelease == false
+              and (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))]
+            | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber)) | last | .tag_name // ""' "$RUNNER_TEMP/releases.json")"
+          if [ -z "$tag" ]; then
+            echo "::notice title=Compiler installation check skipped::$GITHUB_REPOSITORY has no compiler release vX.Y.Z yet. The check runs again when release.yml has cut the first one."
             exit 0
           fi
-          python3 -B scripts/install-compiler.py --release --revision "$revision" \
+          revision="$(jq -s -r --arg tag "$tag" '[.[][] | select(.tag_name == $tag)][0].target_commitish' "$RUNNER_TEMP/releases.json")"
+          case "$revision" in
+            *[!0-9a-f]*|'') echo "::error::The release $tag does not target a full commit: $revision"; exit 1 ;;
+          esac
+          test "${#revision}" -eq 40
+          echo "Installing $tag at $revision."
+          python3 -B scripts/install-compiler.py --release --tag "$tag" --revision "$revision" \
             --gh "$(command -v gh)" --output "$RUNNER_TEMP/release-compiler"
           python3 -B scripts/install-compiler.py --package "$RUNNER_TEMP/release-compiler" \
             --revision "$revision" --gh "$(command -v gh)" --output "$RUNNER_TEMP/package-compiler"
@@ -79,9 +75,6 @@ jobs:
           for name in ['stego-linux-amd64', 'build.json', 'SHA256SUMS', 'provenance.jsonl', 'verified.json']:
               if (first / name).read_bytes() != (second / name).read_bytes():
                   raise SystemExit('Release and local package installation differ')
-          digest = hashlib.sha256((first / 'stego-linux-amd64').read_bytes()).hexdigest()
-          if digest != 'e5894237467e81c6a3e7a7c8abd436192a74174726384c2f30716e63db3101bb':
-              raise SystemExit('The released compiler has unexpected bytes')
-          print(json.dumps({'compiler_sha256': digest, 'both_installations_match': True,
-                            'downloaded_compiler_executed': False}))
+          print(json.dumps({'compiler_sha256': hashlib.sha256((first / 'stego-linux-amd64').read_bytes()).hexdigest(),
+                            'both_installations_match': True, 'downloaded_compiler_executed': False}))
           PY

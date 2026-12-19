@@ -17,12 +17,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -899,17 +902,93 @@ func (e *env) cliWarn(t *testing.T, c caller, serve func(w http.ResponseWriter, 
 func newTenant() string { return "t-" + uuid.NewString()[:8] }
 
 // boundText gives n random characters of four bytes each in UTF-8 from U+20000 to U+2A6DF (CJK Unified Ideographs
-// Extension B), so a value is 4n bytes and no compression of an index entry makes it much smaller.
-func boundText(n int) string {
-	raw := make([]byte, 2*n)
-	if _, err := rand.Read(raw); err != nil {
-		panic(err)
-	}
+// Extension B), drawn from source, so a value is 4n bytes and no compression of an index entry makes it much smaller.
+func boundText(source *mathrand.Rand, n int) string {
 	var b strings.Builder
 	for i := 0; i < n; i++ {
-		b.WriteRune(rune(0x20000 + (int(raw[2*i])<<8|int(raw[2*i+1]))%0xA6E0))
+		b.WriteRune(rune(0x20000 + source.IntN(0xA6E0)))
 	}
 	return b.String()
+}
+
+// boundTextSeedVariable names the seed of the random values of boundText, a whole number, so a failed run of a check
+// that draws them replays with the same values; when it is not set, each run draws a new seed at random.
+const boundTextSeedVariable = "STEGO_CRUD_BOUNDTEXT_SEED"
+
+// boundTextDraws counts the sources that boundTextSource gave in this test binary.
+var boundTextDraws atomic.Uint64
+
+// boundTextSource gives the source of boundText for one check and its seed: the seed of boundTextSeedVariable, plus
+// the number of sources given before in this test binary, so a run of -count=n draws new values each time and its
+// first run replays the seed; or, when the variable is not set, a new random seed. When the check fails it logs the
+// seed, so the run replays with the same values in a new run of the test binary, whose database is new.
+func boundTextSource(t *testing.T) *mathrand.Rand {
+	t.Helper()
+	var seed uint64
+	if text := os.Getenv(boundTextSeedVariable); text != "" {
+		n, err := strconv.ParseUint(text, 10, 64)
+		if err != nil {
+			t.Fatalf("%s=%q is not a whole number: %v", boundTextSeedVariable, text, err)
+		}
+		seed = n + boundTextDraws.Add(1) - 1
+	} else {
+		raw := make([]byte, 8)
+		if _, err := rand.Read(raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range raw {
+			seed = seed<<8 | uint64(c)
+		}
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the random values of the check came from the seed %d: set %s=%d to replay them", seed, boundTextSeedVariable, seed)
+		}
+	})
+	return mathrand.New(mathrand.NewPCG(seed, seed))
+}
+
+// explainFailure logs, when the check fails, what the service logged at WARN or ERROR since the offset from of its
+// log, and what the database is: its version, the collation and character class of its database, and the time of
+// one comparison of each pair of values in the database's collation and in the C collation, since a slow collation
+// of long texts can run a statement past the statement timeout of the query runtime, which answers 500. It changes
+// nothing that the check sees.
+func (e *env) explainFailure(t *testing.T, from int, values map[string]string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		all := e.logs.String()
+		logged := all[min(from, len(all)):]
+		var lines []string
+		for _, line := range strings.Split(logged, "\n") {
+			if strings.Contains(line, `"level":"ERROR"`) || strings.Contains(line, `"level":"WARN"`) {
+				lines = append(lines, line)
+			}
+		}
+		t.Logf("the service logged %d WARN or ERROR lines during the check:\n%s", len(lines), strings.Join(lines, "\n"))
+		ctx, cancel := context.WithTimeout(e.ctx, time.Minute)
+		defer cancel()
+		var version, provider, collate, ctype string
+		if err := e.admin.QueryRowContext(ctx, `SELECT pg_catalog.version(), d.datlocprovider::text, d.datcollate, d.datctype FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()`).Scan(&version, &provider, &collate, &ctype); err != nil {
+			t.Logf("the database does not tell its version and collation: %v", err)
+		} else {
+			t.Logf("the database is %s, with the locale provider %s, the collation %s and the character class %s", version, provider, collate, ctype)
+		}
+		names := slices.Sorted(maps.Keys(values))
+		for i, a := range names {
+			t.Logf("the value %s is %q", a, values[a])
+			for _, b := range names[i+1:] {
+				for _, collation := range []string{"default", "C"} {
+					start := time.Now()
+					var less bool
+					err := e.admin.QueryRowContext(ctx, `SELECT $1::text COLLATE `+strconv.Quote(collation)+` < $2::text`, values[a], values[b]).Scan(&less)
+					t.Logf("one comparison of %s and %s in the collation %s took %v (%v)", a, b, collation, time.Since(start).Round(time.Millisecond), err)
+				}
+			}
+		}
+	})
 }
 
 // memoIDs gives the IDs of the items of a list of memos, in their order.
@@ -3425,8 +3504,10 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE todos`); err != nil {
 			t.Fatal(err)
 		}
-		// The statement of the first page of a filtered list, as the query runtime writes it.
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.todos WHERE tenant_id = $1 AND title = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), "t-7")
+		// The statement of the first page of a filtered list, as the query runtime writes it. The search index orders the
+		// tenant column and title in the C collation (text order is code-point order, decision of the Product owner,
+		// 2026-12-17), so the runtime compares both in it, beside the plain tenant predicate.
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.todos WHERE tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1 AND title COLLATE pg_catalog."C" = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), "t-7")
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {
@@ -3512,7 +3593,9 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if _, err := e.admin.ExecContext(e.ctx, `ANALYZE invoices`); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
+		// The search index leads with the tenant column in the C collation, which the runtime compares beside the plain
+		// tenant predicate; a uuid has no collation (text order is code-point order, 2026-12-17).
+		rows, err := e.admin.QueryContext(e.ctx, `EXPLAIN SELECT id FROM public.invoices WHERE tenant_id = $1 AND tenant_id COLLATE pg_catalog."C" = $1 AND folder_id = $2 ORDER BY id LIMIT 101`, a.tenant.ID(), one)
 		must(t, err)
 		var plan strings.Builder
 		for rows.Next() {
@@ -3703,15 +3786,18 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 
 	t.Run("ST-SUP-RC20-OC57-T03 A value of 500 four-byte characters with a tenant of 255 bytes writes, reads, searches and orders through the API", func(t *testing.T) {
 		e := service(t)
+		logged := len(e.logs.String())
+		source := boundTextSource(t)
 		// The tenant has authn.MaxTenantBytes bytes: 63 random characters of four bytes and three letters. The entry of
 		// the search index memos_lead_search is then the tenant and 2000 bytes of lead, about 2271 bytes, under the
 		// 2704 bytes of a b-tree entry (security review of PR #22, (d) and test gap 6).
-		tenantID := "t-" + boundText(63) + "x"
+		tenantID := "t-" + boundText(source, 63) + "x"
 		if len(tenantID) != authn.MaxTenantBytes {
 			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
 		}
 		a := e.as("u-1", tenantID)
-		first, second, summary := boundText(500), boundText(500), boundText(500)
+		first, second, summary := boundText(source, 500), boundText(source, 500), boundText(source, 500)
+		e.explainFailure(t, logged, map[string]string{"tenant": tenantID, "first": first, "second": second, "summary": summary})
 		if len(first) != 2000 || len(second) != 2000 || len(summary) != 2000 {
 			t.Fatalf("the values have %d, %d and %d bytes, want 2000 each", len(first), len(second), len(summary))
 		}
@@ -3743,8 +3829,8 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			t.Errorf("the search of the lead answered %d with the memos %v, want 200 with %s: %.200s", search.status, items, two, search.body)
 		}
 		// A list in the order of lead gives one memo a page; the cursor of the next page holds the 2000 bytes of the
-		// order position and is read back. The order of the two values follows the collation of the database, so the
-		// check takes the two pages together.
+		// order position and is read back. The values are random, so the check takes the two pages together; the order
+		// itself is the code-point order, which ST-SUP-RC20-OC57-T04 checks with fixed values.
 		page := e.send(a, http.MethodGet, "/api/v1/memos?orderBy=lead&pageSize=1", "", "")
 		next := ""
 		if page.status == http.StatusOK {
@@ -3761,6 +3847,70 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		slices.Sort(want)
 		if page.status != http.StatusOK || !slices.Equal(pages, want) {
 			t.Errorf("the second page in the order of lead answered %d, and the two pages hold the memos %v, want 200 and %v: %.200s", page.status, pages, want, page.body)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC57-T04 Fixed values of 500 four-byte characters with a tenant of 255 bytes search and order in the code-point order within the statement timeout", func(t *testing.T) {
+		e := service(t)
+		// The values are fixed: a source of a fixed seed draws them, so each run compares the same texts. On a database
+		// of a glibc locale one compare of two such texts in its collation takes seconds of CPU, so before the
+		// code-point order a search and an ordered page of lead ran past the statement timeout of a query, 5 s, and
+		// answered 500 (ST-SUP-Q305). The check runs on any server; the regression it guards shows on a glibc locale,
+		// such as the pgvector image of the runner, and in the C collation each statement takes milliseconds.
+		source := mathrand.New(mathrand.NewPCG(20261217, 1))
+		fixed := func(n int) string {
+			var b strings.Builder
+			for range n {
+				b.WriteRune(rune(0x20000 + source.IntN(0xA6E0)))
+			}
+			return b.String()
+		}
+		tenantID := "t-" + fixed(63) + "x"
+		if len(tenantID) != authn.MaxTenantBytes {
+			t.Fatalf("the tenant has %d bytes, want %d", len(tenantID), authn.MaxTenantBytes)
+		}
+		a := e.as("u-1", tenantID)
+		leads := []string{fixed(500), fixed(500), fixed(500), fixed(500)}
+		ids := map[string]string{}
+		for i, lead := range leads {
+			data, err := json.Marshal(map[string]string{"title": fmt.Sprintf("fixed-%d", i), "lead": lead})
+			must(t, err)
+			ids[lead] = e.create(a, "memos", "memo", string(data))
+		}
+		// The code-point order of the leads, which the order of UTF-8 bytes is.
+		sorted := slices.Clone(leads)
+		slices.Sort(sorted)
+		var want []string
+		for _, lead := range sorted {
+			want = append(want, ids[lead])
+		}
+		limit := 2 * query.StatementTimeout
+		for i, lead := range leads {
+			started := time.Now()
+			search := e.send(a, http.MethodGet, "/api/v1/memos?search="+url.QueryEscape("lead = '"+lead+"'"), "", "")
+			if took := time.Since(started); search.status != http.StatusOK || !slices.Equal(memoIDs(t, search), []string{ids[lead]}) || took > limit {
+				t.Errorf("the search of the lead %d answered %d with %v in %v, want 200 with %s within %v: %.200s", i, search.status, memoIDs(t, search), took, ids[lead], limit, search.body)
+			}
+		}
+		// Pages of one memo in the order of lead, each from the cursor of the page before: the code-point order, each
+		// memo once.
+		var got []string
+		cursor := ""
+		for range len(leads) + 1 {
+			started := time.Now()
+			page := e.send(a, http.MethodGet, "/api/v1/memos?orderBy=lead&pageSize=1"+cursor, "", "")
+			if took := time.Since(started); page.status != http.StatusOK || took > limit {
+				t.Fatalf("a page in the order of lead answered %d in %v, want 200 within %v: %.200s", page.status, took, limit, page.body)
+			}
+			got = append(got, memoIDs(t, page)...)
+			next := page.member(t, "next")
+			if next == "" {
+				break
+			}
+			cursor = "&cursor=" + url.QueryEscape(next)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the pages in the order of lead gave %v, want the code-point order %v", got, want)
 		}
 	})
 

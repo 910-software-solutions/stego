@@ -8,6 +8,7 @@ import (
 )
 
 func TestBrowserServiceMigrateMode(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-RC02-OC56-T02 A browser-service gets the mode migrate in main.go and the migration Job with the owner Secret and the runtime role name in its base", func(t *testing.T) {
 		project, _ := initialized(t, "browser-service")
 		if run := stegoIn(t, project, moduleOf("browser-service"), "apply"); run.code != 0 {

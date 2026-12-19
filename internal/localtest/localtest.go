@@ -12,7 +12,8 @@
 // 127.0.0.1 at a free port only, and with a time limit (the binary's -test.timeout and one minute, else one hour). A
 // reaper process in a process group of its own removes it when the test binary is killed (ST-STD-LOCAL-R05), as the
 // reaper of the runtime module's pgtest does. When neither podman nor docker is on PATH, each test that needs the
-// server fails with the reason: a missing result is not a pass.
+// server fails with the reason: a missing result is not a pass. OwnPostgresDSN starts a container of the same image
+// for one test alone, whatever the variable names, for a test that changes the settings of the whole server.
 //
 // SpiceDB (ST-STD-LOCAL-R04): SpiceDB starts one container of SpiceDBImage for each test that calls it, with podman
 // first and docker next, as the PostgreSQL container does: as the image's own unprivileged user (65532), with no
@@ -33,7 +34,9 @@
 // GOMODCACHE and its download folder as its only module proxy (GOPROXY=file://...,off), with no sum database
 // (GOSUMDB=off, as no host can be reached), no private or insecure module and no version control, so it reaches no
 // host. CheckSums is the second check: after a go mod tidy of a generated module, it fails the test when the module's
-// go.sum holds a line that the go.sum files of testdata and of the root module do not hold.
+// go.sum holds a line that the go.sum files of testdata and of the root module do not hold. The fill checks of stego
+// (internal/fill) take the same checked lines as their sum database in a test (TestModuleSources), so they reach no
+// host either.
 package localtest
 
 import (
@@ -48,6 +51,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -176,6 +180,9 @@ func Main(m *testing.M) int {
 	if emptyDir != "" {
 		_ = os.RemoveAll(emptyDir)
 	}
+	if sourcesDir != "" {
+		_ = os.RemoveAll(sourcesDir)
+	}
 	for name, state := range before {
 		if readGitConfig(name) != state {
 			fmt.Fprintln(os.Stderr, "localtest: a test changed the global Git configuration "+name+"; a test that runs git config --global must set GIT_CONFIG_GLOBAL to a file of its own")
@@ -292,6 +299,35 @@ func startPostgres() {
 	failWhy = "start the PostgreSQL container: " + strings.Join(errs, "; then: ")
 }
 
+// OwnPostgresDSN starts a container of PostgresImage for the test alone and gives the superuser URL of its server,
+// whatever STEGO_TEST_POSTGRES_DSN names: for a test that changes the settings of the whole server, as a check that
+// turns TLS on with ALTER SYSTEM does, so that no other test sees the change and such tests need not run one at a
+// time. The container runs as the container of PostgresDSN does (podman first, then docker; unprivileged, limited,
+// with a time limit and a reaper), with the smaller memory of ownSize. The cleanup of the test removes it, and Main
+// does when the test does not end. It fails the test with the reason when the server cannot start, also when
+// neither podman nor docker is on PATH: a missing result is not a pass.
+func OwnPostgresDSN(t testing.TB) string {
+	t.Helper()
+	found := containerTools()
+	if len(found) == 0 {
+		t.Fatal("localtest: neither podman nor docker is on PATH, so the PostgreSQL container of the test cannot start; install one")
+	}
+	var errs []string
+	for _, path := range found {
+		got, name, err := runOwnPostgres(path)
+		if name != "" {
+			t.Cleanup(func() { removeContainer(name) })
+		}
+		if err == nil {
+			return got
+		}
+		removeContainer(name)
+		errs = append(errs, err.Error())
+	}
+	t.Fatal("localtest: start the PostgreSQL container of the test: " + strings.Join(errs, "; then: "))
+	return ""
+}
+
 // PostgresVersionsEnv gives the environment entries that hand the servers of postgresVersions to the tests of a
 // generated module, and STEGO_REQUIRE_POSTGRES_VERSIONS=1, so that such a test fails, never skips, when it finds no
 // server. A variable that is set names an existing server, and no container starts for it; for each other one, a
@@ -350,21 +386,137 @@ func runPostgres(path string) (string, string, error) {
 	return runPostgresImage(path, PostgresImage, "")
 }
 
+// GlibcPostgresImage is the PostgreSQL server of the job of the runner: pgvector/pgvector of PostgreSQL 18.6 on
+// Debian, by digest, whose databases have the glibc locale en_US.utf8 of the libc provider. In that locale one compare
+// of two long texts of rare characters costs seconds of CPU, which a test of the code-point order of text measures.
+const GlibcPostgresImage = "docker.io/pgvector/pgvector@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47"
+
+// GlibcPostgresVariable names a running server of a glibc locale in place of the container of GlibcPostgresImage.
+const GlibcPostgresVariable = "STEGO_TEST_GLIBC_POSTGRES_DSN"
+
+// glibcCPUs is the CPU of the container of GlibcPostgresImage: 0.4 of one CPU, so a statement whose compares of text
+// cost seconds runs past a time limit of a test that a statement of the C collation stays far under.
+const glibcCPUs = "0.4"
+
+// glibcSize is the container of GlibcPostgresImage: the size of the shared server, the user postgres of the Debian
+// image (999) and glibcCPUs.
+var glibcSize = postgresSize{memory: "2g", data: "1536m", owner: "999:999", cpus: glibcCPUs}
+
+var (
+	glibcOnce sync.Once
+	glibcDSN  string
+	glibcWhy  string
+)
+
+// GlibcPostgresEnv gives the environment entries that hand a server of a glibc locale to the tests of a generated
+// module: its superuser URL in GlibcPostgresVariable. When the variable is set, it names the server and no
+// container starts; else a container of GlibcPostgresImage starts the first time a test of the binary asks, with
+// 0.4 of one CPU. It fails the test with the reason when the server cannot start.
+func GlibcPostgresEnv(t testing.TB) []string {
+	t.Helper()
+	return []string{GlibcPostgresVariable + "=" + GlibcPostgresDSN(t)}
+}
+
+// GlibcPostgresDSN gives the superuser URL of the server of a glibc locale that GlibcPostgresEnv hands out: the value of
+// GlibcPostgresVariable when it is set, else the server of a container of GlibcPostgresImage that it starts the first
+// time a test of the binary asks. A test that gives it to an inner go command writes the entry as
+// "STEGO_TEST_GLIBC_POSTGRES_DSN=" + GlibcPostgresDSN(t), a form that the scan of ST-STD-LOCAL-R03 reads.
+func GlibcPostgresDSN(t testing.TB) string {
+	t.Helper()
+	glibcOnce.Do(func() {
+		if v := os.Getenv(GlibcPostgresVariable); v != "" {
+			if u, err := url.Parse(v); err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+				glibcWhy = GlibcPostgresVariable + " must be a postgres:// URL"
+				return
+			}
+			glibcDSN = v
+			return
+		}
+		found := containerTools()
+		if len(found) == 0 {
+			glibcWhy = "neither podman nor docker is on PATH, so the PostgreSQL container of a glibc locale cannot start; install one, or set " +
+				GlibcPostgresVariable + " to a local server"
+			return
+		}
+		var errs []string
+		for _, path := range found {
+			// The user of the image is postgres, 999 in the Debian image.
+			got, name, err := runPostgresSized(path, GlibcPostgresImage, "", glibcSize)
+			if err == nil {
+				glibcDSN = got
+				return
+			}
+			removeContainer(name)
+			errs = append(errs, err.Error())
+		}
+		glibcWhy = "start the PostgreSQL container of a glibc locale: " + strings.Join(errs, "; then: ")
+	})
+	if glibcDSN == "" {
+		t.Fatal("localtest: " + glibcWhy)
+	}
+	return glibcDSN
+}
+
+// postgresSize is the memory of a PostgreSQL container: its memory limit, the size of its data tmpfs and the
+// shared_buffers of its server.
+type postgresSize struct {
+	memory, data, sharedBuffers string
+	// owner is the user of the image as uid:gid, and cpus the CPUs of the container; empty for the alpine image of
+	// postgres (70:70) and 2 CPUs.
+	owner, cpus string
+}
+
+// user gives the user of the image of the container of size.
+func (s postgresSize) user() string {
+	if s.owner == "" {
+		return "70:70"
+	}
+	return s.owner
+}
+
+// cpu gives the CPUs of the container of size.
+func (s postgresSize) cpu() string {
+	if s.cpus == "" {
+		return "2"
+	}
+	return s.cpus
+}
+
+// sharedSize is the size of the container that PostgresDSN and PostgresVersionsEnv start, which the tests of a binary
+// share: shared_buffers is the server's default.
+var sharedSize = postgresSize{memory: "2g", data: "1536m"}
+
+// ownSize is the size of a container of OwnPostgresDSN, which one test alone uses: small, so that the five TLS checks
+// of internal/compiler and the shared server fit in the memory of a CI machine at once. Measured with the limits of
+// sharedSize (WI 01a2822d), the data of a TLS check peaked at 65 MB and its container at 206 MiB (docker stats, which
+// counts the tmpfs pages): the tmpfs and the memory limit hold that with room to spare.
+var ownSize = postgresSize{memory: "512m", data: "256m", sharedBuffers: "128MB"}
+
+// runOwnPostgres starts the container of PostgresImage with the tool for one test, with ownSize.
+func runOwnPostgres(path string) (string, string, error) {
+	return runPostgresSized(path, PostgresImage, "", ownSize)
+}
+
 // runPostgresImage starts the container of the image with the tool, with initdbArgs after the authentication
 // arguments of initdb, waits until the server accepts TCP connections inside it, and gives the superuser URL on the
 // published port and the name of the container.
 func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
+	return runPostgresSized(path, image, initdbArgs, sharedSize)
+}
+
+// runPostgresSized is runPostgresImage with the memory limit, the data tmpfs and the shared_buffers of size.
+func runPostgresSized(path, image, initdbArgs string, size postgresSize) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startLimit)
 	defer cancel()
 	password := suffix() + suffix()
 	life := lifeLimit()
 	name := fmt.Sprintf("stego-localtest-pg-%d-%s", os.Getpid(), suffix())
-	// The image's user postgres (uid 70) owns its data on the tmpfs; the tmpfs folders are open to it with the
-	// sticky bit, as the image's own folders are.
+	// The image's user postgres (uid 70 in the alpine image) owns its data on the tmpfs; the tmpfs folders are open
+	// to it with the sticky bit, as the image's own folders are.
 	args := []string{"run", "--detach", "--rm", "--name", name,
-		"--user", "70:70", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--memory", "2g", "--cpus", "2", "--pids-limit", "1024", "--shm-size", "256m",
-		"--tmpfs", "/var/lib/postgresql:rw,size=1536m,mode=1777",
+		"--user", size.user(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--memory", size.memory, "--cpus", size.cpu(), "--pids-limit", "1024", "--shm-size", "256m",
+		"--tmpfs", "/var/lib/postgresql:rw,size=" + size.data + ",mode=1777",
 		"--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777",
 		"--publish", "127.0.0.1::5432",
 		// The password is in the environment of the tool, not in its arguments, which any local user can read.
@@ -374,6 +526,9 @@ func runPostgresImage(path, image, initdbArgs string) (string, string, error) {
 		image,
 		fmt.Sprintf("%ds", int(life.Seconds())), "docker-entrypoint.sh", "postgres",
 		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"}
+	if size.sharedBuffers != "" {
+		args = append(args, "-c", "shared_buffers="+size.sharedBuffers)
+	}
 	if err := runContainer(ctx, path, name, life, append(os.Environ(), "POSTGRES_PASSWORD="+password), args); err != nil {
 		return "", name, err
 	}
@@ -655,9 +810,10 @@ var removeWait = startLimit
 // GoEnv gives the environment of a go command in a generated module, and of a stego command that runs one: the
 // environment of the test with no work file, no toolchain switch, GOFLAGS cleared and the go env file not read
 // (GOENV=off); the module cache of localtest as GOMODCACHE and its download folder as the only module proxy, no sum
-// database, no private, insecure or direct module and no version control, as internal/fill sets them; then the
-// entries extra. The first call fills the module cache, once per test binary. It takes no test, so a build in a
-// goroutine can call it: a failed fill is written to standard error, and RequireModules fails a test with it.
+// database, no private, insecure or direct module and no version control, as internal/fill sets them; the test module
+// sources of a test build of stego (TestModuleSources); then the entries extra. The first call fills the module cache,
+// once per test binary. It takes no test, so a build in a goroutine can call it: a failed fill is written to standard
+// error, and RequireModules fails a test with it.
 func GoEnv(extra ...string) []string {
 	modulesOnce.Do(downloadModules)
 	// When the module cache of localtest could not be made or filled, a go command gets no module at all: an empty
@@ -667,8 +823,62 @@ func GoEnv(extra ...string) []string {
 	if modulesWhy != "" || moduleCache == "" {
 		cache, proxy = emptyCache(), "off"
 	}
-	return append(GoEnvWith(cache, proxy), extra...)
+	env := GoEnvWith(cache, proxy)
+	if sourceProxy, sums, err := TestModuleSources(); err == nil {
+		env = append(env, "STEGO_TEST_MODULE_PROXY="+sourceProxy, "STEGO_TEST_MODULE_SUMS="+sums)
+	}
+	return append(env, extra...)
 }
+
+// TestModuleSources gives the test module sources of the fill checks of stego (internal/fill UseTestModuleSources, and
+// the test build of stego, go build -tags stegotestmodules, through STEGO_TEST_MODULE_PROXY and
+// STEGO_TEST_MODULE_SUMS): the download folder of the module cache of localtest as a file URL, and a file of this test
+// binary that holds each checked go.sum line, the lines that CheckSums takes (the go.sum files of the repository, the
+// runtime pins of the shipped registry, and the lines that the fill of the cache checked against go.sum or
+// sum.golang.org). A fill check then takes each module from the checked cache and each hash from the checked lines,
+// and reaches no network; a module or a hash that neither gives is refused (ST-STD-LOCAL-R03-T34). It fills the cache
+// as GoEnv does, and gives an error when the cache cannot be used.
+func TestModuleSources() (proxy, sumsFile string, err error) {
+	modulesOnce.Do(downloadModules)
+	if modulesWhy != "" || moduleCache == "" {
+		return "", "", errors.New("the module cache of localtest cannot be used: " + modulesWhy)
+	}
+	sourcesOnce.Do(writeSourceSums)
+	if sourcesWhy != "" {
+		return "", "", errors.New(sourcesWhy)
+	}
+	return cacheProxy, sourcesFile, nil
+}
+
+// writeSourceSums writes the checked go.sum lines of TestModuleSources into a new file in the temporary folder of this
+// test binary, private to the user, which Main removes. The file is of this binary and this checkout: the cache is
+// shared between checkouts, whose go.sum files differ. It sets sourcesFile, or sourcesWhy.
+func writeSourceSums() {
+	lines, err := checkedLines()
+	if err != nil {
+		sourcesWhy = "the checked go.sum lines of the test module sources: " + err.Error()
+		return
+	}
+	dir, err := os.MkdirTemp("", "localtest-sums-")
+	if err != nil {
+		sourcesWhy = "the checked go.sum lines of the test module sources: " + err.Error()
+		return
+	}
+	sourcesDir = dir
+	sorted := slices.Sorted(maps.Keys(lines))
+	name := filepath.Join(dir, "go.sum")
+	if err := os.WriteFile(name, []byte(strings.Join(sorted, "\n")+"\n"), 0o600); err != nil {
+		sourcesWhy = "the checked go.sum lines of the test module sources: " + err.Error()
+		return
+	}
+	sourcesFile = name
+}
+
+var (
+	sourcesOnce sync.Once
+	// sourcesDir is the folder of sourcesFile, which Main removes, and sourcesWhy the reason when it was not written.
+	sourcesDir, sourcesFile, sourcesWhy string
+)
 
 // GoEnvWith is the environment of GoEnv with the module cache cache and the module proxy proxy, and no fill.
 func GoEnvWith(cache, proxy string) []string {
@@ -940,21 +1150,9 @@ func CheckSums(t testing.TB, dir string) {
 
 // SumsChecked is CheckSums as an error, for a step that runs in a goroutine of its own.
 func SumsChecked(dir string) error {
-	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
-	known, err := repositoryLines(root)
+	known, err := checkedLines()
 	if err != nil {
 		return err
-	}
-	if moduleCache != "" {
-		data, err := os.ReadFile(filepath.Join(moduleCache, checkedSumsFile))
-		if err != nil {
-			return fmt.Errorf("read the checked lines of the module cache of localtest: %w", err)
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				known[line] = true
-			}
-		}
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "go.sum"))
 	if os.IsNotExist(err) {
@@ -974,6 +1172,28 @@ func SumsChecked(dir string) error {
 			dir, strings.Join(unknown, "\n"))
 	}
 	return nil
+}
+
+// checkedLines gives each checked go.sum line: the lines of the repository (repositoryLines) and the lines that the
+// last fill of the module cache of localtest checked against go.sum or sum.golang.org (checkedSumsFile).
+func checkedLines() (map[string]bool, error) {
+	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..")
+	known, err := repositoryLines(root)
+	if err != nil {
+		return nil, err
+	}
+	if moduleCache != "" {
+		data, err := os.ReadFile(filepath.Join(moduleCache, checkedSumsFile))
+		if err != nil {
+			return nil, fmt.Errorf("read the checked lines of the module cache of localtest: %w", err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				known[line] = true
+			}
+		}
+	}
+	return known, nil
 }
 
 // repositoryLines gives the checked go.sum lines of the repository in root: the lines of the go.sum of testdata/

@@ -1,40 +1,24 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/910-software-solutions/stego/internal/compiler"
 	"github.com/910-software-solutions/stego/internal/localtest"
-	"github.com/910-software-solutions/stego/internal/registry"
 	"golang.org/x/mod/modfile"
-	"golang.org/x/mod/sumdb/dirhash"
 )
 
-// These tests run stego deps in process, as a service author does, against a
+// These tests run stego deps, as a service author does, against a
 // project that stego apply made from the built-in registry. Go's module tools
 // fetch through the module proxy that the environment names.
-
-func dependencyProject(t *testing.T) {
-	t.Helper()
-	generatingProject(t, generatingDeclaration)
-	t.Setenv("GOWORK", "off")
-	t.Setenv("GOTOOLCHAIN", "local")
-	offlineModules(t)
-	mustRun(t, runApply)
-}
 
 // offlineModules sets the environment of the go commands that stego deps and stego apply run: the module cache of
 // localtest is their GOMODCACHE and their only module proxy, with no sum database, no private or insecure module and
@@ -51,85 +35,63 @@ func offlineModules(t *testing.T) {
 	}
 }
 
-func moduleFiles(t *testing.T) (string, string) {
-	t.Helper()
-	module, err := os.ReadFile("go.mod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sums, err := os.ReadFile("go.sum")
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	return string(module), string(sums)
-}
-
-func noPendingTransaction(t *testing.T) {
-	t.Helper()
-	if _, err := os.Lstat(".stego/transaction.yaml"); !os.IsNotExist(err) {
-		t.Fatalf("a resolution left an apply journal: %v", err)
-	}
-}
+// The tests below run stego deps with the stego binary in the project folder of pmDependencyProject, with the
+// environment of pmOffline, so they change neither the working directory nor the environment of the process
+// and run in parallel. An error of a command in process is the text that the binary prints after "error: " (pmRun).
 
 func TestDependenciesChangeModuleFilesOnlyOnSuccess(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC01-R01-T01 A failed resolution leaves go.mod and go.sum as they were", func(t *testing.T) {
-		dependencyProject(t)
-		mustRun(t, runDependencies)
-		localtest.CheckSums(t, ".")
-		module, sums := moduleFiles(t)
+		t.Parallel()
+		dir, env := pmDependencyProject(t)
+		pmMustRun(t, dir, env, "deps")
+		localtest.CheckSums(t, dir)
+		module, sums := pmModuleFiles(t, dir)
 		// A source file that imports a module the cache does not hold makes
 		// Go's module tools fail.
-		writeProjectFile(t, "extra/extra.go", "package extra\n\nimport _ \"example.invalid/stego-missing/module\"\n")
-		printed, err := capture(t, runDependencies)
+		pmWrite(t, dir, "extra/extra.go", "package extra\n\nimport _ \"example.invalid/stego-missing/module\"\n")
+		printed, err := pmRun(t, dir, env, "deps")
 		if err == nil {
 			t.Fatalf("a failed resolution reported success:\n%s", printed)
 		}
-		if after, afterSums := moduleFiles(t); after != module || afterSums != sums {
+		if after, afterSums := pmModuleFiles(t, dir); after != module || afterSums != sums {
 			t.Fatal("a failed resolution changed go.mod or go.sum")
 		}
-		noPendingTransaction(t)
+		pmNoPendingTransaction(t, dir)
 	})
 	t.Run("ST-BLD-UC01-R01-T02 An interrupted resolution leaves the module files as they were, or as resolved", func(t *testing.T) {
-		dependencyProject(t)
-		original, originalSums := moduleFiles(t)
+		t.Parallel()
+		dir, env := pmDependencyProject(t)
+		original, originalSums := pmModuleFiles(t, dir)
 		// Find the resolved pair once; each round then starts again from the
 		// original pair.
-		mustRun(t, runDependencies)
-		localtest.CheckSums(t, ".")
-		resolved, resolvedSums := moduleFiles(t)
+		pmMustRun(t, dir, env, "deps")
+		localtest.CheckSums(t, dir)
+		resolved, resolvedSums := pmModuleFiles(t, dir)
 		if resolved == original && resolvedSums == originalSums {
 			t.Fatal("the fixture resolves to the same module files; the test shows nothing")
 		}
-		// Keep the interrupt from ending the test process, at every delay.
-		guard := make(chan os.Signal, 1)
-		signal.Notify(guard, os.Interrupt)
-		defer signal.Stop(guard)
+		// The interrupt goes to the stego process alone (pmInterrupted), at every delay, so it ends no other test.
 		interrupted := 0
 		for _, delay := range []time.Duration{0, time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 250 * time.Millisecond} {
-			writeProjectFile(t, "go.mod", original)
+			pmWrite(t, dir, "go.mod", original)
 			if originalSums == "" {
-				if err := os.Remove("go.sum"); err != nil && !os.IsNotExist(err) {
+				if err := os.Remove(filepath.Join(dir, "go.sum")); err != nil && !os.IsNotExist(err) {
 					t.Fatal(err)
 				}
 			} else {
-				writeProjectFile(t, "go.sum", originalSums)
+				pmWrite(t, dir, "go.sum", originalSums)
 			}
-			mustRun(t, runApply)
-			timer := time.AfterFunc(delay, func() { _ = syscall.Kill(os.Getpid(), syscall.SIGINT) })
-			_, err := capture(t, runDependencies)
-			timer.Stop()
-			time.Sleep(10 * time.Millisecond)
-			for len(guard) > 0 {
-				<-guard
-			}
+			pmMustRun(t, dir, env, "apply")
+			_, err := pmInterrupted(t, dir, env, delay, "deps")
 			if err != nil {
 				interrupted++
 			}
-			if errors.Is(err, compiler.ErrRecoveryRequired) {
-				mustRun(t, runRecover)
+			if err != nil && strings.Contains(err.Error(), compiler.ErrRecoveryRequired.Error()) {
+				pmMustRun(t, dir, env, "recover")
 			}
-			noPendingTransaction(t)
-			module, sums := moduleFiles(t)
+			pmNoPendingTransaction(t, dir)
+			module, sums := pmModuleFiles(t, dir)
 			if (module != original || sums != originalSums) && (module != resolved || sums != resolvedSums) {
 				t.Fatalf("after an interrupt at %s, go.mod and go.sum are neither the old pair nor the resolved pair: %v", delay, err)
 			}
@@ -142,16 +104,17 @@ func TestDependenciesChangeModuleFilesOnlyOnSuccess(t *testing.T) {
 }
 
 func TestDependenciesRecordTheResolvedModules(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC01-R01-T04 The record that resolution writes names go.mod and go.sum as resolved, so a later apply of the same sources leaves the record as it is", func(t *testing.T) {
-		dependencyProject(t)
-		original, originalSums := moduleFiles(t)
-		mustRun(t, runDependencies)
-		localtest.CheckSums(t, ".")
-		resolved, resolvedSums := moduleFiles(t)
+		dir, env := pmDependencyProject(t)
+		original, originalSums := pmModuleFiles(t, dir)
+		pmMustRun(t, dir, env, "deps")
+		localtest.CheckSums(t, dir)
+		resolved, resolvedSums := pmModuleFiles(t, dir)
 		if resolved == original && resolvedSums == originalSums {
 			t.Fatal("the fixture resolves to the same module files; the test shows nothing")
 		}
-		state, err := compiler.LoadState(".stego/state.yaml")
+		state, err := compiler.LoadState(filepath.Join(dir, ".stego/state.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,12 +124,12 @@ func TestDependenciesRecordTheResolvedModules(t *testing.T) {
 			}
 		}
 		// An apply of the same sources, as in a fresh clone of the committed project, changes no record.
-		record, err := os.ReadFile(".stego/state.yaml")
+		record, err := os.ReadFile(filepath.Join(dir, ".stego/state.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		mustRun(t, runApply)
-		after, err := os.ReadFile(".stego/state.yaml")
+		pmMustRun(t, dir, env, "apply")
+		after, err := os.ReadFile(filepath.Join(dir, ".stego/state.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,57 +140,59 @@ func TestDependenciesRecordTheResolvedModules(t *testing.T) {
 }
 
 func TestGeneratedFolderRefusedBeforeBuild(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-UC02-R02-T13 plan, apply and deps refuse a package under out that holds a file go build takes that is not a Go file, or a link", func(t *testing.T) {
-		dependencyProject(t)
-		mustRun(t, runPlan)
+		dir, env := pmDependencyProject(t)
+		pmMustRun(t, dir, env, "plan")
 		outside := filepath.Join(t.TempDir(), "elsewhere.go")
 		if err := os.WriteFile(outside, []byte("package api\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		api := filepath.Join(dir, "out", "internal", "api")
 		for _, c := range []struct {
 			name string
 			add  func(t *testing.T)
 			want string
 		}{
-			{"an assembler file", func(t *testing.T) { writeProjectFile(t, "out/internal/api/stub.s", "TEXT ·x(SB),0,$0\n") }, `holds "stub.s", which is not a Go file`},
-			{"a system object", func(t *testing.T) { writeProjectFile(t, "out/internal/api/blob_amd64.syso", "\x7fELF") }, `holds "blob_amd64.syso", which is not a Go file`},
-			{"a C file", func(t *testing.T) { writeProjectFile(t, "out/internal/api/glue.c", "int x;\n") }, `holds "glue.c", which is not a Go file`},
+			{"an assembler file", func(t *testing.T) { pmWrite(t, dir, "out/internal/api/stub.s", "TEXT ·x(SB),0,$0\n") }, `holds "stub.s", which is not a Go file`},
+			{"a system object", func(t *testing.T) { pmWrite(t, dir, "out/internal/api/blob_amd64.syso", "\x7fELF") }, `holds "blob_amd64.syso", which is not a Go file`},
+			{"a C file", func(t *testing.T) { pmWrite(t, dir, "out/internal/api/glue.c", "int x;\n") }, `holds "glue.c", which is not a Go file`},
 			// A name with control characters is named only escaped (sec-431 LOW-1).
-			{"a name with control characters", func(t *testing.T) { writeProjectFile(t, "out/internal/api/x\x1b[2K\r.s", "\n") }, `holds "x\x1b[2K\r.s", which is not a Go file`},
+			{"a name with control characters", func(t *testing.T) { pmWrite(t, dir, "out/internal/api/x\x1b[2K\r.s", "\n") }, `holds "x\x1b[2K\r.s", which is not a Go file`},
 			{"a linked Go file", func(t *testing.T) {
-				if err := os.Symlink(outside, filepath.Join("out", "internal", "api", "elsewhere.go")); err != nil {
+				if err := os.Symlink(outside, filepath.Join(api, "elsewhere.go")); err != nil {
 					t.Fatal(err)
 				}
 			}, `holds "elsewhere.go", which is not a regular file`},
 		} {
-			before := treeOf(t, "out")
+			before := treeOf(t, filepath.Join(dir, "out"))
 			c.add(t)
-			for _, run := range []struct {
-				name string
-				fn   func([]string) error
-			}{{"plan", runPlan}, {"apply", runApply}, {"deps", runDependencies}} {
-				printed, err := capture(t, run.fn)
+			for _, command := range []string{"plan", "apply", "deps"} {
+				printed, err := pmRun(t, dir, env, command)
 				if err == nil || !strings.Contains(err.Error(), c.want) || strings.ContainsAny(err.Error(), "\x1b\r") || !strings.Contains(err.Error(), "plan, apply and deps refuse it too") {
-					t.Fatalf("%s: stego %s gave %v, want a refusal that says %q:\n%s", c.name, run.name, err, c.want, printed)
+					t.Fatalf("%s: stego %s gave %v, want a refusal that says %q:\n%s", c.name, command, err, c.want, printed)
 				}
 			}
 			// The file is removed, and plan passes again.
-			if err := os.RemoveAll(filepath.Join("out", "internal", "api", "stub.s")); err != nil {
+			if err := os.RemoveAll(filepath.Join(api, "stub.s")); err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{"out/internal/api/x\x1b[2K\r.s", "out/internal/api/blob_amd64.syso", "out/internal/api/glue.c", "out/internal/api/elsewhere.go"} {
-				if err := os.Remove(name); err != nil && !os.IsNotExist(err) {
+			for _, name := range []string{"x\x1b[2K\r.s", "blob_amd64.syso", "glue.c", "elsewhere.go"} {
+				if err := os.Remove(filepath.Join(api, name)); err != nil && !os.IsNotExist(err) {
 					t.Fatal(err)
 				}
 			}
-			if after := treeOf(t, "out"); !maps.Equal(before, after) {
+			if after := treeOf(t, filepath.Join(dir, "out")); !maps.Equal(before, after) {
 				t.Fatalf("%s: a refused run changed the generated folder", c.name)
 			}
-			mustRun(t, runPlan)
+			pmMustRun(t, dir, env, "plan")
 		}
 	})
 }
 
+// TestDependenciesFollowTheCapturedSource sets GOENV, GOPROXY, GOFLAGS and GOWORK in the environment of stego deps, in process, to show
+// that they change nothing; a stego subprocess may not be given a go setting after the environment of localtest
+// (ST-STD-LOCAL-R03), so the test runs as on main, in process and serial.
 func TestDependenciesFollowTheCapturedSource(t *testing.T) {
 	t.Run("ST-BLD-UC01-R02-T01 A saved overlay flag and ambient GOFLAGS cannot change what resolution reads", func(t *testing.T) {
 		dependencyProject(t)
@@ -322,57 +287,27 @@ func TestDependenciesFollowTheCapturedSource(t *testing.T) {
 }
 
 func TestDependenciesWaitForGeneration(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC01-R03-T01 Resolution refuses out-of-date generated code and names apply", func(t *testing.T) {
-		generatingProject(t, generatingDeclaration)
-		before := projectTree(t)
-		if _, err := capture(t, runDependencies); err == nil || !strings.Contains(err.Error(), "stego apply") {
+		dir := pmProject(t, generatingDeclaration)
+		env := pmGenerating(t)
+		before := pmTree(t, dir)
+		if _, err := pmRun(t, dir, env, "deps"); err == nil || !strings.Contains(err.Error(), "stego apply") {
 			t.Fatalf("resolution ran before the first apply: %v", err)
 		}
-		if !maps.Equal(before, projectTree(t)) {
+		if !maps.Equal(before, pmTree(t, dir)) {
 			t.Fatal("a refused resolution changed the project")
 		}
-		mustRun(t, runApply)
-		writeProjectFile(t, "service.yaml", strings.Replace(generatingDeclaration, "body", "text", 1))
-		before = projectTree(t)
-		if _, err := capture(t, runDependencies); err == nil || !strings.Contains(err.Error(), "stego apply") {
+		pmMustRun(t, dir, env, "apply")
+		pmWrite(t, dir, "service.yaml", strings.Replace(generatingDeclaration, "body", "text", 1))
+		before = pmTree(t, dir)
+		if _, err := pmRun(t, dir, env, "deps"); err == nil || !strings.Contains(err.Error(), "stego apply") {
 			t.Fatalf("resolution ran on generated code that is out of date: %v", err)
 		}
-		if !maps.Equal(before, projectTree(t)) {
+		if !maps.Equal(before, pmTree(t, dir)) {
 			t.Fatal("a refused resolution changed the project")
 		}
 	})
-}
-
-// walkthroughProject makes a project from the declaration of the fifth walkthrough (testdata/walkthrough5): the
-// inventory service with the command place-order, the query open-orders and the worker fulfill-orders, whose one
-// trigger consumes the effect of place-order. stego init runs first, as a service author does.
-func walkthroughProject(t *testing.T) {
-	t.Helper()
-	_, source, _, _ := runtime.Caller(0)
-	fixture := filepath.Join(filepath.Dir(source), "testdata", "walkthrough5")
-	t.Chdir(serviceFolder(t))
-	walkthroughSettings(t)
-	// The go commands that stego runs in process take the checked module cache of localtest (ST-STD-LOCAL-R03).
-	offlineModules(t)
-	mustRun(t, runInit, "--archetype", "rest-crud")
-	for name, target := range map[string]string{"schema.zed": "authz/schema.zed", "inventory.proto": "proto/inventory.proto", "service.yaml": "service.yaml"} {
-		data, err := os.ReadFile(filepath.Join(fixture, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeProjectFile(t, target, string(data))
-	}
-}
-
-// walkthroughSettings sets the environment in which the commands of stego run for the project of the fifth
-// walkthrough.
-func walkthroughSettings(t *testing.T) {
-	t.Helper()
-	t.Setenv("STEGO_REGISTRY", shippedRegistry(t))
-	t.Setenv("STEGO_MODULE", "example.com/inventory")
-	t.Setenv("STEGO_GO_VERSION", "1.26.12")
-	t.Setenv("GOWORK", "off")
-	t.Setenv("GOTOOLCHAIN", "local")
 }
 
 // walkthroughFixture gives a file of testdata/walkthrough5.
@@ -436,78 +371,72 @@ func New() workers.FulfillOrdersFill {
 }
 
 func TestDependenciesCheckTheFillsWithTheResolvedModules(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-BLD-UC01-R01-T03 Resolution checks the fills with the go.mod it resolves, once fills exist", func(t *testing.T) {
-		walkthroughProject(t)
-		writeWalkthroughFills(t)
-		qualifyInProcess(t)
+		p := wpWalkthrough(t)
+		wpWriteWalkthroughFills(t, p)
+		wpQualify(t, p)
 		// The first apply writes the go.mod of the component requirements and a go.sum with the runtime pin only.
-		mustRun(t, runApply)
+		p.must(t, "apply")
 		// A go build before stego deps asks for the go.sum entry of the runtime's go.mod, as the fifth walkthrough
 		// found. With it, go list loads the module graph, which needs more than the go.mod of the first apply holds.
 		// The test writes the go.sum lines that a go mod download of the runtime pin writes, from the registry's
 		// runtime folder, so the test needs no published tag and no go command with a proxy other than the checked
 		// module cache of localtest (ST-STD-LOCAL-R03).
-		runtimeSums(t)
-		module, sums := moduleFiles(t)
+		wpRuntimeSums(t, p)
+		module, sums := wpModuleFiles(t, p)
 		list := exec.Command("go", "list", "-mod=readonly", "-e", "-deps", "./fills/...")
-		list.Env = localtest.GoEnv()
+		list.Dir, list.Env = p.dir, localtest.GoEnv()
 		if output, err := list.CombinedOutput(); err == nil || !strings.Contains(string(output), "updates to go.mod needed") {
 			t.Fatalf("the fixture does not show the state of the walkthrough, which the test needs: %v\n%s", err, output)
 		}
 		// Validate and apply check the fills with a copy of go.mod and go.sum that go list completes, and write
 		// neither file.
-		mustRun(t, runValidate)
-		mustRun(t, runApply)
-		if after, afterSums := moduleFiles(t); after != module || afterSums != sums {
+		p.must(t, "validate")
+		p.must(t, "apply")
+		if after, afterSums := wpModuleFiles(t, p); after != module || afterSums != sums {
 			t.Fatal("validate or apply changed go.mod or go.sum")
 		}
 		// A fill that breaks the fill rules stops the resolution, which names it and keeps the module files.
-		writeProjectFile(t, "fills/place-order/bad.go", "package place_order\n\nimport _ \"os\"\n")
-		printed, err := capture(t, runDependencies)
-		if err == nil || !strings.Contains(err.Error(), "place-order") || !strings.Contains(err.Error(), "may not import os") {
-			t.Fatalf("resolution did not refuse the fill that imports os: %v\n%s", err, printed)
+		p.write(t, "fills/place-order/bad.go", "package place_order\n\nimport _ \"os\"\n")
+		printed, stderr, err := p.stego(t, "deps")
+		if failure := wpError(stderr); err == nil || !strings.Contains(failure, "place-order") || !strings.Contains(failure, "may not import os") {
+			t.Fatalf("resolution did not refuse the fill that imports os: %v\n%s\n%s", err, printed, stderr)
 		}
-		if after, afterSums := moduleFiles(t); after != module || afterSums != sums {
+		if after, afterSums := wpModuleFiles(t, p); after != module || afterSums != sums {
 			t.Fatal("a refused resolution changed go.mod or go.sum")
 		}
-		noPendingTransaction(t)
-		if err := os.Remove("fills/place-order/bad.go"); err != nil {
+		wpNoPendingTransaction(t, p)
+		if err := os.Remove(p.path("fills/place-order/bad.go")); err != nil {
 			t.Fatal(err)
 		}
-		mustRun(t, runDependencies)
-		localtest.CheckSums(t, ".")
-		if after, _ := moduleFiles(t); after == module {
+		p.must(t, "deps")
+		localtest.CheckSums(t, p.dir)
+		if after, _ := wpModuleFiles(t, p); after == module {
 			t.Fatal("resolution left go.mod as the first apply wrote it")
 		}
-		mustRun(t, runValidate)
+		p.must(t, "validate")
 	})
 }
 
-// runtimeSums adds to go.sum the lines of the runtime pin of rest-crud that go mod download writes when it reads the
-// pin from the registry's runtime folder: the zip hash that the archetype states and the hash of the go.mod of the
-// folder.
-func runtimeSums(t *testing.T) {
+func dependencyProject(t *testing.T) {
 	t.Helper()
-	reg, err := registry.LoadDirectories(shippedRegistry(t))
+	generatingProject(t, generatingDeclaration)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOTOOLCHAIN", "local")
+	offlineModules(t)
+	mustRun(t, runApply)
+}
+
+func moduleFiles(t *testing.T) (string, string) {
+	t.Helper()
+	module, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := reg.Archetype("rest-crud").Runtime
-	modData, err := os.ReadFile(filepath.Join(reg.RuntimeFolder(), "go.mod"))
-	if err != nil {
+	sums, err := os.ReadFile("go.sum")
+	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	modSum, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(modData)), nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, sums := moduleFiles(t)
-	for _, line := range []string{pin.Module + " " + pin.Version + " " + pin.Sum, pin.Module + " " + pin.Version + "/go.mod " + modSum} {
-		if !strings.Contains(sums, line+"\n") {
-			sums += line + "\n"
-		}
-	}
-	if err := os.WriteFile("go.sum", []byte(sums), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	return string(module), string(sums)
 }

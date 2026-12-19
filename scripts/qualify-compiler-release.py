@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Qualify a compiler release from its passed release decision and completed CI runs."""
+"""Qualify a compiler release from its completed CI runs, and verify a published release as a consumer does.
+
+Since 2026-12-18 (D1) the release gate's decision is information only: main's evidence that the runner hub's signed
+batch pass landed the commit, the proof run's suites and the signed compiler artifact let release.yml publish. So
+qualification records the release decision attested at the commit when there is one, and no longer requires one
+(ST-DIS-UC08-R04). A release is tagged vX.Y.Z (--tag), or compiler-<full commit> for the releases before semantic
+versions.
+"""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -34,9 +41,10 @@ CHECKS_WORKFLOW = ".github/workflows/checks.yml"
 DECISION_WORKFLOW = ".github/workflows/proof-run.yml"
 DECISION_PREDICATE = "https://github.com/jsell-rh/stego/assure/release-decision/v1"
 ARTIFACT_WORKFLOW = ".github/workflows/compiler-artifact.yml"
+# The job names of checks.yml, each of which must succeed (ST-DIS-UC08-R02). A test reads them from checks.yml, so a
+# job the workflow drops, as the resource-state-storage job went with ST-SUP-RC20-OC39, can't stay required here.
 CHECKS_JOB_NAMES = ["examples (user-management)", "examples (user-management-rhsso)",
-                    "compiler", "postgres-provisioning", "keycloak-provider",
-                    "resource-state-storage"]
+                    "compiler", "postgres-provisioning", "keycloak-provider"]
 ARTIFACT_JOB_NAMES = ["linux-amd64", "provenance"]
 # The signed artifact run must come from the main branch because its provenance
 # job signs only on main-branch events that are not pull requests.
@@ -198,12 +206,14 @@ def require_artifacts(artifacts, revision, run_id, require_current, removable=Fa
     return [found[name] for name in limits]
 
 
-def tag_ref(gh, revision, directory):
-    data = json.loads(api(gh, "repos/" + REPOSITORY + "/git/matching-refs/tags/compiler-"
-                          + revision, directory), object_pairs_hook=verification.unique_object)
+def tag_ref(gh, revision, directory, tag=None):
+    name = installer.release_tag(revision, tag)
+    data = json.loads(api(gh, "repos/" + REPOSITORY + "/git/matching-refs/tags/" + name, directory),
+                      object_pairs_hook=verification.unique_object)
     if not isinstance(data, list):
         raise CheckError("The tag reference list is invalid")
-    return data
+    # matching-refs matches by prefix: only the ref of exactly this name counts.
+    return [ref for ref in data if isinstance(ref, dict) and ref.get("ref") == "refs/tags/" + name]
 
 
 def attested_runs(gh, path, revision, bundle=None):
@@ -239,7 +249,8 @@ def attested_runs(gh, path, revision, bundle=None):
 
 
 def release_decision(gh, revision, stage):
-    """Verify the passed release decision attested at exactly the commit."""
+    """The release decision attested at exactly the commit, for the record: passed True or False, or None when
+    none is attested. A signature that names another commit or another predicate type still fails."""
     # The subject of the decision is the commit ID. The file holds exactly its
     # bytes, so its SHA-256 is the subject digest that GitHub CLI verifies.
     subject = stage / "release-decision-subject"
@@ -249,9 +260,9 @@ def release_decision(gh, revision, stage):
             gh, subject, None, revision, verification.verifier_environment(), REPOSITORY,
             DECISION_WORKFLOW, verification.REFERENCE, predicate=DECISION_PREDICATE)
     except CheckError:
-        raise CheckError("No release decision attested at " + revision + " by "
-                         + DECISION_WORKFLOW + " at " + verification.REFERENCE
-                         + " verifies; a release without a passed decision is not qualified") from None
+        # The release gate is information only (D1): with no decision attested, qualification records that.
+        return {"predicate_type": DECISION_PREDICATE, "commit": revision, "kind": "release", "passed": None,
+                "note": "No release decision is attested at the commit; since 2026-12-18 it is information only (D1)."}
     results = json.loads(raw, object_pairs_hook=verification.unique_object)
     if not isinstance(results, list) or not results:
         raise CheckError("The release decision verification result is invalid")
@@ -273,10 +284,11 @@ def release_decision(gh, revision, stage):
                     "signer": "https://github.com/" + REPOSITORY + "/" + DECISION_WORKFLOW
                     + "@" + verification.REFERENCE,
                     "commit": revision, "kind": "release", "passed": True}
-    raise CheckError("No passed release decision is attested at " + revision)
+    return {"predicate_type": DECISION_PREDICATE, "commit": revision, "kind": "release", "passed": False,
+            "note": "The release decision attested at the commit did not pass; since 2026-12-18 it is information only (D1)."}
 
 
-def qualify(revision, output, gh, verify_release=False):
+def qualify(revision, output, gh, verify_release=False, tag=None):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise CheckError("Select a full lowercase source commit ID")
     if not gh.is_absolute() or not gh.is_file() or not os.access(gh, os.X_OK):
@@ -286,7 +298,7 @@ def qualify(revision, output, gh, verify_release=False):
     if verify_release and output.is_dir() and not output.is_symlink():
         # A result folder of an earlier run for the commit: verification reads its qualification record and checks
         # the published release against it (ST-DIS-PO04). It writes the verified release beside the record.
-        recorded = qualification_record(output, revision)
+        recorded = qualification_record(output, revision, tag)
     elif output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise CheckError("The result directory must be new and its parent must exist")
     # The checks run on main proves the commit: checks.yml runs on push for main only, not for a tag.
@@ -299,12 +311,12 @@ def qualify(revision, output, gh, verify_release=False):
         release = None
         if verify_release:
             if recorded is not None:
-                verify_against_record(gh, revision, stage, recorded)
+                verify_against_record(gh, revision, stage, recorded, tag)
             # A published release names its signed artifact run in its
             # signatures. Another successful run at the commit is not it.
-            release = verify_published_release(gh, revision, stage)
+            release = verify_published_release(gh, revision, stage, tag)
             if recorded is not None and release["signing_run"] != recorded["release"]["signing_run"]:
-                raise CheckError("The signatures of compiler-" + revision + " name another signed artifact run"
+                raise CheckError("The signatures of " + installer.release_tag(revision, tag) + " name another signed artifact run"
                                  " than the qualification record")
             signer = release["signing_run"]
             artifact = select_run(runs, ARTIFACT_WORKFLOW, CHECKS_BRANCHES,
@@ -329,7 +341,7 @@ def qualify(revision, output, gh, verify_release=False):
                                       artifact["id"], require_current=not verify_release,
                                       removable=removable)
         if not verify_release:
-            refs = tag_ref(gh, revision, stage)
+            refs = tag_ref(gh, revision, stage, tag)
             if refs:
                 raise CheckError("The compiler tag already exists; never replace a release")
         result = {
@@ -367,7 +379,7 @@ VERIFIED_RELEASE = "verified-release.json"
 RECORD_LIMIT = 1 << 20
 
 
-def qualification_record(folder, revision):
+def qualification_record(folder, revision, tag=None):
     """Read the qualification record that an earlier run for the commit wrote into the result folder."""
     path = folder / QUALIFICATION_RECORD
     if path.is_symlink() or not path.is_file():
@@ -396,7 +408,7 @@ def qualification_record(folder, revision):
     signing = release.get("signing_run")
     verified = release.get("verified")
     artifact = verified.get("artifact") if isinstance(verified, dict) else None
-    if (release.get("tag_name") != "compiler-" + revision or not isinstance(assets, dict)
+    if (release.get("tag_name") != installer.release_tag(revision, tag) or not isinstance(assets, dict)
             or sorted(assets) != sorted(installer.ASSETS)
             or not all(isinstance(d, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in assets.values())
             or not isinstance(signing, dict) or sorted(signing) != ["attempt", "id"]
@@ -409,10 +421,10 @@ def qualification_record(folder, revision):
             "sha256": "sha256:" + hashlib.sha256(data).hexdigest()}
 
 
-def verify_against_record(gh, revision, stage, recorded):
+def verify_against_record(gh, revision, stage, recorded, release_tag=None):
     """Check the tag, each asset digest and the notes of the published release against its qualification record."""
     tag = recorded["release"]["tag_name"]
-    refs = tag_ref(gh, revision, stage)
+    refs = tag_ref(gh, revision, stage, release_tag)
     target = refs[0].get("object") if len(refs) == 1 and isinstance(refs[0], dict) else None
     if (not isinstance(target, dict) or target.get("type") != "commit"
             or target.get("sha") != revision):
@@ -420,7 +432,7 @@ def verify_against_record(gh, revision, stage, recorded):
                          + ", the commit of the qualification record")
     raw = api(gh, "repos/" + REPOSITORY + "/releases/tags/" + tag, stage)
     record = json.loads(raw, object_pairs_hook=verification.unique_object)
-    published = installer.release_assets(record, revision)
+    published = installer.release_assets(record, revision, release_tag)
     for name in sorted(installer.ASSETS):
         if published[name]["digest"] != recorded["release"]["assets"][name]:
             raise CheckError("The asset " + name + " of " + tag + " has the digest " + published[name]["digest"]
@@ -436,8 +448,8 @@ def verify_against_record(gh, revision, stage, recorded):
                          + str(recorded["release"]["signing_run"]["id"]) + " of the qualification record")
 
 
-def verify_published_release(gh, revision, stage):
-    refs = tag_ref(gh, revision, stage)
+def verify_published_release(gh, revision, stage, tag=None):
+    refs = tag_ref(gh, revision, stage, tag)
     if len(refs) != 1:
         raise CheckError("The compiler release tag must exist exactly once")
     target = refs[0].get("object") if isinstance(refs[0], dict) else None
@@ -446,10 +458,10 @@ def verify_published_release(gh, revision, stage):
         raise CheckError("The compiler tag does not point at the source commit")
     # Download and authenticate the published release exactly as a consumer does.
     package = stage / "release-verification"
-    verified = installer.install(revision, package, gh)
-    raw = api(gh, "repos/" + REPOSITORY + "/releases/tags/compiler-" + revision, stage)
+    verified = installer.install(revision, package, gh, tag=tag)
+    raw = api(gh, "repos/" + REPOSITORY + "/releases/tags/" + installer.release_tag(revision, tag), stage)
     record = json.loads(raw, object_pairs_hook=verification.unique_object)
-    assets = installer.release_assets(record, revision)
+    assets = installer.release_assets(record, revision, tag)
     binary_digest = "sha256:" + verified["artifact"]["sha256"]
     build_digest = "sha256:" + verified["build_record_sha256"]
     if assets[BINARY]["digest"] != binary_digest:
@@ -497,6 +509,7 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gh", type=Path, required=True)
+    parser.add_argument("--tag", help="the release tag, vX.Y.Z (default: compiler-<revision>)")
     parser.add_argument("--verify-release", action="store_true",
                         help="Verify an already published release instead of a candidate; with an existing"
                         " result folder, verify it against the qualification record in that folder")
@@ -507,7 +520,7 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     os.umask(0o077)
     print(json.dumps(qualify(args.revision, args.output, args.gh,
-                             verify_release=args.verify_release), indent=2))
+                             verify_release=args.verify_release, tag=args.tag), indent=2))
 
 
 if __name__ == "__main__":

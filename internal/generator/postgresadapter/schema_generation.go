@@ -126,6 +126,9 @@ func markerDefinitions(ctx gen.Context) (definition, before string, err error) {
 	for _, table := range models {
 		shape.WriteString(createTableSQL(table))
 	}
-	sum := sha256.Sum256([]byte(shape.String()))
+	// The collation of the key of an index is no fact of the stored shape: the shape is written with the keys in the
+	// default collation (DefaultCollationBody), so the C collation of the unique indexes (ST-SUP-RC01-OC57) keeps the
+	// digest that a release before wrote, and its marker check takes a database of that release.
+	sum := sha256.Sum256([]byte(DefaultCollationBody(shape.String())))
 	return hex.EncodeToString(sum[:]), hex.EncodeToString(legacy[:]), nil
 }

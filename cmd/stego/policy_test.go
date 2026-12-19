@@ -73,23 +73,18 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// checkedFillSources gives the in-process fill checks of this test binary (internal/fill moduleSources) the download
-// folder of the checked module cache of localtest as their only module proxy (fill.UseTestModuleSources), in place of
-// proxy.golang.org: the go commands of stego get localtest.GoEnv, but a fill check that a test runs in this process
-// does not (follow-up of the security review sec-23-33 of #28). localtest.GoEnv fills the cache once, as MainModules
-// does. When the cache cannot be made, GoEnv gives no proxy and MainModules runs no test.
+// checkedFillSources gives the in-process fill checks of this test binary (internal/fill moduleSources) the test module
+// sources of localtest (localtest.TestModuleSources, fill.UseTestModuleSources): the download folder of its checked
+// module cache as their only module proxy, in place of proxy.golang.org, and its checked go.sum lines in place of
+// sum.golang.org, so no fill check reaches the network: the go commands of stego get localtest.GoEnv, but a fill check
+// that a test runs in this process does not (follow-up of the security review sec-23-33 of #28; ST-STD-LOCAL-R03-T34).
+// localtest fills the cache once, as MainModules does. When the cache cannot be made, MainModules runs no test.
 func checkedFillSources() (restore func()) {
-	proxy := ""
-	for _, entry := range localtest.GoEnv() {
-		if value, ok := strings.CutPrefix(entry, "GOPROXY="); ok {
-			proxy = value
-		}
-	}
-	folder, ok := strings.CutSuffix(proxy, ",off")
-	if !ok {
+	proxy, sums, err := localtest.TestModuleSources()
+	if err != nil {
 		return func() {}
 	}
-	restore, err := fill.UseTestModuleSources(folder)
+	restore, err = fill.UseTestModuleSources(proxy, sums)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -109,8 +104,15 @@ func TestFillChecksTakeTheCheckedCache(t *testing.T) {
 		if !strings.HasPrefix(proxy, "file://") || !strings.HasSuffix(proxy, ",off") {
 			t.Fatalf("localtest gives the module proxy %q, want the file URL of its checked module cache and off", proxy)
 		}
+		sourceProxy, sums, err := localtest.TestModuleSources()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sourceProxy != strings.TrimSuffix(proxy, ",off") {
+			t.Fatalf("the test module sources give the proxy %q, want the checked module cache of GoEnv %q", sourceProxy, proxy)
+		}
 		// TestMain holds the test module sources of internal/fill, so a second hold is refused.
-		restore, err := fill.UseTestModuleSources(strings.TrimSuffix(proxy, ",off"))
+		restore, err := fill.UseTestModuleSources(sourceProxy, sums)
 		if err == nil {
 			restore()
 			t.Fatal("the test module sources of internal/fill are free: the fill checks of this binary take proxy.golang.org")
@@ -179,7 +181,9 @@ func stegoBinary(t *testing.T) string {
 		git(t, snapshot, "add", "-A")
 		git(t, snapshot, "commit", "-q", "-m", "snapshot")
 		stegoPath = filepath.Join(fixtureRoot, "bin", "stego")
-		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-o", stegoPath, "./cmd/stego")
+		// The test build of the module sources (stegotestmodules): its fill checks take the checked module cache of
+		// localtest and its checked go.sum lines from localtest.GoEnv, and reach no network (ST-STD-LOCAL-R03-T34).
+		build := exec.Command(pinnedGo(t), "build", "-mod=readonly", "-trimpath", "-tags", "stegotestmodules", "-o", stegoPath, "./cmd/stego")
 		build.Dir = snapshot
 		build.Env = localtest.GoEnv()
 		if output, err := build.CombinedOutput(); err != nil {
@@ -252,13 +256,17 @@ func builtApplication(t *testing.T) applicationFixture {
 		goTool := pinnedGo(t)
 		cache := filepath.Join(root, "cache")
 		servers := proxytest.Start(t, goTool, checkedModules(t), tinyModule+"@"+tinyVersion)
+		// The stand-ins are global to the process: the fixture holds them as each parallel test does (standInMu).
+		standInMu.Lock()
 		restore, err := appbuild.UseTestModuleSources(servers.ProxyURL, servers.SumDBKey, servers.SumDBURL)
 		if err != nil {
+			standInMu.Unlock()
 			return "", err
 		}
 		record, err := appbuild.Download(context.Background(), appbuild.DownloadOptions{Source: source, Revision: revision, Module: ".",
 			Target: "out/internal/api/tiny", Go: goTool, Output: cache})
 		restore()
+		standInMu.Unlock()
 		if err != nil {
 			if strings.Contains(err.Error(), "is not the pinned official release") {
 				return "the Go SDK of this run is not the pinned one; set STEGO_TEST_PINNED_GO: " + err.Error(), nil

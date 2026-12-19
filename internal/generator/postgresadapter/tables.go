@@ -777,10 +777,64 @@ func foreignSQL(fk foreignModel) string {
 	return "FOREIGN KEY (" + strings.Join(quoted(fk.from), ", ") + ") REFERENCES public." + sqlIdentifier(fk.table) + " (" + strings.Join(quoted(fk.to), ", ") + ")"
 }
 
-// searchIndexSQL and uniqueIndexSQL give the statements of a search index and of a unique index of a table.
+// searchIndexSQL and uniqueIndexSQL give the statements of a search index and of a unique index of a table. A search
+// index orders text in code-point order (decision of the Product owner, 2026-12-17): the tenant column and a text or
+// character varying column are keys of the C collation (searchKeys), so a comparison of two long strings costs no
+// collation of the locale of the database. The statement names the collation with its schema, pg_catalog."C", as
+// lowerColumnSQL does, so no collation of another schema on the search path of the migration takes its place
+// (security review sec-73, I1). The releases before gave no
+// COLLATE in a CREATE INDEX statement, so the statement of a release before is this one with each COLLATE removed.
 func searchIndexSQL(table tableModel, column string) string {
+	keys, collated := searchKeys(table, column)
+	parts := quoted(keys)
+	for i := range parts {
+		if collated[i] {
+			parts[i] += ` COLLATE pg_catalog."C"`
+		}
+	}
 	return fmt.Sprintf("CREATE INDEX %s ON public.%s (%s);\n", sqlIdentifier(searchName(table.name, column)),
-		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), column)), ", "))
+		sqlIdentifier(table.name), strings.Join(parts, ", "))
+}
+
+// searchKeys gives the key columns of the search index of a column, the tenant column of an owned table and then the
+// column, and for each whether the index orders it in the C collation: the tenant column and a column of the type
+// text or character varying. A uuid, a number or a boolean has no collation.
+func searchKeys(table tableModel, column string) ([]string, []bool) {
+	keys := append(append([]string{}, table.lead...), column)
+	collated := make([]bool, len(keys))
+	for i, key := range keys {
+		c, ok := findColumn(table, key)
+		collated[i] = ok && collatable(c.typ)
+	}
+	return keys, collated
+}
+
+// collatable tells whether a column of the type typ takes a collation in a search index: text and character
+// varying.
+func collatable(typ string) bool {
+	return typ == "text" || strings.HasPrefix(typ, "character varying")
+}
+
+// CodePointSearch gives what the query runtime reads of the search indexes of the table of entity (query.Spec
+// CodePoint and Collated): codePoint tells that the table has search indexes, each led by the tenant column of the C
+// collation, and collated are the columns of the search of the type text or character varying, in the entity's
+// order, which the indexes order in the C collation (searchIndexSQL). key is the tenant column of a pooled service,
+// or "" for none; a table with no tenant column has no codePoint.
+func CodePointSearch(entity types.Entity, collections []types.Collection, key string) (codePoint bool, collated []string) {
+	columns := searchColumns(entity, collections)
+	if len(columns) == 0 {
+		return false, nil
+	}
+	byColumn := map[string]types.Field{}
+	for _, f := range entity.Fields {
+		byColumn[f.ColumnName()] = f
+	}
+	for _, column := range columns {
+		if typ, err := columnType(byColumn[column]); err == nil && collatable(typ) {
+			collated = append(collated, column)
+		}
+	}
+	return key != "" && ownedEntity(entity), collated
 }
 
 // lowerColumnSQL gives the statement that adds the lower-case copy of a column (ST-SUP-RC01-OC55; decision on the
@@ -824,20 +878,62 @@ func prefixIndexDefinition(table tableModel, column string) string {
 
 func uniqueIndexSQL(table tableModel, columns []string) string {
 	return fmt.Sprintf("CREATE UNIQUE INDEX %s ON public.%s (%s);\n", sqlIdentifier(uniqueName(table.name, columns)),
-		sqlIdentifier(table.name), strings.Join(quoted(append(append([]string{}, table.lead...), columns...)), ", "))
+		sqlIdentifier(table.name), uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), false))
+}
+
+// textColumn tells whether the column of the table holds text, of the type text or character varying, whose key in a
+// unique index takes the C collation.
+func textColumn(table tableModel, name string) bool {
+	c, ok := findColumn(table, name)
+	return ok && (c.typ == "text" || strings.HasPrefix(c.typ, "character varying"))
+}
+
+// uniqueKeySQL gives the key of a unique index of the table over columns: each column quoted, as the migration writes
+// it (deparsed false), or as pg_get_indexdef writes it (deparsed true), and each text column with the C collation.
+// Under a glibc locale a compare of two long text values of the default collation costs time that grows with the
+// square of their length, and an insert compares the new key with a key on each level of the index, so a client
+// could stall the writes of the table with long values; the C collation compares bytes, in code-point order (decision
+// of John, 2026-12-17). It is deterministic, as the default collation is, so the index refuses the same duplicates.
+func uniqueKeySQL(table tableModel, columns []string, deparsed bool) string {
+	out := make([]string, len(columns))
+	for i, column := range columns {
+		if deparsed {
+			out[i] = deparsedName(column)
+		} else {
+			out[i] = sqlIdentifier(column)
+		}
+		// The statement names the collation with its schema, as searchIndexSQL does, so no collation of another schema
+		// on the search path of the migration takes its place (security review sec-73, I1); pg_get_indexdef names a
+		// collation of pg_catalog with no schema.
+		if textColumn(table, column) && deparsed {
+			out[i] += ` COLLATE "C"`
+		} else if textColumn(table, column) {
+			out[i] += ` COLLATE pg_catalog."C"`
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // searchIndexDefinition and uniqueIndexDefinition give the definitions of a search index and of a unique index of a
 // table as pg_get_indexdef writes them, which the migration of a step that builds the index checks before its ledger
 // row (ST-SUP-RC01-OC38).
 func searchIndexDefinition(table tableModel, column string) string {
+	keys, collated := searchKeys(table, column)
+	parts := make([]string, len(keys))
+	for i, key := range keys {
+		parts[i] = deparsedName(key)
+		if collated[i] {
+			// pg_get_indexdef names a collation of pg_catalog with no schema.
+			parts[i] += ` COLLATE "C"`
+		}
+	}
 	return "CREATE INDEX " + deparsedName(searchName(table.name, column)) + " ON public." + deparsedName(table.name) +
-		" USING btree (" + deparsedList(append(append([]string{}, table.lead...), column)) + ")"
+		" USING btree (" + strings.Join(parts, ", ") + ")"
 }
 
 func uniqueIndexDefinition(table tableModel, columns []string) string {
 	return "CREATE UNIQUE INDEX " + deparsedName(uniqueName(table.name, columns)) + " ON public." + deparsedName(table.name) +
-		" USING btree (" + deparsedList(append(append([]string{}, table.lead...), columns...)) + ")"
+		" USING btree (" + uniqueKeySQL(table, append(append([]string{}, table.lead...), columns...), true) + ")"
 }
 
 // createTableSQL gives the CREATE TABLE of one table and its indexes: the text of the table in 001_initial, and in
@@ -1033,7 +1129,15 @@ func generateRuntimeData(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	migrateFile, err := generateMigrate(ctx.OutputNamespace, rowSecurity, steps, checkpoints)
+	initial, err := tablesSQL(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	collation, err := collationIndexes(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	migrateFile, err := generateMigrate(ctx.OutputNamespace, rowSecurity, steps, checkpoints, initial, collation)
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating migrate: %w", err)
 	}

@@ -10,8 +10,14 @@ name: sdlc nightly
 #   since_sha set to the cutover commit;
 # - on drift: the full run failed although main's tree has a signed pass.
 # Main's tree with no signed pass is a warning in the comparison (Cockpit's contract update 4); the first-parent
-# check fails for it. Conveyor sees the failed run in its GitHub feed and tells John; this workflow uses no secret
-# and posts nothing. End-to-end suites keep their own workflows.
+# check fails for it. Conveyor sees the failed run in its GitHub feed and tells John; this workflow uses no secret.
+# End-to-end suites keep their own workflows.
+#
+# The race-stego job runs go test -race over ./cmd/stego/... once a night on main, with the setup of sdlc.yaml. The
+# cmd/stego checks of sdlc.yaml and the cmd/stego parts of proof-run.yml run without -race (John, 16 Dec 2026): races
+# on the CLI's own code move from per-change to nightly. Every other package keeps -race per change. When the run
+# fails, the job opens an issue labelled race and nightly, assigned to latheasaurus, or comments on the open one with
+# both labels, with the workflow's own token (issues: write in that job only); nothing else posts.
 
 on:
   workflow_dispatch:
@@ -167,3 +173,80 @@ jobs:
           /usr/bin/python3 -I scripts/sdlc-signed-pass.py verdict --report "$RUNNER_TEMP/signed.json"
           /usr/bin/python3 -I scripts/sdlc-nightly.py compare --settings sdlc.yaml --exclude work-item-ids --results "$RUNNER_TEMP/results" \
             --signed "$RUNNER_TEMP/signed.json" --commit "$COMMIT" --summary "$GITHUB_STEP_SUMMARY"
+
+  # go test -race over cmd/stego, the race run that the per-change cmd/stego checks no longer do. The setup is
+  # sdlc.yaml's, as for each check above; the environment is that of sdlc.yaml's go test checks (&go-test), with the
+  # PostgreSQL service and the runner's docker. A failed run opens an issue (labels race and nightly, assignee
+  # latheasaurus), or comments on the open issue that has both labels, so a race found at night is not lost.
+  race-stego:
+    name: race-stego
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: write
+    services:
+      postgres:
+        image: postgres@sha256:d3e1620b530c944afa6e887d22eb899824da68e19c52024bf98f5220c88a65b2 # 18.6-alpine
+        env:
+          POSTGRES_PASSWORD: stego_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: stego
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: stego
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.18.1'
+      - name: Run the setup of sdlc.yaml
+        timeout-minutes: 30
+        run: |
+          /usr/bin/python3 -I -c 'import sys, yaml; sys.stdout.write(yaml.safe_load(open("sdlc.yaml", encoding="utf-8"))["setup"])' > "$RUNNER_TEMP/setup.sh"
+          bash -euo pipefail "$RUNNER_TEMP/setup.sh"
+      - name: Run the cmd/stego tests with -race
+        timeout-minutes: 120
+        env:
+          GOWORK: 'off'
+          STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1'
+          STEGO_REQUIRE_POSTGRES: '1'
+          STEGO_REQUIRE_NODE: '1'
+          STEGO_REQUIRE_LATHE: '1'
+          STEGO_REQUIRE_PINNED_GO: '1'
+          STEGO_TEST_POSTGRES_DSN: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+        run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" go test -race -count=1 -mod=readonly -timeout=110m ./cmd/stego/...
+      - name: Open or update the race issue
+        if: failure()
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          body="The nightly go test -race of ./cmd/stego/... failed on main at $COMMIT: $RUN_URL"
+          gh label create race --color B60205 --description "A data race the race detector found" 2>/dev/null || true
+          gh label create nightly --color 5319E7 --description "Found by a nightly run" 2>/dev/null || true
+          open=$(gh issue list --state open --label race --label nightly --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "Nightly race run of cmd/stego failed" --body "$body" --label race --label nightly --assignee latheasaurus
+          fi

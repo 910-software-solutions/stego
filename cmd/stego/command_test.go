@@ -168,6 +168,7 @@ func TestOperationRoutes(t *testing.T) {
 }
 
 func TestWorkerFillFromProject(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DECL-INV68-T Checking reads the slot of a worker's fill from the project", func(t *testing.T) {
 		// A declared worker selects the worker component, which needs an experimental acceptance while it is not ga
 		// (ST-SUP-Q131).

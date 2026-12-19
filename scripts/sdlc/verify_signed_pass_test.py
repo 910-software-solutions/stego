@@ -139,6 +139,26 @@ class Verify(unittest.TestCase):
         st = statement(checks=[{"id": "typecheck", "result": "pass"}], skipped=[{"id": "go-test", "reason": "x"}, {"id": "design", "reason": "x"}])
         self.refused("missing checks: go-test", [envelope(st)])
 
+    def test_runs_in_batch_check_may_be_skipped(self):
+        # Request 01a26345: a runs_in: batch check runs only in batch-test; a pass that skips it covers it,
+        # listed apart (Conveyor's Job) or inline (the gateway's checker). An anywhere check still can't be.
+        batch = SETTINGS.replace(b"    needs: [postgres]\n", b"    needs: [postgres]\n    runs_in: batch\n    runs_in_reason: no pgvector Postgres here\n")
+        self.assertNotEqual(batch, SETTINGS)
+        digest = "sha256:" + hashlib.sha256(batch).hexdigest()
+        apart = statement(settings_digest=digest, checks=[{"id": "typecheck", "result": "pass"}],
+                          skipped=[{"id": "go-test", "reason": "runs in batch-test: x"}, {"id": "design", "reason": "x"}])
+        inline = statement(settings_digest=digest, skipped=[], checks=[
+            {"id": "typecheck", "result": "pass"}, {"id": "go-test", "result": "skipped", "reason": "runs in batch-test: x"},
+            {"id": "design", "result": "skipped", "reason": "x"}])
+        for st in (apart, inline):
+            ok, why = run([envelope(st)], settings=batch)
+            self.assertTrue(ok, why)
+        no_type = statement(settings_digest=digest, checks=[], skipped=[{"id": "typecheck", "reason": "x"},
+                                                                       {"id": "go-test", "reason": "x"}, {"id": "design", "reason": "x"}])
+        self.refused("missing checks: typecheck", [envelope(no_type)], settings=batch)
+        with self.assertRaises(v.Refused):
+            v.settings(batch.replace(b"runs_in: batch", b"runs_in: cluster").decode())
+
     def test_tampered_payload(self):
         e = envelope(statement())
         e["envelope"]["payload"] = base64.b64encode(json.dumps(statement(agent="someone-else")).encode()).decode()
@@ -174,14 +194,16 @@ class Verify(unittest.TestCase):
         self.refused("not in Cockpit's signer list", [envelope(statement())], cockpit={"signers": []})
 
     def test_a2_empty_pins_refuse_everything(self):
-        for doc in ({"keys": {}}, repo_pins()):
+        for doc in ({"keys": {}}, {"comment": "x", "keys": {}}):
             with self.assertRaises(v.Refused) as e:
                 run([envelope(statement())], pinned_keys=doc)
             self.assertIn("no signer keys are pinned yet", str(e.exception))
 
     def test_repo_pinned_file_is_empty_for_now(self):
         # Change this test in the same reviewed change that pins the real keys.
-        self.assertEqual(repo_pins()["keys"], {})
+        self.assertEqual(sorted(repo_pins()["keys"]), ["openbao:transit/sdlc-agent-runner-aws:v1", "openbao:transit/sdlc-agent-runner-mac:v1",
+                                                       "openbao:transit/sdlc-conveyor-batch-aws:v1", "openbao:transit/sdlc-conveyor-batch:v1",
+                                                       "openbao:transit/sdlc-gateway:v1"])
 
     def test_key_window(self):
         p = pins()
@@ -259,11 +281,11 @@ class Verify(unittest.TestCase):
                          settings_digest=digest, base="a" * 40, commits=["b" * 40, head])
         ok, lines = run([envelope(good, BATCH, CB)], settings=cluster, pushed=head)
         self.assertTrue(ok, lines)
-        text = f"a push to a batch branch needs a batch pass whose last listed commit is {head}"
+        text = f"a push to a batch branch needs a batch pass whose last listed commit is {head}, or a full item pass"
         # Same tree, but the pass names another head: a stale or another batch's pass.
         self.refused(text, [envelope(dict(good, commits=[head, "b" * 40]), BATCH, CB)], settings=cluster, pushed=head)
         self.refused(text, [envelope(dict(good, commits=["b" * 40]), BATCH, CB)], settings=cluster, pushed=head)
-        # An item pass on the same tree never counts for a batch push.
+        # A conveyor-batch item pass on the same tree never counts for a batch push.
         item = statement(scope="item", checks_run_in="cluster", signer="conveyor-batch", settings_digest=digest)
         self.refused(text, [envelope(item, BATCH, CB)], settings=cluster, pushed=head)
         ok, _ = run([envelope(item, BATCH, CB)], settings=cluster)
@@ -274,6 +296,32 @@ class Verify(unittest.TestCase):
         # A good pass among bad ones still counts.
         ok, _ = run([envelope(dict(good, commits=["b" * 40]), BATCH, CB), envelope(good, BATCH, CB)], settings=cluster, pushed=head)
         self.assertTrue(ok)
+
+    def test_batch_push_takes_a_full_one_item_gateway_pass(self):
+        # A one-item batch current with main has the item's own tree: the gateway's full item pass for it counts.
+        head = "9" * 40
+        text = f"a push to a batch branch needs a batch pass whose last listed commit is {head}, or a full item pass"
+        full = statement(checks=[{"id": "typecheck", "result": "pass"}, {"id": "go-test", "result": "pass"},
+                                 {"id": "design", "result": "pass"}], skipped=[])
+        ok, lines = run([envelope(full)], pushed=head)
+        self.assertTrue(ok, lines)
+        # An optional check skipped (a missing need): not full, so the batch Job runs.
+        self.refused(text, [envelope(statement())], pushed=head)
+        # Two work items: that combined tree was never checked as such.
+        st = dict(full)
+        st["work_items"] = st["work_items"] + ["01a23f4b-a5c6-7bcc-96b3-000000000002"]
+        self.refused(text, [envelope(st)], pushed=head)
+        # A pass that skipped a runs_in: batch check (inline, as the gateway's checker writes it).
+        skip = dict(full)
+        skip["checks"] = [dict(c) for c in full["checks"]] + [{"id": "e2e", "result": "skipped", "reason": "runs in batch-test: x",
+                                                                "duration_ms": 0, "tests": 0}]
+        batch_only = SETTINGS.replace(b"    optional: true\n", b"    optional: true\n  - id: e2e\n    run: x\n    runs_in: batch\n"
+                                                             b"    runs_in_reason: x\n")
+        digest = "sha256:" + hashlib.sha256(batch_only).hexdigest()
+        skip["settings_digest"] = digest
+        ok, lines = run([envelope(skip)], settings=batch_only)  # outside a batch push it is a fine item pass
+        self.assertTrue(ok, lines)
+        self.refused(text, [envelope(skip)], settings=batch_only, pushed=head)
 
     def test_a3_statement_and_settings_must_agree(self):
         self.refused("needs 'workspace'", [envelope(statement(checks_run_in="cluster"))])
@@ -326,6 +374,20 @@ def pin_tracker(env):
     return mock.patch.object(v, "COCKPIT_SHA256", hashlib.sha256(env["SDLC_COCKPIT"].encode()).hexdigest())
 
 
+class Clock:
+    """A stand-in for time.monotonic and time.sleep: sleeping moves it on, and each sleep is kept."""
+
+    def __init__(self):
+        self.t, self.slept = 1000.0, []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
 class Main(unittest.TestCase):
     """main() against a local stand-in for GitHub's API, the OIDC endpoint and Cockpit."""
 
@@ -336,6 +398,7 @@ class Main(unittest.TestCase):
             def do_GET(self):
                 seen.append((self.path, self.headers.get("Authorization")))
                 body = next((b for prefix, b in routes.items() if self.path.startswith(prefix)), None)
+                body = body(self.path) if callable(body) else body
                 self.send_response(200 if body is not None else 404)
                 self.end_headers()
                 self.wfile.write(body or b"")
@@ -355,15 +418,16 @@ class Main(unittest.TestCase):
         self.addCleanup(os.unlink, path)
         return path
 
-    def run_main(self, routes, pinned_keys, **more):
+    def run_main(self, routes, pinned_keys, clock=None, **more):
         base, seen = self.serve(routes)
+        clock = clock or Clock()
         env = {"SDLC_PINNED_SIGNERS_FILE": self.pins_file(pinned_keys), **more,
                "SDLC_REPO": REPO, "SDLC_SHA": "9" * 40, "SDLC_COCKPIT": base + "/cockpit", "GITHUB_API_URL": base + "/gh",
                "GITHUB_TOKEN": "gh-token", "SDLC_TEST_ALLOW_HTTP": "1",
                "ACTIONS_ID_TOKEN_REQUEST_URL": base + "/oidc?v=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token"}
         out = io.StringIO()
         with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), pin_tracker(env):
-            code = v.main()
+            code = v.main(sleep=clock.sleep, clock=clock.now)
         return code, out.getvalue(), seen
 
     def routes(self, atts):
@@ -404,6 +468,157 @@ class Main(unittest.TestCase):
             with self.subTest(ref), self.assertRaises(v.Refused):
                 self.run_main(routes, pins(), SDLC_PUSH_REF=ref)
 
+    def batch_routes(self, passes, fails=(), between=None):
+        """Routes for a batch push: passes/fails are lists of attestations, or a list of lists answered in turn
+        (the last answer repeats). between: an HTTP status a look answers with instead, by look number."""
+        cluster = SETTINGS.replace(b"checks_run_in: workspace", b"checks_run_in: cluster")
+        routes = self.routes([])
+        routes[f"/gh/repos/{REPO}/contents/sdlc.yaml?ref={'9' * 40}"] = cluster
+        looks = {"pass": 0, "fail": 0}
+
+        def answer(path):
+            outcome = "fail" if "outcome=fail" in path else "pass"
+            looks[outcome] += 1
+            turns = passes if outcome == "pass" else fails
+            if turns and isinstance(turns[0], list):
+                turns = turns[min(looks[outcome], len(turns)) - 1]
+            return json.dumps({"attestations": list(turns)}).encode()
+        routes["/cockpit/v1/sdlc/attestations?"] = answer
+        self.looks = looks
+        return routes
+
+    def batch_statement(self, **more):
+        cluster = SETTINGS.replace(b"checks_run_in: workspace", b"checks_run_in: cluster")
+        return statement(**dict(dict(scope="batch", batch="cockpit-2026-12-12-01", checks_run_in="cluster",
+                                     signer="conveyor-batch", settings_digest="sha256:" + hashlib.sha256(cluster).hexdigest(),
+                                     base="a" * 40, commits=["b" * 40, "9" * 40]), **more))
+
+    def batch_fail(self, **more):
+        return self.batch_statement(**dict(dict(outcome="fail", checks=[{"id": "typecheck", "result": "pass"},
+                                                                        {"id": "go-test", "result": "fail"}]), **more))
+
+    BATCH_PUSH = {"SDLC_PUSH_REF": "refs/heads/conveyor/batch-12"}
+
+    def test_a_batch_push_waits_for_the_jobs_pass(self):
+        # Conveyor publishes the branch at combine: the pass comes later, and the check waits for it.
+        good = envelope(self.batch_statement(), BATCH, CB)
+        clock = Clock()
+        code, out, seen = self.run_main(self.batch_routes([[], [], [], [good]]), pins(), clock=clock, **self.BATCH_PUSH)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Signed pass", out)
+        self.assertEqual(clock.slept, [15, 30, 60])  # backoff, doubling
+        self.assertEqual(self.looks, {"pass": 4, "fail": 3})
+        self.assertEqual(out.count("No signed pass yet for batch head " + "9" * 40), 3)
+        # A fresh OIDC token for every look, never Cockpit's or GitHub's token on another host.
+        self.assertEqual(sum(1 for p, _ in seen if p.startswith("/oidc")), 7)
+        self.assertNotIn("::error::", out)
+
+    def test_a_batch_push_fails_when_the_job_signs_a_fail(self):
+        fail = envelope(self.batch_fail(), BATCH, CB)
+        clock = Clock()
+        code, out, _ = self.run_main(self.batch_routes([], [[], [fail]]), pins(), clock=clock, **self.BATCH_PUSH)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(clock.slept, [15])  # no waiting on once the Job has said fail
+        self.assertIn("::error::The batch Job recorded a failure: " + CB + " signed a fail for batch cockpit-2026-12-12-01, "
+                      "head " + "9" * 40 + f", tree {TREE}: go-test failed.", out)
+
+    def test_a_pass_wins_over_a_fail(self):
+        # Seen in the same look (a Job rerun on the same head that passed): the pass counts.
+        good, fail = envelope(self.batch_statement(), BATCH, CB), envelope(self.batch_fail(), BATCH, CB)
+        code, out, _ = self.run_main(self.batch_routes([good], [fail]), pins(), **self.BATCH_PUSH)
+        self.assertEqual(code, 0, out)
+
+    def test_only_a_proven_fail_for_this_head_ends_the_wait(self):
+        # Cockpit's word alone never ends the wait: each of these only keeps it waiting, to the end.
+        cases = {
+            "another head": envelope(self.batch_fail(commits=["9" * 40, "b" * 40]), BATCH, CB),
+            "an item fail": envelope(self.batch_fail(scope="item", base=None, commits=None, batch=None), BATCH, CB),
+            "the gateway's key": envelope(self.batch_fail(), GATEWAY, GW),
+            "an unpinned key": envelope(self.batch_fail(), OTHER, CB),
+            "another tree": envelope(self.batch_fail(tree="c" * 40), BATCH, CB),
+            "another repo": envelope(self.batch_fail(repo="910-software-solutions/jig"), BATCH, CB),
+            "a pass in the fail list": envelope(self.batch_statement(commits=["b" * 40, "8" * 40]), BATCH, CB),
+            "before the key": envelope(self.batch_fail(finished_at="2026-12-01T00:00:00Z"), BATCH, CB),
+            "unreadable": {"envelope": {"payloadType": v.PAYLOAD_TYPE, "payload": "!!", "signatures": []}},
+        }
+        for name, fail in cases.items():
+            with self.subTest(name):
+                clock = Clock()
+                code, out, _ = self.run_main(self.batch_routes([], [fail]), pins(), clock=clock, **self.BATCH_PUSH)
+                self.assertEqual(code, 1, out)
+                self.assertNotIn("recorded a failure:", out)
+                self.assertEqual(sum(clock.slept), v.WAIT_SECONDS)
+                self.assertIn(f"::error::No signed pass for batch head {'9' * 40} (tree {TREE}) after waiting 60 min, "
+                              "and the batch Job recorded no failure for it.", out)
+
+    def test_the_wait_is_bounded(self):
+        clock = Clock()
+        stale = envelope(self.batch_statement(commits=["9" * 40, "b" * 40]), BATCH, CB)  # another batch's pass
+        code, out, _ = self.run_main(self.batch_routes([stale]), pins(), clock=clock, **self.BATCH_PUSH)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(v.WAIT_SECONDS, 3600)  # the Job's worst case
+        self.assertEqual(sum(clock.slept), 3600)
+        self.assertEqual(max(clock.slept), v.MOST_BETWEEN)
+        self.assertEqual(clock.slept[:6], [15, 30, 60, 120, 240, 300])
+        self.assertLess(len(clock.slept), 20)
+        self.assertIn("::notice::Not counted: a push to a batch branch needs a batch pass whose last listed commit is", out)
+
+    def test_a_pull_request_looks_once(self):
+        # Every trigger but a batch push: the pass must already be there. No wait, no fail lookup.
+        clock = Clock()
+        code, out, seen = self.run_main(self.routes([]), pins(), clock=clock)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(clock.slept, [])
+        self.assertFalse(any("outcome=fail" in p for p, _ in seen))
+        self.assertIn(f"::error::No valid signed pass for tree {TREE}.", out)
+        self.assertNotIn("No signed pass yet", out)
+
+    def test_a_passing_outage_keeps_a_batch_push_waiting(self):
+        good = envelope(self.batch_statement(), BATCH, CB)
+        routes = self.batch_routes([good])
+        down = {"n": 0}
+        real = routes["/cockpit/v1/sdlc/signers"]
+
+        class Down(Exception):
+            pass
+
+        def signers(path):
+            down["n"] += 1
+            if down["n"] <= 2:
+                raise Down()  # the stub drops the connection with no answer
+            return real
+        routes["/cockpit/v1/sdlc/signers"] = signers
+        clock = Clock()
+        code, out, _ = self.run_main(routes, pins(), clock=clock, **self.BATCH_PUSH)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(clock.slept, [15, 30])
+        self.assertIn("the last look failed (", out)
+
+    def test_an_outage_to_the_end_fails_closed(self):
+        routes = self.batch_routes([])
+        for status, waits in ((503, True), (429, True), (404, False), (401, False)):
+            with self.subTest(status):
+                with mock.patch.object(v, "fetch", side_effect=self.fetch_failing_cockpit(status)):
+                    clock = Clock()
+                    if waits:
+                        code, out, _ = self.run_main(routes, pins(), clock=clock, **self.BATCH_PUSH)
+                        self.assertEqual(code, 1, out)
+                        self.assertEqual(sum(clock.slept), v.WAIT_SECONDS)
+                        self.assertIn("after waiting 60 min; the last look could not verify (HTTPError).", out)
+                    else:
+                        with self.assertRaises(urllib.error.HTTPError):
+                            self.run_main(routes, pins(), clock=clock, **self.BATCH_PUSH)
+                        self.assertEqual(clock.slept, [])
+
+    def fetch_failing_cockpit(self, status):
+        real = v.fetch
+
+        def fetch(url, headers=None, timeout=20):
+            if "/cockpit/v1/" in url:
+                raise urllib.error.HTTPError(url, status, "x", {}, None)
+            return real(url, headers, timeout)
+        return fetch
+
     def test_unsigned_text_starts_no_workflow_command(self):
         # A keyid from the unsigned envelope must not inject ::error:: or ::add-mask:: lines.
         bad = envelope(statement(), keyid="x\n::add-mask::secret\r\n::error::forged")
@@ -422,7 +637,7 @@ class Main(unittest.TestCase):
     def test_empty_pins_fail_before_any_request(self):
         base, seen = self.serve(self.routes([envelope(statement())]))
         env = {"SDLC_REPO": REPO, "SDLC_SHA": "9" * 40, "SDLC_COCKPIT": base + "/cockpit", "GITHUB_API_URL": base + "/gh",
-               "GITHUB_TOKEN": "gh-token", "SDLC_PINNED_SIGNERS_FILE": REPO_PINS,
+               "GITHUB_TOKEN": "gh-token", "SDLC_PINNED_SIGNERS_FILE": self.pins_file({"keys": {}}),
                "ACTIONS_ID_TOKEN_REQUEST_URL": base + "/oidc?v=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req-token"}
         with mock.patch.dict(os.environ, env, clear=True), pin_tracker(env):
             with self.assertRaises(v.Refused) as e:
@@ -1107,6 +1322,217 @@ class NoHost(unittest.TestCase):
     @needs_workflow
     def test_workflow_takes_the_url_from_the_actions_variable(self):
         self.assertEqual([l for l in workflow().splitlines() if "SDLC_COCKPIT:" in l], [self.ENV_LINE] * 2)
+
+
+AGENT_AWS, AGENT_MAC, CI_AWS = "openbao:transit/sdlc-agent-runner-aws:v1", "openbao:transit/sdlc-agent-runner-mac:v1", "openbao:transit/sdlc-conveyor-batch-aws:v1"
+RUNNER_AWS, RUNNER_MAC, RUNNER_CI = Key(), Key(), Key()
+IMAGE = "ghcr.io/910-software-solutions/cockpit-ci@sha256:" + "ab" * 32
+CLUSTER = SETTINGS.replace(b"checks_run_in: workspace   # decision 13", b"checks_run_in: cluster").replace(
+    b"  - id: typecheck\n    run: pnpm -r typecheck\n", b"  - id: typecheck\n    run: pnpm -r typecheck\n    arch: any\n")
+CITED_ID, CITING_ID = "01a23f4b-0000-7000-8000-000000000001", "01a23f4b-0000-7000-8000-000000000002"
+
+
+def runner_pins():
+    p = pins()
+    p["keys"].update({k: key.pem for k, key in ((AGENT_AWS, RUNNER_AWS), (AGENT_MAC, RUNNER_MAC), (CI_AWS, RUNNER_CI))})
+    return p
+
+
+def runner_listed():
+    c = pinned()
+    c["signers"] += [signer(AGENT_AWS, "sdlc-agent-runner", RUNNER_AWS), signer(AGENT_MAC, "sdlc-agent-runner", RUNNER_MAC),
+                     signer(CI_AWS, "conveyor-batch", RUNNER_CI)]
+    return c
+
+
+def runner_statement(arch="amd64", **more):
+    f = {"runner.class": "aws-agent" if arch == "amd64" else "mac", "runner.spoke_id": "s1", "runner.arch": arch, "runner.image": IMAGE}
+    for c in ("typecheck", "go-test", "design"):
+        f[f"check.{c}.arch"] = arch
+    st = statement(signer="sdlc-agent-runner", checks_run_in="cluster",
+                   settings_digest="sha256:" + hashlib.sha256(CLUSTER).hexdigest(), facts=f,
+                   checks=[{"id": "typecheck", "result": "pass"}, {"id": "go-test", "result": "pass"},
+                           {"id": "design", "result": "pass"}], skipped=[])
+    st.update(more)
+    return st
+
+
+def cite(st, check, cited):
+    st["facts"][f"check.{check}.cached_from"] = cited
+
+
+def cited_run():
+    """The cited run: it passed go-test, failed design, so it is no pass of its own."""
+    st = runner_statement(outcome="fail")
+    st["checks"][2]["result"] = "fail"
+    return dict(envelope(st, RUNNER_AWS, AGENT_AWS), id=CITED_ID)
+
+
+def run_runners(atts, pushed=None):
+    return v.decide(REPO, TREE, CLUSTER, runner_pins(), runner_listed(), {"attestations": atts}, pushed)
+
+
+WORKSPACE_RUNNERS = CLUSTER.replace(b"checks_run_in: cluster", b"checks_run_in: workspace")
+
+
+class RunnerPasses(unittest.TestCase):
+    """runner_passes: true (sdlc-runners.md §8): a runner-signed item pass counts in a workspace repo; off, A3 as before."""
+
+    def decide(self, settings, atts):
+        return v.decide(REPO, TREE, settings, runner_pins(), runner_listed(), {"attestations": atts})
+
+    def st(self, settings, **more):
+        return runner_statement(settings_digest="sha256:" + hashlib.sha256(settings).hexdigest(), **more)
+
+    def test_off_refuses_a_runner_pass_in_a_workspace_repo(self):
+        ok, why = self.decide(WORKSPACE_RUNNERS, [envelope(self.st(WORKSPACE_RUNNERS), RUNNER_AWS, AGENT_AWS)])
+        self.assertFalse(ok, why)
+        self.assertTrue(any("needs 'workspace'" in w for w in why), why)
+        off = WORKSPACE_RUNNERS.replace(b"checks:", b"runner_passes: false\nchecks:", 1)
+        self.assertFalse(self.decide(off, [envelope(self.st(off), RUNNER_AWS, AGENT_AWS)])[0])
+
+    def test_on_accepts_it(self):
+        on = WORKSPACE_RUNNERS.replace(b"checks:", b"runner_passes: true\nchecks:", 1)
+        ok, lines = self.decide(on, [envelope(self.st(on), RUNNER_AWS, AGENT_AWS)])
+        self.assertTrue(ok, lines)
+        # Every other rule still holds: a check missing, or one on an arch its rule refuses.
+        st = self.st(on)
+        st["checks"] = st["checks"][:2]
+        self.assertFalse(self.decide(on, [envelope(st, RUNNER_AWS, AGENT_AWS)])[0])
+        self.assertFalse(self.decide(on, [envelope(self.st(on, arch="arm64") | {"facts": dict(self.st(on, arch="arm64")["facts"], **{"runner.class": "mac"})},
+                                                   RUNNER_MAC, AGENT_MAC)])[0])
+
+    def test_a_gateway_pass_is_never_a_runner_pass(self):
+        on = WORKSPACE_RUNNERS.replace(b"checks:", b"runner_passes: true\nchecks:", 1)
+        digest = "sha256:" + hashlib.sha256(on).hexdigest()
+        # The gateway's key on a statement that claims cluster (or claims the runner signer): refused.
+        gw = statement(checks_run_in="cluster", settings_digest=digest, skipped=[],
+                       checks=[{"id": "typecheck", "result": "pass"}, {"id": "go-test", "result": "pass"}, {"id": "design", "result": "pass"}])
+        self.assertFalse(self.decide(on, [envelope(gw)])[0])
+        self.assertFalse(self.decide(on, [envelope(dict(gw, signer="sdlc-agent-runner"))])[0])
+        # Its own workspace pass is unchanged.
+        self.assertTrue(self.decide(on, [envelope(dict(gw, checks_run_in="workspace"))])[0])
+
+    def test_batch_scope_is_unaffected(self):
+        on = WORKSPACE_RUNNERS.replace(b"checks:", b"runner_passes: true\nchecks:", 1)
+        st = self.st(on, scope="batch", batch="cockpit-2026-12-15-1", base="a" * 40, commits=["b" * 40])
+        self.assertFalse(self.decide(on, [envelope(st, RUNNER_AWS, AGENT_AWS)])[0])
+
+    def test_reader(self):
+        self.assertFalse(v.runner_passes("checks_run_in: workspace\n"))
+        self.assertTrue(v.runner_passes("runner_passes: true\n"))
+        for bad in ("runner_passes: yes\n", "runner_passes: true\nrunner_passes: true\n"):
+            with self.assertRaises(v.Refused):
+                v.runner_passes(bad)
+
+
+class Runners(unittest.TestCase):
+    """docs/design/sdlc-runners.md §8, §11: the runner classes' keys, the arch rule and cached_from."""
+
+    def refused(self, text, atts, **kw):
+        ok, why = run_runners(atts, **kw)
+        self.assertFalse(ok, why)
+        self.assertTrue(any(text in w for w in why), why)
+
+    def test_agent_runner_item_pass(self):
+        ok, lines = run_runners([envelope(runner_statement(), RUNNER_AWS, AGENT_AWS)])
+        self.assertTrue(ok, lines)
+        self.assertIn(AGENT_AWS, lines[0])
+
+    def test_conveyor_batch_aws_key(self):
+        st = statement(signer="conveyor-batch", checks_run_in="cluster", settings_digest="sha256:" + hashlib.sha256(CLUSTER).hexdigest(),
+                       facts={"runner.class": "aws-ci", "runner.spoke_id": "c1", "runner.arch": "amd64"})
+        ok, lines = run_runners([envelope(st, RUNNER_CI, CI_AWS)])
+        self.assertTrue(ok, lines)
+
+    def test_key_class(self):
+        self.refused("class aws-agent's key, not mac's", [envelope(runner_statement(**{}) | {"facts": dict(runner_statement()["facts"], **{"runner.class": "mac"})}, RUNNER_AWS, AGENT_AWS)])
+        st = runner_statement()
+        st["facts"]["runner.class"] = "mac"  # Mac key, amd64 run
+        self.refused("signs only arm64", [envelope(st, RUNNER_MAC, AGENT_MAC)])
+
+    def test_citation_by_envelope_digest(self):
+        """Runner v0.1.0 cites sha256:<digest of the cited envelope>."""
+        cited = cited_run()
+        good = runner_statement(finished_at="2026-12-04T06:00:00Z")
+        cite(good, "go-test", v.envelope_digest(cited["envelope"]))
+        ok, lines = run_runners([envelope(good, RUNNER_AWS, AGENT_AWS), {"envelope": cited["envelope"]}])
+        self.assertTrue(ok, lines)
+
+    def test_agent_runner_key_cannot_sign_conveyor_batch_or_a_batch(self):
+        st = statement(signer="conveyor-batch", checks_run_in="cluster", settings_digest="sha256:" + hashlib.sha256(CLUSTER).hexdigest())
+        self.refused("signer and key differ", [envelope(st, RUNNER_AWS, AGENT_AWS)])
+        b = runner_statement(scope="batch", batch="b-1", base="b" * 40, commits=["c" * 40])
+        self.refused("does not sign batch-scope", [envelope(b, RUNNER_AWS, AGENT_AWS)])
+
+    def test_arch_any_on_arm64_and_amd64_only_check(self):
+        # typecheck is arch: any, go-test undeclared (amd64): an arm64 pass of both doesn't count.
+        self.refused("go-test passed on arm64", [envelope(runner_statement("arm64"), RUNNER_MAC, AGENT_MAC)])
+        st = runner_statement("arm64")
+        # go-test and design from amd64 results (cached hits), typecheck on arm64
+        for c in ("go-test", "design"):
+            st["facts"][f"check.{c}.arch"] = "amd64"
+            cite(st, c, CITED_ID)
+        cited = runner_statement()
+        cited["checks"][0]["result"], cited["outcome"] = "fail", "fail"
+        a = dict(envelope(cited, RUNNER_AWS, AGENT_AWS), id=CITED_ID)
+        ok, lines = run_runners([envelope(st, RUNNER_MAC, AGENT_MAC), a])
+        self.assertTrue(ok, lines)
+
+    def test_cached_from(self):
+        cited = cited_run()
+        good = runner_statement(finished_at="2026-12-04T06:00:00Z")
+        cite(good, "go-test", CITED_ID)
+        ok, lines = run_runners([dict(envelope(good, RUNNER_AWS, AGENT_AWS), id=CITING_ID), cited])
+        self.assertTrue(ok, lines)
+        for text, mutate in [
+            ("isn't here", lambda st: cite(st, "go-test", "01a23f4b-0000-7000-8000-00000000dead")),
+            ("another repo, tree, settings or image", lambda st: st["facts"].update({"runner.image": IMAGE.replace("ab", "99")})),
+            ("passed it on amd64, not arm64", lambda st: st["facts"].update({"runner.arch": "arm64", "runner.class": "mac",
+                                                                              **{f"check.{c}.arch": "arm64" for c in ("typecheck", "go-test", "design")}})),
+        ]:
+            st = copy.deepcopy(good)
+            mutate(st)
+            key, kid = (RUNNER_MAC, AGENT_MAC) if st["facts"]["runner.arch"] == "arm64" else (RUNNER_AWS, AGENT_AWS)
+            if text.startswith("passed"):  # go-test is amd64-only: declare it any so only the citation fails
+                cl = CLUSTER.replace(b"    needs: [postgres]\n", b"    needs: [postgres]\n    arch: any\n").replace(
+                    b"    optional: true\n", b"    optional: true\n    arch: any\n")
+                ok, why = v.decide(REPO, TREE, cl, runner_pins(), runner_listed(), {"attestations": [
+                    envelope(dict(st, settings_digest="sha256:" + hashlib.sha256(cl).hexdigest()), key, kid),
+                    dict(envelope(dict(runner_statement(settings_digest="sha256:" + hashlib.sha256(cl).hexdigest(), outcome="fail"),
+                                       checks=[{"id": "typecheck", "result": "fail"}, {"id": "go-test", "result": "pass"}]),
+                                  RUNNER_AWS, AGENT_AWS), id=CITED_ID)]})
+                self.assertFalse(ok, why)
+                self.assertTrue(any(text in w for w in why), why)
+                continue
+            self.refused(text, [envelope(st, key, kid), cited])
+        # A citation of a citation, and a cited key revoked in the pins.
+        hop = runner_statement(finished_at="2026-12-04T07:00:00Z")
+        cite(hop, "go-test", CITING_ID)
+        # (good itself is a pass here, so look at what was said of hop alone.)
+        good_list, why = v.verified_statements(REPO, TREE, CLUSTER, runner_pins(), runner_listed(), {"attestations": [
+            envelope(hop, RUNNER_AWS, AGENT_AWS), dict(envelope(good, RUNNER_AWS, AGENT_AWS), id=CITING_ID), cited]})
+        self.assertEqual(len(good_list), 1, why)
+        self.assertNotEqual(good_list[0][1]["finished_at"], hop["finished_at"])
+        self.assertTrue(any("didn't itself run" in w for w in why), why)
+        homelab = "openbao:transit/sdlc-agent-runner-homelab:v1"
+        hl = Key()
+        p, c = runner_pins(), runner_listed()
+        p["keys"][homelab] = hl.pem
+        p["keys"][AGENT_AWS] = {"public_key_pem": RUNNER_AWS.pem, "revoked": True}
+        c["signers"].append(signer(homelab, "sdlc-agent-runner", hl))
+        ok, why = v.decide(REPO, TREE, CLUSTER, p, c, {"attestations": [envelope(good, hl, homelab), cited]})
+        self.assertFalse(ok, why)
+        self.assertTrue(any("doesn't verify" in w for w in why), why)
+
+    def test_fast_path_takes_a_full_agent_runner_pass(self):
+        ok, lines = run_runners([envelope(runner_statement(), RUNNER_AWS, AGENT_AWS)], pushed="e" * 40)
+        self.assertTrue(ok, lines)
+
+    def test_settings_arch(self):
+        self.assertEqual(v.arch_rules(CLUSTER.decode()), {"typecheck": "any", "go-test": "amd64", "design": "amd64"})
+        with self.assertRaises(v.Refused):
+            v.settings(CLUSTER.replace(b"arch: any", b"arch: arm64").decode())
 
 
 if __name__ == "__main__":

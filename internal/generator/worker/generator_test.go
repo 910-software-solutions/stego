@@ -334,11 +334,13 @@ func TestContract(t *testing.T) {
 		spaces := regexp.MustCompile(`[ \t]+`)
 		contract, runners := spaces.ReplaceAllString(string(files["workers/workers.go"]), " "), spaces.ReplaceAllString(string(files["workers/runners/runners.go"]), " ")
 		columns := `"id"::text, "status", "synced", "version", "authz_token"`
-		from := `SELECT ` + columns + ` FROM public."orders" WHERE "tenant_id" = $1`
+		// The tenant is compared plainly and in the C collation, and a text term in the C collation, so the unique and
+		// search indexes of the C collation serve the list (security fix of 2026-12, long text on glibc locales).
+		from := `SELECT ` + columns + ` FROM public."orders" WHERE "tenant_id" = $1 AND "tenant_id" COLLATE pg_catalog."C" = $1`
 		for _, want := range []string{
 			`var SyncPartnerOrdersUnsynced = command.Must(command.NewList(OrderEntity, command.ListSpec{Name: "unsynced",`,
-			`Read: ` + strconv.Quote(from+` AND "synced" = $3 AND "status" <> $4 ORDER BY "id" LIMIT $2`),
-			`Lock: ` + strconv.Quote(from+` AND "id" = ANY($2::text[]::uuid[]) AND "synced" = $3 AND "status" <> $4 ORDER BY "id" FOR NO KEY UPDATE`),
+			`Read: ` + strconv.Quote(from+` AND "synced" = $3 AND "status" COLLATE pg_catalog."C" <> $4 ORDER BY "id" LIMIT $2`),
+			`Lock: ` + strconv.Quote(from+` AND "id" = ANY($2::text[]::uuid[]) AND "synced" = $3 AND "status" COLLATE pg_catalog."C" <> $4 ORDER BY "id" FOR NO KEY UPDATE`),
 			`Values: command.DeclaredValues(command.ListValue{Constant: false}, command.ListValue{Constant: "done"})}))`,
 			// The spec takes the lists that the contract package held when it started (security review of PR #416, L3).
 			`var syncPartnerOrdersDeclaredLists = command.Snapshot(SyncPartnerOrdersUnsynced)`,
@@ -364,9 +366,9 @@ func TestContract(t *testing.T) {
 			types.ListTerm{Field: "estimate", Op: types.ListGreaterThanOrEquals, Value: 3}, types.ListTerm{Field: "due_at", Op: types.ListIsSet})
 		ctx.Workers[0].Lists = []types.WorkerList{list}
 		contract = spaces.ReplaceAllString(string(generated(t, ctx)["workers/workers.go"]), " ")
-		wider := `SELECT "id"::text, "status", "synced", "due_at", "estimate", "version", "authz_token" FROM public."orders" WHERE "tenant_id" = $1`
+		wider := `SELECT "id"::text, "status", "synced", "due_at", "estimate", "version", "authz_token" FROM public."orders" WHERE "tenant_id" = $1 AND "tenant_id" COLLATE pg_catalog."C" = $1`
 		for _, want := range []string{
-			`Read: ` + strconv.Quote(wider+` AND "synced" = $3 AND "status" <> $4 AND "due_at" < $5 AND "estimate" >= $6 AND "due_at" IS NOT NULL ORDER BY "id" LIMIT $2`),
+			`Read: ` + strconv.Quote(wider+` AND "synced" = $3 AND "status" COLLATE pg_catalog."C" <> $4 AND "due_at" < $5 AND "estimate" >= $6 AND "due_at" IS NOT NULL ORDER BY "id" LIMIT $2`),
 			`Values: command.DeclaredValues(command.ListValue{Constant: false}, command.ListValue{Constant: "done"}, command.ListValue{RunTime: true}, command.ListValue{Constant: int64(3)})}))`,
 		} {
 			if !strings.Contains(contract, want) {
@@ -426,7 +428,7 @@ func TestContract(t *testing.T) {
 			}
 			name := mixedCase(ctx.Workers[0].Name) + "Unsynced"
 			for _, want := range []string{
-				`AND \"status\" = $3 AND \"due_at\" < $4 AND \"synced\" = $5 ORDER BY \"id\" LIMIT $2`,
+				`AND \"status\" COLLATE pg_catalog.\"C\" = $3 AND \"due_at\" < $4 AND \"synced\" = $5 ORDER BY \"id\" LIMIT $2`,
 				`Values: command.DeclaredValues(command.ListValue{Param: "status"}, command.ListValue{Param: "type"}, command.ListValue{Constant: false})}))`,
 				// A parameter named as a Go keyword takes the suffix Value, and a timestamp takes a time.Time.
 				`func ` + name + `With(status string, typeValue time.Time) *command.List[Order] {`,

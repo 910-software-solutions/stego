@@ -658,13 +658,15 @@ func apidiffWorkflowFaults(workflow, script string) []string {
 
 // apidiffFixture is a git repository in a temporary folder that holds a runtime module at registry/runtime, and a go
 // command on PATH that installs a stand-in apidiff (installs logs each install). The stand-in reads the API of a
-// module folder from its file api.txt, one name in each line: -w writes it to the export file, and -incompatible
-// names each name of the export file that api.txt no longer holds.
+// module folder from its file api.txt, one name in each line: -w writes it to the export file, -incompatible names
+// each name of the export file that api.txt no longer holds, and with no flag it lists both, as apidiff does, under
+// "Incompatible changes:" and "Compatible changes:" (each name that api.txt adds).
 type apidiffFixture struct {
 	t        *testing.T
 	dir      string
 	env      []string
 	installs string
+	report   string
 }
 
 const apidiffStandIn = `#!/bin/sh
@@ -672,7 +674,11 @@ set -e
 case "$2" in
 -w) cp api.txt "$3" ;;
 -incompatible) while IFS= read -r name; do grep -qxF "$name" api.txt || echo "removed $name"; done < "$3" ;;
-*) echo "unexpected arguments: $*" >&2; exit 2 ;;
+*) if [ "$#" -ne 3 ] || [ "$1" != -m ]; then echo "unexpected arguments: $*" >&2; exit 2; fi
+   gone="$(while IFS= read -r name; do grep -qxF "$name" api.txt || echo "- $name: removed"; done < "$2")"
+   added="$(while IFS= read -r name; do grep -qxF "$name" "$2" || echo "- $name: added"; done < api.txt)"
+   if [ -n "$gone" ]; then printf 'Incompatible changes:\n%s\n' "$gone"; fi
+   if [ -n "$added" ]; then printf 'Compatible changes:\n%s\n' "$added"; fi ;;
 esac
 `
 
@@ -683,7 +689,8 @@ func newAPIDiffFixture(t *testing.T, script []byte) *apidiffFixture {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	fixture := &apidiffFixture{t: t, dir: filepath.Join(root, "repo"), installs: filepath.Join(root, "installs")}
+	fixture := &apidiffFixture{t: t, dir: filepath.Join(root, "repo"), installs: filepath.Join(root, "installs"),
+		report: filepath.Join(root, "report.json")}
 	bin := filepath.Join(root, "fakebin")
 	for name, data := range map[string]string{
 		filepath.Join(bin, "go"): "#!/bin/sh\nif [ \"$1\" = install ]; then\n  echo \"$2\" >> " + strconv.Quote(fixture.installs) +
@@ -702,7 +709,8 @@ func newAPIDiffFixture(t *testing.T, script []byte) *apidiffFixture {
 	}
 	fixture.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "APIDIFF_VERSION=v0.0.0-20251023183803-a4bb9ffd2546",
 		"GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=mod", "GOPROXY=off", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com"}
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
+		"RUNTIME_APIDIFF_REPORT=" + fixture.report}
 	runIn(t, fixture.dir, fixture.env, "git", "init", "--quiet")
 	return fixture
 }
@@ -755,7 +763,7 @@ func TestRuntimeAPICompatibility(t *testing.T) {
 		report(t, "ST-STD-RUNTIME-R03", apidiffWorkflowFaults(string(workflow), string(script)))
 	})
 
-	t.Run("ST-STD-RUNTIME-R03-T02 The API comparison fails on an incompatible change within a major version and compares a new major module path only with its own tags", func(t *testing.T) {
+	t.Run("ST-STD-RUNTIME-R03-T02 The API comparison fails on an incompatible change within a major version from v1, allows it as a minor version within v0, and compares a new major module path only with its own tags", func(t *testing.T) {
 		if !ok {
 			t.Fatalf("ST-STD-RUNTIME-R03: the tree at HEAD holds no %s", runtimeAPIDiff)
 		}
@@ -771,18 +779,23 @@ func TestRuntimeAPICompatibility(t *testing.T) {
 			exit     int
 			output   []string
 			installs bool
+			report   string
 		}{
-			{"no tag", []step{{v0, []string{"A"}, nil}}, 0, []string{"No tag matches registry/runtime/v[01].* yet"}, false},
+			{"no tag", []step{{v0, []string{"A"}, nil}}, 0, []string{"No tag matches registry/runtime/v[01].* yet"}, false,
+				`{"base":null,"incompatible":[],"compatible":[]}`},
 			{"compatible", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v0, []string{"A", "B", "C"}, nil}}, 0,
-				[]string{"Comparing " + v0 + " with registry/runtime/v0.1.0.", "The API is compatible with registry/runtime/v0.1.0."}, true},
-			{"incompatible", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v0, []string{"A", "B", "C"}, []string{"v0.2.0"}}, {v0, []string{"A", "C"}, nil}}, 1,
-				[]string{"Comparing " + v0 + " with registry/runtime/v0.2.0.", "The API is not compatible with registry/runtime/v0.2.0 (ST-STD-RUNTIME-R03)", "removed B"}, true},
+				[]string{"Comparing " + v0 + " with registry/runtime/v0.1.0.", "The API is compatible with registry/runtime/v0.1.0."}, true,
+				`{"base":"registry/runtime/v0.1.0","incompatible":[],"compatible":["C: added"]}`},
+			{"incompatible within v0 is a minor version", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v0, []string{"A", "B", "C"}, []string{"v0.2.0"}}, {v0, []string{"A", "C"}, nil}}, 0,
+				[]string{"Comparing " + v0 + " with registry/runtime/v0.2.0.", "The API is not compatible with registry/runtime/v0.2.0. While the major version is 0, that is allowed: the next runtime version is a minor one (ST-STD-RUNTIME-R03).", "removed B"}, true, `{"base":"registry/runtime/v0.2.0","incompatible":["removed B"],"compatible":[]}`},
+			{"incompatible within v1", []step{{v0, []string{"A", "B"}, []string{"v1.0.0"}}, {v0, []string{"A", "C"}, nil}}, 1,
+				[]string{"Comparing " + v0 + " with registry/runtime/v1.0.0.", "The API is not compatible with registry/runtime/v1.0.0 (ST-STD-RUNTIME-R03)", "removed B"}, true, ""},
 			{"new major path with no tag of its own", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v2, []string{"A"}, nil}}, 0,
-				[]string{"No tag matches registry/runtime/v2.* yet"}, false},
+				[]string{"No tag matches registry/runtime/v2.* yet"}, false, ""},
 			{"new major path against its own tag", []step{{v0, []string{"A", "B"}, []string{"v0.1.0"}}, {v2, []string{"A", "X"}, []string{"v2.0.0"}}, {v0, []string{"A", "B"}, []string{"v0.2.0"}}, {v2, []string{"X"}, nil}}, 1,
-				[]string{"Comparing " + v2 + " with registry/runtime/v2.0.0.", "removed A"}, true},
+				[]string{"Comparing " + v2 + " with registry/runtime/v2.0.0.", "removed A"}, true, ""},
 			{"tag of the major with another module path", []step{{v0, []string{"A", "B"}, []string{"v2.0.0"}}, {v2, []string{"A"}, nil}}, 0,
-				[]string{"The module path differs at registry/runtime/v2.0.0: a new major module path has no base, so the check is skipped."}, false},
+				[]string{"The module path differs at registry/runtime/v2.0.0: a new major module path has no base, so the check is skipped."}, false, ""},
 		} {
 			t.Run(check.name, func(t *testing.T) {
 				fixture := newAPIDiffFixture(t, script)
@@ -796,6 +809,12 @@ func TestRuntimeAPICompatibility(t *testing.T) {
 				for _, want := range check.output {
 					if !strings.Contains(output, want) {
 						t.Errorf("ST-STD-RUNTIME-R03: the output does not hold %q\n%s", want, output)
+					}
+				}
+				if check.report != "" {
+					data, err := os.ReadFile(fixture.report)
+					if err != nil || strings.TrimSpace(string(data)) != check.report {
+						t.Errorf("ST-STD-RUNTIME-R03: the report is %q (%v), want %s", data, err, check.report)
 					}
 				}
 				installs, err := os.ReadFile(fixture.installs)

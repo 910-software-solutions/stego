@@ -17,9 +17,11 @@ project: 01a22ff8-70a4-7f43-b3ef-fc4e59780ddb
 engineer: bot-7a84ccb0-0fb0-485a-bcf1-1cb0a16aeb18
 review: skip
 reviewer: stego-reviewer
-# go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag (registry/runtime/v…), with no image or
-# GitOps change of its own. A work item goes Merge > Publish > Promoted, and passes Publish on the first release tag
-# that contains its merge (ci, docs, test, chore, refactor and style changes pass at merge).
+# go_live: published (Cockpit, Request 01a26299): STEGO ships by release tag, with no image or GitOps change of its
+# own: .github/workflows/release.yml cuts vX.Y.Z (the compiler and the common registry) and registry/runtime/vX.Y.Z
+# from main with no person in the loop (ST-DIS-UC11, 2026-12-18). A work item goes Merge > Publish > Promoted, and
+# passes Publish on the first release tag that contains its merge (ci, docs, test, chore, refactor and style changes
+# pass at merge).
 go_live: published
 merge: squash
 # checks_run_in: workspace (Request 01a26b85): no item-level Conveyor Job per work item (Cockpit's item check requests
@@ -157,48 +159,52 @@ checks:
   # exactly one check and a new test always runs (scripts/test_sdlc_nightly.py, ST-ASR-UC02-R13-T03). A pattern has
   # no slash, so it selects only by the name of a top-level test. The patterns of cmd/stego, internal/compiler and
   # internal/assure are those of proof-run.yml's parts, split further.
+  # The six cmd/stego checks run without -race (John, 16 Dec 2026): races on the CLI's own code move from per-change to
+  # nightly, where .github/workflows/sdlc-nightly.yml's race-stego job runs go test -race over ./cmd/stego/... and
+  # opens or updates an issue (labels race, nightly) when it fails. The race detector multiplied the in-process build
+  # tests' time by up to eight. Every other go test check keeps -race.
   - id: go-test-stego-build
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestBuild' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^TestBuild' ./cmd/stego
     env: &go-test {GOWORK: 'off', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-image
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(Image|Policy|Dependencies)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Image|Policy|Dependencies)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-scaffold
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestSchemaEvolution' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^TestSchemaEvolution' ./cmd/stego
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-docs
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-fill
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -run '^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -skip '^TestBuild|^Test(Image|Policy|Dependencies)|^TestSchemaEvolution|^Test(ArchetypeScaffolds|UserDocDeclarations)|^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -mod=readonly -timeout=20m -skip '^TestBuild|^Test(Image|Policy|Dependencies)|^TestSchemaEvolution|^Test(ArchetypeScaffolds|UserDocDeclarations)|^Test(Capability|Fill|Architecture|Apply)' ./cmd/stego
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-compiler-runtime
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m -run '^TestRuntimeWiring' ./internal/compiler
     env: *go-test
@@ -235,7 +241,9 @@ checks:
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   # go-test-rest is every other package of the root module, from go list at the tree, so a new package always runs:
-  # the generators whose names start a to k in go-test-rest-generators, every other package in go-test-rest.
+  # the generators whose names start a to k in go-test-rest-generators, those that start p to z in go-test-rest-b, every
+  # other package in go-test-rest. go-test-rest-b and go-test-rest each take about half of what the two took as one
+  # check (measured per package on a runner): a check is bounded by its longest packages, which run at once.
   - id: go-test-rest-generators
     run: |
       prefix=github.com/910-software-solutions/stego
@@ -250,13 +258,28 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+  - id: go-test-rest-b
+    run: |
+      prefix=github.com/910-software-solutions/stego
+      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
+        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
+        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[p-z]")"
+      test -n "$packages"
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
+    env: *go-test
+    needs: [postgres, docker]
+    timeout: 25m
+    runs_in: batch
+    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-rest
     run: |
       prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
         -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
         -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/[a-k]")"
+        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/[a-k]" \
+        | grep -v -E "^$prefix/internal/generator/[p-z]")"
       test -n "$packages"
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -race -count=1 -mod=readonly -timeout=20m $packages
     env: *go-test
@@ -265,23 +288,26 @@ checks:
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   # The assure, assure-local-a and assure-local-b parts of proof-run.yml: every test of Assuring's two modules.
+  # internal/assure runs without -race: its code starts no goroutine and shares no memory (no go statement, sync or
+  # channel outside its tests), and its slowest tests, the local-pattern proofs, scan the repository's text, where the
+  # race detector made them about ten times slower. cmd/assure keeps -race.
   - id: go-test-assure-local-a
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$' ./...
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -run '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$' ./...
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: the tests run lathe check --json, and lathe's DuckDB binary stops with Illegal instruction on the gateway's CPU
   - id: go-test-assure-local-b
-    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m -run '^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
+    run: STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -run '^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
     env: *go-test
     needs: [postgres]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
+    runs_in_reason: the tests run lathe check --json, and lathe's DuckDB binary stops with Illegal instruction on the gateway's CPU
   - id: go-test-assure
     run: |
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -race -count=1 -mod=readonly -timeout=20m -skip '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C internal/assure -count=1 -mod=readonly -timeout=20m -skip '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$|^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$' ./...
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C cmd/assure -race -count=1 -mod=readonly -timeout=11m ./...
     env: *go-test
     needs: [postgres]

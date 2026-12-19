@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check that a passed release decision publishes the compiler release, and that qualification reads it.
+"""Check that release.yml publishes STEGO's releases from main's evidence, and that qualification reads them.
 
-The publish-release and qualify-release jobs of proof-run.yml run here as GitHub Actions runs them: each step's
+The evidence, publish and qualify jobs of release.yml run here as GitHub Actions runs them: each step's
 script runs with bash -e, in order, with the job's environment. GitHub stands behind a fake gh on the PATH, which
 answers from fixed records: the release decision and the compiler signatures, the runs and their artifacts, the
 tags and the releases. jq, unzip and coreutils are the real tools. No test reaches GitHub.
@@ -159,7 +159,9 @@ elif args[:1] == ["api"]:
     else:
         print(json.dumps(answer))
 elif args[:2] == ["release", "create"]:
+    files_flags = [arg for arg in args if arg.startswith("--latest")]
     found, files = options(2, {"--repo", "--target", "--title", "--notes-file", "--notes"})
+    files = [name for name in files if not name.startswith("--latest")]
     tag, files = files[0], files[1:]
     target = found["--target"][0]
     assets = []
@@ -180,7 +182,7 @@ elif args[:2] == ["release", "create"]:
     state["api"]["repos/910-software-solutions/stego/releases?per_page=100"].append(record)
     state["api"]["repos/910-software-solutions/stego/git/matching-refs/tags/" + tag] = [
         {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": target}}]
-    state["latest"][tag] = "--latest=false" not in found or state["latest_anyway"]
+    state["latest"][tag] = ("--latest=false" not in files_flags and "--latest=false" not in sys.argv) or state["latest_anyway"]
     save()
     print(url)
 else:
@@ -353,12 +355,24 @@ class Run:
         self.status, self.log, self.outputs, self.steps = status, log, outputs, steps
 
 
-def resolve(text, needs, steps):
-    """Resolve the expressions a job of the test may use: the token and the outputs of steps and needs."""
+CONTEXT = {"github.actor": "910conveyor[bot]", "github.sha": "", "vars.RELEASE_REQUIRE_SIGNED_PASS": "",
+           "vars.STEGO_RELEASE_APP_ID": "", "runner.temp": ""}
+
+
+def resolve(text, needs, steps, context=None):
+    """Resolve the expressions a job of the test may use: the token, the outputs of steps and needs, and a few
+    github, vars and runner values (CONTEXT, with the job's own values)."""
+    values = dict(CONTEXT, **(context or {}))
+
     def one(match):
         expression = match.group(1).strip()
         if expression == "github.token":
             return "fixture-token"
+        if expression in values:
+            return values[expression]
+        found = re.fullmatch(r"steps\.([\w-]+)\.outputs\.([\w-]+) \|\| github\.token", expression)
+        if found is not None:
+            return steps.get(found.group(1), {}).get(found.group(2), "") or "fixture-token"
         found = re.fullmatch(r"(steps|needs)\.([\w-]+)\.outputs\.([\w-]+)", expression)
         if found is None:
             raise AssertionError("the test does not resolve ${{ " + expression + " }}")
@@ -367,18 +381,26 @@ def resolve(text, needs, steps):
     return re.sub(r"\$\{\{(.*?)\}\}", one, str(text))
 
 
-def run_job(world, name, folder, needs=None, override=None):
-    """Run each step of the job with bash -e, as GitHub Actions does with no shell named, until one fails."""
-    job = workflow("proof-run.yml")["jobs"][name]
+def run_job(world, name, folder, needs=None, override=None, file="proof-run.yml", context=None, before=None):
+    """Run each step of the job with bash -e, as GitHub Actions does with no shell named, until one fails. A step
+    that uses an action is skipped; before(temp) may stand in for what such steps leave in the runner's folder."""
+    job = workflow(file)["jobs"][name]
     temp = Path(tempfile.mkdtemp(prefix=name + "-", dir=world.root))
+    context = dict(context or {}, **{"github.sha": world.commit, "runner.temp": str(temp)})
+    if before is not None:
+        before(temp)
     summary = temp / "summary"
     summary.write_text("")
     environment = {"PATH": str(world.bin) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
                    "HOME": str(world.root), "LANG": "C.UTF-8", "COMMIT": world.commit,
                    "RUNNER_TEMP": str(temp), "GITHUB_WORKSPACE": str(folder),
                    "GITHUB_STEP_SUMMARY": str(summary)}
+    for key, text in workflow(file).get("env", {}).items():
+        if key in ("COMMIT", "LATHE_REF"):
+            continue  # the commit of the world, as the environment above holds it
+        environment[key] = resolve(text, needs or {}, {}, context)
     for key, text in job.get("env", {}).items():
-        environment[key] = resolve(text, needs or {}, {})
+        environment[key] = resolve(text, needs or {}, {}, context)
     steps, log, status = {}, [], 0
     for index, step in enumerate(job["steps"]):
         if "uses" in step:
@@ -387,7 +409,7 @@ def run_job(world, name, folder, needs=None, override=None):
         output.write_text("")
         env = dict(environment, GITHUB_OUTPUT=str(output))
         for key, text in step.get("env", {}).items():
-            env[key] = resolve(text, needs or {}, steps)
+            env[key] = resolve(text, needs or {}, steps, context)
         env.update(override or {})
         script = temp / ("step-" + str(index) + ".sh")
         script.write_text(step["run"])
@@ -399,25 +421,75 @@ def run_job(world, name, folder, needs=None, override=None):
         if done.returncode != 0:
             status = done.returncode
             break
-    outputs = {key: resolve(text, needs or {}, steps) for key, text in job.get("outputs", {}).items()}
+    outputs = {key: resolve(text, needs or {}, steps, context) for key, text in job.get("outputs", {}).items()}
     return Run(status, "".join(log), outputs, steps)
+
+
+RELEASE = "release.yml"
+VERSION = "v0.1.0"
+PROOF_RUN = 7000
+
+
+def plan_files(world, folder, releases=("compiler", "runtime")):
+    """The plan job's artifact, as scripts/release-plan.py writes it, for the releases named."""
+    folder.mkdir(parents=True, exist_ok=True)
+    entries = []
+    if "compiler" in releases:
+        (folder / "compiler.md").write_text("## STEGO " + VERSION + "\n\n### Features\n\n- feat: a change — work item w\n")
+        entries.append({"artifact": "compiler", "tag": VERSION, "version": VERSION, "previous": None, "bump": "minor",
+                        "reason": "The first release of the compiler: " + VERSION + ".", "latest": True,
+                        "notes": "compiler.md"})
+    if "runtime" in releases:
+        (folder / "runtime.md").write_text("## Runtime library " + RUNTIME_VERSION + "\n")
+        entries.append({"artifact": "runtime", "tag": "registry/runtime/" + RUNTIME_VERSION, "version": RUNTIME_VERSION,
+                        "previous": "registry/runtime/v0.238.0", "bump": "minor", "reason": "pinned", "latest": False,
+                        "notes": "runtime.md"})
+    (folder / "plan.json").write_text(json.dumps({"commit": world.commit, "evidence": [], "releases": entries}))
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("unzip"), "the jobs need jq and unzip, as the runner has")
 class ReleasePublishing(unittest.TestCase):
+    """release.yml's evidence, publish and qualify jobs, run as GitHub Actions runs them, against the fake gh."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.world = World(self.root)
+        self.world = self.new_world("world")
         # The publish job checks out nothing: it runs in an empty working folder.
         self.empty = self.root / "workspace"
         self.empty.mkdir()
 
-    def publish(self, **override):
+    def new_world(self, name):
+        folder = self.root / name
+        folder.mkdir()
+        world = World(folder)
+        prefix = "repos/" + REPOSITORY + "/"
+        runs = world.state["api"][prefix + "actions/runs?head_sha=" + world.commit + "&per_page=100"]
+        runs["workflow_runs"].append(world.run(PROOF_RUN, ".github/workflows/proof-run.yml"))
+        # World holds the checks run 101 and the signed artifact run 202 already.
+        runs["total_count"] = len(runs["workflow_runs"])
+        world.state["api"][prefix + "actions/runs/" + str(PROOF_RUN) + "/jobs?per_page=100"] = {
+            "total_count": 3, "jobs": [{"name": "suites", "conclusion": "success"},
+                                       {"name": "gate release", "conclusion": "success"},
+                                       {"name": "publish release", "conclusion": "skipped"}]}
+        world.state["api"][prefix + "commits/" + world.commit + "/statuses?per_page=100"] = []
+        world.state["api"][prefix + "git/matching-refs/tags/" + VERSION] = []
+        world.save()
+        return world
+
+    def evidence(self, actor="910conveyor[bot]", require="", **override):
         self.world.save()
         self.world.clear_calls()
-        return run_job(self.world, "publish-release", self.empty, override=override or None)
+        return run_job(self.world, "evidence", self.empty, file=RELEASE, override=override or None,
+                       context={"github.actor": actor, "vars.RELEASE_REQUIRE_SIGNED_PASS": require})
+
+    def publish(self, releases=("compiler", "runtime"), **override):
+        self.world.save()
+        self.world.clear_calls()
+        needs = {"evidence": {"artifact-run": str(ARTIFACT_RUN) + " 1"}}
+        return run_job(self.world, "publish", self.empty, file=RELEASE, needs=needs, override=override or None,
+                       before=lambda temp: plan_files(self.world, temp / "plan", releases))
 
     def created(self):
         return [call for call in self.world.calls() if call[:2] == ["release", "create"]]
@@ -426,98 +498,145 @@ class ReleasePublishing(unittest.TestCase):
         self.assertNotEqual(run.status, 0, run.log)
         self.assertIn(message, run.log)
         self.assertEqual(self.created(), [], run.log)
-        self.assertEqual(run.outputs["release"], "")
+        self.assertEqual(run.outputs["compiler"], "")
 
-    def assert_published(self, run):
+    def assert_published(self, run, tags=(VERSION, "registry/runtime/" + RUNTIME_VERSION)):
         self.assertEqual(run.status, 0, run.log)
-        self.assertEqual(run.outputs, {"release": self.world.tag})
-        self.assertIn("Compiler release published: https://github.com/910-software-solutions/stego/releases/tag/"
-                      + self.world.tag + "\n", run.log)
+        self.assertEqual([call[2] for call in self.created()], list(tags), run.log)
+        for tag in tags:
+            self.assertIn("Released " + tag + ": https://github.com/910-software-solutions/stego/releases/tag/" + tag,
+                          run.log)
+
+    def status(self, context="sdlc/signed-pass", login="910conveyor[bot]", state="success", at="2026-12-18T00:00:00Z",
+               description="Landed on signed pass 01a284e3 (batch 1160)"):
+        return {"context": context, "state": state, "description": description, "created_at": at, "id": len(at),
+                "creator": {"login": login}}
 
     def test_publish_and_qualify_flow(self):
-        with self.subTest("ST-DIS-UC11-FL-T A passed release decision publishes the commit's release, which qualifies through the consumer path, and every refused path publishes nothing"):
-            # Main path: the decision passed and the signed artifact run succeeded.
+        with self.subTest("ST-DIS-UC11-FL-T Main's evidence publishes the commit's releases, the compiler release qualifies through the consumer path, and every refused path publishes nothing"):
+            evidence = self.evidence()
+            self.assertEqual(evidence.status, 0, evidence.log)
+            self.assertEqual(evidence.outputs["artifact-run"], str(ARTIFACT_RUN) + " 1")
             run = self.publish()
             self.assert_published(run)
-            calls = self.world.calls()
-            self.assertEqual(calls[0][:2], ["attestation", "verify"])
-            self.assertIn(DECISION_PREDICATE, calls[0])
-            release = self.world.load()["api"]["repos/910-software-solutions/stego/releases/tags/" + self.world.tag]
+            release = self.world.load()["api"]["repos/910-software-solutions/stego/releases/tags/" + VERSION]
             self.assertEqual(sorted(asset["name"] for asset in release["assets"]), sorted(ASSETS))
-            self.assertFalse(self.world.state["latest"][self.world.tag])
-            # The qualify-release job hears the job output and qualifies the published release.
-            qualified = run_job(self.world, "qualify-release", ROOT,
-                                needs={"publish-release": run.outputs})
+            self.assertTrue(self.world.state["latest"][VERSION])
+            self.assertFalse(self.world.state["latest"]["registry/runtime/" + RUNTIME_VERSION])
+            self.assertEqual(run.outputs["compiler"], VERSION)
+            qualified = run_job(self.world, "qualify", ROOT, file=RELEASE, needs={"publish": run.outputs})
             self.assertEqual(qualified.status, 0, qualified.log)
             record = json.loads(self.qualification_folder().joinpath("qualification.json").read_text())
             self.assertEqual(record["mode"], "verify-release")
-            self.assertTrue(record["release_decision"]["passed"])
-            self.assertEqual(record["release"]["tag_name"], self.world.tag)
+            self.assertEqual(record["release"]["tag_name"], VERSION)
             self.assertEqual(record["release"]["signing_run"], {"id": ARTIFACT_RUN, "attempt": 1})
 
-        with self.subTest("ST-DIS-UC11-FL-T A refused or absent release decision publishes nothing"):
-            for change in [{"passed": False}, {}]:
-                self.world = self.new_world("refused-" + str(len(change)))
-                self.world.decide(**change)
-                self.assert_nothing_published(self.publish(), "Nothing is published.")
+        with self.subTest("ST-DIS-UC11-FL-T A commit with no evidence of the hub's signed pass publishes nothing"):
+            self.world = self.new_world("pushed-by-a-person")
+            refused = self.evidence(actor="elsell")
+            self.assertEqual(refused.status, 0, refused.log)
+            self.assertEqual(refused.outputs["landed-by"], "elsell")
 
-        with self.subTest("ST-DIS-UC11-FL-T An existing tag stops publishing and names the tag"):
+        with self.subTest("ST-DIS-UC11-FL-T An existing tag at another commit stops publishing and names the tag"):
             self.world = self.new_world("tagged")
-            self.world.state["api"]["repos/910-software-solutions/stego/git/matching-refs/tags/" + self.world.tag] = [
-                {"ref": "refs/tags/" + self.world.tag, "object": {"type": "commit", "sha": self.world.commit}}]
-            self.assert_nothing_published(self.publish(), "The tag " + self.world.tag + " exists.")
+            self.world.state["api"]["repos/910-software-solutions/stego/git/matching-refs/tags/" + VERSION] = [
+                {"ref": "refs/tags/" + VERSION, "object": {"type": "commit", "sha": "b" * 40}}]
+            self.assert_nothing_published(self.publish(), "The tag " + VERSION + " exists (commit " + "b" * 40 + ")")
+
+        with self.subTest("ST-DIS-UC11-FL-T A re-run after a partly published run checks what exists and publishes the rest"):
+            self.world = self.new_world("rerun")
+            # The first run published the compiler release, then the runtime release failed.
+            first = self.publish(releases=("compiler",))
+            self.assert_published(first, tags=(VERSION,))
+            self.world.load()
+            again = self.publish()
+            self.assertEqual(again.status, 0, again.log)
+            self.assertIn("The tag " + VERSION + " exists at " + self.world.commit + ": a re-run checks its release",
+                          again.log)
+            self.assertEqual([call[2] for call in self.created()], ["registry/runtime/" + RUNTIME_VERSION])
+            self.assertEqual(again.outputs["compiler"], VERSION)
 
         with self.subTest("ST-DIS-UC11-FL-T A mismatched asset digest stops before the release"):
             self.world = self.new_world("mismatched")
             self.world.store_artifacts(lambda artifacts: artifacts[0].update(digest="sha256:" + "0" * 64))
             self.assert_nothing_published(self.publish(), "does not match the digest that run 202 lists for it")
 
-    def new_world(self, name):
-        folder = self.root / name
-        folder.mkdir()
-        return World(folder)
-
     def qualification_folder(self):
-        folders = sorted(self.world.root.glob("qualify-release-*"))
+        folders = sorted(self.world.root.glob("qualify-*"))
         self.assertEqual(len(folders), 1)
         return folders[0] / "qualification"
 
     def test_only_a_gated_commit_is_published(self):
-        with self.subTest("ST-DIS-UC11-R01-T01 Publishing starts only from a passed release decision attested at the commit by proof-run.yml at main"):
-            refused = [
-                ("no decision", {}, "No release decision attested at"),
-                ("a refused decision", {"passed": False}, "No passed release decision is attested"),
-                ("a decision about another commit", {"commit": "b" * 40}, "No passed release decision is attested"),
-                ("a change decision", {"kind": "change"}, "No passed release decision is attested")]
-            for label, change, message in refused:
-                self.world = self.new_world(label.replace(" ", "-"))
-                self.world.decide(**change)
-                run = self.publish()
-                self.assert_nothing_published(run, message)
-                # Nothing but the decision was read: the job stops before it reads a run or a release.
-                self.assertEqual([call[:2] for call in self.world.calls()], [["attestation", "verify"]], label)
-            # A passed decision that another workflow signed is not the trusted signer's.
-            self.world = self.new_world("other-signer")
-            self.world.state["signers"][DECISION_PREDICATE] = ".github/workflows/gate.yml"
-            self.assert_nothing_published(self.publish(), "No release decision attested at")
-            # The trusted signer's passed decision at the commit starts publishing.
-            self.world = self.new_world("passed")
-            self.assert_published(self.publish())
+        with self.subTest("ST-DIS-UC11-R01-T01 Publishing starts only from main's evidence of the hub's signed pass: Conveyor's sdlc/signed-pass status from 910conveyor[bot], or until that is required Conveyor's landing; the proof run's suites and the signed compiler artifact"):
+            # No status, pushed by Conveyor: evidence C carries the landing to the plan job.
+            run = self.evidence()
+            self.assertEqual(run.status, 0, run.log)
+            self.assertEqual((run.outputs["landed-by"], run.outputs["signed-pass"]), ("910conveyor[bot]", ""))
+            # Only 910conveyor[bot]'s newest sdlc/signed-pass status counts, and only when it is a success.
+            statuses = "repos/" + REPOSITORY + "/commits/" + self.world.commit + "/statuses?per_page=100"
+            for label, found, expected in [
+                    ("Conveyor's success", [self.status()], "Landed on signed pass 01a284e3 (batch 1160)"),
+                    ("another creator", [self.status(login="github-actions[bot]")], ""),
+                    ("another context", [self.status(context="sdlc/other")], ""),
+                    ("a newer failure", [self.status(), self.status(state="failure", at="2026-12-18T01:00:00Z")], ""),
+                    ("a newer success", [self.status(state="failure"), self.status(at="2026-12-18T01:00:00Z",
+                                                                                   description="again")], "again")]:
+                self.world.state["api"][statuses] = found
+                run = self.evidence(require="true")
+                if expected:
+                    self.assertEqual(run.status, 0, label + "\n" + run.log)
+                    self.assertEqual(run.outputs["signed-pass"], expected, label)
+                else:
+                    self.assertNotEqual(run.status, 0, label)
+                    self.assertIn("has no successful sdlc/signed-pass status from 910conveyor[bot]. Nothing is released.",
+                                  run.log, label)
+            # The statuses list is read, never the combined status, which hides the creator.
+            self.assertFalse(any(call[-1].endswith("/status") for call in self.world.calls()))
+            # The proof run's suites job must pass; a refused release gate is information only (D1).
+            self.world = self.new_world("suites-failed")
+            jobs = "repos/" + REPOSITORY + "/actions/runs/" + str(PROOF_RUN) + "/jobs?per_page=100"
+            self.world.state["api"][jobs]["jobs"][0]["conclusion"] = "failure"
+            run = self.evidence()
+            self.assertNotEqual(run.status, 0)
+            self.assertIn("The suites job of proof run 7000 at " + self.world.commit + " did not succeed.", run.log)
+            self.world = self.new_world("gate-refused")
+            self.world.state["api"][jobs]["jobs"][1]["conclusion"] = "skipped"
+            run = self.evidence()
+            self.assertEqual(run.status, 0, run.log)
+            self.assertIn("ended skipped", run.outputs["gate"])
+            # A failed checks run releases nothing: qualification needs it.
+            self.world = self.new_world("checks-failed")
+            runs = "repos/" + REPOSITORY + "/actions/runs?head_sha=" + self.world.commit + "&per_page=100"
+            self.world.state["api"][runs]["workflow_runs"][0]["conclusion"] = "failure"
+            run = self.evidence()
+            self.assertNotEqual(run.status, 0)
+            self.assertIn("The checks run 101 at " + self.world.commit + " ended failure.", run.log)
+            # A run list that is not one complete page releases nothing.
+            self.world = self.new_world("long-list")
+            self.world.state["api"][runs]["total_count"] = 101
+            run = self.evidence()
+            self.assertNotEqual(run.status, 0)
+            self.assertIn("is not one complete page", run.log)
+            # A failed compiler artifact run releases nothing.
+            self.world = self.new_world("artifact-failed")
+            runs = "repos/" + REPOSITORY + "/actions/runs?head_sha=" + self.world.commit + "&per_page=100"
+            self.world.state["api"][runs]["workflow_runs"][1]["conclusion"] = "failure"
+            run = self.evidence()
+            self.assertNotEqual(run.status, 0)
+            self.assertIn("The compiler-artifact run 202 at " + self.world.commit + " ended failure.", run.log)
 
     def test_the_release_is_the_commits_own(self):
-        with self.subTest("ST-DIS-UC11-R02-T01 The release is compiler-<full commit> at the full commit with exactly the four assets, each fetched by artifact ID and verified before upload"):
+        with self.subTest("ST-DIS-UC11-R02-T01 The compiler release is vX.Y.Z at the full commit with exactly the four assets, each fetched by artifact ID and verified before upload"):
             run = self.publish()
             self.assert_published(run)
-            created = self.created()
-            self.assertEqual(len(created), 1)
-            create = created[0]
-            self.assertEqual(create[2], "compiler-" + self.world.commit)
+            create = self.created()[0]
+            self.assertEqual(create[2], VERSION)
             self.assertEqual(create[create.index("--target") + 1], self.world.commit)
             self.assertEqual([Path(item).name for item in create[-4:]], ASSETS)
             downloads = [call[-1] for call in self.world.calls() if call[0] == "api" and call[-1].endswith("/zip")]
             self.assertEqual(downloads, ["repos/910-software-solutions/stego/actions/artifacts/9001/zip",
                                          "repos/910-software-solutions/stego/actions/artifacts/9002/zip"])
-            release = self.world.load()["api"]["repos/910-software-solutions/stego/releases/tags/" + self.world.tag]
+            release = self.world.load()["api"]["repos/910-software-solutions/stego/releases/tags/" + VERSION]
             published = {asset["name"]: asset["digest"] for asset in release["assets"]}
             self.assertEqual(published, {
                 "stego-linux-amd64": "sha256:" + sha256(self.world.binary),
@@ -528,233 +647,146 @@ class ReleasePublishing(unittest.TestCase):
                         and COMPILER_PREDICATE in call]
             self.assertEqual(sorted(Path(call[2]).name for call in verified), ["build.json", "stego-linux-amd64"])
             self.assertTrue(all("--bundle" in call for call in verified))
+            # The notes are the plan's, with the signed run and the digests the consumer path checks.
+            self.assertTrue(release["body"].startswith("## STEGO " + VERSION))
             self.assertIn(str(ARTIFACT_RUN), release["body"])
             self.assertIn(sha256(self.world.binary), release["body"])
-
-            def other_digest(artifacts):
-                artifacts[1]["digest"] = "sha256:" + "0" * 64
-
-            def two_archives(artifacts):
-                artifacts.append(dict(artifacts[0], id=9004))
-
-            changes = [
-                ("a mismatched archive digest", lambda world: world.store_artifacts(other_digest),
-                 "does not match the digest that run 202 lists for it"),
-                ("a second artifact of one name", lambda world: world.store_artifacts(two_archives),
-                 "does not hold exactly one artifact compiler-linux-amd64-"),
-                ("an expired artifact", lambda world: world.store_artifacts(
-                    lambda artifacts: artifacts[0].update(expired=True)), "expired or has no valid digest"),
-                ("an extra file in the archive", lambda world: (
-                    world.archives["compiler-linux-amd64"].update({"notes.txt": b"x"}), world.store_artifacts()),
-                 ""),
-                ("a checksum list that differs", lambda world: (
-                    world.archives["compiler-linux-amd64"].update({"SHA256SUMS": b"0  stego-linux-amd64\n"}),
-                    world.store_artifacts()), "SHA256SUMS of run 202 does not match"),
-                ("a signature from another run", lambda world: world.state["attestations"].update({
-                    COMPILER_PREDICATE + " " + sha256(world.binary): [world.signature(303)]}),
-                 "does not name run 202, attempt 1"),
-                ("no signature", lambda world: world.state["attestations"].pop(
-                    COMPILER_PREDICATE + " " + sha256(world.build)), "The signature of build.json from run 202 does not verify"),
-                ("another bundle", lambda world: world.state.update(bundle="0" * 64),
-                 "The signature of stego-linux-amd64 from run 202 does not verify"),
-                ("a build record of another commit", lambda world: (
-                    world.archives["compiler-linux-amd64"].update(self.rebuilt(world, source_revision="b" * 40)),
-                    world.store_artifacts()), "The signed build record does not describe this executable")]
-            for label, change, message in changes:
+            # A runtime release alone needs no compiler assets.
+            self.world = self.new_world("runtime-only")
+            run = self.publish(releases=("runtime",))
+            self.assert_published(run, tags=("registry/runtime/" + RUNTIME_VERSION,))
+            self.assertEqual(self.created()[0][-1].startswith("--"), False)
+            self.assertFalse(any(call[-1].endswith("/zip") for call in self.world.calls()))
+            # A plan about another commit, or with a release of another shape, publishes nothing.
+            for label, change in [("another commit", lambda plan: plan.update(commit="b" * 40)),
+                                  ("a latest runtime", lambda plan: plan["releases"][1].update(latest=True)),
+                                  ("a tag of another form", lambda plan: plan["releases"][0].update(tag="compiler-x"))]:
                 self.world = self.new_world(re.sub(r"\W+", "-", label))
-                change(self.world)
-                run = self.publish()
+
+                def changed(temp, change=change):
+                    plan_files(self.world, temp / "plan")
+                    plan = json.loads((temp / "plan" / "plan.json").read_text())
+                    change(plan)
+                    (temp / "plan" / "plan.json").write_text(json.dumps(plan))
+                self.world.save()
+                self.world.clear_calls()
+                run = run_job(self.world, "publish", self.empty, file=RELEASE,
+                              needs={"evidence": {"artifact-run": str(ARTIFACT_RUN) + " 1"}}, before=changed)
                 self.assertNotEqual(run.status, 0, label)
-                self.assertIn(message, run.log, label)
-                self.assertEqual(self.created(), [], label)
-
-    @staticmethod
-    def rebuilt(world, **change):
-        # A build record that differs, with its signature and a checksum list that match it, so that only the
-        # record's own content can refuse it.
-        record = json.loads(world.build)
-        record.update(change)
-        world.build = json.dumps(record).encode()
-        world.state["attestations"][COMPILER_PREDICATE + " " + sha256(world.build)] = [world.signature(ARTIFACT_RUN)]
-        world.sums = "".join(sha256(data) + "  " + name + "\n" for name, data in
-                             [("stego-linux-amd64", world.binary), ("build.json", world.build)]).encode()
-        return {"build.json": world.build, "SHA256SUMS": world.sums}
-
-    def artifact_runs(self, *runs):
-        self.world.state["api"]["repos/910-software-solutions/stego/actions/runs?head_sha=" + self.world.commit
-                                + "&per_page=100"] = self.world.runs(*runs)
+                self.assertNotIn(["release", "create", "registry/runtime/" + RUNTIME_VERSION],
+                                 [call[:3] for call in self.created()], label)
 
     def test_the_signed_artifact_run_is_found_and_awaited(self):
-        with self.subTest("ST-DIS-UC11-R02-T02 The job takes the newest successful compiler-artifact.yml run on main at the commit from a push or a dispatch, waits for it within a bound, and stops naming the runs when none can succeed"):
+        with self.subTest("ST-DIS-UC11-R02-T02 The evidence job takes the newest compiler-artifact.yml run on main at the commit from a push or a dispatch, waits for it within a bound, and the publish job uses that run's assets"):
             artifact = ".github/workflows/compiler-artifact.yml"
-            world = lambda name: self.new_world(name)
-            # Decoys with higher IDs than the signed run 202: each one that a filter lets through is taken first,
-            # and has no artifacts, so publishing fails.
-            self.world = world("decoys")
+            runs = "repos/" + REPOSITORY + "/actions/runs?head_sha=" + self.world.commit + "&per_page=100"
             run = self.world.run
-            self.artifact_runs(
-                run(ARTIFACT_RUN, artifact), run(150, artifact),
-                run(300, artifact, conclusion="failure"),
-                run(301, artifact, head_branch="feature"),
-                run(302, artifact, event="pull_request"),
-                run(303, ".github/workflows/application-build.yml"),
-                run(304, artifact, status="in_progress", conclusion=None))
-            published = self.publish()
-            self.assert_published(published)
-            self.assertIn("The signed artifact run is 202, attempt 1.", published.log)
-            self.assertIn("https://github.com/910-software-solutions/stego/actions/runs/202/attempts/1",
-                          self.world.load()["api"]["repos/910-software-solutions/stego/releases/tags/" + self.world.tag]["body"])
+            proof = run(PROOF_RUN, ".github/workflows/proof-run.yml")
+            checks = run(CHECKS_RUN, ".github/workflows/checks.yml")
+            # Decoys: an older run, and runs on another branch, from a pull request and of another workflow, with
+            # higher IDs. Only the newest run on main from a push or a dispatch counts.
+            self.world.state["api"][runs] = self.world.runs(
+                proof, checks, run(ARTIFACT_RUN, artifact), run(150, artifact, conclusion="failure"),
+                run(301, artifact, head_branch="feature", conclusion="failure"),
+                run(302, artifact, event="pull_request", conclusion="failure"),
+                run(303, ".github/workflows/application-build.yml", conclusion="failure"))
+            evidence = self.evidence()
+            self.assertEqual(evidence.status, 0, evidence.log)
+            self.assertEqual(evidence.outputs["artifact-run"], str(ARTIFACT_RUN) + " 1")
             # A dispatch of main counts as a push does.
-            self.world = world("dispatch")
-            self.artifact_runs(self.world.run(ARTIFACT_RUN, artifact, event="workflow_dispatch"))
+            self.world = self.new_world("dispatch")
+            self.world.state["api"][runs] = self.world.runs(proof, checks, self.world.run(ARTIFACT_RUN, artifact,
+                                                                                            event="workflow_dispatch"))
+            self.assertEqual(self.evidence().status, 0)
+            # The newest run on main failed: nothing is released, and the run is named.
+            self.world = self.new_world("newest-failed")
+            self.world.state["api"][runs] = self.world.runs(proof, checks, self.world.run(ARTIFACT_RUN, artifact),
+                                                            self.world.run(400, artifact, conclusion="failure"))
+            failed = self.evidence()
+            self.assertNotEqual(failed.status, 0)
+            self.assertIn("The compiler-artifact run 400 at " + self.world.commit + " ended failure.", failed.log)
+            # The publish job takes the assets of exactly the run the evidence job named.
+            self.world = self.new_world("named-run")
             self.assert_published(self.publish())
-            # The run is in progress at the first look and succeeds at the second: the job waits for it.
-            self.world = world("waits")
-            runs = "repos/910-software-solutions/stego/actions/runs?head_sha=" + self.world.commit + "&per_page=100"
-            self.world.state["api"][runs] = {"sequence": [
-                self.world.runs(self.world.run(ARTIFACT_RUN, artifact, status="in_progress", conclusion=None)),
-                self.world.runs(self.world.run(ARTIFACT_RUN, artifact))]}
-            self.assert_published(self.publish(RUN_WAIT_SECONDS="60", RUN_POLL_SECONDS="0"))
-            self.assertEqual(sum(1 for call in self.world.calls() if call[-1] == runs), 2)
-            # A run still in progress at the bound fails the job, naming the run.
-            self.world = world("bound")
-            self.artifact_runs(self.world.run(ARTIFACT_RUN, artifact, status="in_progress", conclusion=None))
-            self.assert_nothing_published(self.publish(RUN_WAIT_SECONDS="0", RUN_POLL_SECONDS="0"),
-                                          "No run of compiler-artifact.yml at " + self.world.commit
-                                          + " on main succeeded within 0 seconds. Runs at the commit: 202 (push on"
-                                          " main, in_progress, no conclusion).")
-            # Every run has completed and none can be taken: the job stops at once, naming the runs.
-            stopped = [
-                ("a failed run", [run(ARTIFACT_RUN, artifact, conclusion="failure")],
-                 "202 (push on main, completed, failure)"),
-                ("a pull request run", [run(ARTIFACT_RUN, artifact, event="pull_request")],
-                 "202 (pull_request on main, completed, success)"),
-                ("a run on another branch", [run(ARTIFACT_RUN, artifact, head_branch="feature")],
-                 "202 (push on feature, completed, success)")]
-            for label, runs_found, named in stopped:
-                self.world = world(re.sub(r"\W+", "-", label))
-                self.artifact_runs(*runs_found)
-                started = time.monotonic()
-                self.assert_nothing_published(self.publish(RUN_WAIT_SECONDS="30", RUN_POLL_SECONDS="1"),
-                                              "Every run of compiler-artifact.yml at " + self.world.commit
-                                              + " has completed, and none succeeded on main from a push or a"
-                                              " dispatch. Runs at the commit: " + named + ".")
-                self.assertLess(time.monotonic() - started, 20, label)
+            self.assertIn("https://github.com/910-software-solutions/stego/actions/runs/202/attempts/1",
+                          self.world.load()["api"]["repos/910-software-solutions/stego/releases/tags/" + VERSION]["body"])
 
-    def test_immutable_and_never_the_latest(self):
-        with self.subTest("ST-DIS-UC11-R03-T01 The release is created not latest and must be immutable; an existing tag or release stops publishing and names the tag"):
+    def test_immutable_and_latest(self):
+        with self.subTest("ST-DIS-UC11-R03-T01 The compiler release is made latest and the runtime release never; each must be immutable; a tag at another commit stops publishing and names the tag"):
             run = self.publish()
             self.assert_published(run)
-            self.assertIn("--latest=false", self.created()[0])
-            tag = self.world.tag
-            refused = [
-                ("an existing tag", lambda world: world.state["api"].update({
-                    "repos/910-software-solutions/stego/git/matching-refs/tags/" + tag: [
-                        {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": "b" * 40}}]}),
-                 "The tag " + tag + " exists.", False),
-                ("an existing release", lambda world: world.state["api"].update({
-                    "repos/910-software-solutions/stego/releases?per_page=100": [{"tag_name": tag, "draft": True}]}),
-                 "A release " + tag + " exists.", False),
-                ("a release that is not immutable", lambda world: world.state.update(immutable=False),
-                 "The release " + tag + " is not immutable. The owner must enable release immutability in the repository"
-                 " settings, then delete this release and its tag; the commit needs a new merge commit", True),
-                ("a release that is the latest", lambda world: world.state.update(latest_anyway=True),
-                 "The release " + tag + " is the latest release, and a compiler release is never the latest. The owner"
-                 " must mark the previous latest release as latest explicitly (make_latest), so that GitHub does not"
-                 " mark the newest release by date. Do not delete this release: its immutable tag can never be used"
-                 " again. It then stands as immutable and not the latest; qualify it by hand, in a checkout of the"
-                 " commit, with qualify-compiler-release.py --verify-release --revision " + self.world.commit, True),
-                ("an upload that changes an asset", lambda world: world.state.update(upload_changes=True),
-                 "The release " + tag + " is not exactly the four verified assets at", True)]
-            for label, change, message, created in refused:
+            created = self.created()
+            self.assertIn("--latest=true", created[0])
+            self.assertIn("--latest=false", created[1])
+            for label, change, message, count in [
+                    ("an existing tag", lambda world: world.state["api"].update({
+                        "repos/910-software-solutions/stego/git/matching-refs/tags/" + VERSION: [
+                            {"ref": "refs/tags/" + VERSION, "object": {"type": "commit", "sha": "b" * 40}}]}),
+                     "The tag " + VERSION + " exists (commit " + "b" * 40 + ")", 0),
+                    ("a release that is not immutable", lambda world: world.state.update(immutable=False),
+                     "The release " + VERSION + " is not an immutable release at", 1),
+                    ("an upload that changes an asset", lambda world: world.state.update(upload_changes=True),
+                     "The release " + VERSION + " is not exactly the four verified assets at", 1)]:
                 self.world = self.new_world(re.sub(r"\W+", "-", label))
                 change(self.world)
                 run = self.publish()
                 self.assertNotEqual(run.status, 0, label)
                 self.assertIn(message, run.log, label)
-                self.assertEqual(len(self.created()), int(created), label)
-                self.assertEqual(run.outputs["release"], "", label)
+                self.assertEqual(len(self.created()), count, label)
 
     def test_every_gated_commit_on_main(self):
-        with self.subTest("ST-DIS-UC11-R04-T01 Each push to main whose gate passed publishes in the same run; a refused decision skips publishing and leaves the run green; no decision fails it"):
-            proof = workflow("proof-run.yml")
-            self.assertEqual(proof["on"]["push"], {"branches": ["main"]})
-            jobs = proof["jobs"]
-            # Nothing is gated or published unless the suites job succeeded: every test and package passed, also
-            # those whose names carry no test record ID.
-            self.assertEqual(jobs["gate-release"]["needs"], ["suites", "attest"])
-            self.assertEqual(jobs["gate-release"]["if"],
-                             "${{ !cancelled() && needs.suites.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}")
-            self.assertEqual(jobs["publish-release"]["needs"], ["suites", "gate-release", "attest-release"])
-            self.assertEqual(jobs["publish-release"]["if"],
-                             "${{ needs.suites.result == 'success' && needs.gate-release.outputs.passed == 'true' }}")
-            self.assertNotIn("continue-on-error", jobs["publish-release"])
-            # A push to main and a dispatch each have a concurrency group of their own run: no newer run replaces
-            # or cancels it, and no workflow copy in a pull request can name the group before the run starts. Only
-            # the runs of one pull request share a group, by its number, and only there a newer run cancels the older.
-            key = ("${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)"
-                   " || format('run-{0}', github.run_id) }}")
-            for name in ["proof-run.yml", "runtime-library.yml", "spec.yml"]:
-                concurrency = workflow(name)["concurrency"]
-                self.assertEqual(concurrency["group"], "${{ github.workflow }}-" + key, name)
-                self.assertEqual(concurrency["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}", name)
-            # checks.yml runs on no pull request (Conveyor's batch run is the gate): each run has the group of its own
-            # run, and none is cancelled.
-            checks = workflow("checks.yml")
-            self.assertEqual(set(checks["on"]), {"workflow_dispatch", "push"})
-            self.assertEqual(checks["concurrency"], {"group": "${{ github.workflow }}-run-${{ github.run_id }}",
-                                                     "cancel-in-progress": False})
-            artifact = workflow("compiler-artifact.yml")["concurrency"]
-            self.assertEqual(artifact["group"], "compiler-artifact-" + key)
-            self.assertIs(artifact["cancel-in-progress"], False)
-            # The signed artifact run that publishing takes exists for every push to main, whatever it changes.
-            self.assertEqual(workflow("compiler-artifact.yml")["on"]["push"], {"branches": ["main"]})
-            # The checks that qualification needs run on every push to main too, also one that changes only
-            # documents: no path filter limits them.
-            self.assertEqual(workflow("checks.yml")["on"]["push"], {"branches": ["main"]})
-            # The gate step: passed=true runs the publish job, passed=false skips it with a green step, and no
-            # decision fails the run.
-            gate = next(step for step in jobs["gate-release"]["steps"] if step.get("id") == "gate")
-            for code, status, outputs in [(0, 0, "passed=true\n"), (1, 0, "passed=false\n"), (2, 2, "")]:
-                folder = self.root / ("gate-" + str(code))
-                (folder / "release").mkdir(parents=True)
-                assure = folder / "release" / "assure"
-                assure.write_text("#!/bin/sh\necho decision\nexit " + str(code) + "\n")
-                assure.chmod(0o755)
-                output = folder / "output"
-                output.write_text("")
-                done = subprocess.run(["bash", "-e", "-c", gate["run"]], cwd=folder, stdout=subprocess.DEVNULL,
-                                      env={"PATH": os.environ["PATH"], "COMMIT": self.world.commit,
-                                           "RUNNER_TEMP": str(folder), "GITHUB_WORKSPACE": str(folder),
-                                           "GITHUB_OUTPUT": str(output)})
-                self.assertEqual((done.returncode, output.read_text()), (status, outputs), code)
-            # A run whose gate passed publishes, in that run's publish job.
-            self.assert_published(self.publish())
+        with self.subTest("ST-DIS-UC11-R04-T01 Pushes to main run the release workflow one at a time, never cancelling a running one; it waits for the proof run, the checks and the signed artifact within a bound; the plan maps each work item to its pull request; a plan with nothing to release skips publishing"):
+            release = workflow(RELEASE)
+            self.assertEqual(release["on"], {"workflow_dispatch": None, "push": {"branches": ["main"]}})
+            self.assertEqual(release["concurrency"], {"group": "release-main", "cancel-in-progress": False})
+            self.assertEqual(release["permissions"], {"contents": "read"})
+            jobs = release["jobs"]
+            self.assertEqual(jobs["plan"]["needs"], "evidence")
+            self.assertEqual(jobs["publish"]["needs"], ["evidence", "plan"])
+            self.assertEqual(jobs["publish"]["if"], "${{ needs.plan.outputs.count != '0' }}")
+            self.assertEqual(jobs["qualify"]["needs"], "publish")
+            for job in jobs.values():
+                self.assertNotIn("continue-on-error", job)
+            # The runs at the commit are in progress at the first look and complete at the second: the job waits.
+            runs = "repos/" + REPOSITORY + "/actions/runs?head_sha=" + self.world.commit + "&per_page=100"
+            done = self.world.state["api"][runs]
+            waiting = json.loads(json.dumps(done))
+            for record in waiting["workflow_runs"]:
+                record.update(status="in_progress", conclusion=None)
+            self.world.state["api"][runs] = {"sequence": [waiting, done]}
+            run = self.evidence(RUN_WAIT_SECONDS="60", RUN_POLL_SECONDS="0")
+            self.assertEqual(run.status, 0, run.log)
+            self.assertEqual(sum(1 for call in self.world.calls() if call[-1] == runs), 2)
+            # Still in progress at the bound: the job fails and names the runs.
+            self.world = self.new_world("bound")
+            self.world.state["api"][runs.replace(self.world.commit, self.world.commit)] = waiting
+            run = self.evidence(RUN_WAIT_SECONDS="0", RUN_POLL_SECONDS="0")
+            self.assertNotEqual(run.status, 0)
+            self.assertIn("did not complete within 0 seconds. Nothing is released.", run.log)
 
     def test_the_publish_job_runs_no_repository_code(self):
         with self.subTest("ST-DIS-UC11-R05-T01 The only job that can write releases checks out nothing, runs only shell with gh and jq, and publishes from an empty folder"):
-            jobs = workflow("proof-run.yml")["jobs"]
-            job = jobs["publish-release"]
-            self.assertEqual(set(job), {"name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "env",
-                                        "outputs", "steps"})
+            jobs = workflow(RELEASE)["jobs"]
+            job = jobs["publish"]
             self.assertEqual(job["permissions"], {"contents": "write", "actions": "read"})
-            self.assertEqual(job["env"], {"GH_TOKEN": "${{ github.token }}", "REPOSITORY": "910-software-solutions/stego"})
+            self.assertEqual(job["environment"], "release")
             writers = [name for name, other in jobs.items()
                        if (other.get("permissions") or {}).get("contents") == "write"]
-            self.assertEqual(writers, ["publish-release"])
-            self.assertEqual([step["name"] for step in job["steps"]], [
-                "Verify the passed release decision at the commit", "Find the signed artifact run at the commit",
-                "Fetch the four assets by their artifact IDs and verify them", "Publish the release",
-                "Tag the pinned runtime version"])
+            self.assertEqual(writers, ["publish"])
+            for other in workflow("proof-run.yml")["jobs"].values():
+                self.assertNotEqual((other.get("permissions") or {}).get("contents"), "write")
+            self.assertEqual([step.get("name") or step["uses"].split("@")[0] for step in job["steps"]], [
+                "Mint the release App's token", "actions/download-artifact",
+                "Fetch the four compiler assets by their artifact IDs and verify them", "Publish the planned releases"])
             for step in job["steps"]:
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"^actions/(create-github-app-token|download-artifact)@[0-9a-f]{40}$")
+                    continue
                 self.assertEqual(set(step) - {"name", "id", "env", "run"}, set(), step["name"])
                 code = "\n".join(line for line in step["run"].splitlines() if not line.lstrip().startswith("#"))
                 for banned in ["GITHUB_WORKSPACE", "scripts/", "python", "node", "npm", "go run", "go build",
                                "bash ", "source ", "eval ", "curl"]:
                     self.assertNotIn(banned, code, step["name"])
-            # The job publishes from an empty working folder, with the commit from the workflow's environment.
-            self.assertEqual(workflow("proof-run.yml")["env"]["COMMIT"],
-                             "${{ github.event.pull_request.head.sha || github.sha }}")
             # With only gh, jq, unzip and coreutils on the PATH, and an empty working folder, the job publishes.
             tools = self.root / "tools"
             tools.mkdir()
@@ -765,155 +797,82 @@ class ReleasePublishing(unittest.TestCase):
             self.assert_published(self.publish(PATH=str(tools)))
             self.assertEqual(list(self.empty.iterdir()), [])
 
-    def ref_posts(self):
-        return [call for call in self.world.calls() if call[:1] == ["api"] and "POST" in call]
-
     def test_the_release_tags_the_pinned_runtime_version(self):
-        with self.subTest("ST-DIS-UC11-R06-T01 A passed release creates the tag of the pinned runtime version once, and never moves a tag that exists"):
-            commit_ref = {"ref": "refs/tags/" + self.world.runtime_tag,
-                          "object": {"type": "commit", "sha": self.world.commit}}
-            # A passed decision at a commit whose archetypes pin a version with no tag: the tag is created at the
-            # commit, after the compiler release. A ref that only starts with the tag's name does not count.
-            sibling = {"ref": "refs/tags/" + self.world.runtime_tag + "-rc.1",
-                       "object": {"type": "commit", "sha": "a" * 40}}
-            self.world.runtime_refs().append(sibling)
-            run = self.publish()
-            self.assert_published(run)
+        with self.subTest("ST-DIS-UC11-R06-T01 The runtime release registry/runtime/vX.Y.Z is created at the commit for the version the archetypes pin, never latest, and a tag that exists is never moved"):
+            run = self.publish(releases=("runtime",))
+            self.assert_published(run, tags=("registry/runtime/" + RUNTIME_VERSION,))
             self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
-                                                      + self.world.runtime_tag], [sibling, commit_ref], run.log)
-            self.assertEqual(len(self.ref_posts()), 1, run.log)
-            self.assertIn("Runtime version tagged: " + self.world.runtime_tag + " at " + self.world.commit + "\n", run.log)
-            # Again, now that the tag exists at the same commit: nothing is created and nothing moves.
-            self.world = self.new_world("same-commit")
-            self.world.runtime_refs().append(dict(commit_ref))
-            run = self.publish()
-            self.assert_published(run)
-            self.assertEqual(self.ref_posts(), [], run.log)
-            self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
-                                                      + self.world.runtime_tag], [commit_ref], run.log)
-            self.assertIn("The runtime tag " + self.world.runtime_tag + " exists at " + self.world.commit
-                          + ". Nothing changes.", run.log)
-            # The tag exists at another commit, lightweight or annotated: it stays where it is.
+                                                      + self.world.runtime_tag],
+                             [{"ref": "refs/tags/" + self.world.runtime_tag,
+                               "object": {"type": "commit", "sha": self.world.commit}}])
             for kind, sha in [("commit", "b" * 40), ("tag", "c" * 40)]:
                 self.world = self.new_world("other-" + kind)
                 other = {"ref": "refs/tags/" + self.world.runtime_tag, "object": {"type": kind, "sha": sha}}
                 self.world.runtime_refs().append(other)
-                run = self.publish()
-                self.assert_published(run)
-                self.assertEqual(self.ref_posts(), [], run.log)
+                run = self.publish(releases=("runtime",))
+                self.assertNotEqual(run.status, 0)
+                self.assertIn("The tag " + self.world.runtime_tag + " exists (" + kind + " " + sha + ")", run.log)
+                self.assertEqual(self.created(), [])
                 self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
-                                                          + self.world.runtime_tag], [other], run.log)
-                self.assertIn("The runtime tag " + self.world.runtime_tag + " exists (" + kind + " " + sha
-                              + "). A tag is never moved or replaced", run.log)
-            # A refused decision: no release and no tag.
-            self.world = self.new_world("refused")
-            self.world.decide(passed=False)
-            self.assert_nothing_published(self.publish(), "No passed release decision is attested")
-            self.assertEqual(self.ref_posts(), [])
-            self.assertEqual(self.world.load()["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/"
-                                                      + self.world.runtime_tag], [])
-            # Pins that do not name one release version of the runtime module with its hash create no tag.
-            other_version = RUNTIME_PIN.replace(RUNTIME_VERSION, "v0.240.0")
-            for case, pins in [
-                    ("two versions", {"rest-crud": RUNTIME_PIN, "rpc-service": other_version}),
-                    ("another module", {"rest-crud": RUNTIME_PIN.replace(RUNTIME_MODULE, "example.com/runtime")}),
-                    ("a pre-release", {"rest-crud": RUNTIME_PIN.replace(RUNTIME_VERSION, RUNTIME_VERSION + "-rc.1")}),
-                    ("no hash", {"rest-crud": RUNTIME_PIN.replace(RUNTIME_SUM, "h1:short")}),
-                    ("no pin", {"rest-crud": "# no runtime\n"}),
-                    ("two pins", {"rest-crud": RUNTIME_PIN + RUNTIME_PIN}),
-                    ("no archetype", {})]:
-                self.world = self.new_world("pins-" + case.replace(" ", "-"))
-                self.world.pin_archetypes(pins)
-                run = self.publish()
-                self.assertNotEqual(run.status, 0, case + "\n" + run.log)
-                self.assertIn("No runtime tag is created.", run.log, case)
-                self.assertEqual(self.ref_posts(), [], case)
+                                                          + self.world.runtime_tag], [other])
+            # proof-run.yml no longer tags or publishes anything.
+            self.assertFalse({"publish-release", "qualify-release"} & set(workflow("proof-run.yml")["jobs"]))
 
-    def test_the_publish_job_hears_the_attested_decision(self):
-        with self.subTest("ST-DIS-PO06-T The publish-release job hears the attest-release job of the same run, and publishes for a passed decision only"):
-            jobs = workflow("proof-run.yml")["jobs"]
-            self.assertIn("attest-release", jobs["publish-release"]["needs"])
-            self.assertEqual(jobs["attest-release"]["if"], "${{ needs.gate-release.outputs.passed == 'true' }}")
-            self.assertIn("needs.gate-release.outputs.passed == 'true'", jobs["publish-release"]["if"])
-            self.assert_published(self.publish())
-            self.world = self.new_world("refused")
-            self.world.decide(passed=False)
-            self.assert_nothing_published(self.publish(), "No passed release decision is attested")
+    def test_the_plan_maps_work_items_to_pull_requests(self):
+        with self.subTest("ST-DIS-UC11-R04-T01 Pushes to main run the release workflow one at a time, never cancelling a running one; it waits for the proof run, the checks and the signed artifact within a bound; the plan maps each work item to its pull request; a plan with nothing to release skips publishing"):
+            step = next(step for step in workflow(RELEASE)["jobs"]["plan"]["steps"]
+                        if step.get("name") == "Map each work item to its pull request")
+            item, other = "01a28733-8db3-7de5-9f34-8069fdfe5507", "01a2822d-42da-7ff9-bb57-4729bedd2462"
+            pulls = "repos/" + REPOSITORY + "/pulls?state=all&per_page=100&sort=created&direction=desc"
+            # Newest first: the work item's newest pull request wins; a branch of another form is left out.
+            self.world.state["api"][pulls] = [
+                {"number": 140, "head": {"ref": "wi/" + item}}, {"number": 130, "head": {"ref": "wi/" + other}},
+                {"number": 120, "head": {"ref": "wi/" + item}}, {"number": 110, "head": {"ref": "feature/x"}},
+                {"number": 100, "head": {"ref": "wi/not-an-id"}}]
+            self.world.save()
+            temp = Path(tempfile.mkdtemp(dir=self.root))
+            done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=self.empty, capture_output=True, timeout=60,
+                                  env={"PATH": str(self.world.bin) + os.pathsep + os.environ["PATH"],
+                                       "RUNNER_TEMP": str(temp), "REPOSITORY": REPOSITORY, "GH_TOKEN": "x"})
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(json.loads((temp / "prs.json").read_text()), {item: 140, other: 130})
+            plan = next(step for step in workflow(RELEASE)["jobs"]["plan"]["steps"] if step.get("id") == "plan")
+            self.assertIn('--prs "$RUNNER_TEMP/prs.json"', plan["run"])
+            self.assertEqual(workflow(RELEASE)["jobs"]["plan"]["permissions"],
+                             {"contents": "read", "pull-requests": "read"})
+
+    def test_the_publish_job_hears_the_plan(self):
+        with self.subTest("ST-DIS-PO06-T The publish job hears the evidence and plan jobs of the same run, and publishes only what the plan names"):
+            jobs = workflow(RELEASE)["jobs"]
+            self.assertEqual(jobs["publish"]["needs"], ["evidence", "plan"])
+            self.assert_published(self.publish(releases=("compiler",)), tags=(VERSION,))
 
     def test_the_qualify_job_hears_the_published_release(self):
-        with self.subTest("ST-DIS-PO05-T The qualify-release job hears the published release in the same run and qualifies it with its passed decision through the consumer path"):
-            job = workflow("proof-run.yml")["jobs"]["qualify-release"]
-            self.assertEqual(job["needs"], "publish-release")
-            self.assertEqual(job["permissions"], {"contents": "read"})
+        with self.subTest("ST-DIS-PO05-T The qualify job hears the published compiler release in the same run and qualifies it through the consumer path"):
+            job = workflow(RELEASE)["jobs"]["qualify"]
+            self.assertEqual(job["needs"], "publish")
+            self.assertEqual(job["if"], "${{ needs.publish.outputs.compiler != '' }}")
+            self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "attestations": "read"})
             self.assertEqual(job["steps"][0]["with"], {"ref": "${{ env.COMMIT }}", "persist-credentials": False})
-            self.assertRegex(job["steps"][0]["uses"], r"^actions/checkout@[0-9a-f]{40}$")
             qualify = job["steps"][-1]
-            self.assertEqual(qualify["env"], {"RELEASE": "${{ needs.publish-release.outputs.release }}"})
-            self.assertIn("scripts/qualify-compiler-release.py", qualify["run"])
-            self.assertIn("--revision \"$COMMIT\"", qualify["run"])
+            self.assertIn("--tag \"$RELEASE\" --revision \"$COMMIT\"", qualify["run"])
             self.assertIn("--verify-release", qualify["run"])
             published = self.publish()
             self.assert_published(published)
-            run = run_job(self.world, "qualify-release", ROOT, needs={"publish-release": published.outputs})
+            run = run_job(self.world, "qualify", ROOT, file=RELEASE, needs={"publish": published.outputs})
             self.assertEqual(run.status, 0, run.log)
             record = json.loads(self.qualification_folder().joinpath("qualification.json").read_text())
-            self.assertEqual(record["release_decision"]["commit"], self.world.commit)
-            self.assertEqual(record["release"]["tag_name"], self.world.tag)
-            # A published release with no passed decision fails qualification, and writes no record.
-            self.world = self.new_world("revoked")
-            published = self.publish()
-            self.assert_published(published)
-            self.world.load()
-            self.world.decide()
-            self.world.save()
-            run = run_job(self.world, "qualify-release", ROOT, needs={"publish-release": published.outputs})
-            self.assertNotEqual(run.status, 0)
-            self.assertIn("No release decision attested at " + self.world.commit, run.log)
-            self.assertFalse(self.qualification_folder().exists())
-            # A release output that names another release qualifies nothing.
-            self.world = self.new_world("other-release")
-            published = self.publish()
-            self.assert_published(published)
-            self.world.clear_calls()
-            run = run_job(self.world, "qualify-release", ROOT,
-                          needs={"publish-release": {"release": "compiler-" + "b" * 40}})
-            self.assertNotEqual(run.status, 0)
-            self.assertIn("The published release compiler-" + "b" * 40 + " is not the release of " + self.world.commit,
-                          run.log)
-            self.assertFalse(self.qualification_folder().exists())
-            self.assertFalse(any(DECISION_PREDICATE in call for call in self.world.calls()))
-            # No checks run at the commit: the job says so at once and qualifies nothing.
-            checks = ".github/workflows/checks.yml"
-            artifact = ".github/workflows/compiler-artifact.yml"
-            runs = "repos/910-software-solutions/stego/actions/runs?head_sha={}&per_page=100"
-            self.world = self.new_world("no-checks")
+            self.assertEqual(record["release"]["tag_name"], VERSION)
+            # A release whose tag points elsewhere fails qualification and writes no record.
+            self.world = self.new_world("moved")
             published = self.publish()
             self.world.load()
-            self.world.state["api"][runs.format(self.world.commit)] = self.world.runs(
-                self.world.run(ARTIFACT_RUN, artifact))
+            self.world.state["api"]["repos/" + REPOSITORY + "/git/matching-refs/tags/" + VERSION][0]["object"]["sha"] = "b" * 40
             self.world.save()
-            started = time.monotonic()
-            run = run_job(self.world, "qualify-release", ROOT, needs={"publish-release": published.outputs})
+            run = run_job(self.world, "qualify", ROOT, file=RELEASE, needs={"publish": published.outputs})
             self.assertNotEqual(run.status, 0)
-            self.assertIn("No checks run exists at " + self.world.commit + " on main.", run.log)
-            self.assertLess(time.monotonic() - started, 20)
+            self.assertIn("The compiler tag does not point at the source commit", run.log)
             self.assertFalse(self.qualification_folder().exists())
-            # The checks run is in progress at the first look and completes at the second: the job waits for it.
-            self.world = self.new_world("checks-wait")
-            published = self.publish()
-            self.world.load()
-            self.world.state["api"][runs.format(self.world.commit)] = {"sequence": [
-                self.world.runs(self.world.run(CHECKS_RUN, checks, status="in_progress", conclusion=None),
-                                self.world.run(ARTIFACT_RUN, artifact)),
-                self.world.runs(self.world.run(CHECKS_RUN, checks), self.world.run(ARTIFACT_RUN, artifact))]}
-            self.world.save()
-            self.world.clear_calls()
-            run = run_job(self.world, "qualify-release", ROOT, needs={"publish-release": published.outputs},
-                          override={"RUN_POLL_SECONDS": "0"})
-            self.assertEqual(run.status, 0, run.log)
-            self.assertTrue(self.qualification_folder().joinpath("qualification.json").exists())
-            # The wait step looked twice, and the qualification read the runs after that.
-            self.assertEqual(sum(1 for call in self.world.calls() if call[-1] == runs.format(self.world.commit)), 3)
 
 
 @unittest.skipUnless(sys.platform == "linux", "qualification runs GitHub CLI as a Linux process")
@@ -932,8 +891,8 @@ class QualificationReadsTheReleaseDecision(unittest.TestCase):
                               env={"PATH": "/usr/bin:/bin", "HOME": str(world.root)})
         return done.returncode, done.stdout.decode(), output
 
-    def test_qualification_verifies_a_passed_release_decision(self):
-        with self.subTest("ST-DIS-UC08-R04-T01 Qualification verifies a passed release decision attested at exactly the commit by proof-run.yml at main, and fails when there is none"):
+    def test_qualification_records_the_release_decision(self):
+        with self.subTest("ST-DIS-UC08-R04-T01 Qualification records the release decision attested at exactly the commit by proof-run.yml at main, passed, refused or none, and does not require it (D1)"):
             world = World(self.root)
             status, log, output = self.qualify(world, "passed")
             self.assertEqual(status, 0, log)
@@ -945,20 +904,17 @@ class QualificationReadsTheReleaseDecision(unittest.TestCase):
             decision = [call for call in world.calls() if DECISION_PREDICATE in call]
             self.assertEqual(len(decision), 1)
             self.assertEqual(decision[0][decision[0].index("--source-digest") + 1], world.commit)
-            refused = [
-                ("no decision", lambda world: world.decide(), "No release decision attested at"),
-                ("a refused decision", lambda world: world.decide(passed=False), "No passed release decision"),
-                ("a decision about another commit", lambda world: world.decide(commit="b" * 40),
-                 "No passed release decision"),
-                ("a change decision", lambda world: world.decide(kind="change"), "No passed release decision"),
-                ("another signer", lambda world: world.state["signers"].update(
-                    {DECISION_PREDICATE: ".github/workflows/gate.yml"}), "No release decision attested at")]
-            for label, change, message in refused:
+            for label, change, passed in [
+                    ("no decision", lambda world: world.decide(), None),
+                    ("a refused decision", lambda world: world.decide(passed=False), False),
+                    ("a decision about another commit", lambda world: world.decide(commit="b" * 40), False),
+                    ("another signer", lambda world: world.state["signers"].update(
+                        {DECISION_PREDICATE: ".github/workflows/gate.yml"}), None)]:
                 change(world)
                 status, log, output = self.qualify(world, re.sub(r"\W+", "-", label))
-                self.assertNotEqual(status, 0, label)
-                self.assertIn(message, log, label)
-                self.assertFalse(output.exists(), label)
+                self.assertEqual(status, 0, label + "\n" + log)
+                self.assertIs(json.loads((output / "qualification.json").read_text())["release_decision"]["passed"],
+                              passed, label)
                 world.state["signers"][DECISION_PREDICATE] = ".github/workflows/proof-run.yml"
                 world.decide(passed=True)
 

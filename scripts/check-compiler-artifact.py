@@ -169,6 +169,26 @@ def command(args, cwd, env, *, timeout=180, limit=4 << 20):
         process.stdout.close()
 
 
+def build_settings(go, binary, cwd, env):
+    """The build settings of the Go build record of binary, as go version -m gives them with the build's environment."""
+    settings = []
+    for line in command([str(go), "version", "-m", str(binary)], cwd, env, timeout=30).decode().splitlines():
+        fields = line.strip().split("\t")
+        if len(fields) == 2 and fields[0] == "build":
+            settings.append(fields[1])
+    if not settings:
+        raise CheckError("The compiler artifact has no Go build settings")
+    return settings
+
+
+def require_untagged(go, binary, cwd, env):
+    """Refuse an artifact built with build tags: a test build of stego (such as -tags stegotestmodules or
+    stegotesthook) holds hooks that a product build must never hold (decision on the sec-510c side note, revised
+    2026-12-17, ST-STD-LOCAL-R03-T34)."""
+    if any(setting.split("=", 1)[0] == "-tags" for setting in build_settings(go, binary, cwd, env)):
+        raise CheckError("The compiler artifact was built with build tags; only a product build is released")
+
+
 def module_records(data):
     decoder = json.JSONDecoder()
     text = data.decode()
@@ -250,6 +270,7 @@ def build(source, revision, work, output, go, module_proxy=DEFAULT_MODULE_PROXY)
         command([str(go), "mod", "verify"], checkout, settings)
         binary = root / "stego"
         command([str(go), *BUILD_FLAGS, "-o", str(binary), "./cmd/stego"], checkout, settings, timeout=420)
+        require_untagged(go, binary, checkout, settings)
         command([str(go), "mod", "verify"], checkout, settings)
         version = json.loads(command([str(binary), "version", "--json"], checkout, settings, timeout=15))
         expected = {"go_version": GO_VERSION, "goos": "linux", "goarch": "amd64",

@@ -272,6 +272,50 @@ def pinned_go():
     return go.resolve() if go.is_file() else None
 
 
+class UntaggedArtifact(unittest.TestCase):
+    """A compiler artifact is refused when its Go build record names build tags (ST-STD-LOCAL-R03-T35)."""
+
+    def setUp(self):
+        self.go = pinned_go()
+        if self.go is None:
+            message = "no pinned Go SDK: run the setup of sdlc.yaml or set STEGO_TEST_PINNED_GO"
+            if os.environ.get("STEGO_REQUIRE_PINNED_GO") == "1":
+                self.fail(message)
+            self.skipTest(message)
+        temporary = tempfile.TemporaryDirectory(prefix="stego-untagged-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        for directory in ["source", "home", "tmp", "modules", "cache", "gopath"]:
+            (self.root / directory).mkdir(mode=0o700)
+        self.source = self.root / "source"
+        (self.source / "go.mod").write_text("module example.com/untagged\n\ngo 1.26\n")
+        (self.source / "main.go").write_text("package main\n\nfunc main() {}\n")
+        # The fixed environment of the build, with no module to download.
+        self.settings = artifact.environment(self.root, self.go.parent.parent, "off")
+
+    def build(self, *flags):
+        binary = self.root / ("tagged" if flags else "untagged")
+        # The build flags of the artifact, but -buildvcs=false: the module of the test is in no Git checkout.
+        build_flags = ["-buildvcs=false" if f == "-buildvcs=true" else f for f in artifact.BUILD_FLAGS]
+        artifact.command([str(self.go), *build_flags, *flags, "-o", str(binary), "."],
+                         self.source, self.settings, timeout=300)
+        return binary
+
+    def test_a_tagged_build_is_refused(self):
+        with self.subTest("ST-STD-LOCAL-R03-T35 The compiler artifact check refuses a build whose Go build record names build tags, as a test build of stego does"):
+            untagged = self.build()
+            self.assertNotIn("-tags", [s.split("=", 1)[0] for s in artifact.build_settings(self.go, untagged, self.source, self.settings)])
+            artifact.require_untagged(self.go, untagged, self.source, self.settings)
+            for tags in ["stegotestmodules", "stegotesthook,stegotestmodules"]:
+                tagged = self.build("-tags", tags)
+                self.assertIn("-tags=" + tags, artifact.build_settings(self.go, tagged, self.source, self.settings))
+                with self.assertRaisesRegex(artifact.CheckError, "built with build tags"):
+                    artifact.require_untagged(self.go, tagged, self.source, self.settings)
+            # build() runs the check on each isolated build, right after go build.
+            build_source = Path(artifact.__file__).read_text()
+            self.assertRegex(build_source, r'command\(\[str\(go\), \*BUILD_FLAGS, "-o", str\(binary\), "\./cmd/stego"\], checkout, settings, timeout=420\)\n\s+require_untagged\(go, binary, checkout, settings\)')
+
+
 class IsolatedBuilds(unittest.TestCase):
     """Build the compiler twice from one commit on the workstation (ST-STD-LOCAL), as the CI job does.
 

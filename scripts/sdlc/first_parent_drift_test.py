@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import first_parent_drift as d  # noqa: E402
@@ -298,6 +299,92 @@ class NoCockpit(unittest.TestCase):
         r = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "::error::SDLC_COCKPIT is not the pinned tracker (its sha256 is not COCKPIT_SHA256)")
+
+
+class Parked(unittest.TestCase):
+    """main() with no keys pinned: "signing parked under v1", a pass, no request. With a key
+    pinned it enforces again; a missing or malformed list still fails closed."""
+
+    def run_main(self, pins_doc, store=None):
+        """main() in a throwaway repo whose one commit has t.SETTINGS as sdlc.yaml. Returns
+        (exit code, stdout, the URLs it fetched). store: tree -> attestations."""
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+        repo = tempfile.mkdtemp()
+        self.addCleanup(subprocess.run, ["rm", "-rf", repo])
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+        def g(*a):
+            return subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, env=env).stdout.decode().strip()
+        g("init", "-q", "-b", "main")
+        with open(os.path.join(repo, "sdlc.yaml"), "wb") as f:
+            f.write(t.SETTINGS)
+        g("add", "sdlc.yaml")
+        g("commit", "-q", "-m", f"fix: one\n\nWork-Item: {A}")
+        head_tree = g("rev-parse", "HEAD^{tree}")
+        pins_path = os.path.join(repo, ".git", "pins.json")
+        with open(pins_path, "w") as f:
+            f.write(pins_doc if isinstance(pins_doc, str) else json.dumps(pins_doc))
+        fetched = []
+
+        def fetch(url, headers=None):
+            fetched.append(url)
+            if url.startswith("https://oidc.example/"):
+                return json.dumps({"value": "oidc-token"}).encode()
+            if url.endswith("/v1/sdlc/signers"):
+                return json.dumps(t.pinned()).encode()
+            if "/v1/sdlc/attestations?" in url:
+                tr = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["tree"][0]
+                return json.dumps({"attestations": (store or {}).get(tr, [])}).encode()
+            raise AssertionError(f"unexpected request {url}")
+        environ = {"SDLC_REPO": t.REPO, "SDLC_PINNED_SIGNERS_FILE": pins_path, "SDLC_REF": "HEAD", "SDLC_SINCE_SHA": "",
+                   "ACTIONS_ID_TOKEN_REQUEST_URL": "https://oidc.example/token?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "req"}
+        cwd = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, cwd)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environ), mock.patch.object(d.v, "env_guard", lambda: None), \
+                mock.patch.object(d.v, "cockpit_url", lambda: "https://cockpit.example"), \
+                mock.patch.object(d.v, "fetch", fetch), contextlib.redirect_stdout(out):
+            code = d.main()
+        return code, out.getvalue(), fetched, head_tree
+
+    def test_main_parked_when_no_keys_pinned(self):
+        for doc in ({"keys": {}}, {"comment": "EMPTY until infra creates the keys", "keys": {}}):
+            with self.subTest(doc=doc):
+                code, out, fetched, _ = self.run_main(doc)
+                self.assertEqual(code, 0, out)
+                self.assertIn("signing parked under v1", out)
+                self.assertTrue(out.startswith("::notice::Skipped: "), out)
+                self.assertEqual(fetched, [], "parked must make no request")
+
+    def test_repo_pins_park_today(self):
+        # The repo's own file parks the check while it pins nothing; once it pins a key, parked() is False.
+        with open(t.REPO_PINS) as f:
+            doc = d.v.read_pinned(f.read())
+        self.assertEqual(d.parked(doc), doc.get("keys") == {})
+
+    def test_main_enforces_once_a_key_is_pinned(self):
+        code, out, fetched, head_tree = self.run_main(t.pins())
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("parked", out)
+        self.assertIn("::error::Gap: ", out)
+        self.assertIn("1 of 1 first-parent commits", out)
+        self.assertTrue(any(u.endswith("/v1/sdlc/signers") for u in fetched), fetched)
+        # The same commit with its own valid item pass: no gaps.
+        code, out, _, _ = self.run_main(t.pins(), {head_tree: [item_pass(head_tree, A)]})
+        self.assertEqual(code, 0, out)
+        self.assertIn("No gaps: 1 first-parent commits", out)
+
+    def test_main_malformed_pins_still_fail(self):
+        for doc in ({}, {"keys": []}, {"keys": None}, [], {"keys": {"bad": "x"}}, "not json"):
+            with self.subTest(doc=doc):
+                with self.assertRaises(d.v.Refused):
+                    self.run_main(doc)
+        self.assertFalse(d.parked({"keys": {t.GW: "pem"}}))
+        self.assertFalse(d.parked({"keys": {t.GW: {"public_key_pem": "pem", "revoked": True}}}))
 
 
 if __name__ == "__main__":

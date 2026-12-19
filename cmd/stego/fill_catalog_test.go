@@ -219,6 +219,7 @@ func TestFillCatalog(t *testing.T) {
 }
 
 func TestFindFillFlow(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-EXT-UC03-FL-T An agent finds the fills for a slot with their standing, and each other path says what it found", func(t *testing.T) {
 		p := newFillProject(t)
 		rows, stdout := p.catalog(t, "--slot", "before_create")

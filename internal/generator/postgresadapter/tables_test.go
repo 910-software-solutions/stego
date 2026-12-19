@@ -46,6 +46,30 @@ var longTextStepsTests []byte
 //go:embed testdata/prefix_steps_test.go
 var prefixStepsTests []byte
 
+//go:embed testdata/collation_steps_test.go
+var collationStepsTests []byte
+
+// boardsBeforeCodePoint are the migration bodies of boardSteps that the adapter wrote before the code-point order,
+// with the search indexes in the default collation of the database.
+//
+//go:embed testdata/golden/boards_steps_before_code_point.sql
+var boardsBeforeCodePoint []byte
+
+//go:embed testdata/unique_collation_test.go
+var uniqueCollationTests []byte
+
+// uniqueBeforeCodePoint are the migration bodies of uniqueCollation that the adapter wrote before the code-point order,
+// with the unique indexes in the default collation of the database.
+//
+//go:embed testdata/golden/uniquecp_before_code_point.sql
+var uniqueBeforeCodePoint []byte
+
+// boards353 are the migration bodies of boardSteps that release 3.353.0 wrote, the generator of work item 01a2844c at
+// 13abb236c: the search indexes in the C collation and the unique indexes in the default collation.
+//
+//go:embed testdata/golden/boards_steps_3.353.0.sql
+var boards353 []byte
+
 const tablesModule = "example.com/tables-check"
 
 // runtimeService gives the context of a pooled service on the runtime data path whose adapter writes to ns and
@@ -222,6 +246,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		{notesContract("notesupc", "notesupctenancy"), "notesupc_access.json"},
 		{notesFresh("notesfresh", "notesfreshtenancy"), "notesfresh_access.json"},
 		{prefixBase("prefixbase", "prefixbasetenancy"), "prefixbase_access.json"}, {prefixHead("prefixhead", "prefixheadtenancy"), "prefixhead_access.json"},
+		{uniqueCollation("uniquecp", "uniquecptenancy"), "uniquecp_access.json"},
 		{relateService("relate", "relatetenancy", types.SchemaChange{ID: "payout-tenant-relate", Kind: "relate", Entity: "Payout", Relation: "tenant"},
 			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}} {
 		// The adapter names the roles of the tenancy component in the migration of a step.
@@ -254,7 +279,10 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string][]byte{"tables_test.go": tablesTests, "table_steps_test.go": tableStepsTests, "relax_steps_test.go": relaxStepsTests, "drop_steps_test.go": dropStepsTests,
-		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests} {
+		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests,
+		"collation_steps_test.go": collationStepsTests, "boards_steps_before_code_point.sql": boardsBeforeCodePoint,
+		"unique_collation_test.go": uniqueCollationTests, "uniquecp_before_code_point.sql": uniqueBeforeCodePoint, "uniquecp_lists.json": uniqueCollationLists(t),
+		"boards_steps_3.353.0.sql": boards353} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -281,7 +309,9 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		args = append(args, "-run", only)
 	}
 	run := exec.Command("go", append(args, "./check")...)
-	run.Dir, run.Env = project, localtest.GoEnv(append(localtest.PostgresEnv(t), "STEGO_TEST_MARKER_BEFORE="+string(before[1]))...)
+	// The cases of the code-point order of unique indexes take a server of a glibc locale too (ST-SUP-RC01-OC57-T03).
+	run.Dir, run.Env = project, localtest.GoEnv(append(localtest.PostgresEnv(t), "STEGO_TEST_GLIBC_POSTGRES_DSN="+localtest.GlibcPostgresDSN(t),
+		"STEGO_TEST_MARKER_BEFORE="+string(before[1]))...)
 	output, _ := run.CombinedOutput()
 	return checkOutput(output)
 }
@@ -513,7 +543,7 @@ func TestTables(t *testing.T) {
 		}
 		// Decision on ST-SUP-Q123 (b): a plain lookup index is part of the manifest.
 		source := generated(t, files, "boardsnote/schema_manifest.go")
-		if want := `{Name: "boards_note_search", Columns: []string{"tenant_id", "note"}, Lookup: true}`; !strings.Contains(source, want) {
+		if want := `{Name: "boards_note_search", Columns: []string{"tenant_id", "note"}, Collations: []string{"C", "C"}, Lookup: true}`; !strings.Contains(source, want) {
 			t.Errorf("the schema manifest does not hold %s:\n%s", want, source)
 		}
 		onPostgres(t, "ST-SUP-RC01-OC12-T10")
@@ -566,7 +596,7 @@ func TestTables(t *testing.T) {
 		}
 		// The index migration of the contract step builds the unique index and then drops the lookup index of the
 		// duplicate count, so the contract leaves the unique index alone.
-		if want := `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "site_name_eu" ON public."sites" ("tenant_id", "name") WHERE "region" = 'eu';` + "\n" +
+		if want := `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "site_name_eu" ON public."sites" ("tenant_id" COLLATE pg_catalog."C", "name" COLLATE pg_catalog."C") WHERE "region" = 'eu';` + "\n" +
 			`DROP INDEX CONCURRENTLY IF EXISTS public."site_name_eu_dups";` + "\n"; generated(t, contracted, "invstepc/migrations/step_0002_site-name-eu-unique_contract_index_01.sql") != want {
 			t.Errorf("the index migration of the contract step is not %q", want)
 		}
@@ -675,6 +705,25 @@ func TestTables(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC53-T03 A new service stores long text, and the upgrade from postgres-adapter 6.32.0 drops the search indexes of the fields out of the search and keeps each row", func(t *testing.T) {
 		passedIn(t, passed, log, "TestLongTextSteps", "ST-SUP-RC01-OC53-T03")
 	})
+	// The cases of testdata/collation_steps_test.go run in the same generated module, under TestCollationSteps.
+	for _, c := range []struct{ id, title string }{
+		{"ST-SUP-RC01-OC56-T01", "The migration job takes the search indexes of a database of a release before to the C collation, which the search, the ordered page and the next page use"},
+		{"ST-SUP-RC01-OC56-T02", "A rebuild that stops part way, at the build or after the build, converges on the next run of the job, and a missing index beside a valid temporary index is not made"},
+		{"ST-SUP-RC01-OC56-T03", "The swap waits behind a reader of the table at most its lock timeout at a time, so a write behind it waits no longer, and the job completes"},
+		{"ST-SUP-RC01-OC56-T04", "The migration job converts only a search index of its earlier form, and leaves a missing index, one on other columns or with a predicate as it is"},
+	} {
+		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestCollationSteps", c.id) })
+	}
+	// The cases of testdata/unique_collation_test.go run in the same generated module, under TestUniqueCollation.
+	for _, c := range []struct{ id, title string }{
+		{"ST-SUP-RC01-OC57-T01", "The migration job takes the unique indexes of text keys of a database of a release before to the C collation, moves the within key onto its index, and refuses the same writes"},
+		{"ST-SUP-RC01-OC57-T02", "A rebuild that stops after the build or after the swap before the validation of the key converges on the next run, a missing index beside a valid temporary index is not made, and a row that breaks the key stops the job"},
+		{"ST-SUP-RC01-OC57-T03", "On a database of a glibc locale at 0.4 of one CPU, an insert, an upsert lookup and a conflict of 500 four-byte characters with a tenant of 255 bytes each end far within the statement timeout"},
+		{"ST-SUP-RC01-OC57-T05", "The migration job takes a database of release 3.353.0, with its search indexes in the C collation and its unique indexes in the default collation, through the ledger check to the C unique indexes"},
+		{"ST-SUP-RC01-OC57-T07", "The migration job converts only a unique index of its earlier form, and leaves a missing unique index, one on other columns or with a predicate as it is"},
+	} {
+		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestUniqueCollation", c.id) })
+	}
 	t.Run("ST-SUP-RC01-OC44-T02 on PostgreSQL", func(t *testing.T) { onPostgres(t, "ST-SUP-RC01-OC44-T02") })
 	// The case of testdata/prefix_steps_test.go runs in the same generated module, under TestPrefixSteps.
 	t.Run("ST-SUP-RC01-OC55-T02 The index steps add the lower-case copy and build the prefix index of a character varying and of a text column, which the migration job and the schema check take, on a new database and on one with rows", func(t *testing.T) {

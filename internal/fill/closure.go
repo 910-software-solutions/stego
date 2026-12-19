@@ -375,7 +375,8 @@ func listResolved(check compiler.FillCheck, overlay string, patterns []string) (
 }
 
 // stageModuleFiles copies the project's go.mod, or the go.mod that apply plans when the check holds one, and the
-// project's go.sum when it has one, into the folder stage.
+// project's go.sum when it has one, into the folder stage. With the test module sources of a test binary, the staged
+// go.sum also holds the checked lines that the project's go.sum does not (seedCheckedSums).
 func stageModuleFiles(check compiler.FillCheck, stage string) error {
 	for _, name := range []string{"go.mod", "go.sum"} {
 		data, err := os.ReadFile(filepath.Join(check.ProjectDir, name))
@@ -383,10 +384,15 @@ func stageModuleFiles(check compiler.FillCheck, stage string) error {
 			data, err = planned, nil
 		}
 		if errors.Is(err, os.ErrNotExist) && name == "go.sum" {
-			continue
+			data, err = nil, nil
 		}
 		if err != nil {
 			return err
+		}
+		if name == "go.sum" {
+			if data = seedCheckedSums(data); len(data) == 0 {
+				continue
+			}
 		}
 		if err := os.WriteFile(filepath.Join(stage, name), data, 0o600); err != nil {
 			return err
@@ -460,14 +466,15 @@ func GoTestSetup(check compiler.FillCheck) ([]string, []string, func(), error) {
 // credentials, so that a module that go list or go test completes for a fill comes from where stego build takes it
 // (ST-BLD-UC01-R02). A host that turns the proxy off keeps it off.
 func moduleSources(runtimeProxy string) []string {
-	proxy := "https://proxy.golang.org"
+	proxy, sumDB := "https://proxy.golang.org", "sum.golang.org"
 	if os.Getenv("GOPROXY") == "off" {
 		proxy = "off"
 	}
 	testModuleProxy.Lock()
 	if testModuleProxy.url != "" {
-		// A test binary: the checked module cache of localtest, and no fall back to the network.
-		proxy = testModuleProxy.url + ",off"
+		// A test binary: the checked module cache of localtest and its checked go.sum lines (seedCheckedSums), and
+		// no fall back to the network, for a module or for a hash.
+		proxy, sumDB = testModuleProxy.url+",off", noSumDatabase
 	}
 	testModuleProxy.Unlock()
 	if runtimeProxy != "" {
@@ -477,44 +484,128 @@ func moduleSources(runtimeProxy string) []string {
 	// (go env -w), such as GONOSUMDB=* or GOFLAGS=-run=^$, so the file is not read.
 	env := []string{"GOENV=off"}
 	for _, key := range []string{"GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE", "GOAUTH", "GOVCS", "GIT_TERMINAL_PROMPT"} {
-		value := map[string]string{"GOPROXY": proxy, "GOSUMDB": "sum.golang.org", "GOAUTH": "off", "GOVCS": "*:off", "GIT_TERMINAL_PROMPT": "0"}[key]
+		value := map[string]string{"GOPROXY": proxy, "GOSUMDB": sumDB, "GOAUTH": "off", "GOVCS": "*:off", "GIT_TERMINAL_PROMPT": "0"}[key]
 		env = append(env, key+"="+value)
 	}
 	return env
 }
 
-// testModuleProxy is the module proxy that a test binary gives moduleSources in place of proxy.golang.org
-// (UseTestModuleSources). It is empty outside a test binary.
+// testModuleProxy is the module proxy that a test binary, or a test build of stego, gives moduleSources in place of
+// proxy.golang.org, and the checked go.sum lines that stand in for the lookups of sum.golang.org
+// (UseTestModuleSources). It is empty outside a test binary and in a product build of stego.
 var testModuleProxy struct {
 	sync.Mutex
 	url string
+	// sums are the checked go.sum lines, and sumKeys the module path and version ("path version" or
+	// "path version/go.mod") of each one.
+	sums    []string
+	sumKeys map[string]bool
 }
+
+// noSumDatabase is the URL of the sum database of the test module sources: sum.golang.org, by its name and so by the
+// keys that the go command holds for it, at a file URL below /dev/null, which is a file, so no folder there can exist.
+// A module whose hash no checked line gives is looked up there, and the lookup fails with no network request: the
+// fill check of a test refuses it (ST-STD-LOCAL-R03-T34).
+const noSumDatabase = "sum.golang.org file:///dev/null/stego-test-sum-database"
 
 // UseTestModuleSources makes the go commands of the fill checks of this test binary take their modules from the
 // module proxy proxyURL, a file URL such as the download folder of the checked module cache of localtest, with no
-// fall back to proxy.golang.org; the sum database stays sum.golang.org. It gives the function that restores the
-// sources. It panics outside a test binary, so stego itself never takes another source (decision on the sec-510c
-// side note, 2026-11-27; the form of appbuild.UseTestModuleSources). It refuses a URL that is not a file URL with a
-// path, and a second call before the first restores.
-func UseTestModuleSources(proxyURL string) (restore func(), err error) {
+// fall back to proxy.golang.org, and their hashes from the checked go.sum lines of the file sumsFile, such as the lines
+// of localtest's check of go.sum (CheckSums): each staged go.sum of a fill check gets each line of the file whose
+// module and version it does not name, and the sum database is sum.golang.org at a URL that cannot be reached
+// (noSumDatabase), so a module that no checked line names is refused and no go command of the check reaches the
+// network. It gives the function that restores the sources. It panics outside a test binary, so stego itself never
+// takes another source (decision on the sec-510c side note, 2026-11-27, revised 2026-12-17: the sum database of the
+// fill checks of a test is the checked lines of localtest, ST-STD-LOCAL-R03-T34; the form of
+// appbuild.UseTestModuleSources). The test build of stego (the build tag stegotestmodules) takes the same sources from
+// its environment (sources_testhook.go). It refuses a URL that is not a file URL with a path, a sums file that does not
+// hold only go.sum lines, and a second call before the first restores.
+func UseTestModuleSources(proxyURL, sumsFile string) (restore func(), err error) {
 	if !testing.Testing() {
 		panic("fill: UseTestModuleSources is only for the checked module cache of a test binary")
 	}
+	return useTestModuleSources(proxyURL, sumsFile)
+}
+
+// useTestModuleSources is UseTestModuleSources with no check that the process is a test binary: the test build of
+// stego calls it, which holds it only with the build tag stegotestmodules.
+func useTestModuleSources(proxyURL, sumsFile string) (restore func(), err error) {
 	parsed, err := url.Parse(proxyURL)
 	if err != nil || parsed.Scheme != "file" || parsed.Path == "" || parsed.Host != "" || parsed.User != nil || parsed.RawQuery != "" || strings.Contains(proxyURL, ",") || strings.Contains(proxyURL, "|") {
 		return nil, fmt.Errorf("fill: the test module proxy %q is not a file URL of a folder", proxyURL)
+	}
+	sums, keys, err := readCheckedSums(sumsFile)
+	if err != nil {
+		return nil, err
 	}
 	testModuleProxy.Lock()
 	defer testModuleProxy.Unlock()
 	if testModuleProxy.url != "" {
 		return nil, errors.New("fill: another test holds the test module sources")
 	}
-	testModuleProxy.url = proxyURL
+	testModuleProxy.url, testModuleProxy.sums, testModuleProxy.sumKeys = proxyURL, sums, keys
 	return func() {
 		testModuleProxy.Lock()
 		defer testModuleProxy.Unlock()
-		testModuleProxy.url = ""
+		testModuleProxy.url, testModuleProxy.sums, testModuleProxy.sumKeys = "", nil, nil
 	}, nil
+}
+
+// readCheckedSums reads the checked go.sum lines of the file name: each line that is not empty must be a go.sum line,
+// a module path, a version (with /go.mod for the hash of a go.mod) and an h1: hash. It refuses a file with no line,
+// as a test module source with no checked hash would refuse every module.
+func readCheckedSums(name string) ([]string, map[string]bool, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fill: the checked go.sum lines of the test module sources: %w", err)
+	}
+	var sums []string
+	keys := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 || !strings.HasPrefix(fields[2], "h1:") {
+			return nil, nil, fmt.Errorf("fill: the checked go.sum lines of the test module sources %s hold %q, which is not a go.sum line", name, line)
+		}
+		sums = append(sums, line)
+		keys[fields[0]+" "+fields[1]] = true
+	}
+	if len(sums) == 0 {
+		return nil, nil, fmt.Errorf("fill: the checked go.sum lines of the test module sources %s hold no line", name)
+	}
+	return sums, keys, nil
+}
+
+// seedCheckedSums adds to the go.sum data of a staged module each checked line of the test module sources whose
+// module and version data does not name, and gives data as it is outside the test module sources. A line of the
+// project's go.sum stays the one the go command checks: a checked line never stands beside it for the same module and
+// version, so a wrong hash in the project's go.sum is still refused.
+func seedCheckedSums(data []byte) []byte {
+	testModuleProxy.Lock()
+	defer testModuleProxy.Unlock()
+	if testModuleProxy.url == "" {
+		return data
+	}
+	named := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 {
+			named[fields[0]+" "+fields[1]] = true
+		}
+	}
+	seeded := slices.Clip(data)
+	if len(seeded) > 0 && seeded[len(seeded)-1] != '\n' {
+		seeded = append(seeded, '\n')
+	}
+	for _, line := range testModuleProxy.sums {
+		fields := strings.Fields(line)
+		if key := fields[0] + " " + fields[1]; !named[key] {
+			named[key] = true
+			seeded = append(seeded, line+"\n"...)
+		}
+	}
+	return seeded
 }
 
 // StageOverlay writes each planned file of the check (compiler.FillCheck.Planned) and the file that go -overlay reads,

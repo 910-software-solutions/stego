@@ -1,6 +1,7 @@
 package assure
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -20,6 +22,9 @@ import (
 // runs themselves, on a workstation and in CI, are the proof run's (ST-ASR-UC01). Each domain's test names each
 // subtest with its test record, numbered by the domain's position: ST-ASR 1, ST-BLD 2, ST-DECL 3, ST-DIS 4,
 // ST-DLV 5, ST-EXT 6, ST-GEN 7 and ST-SUP 8.
+//
+// The proofs of the domains and of the standard run in parallel: each only reads the spec and the tree at HEAD, which
+// the test binary reads once (headTree, checkedWorkspace), and sets no environment and no working folder.
 
 // localTest is one test record of a domain: its ID, what it proves, its fields, and its file when it is automated.
 type localTest struct {
@@ -53,6 +58,79 @@ type localProof struct {
 	files  map[string][]byte
 	tree   Tree
 	suites []localSuite
+	// head is set when tree is the tree at HEAD (newLocalProof), and nil for a planted tree: it holds what the proofs
+	// of every domain read of that one tree, computed once for the test binary.
+	head *headScan
+}
+
+// headScan is the tree at HEAD with what the proofs read of it that depends on the tree alone, not on a domain: the
+// suite of each file, the variables that the tests of each suite set and the names of the Go files (the scan of
+// every Go file of the tree, which each of the nine proofs of the domains and the standard read again before), and
+// the faults of each file that a check finds from the file's name and bytes alone. Each is computed once and only
+// read after, so the proofs of the domains run in parallel on it. The faults of a proof are the same as when each
+// computes them itself: each memo holds a pure function of the tree (or of one file of it), and the tree at HEAD is
+// one per test binary.
+type headScan struct {
+	tree   Tree
+	suites []localSuite
+	err    error
+
+	envOnce sync.Once
+	set     map[string]map[string]bool
+	names   *goNames
+
+	suiteMemo sync.Map // file -> suiteResult
+	faultMemo sync.Map // check + "\x00" + file -> []string
+}
+
+// suiteResult is a memo of suiteOf.
+type suiteResult struct {
+	suite localSuite
+	ok    bool
+}
+
+// head is the scan of the tree at HEAD, read once for the test binary.
+var head struct {
+	once sync.Once
+	scan *headScan
+}
+
+// headTree reads the tree at HEAD once, as readHead does: the spec at HEAD must read too.
+func headTree(t *testing.T) *headScan {
+	t.Helper()
+	head.once.Do(func() {
+		scan := &headScan{}
+		root, err := RepositoryRoot(".")
+		if err == nil {
+			_, err = ReadCommittedSpec(root, "HEAD")
+		}
+		if err == nil {
+			scan.tree, err = ReadCommittedTree(root, "HEAD")
+		}
+		if err == nil {
+			scan.suites = localSuites(scan.tree)
+		}
+		scan.err = err
+		head.scan = scan
+	})
+	if head.scan.err != nil {
+		t.Fatal(head.scan.err)
+	}
+	return head.scan
+}
+
+// fileFaults gives the faults that the check finds in the file, from its name and bytes alone: computed once per
+// file of the tree at HEAD, and each time for a planted tree. The caller appends them to its own faults.
+func (p localProof) fileFaults(check, file string, compute func() []string) []string {
+	if p.head == nil {
+		return compute()
+	}
+	key := check + "\x00" + file
+	if faults, ok := p.head.faultMemo.Load(key); ok {
+		return faults.([]string)
+	}
+	faults, _ := p.head.faultMemo.LoadOrStore(key, compute())
+	return faults.([]string)
 }
 
 // packageFiles gives each test file of the tree in the folder of a named test file: the named files and the other
@@ -88,8 +166,9 @@ func newLocalProof(t *testing.T, domain string) localProof {
 			testKinds[kind.Kind] = true
 		}
 	}
-	_, tree := readHead(t)
-	proof := localProof{domain: domain, files: map[string][]byte{}, tree: tree, suites: localSuites(tree)}
+	scan := headTree(t)
+	tree := scan.tree
+	proof := localProof{domain: domain, files: map[string][]byte{}, tree: tree, suites: scan.suites, head: scan}
 	for _, record := range workspace.Records {
 		if domain != "" && record.Domain != domain || !testKinds[record.Kind] {
 			continue
@@ -377,14 +456,17 @@ func (p localProof) runsOnAWorkstation(t *testing.T) {
 		}
 	}
 	for file, data := range p.packageFiles() {
-		for _, line := range codeLines(file, data) {
-			for _, fault := range workstationFaults {
-				if fault.pattern.MatchString(line) {
-					faults = append(faults, fmt.Sprintf("%s %s: %s", file, fault.why, strings.TrimSpace(line)))
+		faults = append(faults, p.fileFaults("R01", file, func() []string {
+			var fileFaults []string
+			for _, line := range codeLines(file, data) {
+				for _, fault := range workstationFaults {
+					if fault.pattern.MatchString(line) {
+						fileFaults = append(fileFaults, fmt.Sprintf("%s %s: %s", file, fault.why, strings.TrimSpace(line)))
+					}
 				}
 			}
-		}
-		faults = append(faults, commandFaults(file, data)...)
+			return append(fileFaults, commandFaults(file, data)...)
+		})...)
 	}
 	report(t, "ST-STD-LOCAL-R01", faults)
 }
@@ -413,6 +495,19 @@ func localSuites(tree Tree) []localSuite {
 // copied into a module that a test generates, and runs in the suite of the module that holds that test: the suite
 // holds the file only when a Go test file of the same module names its folder above testdata, or the file itself.
 func (p localProof) suiteOf(file string) (localSuite, bool) {
+	if p.head == nil {
+		return p.findSuite(file)
+	}
+	if found, ok := p.head.suiteMemo.Load(file); ok {
+		return found.(suiteResult).suite, found.(suiteResult).ok
+	}
+	suite, ok := p.findSuite(file)
+	p.head.suiteMemo.Store(file, suiteResult{suite, ok})
+	return suite, ok
+}
+
+// findSuite is suiteOf with no memo.
+func (p localProof) findSuite(file string) (localSuite, bool) {
 	if path.Dir(file) == "scripts" && strings.HasPrefix(path.Base(file), "test_") && path.Ext(file) == ".py" {
 		return p.suites[len(p.suites)-1], true
 	}
@@ -448,7 +543,7 @@ func (p localProof) namedInSuite(suite localSuite, file string) bool {
 		}
 		data, _ := p.tree.File(name)
 		for _, word := range words {
-			if strings.Contains(string(data), word) || path.Dir(name) == host && (strings.Contains(string(data), `"testdata"`) || strings.Contains(string(data), `"testdata/`)) {
+			if bytes.Contains(data, []byte(word)) || path.Dir(name) == host && (bytes.Contains(data, []byte(`"testdata"`)) || bytes.Contains(data, []byte(`"testdata/`))) {
 				return true
 			}
 		}
@@ -887,13 +982,19 @@ func conditionLine(lines []string, i int) int {
 	return -1
 }
 
-// undocumentedEnvironment gives each STEGO_ variable that a test file of the domain's packages needs and the test
-// environment section of README.md does not name: the test reads the variable, directly or through a name it
-// assigns the value to, and fails, skips or returns within a few lines of the condition on it; no test of the tree
-// sets it for the test (as a parent test sets the path of a binary for the child process it runs); and it is not an
-// opt-in variable. The documented command go test ./... runs the test with no such variable, so the test does not
-// run from the documented command alone (review of PR #502, L4; review of PR #504, M1).
-func (p localProof) undocumentedEnvironment(readme string) []string {
+// environmentScan gives what undocumentedEnvironment reads of the whole tree: the variables that the tests of each
+// suite set, and the names of the Go files. It reads every Go file of the tree, the same for each domain, so for the
+// tree at HEAD it runs once for the test binary, and each time for a planted tree.
+func (p localProof) environmentScan() (map[string]map[string]bool, *goNames) {
+	if p.head == nil {
+		return p.scanEnvironment()
+	}
+	p.head.envOnce.Do(func() { p.head.set, p.head.names = p.scanEnvironment() })
+	return p.head.set, p.head.names
+}
+
+// scanEnvironment is environmentScan with no memo.
+func (p localProof) scanEnvironment() (map[string]map[string]bool, *goNames) {
 	// A test sets a variable for the tests of its own module only: a child process that it runs, or the tests of the
 	// process. So a set counts only in the suite of the file that sets it (security review of PR #504, L2).
 	set := map[string]map[string]bool{}
@@ -937,6 +1038,17 @@ func (p localProof) undocumentedEnvironment(readme string) []string {
 			}
 		}
 	}
+	return set, names
+}
+
+// undocumentedEnvironment gives each STEGO_ variable that a test file of the domain's packages needs and the test
+// environment section of README.md does not name: the test reads the variable, directly or through a name it
+// assigns the value to, and fails, skips or returns within a few lines of the condition on it; no test of the tree
+// sets it for the test (as a parent test sets the path of a binary for the child process it runs); and it is not an
+// opt-in variable. The documented command go test ./... runs the test with no such variable, so the test does not
+// run from the documented command alone (review of PR #502, L4; review of PR #504, M1).
+func (p localProof) undocumentedEnvironment(readme string) []string {
+	set, names := p.environmentScan()
 	section := documentedSection(readme, testEnvironmentSection)
 	var faults []string
 	if section == "" {
@@ -1114,6 +1226,11 @@ func (p localProof) pinnedServiceFaults() []string {
 		if strings.Contains(text, "localtest.PostgresEnv(") {
 			sets[folder]["STEGO_TEST_POSTGRES_DSN"] = true
 		}
+		// localtest.GlibcPostgresEnv and localtest.GlibcPostgresDSN start the PostgreSQL server of a glibc locale and give
+		// STEGO_TEST_GLIBC_POSTGRES_DSN to the module that a test generates (ST-SUP-RC01-OC57-T03).
+		if strings.Contains(text, "localtest.GlibcPostgresEnv(") || strings.Contains(text, "localtest.GlibcPostgresDSN(") {
+			sets[folder]["STEGO_TEST_GLIBC_POSTGRES_DSN"] = true
+		}
 		// localtest.PostgresVersionsEnv starts the servers of the version tests of the provisioning lifecycle.
 		if strings.Contains(text, "localtest.PostgresVersionsEnv(") {
 			for _, variable := range []string{"STEGO_TEST_POSTGRES16_DSN", "STEGO_TEST_POSTGRES_NEWEST_DSN", "STEGO_TEST_POSTGRES15_DSN"} {
@@ -1258,6 +1375,7 @@ func (p localProof) neverOnlyClusterProof(t *testing.T) {
 }
 
 func TestAssuringFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-ASR")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T01 Assuring's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T01 Each test file of Assuring belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1268,6 +1386,7 @@ func TestAssuringFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestBuildingFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-BLD")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T02 Building's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T02 Each test file of Building belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1278,6 +1397,7 @@ func TestBuildingFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestDeclaringFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-DECL")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T03 Declaring's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T03 Each test file of Declaring belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1288,6 +1408,7 @@ func TestDeclaringFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestDistributingFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-DIS")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T04 Distributing's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T04 Each test file of Distributing belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1298,6 +1419,7 @@ func TestDistributingFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestDeliveringFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-DLV")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T05 Delivering's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T05 Each test file of Delivering belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1308,6 +1430,7 @@ func TestDeliveringFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestExtendingFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-EXT")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T06 Extending's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T06 Each test file of Extending belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1318,6 +1441,7 @@ func TestExtendingFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestGeneratingFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-GEN")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T07 Generating's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T07 Each test file of Generating belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1328,6 +1452,7 @@ func TestGeneratingFollowsTheLocalTestPattern(t *testing.T) {
 }
 
 func TestSupplyingFollowsTheLocalTestPattern(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "ST-SUP")
 	t.Run("ST-PAT-LOCAL-TEST-R01-T08 Supplying's tests need no privileged container, cluster or hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-PAT-LOCAL-TEST-R02-T08 Each test file of Supplying belongs to one documented suite", proof.oneCommandRunsEachSuite)
@@ -1340,6 +1465,7 @@ func TestSupplyingFollowsTheLocalTestPattern(t *testing.T) {
 // TestLocalDevelopmentStandard runs the checks of the pattern ST-PAT-LOCAL-TEST on every automated test of the
 // product at once, so a test that no domain owns, such as a test of a shared generator library, is also held.
 func TestLocalDevelopmentStandard(t *testing.T) {
+	t.Parallel()
 	proof := newLocalProof(t, "")
 	t.Run("ST-STD-LOCAL-R01-T02 No automated test of the product needs a privileged container, a cluster or a hosted credential", proof.runsOnAWorkstation)
 	t.Run("ST-STD-LOCAL-R02-T01 Each test file belongs to one suite that one documented command runs", func(t *testing.T) {

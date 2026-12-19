@@ -6,6 +6,7 @@ import (
 )
 
 func TestDeclaredModes(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-DECL-UC09-R01-T02 A declaration with no modes gets all three", func(t *testing.T) {
 		document, run := validateJSON(t, td02Project(t, td02))
 		if run.code != 0 || !document.Accepted {

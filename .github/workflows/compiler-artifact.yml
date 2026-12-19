@@ -2,8 +2,8 @@ name: Compiler artifact check
 
 on:
   workflow_dispatch:
-  # Every push to main builds and signs the compiler: the publish-release job of proof-run.yml publishes the
-  # release of each commit whose release gate passed, from this run at the commit (ST-DIS-UC11-R04).
+  # Every push to main builds and signs the compiler: release.yml publishes the compiler release of each commit on
+  # main that it releases from this run at the commit (ST-DIS-UC11-R04).
   push:
     branches: [main]
   pull_request:

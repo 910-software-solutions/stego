@@ -1,4 +1,35 @@
 {
-  "comment": "The only keys the signed-pass check trusts (sdlc-contracts/attestation.md, A2): keyid -> ed25519 public key (PEM), or -> {public_key_pem, valid_from, valid_to, revoked}. EMPTY until infra creates the OpenBao transit keys sdlc-gateway and sdlc-conveyor-batch; while it is empty the check fails closed for every pull request. Take the keys from OpenBao (transit/keys/<name>), never from Cockpit's /v1/sdlc/signers. Changing this file is a safety-valve change.",
-  "keys": {}
+  "comment": "The only keys the signed-pass check trusts (sdlc-contracts/attestation.md, A2): keyid -> {public_key_pem, valid_from, valid_to, revoked}. Each public key was read from OpenBao transit (transit/keys/<name>, version 1) on 2026-12-18, never from Cockpit's /v1/sdlc/signers; the five are the keys Cockpit's own sdlc/signers.pinned.json pins at 14633cb9, byte for byte. Approved by John (founder), 2026-12-18. Changing this file is a safety-valve change.",
+  "keys": {
+    "openbao:transit/sdlc-gateway:v1": {
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEARN/nLPLyrUfacA8zeMY9BJSaLvBMDZhpS98KkfU3tF4=\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-10T03:49:50Z",
+      "valid_to": null,
+      "revoked": false
+    },
+    "openbao:transit/sdlc-conveyor-batch:v1": {
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAK5PEMJ5jrTkgXm84VKjilyucuYN+FcRd+29OJ/sSMoc=\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-10T03:49:50Z",
+      "valid_to": null,
+      "revoked": false
+    },
+    "openbao:transit/sdlc-conveyor-batch-aws:v1": {
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEApLieaD92RHNhxbD+lLyak5xQaJDHBp8V/Bw8Esb+P9U=\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-13T00:00:00Z",
+      "valid_to": null,
+      "revoked": false
+    },
+    "openbao:transit/sdlc-agent-runner-aws:v1": {
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAYJlEu90stZXaGm8zudnHj2CEfMkmvvmdthYKcDgRq40=\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-13T00:00:00Z",
+      "valid_to": null,
+      "revoked": false
+    },
+    "openbao:transit/sdlc-agent-runner-mac:v1": {
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAnirVjAXLznyajMjZeObyu5vOmdnG1fIJ3lFRhvZROys=\n-----END PUBLIC KEY-----\n",
+      "valid_from": "2026-12-13T00:00:00Z",
+      "valid_to": null,
+      "revoked": false
+    }
+  }
 }

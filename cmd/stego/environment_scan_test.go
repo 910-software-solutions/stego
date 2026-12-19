@@ -964,6 +964,7 @@ func emittedFaults(t *testing.T, component string, files []gen.File, wiring *gen
 }
 
 func TestEnvironmentScan(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join("..", "..")
 	t.Run("ST-SUP-UC01-R10-T01 Each environment variable that a component's code or runtime provider reads is declared by the component, and each declared one is read", func(t *testing.T) {
 		reg, err := registry.Load(filepath.Join(root, "registry"))
@@ -1008,6 +1009,7 @@ func TestEnvironmentScan(t *testing.T) {
 }
 
 func TestEnvironmentScanClient(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC01-R10-T06 The release scan names a server package that reads a variable that only a client program reads", func(t *testing.T) {
 		root := filepath.Join("..", "..")
 		copied := shippedRegistryCopy(t)

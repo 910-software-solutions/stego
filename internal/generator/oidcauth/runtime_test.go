@@ -317,7 +317,9 @@ func TestOIDCService(t *testing.T) {
 	// The checks of the generated module read the local PostgreSQL server of localtest from STEGO_TEST_POSTGRES_DSN.
 	postgresDSN = localtest.PostgresDSN(t)
 	stego := filepath.Join(t.TempDir(), "stego")
-	command(t, filepath.Join("..", "..", ".."), goEnv(), pinnedGo(), "build", "-o", stego, "./cmd/stego")
+	// The test build of the module sources (stegotestmodules): the fill checks of stego test reach no network
+	// (ST-STD-LOCAL-R03-T34).
+	command(t, filepath.Join("..", "..", ".."), goEnv(), pinnedGo(), "build", "-tags", "stegotestmodules", "-o", stego, "./cmd/stego")
 	endpoint, key := startSpiceDB(t)
 
 	sso := newProject(t, stego, "rh-sso-auth")

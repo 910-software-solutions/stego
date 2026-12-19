@@ -215,12 +215,15 @@ type Constraint struct {
 // empty for an index on every row. The index must be valid, ready, not deferrable, treat nulls as distinct, and
 // have no expression column, and each key column must have the default operator class and the default or the C
 // collation. A Lookup index is an index that is not unique, such as a partial index that orders the open messages
-// of the outbox, with the same rules but uniqueness.
+// of the outbox, with the same rules but uniqueness. Collations, when given, has one item for each of Columns: "C"
+// needs the C collation of that key, such as the keys of a search index, which orders text in code-point order;
+// "" takes the default or the C collation, as no Collations does.
 type Index struct {
-	Name      string
-	Columns   []string
-	Predicate string
-	Lookup    bool
+	Name       string
+	Columns    []string
+	Collations []string
+	Predicate  string
+	Lookup     bool
 }
 
 // CommandAll is the command of a policy for every command.
@@ -443,6 +446,14 @@ func (m Manifest) Validate() error {
 			}
 			if len(i.Columns) == 0 {
 				return fmt.Errorf("manifest: table %s: the index %s has no column", id, i.Name)
+			}
+			if len(i.Collations) > 0 && len(i.Collations) != len(i.Columns) {
+				return fmt.Errorf("manifest: table %s: the index %s has %d collations for %d columns", id, i.Name, len(i.Collations), len(i.Columns))
+			}
+			for _, c := range i.Collations {
+				if c != "" && c != CollationC {
+					return fmt.Errorf("manifest: table %s: the index %s names the collation %q; an index key takes \"\" or %q", id, i.Name, c, CollationC)
+				}
 			}
 		}
 		if k := t.TenantKey; k != nil {
@@ -1681,7 +1692,7 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 	}
 
 	type index struct {
-		columns                                   []string
+		columns, collations                       []string
 		predicate                                 string
 		unique, valid, ready, immediate, distinct bool
 		expressions, plainKeys, primary           bool
@@ -1691,10 +1702,12 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 		indexes[r.text(0)] = &index{unique: r.flag(1), valid: r.flag(2), ready: r.flag(3), immediate: r.flag(4), primary: r.flag(5),
 			distinct: r.flag(6), expressions: r.flag(7), predicate: r.text(8), plainKeys: r.flag(9)}
 	}
-	// The key columns of each index, one row each in order, so no name of a column can stand for two.
+	// The key columns of each index, one row each in order, so no name of a column can stand for two, with the
+	// collation of each key: C for the C collation, else "".
 	for _, r := range cat.of(rowIndexKey, oid) {
 		if i := indexes[r.text(0)]; i != nil {
 			i.columns = append(i.columns, r.text(1))
+			i.collations = append(i.collations, r.text(2))
 		}
 	}
 	for _, want := range t.Indexes {
@@ -1718,6 +1731,8 @@ func checkTable(ctx context.Context, tx *sql.Tx, cat *catalog, t Table, wantOwne
 			fault("index %s treats nulls as not distinct", want.Name)
 		case !got.plainKeys:
 			fault("index %s has an operator class or a collation that is not the default", want.Name)
+		case !collationsMatch(want.Collations, got.collations):
+			fault("index %s does not have the C collation that the manifest needs on the keys (%s)", want.Name, strings.Join(cKeys(want), ", "))
 		}
 	}
 
@@ -2082,4 +2097,29 @@ func closed(rows *sql.Rows) error {
 		err = cerr
 	}
 	return err
+}
+
+// CollationC is the item of Index.Collations that needs the C collation of a key.
+const CollationC = "C"
+
+// collationsMatch tells whether the collations got of the keys of an index, C or "" for each, have the C collation
+// where want, the Collations of the manifest, needs it.
+func collationsMatch(want, got []string) bool {
+	for i, c := range want {
+		if c == CollationC && (i >= len(got) || got[i] != CollationC) {
+			return false
+		}
+	}
+	return true
+}
+
+// cKeys gives the key columns of an index of the manifest that need the C collation.
+func cKeys(i Index) []string {
+	var keys []string
+	for n, c := range i.Collations {
+		if c == CollationC && n < len(i.Columns) {
+			keys = append(keys, i.Columns[n])
+		}
+	}
+	return keys
 }

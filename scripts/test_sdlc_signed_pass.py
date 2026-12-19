@@ -446,11 +446,18 @@ class Workflow(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R10-T08 Conveyor's batch run checks the signed pass before a batch lands, and"
                           " the nightly runs the vendored verifier with an OIDC token and no secret"):
             # A change merges only through Conveyor's queue, and the queue lands a batch only on a signed pass of its
-            # tree that verifies against the pinned keys, and on batch-test (Request 01a26b85, "one safety net").
+            # tree that verifies against the pinned keys (Request 01a26b85, "one safety net"). Since the runner hub
+            # migration (WI 01a282f9) that pass is the runner hub's signed batch pass alone (work_items.hub_pass_only:
+            # every check of sdlc.yaml, the docker ones in microVMs, signed with the hub's batch key), with no GitHub
+            # check besides it; a hub outage holds the queue. Conveyor accepts hub_pass_only only under
+            # trust: signed_pass, so the signed pass stays required. batch-test.yml stays for the rollback (heavy back
+            # to ["batch-test"] without hub_pass_only).
             queue = yaml.safe_load((ROOT / ".github/queue.yml").read_text(encoding="utf-8"))
             self.assertEqual(queue["source"], "work_items")
             self.assertEqual(queue["work_items"]["trust"], "signed_pass")
-            self.assertEqual(queue["checks"]["heavy"], ["batch-test"])
+            self.assertIs(queue["work_items"].get("hub_pass_only"), True)
+            self.assertEqual(queue["checks"]["heavy"], [])
+            self.assertTrue((ROOT / ".github/workflows/batch-test.yml").exists())
             self.assertFalse(queue.get("dry_run"))
             # No workflow runs on pull_request_target: the signed-pass workflow that did is gone.
             self.assertFalse((ROOT / ".github/workflows/sdlc-signed-pass.yml").exists())
@@ -481,7 +488,7 @@ class Workflow(unittest.TestCase):
                             self.assertEqual((found.group(1), (found.group(2) or "").strip()), ("/usr/bin/", "-I"),
                                              f"{name}: {run}")
                             calls += 1
-            self.assertEqual(calls, 5)
+            self.assertEqual(calls, 6)
             # No workflow publishes the settings, and every job runs on a GitHub-hosted runner, none on a
             # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
             self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())

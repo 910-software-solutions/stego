@@ -595,6 +595,7 @@ func TestRegistryComposePins(t *testing.T) {
 }
 
 func TestRegistryComposeStages(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC04-R01-T01 An alpha or beta component with no sunset date is refused", func(t *testing.T) {
 		for _, stage := range []string{"beta", "alpha"} {
 			f := newSupplyingFixture(t)

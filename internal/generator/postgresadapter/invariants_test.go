@@ -68,7 +68,8 @@ func TestInvariantEmission(t *testing.T) {
 	body := generated(t, files, "bookings/migrations/001_initial.sql")
 
 	t.Run("ST-SUP-RC01-OC17-T01 A unique invariant renders a partial UNIQUE index over its scope columns", func(t *testing.T) {
-		want := `CREATE UNIQUE INDEX "one_active_per_room" ON public."bookings" ("tenant_id", "room_id") WHERE "status" = 'active';`
+		// The tenant column, text, takes the C collation; the reference room_id, a uuid, takes none.
+		want := `CREATE UNIQUE INDEX "one_active_per_room" ON public."bookings" ("tenant_id" COLLATE pg_catalog."C", "room_id") WHERE "status" = 'active';`
 		if lines := invariantLines(body, "one_active_per_room"); len(lines) != 1 || lines[0] != want {
 			t.Errorf("the migration holds for one_active_per_room:\n%s\nwant the one line\n%s", strings.Join(lines, "\n"), want)
 		}

@@ -413,19 +413,18 @@ class Fix(unittest.TestCase):
 			t.Fatalf("the suites job's permissions are %v, want only contents: read: it runs the repository's code", suites.Permissions)
 		}
 		// No release job runs unless the suites job succeeded, since the proof run records only tests whose names
-		// carry an ID: gate-release and publish-release need it to succeed, and attest-release and
-		// qualify-release run only after one of them.
-		for _, name := range []string{"gate-release", "publish-release"} {
-			job := workflow.Jobs[name]
-			if !slices.Contains(job.Needs, "suites") || !strings.Contains(job.If, "needs.suites.result == 'success'") {
-				t.Fatalf("the %s job needs %v and runs if %q: it does not require a successful suites job", name, job.Needs, job.If)
-			}
+		// carry an ID: gate-release needs it to succeed, and attest-release runs only after it. Publishing is
+		// release.yml's (ST-DIS-UC11, 2026-12-18): no job of the proof run publishes or qualifies a release.
+		if job := workflow.Jobs["gate-release"]; !slices.Contains(job.Needs, "suites") || !strings.Contains(job.If, "needs.suites.result == 'success'") {
+			t.Fatalf("the gate-release job needs %v and runs if %q: it does not require a successful suites job", job.Needs, job.If)
 		}
 		if needs := workflow.Jobs["attest-release"].Needs; !slices.Equal([]string(needs), []string{"gate-release"}) {
 			t.Fatalf("the attest-release job needs %v, want only gate-release", needs)
 		}
-		if needs := workflow.Jobs["qualify-release"].Needs; !slices.Equal([]string(needs), []string{"publish-release"}) {
-			t.Fatalf("the qualify-release job needs %v, want only publish-release", needs)
+		for _, name := range []string{"publish-release", "qualify-release"} {
+			if _, ok := workflow.Jobs[name]; ok {
+				t.Fatalf("the proof run has a %s job; release.yml publishes and qualifies releases", name)
+			}
 		}
 		// The tests jobs run the suites in parts, the change's code: they may only read the repository too.
 		tests := workflow.Jobs["tests"]
@@ -724,15 +723,16 @@ func partFiles() map[string]string {
 // a pattern, or run go test. The parts of each package that runs in parts select its top-level tests by the same
 // patterns, with -run in the parts named after them and -skip in the part that runs every other test, and the
 // assure-local parts run the packages that the assure part's -skip applies to (./...). No other line adds -run,
-// -skip or a flag to go test, so each top-level test runs in exactly one part.
+// -skip or a flag to go test, so each top-level test runs in exactly one part; the assure part's race array is -race
+// for cmd/assure and empty for internal/assure, whose code shares no memory between goroutines.
 var partCommands = []string{
 	`pattern="$ASSURE_LOCAL_A_TESTS"`,
 	`if [ "$PART" = assure-local-b ]; then pattern="$ASSURE_LOCAL_B_TESTS"; fi`,
-	`go test -C internal/assure -json -race -count=1 -mod=readonly -timeout=20m -run "$pattern" ./... > "$out" || true`,
+	`go test -C internal/assure -json -count=1 -mod=readonly -timeout=20m -run "$pattern" ./... > "$out" || true`,
 	`select=()`,
 	`if [ "$module" = internal/assure ]; then select=(-skip "$ASSURE_LOCAL_A_TESTS|$ASSURE_LOCAL_B_TESTS"); fi`,
-	`go test -C "$module" -json -race -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true`,
-	`go test -C "$module" -json -race -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true`,
+	`go test -C "$module" -json "${race[@]}" -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true`,
+	`go test -C "$module" -json "${race[@]}" -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true`,
 	`go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m ./... > "$out" || true`,
 	`select=()`,
 	`stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;`,
@@ -741,8 +741,8 @@ var partCommands = []string{
 	`stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS|$STEGO_FILL_TESTS") ;;`,
 	`compiler-runtime) select=(-run "$COMPILER_RUNTIME_TESTS") ;;`,
 	`compiler) select=(-skip "$COMPILER_RUNTIME_TESTS") ;;`,
-	`go test -json -race -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true`,
-	`stego | compiler) go test -json -race -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;`,
+	`go test -json "${race[@]}" -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true`,
+	`stego | compiler) go test -json "${race[@]}" -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;`,
 }
 
 // commandLine finds a line of the step that selects tests, sets a pattern, sets GOFLAGS or runs go test.

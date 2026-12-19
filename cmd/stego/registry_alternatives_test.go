@@ -54,6 +54,7 @@ func shippedAlternativeCopy(t *testing.T, without ...string) string {
 }
 
 func TestRegistryAlternatives(t *testing.T) {
+	t.Parallel()
 	t.Run("ST-SUP-UC01-R02-T04 Two components of one registry that claim one namespace and are not alternatives of each other are refused, naming both", func(t *testing.T) {
 		for _, variant := range []struct {
 			name   string
