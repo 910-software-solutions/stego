@@ -573,6 +573,8 @@ func TestReleaseStall(t *testing.T) {
 		portNumber, _ := strconv.Atoi(port)
 		config.Host, config.Port, config.Fallbacks = host, uint16(portNumber), nil
 		config.User, config.Password = role, "lease-stall"
+		reports := new(recorder)
+		config.Tracer = reports
 		pool := stdlib.OpenDB(*config)
 		t.Cleanup(func() { _ = pool.Close() })
 		beat, err := startBeat(ctx, pool, "step_0002_x_expand", "v2", time.Second)
@@ -596,14 +598,24 @@ func TestReleaseStall(t *testing.T) {
 				}
 				pids = append(pids, pid)
 			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
 			return pids
 		}
 		stalled := backends()
+		if len(stalled) != 1 {
+			t.Fatalf("before the long stall the role has the backends %v, want one", stalled)
+		}
 		before, _ := proxy.counts()
 		// The database stalls for 4.5 intervals: each report that is due finds the last call in flight.
 		proxy.stall()
 		time.Sleep(4500 * time.Millisecond)
 		during, _ := proxy.counts()
+		// Record each new statement before the proxy releases the bytes
+		// of the call in flight. It can finish on its old backend while
+		// PostgreSQL processes the close of that connection.
+		reports.reset()
 		proxy.unstall()
 		resumed := time.Now()
 		// The call in flight keeps its one connection for its limit and releaseCancels intervals more, 3 intervals,
@@ -611,26 +623,32 @@ func TestReleaseStall(t *testing.T) {
 		if opened := during - before; opened > 1 {
 			t.Errorf("while the database stalled for 4.5 intervals the reports opened %d connections, want at most one: the call in flight keeps its connection for 3 intervals", opened)
 		}
-		// After the stall the reports go on: a report later than the end of the stall comes within 4 intervals.
-		deadline := time.Now().Add(4 * time.Second)
+		// Require a new report on a new backend and the end of the old
+		// session within the original four intervals. A row in releases
+		// alone can be the delayed report of the call that timed out.
+		// Fail on any new statement on that connection, even if it closes
+		// before the next read of pg_stat_activity.
+		deadline := resumed.Add(4 * time.Second)
 		for {
 			r, ok := readRelease(t, d, beat.Holder())
-			if ok && r.seen.After(resumed) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("no report came within 4 s after the stall; the last is %+v (there %v)", r, ok)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		// The connection of the call that passed its limit is closed, not used again, so a cancel request of that call
-		// that arrives late cancels no later statement.
-		for _, pid := range backends() {
-			for _, old := range stalled {
-				if pid == old {
-					t.Errorf("the backend %d of the call that passed its limit still serves the reports after the stall", pid)
+			active := backends()
+			fresh := false
+			for _, stmt := range reports.all() {
+				pid := int64(stmt.conn.PgConn().PID())
+				if pid == stalled[0] {
+					t.Fatalf("the reports used backend %d again after its call passed the limit", pid)
+				}
+				if strings.Contains(stmt.sql, "stego_schema.release_beat(") {
+					fresh = true
 				}
 			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no recovery within 4 s of the long stall: last report %+v (there %v), new call %v, old backend %d, active %v", r, ok, fresh, stalled[0], active)
+			}
+			if ok && r.seen.After(resumed) && fresh && !slices.Contains(active, stalled[0]) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
 		// A stall of 2.2 intervals: the call due in it passes its limit and sends a cancel request, and the server
 		// answers before the call gives up its socket. The pool closes that connection all the same, so the cancel
