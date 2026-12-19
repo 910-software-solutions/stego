@@ -484,11 +484,12 @@ class Workflow(unittest.TestCase):
                 for job in flow["jobs"].values():
                     for each in job["steps"]:
                         run = str(each.get("run", ""))
-                        for found in re.finditer(r"(\S*)python3?(?:\.[0-9]+)?\b(\s+\S+)?", run):
+                        # A python interpreter as a command word (not a file such as run-python-tests.py).
+                        for found in re.finditer(r"(?:^|(?<=[\s;&|(]))(\S*/)?python3?(?:\.[0-9]+)?(?=\s|$)(\s+\S+)?", run, re.MULTILINE):
                             self.assertEqual((found.group(1), (found.group(2) or "").strip()), ("/usr/bin/", "-I"),
                                              f"{name}: {run}")
                             calls += 1
-            self.assertEqual(calls, 6)
+            self.assertEqual(calls, 9)
             # No workflow publishes the settings, and every job runs on a GitHub-hosted runner, none on a
             # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
             self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())

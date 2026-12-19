@@ -64,9 +64,9 @@ jobs:
   # reach: every package from go list at the commit, so a new package always runs.
   # compiler-builds runs no Go suite: it runs only ST-DIS-INV09-T (scripts/test_compiler_artifact.py IsolatedBuilds),
   # which builds the compiler twice with the pinned Go SDK and takes minutes, more than the assure part's Python step
-  # holds. The test skips unless STEGO_RUN_COMPILER_BUILDS=1, which only this part (and sdlc.yaml's compiler-builds
-  # check) sets, so the Python suites of the assure part leave it out, and the suites job joins the Python outputs
-  # of the two parts.
+  # holds. The test skips unless STEGO_RUN_COMPILER_BUILDS=1, which only this part (and the compiler-builds job of
+  # sdlc-nightly.yml) sets, so the Python suites of the assure part leave it out, and the suites job joins the Python
+  # outputs of the two parts. It is not a per-change check of sdlc.yaml (John, 18 Dec 2026).
   # The part that runs every other test skips exactly the patterns of the other parts of its package, so each test
   # runs in exactly one part, and a new test always runs; the suites job also refuses a top-level test that two parts
   # ran, and a top-level test that go test -list gives for the package and that none of its parts ran. A pattern has no slash, so it selects only by the name of a top-level test. generators is the six generator

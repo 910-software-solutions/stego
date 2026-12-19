@@ -89,10 +89,10 @@ jobs:
           fi
           git rev-parse -q --verify refs/remotes/origin/main >/dev/null || { echo "::error::no origin/main to compare with"; exit 1; }
       - id: checks
-        # The small checks share two runners.
+        # The lanes of the small checks: the static checks; and the examples with the short provisioning suite.
         run: >-
           /usr/bin/python3 -I scripts/sdlc-nightly.py checks --settings sdlc.yaml --exclude work-item-ids
-          --lane 'gofmt runtime-h1 modules workflow-triggers lathe-check python-tests build vet vulnerabilities'
+          --lane 'gofmt runtime-h1 modules workflow-triggers lathe-check python-tests build vet'
           --lane 'examples postgres-provisioning'
           --github-output "$GITHUB_OUTPUT"
 

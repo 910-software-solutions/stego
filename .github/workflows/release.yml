@@ -10,8 +10,10 @@ name: Release
 #   RELEASE_REQUIRE_SIGNED_PASS is true, a commit with no such status still counts when the push came from
 #   910conveyor[bot] and .github/queue.yml lands only on the hub's signed batch pass (evidence C). The release gate's
 #   result (assure gate release) is read for the notes only: it does not block a release (D1);
-# - the plan job (read only) runs scripts/release-plan.py and scripts/runtime-apidiff.sh at the commit, which compute
-#   the versions and write the release notes, and keeps them as an artifact;
+# - the plan job (read only) scans every Go module with govulncheck, then runs scripts/release-plan.py and
+#   scripts/runtime-apidiff.sh at the commit, which compute the versions and write the release notes, and keeps them
+#   as an artifact. A known vulnerability stops the release. The compiler-artifact run that the evidence job requires
+#   is the reproducibility proof of the compiler: two isolated builds that must agree (ST-DIS-INV09);
 # - the publish job, the only job that can write, runs no code of the repository (ST-DIS-UC11-R05). It verifies the
 #   four compiler assets of the signed compiler-artifact run as proof-run.yml's publish-release job did before it, creates the
 #   immutable release vX.Y.Z at the full commit, made latest, and the runtime release registry/runtime/vX.Y.Z, never
@@ -170,6 +172,27 @@ jobs:
         with:
           go-version: '1.26.12'
           cache: false
+      # govulncheck over every Go module at the commit (the same listing and version as vulnerability-scan.yml): a
+      # known vulnerability stops the release. It left the per-change checks for the nightly and this job (John,
+      # 18 Dec 2026).
+      - name: Scan every Go module for known vulnerabilities
+        env:
+          GOVULNCHECK_VERSION: v1.4.0
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+          failed=""
+          for module in $(git ls-files -- 'go.mod' '*/go.mod' | grep -v '/testdata/' | xargs -n 1 dirname | sort); do
+            echo "::group::$module"
+            if ! (cd "$module" && "$RUNNER_TEMP/bin/govulncheck" ./...); then
+              failed="$failed $module"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Known vulnerabilities in the modules:$failed. Nothing is released."
+            exit 1
+          fi
       - name: Compare the runtime API with its last tag
         env:
           RUNTIME_APIDIFF_REPORT: ${{ runner.temp }}/apidiff.json

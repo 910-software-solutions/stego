@@ -13,6 +13,15 @@ name: sdlc nightly
 # check fails for it. Conveyor sees the failed run in its GitHub feed and tells John; this workflow uses no secret.
 # End-to-end suites keep their own workflows.
 #
+# The check job sets STEGO_TEST_RACE=-race, which sdlc.yaml's compiler, generator and rest checks put in their go test:
+# those checks run without -race per change (John, 18 Dec 2026), and the nightly is their race run.
+#
+# The compiler-builds and vulnerabilities jobs run what left the per-change checks (John, 18 Dec 2026): the
+# reproducibility proof of the compiler (ST-DIS-INV09-T, two isolated builds with the pinned Go SDK that must agree)
+# and govulncheck over every Go module. Each push to main also proves both before a release (compiler-artifact.yml
+# builds the compiler twice and release.yml requires that run; checks.yml and runtime-library.yml scan). They fail the
+# nightly run as the other jobs do; they are not drift jobs (sdlc.yaml nightly.job is compare).
+#
 # The race-stego job runs go test -race over ./cmd/stego/... once a night on main, with the setup of sdlc.yaml. The
 # cmd/stego checks of sdlc.yaml and the cmd/stego parts of proof-run.yml run without -race (John, 16 Dec 2026): races
 # on the CLI's own code move from per-change to nightly. Every other package keeps -race per change. When the run
@@ -99,6 +108,9 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
           DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
+          # The compiler, generator and rest checks of sdlc.yaml run without -race per change and put this in their go
+          # test, so the nightly full run is their race run, and a race there fails the run as drift.
+          STEGO_TEST_RACE: -race
         run: /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -173,6 +185,80 @@ jobs:
           /usr/bin/python3 -I scripts/sdlc-signed-pass.py verdict --report "$RUNNER_TEMP/signed.json"
           /usr/bin/python3 -I scripts/sdlc-nightly.py compare --settings sdlc.yaml --exclude work-item-ids --results "$RUNNER_TEMP/results" \
             --signed "$RUNNER_TEMP/signed.json" --commit "$COMMIT" --summary "$GITHUB_STEP_SUMMARY"
+
+  # ST-DIS-INV09-T: the compiler built twice from the commit, in two isolated source trees and caches, with the pinned
+  # Go SDK of the setup; the two builds must agree (scripts/test_compiler_artifact.py IsolatedBuilds, which skips
+  # unless STEGO_RUN_COMPILER_BUILDS=1).
+  compiler-builds:
+    name: compiler-builds
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: stego
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: stego
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Prepare the pinned Go SDK
+        timeout-minutes: 10
+        run: /usr/bin/python3 -I -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
+      - name: Build the compiler twice and compare
+        timeout-minutes: 30
+        env:
+          GOWORK: 'off'
+          STEGO_RUN_COMPILER_BUILDS: '1'
+          STEGO_REQUIRE_PINNED_GO: '1'
+        run: |
+          STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" /usr/bin/python3 -I -B scripts/run-python-tests.py --test test_compiler_artifact.IsolatedBuilds --output ../compiler-builds.json
+          /usr/bin/python3 -I -B -c 'import json, sys; tests = json.load(open(sys.argv[1]))["tests"]; bad = [t["test"] for t in tests if t["result"] != "passed"]; print("\n".join(bad)); sys.exit(1 if bad or not tests else 0)' ../compiler-builds.json
+
+  # govulncheck over every Go module of the repository, as vulnerability-scan.yml does once a week.
+  vulnerabilities:
+    name: vulnerabilities
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GOWORK: 'off'
+      # The same govulncheck as checks.yml, runtime-library.yml and vulnerability-scan.yml: move them together.
+      GOVULNCHECK_VERSION: v1.4.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Install govulncheck
+        run: GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+      - name: Scan every module
+        run: |
+          failed=""
+          for module in $(git ls-files -- 'go.mod' '*/go.mod' | grep -v '/testdata/' | xargs -n 1 dirname | sort); do
+            echo "::group::$module"
+            if ! (cd "$module" && "$RUNNER_TEMP/bin/govulncheck" ./...); then
+              failed="$failed $module"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Known vulnerabilities in the modules:$failed"
+            exit 1
+          fi
 
   # go test -race over cmd/stego, the race run that the per-change cmd/stego checks no longer do. The setup is
   # sdlc.yaml's, as for each check above; the environment is that of sdlc.yaml's go test checks (&go-test), with the
