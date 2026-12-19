@@ -1420,9 +1420,7 @@ func downloadModules() {
 	}
 	moduleCache = folder
 	cacheProxy = (&url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(moduleCache, "cache", "download"))}).String()
-	// Use a single CPU for each dependency resolver. Tests and
-	// service processes retain their own concurrency settings.
-	fillEnv := append(fillEnvironment(), "GOMAXPROCS=1")
+	fillEnv := fillEnvironment()
 	// The settings in effect, as the go command takes them, also from a go.env: each check of the fill and of the
 	// inner go commands must hold.
 	for _, c := range []struct {

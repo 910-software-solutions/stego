@@ -483,10 +483,6 @@ func (p *wiringProject) goRun(args ...string) error {
 	cmd := exec.Command(wiringPinnedGo(), args...)
 	cmd.Dir = p.dir
 	cmd.Env = localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod")
-	if len(args) > 0 && (args[0] == "build" || args[0] == "vet" || args[0] == "mod") {
-		// The service builds can already run in parallel.
-		cmd.Env = append(cmd.Env, "GOMAXPROCS=1")
-	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("go %s: %v\n%s", strings.Join(args, " "), err, output)
 	}
