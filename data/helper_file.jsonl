@@ -112,6 +112,7 @@
 {"record_id":"ST-SUP-TOOL08","file":"internal/generator/browserdom/testdata/monaco-adapter.test.cjs"}
 {"record_id":"ST-SUP-TOOL16","file":"internal/localtest/testdata/modules-other/imports.go"}
 {"record_id":"ST-SUP-TOOL16","file":"internal/localtest/testdata/modules/imports.go"}
+{"record_id":"ST-SUP-TOOL19","file":"scripts/runtime-bump-records.py"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/go_models.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/http_routes.go"}
 {"record_id":"ST-VO62-VT","file":"internal/gen/input.go"}

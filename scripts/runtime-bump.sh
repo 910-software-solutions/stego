@@ -24,7 +24,9 @@
 #     archetype versions 3.R.0 (rest-crud) and 1.R.0 (browser-service, rpc-service) to R+1;
 #   - the pin of internal/appbuild/download.go and the versions that its tests and cmd/stego/build_test.go name;
 #   - the version that internal/registry/archetype_test.go names;
-#   - a new entry of internal/migrationidentity/migration_identity.go and a new row of docs/upgrade.md;
+#   - a new entry of internal/migrationidentity/migration_identity.go and a new row of docs/upgrade.md, after the last
+#     row of the old archetype version (scripts/runtime-bump-records.py; the old version must have exactly one
+#     runtime row, the row that names "Runtime vOLD");
 #   - examples/user-management and examples/user-management-rhsso, with stego validate, apply, deps and apply.
 # It fails when an old version stays in the Go sources, when a local path gets into the examples, or when
 # scripts/runtime-h1.go -check or the tests of internal/registry, internal/appbuild and internal/migrationidentity
@@ -151,36 +153,7 @@ sed -i "s|const version = \"$old_version\"|const version = \"$new_version\"|" in
 sed -i "s|\"$old_rest\"|\"$new_rest\"|g" internal/registry/archetype_test.go
 
 OLD_VERSION="$old_version" OLD_SUM="$old_sum" NEW_VERSION="$new_version" NEW_SUM="$new_sum" OLD_REST="$old_rest" \
-  NEW_REST="$new_rest" NEW_BROWSER="$new_browser" NOTE="$note" python3 -B - <<'PYTHON'
-import os
-import sys
-import textwrap
-
-e = os.environ
-path = "internal/migrationidentity/migration_identity.go"
-text = open(path, encoding="utf-8").read()
-anchor = '\t"%s": "%s",\n' % (e["OLD_VERSION"], e["OLD_SUM"])
-if text.count(anchor) != 1:
-    sys.exit("runtime-bump: %s has no single entry for %s" % (path, e["OLD_VERSION"]))
-comment = "%s is %s with %s; no package source changes. Parts and WorkerParts are those of %s." % (
-    e["NEW_VERSION"], e["OLD_VERSION"], e["NOTE"], e["OLD_VERSION"])
-entry = "".join("\t// %s\n" % line for line in textwrap.wrap(comment, 112))
-entry += '\t"%s": "%s",\n' % (e["NEW_VERSION"], e["NEW_SUM"])
-open(path, "w", encoding="utf-8").write(text.replace(anchor, anchor + entry))
-
-path = "docs/upgrade.md"
-lines = open(path, encoding="utf-8").read().split("\n")
-rows = [i for i, line in enumerate(lines) if line.startswith("| %s |" % e["OLD_REST"])]
-if len(rows) != 1:
-    sys.exit("runtime-bump: %s has no single row for %s" % (path, e["OLD_REST"]))
-lines.insert(rows[0] + 1, (
-    "| {new_rest} | {new_browser} | {new_browser} | Runtime {new_version}. It holds each change of {old_rest} too. "
-    "The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` {new_version} at {new_sum}. "
-    "Runtime {new_version} is {old_version} with {note}; no package of the runtime changes. |").format(
-        new_rest=e["NEW_REST"], new_browser=e["NEW_BROWSER"], new_version=e["NEW_VERSION"], old_rest=e["OLD_REST"],
-        new_sum=e["NEW_SUM"], old_version=e["OLD_VERSION"], note=e["NOTE"]))
-open(path, "w", encoding="utf-8").write("\n".join(lines))
-PYTHON
+  NEW_REST="$new_rest" NEW_BROWSER="$new_browser" NOTE="$note" python3 -B scripts/runtime-bump-records.py
 
 if grep -rn -e "\"$old_version\"" -e "\"$old_rest\"" --include='*.go' cmd internal | grep -v '^internal/migrationidentity/'; then
   echo "runtime-bump: the Go sources above still name $old_version or $old_rest" >&2
