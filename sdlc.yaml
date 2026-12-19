@@ -83,7 +83,7 @@ setup: |
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
     (
       set -e
-      export GOWORK=off GOMAXPROCS=3 GOGC=1800 GOMEMLIMIT=1024MiB
+      export GOWORK=off GOMAXPROCS=3 GOGC=800 GOMEMLIMIT=1024MiB
       # These checks otherwise start several compilers for the same packages.
       # Compile the test packages without running TestMain. The checks still
       # link and run the tests with -count=1 and the original race settings.
@@ -96,7 +96,7 @@ setup: |
     # The runtime uses a separate module. Compile it at the same time.
     (
       set -e
-      export GOWORK=off GOMAXPROCS=3 GOGC=1800 GOMEMLIMIT=1024MiB
+      export GOWORK=off GOMAXPROCS=3 GOGC=800 GOMEMLIMIT=1024MiB
       go build -C registry/runtime -mod=readonly -trimpath -o /dev/null ./...
       go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
     ) &
@@ -144,7 +144,7 @@ checks:
     run: |
       go build -mod=readonly ./...
       for module in internal/assure cmd/assure registry/runtime; do go build -C "$module" -mod=readonly ./...; done
-    env: &go-build {GOWORK: 'off', GOMAXPROCS: '4', GOGC: '1800', GOMEMLIMIT: '1024MiB'}
+    env: &go-build {GOWORK: 'off', GOMAXPROCS: '4', GOGC: '800', GOMEMLIMIT: '1024MiB'}
     timeout: 15m
   - id: vet
     run: |
@@ -219,7 +219,7 @@ checks:
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
   - id: go-test-stego-build
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=3 -json -mod=readonly -timeout=20m -run '^Test(Build|Dependencies)' -skip '^TestBuildRecordThroughTheCommand$' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: &go-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '1800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
+    env: &go-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1', STEGO_REQUIRE_NODE: '1', STEGO_REQUIRE_LATHE: '1', STEGO_REQUIRE_PINNED_GO: '1'}
     needs: [postgres]
     timeout: 25m
     runs_in: batch
@@ -384,7 +384,7 @@ checks:
       out="$(STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" STEGO_REQUIRE_PROVISIONING_POSTGRES=1 go test -C registry/runtime -race -count=1 -mod=readonly -timeout=8m -json -run '^TestDatabaseProvisioningLifecycle$' ./pgconn/pgclient | python3 -I scripts/sdlc-go-results.py)" || { printf '%s\n' "$out"; exit 1; }
       printf '%s\n' "$out"
       printf '%s\n' "$out" | grep -q -- '^--- PASS: TestDatabaseProvisioningLifecycle '
-    env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '1800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
+    env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
     needs: [postgres]
     timeout: 10m
     runs_in: batch
@@ -401,7 +401,7 @@ checks:
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
       test "$(printf '%s\n' "$packages" | wc -l)" -eq 1
       STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -json -mod=readonly -timeout=11m $packages | python3 -I scripts/sdlc-go-results.py
-    env: &runtime-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '1800', GOMEMLIMIT: '1024MiB'}
+    env: &runtime-test {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB'}
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]
     timeout: 15m
