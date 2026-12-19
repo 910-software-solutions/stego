@@ -629,7 +629,11 @@ func TestRuntimeDataPath(t *testing.T) {
 				t.Errorf("the plan of the service generates the store file %s", refused)
 			}
 		}
-		fresh.stego("apply")
+		// The plan qualified and signed the fills. Apply must accept that
+		// evidence with no second test run or signature on the same input.
+		if out, err := fresh.stegoExec(nil, "apply"); err != nil {
+			t.Fatalf("stego apply after plan: %v\n%s", err, out)
+		}
 		record := fresh.read(".stego/state.yaml")
 		if !strings.Contains(record, "format_version: 7") || strings.Contains(record, "data_path") {
 			t.Errorf("the record is not of format version 7 without a data path:\n%s", record)
@@ -660,10 +664,23 @@ func TestRuntimeDataPath(t *testing.T) {
 		}
 	})
 
+	// Both checks read the same output of a direct apply. The plan and
+	// apply above, and each refusal, keep their own project.
+	var output SharedFixture
+	applied := func(t *testing.T) *wiringProject {
+		t.Helper()
+		dir := output.Dir(t, func(t *testing.T, dir string) {
+			project := newWiringProject(t, stego, runtimeArchetype)
+			project.stego("apply")
+			if err := os.CopyFS(filepath.Join(dir, "out"), os.DirFS(filepath.Join(project.dir, "out"))); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return &wiringProject{t: t, dir: dir}
+	}
 	t.Run("ST-SUP-RC11-OC31-T01 A service on the runtime data path gets no jwt-auth middleware and its verifier takes the declared settings", func(t *testing.T) {
 		t.Parallel()
-		runtime := newWiringProject(t, stego, runtimeArchetype)
-		runtime.stego("apply")
+		runtime := applied(t)
 		if _, err := os.Stat(filepath.Join(runtime.dir, "out", "internal", "auth")); !os.IsNotExist(err) {
 			t.Errorf("the service on the runtime data path has the jwt-auth package out/internal/auth: %v", err)
 		}
@@ -684,8 +701,7 @@ func TestRuntimeDataPath(t *testing.T) {
 
 	t.Run("ST-SUP-RC20-OC54-T04 The members token and pin of verify-order, which the fixture proto marks debug_redact, are secrets in the generated service", func(t *testing.T) {
 		t.Parallel()
-		shop := newWiringProject(t, stego, runtimeArchetype)
-		shop.stego("apply")
+		shop := applied(t)
 		var document struct {
 			Paths map[string]map[string]struct {
 				RequestBody struct {
