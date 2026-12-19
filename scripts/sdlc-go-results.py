@@ -9,7 +9,6 @@ import tempfile
 
 def report(stream, log):
     """Use the events of the Go tool. A test can print text that looks like a result."""
-    slow = []
     packages = set()
     running = set()
     finished = set()
@@ -29,8 +28,6 @@ def report(stream, log):
         package = event["Package"]
         name = event.get("Test", "")
         if "/" in name:
-            if action == "pass" and event.get("Elapsed", 0) > 2:
-                slow.append((event["Elapsed"], package.rsplit("/", 1)[-1], name.split("/", 2)[0], name.split("/")[1].split("_")[0]))
             continue
         key = package, name
         if action in ("start", "run"):
@@ -57,9 +54,6 @@ def report(stream, log):
                 print(f"ok  \t{package}\t{seconds}s")
             elif action == "skip":
                 print(f"?   \t{package}\t[no test files]")
-    for seconds, pkg, test, record in sorted(slow, reverse=True)[:12]:
-        if record.startswith("ST-") and record.replace("-", "").isalnum():
-            print("slow_proof", pkg, test, record, seconds)
     if running or not passed or not tests or failed:
         raise ValueError(f"Go checks failed or incomplete. Passed packages {passed}, tests {tests}, pending {sorted(running)}")
 
