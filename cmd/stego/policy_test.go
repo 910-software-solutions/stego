@@ -156,19 +156,6 @@ func stegoEnv(extra ...string) []string {
 	return localtest.GoEnv(append([]string{"GOPROXY=off"}, extra...)...)
 }
 
-// commandSettings gives each short CLI task one Go processor. The
-// tests already run several commands in parallel. Keep the settings of
-// builds, generated tests and service processes.
-func commandSettings(args, env []string) []string {
-	if len(args) > 0 {
-		switch args[0] {
-		case "init", "plan", "apply", "validate", "fill", "registry", "drift":
-			return append([]string{"GOMAXPROCS=1"}, env...)
-		}
-	}
-	return env
-}
-
 var binaryFixture onceFixture
 var stegoPath string
 
@@ -221,7 +208,7 @@ func runStegoEnv(t *testing.T, env []string, args ...string) (string, string, er
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, stegoBinary(t), args...)
-	command.Env = stegoEnv(commandSettings(args, env)...)
+	command.Env = stegoEnv(env...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
