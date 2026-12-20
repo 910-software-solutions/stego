@@ -398,10 +398,9 @@ checks:
   # Run the command package with its own PostgreSQL and CPU allowance.
   # Its tests issue concurrent requests under a real lock timeout. Other
   # packages must not share its database or throttle its test process.
-  # Put audit, lease and money with ledger, manifest and the Kafka
-  # outbox to balance them with service and authorization. The last check
-  # covers all other packages and leaves the test that needs a dedicated
-  # server to postgres-provisioning.
+  # Start the long runtime packages together. Each database fixture
+  # has its own database. The command and provisioning checks still
+  # have separate servers. Each package can run four parallel tests.
   - id: go-test-runtime-command
     run: |
       packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/command$')"
@@ -413,22 +412,15 @@ checks:
     timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  - id: go-test-runtime-a
-    run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -E '/registry/runtime/(audit|lease|ledger|manifest|money|outbox/kafkaoutbox)$')"
-      test "$(printf '%s\n' "$packages" | wc -l)" -eq 6
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=6 -parallel=4 -json -mod=readonly -timeout=11m $packages | python3 -I scripts/sdlc-go-results.py
-    env: *runtime-test
-    # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
-    needs: [postgres, docker]
-    timeout: 15m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   - id: go-test-runtime
     run: |
-      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$' | grep -v -E '/registry/runtime/(audit|lease|ledger|manifest|money|outbox/kafkaoutbox)$')"
+      packages="$(go list -C registry/runtime -mod=readonly ./... | grep -v -E '/registry/runtime/command$')"
       test -n "$packages"
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=6 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages | python3 -I scripts/sdlc-go-results.py
+      packages="$(printf '%s\n' "$packages" | awk '
+        /\/(audit|authz|manifest|service)$/ { print; next }
+        { rest[++n]=$0 }
+        END { for (i=1; i<=n; ++i) print rest[i] }')"
+      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=10 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages | python3 -I scripts/sdlc-go-results.py
     env: *runtime-test
     # pgtest takes the runner's PostgreSQL (proof-run.yml's runtime part gives it its service the same way).
     needs: [postgres, docker]

@@ -322,7 +322,7 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(check["run"].count("go test ${STEGO_TEST_RACE:-} -count=1"), 1, check["id"])
                 else:
                     self.assertNotIn("STEGO_TEST_RACE", check["run"], check["id"])
-            for check_id in ["go-test-runtime-command", "go-test-runtime-a", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
+            for check_id in ["go-test-runtime-command", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
                 self.assertRegex("\n".join(c["run"] for c in settings["checks"] if c["id"] == check_id),
                                  r"go test (-C \S+ )?-race ", check_id)
             # The compiler's reproducibility proof and the vulnerability scan run in the nightly, not per change.
@@ -841,7 +841,7 @@ class SplitChecks(unittest.TestCase):
             quoted = r"(\"[^\"]+\"|'[^']+')"
             for rest, firsts, module in [("go-test-core", ["go-test-rest-generators", "go-test-generators-l-p",
                                                                 "go-test-generators-q-z"], "."),
-                                         ("go-test-runtime", ["go-test-runtime-command", "go-test-runtime-a"], "registry/runtime")]:
+                                         ("go-test-runtime", ["go-test-runtime-command"], "registry/runtime")]:
                 b = checks[rest]
                 listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
                 taken = []
@@ -870,7 +870,6 @@ class SplitChecks(unittest.TestCase):
                 ("go-test-assure", "cmd/assure"),
                 ("postgres-provisioning", "registry/runtime"),
                 ("go-test-runtime-command", "registry/runtime"),
-                ("go-test-runtime-a", "registry/runtime"),
                 ("go-test-runtime", "registry/runtime"),
             ])
             self.assertCountEqual([(check, module) for check, module, *_ in runs], expected)
