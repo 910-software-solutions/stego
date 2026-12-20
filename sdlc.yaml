@@ -70,6 +70,12 @@ setup: |
   # The hub copies the setup cache into the Docker VM. Build the shared
   # dependencies before that copy. Each Go build uses the checks' flags.
   # The cache belongs to this run. Each check still builds and runs its tests.
+  # The hub measures setup as one step. Report when each part finishes
+  # to distinguish time to load the cache from time to build packages.
+  setup_start=$(date +%s)
+  setup_time() {
+    printf 'Setup after %s seconds finished %s\n' "$(($(date +%s) - setup_start))" "$1"
+  }
   # Install the independent tools while Go builds the packages.
   prepare_tools() {
     python3 -B scripts/prepare-compiler-toolchain.py --download --output ../pinned-sdk
@@ -79,14 +85,16 @@ setup: |
       cp /usr/local/bin/buf ../buf/buf
     fi
     sh ci/install-buf.sh ../buf
+    setup_time tools
   }
   preparing=
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
     # The two builds use GOMODCACHE. Only the tests need the
     # separate module downloads of localtest.
-    sh ci/seed-caches.sh checked &
+    (set -e; sh ci/seed-caches.sh checked; setup_time "checked module downloads") &
     checked=$!
     sh ci/seed-caches.sh build
+    setup_time "compiler and module caches"
     (
       set -e
       export GOWORK=off GOMAXPROCS=3 GOGC=800 GOMEMLIMIT=1024MiB
@@ -94,9 +102,11 @@ setup: |
       # Prepare package archives, including each test variant. The checks
       # link the binaries, vet the packages and run the tests with -count=1.
       go list -export -test -mod=readonly ./cmd/stego ./internal/compiler >/dev/null
+      setup_time "test packages"
       # The generated projects use the test build of the command. The two
       # reproducibility builds have their own empty caches.
       go build -mod=readonly -trimpath -tags stegotestmodules -o /dev/null ./cmd/stego
+      setup_time "command packages"
     ) &
     preparing=$!
     # The runtime uses a separate module. Compile it at the same time.
@@ -104,7 +114,9 @@ setup: |
       set -e
       export GOWORK=off GOMAXPROCS=3 GOGC=800 GOMEMLIMIT=1024MiB
       go build -C registry/runtime -mod=readonly -trimpath -o /dev/null ./...
+      setup_time "runtime packages"
       go build -C registry/runtime -mod=readonly -race -o /dev/null ./...
+      setup_time "runtime race packages"
     ) &
     runtime_build=$!
     (set -e; prepare_tools) &
@@ -123,6 +135,7 @@ setup: |
   npm ci --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/typescriptsdk/testdata --ignore-scripts --no-audit --no-fund
   npm ci --prefix internal/generator/browsertelemetry/testdata --ignore-scripts --no-audit --no-fund
+  setup_time "Lathe and npm"
   if [ -n "$preparing" ]; then
     failed=0
     wait "$preparing" || failed=1
@@ -258,7 +271,7 @@ checks:
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-commands
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=5 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -268,7 +281,7 @@ checks:
   # runtime wiring checks. They share the compiler binary. Each uses
   # a separate project. The next check runs the rest of the package.
   - id: go-test-compiler-wiring
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=6 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -290,6 +303,8 @@ checks:
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   # Run the other generators in one Go command. Start the packages
   # that wait on services first. Each package has its own process.
+  # Four packages can prepare generated modules together. The CLI
+  # and wiring checks also start several builds at the same time.
   # The next check takes the rest of the root module.
   - id: go-test-service-generators
     run: |
@@ -302,7 +317,7 @@ checks:
         /\/(oidcauth|postgresadapter|httpsdestination|restapi|worker)$/ { print; next }
         { rest[++n]=$0 }
         END { for (i=1; i<=n; ++i) print rest[i] }')"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=4 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
