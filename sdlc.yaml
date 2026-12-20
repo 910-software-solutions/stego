@@ -37,17 +37,19 @@ runner_passes: true
 # Conveyor's batch Job: STEGO's CI image (ci/Containerfile, published by .github/workflows/ci-image.yml from main, #110),
 # pinned by digest; its limits; and a throwaway PostgreSQL for the checks that need: [postgres]. The batch Job takes
 # cluster.image, cpu and memory whatever checks_run_in says (conveyor internal/batchcheck plan). The digest is the
-# multi-arch index (linux/amd64 and linux/arm64, compiler and download caches) of ci-image.yml's run 50522956326 on 9a37afbb3,
-# signed keyless by ci-image.yml on main. Keep the signed guest from run 49774475296 on 9c721aee6
+# multi-arch index (linux/amd64 and linux/arm64, compiler and download caches) of ci-image.yml's run 50590562593 on 3220e7673,
+# signed keyless by ci-image.yml on main. Its STEGO archives use only the public tree at 9a37afbb3.
+# Go checks the build inputs again. The image supplies no test results.
+# Keep the signed guest from run 49774475296 on 9c721aee6
 # that the runner has on disk. It has the same Go toolchain and eight service images. Its build added
 # the job PostgreSQL image to the seven entries in its list. The guest takes the cache from setup.
 batch:
   # batch.image is required whenever batch is present (Cockpit sdlc.settings/1, as Conveyor): the same stego-ci image
   # as cluster.image, so the batch Job's image is unchanged (it reads batch.image first).
-  image: ghcr.io/910-software-solutions/stego-ci@sha256:c4392ca665e15ffd7d510ba8a964b7162e015a03977170308ae789084d88decc
+  image: ghcr.io/910-software-solutions/stego-ci@sha256:e401aa320de2f34bdd5248fba099ad040c329e517e8c4d3a3d802c1e70ebd97f
   guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:038c8151a83358a9a807b9c0dea6918ce94d531493b5cf2b0a370ddd839b2501
 cluster:
-  image: ghcr.io/910-software-solutions/stego-ci@sha256:c4392ca665e15ffd7d510ba8a964b7162e015a03977170308ae789084d88decc
+  image: ghcr.io/910-software-solutions/stego-ci@sha256:e401aa320de2f34bdd5248fba099ad040c329e517e8c4d3a3d802c1e70ebd97f
   # The hub reserves one of eight vCPUs for the host. In a full
   # reservation, checks can use idle CPU time within the seven workers.
   # Retain the memory bound on each Go process. Allow more growth
