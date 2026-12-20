@@ -313,12 +313,13 @@ class Workflow(unittest.TestCase):
             # assure and examples checks keep -race per change.
             run_env = next(s for s in jobs["check"]["steps"] if s.get("name") == "Run the setup and the check")["env"]
             self.assertEqual(run_env["STEGO_TEST_RACE"], "-race")
-            raced = {"go-test-compiler-wiring", "go-test-compiler", "go-test-generators",
-                     "go-test-service-generators", "go-test-core"}
+            raced = {"go-test-service-generators", "go-test-compiler", "go-test-generators",
+                     "go-test-core"}
             for check in settings["checks"]:
                 if check["id"] in raced:
                     self.assertNotIn("go test -race", check["run"], check["id"])
-                    self.assertEqual(check["run"].count("go test ${STEGO_TEST_RACE:-} -count=1"), 1, check["id"])
+                    count = 2 if check["id"] == "go-test-service-generators" else 1
+                    self.assertEqual(check["run"].count("go test ${STEGO_TEST_RACE:-} -count=1"), count, check["id"])
                 else:
                     self.assertNotIn("STEGO_TEST_RACE", check["run"], check["id"])
             for check_id in ["go-test-runtime-command", "go-test-runtime-authz", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
@@ -623,9 +624,12 @@ def split_checks():
     for check in checks:
         if not str(check["id"]).startswith("go-test-") or "go test -C" in check["run"]:
             continue
-        packages, run, skip = go_test_selection(check["run"])
-        if len(packages) == 1 and (run or skip):
-            split.setdefault(packages[0], []).append((check["id"], run, skip))
+        for line in check["run"].splitlines():
+            if "go test " not in line:
+                continue
+            packages, run, skip = go_test_selection(line)
+            if len(packages) == 1 and (run or skip):
+                split.setdefault(packages[0], []).append((check["id"], run, skip))
     assure = [c for c in checks if str(c["id"]).startswith("go-test-assure")]
     for check in assure:
         first = check["run"].splitlines()[0]
@@ -823,7 +827,10 @@ class SplitChecks(unittest.TestCase):
                 self.assertEqual(check["env"]["STEGO_REQUIRE_POSTGRES"], "1")
                 self.assertIn('STEGO_TEST_POSTGRES_DSN="$DATABASE_URL"', check["run"])
                 self.assertIn("go test ${STEGO_TEST_RACE:-} ", check["run"])
-                _, run, skip = go_test_selection(check["run"])
+                commands = [line for line in check["run"].splitlines()
+                            if "go test " in line and (package in line or "$packages" in line)]
+                self.assertEqual(len(commands), 1, check_id)
+                _, run, skip = go_test_selection(commands[0])
                 for name in required:
                     self.assertIn(name, top_level_tests(package))
                     self.assertTrue(run is None or re.search(run, name), name)
@@ -865,7 +872,7 @@ class SplitChecks(unittest.TestCase):
                           " top-level test of each Go module of the repository in exactly one check"):
             # A count alone misses a check that runs twice in place of another one.
             root = ("stego-build", "stego-artifacts", "stego-scaffold", "stego-qualification", "stego-commands",
-                    "compiler-wiring", "compiler", "generators", "service-generators", "core")
+                    "service-generators", "service-generators", "compiler", "generators", "core")
             expected = [("go-test-" + name, ".") for name in root]
             expected.extend([
                 ("go-test-assure-local", "internal/assure"),
