@@ -265,23 +265,48 @@ func TestAttempts(t *testing.T) {
 		setPIN(right)
 	})
 	t.Run("ST-SUP-RP10-LC54-T01 Parallel wrong PINs against the limit 3 run at most 3 checks", func(t *testing.T) {
+		// Open the real database sessions before the requests contend for
+		// the wallet. A connection handshake in the charge pool must not
+		// consume the time a request can hold the wallet lock.
+		const requests = 12
+		for _, db := range []*sql.DB{e.pool, rt.chargeDB()} {
+			db.SetMaxIdleConns(requests)
+			t.Cleanup(func() { db.SetMaxIdleConns(2) }) // database/sql default
+			func() {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				for range requests {
+					conn, err := db.Conn(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close()
+				}
+			}()
+		}
 		for _, get := range []struct {
 			name string
 			read read
 		}{{"with no lock", unlocked}, {"locked", locked}} {
 			setPIN(right)
 			before := charges.Load()
-			var wg sync.WaitGroup
-			errs := make(chan error, 12)
-			for range 12 {
+			var ready, wg sync.WaitGroup
+			start := make(chan struct{})
+			ready.Add(requests)
+			errs := make(chan error, requests)
+			for range requests {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
+					ready.Done()
+					<-start
 					if matched, err := withdraw(get.read, "0000"); matched || !errors.Is(err, errWrongPIN) {
 						errs <- fmt.Errorf("matched %v, error %v", matched, err)
 					}
 				}()
 			}
+			ready.Wait()
+			close(start)
 			wg.Wait()
 			close(errs)
 			for err := range errs {
