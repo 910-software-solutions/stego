@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Report each top-level Go test from go test -json. Reject incomplete runs."""
+"""Report top-level Go tests and count subtests. Reject incomplete runs."""
 
+from collections import Counter
 import json
 import shutil
 import sys
@@ -12,6 +13,7 @@ def report(stream, log):
     packages = set()
     running = set()
     finished = set()
+    subtests = Counter()
     failed = False
     passed = 0
     tests = 0
@@ -27,14 +29,17 @@ def report(stream, log):
             continue
         package = event["Package"]
         name = event.get("Test", "")
-        if "/" in name:
-            continue
+        if name and package not in packages:
+            raise ValueError(f"test outside package {package} {name}")
+        parent, nested, _ = name.partition("/")
+        if nested and (package, parent) not in running:
+            raise ValueError(f"subtest outside test {package} {name}")
         key = package, name
         if action in ("start", "run"):
+            if (action == "run") != bool(name):
+                raise ValueError(f"unexpected {action} for {package} {name}")
             if key in running or key in finished:
                 raise ValueError(f"duplicate start of {package} {name}")
-            if name and package not in packages:
-                raise ValueError(f"test outside package {package} {name}")
             running.add(key)
             if not name:
                 packages.add(package)
@@ -43,6 +48,11 @@ def report(stream, log):
             raise ValueError(f"unexpected {action} for {package} {name}")
         running.remove(key)
         finished.add(key)
+        if nested:
+            subtests[action] += 1
+            if action == "skip":
+                print(f"Skipped Go subtest {name} [{package}]")
+            continue
         seconds = event.get("Elapsed", 0)
         if name:
             tests += 1
@@ -56,6 +66,7 @@ def report(stream, log):
                 print(f"?   \t{package}\t[no test files]")
     if running or not passed or not tests or failed:
         raise ValueError(f"Go checks failed or incomplete. Passed packages {passed}, tests {tests}, pending {sorted(running)}")
+    print(f"Go subtests passed {subtests['pass']} skipped {subtests['skip']}")
 
 
 if __name__ == "__main__":
