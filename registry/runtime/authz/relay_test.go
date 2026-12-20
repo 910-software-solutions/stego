@@ -937,6 +937,10 @@ func TestRevocationFloor(t *testing.T) {
 		return member, token
 	}
 
+	// The application transaction only queues the change. Start the
+	// quantization window after that transaction commits. The relay
+	// must still change SpiceDB, prove the old read would allow access,
+	// and prove the actual denial inside the same window.
 	t.Run("ST-SUP-RP06-LC13-T03 A check after a group revocation denies on a resource whose row token is older", func(t *testing.T) {
 		env, db := newPG(t), startQuantizedSpiceDB(t, fixtureSchema)
 		rt, relay := env.runtimeOf(t, db.provider, nil), env.relay(t, db.provider)
@@ -946,12 +950,12 @@ func TestRevocationFloor(t *testing.T) {
 		if !view(t, rt, env, "t1", d1) {
 			t.Fatal("bob cannot view the document through the group before the revocation")
 		}
-		end := afterBoundary(t)
 		tx, handle := env.begin(t, rt, "t1", mustPerson(t, "alice"), rel("group#member"))
 		if _, err := handle.Unrelate(ctx, member); err != nil {
 			t.Fatal(err)
 		}
 		env.commit(t, tx, "t1")
+		end := afterBoundary(t)
 		landAll(t, env, relay, "t1")
 		if rowToken(t, env, "t1", d1) != old {
 			t.Fatal("the row token of the document changed; the case needs it older than the revocation")
@@ -981,7 +985,6 @@ func TestRevocationFloor(t *testing.T) {
 		if !view(t, rt, env, "t1", d1) {
 			t.Fatal("bob cannot view the document before the ban")
 		}
-		end := afterBoundary(t)
 		tx, handle := env.begin(t, rt, "t1", mustPerson(t, "alice"), rel("document#banned"))
 		if _, err := handle.Relate(ctx, Tuple{Resource: doc(d1), Relation: "banned", Subject: person(t, "bob")}); err != nil {
 			t.Fatal(err)
@@ -990,6 +993,7 @@ func TestRevocationFloor(t *testing.T) {
 		// The relay stores no token on a row here, so the row of the document keeps its older token and only the
 		// floor can put the ban in force.
 		relay.owners = map[string]ownerTable{}
+		end := afterBoundary(t)
 		landAll(t, env, relay, "t1")
 		if rowToken(t, env, "t1", d1) != old {
 			t.Fatal("the row token of the document changed; the case needs it older than the ban")
@@ -1010,12 +1014,12 @@ func TestRevocationFloor(t *testing.T) {
 		if !view(t, rt, env, "t2", d2) {
 			t.Fatal("bob cannot view the document of t2 before the revocation")
 		}
-		end := afterBoundary(t)
 		tx, handle := env.begin(t, rt, "t1", mustPerson(t, "alice"), rel("group#member"))
 		if _, err := handle.Unrelate(ctx, member); err != nil {
 			t.Fatal(err)
 		}
 		env.commit(t, tx, "t1")
+		end := afterBoundary(t)
 		landAll(t, env, relay, "t1")
 		stale(t, db, "t2", d2, old)
 		if view(t, rt, env, "t2", d2) {
