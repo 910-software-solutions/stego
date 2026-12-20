@@ -349,7 +349,9 @@ checks:
         | grep -v -E "^$prefix/internal/generator/[l-p]" \
         | grep -v -E "^$prefix/internal/generator/[q-z]")"
       test -n "$packages"
-      GOTMPDIR="${SDLC_RUNNER:+/tmp}" STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
+      # The module cache refusal test must create its temporary
+      # folders under the check's TMPDIR.
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
