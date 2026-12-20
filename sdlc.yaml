@@ -281,6 +281,8 @@ checks:
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   # Start the long wiring test and the service generators together.
+  # Each generator can run while the wiring test waits for a service.
+  # Give the two release builds priority when both need the CPU.
   # The wiring test uses its own PostgreSQL server. Keep both exit
   # codes and both result streams. The next compiler check takes all
   # other tests of the compiler package.
@@ -298,7 +300,7 @@ checks:
       logs="$(mktemp -d)"
       trap 'rm -rf "$logs"' EXIT
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -json -mod=readonly -timeout=20m -run '^TestRuntimeWiring$' ./internal/compiler >"$logs/compiler" & compiler=$!
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=4 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" nice -n 3 python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=4 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
       failed=0
       wait "$compiler" || failed=1
       wait "$generators" || failed=1
