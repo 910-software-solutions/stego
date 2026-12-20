@@ -322,7 +322,7 @@ class Workflow(unittest.TestCase):
                     self.assertEqual(check["run"].count("go test ${STEGO_TEST_RACE:-} -count=1"), count, check["id"])
                 else:
                     self.assertNotIn("STEGO_TEST_RACE", check["run"], check["id"])
-            for check_id in ["go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
+            for check_id in ["go-test-compiler-wiring", "go-test-assure", "postgres-provisioning", "examples"]:
                 self.assertRegex("\n".join(c["run"] for c in settings["checks"] if c["id"] == check_id),
                                  r"go test (-C \S+ )?-race ", check_id)
             # The compiler's reproducibility proof and the vulnerability scan run in the nightly, not per change.
@@ -622,10 +622,10 @@ def split_checks():
     checks = yaml.safe_load((ROOT / "sdlc.yaml").read_text())["checks"]
     split = {}
     for check in checks:
-        if not str(check["id"]).startswith("go-test-") or "go test -C" in check["run"]:
+        if not str(check["id"]).startswith("go-test-"):
             continue
         for line in check["run"].splitlines():
-            if "go test " not in line:
+            if "go test " not in line or "go test -C" in line:
                 continue
             packages, run, skip = go_test_selection(line)
             if len(packages) == 1 and (run or skip):
@@ -741,7 +741,7 @@ def go_test_runs():
                 if "go test" not in line:
                     before.append(line)
                     continue
-                variable = "command_package" if '"$command_package"' in line else "packages"
+                variable = next((v for v in ("command_package", "runtime_packages") if "$" + v in line), "packages")
                 packages = subprocess.run(["bash", "-euo", "pipefail", "-c", "\n".join(before) +
                                            '\nprintf "%s\\n" "${' + variable + ':-}"'], capture_output=True, text=True,
                                           timeout=30, env={"PATH": f"{tool}:/usr/bin:/bin", "HOME": folder,
@@ -851,14 +851,14 @@ class SplitChecks(unittest.TestCase):
             # pattern matches, the rest check every other package, from the same go list. The rest check leaves out
             # exactly the split-off checks' patterns, and no package matches two of them.
             quoted = r"(\"[^\"]+\"|'[^']+')"
-            runtime = checks["go-test-runtime"]
+            group = checks["go-test-compiler-wiring"]
+            runtime = group[group.index('all="$(go list -C registry/runtime'):]
             self.assertEqual(runtime.count("go test -C registry/runtime -race -count=1"), 2)
-            self.assertIn("scripts/sdlc-batch.py command-server go test -C registry/runtime -race ", runtime)
-            self.assertIn('STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race ', runtime)
-            self.assertCountEqual(by_id["go-test-runtime"]["needs"], ["postgres", "docker"])
+            self.assertEqual(runtime.count("scripts/sdlc-batch.py runtime-server go test -C registry/runtime -race "), 2)
+            self.assertCountEqual(by_id["go-test-compiler-wiring"]["needs"], ["postgres", "docker"])
             self.assertEqual(runtime.count('all="$(go list -C registry/runtime -mod=readonly ./...)"'), 1)
             self.assertIn('test -n "$command_package"', runtime)
-            for b, a, module in [(checks["go-test-core"], checks["go-test-compiler-wiring"], "."),
+            for b, a, module in [(checks["go-test-core"], group[:group.index(runtime)], "."),
                                  (runtime, runtime, "registry/runtime")]:
                 if module == ".":
                     listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
@@ -867,7 +867,8 @@ class SplitChecks(unittest.TestCase):
                     self.assertEqual(runtime.count(' "$all" | grep '), 2)
                 taken = [re.search(r"grep -E " + quoted + r"\)", a).group(1)]
                 self.assertEqual(re.findall(r"grep -v -E " + quoted, b), taken, module)
-                self.assertIn('test -n "$packages"', b)
+                variable = "packages" if module == "." else "runtime_packages"
+                self.assertIn(f'test -n "${variable}"', b)
                 patterns = [re.compile(t[1:-1].replace("$prefix", "github.com/910-software-solutions/stego")) for t in taken]
                 for package in module_packages(module):
                     self.assertLessEqual(sum(1 for pattern in patterns if pattern.search(package)), 1, package)
@@ -885,8 +886,8 @@ class SplitChecks(unittest.TestCase):
                 ("go-test-assure", "internal/assure"),
                 ("go-test-assure", "cmd/assure"),
                 ("postgres-provisioning", "registry/runtime"),
-                ("go-test-runtime", "registry/runtime"),
-                ("go-test-runtime", "registry/runtime"),
+                ("go-test-compiler-wiring", "registry/runtime"),
+                ("go-test-compiler-wiring", "registry/runtime"),
             ])
             self.assertCountEqual([(check, module) for check, module, *_ in runs], expected)
             counted = 0

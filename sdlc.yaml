@@ -54,7 +54,7 @@ cluster:
   # reservation, checks can use idle CPU time within the seven workers.
   # Retain the memory bound on each Go process. Allow more growth
   # between collections for the short-lived compilers that run at
-  # the same time. Use two threads for each test process. Let up to ten
+  # the same time. Use two threads for each test process. Let up to six
   # packages or eight parallel command tests wait for services
   # and child processes at a time. Keep the runtime command settings.
   cpu: "2330m"
@@ -264,11 +264,11 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  # Build and test the services of the compiler and the individual
-  # generators together. Each package runs in its own process. Each
-  # compiler test that uses TLS starts a separate database server.
-  # Keep the exit statuses and both event streams. Reject a missing
-  # or incomplete result even if the child exited successfully.
+  # Test the services and the runtime together. Each package runs
+  # in its own process. The compiler tests that use TLS start separate
+  # servers. Give the runtime two more servers with the same image
+  # and limits as the hub service. Only command uses the first one.
+  # Check all four exit statuses and all four test logs.
   - id: go-test-compiler-wiring
     run: |
       prefix=github.com/910-software-solutions/stego
@@ -280,21 +280,37 @@ checks:
         /\/(oidcauth|postgresadapter|httpsdestination|restapi|worker)$/ { print; next }
         { rest[++n]=$0 }
         END { for (i=1; i<=n; ++i) print rest[i] }')"
+      all="$(go list -C registry/runtime -mod=readonly ./...)"
+      command_package="$(printf '%s\n' "$all" | grep -E '/registry/runtime/command$')"
+      test -n "$command_package"
+      test "$(printf '%s\n' "$command_package" | wc -l)" -eq 1
+      runtime_packages="$(printf '%s\n' "$all" | grep -v -E '/registry/runtime/command$')"
+      test -n "$runtime_packages"
+      runtime_packages="$(printf '%s\n' "$runtime_packages" | awk '
+        /\/(audit|authz|manifest|service)$/ { print; next }
+        { rest[++n]=$0 }
+        END { for (i=1; i<=n; ++i) print rest[i] }')"
       logs="$(mktemp -d)"
       trap 'rm -rf "$logs"' EXIT
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler >"$logs/compiler" & compiler=$!
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=10 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
+      python3 -I scripts/sdlc-batch.py runtime-server go test -C registry/runtime -race -count=1 -json -mod=readonly -timeout=11m "$command_package" >"$logs/command" & command_pid=$!
+      python3 -I scripts/sdlc-batch.py runtime-server go test -C registry/runtime -race -count=1 -p=6 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $runtime_packages >"$logs/runtime" & runtime_pid=$!
       failed=0
+      wait "$command_pid" || failed=1
+      wait "$runtime_pid" || failed=1
       wait "$compiler" || failed=1
       wait "$generators" || failed=1
       python3 -I scripts/sdlc-go-results.py <"$logs/compiler" || failed=1
       python3 -I scripts/sdlc-go-results.py <"$logs/generators" || failed=1
+      python3 -I scripts/sdlc-go-results.py <"$logs/command" || failed=1
+      python3 -I scripts/sdlc-go-results.py <"$logs/runtime" || failed=1
       exit "$failed"
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
+    runs_in_reason: it stays in the batch test with the other long go test checks; the runtime uses -race on each change and the nightly also runs the compiler and generators with -race (STEGO_TEST_RACE)
   - id: go-test-compiler
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
     env: *go-test
@@ -360,37 +376,6 @@ checks:
     env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB', STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK: '1', STEGO_REQUIRE_POSTGRES: '1'}
     needs: [postgres]
     timeout: 10m
-    runs_in: batch
-    runs_in_reason: the gateway has no C compiler, so go test -race can't build there
-  # The command tests use a separate server with the same image and
-  # limits as the hub service. Keep the original lock deadline. Run
-  # the long packages first on the other server. Each test process
-  # gets an independent result stream. Check both exit statuses.
-  - id: go-test-runtime
-    run: |
-      logs="$(mktemp -d)"
-      trap 'rm -rf "$logs"' EXIT
-      all="$(go list -C registry/runtime -mod=readonly ./...)"
-      command_package="$(printf '%s\n' "$all" | grep -E '/registry/runtime/command$')"
-      test -n "$command_package"
-      test "$(printf '%s\n' "$command_package" | wc -l)" -eq 1
-      packages="$(printf '%s\n' "$all" | grep -v -E '/registry/runtime/command$')"
-      test -n "$packages"
-      packages="$(printf '%s\n' "$packages" | awk '
-        /\/(audit|authz|manifest|service)$/ { print; next }
-        { rest[++n]=$0 }
-        END { for (i=1; i<=n; ++i) print rest[i] }')"
-      python3 -I scripts/sdlc-batch.py command-server go test -C registry/runtime -race -count=1 -json -mod=readonly -timeout=11m "$command_package" >"$logs/command" & command_pid=$!
-      STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -C registry/runtime -race -count=1 -p=10 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $packages >"$logs/runtime" & runtime_pid=$!
-      failed=0
-      wait "$command_pid" || failed=1
-      wait "$runtime_pid" || failed=1
-      python3 -I scripts/sdlc-go-results.py <"$logs/command" || failed=1
-      python3 -I scripts/sdlc-go-results.py <"$logs/runtime" || failed=1
-      exit "$failed"
-    env: {GOWORK: 'off', GOMAXPROCS: '2', GOGC: '800', GOMEMLIMIT: '1024MiB'}
-    needs: [postgres, docker]
-    timeout: 15m
     runs_in: batch
     runs_in_reason: the gateway has no C compiler, so go test -race can't build there
   # checks.yml's examples job: generate each example, check it is unchanged, and run its tests. --strict checks

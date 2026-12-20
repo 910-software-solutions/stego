@@ -29,7 +29,7 @@ import yaml
 
 
 # This order starts the long checks first. The settings alone select the checks.
-FIRST = """go-test-runtime go-test-stego-commands go-test-compiler-wiring
+FIRST = """go-test-compiler-wiring go-test-stego-commands
 go-test-assure go-test-generators go-test-stego-qualification go-test-compiler
 go-test-stego-scaffold python-tests
 go-test-stego-build go-test-stego-artifacts examples go-test-core
@@ -120,14 +120,14 @@ def postgres_image(root):
 
 
 @contextlib.contextmanager
-def postgres(image, env, *, command=False):
+def postgres(image, env, *, runtime=False):
     # Each check has a new cluster. Provisioning changes server roles and PUBLIC access.
     password = secrets.token_hex(24)
-    # The command tests use the hub's pgvector 18.6 image. Keep the
+    # The runtime tests use the hub's pgvector 18.6 image. Keep the
     # limits and settings of the hub's per-check PostgreSQL server.
     options = ["--user=70:70", "--memory=2g", "--cpus=2"]
     settings = []
-    if command:
+    if runtime:
         options = ["--user=postgres", "--memory=768m", "--cpus=1"]
         settings = ["-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
                     "-c", "password_encryption=scram-sha-256", "-c", "max_connections=200",
@@ -138,14 +138,14 @@ def postgres(image, env, *, command=False):
         "--tmpfs", "/var/lib/postgresql:rw,size=1400m,mode=1777",
         "--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777", "-p", "127.0.0.1::5432",
         "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust",
-        "--entrypoint", "timeout", image, "900s" if command else "3600s", "docker-entrypoint.sh", "postgres", *settings,
+        "--entrypoint", "timeout", image, "900s" if runtime else "3600s", "docker-entrypoint.sh", "postgres", *settings,
         env=dict(env, POSTGRES_PASSWORD=password))
     try:
         port = output("docker", "port", container, "5432/tcp", env=env).split(":")[-1]
         for _ in range(60):
             if subprocess.run(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                               env=env, capture_output=True).returncode == 0:
-                if command:
+                if runtime:
                     for extension in ("vector", "pg_trgm", "btree_gist"):
                         output("docker", "exec", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
                                "-U", "postgres", "-d", "postgres", "-c", f"CREATE EXTENSION IF NOT EXISTS {extension}",
@@ -158,11 +158,16 @@ def postgres(image, env, *, command=False):
         output("docker", "rm", "-f", container, env=env)
 
 
-def command_server(args):
-    """Run the command package on a server that no other test uses."""
+def runtime_server(args):
+    """Run a group of runtime tests on a separate server."""
     images = Path("ci/guest-images.txt").read_text().splitlines()
     image, = [line for line in images if re.fullmatch(r"docker\.io/pgvector/pgvector@sha256:[a-f0-9]{64}", line)]
-    with postgres(image, os.environ, command=True) as env:
+    # Keep the runtime's environment separate from the compiler's.
+    settings = os.environ.copy()
+    for key in ("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "STEGO_REQUIRE_POSTGRES",
+                "STEGO_REQUIRE_PINNED_GO", "STEGO_REQUIRE_NODE", "STEGO_REQUIRE_LATHE"):
+        settings.pop(key, None)
+    with postgres(image, settings, runtime=True) as env:
         env["STEGO_TEST_POSTGRES_DSN"] = env["DATABASE_URL"]
         return subprocess.run(args, env=env).returncode
 
@@ -260,6 +265,6 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["command-server"]:
-        sys.exit(command_server(sys.argv[2:]))
+    if sys.argv[1:2] == ["runtime-server"]:
+        sys.exit(runtime_server(sys.argv[2:]))
     sys.exit(main())
