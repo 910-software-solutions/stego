@@ -314,8 +314,7 @@ class Workflow(unittest.TestCase):
             run_env = next(s for s in jobs["check"]["steps"] if s.get("name") == "Run the setup and the check")["env"]
             self.assertEqual(run_env["STEGO_TEST_RACE"], "-race")
             raced = {"go-test-compiler-wiring", "go-test-compiler", "go-test-generators",
-                     "go-test-generators-b", "go-test-rest-generators", "go-test-generators-l-p", "go-test-generators-q-z",
-                     "go-test-core"}
+                     "go-test-service-generators", "go-test-core"}
             for check in settings["checks"]:
                 if check["id"] in raced:
                     self.assertNotIn("go test -race", check["run"], check["id"])
@@ -817,7 +816,7 @@ class SplitChecks(unittest.TestCase):
             for check_id, package, required in [
                 ("go-test-compiler", "./internal/compiler",
                  ["TestDatabaseAccessDeclaration", "TestDatabaseAccessStartup", "TestGeneratedDatabaseAccess"]),
-                ("go-test-generators-l-p", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
+                ("go-test-service-generators", "./internal/generator/outbox", ["TestGeneratedRuntimeOutbox"]),
             ]:
                 check = by_id[check_id]
                 self.assertIn("postgres", check["needs"])
@@ -829,18 +828,18 @@ class SplitChecks(unittest.TestCase):
                     self.assertIn(name, top_level_tests(package))
                     self.assertTrue(run is None or re.search(run, name), name)
                     self.assertFalse(skip and re.search(skip, name), name)
-            # The six generator packages: in go-test-generators or go-test-generators-b, and excluded from the rest.
-            generators = [go_test_selection(checks[i])[0] for i in ("go-test-generators", "go-test-generators-b")]
-            six = sorted(p for packages in generators for p in packages)
-            self.assertEqual(len(six), len(set(six)))
-            excluded = sorted("./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks["go-test-core"]))
-            self.assertEqual(excluded, sorted(six + ["./cmd/stego", "./internal/compiler"]))
+            # Only these three generator packages run outside the VM.
+            host = ["./internal/generator/" + name for name in ("browserbackend", "keycloakprovider", "kubernetesclient")]
+            self.assertCountEqual(go_test_selection(checks["go-test-generators"])[0], host)
+            for check_id in ["go-test-service-generators", "go-test-core"]:
+                excluded = ["./" + p for p in re.findall(r'-e "\$prefix/([a-z/]+)"', checks[check_id])]
+                self.assertCountEqual(excluded, host + ["./cmd/stego", "./internal/compiler"])
+                self.assertCountEqual(by_id[check_id]["needs"], ["postgres", "docker"])
             # The rest of the root module and the runtime module: each split-off check takes the packages that its
             # pattern matches, the rest check every other package, from the same go list. The rest check leaves out
             # exactly the split-off checks' patterns, and no package matches two of them.
             quoted = r"(\"[^\"]+\"|'[^']+')"
-            for rest, firsts, module in [("go-test-core", ["go-test-rest-generators", "go-test-generators-l-p",
-                                                                "go-test-generators-q-z"], "."),
+            for rest, firsts, module in [("go-test-core", ["go-test-service-generators"], "."),
                                          ("go-test-runtime", ["go-test-runtime-command"], "registry/runtime")]:
                 b = checks[rest]
                 listing = b.split("grep -v -E", 1)[0].split("packages=")[1]
@@ -861,8 +860,7 @@ class SplitChecks(unittest.TestCase):
                           " top-level test of each Go module of the repository in exactly one check"):
             # A count alone misses a check that runs twice in place of another one.
             root = ("stego-build", "stego-artifacts", "stego-scaffold", "stego-qualification", "stego-commands",
-                    "compiler-wiring", "compiler", "generators", "generators-b", "rest-generators",
-                    "generators-l-p", "generators-q-z", "core")
+                    "compiler-wiring", "compiler", "generators", "service-generators", "core")
             expected = [("go-test-" + name, ".") for name in root]
             expected.extend([
                 ("go-test-assure-local", "internal/assure"),

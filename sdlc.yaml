@@ -54,8 +54,8 @@ cluster:
   # reservation, checks can use idle CPU time within the seven workers.
   # Retain the memory bound on each Go process. Allow more growth
   # between collections for the short-lived compilers that run at
-  # the same time. Use two threads for each test process. Let six
-  # packages or up to eight parallel command tests wait for services
+  # the same time. Use two threads for each test process. Let up to ten
+  # packages or eight parallel command tests wait for services
   # and child processes at a time. Keep the runtime command settings.
   cpu: "2330m"
   memory: 4Gi
@@ -225,7 +225,7 @@ checks:
   # The compiler, generator and rest checks run without -race per change too (John, 18 Dec 2026): their packages are
   # mostly generators, whose own code runs on one goroutine, and the race detector made them several times slower.
   # The code they generate stays race-tested per change: each test that builds a generated module runs its tests with
-  # go test -race (the nested runs). The nightly runs these eight checks with -race: its check job sets
+  # go test -race (the nested runs). The nightly runs these five checks with -race: its check job sets
   # STEGO_TEST_RACE=-race, which each of them puts in its go test, and a failure there is drift. proof-run.yml's
   # compiler, generators and rest parts keep -race on each push to main. registry/runtime,
   # cmd/assure (go-test-assure) and each example's tests keep -race per change.
@@ -288,53 +288,21 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  - id: go-test-generators-b
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m ./internal/generator/controller ./internal/generator/oteltracing ./internal/generator/oidcauth | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  # Split the remaining generators into three groups. Each group can compile its
-  # packages while another group runs its tests. Keep the root packages separate.
-  # The last check takes all other packages, including any new package outside the groups.
-  - id: go-test-rest-generators
+  # Run the other generators in one Go command. Start the packages
+  # that wait on services first. Each package has its own process.
+  # The next check takes the rest of the root module.
+  - id: go-test-service-generators
     run: |
       prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
-        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
-        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[a-k]")"
+        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/keycloakprovider" \
+        -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/")"
       test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  - id: go-test-generators-l-p
-    run: |
-      prefix=github.com/910-software-solutions/stego
-      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
-        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
-        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[l-p]")"
-      test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
-  - id: go-test-generators-q-z
-    run: |
-      prefix=github.com/910-software-solutions/stego
-      packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
-        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
-        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -E "^$prefix/internal/generator/[q-z]")"
-      test -n "$packages"
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
+      packages="$(printf '%s\n' "$packages" | awk '
+        /\/(oidcauth|postgresadapter|httpsdestination|restapi|worker)$/ { print; next }
+        { rest[++n]=$0 }
+        END { for (i=1; i<=n; ++i) print rest[i] }')"
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=10 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
@@ -344,11 +312,8 @@ checks:
     run: |
       prefix=github.com/910-software-solutions/stego
       packages="$(go list -mod=readonly ./... | grep -v -x -F -e "$prefix/cmd/stego" -e "$prefix/internal/compiler" \
-        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/controller" \
-        -e "$prefix/internal/generator/oteltracing" -e "$prefix/internal/generator/keycloakprovider" \
-        -e "$prefix/internal/generator/oidcauth" -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/[a-k]" \
-        | grep -v -E "^$prefix/internal/generator/[l-p]" \
-        | grep -v -E "^$prefix/internal/generator/[q-z]")"
+        -e "$prefix/internal/generator/browserbackend" -e "$prefix/internal/generator/keycloakprovider" \
+        -e "$prefix/internal/generator/kubernetesclient" | grep -v -E "^$prefix/internal/generator/")"
       test -n "$packages"
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages | python3 -I scripts/sdlc-go-results.py
     env: *go-test
