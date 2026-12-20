@@ -300,10 +300,14 @@ class Workflow(unittest.TestCase):
             self.assertCountEqual(
                 [check["id"] for check in stego_checks],
                 ["go-test-stego-" + suffix for suffix in
-                 ("build", "artifacts", "scaffold", "qualification", "commands")],
+                 ("build", "artifacts", "qualification", "commands")],
             )
             for check in stego_checks:
                 self.assertNotIn("-race", check["run"], check["id"])
+                required = {"postgres"}
+                if check["id"] in {"go-test-stego-commands", "go-test-stego-artifacts"}:
+                    required.add("docker")
+                self.assertLessEqual(required, set(check["needs"]), check["id"])
             # The compiler, generator and rest checks run without -race per change and with -race in the nightly's
             # full run: each puts STEGO_TEST_RACE in its go test, and only the nightly's check job sets it. The runtime,
             # assure and examples checks keep -race per change.
@@ -855,7 +859,21 @@ class SplitChecks(unittest.TestCase):
         runs = go_test_runs()
         with self.subTest("ST-ASR-UC02-R13-T04 every go test check of sdlc.yaml, split or not, together runs each"
                           " top-level test of each Go module of the repository in exactly one check"):
-            self.assertGreaterEqual(len(runs), 20)  # One shared local pattern scan replaces two.
+            # A count alone misses a check that runs twice in place of another one.
+            root = ("stego-build", "stego-artifacts", "stego-qualification", "stego-commands",
+                    "compiler-wiring", "compiler", "generators", "generators-b", "rest-generators",
+                    "generators-l-p", "generators-q-z", "core")
+            expected = [("go-test-" + name, ".") for name in root]
+            expected.extend([
+                ("go-test-assure-local", "internal/assure"),
+                ("go-test-assure", "internal/assure"),
+                ("go-test-assure", "cmd/assure"),
+                ("postgres-provisioning", "registry/runtime"),
+                ("go-test-runtime-command", "registry/runtime"),
+                ("go-test-runtime-a", "registry/runtime"),
+                ("go-test-runtime", "registry/runtime"),
+            ])
+            self.assertCountEqual([(check, module) for check, module, *_ in runs], expected)
             counted = 0
             for module in GO_MODULES:
                 for path in module_packages(module):

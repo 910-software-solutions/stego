@@ -212,11 +212,11 @@ checks:
   # image, policy and delivery checks use one more real application build
   # and its image. Each provider test changes a separate copy of the image.
   # Keep the Docker and PostgreSQL services for the delivery check.
-  # Schema evolution and the project and registry tests share the same
-  # command build. Each test keeps its own project. All get Docker and
-  # PostgreSQL. The apply, documentation,
-  # architecture and qualification tests share one build of the command.
-  # The five cmd/stego checks run without -race (John, 16 Dec 2026): races on the CLI's own code move from per-change to
+  # The command tests build one binary for schema evolution, registry,
+  # project and other command tests. Each case keeps its own project.
+  # The apply, documentation, architecture and qualification tests share
+  # another build of the command. Only the first group needs Docker.
+  # The four cmd/stego checks run without -race (John, 16 Dec 2026): races on the CLI's own code move from per-change to
   # nightly, where .github/workflows/sdlc-nightly.yml's race-stego job runs go test -race over ./cmd/stego/... and
   # opens or updates an issue (labels race, nightly) when it fails. The race detector multiplied the in-process build
   # tests' time by up to eight.
@@ -241,13 +241,6 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-stego-scaffold
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -json -mod=readonly -timeout=20m -parallel=4 -run '^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-qualification
     run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -run '^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
     env: *go-test
@@ -256,7 +249,7 @@ checks:
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   - id: go-test-stego-commands
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
