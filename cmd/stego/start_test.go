@@ -491,8 +491,10 @@ func initialized(t *testing.T, archetype string, args ...string) (string, stegoR
 // folder, then stego validate, and fails the test unless validate accepts each scaffold and changes no file of it.
 func scaffoldsPassChecking(t *testing.T) {
 	archetypes := declaredArchetypes(t)
-	if len(archetypes) == 0 {
-		t.Fatal("the registry holds no archetype")
+	for _, required := range []string{"rest-crud", "rpc-service", "browser-service"} {
+		if !slices.Contains(archetypes, required) {
+			t.Fatalf("the shipped registry lacks the required archetype %s", required)
+		}
 	}
 	for _, archetype := range archetypes {
 		project, _ := initialized(t, archetype)
@@ -500,6 +502,8 @@ func scaffoldsPassChecking(t *testing.T) {
 		if signExampleFill(t, project, archetype, moduleOf(archetype), "validate") {
 			// The signature changes only the manifest of the example fill.
 			before = treeOf(t, project)
+		} else if archetype == "rpc-service" {
+			t.Fatal("rpc-service lacks the get-greeting example fill")
 		}
 		if run := stegoIn(t, project, moduleOf(archetype), "validate"); run.code != 0 {
 			t.Errorf("%s: stego validate refused the scaffold: %s%s", archetype, run.stdout, run.stderr)
@@ -512,10 +516,8 @@ func scaffoldsPassChecking(t *testing.T) {
 
 func TestArchetypeScaffolds(t *testing.T) {
 	t.Parallel()
-	t.Run("ST-DECL-UC01-R01-T01 The scaffold of each archetype passes checking with no change", scaffoldsPassChecking)
-	// The same run, from Supplying's side: the archetype supplies the content of its scaffold, and that content
-	// passes checking.
-	t.Run("ST-SUP-UC03-R03-T01 The content each archetype of the shipped registry supplies passes checking", scaffoldsPassChecking)
+	// The same init and validate run proves both records. A failure applies to both.
+	t.Run("ST-DECL-UC01-R01-T01 ST-SUP-UC03-R03-T01 Each shipped scaffold passes checking with no change", scaffoldsPassChecking)
 
 	t.Run("ST-DECL-UC01-R01-T02 The scaffold of each archetype applies and builds as written", func(t *testing.T) {
 		for _, archetype := range declaredArchetypes(t) {
