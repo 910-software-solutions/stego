@@ -277,10 +277,10 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  # Start the wiring checks and the service generator packages together.
-  # The TLS tests each start a private PostgreSQL server. Keep both
-  # exit codes and both complete result streams. The next compiler
-  # check takes only the tests outside the wiring group.
+  # Start the long wiring test and the service generators together.
+  # The wiring test uses its own PostgreSQL server. Keep both exit
+  # codes and both result streams. The next compiler check takes all
+  # other tests of the compiler package.
   - id: go-test-service-generators
     run: |
       prefix=github.com/910-software-solutions/stego
@@ -294,7 +294,7 @@ checks:
         END { for (i=1; i<=n; ++i) print rest[i] }')"
       logs="$(mktemp -d)"
       trap 'rm -rf "$logs"' EXIT
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=6 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler >"$logs/compiler" & compiler=$!
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -json -mod=readonly -timeout=20m -run '^TestRuntimeWiring$' ./internal/compiler >"$logs/compiler" & compiler=$!
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=4 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
       failed=0
       wait "$compiler" || failed=1
@@ -308,7 +308,7 @@ checks:
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-compiler
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^TestRuntimeWiring$' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
