@@ -300,7 +300,7 @@ class Workflow(unittest.TestCase):
             self.assertCountEqual(
                 [check["id"] for check in stego_checks],
                 ["go-test-stego-" + suffix for suffix in
-                 ("build", "artifacts", "scaffold", "qualification", "projects", "commands")],
+                 ("build", "artifacts", "scaffold", "qualification", "commands")],
             )
             for check in stego_checks:
                 self.assertNotIn("-race", check["run"], check["id"])

@@ -33,7 +33,7 @@ FIRST = """go-test-runtime-command go-test-runtime-a go-test-runtime go-test-ste
 go-test-assure go-test-generators go-test-stego-qualification go-test-generators-l-p go-test-generators-q-z go-test-compiler
 go-test-generators-b go-test-rest-generators go-test-stego-scaffold python-tests
 go-test-stego-build go-test-stego-artifacts examples go-test-core
-go-test-stego-projects go-test-assure-local postgres-provisioning vet build""".split()
+go-test-assure-local postgres-provisioning vet build""".split()
 
 
 def plan(checks):
