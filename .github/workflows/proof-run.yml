@@ -106,7 +106,7 @@ jobs:
       STEGO_BUILD_TESTS: '^Test(Build|Image|Policy|Dependencies|DeliveryCandidateExecutableMatch$)'
       STEGO_SCAFFOLD_TESTS: '^Test(SchemaEvolution|ArchetypeScaffolds|UserDocDeclarations|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)'
       STEGO_FILL_TESTS: '^Test(Capability|Fill|Architecture|Apply)'
-      COMPILER_RUNTIME_TESTS: '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)'
+      COMPILER_RUNTIME_TESTS: '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)'
       ASSURE_LOCAL_A_TESTS: '^Test(Supplying|Generating|Declaring|Delivering)FollowsTheLocalTestPattern$'
       ASSURE_LOCAL_B_TESTS: '^Test(Building|Extending|Distributing|Assuring)FollowsTheLocalTestPattern$|^TestLocalDevelopmentStandard$'
       # A test of stego build that needs the pinned Go SDK fails, and does not skip, when the SDK of the run is not
