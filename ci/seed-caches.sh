@@ -4,7 +4,7 @@
 # module, checksum database entry, localtest module or npm tarball that the locks name; a module that the seed lacks
 # still comes from its proxy or registry as before.
 #
-# It only copies. The go command checks each module against go.sum or the checksum database when it extracts it,
+# The go command checks each module against go.sum or the checksum database when it extracts it,
 # internal/localtest checks every module it takes from its cache (ST-STD-LOCAL-R03), and npm checks each tarball
 # against the integrity of its lock, so a seeded file is held to the same checks as a downloaded one. A file that is
 # already in a cache folder is kept.
@@ -27,11 +27,66 @@ copy() {
 	fi
 }
 
+# The two signed images of a hub job have the same base. Use the
+# image directly for read-only module zip files and compiler data.
+# Each Go index, lock, checksum, extraction and new build is private
+# to this run. Only download folders can contain links to zip files.
+# The check of extracted module folders in localtest stays the same.
+load_cache() {
+	if [ "${SDLC_RUNNER:-}" != 1 ] || [ "${STEGO_IMAGE_CACHE:-}" != 1 ]; then
+		copy "$1" "$2"
+		return
+	fi
+	python3 -I - "$1" "$2" "$3" <<'CACHE'
+import os
+import re
+import shutil
+import sys
+import time
+
+source, target, kind = sys.argv[1:]
+total = 0
+
+
+def load(folder, dest):
+    global total
+    os.makedirs(dest, exist_ok=True)
+    with os.scandir(folder) as files:
+        for item in files:
+            path = os.path.join(dest, item.name)
+            if item.is_symlink() or os.path.islink(path):
+                sys.exit("Unexpected cache link at " + item.name)
+            if item.is_dir(follow_symlinks=False):
+                load(item.path, path)
+                continue
+            if not item.is_file(follow_symlinks=False):
+                sys.exit("Unexpected cache entry " + item.name)
+            if os.path.exists(path):
+                continue
+            data = (re.fullmatch("[a-f0-9]{64}-d", item.name) if kind == "build"
+                    else item.name.endswith(".zip"))
+            if data and not os.access(item.path, os.W_OK):
+                os.symlink(item.path, path)
+                total += item.stat().st_size
+            else:
+                shutil.copyfile(item.path, path)
+
+
+load(source, target)
+if kind == "build":
+    # This job starts with a new index. The age of the image files
+    # does not indicate when this job last used them.
+    with open(os.path.join(target, "trim.txt"), "w", encoding="ascii") as f:
+        print(int(time.time()), file=f)
+print(f"seed-caches: {target} reads {total // (1 << 20)} MiB from {source}")
+CACHE
+}
+
 load_checked() {
 	# These downloads are for the test processes. The setup builds
 	# need only the downloads of the main Go modules.
 	runs="${STEGO_TEST_RUNS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
-	copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
+	load_cache "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download" modules
 	copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"
 }
 
@@ -40,14 +95,14 @@ load_downloads() {
 	modules="$(go env GOMODCACHE)"
 	npm_cache="$(npm config get cache)"
 	test -n "$gopath" && test -n "$modules" && test -n "$npm_cache" || exit 1
-	copy "$seed/go/pkg/mod/cache/download" "$modules/cache/download"
+	load_cache "$seed/go/pkg/mod/cache/download" "$modules/cache/download" modules
 	copy "$seed/go/pkg/sumdb" "$gopath/pkg/sumdb"
 	copy "$seed/npm" "$npm_cache"
 }
 
 # Use the compiler artifacts from the signed image only in an empty job
-# cache. The job owns its copy. No test result or application build moves
-# between jobs. Older images have only the download caches.
+# cache. No test result or application build moves between jobs.
+# Older images have only the download caches.
 load_objects() {
 	if [ ! -d "$seed/go-build" ]; then
 		return 0
@@ -56,19 +111,7 @@ load_objects() {
 	case "$objects" in
 		/*)
 			if [ ! -e "$objects" ] || [ -z "$(ls -A "$objects")" ]; then
-				# Each top-level entry has a separate destination. Copy
-				# four groups at a time on the hub. A failed list or a
-				# failed copy stops setup before any compiler starts.
-				if [ "${SDLC_RUNNER:-}" = 1 ]; then
-					mkdir -p "$objects"
-					names=$(mktemp)
-					trap 'rm -f "$names"' EXIT
-					find "$seed/go-build" -mindepth 1 -maxdepth 1 -print0 >"$names"
-					xargs -0 -r -P 4 -n 16 -a "$names" cp -R --update=none -t "$objects" --
-					echo "seed-caches: $seed/go-build -> $objects"
-				else
-					copy "$seed/go-build" "$objects"
-				fi
+				load_cache "$seed/go-build" "$objects" build
 			fi
 			;;
 	esac

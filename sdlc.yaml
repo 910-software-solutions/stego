@@ -40,14 +40,14 @@ runner_passes: true
 # multi-arch index (linux/amd64 and linux/arm64, compiler and download caches) of ci-image.yml's run 50590562593 on 3220e7673,
 # signed keyless by ci-image.yml on main. Its STEGO archives use only the public tree at 9a37afbb3.
 # Go checks the build inputs again. The image supplies no test results.
-# Keep the signed guest from run 49774475296 on 9c721aee6
-# that the runner has on disk. It has the same Go toolchain and eight service images. Its build added
-# the job PostgreSQL image to the seven entries in its list. The guest takes the cache from setup.
+# Use the signed guest from the same build. It is based on this exact
+# CI image. Both images have the same read-only compiler and download
+# files. If the guest changes base, remove STEGO_IMAGE_CACHE below.
 batch:
   # batch.image is required whenever batch is present (Cockpit sdlc.settings/1, as Conveyor): the same stego-ci image
   # as cluster.image, so the batch Job's image is unchanged (it reads batch.image first).
   image: ghcr.io/910-software-solutions/stego-ci@sha256:e401aa320de2f34bdd5248fba099ad040c329e517e8c4d3a3d802c1e70ebd97f
-  guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:038c8151a83358a9a807b9c0dea6918ce94d531493b5cf2b0a370ddd839b2501
+  guest_image: ghcr.io/910-software-solutions/stego-guest@sha256:1b60897bd153b6b6c4f812c55bb065bc955751647436ed07e4a79f3e65a4460a
 cluster:
   image: ghcr.io/910-software-solutions/stego-ci@sha256:e401aa320de2f34bdd5248fba099ad040c329e517e8c4d3a3d802c1e70ebd97f
   # The hub reserves one of eight vCPUs for the host. In a full
@@ -89,6 +89,9 @@ setup: |
   }
   preparing=
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
+    # The host and VM can read the same files in each signed image.
+    # Keep all indexes, extracted modules and new files in this job.
+    export STEGO_IMAGE_CACHE=1
     # The two builds use GOMODCACHE. Only the tests need the
     # separate module downloads of localtest.
     (set -e; sh ci/seed-caches.sh checked; setup_time "checked module downloads") &
