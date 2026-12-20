@@ -78,7 +78,7 @@ func TestRPCProcessCommandsWithoutStorage(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		build := exec.Command("go", "build", "-mod=readonly", "./...")
+		build := exec.Command("go", "build", "-trimpath", "-mod=readonly", "./...")
 		build.Dir = project
 		// The process and the jwt-auth telemetry import the telemetry runtime of the runtime library
 		// (registry/runtime/tracing), which the build takes from this checkout, as the other project builds do.

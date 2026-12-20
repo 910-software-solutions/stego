@@ -527,7 +527,7 @@ func TestArchetypeScaffolds(t *testing.T) {
 					t.Fatalf("%s: stego %v: exit %d: %s%s", archetype, command, run.code, run.stdout, run.stderr)
 				}
 			}
-			build := exec.Command("go", "build", "-mod=readonly", "-o", filepath.Join(t.TempDir(), "service"), "./out")
+			build := exec.Command("go", "build", "-trimpath", "-mod=readonly", "-o", filepath.Join(t.TempDir(), "service"), "./out")
 			build.Dir = project
 			build.Env = localtest.GoEnv()
 			if output, err := build.CombinedOutput(); err != nil {
