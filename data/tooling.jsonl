@@ -17,6 +17,8 @@
 {"id":"ST-ASR-TOOL25","title":"batch-test.yml","domain_id":"ST-ASR","file":".github/workflows/batch-test.yml"}
 {"id":"ST-ASR-TOOL26","title":"queue.yml","domain_id":"ST-ASR","file":".github/queue.yml"}
 {"id":"ST-ASR-TOOL27","title":"check-guest-images.py","domain_id":"ST-ASR","file":"scripts/check-guest-images.py"}
+{"id":"ST-ASR-TOOL28","title":"sdlc-batch.py","domain_id":"ST-ASR","file":"scripts/sdlc-batch.py"}
+{"id":"ST-ASR-TOOL29","title":"sdlc-go-results.py","domain_id":"ST-ASR","file":"scripts/sdlc-go-results.py"}
 {"id":"ST-BLD-TOOL01","title":"application-images.py","domain_id":"ST-BLD","file":"scripts/application-images.py"}
 {"id":"ST-BLD-TOOL02","title":"capture-image-ca.py","domain_id":"ST-BLD","file":"scripts/capture-image-ca.py"}
 {"id":"ST-BLD-TOOL03","title":"check-application-build.py","domain_id":"ST-BLD","file":"scripts/check-application-build.py"}
@@ -48,3 +50,5 @@
 {"id":"ST-SUP-TOOL17","title":"runtime-apidiff.sh","domain_id":"ST-SUP","file":"scripts/runtime-apidiff.sh"}
 {"id":"ST-SUP-TOOL18","title":"runtime-h1.go","domain_id":"ST-SUP","file":"scripts/runtime-h1.go"}
 {"id":"ST-SUP-TOOL19","title":"runtime-bump.sh","domain_id":"ST-SUP","file":"scripts/runtime-bump.sh"}
+{"id":"ST-SUP-TOOL20","title":"typetest.go","domain_id":"ST-SUP","file":"registry/runtime/internal/typetest/typetest.go"}
+{"id":"ST-SUP-TOOL21","title":"generator-modules.go","domain_id":"ST-SUP","file":"scripts/generator-modules.go"}

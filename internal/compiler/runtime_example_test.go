@@ -45,15 +45,13 @@ func TestRuntimeExample(t *testing.T) {
 	p.write("out/examplecheck/example_test.go", string(check))
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	// The build of the service runs beside its vet: both only read the tidied module.
+	// Build before vet so both commands can use the same compiled packages.
+	// The independent services still build in parallel.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-o", binary, "./out") })
-	p.goCommand("vet", "./out/...")
-	if err := built(); err != nil {
-		t.Fatal(err)
-	}
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	p.goCommand("vet", "-trimpath", "./out/...")
 	endpoint, key := startWiringSpiceDB(t)
-	cmd := exec.Command(wiringPinnedGo(), "test", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
+	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
 	cmd.Dir = p.dir
 	cmd.Env = localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_EXAMPLE_BINARY="+binary)
 	// The inner run and each process it starts are in a process group of their own, which the cleanup stops.
@@ -67,37 +65,37 @@ func TestRuntimeExample(t *testing.T) {
 	output, runErr := cmd.CombinedOutput()
 	t.Run("ST-SUP-RC20-OC39-T02 The example user-management runs on the runtime data path with its scoped collections, upsert, implicit fields and fills", func(t *testing.T) {
 		name := "ST-SUP-RC20-OC39-T02_The_example_user-management_runs_on_the_runtime_data_path_with_its_scoped_collections,_upsert,_implicit_fields_and_fills"
-		if !strings.Contains(string(output), "--- PASS: TestExample/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestExample/"+name+" ") {
 			t.Fatalf("the check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 	t.Run(nilTelemetryCheck, func(t *testing.T) {
 		name := strings.ReplaceAll(nilTelemetryCheck, " ", "_")
-		if !strings.Contains(string(output), "--- PASS: TestExample/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestExample/"+name+" ") {
 			t.Fatalf("the nil telemetry check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 	t.Run(oneInstanceCheck, func(t *testing.T) {
 		name := strings.ReplaceAll(oneInstanceCheck, " ", "_")
-		if !strings.Contains(string(output), "--- PASS: TestExample/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestExample/"+name+" ") {
 			t.Fatalf("the instance check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 	t.Run("ST-SUP-RC01-OC12-T08 A start on a database that does not satisfy the schema manifest alerts, and the migration job refuses it", func(t *testing.T) {
 		name := "ST-SUP-RC01-OC12-T08_A_start_on_a_database_that_does_not_satisfy_the_schema_manifest_alerts,_and_the_migration_job_refuses_it"
-		if !strings.Contains(string(output), "--- PASS: TestSchemaManifest/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestSchemaManifest/"+name+" ") {
 			t.Fatalf("the schema manifest check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 	t.Run("ST-SUP-RP14-LC05-T04 The service binary of the example names the missing setting or the database in its failure record, with no value", func(t *testing.T) {
 		name := "ST-SUP-RP14-LC05-T04_The_service_binary_of_the_example_names_the_missing_setting_or_the_database_in_its_failure_record,_with_no_value"
-		if !strings.Contains(string(output), "--- PASS: TestStartFailure/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestStartFailure/"+name+" ") {
 			t.Fatalf("the start failure check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 	t.Run(provisionRetireCheck, func(t *testing.T) {
 		name := strings.ReplaceAll(provisionRetireCheck, " ", "_")
-		if !strings.Contains(string(output), "--- PASS: TestProvisionRetire/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestProvisionRetire/"+name+" ") {
 			t.Fatalf("the provisioning check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})

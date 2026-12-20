@@ -141,7 +141,7 @@ func(*Reader)Run(ctx context.Context)error{<-ctx.Done();return ctx.Err()}
 		}
 	}
 	binary := filepath.Join(project, "service")
-	for _, args := range [][]string{{"mod", "tidy"}, {"build", "-race", "-o", binary, "."}} {
+	for _, args := range [][]string{{"mod", "tidy"}, {"build", "-race", "-ldflags=-w", "-o", binary, "."}} {
 		command := exec.Command("go", args...)
 		command.Dir = project
 		command.Env = localtest.GoEnv()
@@ -272,7 +272,7 @@ func(connection)Ping(context.Context)error{return refused{}}
 			}
 		}
 		binary := filepath.Join(project, "service")
-		for _, args := range [][]string{{"mod", "tidy"}, {"build", "-o", binary, "."}} {
+		for _, args := range [][]string{{"mod", "tidy"}, {"build", "-ldflags=-w", "-o", binary, "."}} {
 			command := exec.Command("go", args...)
 			command.Dir = project
 			command.Env = localtest.GoEnv()

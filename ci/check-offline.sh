@@ -46,6 +46,38 @@ test "$(buf --version)" = "$(sed -n 's/^version //p' internal/registry/buf.pin)"
 test "$(id -u)" = 65532
 touch "$HOME/writable"
 
+# Test the hub path with a fresh job folder. Keep the ordinary copy
+# and all its offline checks below. The image has a read-only root.
+echo "== hub cache, offline"
+(
+	work="$(mktemp -d "$TMPDIR/hub-cache.XXXXXX")"
+	export GOCACHE="$work/go-build" GOMODCACHE="$work/gomod" GOPATH="$work/go"
+	export STEGO_TEST_RUNS="$work" npm_config_cache="$work/npm"
+	SDLC_RUNNER=1 STEGO_IMAGE_CACHE=1 sh ci/seed-caches.sh
+	# An exported archive must resolve to the image. Go must still
+	# have a private, writable index and private module metadata.
+	archive="$(GOWORK=off GOPROXY=off go list -C registry/runtime -mod=readonly -export -f '{{.Export}}' net/http)"
+	test -L "$archive"
+	test -r "$archive"
+	case "$(readlink "$archive")" in
+		/opt/stego-seed/go-build/*-d) ;;
+		*) echo "Unexpected compiler archive" >&2; exit 1 ;;
+	esac
+	test -w "$GOCACHE"
+	for dir in "$GOMODCACHE" "$work/localtest-modules"; do
+		zip="$(find "$dir/cache/download" -type l -name '*.zip' -print -quit)"
+		test -r "$zip"
+		test -f "${zip}hash"
+		test -w "${zip}hash"
+		test ! -L "${zip}hash"
+	done
+	index_link="$(find "$GOCACHE" -type l ! -name '*-d' -print -quit)"
+	if [ -n "$index_link" ]; then
+		echo "The compiler index must be private" >&2
+		exit 1
+	fi
+)
+
 echo "== seeds"
 sh ci/seed-caches.sh
 

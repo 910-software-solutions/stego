@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -661,7 +660,6 @@ var (
 type service struct {
 	t   *testing.T
 	dir string
-	env []string
 }
 
 // generateService generates ctx into a new module, with the tests of the generated module in its package.
@@ -698,33 +696,21 @@ func (s *service) write(name, content string) {
 	}
 }
 
-// goTool runs the pinned Go SDK, STEGO_TEST_PINNED_GO, else the SDK of the test, in the module.
-func (s *service) goTool(args ...string) ([]byte, error) {
-	name := os.Getenv("STEGO_TEST_PINNED_GO")
-	if name == "" {
-		name = filepath.Join(runtime.GOROOT(), "bin", "go")
-	}
-	cmd := exec.Command(name, args...)
-	cmd.Dir = s.dir
-	cmd.Env = localtest.GoEnv(append(append([]string{"GOFLAGS=-mod=mod"}, localtest.PostgresEnv(s.t)...), s.env...)...)
-	return cmd.CombinedOutput()
-}
-
-// run runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
+// runCheck runs the test of the generated module whose subtest name starts with id, and fails when it fails, or when
 // that subtest did not pass: a missing result is not a pass, and a skip is not a pass.
-func (s *service) run(id string) {
-	s.t.Helper()
+func runCheck(t *testing.T, run func(string) ([]byte, error), id string) {
+	t.Helper()
 	pattern := "^Test[A-Za-z]+$/^" + id + "(_|$)"
-	out, err := s.goTool("test", "-count=1", "-timeout=180s", "-v", "-run", pattern, "./internal/authz")
+	out, err := run(pattern)
 	if err != nil {
-		s.t.Fatalf("go test -run %s: %v\n%s", pattern, err, out)
+		t.Fatalf("go test -run %s: %v\n%s", pattern, err, out)
 	}
 	text := string(out)
 	passed := ownPass(text, `Test[A-Za-z]+`, id)
 	if !passed {
-		s.t.Fatalf("the generated test %s did not pass\n%s", id, out)
+		t.Fatalf("the generated test %s did not pass\n%s", id, out)
 	}
-	s.t.Log(text)
+	t.Log(text)
 }
 
 // TestGeneratedAuthzWiring builds the generated authorization wiring against the runtime module and runs the
@@ -739,10 +725,8 @@ func TestGeneratedAuthzWiring(t *testing.T) {
 	ctx.ComponentConfig["alert_bound"] = "1s"
 	ctx.ComponentConfig["watch_interval"] = "100ms"
 	s := generateService(t, ctx)
-	if out, err := s.goTool("vet", "./..."); err != nil {
-		t.Fatalf("go vet of the generated module: %v\n%s", err, out)
-	}
-	s.env = append(s.env, "STEGO_TEST_SPICEDB_ENDPOINT="+startSpiceDB(t))
+	services := append(localtest.PostgresEnv(t), "STEGO_TEST_SPICEDB_ENDPOINT="+startSpiceDB(t))
+	run := localtest.GeneratedChecks(t, s.dir, "internal/authz", "180s", services)
 	for _, id := range []string{
 		"ST-SUP-RC29-OC05-T04",
 		"ST-SUP-RC29-OC06-T01", "ST-SUP-RC29-OC06-T02", "ST-SUP-RC29-OC06-T03", "ST-SUP-RC29-OC06-T06",
@@ -750,8 +734,7 @@ func TestGeneratedAuthzWiring(t *testing.T) {
 		"ST-SUP-RC29-OC07-T05", "ST-SUP-RC29-OC07-T06", "ST-SUP-RC29-OC23-T01",
 	} {
 		t.Run(id, func(t *testing.T) {
-			s.t = t
-			s.run(id)
+			runCheck(t, run, id)
 		})
 	}
 }

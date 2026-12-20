@@ -79,6 +79,50 @@ var secondEntityDeclaration = strings.Replace(smallServiceDeclaration, "collecti
 const componentA = "jwt-auth"
 const componentAFile = "internal/stegoruntime/runtime.go"
 
+// All ST-GEN-TD03 services start with the same two registry revisions.
+// Prepare their history once. Each service gets a separate work tree and
+// object store, so it can change or remove any file of its registry.
+var (
+	registryOnce                         onceFixture
+	registryBase, registryR1, registryR2 string
+)
+
+func copyServiceRegistry(t *testing.T, dst string) (string, string) {
+	t.Helper()
+	registryOnce.get(t, func() (string, error) {
+		base := filepath.Join(fixtureRoot, "notes-registry")
+		if output, err := exec.Command("cp", "-a", shippedRegistry(t), base).CombinedOutput(); err != nil {
+			t.Fatalf("copy the registry: %v\n%s", err, output)
+		}
+		git(t, base, "init", "-q")
+		git(t, base, "add", "-A")
+		git(t, base, "commit", "-q", "-m", "R1")
+		r1 := git(t, base, "rev-parse", "HEAD")
+		definition := filepath.Join(base, "components", componentA, "component.yaml")
+		data, err := os.ReadFile(definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "    default: Authorization\n") {
+			t.Fatalf("component A states no default header to fix:\n%s", data)
+		}
+		writeFile(t, filepath.Dir(definition), "component.yaml", strings.Replace(string(data), "    default: Authorization\n", "    default: X-Notes-Token\n", 1), 0o644)
+		git(t, base, "commit", "-q", "-am", "R2")
+		r2 := git(t, base, "rev-parse", "HEAD")
+		git(t, base, "checkout", "-q", "--detach", r1)
+		git(t, base, "repack", "-adq")
+		registryBase, registryR1, registryR2 = base, r1, r2
+		return "", nil
+	})
+	if registryBase == "" {
+		t.Fatal("the registry with two revisions is missing")
+	}
+	if output, err := exec.Command("cp", "-a", registryBase, dst).CombinedOutput(); err != nil {
+		t.Fatalf("copy the registry: %v\n%s", err, output)
+	}
+	return registryR1, registryR2
+}
+
 func newSmallService(t *testing.T) *smallService {
 	t.Helper()
 	stegoBinary(t)
@@ -94,25 +138,7 @@ func newSmallService(t *testing.T) *smallService {
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache"),
 		"TMPDIR=" + os.TempDir(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	}
-	if output, err := exec.Command("cp", "-a", shippedRegistry(t), s.registry).CombinedOutput(); err != nil {
-		t.Fatalf("copy the registry: %v\n%s", err, output)
-	}
-	git(t, s.registry, "init", "-q")
-	git(t, s.registry, "add", "-A")
-	git(t, s.registry, "commit", "-q", "-m", "R1")
-	s.r1 = git(t, s.registry, "rev-parse", "HEAD")
-	definition := filepath.Join(s.registry, "components", componentA, "component.yaml")
-	data, err := os.ReadFile(definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), "    default: Authorization\n") {
-		t.Fatalf("component A states no default header to fix:\n%s", data)
-	}
-	writeFile(t, filepath.Dir(definition), "component.yaml", strings.Replace(string(data), "    default: Authorization\n", "    default: X-Notes-Token\n", 1), 0o644)
-	git(t, s.registry, "commit", "-q", "-am", "R2")
-	s.r2 = git(t, s.registry, "rev-parse", "HEAD")
-	git(t, s.registry, "checkout", "-q", "--detach", s.r1)
+	s.r1, s.r2 = copyServiceRegistry(t, s.registry)
 
 	writeFile(t, parent, "sentinel.txt", "outside the service\n", 0o644)
 	s.pin(t, s.r1)

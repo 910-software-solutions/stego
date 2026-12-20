@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +26,18 @@ import (
 )
 
 // TestMain fills the checked module cache of localtest first and runs no test without it (ST-STD-LOCAL-R03).
-func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
+func TestMain(m *testing.M) {
+	code := localtest.MainModules(m)
+	for _, build := range providerBuilds {
+		if build.project != "" {
+			if err := os.RemoveAll(build.project); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				code = 1
+			}
+		}
+	}
+	os.Exit(code)
+}
 
 func fixture() gen.Context {
 	return gen.Context{ModuleName: "example.com/provider", OutDirName: "out", OutputNamespace: "keycloak", AuthPackage: "example.com/provider/out/auth", PeerNamespaces: map[string]string{"http-application": "application", "jwt-auth": "auth"}}
@@ -142,15 +155,89 @@ func TestGeneratedKeycloakProviderLive(t *testing.T) {
 // every other fixture test is a test of the runtime provider, in its copy keycloakruntime.
 var generatedPackageTests = map[string]bool{"managed_clients_test.go": true}
 
-func testGeneratedProvider(t *testing.T, telemetry, live bool, patterns ...string) {
-	testGeneratedProviderWith(t, fixture, telemetry, live, patterns...)
+// Each focused run of the default provider uses the same files for a
+// given telemetry setting. Compile the packages once with the race
+// detector. Run each selection in its own process with the original
+// limits. The two full runs, managed clients and live tests stay separate.
+type providerBuild struct {
+	once            sync.Once
+	project, binary string
+	tests           []string
 }
-func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetry, live bool, patterns ...string) {
+
+var providerBuilds = map[bool]*providerBuild{false: {}, true: {}}
+
+func testGeneratedProvider(t *testing.T, telemetry, live bool, patterns ...string) {
+	t.Helper()
+	if live || len(patterns) == 0 {
+		testGeneratedProviderWith(t, fixture, telemetry, live, patterns...)
+		return
+	}
+	b := providerBuilds[telemetry]
+	b.once.Do(func() {
+		var err error
+		b.project, err = os.MkdirTemp("", "stego-provider-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeProvider(t, b.project, fixture(), telemetry, true)
+		binaries := filepath.Join(b.project, ".tests")
+		if err := os.Mkdir(binaries, 0700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("go", "test", "-race", "-p=1", "-c", "-ldflags=-w", "-o", binaries, "./...")
+		cmd.Dir = b.project
+		cmd.Env = localtest.GoEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("compile the generated provider tests: %v\n%s", err, out)
+		}
+		entries, err := os.ReadDir(binaries)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "keycloakruntime.test" {
+			t.Fatalf("expected only keycloakruntime.test, got %v (%v)", entries, err)
+		}
+		binary := filepath.Join(binaries, entries[0].Name())
+		list := exec.Command(binary, "-test.list=^Test")
+		list.Dir = filepath.Join(b.project, "out", "keycloakruntime")
+		list.Env = localtest.GoEnv()
+		names, err := list.Output()
+		if err != nil || len(names) == 0 {
+			t.Fatalf("list the generated provider tests: %v, %q", err, names)
+		}
+		b.tests = strings.Fields(string(names))
+		b.binary = binary
+	})
+	if b.binary == "" {
+		t.Fatal("the generated provider tests did not compile")
+	}
+	pattern := strings.Join(patterns, "|")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, b.binary, "-test.count=1", "-test.timeout=30s", "-test.v", "-test.run", pattern)
+	cmd.Dir = filepath.Join(b.project, "out", "keycloakruntime")
+	cmd.Env = localtest.GoEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("generated provider tests %s: %v\n%s", pattern, err, out)
+	}
+	t.Logf("%s", out)
+	selected := regexp.MustCompile(pattern)
+	found := false
+	for _, name := range b.tests {
+		if selected.MatchString(name) {
+			found = true
+			if !bytes.Contains(out, []byte("\n--- PASS: "+name+" (")) {
+				t.Errorf("generated provider test %s did not pass", name)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no generated provider test matches %s", pattern)
+	}
+}
+
+func writeProvider(t *testing.T, project string, c gen.Context, telemetry, withLifecycle bool) {
+	t.Helper()
 	g := new(Generator)
-	c := supply()
-	// The lifecycle fixture tests run with telemetry, live, or a pattern: a run of every fixture test with neither
-	// leaves them out, to stay within its time limit, as it did when only a controller peer emitted the lifecycles.
-	withLifecycle := telemetry || live || len(patterns) != 0
 	files, wiring, err := g.Generate(c)
 	if err != nil {
 		t.Fatal(err)
@@ -269,7 +356,6 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		}
 		files = append(files, gen.File{Path: filepath.Join(folder, entry.Name()), Content: data})
 	}
-	project := t.TempDir()
 	for _, file := range files {
 		target := filepath.Join(project, "out", file.Path)
 		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
@@ -296,6 +382,14 @@ func ProviderTestRuntime()(*Runtime,*tracetest.SpanRecorder){
 		}
 		localtest.CheckSums(t, project)
 	}
+}
+
+func testGeneratedProviderWith(t *testing.T, supply func() gen.Context, telemetry, live bool, patterns ...string) {
+	// The lifecycle fixture tests run with telemetry, live, or a pattern: a run of every fixture test with neither
+	// leaves them out, to stay within its time limit, as it did when only a controller peer emitted the lifecycles.
+	withLifecycle := telemetry || live || len(patterns) != 0
+	project := t.TempDir()
+	writeProvider(t, project, supply(), telemetry, withLifecycle)
 	budget := 60 * time.Second
 	args := []string{"test", "-p=1", "-race", "-count=1", "-timeout=30s", "-v"}
 	if live {

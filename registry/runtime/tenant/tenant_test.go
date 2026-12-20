@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -26,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -302,7 +302,7 @@ func typeCheck(t *testing.T) *types.Package {
 	t.Helper()
 	fset := token.NewFileSet()
 	files := packageFiles(t, fset)
-	config := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	pkg, err := config.Check("github.com/910-software-solutions/stego/registry/runtime/tenant", fset, files, nil)
 	if err != nil {
 		t.Fatalf("type-check the package: %v", err)
@@ -658,7 +658,7 @@ func TestTenantSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			config := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+			config := types.Config{Importer: typetest.Importer(t, fset)}
 			_, err = config.Check("example.com/outside", fset, []*ast.File{file}, nil)
 			return err
 		}
@@ -767,7 +767,7 @@ func consume(message message) { _, _ = ` + call + ` }
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	_, err = config.Check("example.com/worker", fset, []*ast.File{file}, nil)
 	return err
 }

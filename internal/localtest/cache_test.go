@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"go/ast"
@@ -740,6 +741,53 @@ func TestModuleCacheLinks(t *testing.T) {
 }
 
 func TestFillChecksTheWholeCache(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R03-T36 The generator tests reuse package selection only for the same module graph and sources", func(t *testing.T) {
+		root := t.TempDir()
+		modules, library := filepath.Join(root, "modules"), filepath.Join(root, "registry", "runtime")
+		for _, dir := range []string{modules, library} {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fingerprint := func(graph string) string {
+			t.Helper()
+			sum, err := selectionInputs(root, modules, []byte("list"), []byte(graph))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sum
+		}
+		original := fingerprint("graph")
+		data, err := json.Marshal(map[string]moduleSelection{"modules": {Inputs: original, Paths: []string{"example.com/first", "example.com/second"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		selection := base64.RawURLEncoding.EncodeToString(data)
+		paths, err := selectedArchives(selection, "modules", fingerprint("graph"))
+		if err != nil || len(paths) != 2 || !paths["example.com/first"] || !paths["example.com/second"] {
+			t.Fatalf("paths %v, error %v", paths, err)
+		}
+		reject := func(encoded, name, inputs string) {
+			t.Helper()
+			if got, err := selectedArchives(encoded, name, inputs); err == nil || got != nil {
+				t.Errorf("accepted selection for %s with inputs %s", name, inputs)
+			}
+		}
+		reject(selection, "modules-other", original)
+		reject(selection[:len(selection)/2], "modules", original)
+		reject(selection, "modules", fingerprint("new graph"))
+		for _, dir := range []string{modules, library} {
+			file := filepath.Join(dir, "add.go")
+			if err := os.WriteFile(file, []byte("package sample"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			reject(selection, "modules", fingerprint("graph"))
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
 	t.Run("ST-STD-LOCAL-R03-T27 The check at the end of a fill refuses a changed folder of a checked module that the fill did not list", func(t *testing.T) {
 		// Security review of PR #14, I1: T19 calls verifyCache, and no test failed when the fill called verifyDirs over
 		// its own folders alone.

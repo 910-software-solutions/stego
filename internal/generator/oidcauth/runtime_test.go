@@ -261,7 +261,7 @@ func (p *project) build() string {
 	command(t, p.dir, env, pinnedGo(), "mod", "tidy")
 	localtest.CheckSums(t, p.dir)
 	binary := filepath.Join(p.dir, "bin", "service")
-	command(t, p.dir, env, pinnedGo(), "build", "-o", binary, "./out")
+	command(t, p.dir, env, pinnedGo(), "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	return binary
 }
 
@@ -293,14 +293,14 @@ var postgresDSN string
 // pass.
 func (p *project) checkRuns(binary, provider, issuerPath, endpoint, key string, ids ...string) {
 	t := p.t
-	cmd := exec.Command(pinnedGo(), "test", "-count=1", "-timeout=300s", "-v", "-run", "^TestOIDC$", "./out/oidccheck")
+	cmd := exec.Command(pinnedGo(), "test", "-trimpath", "-count=1", "-timeout=300s", "-v", "-run", "^TestOIDC$", "./out/oidccheck")
 	cmd.Dir = p.dir
 	cmd.Env = goEnv("GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+postgresDSN, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_OIDC_BINARY="+binary,
 		"STEGO_OIDC_ADDRESS="+p.address, "STEGO_OIDC_ISSUER_PATH="+issuerPath, "STEGO_OIDC_FORM="+provider)
 	output, runErr := cmd.CombinedOutput()
 	for _, id := range ids {
 		t.Run(id, func(t *testing.T) {
-			if !strings.Contains(string(output), "--- PASS: TestOIDC/"+strings.ReplaceAll(id, " ", "_")+" ") {
+			if runErr != nil || !strings.Contains(string(output), "--- PASS: TestOIDC/"+strings.ReplaceAll(id, " ", "_")+" ") {
 				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 			}
 		})
@@ -319,7 +319,7 @@ func TestOIDCService(t *testing.T) {
 	stego := filepath.Join(t.TempDir(), "stego")
 	// The test build of the module sources (stegotestmodules): the fill checks of stego test reach no network
 	// (ST-STD-LOCAL-R03-T34).
-	command(t, filepath.Join("..", "..", ".."), goEnv(), pinnedGo(), "build", "-tags", "stegotestmodules", "-o", stego, "./cmd/stego")
+	command(t, filepath.Join("..", "..", ".."), goEnv(), pinnedGo(), "build", "-trimpath", "-tags", "stegotestmodules", "-ldflags=-w", "-o", stego, "./cmd/stego")
 	endpoint, key := startSpiceDB(t)
 
 	sso := newProject(t, stego, "rh-sso-auth")

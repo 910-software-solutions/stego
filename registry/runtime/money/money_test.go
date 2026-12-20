@@ -3,7 +3,6 @@ package money
 import (
 	"errors"
 	"go/ast"
-	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -14,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
 )
 
 func must(t *testing.T, amount int64, code string) Money {
@@ -358,70 +359,76 @@ func checkAllocation(t *testing.T, amount int64, ratios []int64) {
 	if len(parts) != len(ratios) {
 		t.Fatalf("Allocate(%d, %v) gave %d parts", amount, ratios, len(parts))
 	}
-	total := new(big.Int)
+	// Reuse the integers for the exact calculations on each part.
+	var total, sum, ratio, value, diff, product big.Int
 	for _, r := range ratios {
-		total.Add(total, big.NewInt(r))
+		total.Add(&total, ratio.SetInt64(r))
 	}
-	sum := new(big.Int)
+	if total.Sign() <= 0 || !total.IsUint64() {
+		t.Fatalf("Allocate accepted ratios %v with invalid total %s", ratios, &total)
+	}
+	original := big.NewInt(amount)
 	for i, p := range parts {
 		if p.Currency().Code() != "EUR" {
 			t.Fatalf("Allocate(%d, %v): part %d is in %q", amount, ratios, i, p.Currency().Code())
 		}
-		sum.Add(sum, big.NewInt(p.Amount()))
+		sum.Add(&sum, value.SetInt64(p.Amount()))
 		// |part*total - amount*ratio| < total, so the part is within one unit of the exact share.
-		diff := new(big.Int).Mul(big.NewInt(p.Amount()), total)
-		diff.Sub(diff, new(big.Int).Mul(big.NewInt(amount), big.NewInt(ratios[i])))
-		if diff.CmpAbs(total) >= 0 {
+		diff.Mul(&value, &total)
+		diff.Sub(&diff, product.Mul(original, ratio.SetInt64(ratios[i])))
+		if diff.CmpAbs(&total) >= 0 {
 			t.Fatalf("Allocate(%d, %v): part %d is %d, more than one unit from its share", amount, ratios, i, p.Amount())
 		}
 		if (amount >= 0 && p.Amount() < 0) || (amount <= 0 && p.Amount() > 0) || (ratios[i] == 0 && p.Amount() != 0) {
 			t.Fatalf("Allocate(%d, %v): part %d is %d", amount, ratios, i, p.Amount())
 		}
 	}
-	if sum.Cmp(big.NewInt(amount)) != 0 {
-		t.Fatalf("Allocate(%d, %v) = %v sums to %s", amount, ratios, amounts(parts), sum)
+	if sum.Cmp(original) != 0 {
+		t.Fatalf("Allocate(%d, %v) = %v sums to %s", amount, ratios, amounts(parts), &sum)
 	}
-	if want := reference(amount, ratios); !equal(amounts(parts), want) {
-		t.Fatalf("Allocate(%d, %v) = %v; the largest-remainder order with ties to the lower index gives %v", amount, ratios, amounts(parts), want)
+	got := amounts(parts)
+	if want := reference(amount, ratios, &total); !equal(got, want) {
+		t.Fatalf("Allocate(%d, %v) = %v; the largest-remainder order with ties to the lower index gives %v", amount, ratios, got, want)
 	}
-	again, _ := m.Allocate(ratios...)
-	if !equal(amounts(again), amounts(parts)) {
-		t.Fatalf("Allocate(%d, %v) gave %v, then %v", amount, ratios, amounts(parts), amounts(again))
+	again, err := m.Allocate(ratios...)
+	if err != nil {
+		t.Fatalf("second Allocate(%d, %v): %v", amount, ratios, err)
+	}
+	if !equal(amounts(again), got) {
+		t.Fatalf("Allocate(%d, %v) gave %v, then %v", amount, ratios, got, amounts(again))
 	}
 }
 
 // reference is an independent allocation in exact arithmetic: the whole share of each part rounded toward zero,
 // then one unit each to the parts with the largest fractional share, ties to the lower index (a stable sort).
-func reference(amount int64, ratios []int64) []int64 {
-	total := new(big.Int)
-	for _, r := range ratios {
-		total.Add(total, big.NewInt(r))
-	}
+func reference(amount int64, ratios []int64, total *big.Int) []int64 {
 	magnitude := new(big.Int).Abs(big.NewInt(amount))
-	whole := make([]*big.Int, len(ratios))
-	rest := make([]*big.Int, len(ratios))
-	given := new(big.Int)
-	for i, r := range ratios {
-		whole[i], rest[i] = new(big.Int).QuoRem(new(big.Int).Mul(magnitude, big.NewInt(r)), total, new(big.Int))
-		given.Add(given, whole[i])
-	}
+	whole := make([]int64, len(ratios))
+	// Allocate accepted the ratios, so the total fits in 64 bits. Each
+	// remainder is nonnegative and smaller than the total.
+	rest := make([]uint64, len(ratios))
 	order := make([]int, len(ratios))
-	for i := range order {
+	var ratio, product, quotient, remainder, given big.Int
+	for i, r := range ratios {
+		quotient.QuoRem(product.Mul(magnitude, ratio.SetInt64(r)), total, &remainder)
+		given.Add(&given, &quotient)
+		if amount < 0 {
+			quotient.Neg(&quotient) // Apply the sign before conversion, also for MinInt64.
+		}
+		whole[i] = quotient.Int64()
+		rest[i] = remainder.Uint64()
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return rest[order[a]].Cmp(rest[order[b]]) > 0 })
-	left := new(big.Int).Sub(magnitude, given).Int64()
+	sort.SliceStable(order, func(a, b int) bool { return rest[order[a]] > rest[order[b]] })
+	left := magnitude.Sub(magnitude, &given).Int64()
 	for k := range left {
-		whole[order[k]].Add(whole[order[k]], big.NewInt(1))
-	}
-	out := make([]int64, len(ratios))
-	for i, w := range whole {
 		if amount < 0 {
-			w.Neg(w)
+			whole[order[k]]--
+		} else {
+			whole[order[k]]++
 		}
-		out[i] = w.Int64()
 	}
-	return out
+	return whole
 }
 
 func amounts(parts []Money) []int64 {
@@ -463,7 +470,7 @@ func typeCheck(t *testing.T) *types.Package {
 		}
 		files = append(files, file)
 	}
-	config := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	config := types.Config{Importer: typetest.Importer(t, fset)}
 	pkg, err := config.Check("github.com/910-software-solutions/stego/registry/runtime/money", fset, files, nil)
 	if err != nil {
 		t.Fatalf("type-check the package: %v", err)

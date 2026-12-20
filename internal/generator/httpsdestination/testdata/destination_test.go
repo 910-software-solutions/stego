@@ -834,6 +834,15 @@ func TestPartnerDestinations(t *testing.T) {
 				}
 				p.Answer(answer)
 			}
+			// The previous worker stopped while a claim could still be
+			// in flight. Keep its cancelled connections out of this
+			// case. Wait for their backends before staging the message.
+			// newWorker sets the usual pool size for the entire case.
+			e.worker.SetMaxIdleConns(0)
+			e.settled()
+			if open := e.worker.Stats().OpenConnections; open != 0 {
+				t.Fatalf("a stopped worker still has %d open connections", open)
+			}
 			before := len(e.logs.all())
 			id, key := e.stage(c.destination, `{"id":"o-1"}`)
 			// An unknown outcome waits the retry wait before each lookup, so the cases that end after two lookups

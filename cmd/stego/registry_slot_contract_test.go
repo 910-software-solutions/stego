@@ -137,7 +137,7 @@ func buildV1Fill(t *testing.T, contract string) error {
 	writeTestFile(t, module, "go.mod", "module example.com/td05\n\ngo 1.26\n")
 	writeTestFile(t, module, slotCode.Path, string(slotCode.Content))
 	writeTestFile(t, module, "fill/fill.go", string(fill))
-	build := exec.Command(pinnedGo(t), "build", "./...")
+	build := exec.Command(pinnedGo(t), "build", "-trimpath", "./...")
 	build.Dir = module
 	build.Env = stegoEnv()
 	var output bytes.Buffer

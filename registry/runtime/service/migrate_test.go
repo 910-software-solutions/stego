@@ -339,6 +339,51 @@ func renameJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 	return f, m, backfills
 }
 
+// takeBackfillLease uses one database session for both statements.
+// The first update waits for the batch fence. The expiry and the
+// acquisition must commit together. Otherwise the first job can take
+// the expired lease again before the other holder calls Acquire.
+func takeBackfillLease(ctx context.Context, conn *sql.Conn, name string) (int64, error) {
+	other, err := lease.New(conn, name, "other", lease.Settings{TTL: time.Second, Renew: 500 * time.Millisecond})
+	if err != nil {
+		return 0, err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, `UPDATE public.leases SET expires_at = now() - interval '1 second' WHERE name = $1`, name); err != nil {
+		return 0, err
+	}
+	held, err := other.Acquire(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// Read the new holder inside the transaction. Check the commit
+	// separately so that expiry cannot hide a successful transfer.
+	var xid, status string
+	if err := conn.QueryRowContext(ctx, "SELECT pg_current_xact_id()::text FROM public.leases WHERE name=$1 AND holder=$2 AND token=$3",
+		name, other.Holder(), held.Token()).Scan(&xid); err != nil {
+		return 0, err
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return 0, err
+	}
+	committed = true
+	if err := conn.QueryRowContext(ctx, "SELECT pg_xact_status($1::text::xid8)", xid).Scan(&status); err != nil {
+		return 0, err
+	}
+	if status != "committed" {
+		return 0, fmt.Errorf("lease transfer transaction %s: %s", xid, status)
+	}
+	return held.Token(), nil
+}
+
 func TestMigrateBackfill(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC03-T05 The job backfills each open rename last, as the owner role, under its lease, tenant by tenant, and resumes from its checkpoint", func(t *testing.T) {
 		f, m, backfills := renameJob(t)
@@ -396,37 +441,59 @@ func TestMigrateBackfill(t *testing.T) {
 		// waits for the lease again and completes the change.
 		resumed := m
 		resumed.Backfills = slices.Clone(backfills)
-		var once sync.Once
-		took := make(chan int64, 1)
-		step := resumed.Backfills[0].Step
-		resumed.Backfills[0].Step = func(ctx context.Context, tx *sql.Tx, after *lease.Key, limit int) (lease.Batch, error) {
-			once.Do(func() {
-				go func() {
-					// It waits for the lock of the batch's fence on the lease row, so it takes the lease after the batch.
-					if _, err := f.admin.ExecContext(context.Background(), `UPDATE public.leases SET expires_at = now() - interval '1 second' WHERE name = 'stego.backfill.board-title-rename'`); err != nil {
-						t.Error(err)
-					}
-					other, err := lease.New(f.admin, "stego.backfill.board-title-rename", "other", lease.Settings{TTL: time.Second, Renew: 500 * time.Millisecond})
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					held, err := other.Acquire(context.Background())
-					if err != nil {
-						t.Error(err)
-						took <- 0
-						return
-					}
-					took <- held.Token()
-				}()
-			})
-			return step(ctx, tx, after, limit)
-		}
-		if err := runBackfills(ctx, f.admin, resumed); err != nil {
+		peer, err := f.admin.Conn(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
-		if token := <-took; token == 0 {
-			t.Fatal("the other holder did not take the lease")
+		defer peer.Close()
+		var pid int
+		if err := peer.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		var token int64
+		var takeErr error
+		var done chan struct{}
+		step := resumed.Backfills[0].Step
+		resumed.Backfills[0].Step = func(ctx context.Context, tx *sql.Tx, after *lease.Key, limit int) (lease.Batch, error) {
+			batch, err := step(ctx, tx, after, limit)
+			if err != nil || done != nil {
+				return batch, err
+			}
+			done = make(chan struct{})
+			go func() {
+				defer close(done)
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				token, takeErr = takeBackfillLease(ctx, peer, "stego.backfill.board-title-rename")
+			}()
+			// Return the first batch only after the peer waits on this
+			// transaction. The job must then lose the lease and resume.
+			wait, cancel := context.WithTimeout(ctx, m.BackfillLease.TTL)
+			defer cancel()
+			for {
+				var blocked bool
+				if err := tx.QueryRowContext(wait, "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))", pid).Scan(&blocked); err != nil {
+					return lease.Batch{}, err
+				}
+				if blocked {
+					return batch, nil
+				}
+				select {
+				case <-done:
+					return lease.Batch{}, fmt.Errorf("lease transfer ended before the batch released its fence: %v", takeErr)
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}
+		runErr := runBackfills(ctx, f.admin, resumed)
+		if done != nil {
+			<-done
+		}
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+		if token == 0 || takeErr != nil {
+			t.Fatalf("the other holder did not take the lease: token %d, error %v", token, takeErr)
 		}
 		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed); err != nil || moved != 25 || !completed {
 			t.Fatalf("after the resumed job the checkpoint has %d moved, complete %v (error %v); want 25 and complete", moved, completed, err)

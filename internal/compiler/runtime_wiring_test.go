@@ -62,7 +62,7 @@ func stegoBinary(t *testing.T) string {
 	return filepath.Join(stegoFixture.Dir(t, func(t *testing.T, dir string) {
 		// The test build of the module sources (stegotestmodules): the fill checks of stego test take the checked module
 		// cache of localtest and its checked go.sum lines from localtest.GoEnv, and reach no network (ST-STD-LOCAL-R03-T34).
-		cmd := exec.Command(wiringPinnedGo(), "build", "-tags", "stegotestmodules", "-o", filepath.Join(dir, "stego"), "./cmd/stego")
+		cmd := exec.Command(wiringPinnedGo(), "build", "-trimpath", "-tags", "stegotestmodules", "-ldflags=-w", "-o", filepath.Join(dir, "stego"), "./cmd/stego")
 		cmd.Dir = filepath.Join("..", "..")
 		cmd.Env = localtest.GoEnv(wiringPath())
 		if output, err := cmd.CombinedOutput(); err != nil {
@@ -117,7 +117,7 @@ func runTLSCheck(t *testing.T, dir, pkg string, env []string, flags ...string) (
 	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
 		return nil, err
 	}
-	build := exec.Command(wiringPinnedGo(), "test", "-c", "-o", binary, pkg)
+	build := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, pkg)
 	build.Dir, build.Env = dir, env
 	if output, err := build.CombinedOutput(); err != nil {
 		return output, fmt.Errorf("go test -c %s: %w", pkg, err)
@@ -533,7 +533,7 @@ func (p *wiringProject) release(binary string) error {
 	if err := p.goRun("mod", "tidy"); err != nil {
 		return err
 	}
-	return p.goRun("build", "-o", binary, "./out")
+	return p.goRun("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 }
 
 // afterSlotBinding binds the fill order-created of testdata/runtime_wiring/after at orders.after_create.
@@ -629,7 +629,11 @@ func TestRuntimeDataPath(t *testing.T) {
 				t.Errorf("the plan of the service generates the store file %s", refused)
 			}
 		}
-		fresh.stego("apply")
+		// The plan qualified and signed the fills. Apply must accept that
+		// evidence with no second test run or signature on the same input.
+		if out, err := fresh.stegoExec(nil, "apply"); err != nil {
+			t.Fatalf("stego apply after plan: %v\n%s", err, out)
+		}
 		record := fresh.read(".stego/state.yaml")
 		if !strings.Contains(record, "format_version: 7") || strings.Contains(record, "data_path") {
 			t.Errorf("the record is not of format version 7 without a data path:\n%s", record)
@@ -660,10 +664,23 @@ func TestRuntimeDataPath(t *testing.T) {
 		}
 	})
 
+	// Both checks read the same output of a direct apply. The plan and
+	// apply above, and each refusal, keep their own project.
+	var output SharedFixture
+	applied := func(t *testing.T) *wiringProject {
+		t.Helper()
+		dir := output.Dir(t, func(t *testing.T, dir string) {
+			project := newWiringProject(t, stego, runtimeArchetype)
+			project.stego("apply")
+			if err := os.CopyFS(filepath.Join(dir, "out"), os.DirFS(filepath.Join(project.dir, "out"))); err != nil {
+				t.Fatal(err)
+			}
+		})
+		return &wiringProject{t: t, dir: dir}
+	}
 	t.Run("ST-SUP-RC11-OC31-T01 A service on the runtime data path gets no jwt-auth middleware and its verifier takes the declared settings", func(t *testing.T) {
 		t.Parallel()
-		runtime := newWiringProject(t, stego, runtimeArchetype)
-		runtime.stego("apply")
+		runtime := applied(t)
 		if _, err := os.Stat(filepath.Join(runtime.dir, "out", "internal", "auth")); !os.IsNotExist(err) {
 			t.Errorf("the service on the runtime data path has the jwt-auth package out/internal/auth: %v", err)
 		}
@@ -684,8 +701,7 @@ func TestRuntimeDataPath(t *testing.T) {
 
 	t.Run("ST-SUP-RC20-OC54-T04 The members token and pin of verify-order, which the fixture proto marks debug_redact, are secrets in the generated service", func(t *testing.T) {
 		t.Parallel()
-		shop := newWiringProject(t, stego, runtimeArchetype)
-		shop.stego("apply")
+		shop := applied(t)
 		var document struct {
 			Paths map[string]map[string]struct {
 				RequestBody struct {
@@ -859,13 +875,11 @@ func TestRuntimeWiring(t *testing.T) {
 	}
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
-	// The build of the service runs beside its vet: both only read the tidied module.
+	// Build before vet so both commands can use the same compiled packages.
+	// The independent services still build in parallel.
 	binary := filepath.Join(p.dir, "bin", "service")
-	built := buildBeside(t, func() error { return p.goRun("build", "-o", binary, "./out") })
-	p.goCommand("vet", "./out/...")
-	if err := built(); err != nil {
-		t.Fatal(err)
-	}
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
+	p.goCommand("vet", "-trimpath", "./out/...")
 	t.Run("ST-SUP-RC18-OC31-T03 The generated service links no test support of the runtime library", func(t *testing.T) {
 		cmd := exec.Command(wiringPinnedGo(), "list", "-deps", "./out")
 		cmd.Dir = p.dir
@@ -879,7 +893,8 @@ func TestRuntimeWiring(t *testing.T) {
 			t.Fatalf("the generated service does not link the Kafka destination, so the check proves nothing:\n%s", output)
 		}
 		for _, dep := range deps {
-			if strings.HasSuffix(dep, "/kafkatest") || strings.HasSuffix(dep, "/pgtest") || strings.HasSuffix(dep, "/authntest") {
+			if strings.HasSuffix(dep, "/kafkatest") || strings.HasSuffix(dep, "/pgtest") || strings.HasSuffix(dep, "/authntest") ||
+				strings.HasSuffix(dep, "/typetest") {
 				t.Errorf("the generated service links the test support %s", dep)
 			}
 		}
@@ -925,7 +940,7 @@ func TestRuntimeWiring(t *testing.T) {
 	passed := func(t *testing.T, id string) {
 		t.Helper()
 		name := strings.ReplaceAll(id, " ", "_")
-		if !strings.Contains(string(output), "--- PASS: TestWiring/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestWiring/"+name+" ") {
 			t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 		}
 	}
