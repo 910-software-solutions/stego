@@ -27,28 +27,23 @@ copy() {
 	fi
 }
 
-gopath="$(go env GOPATH)"
-# The three destinations are separate. Copy the downloads and the
-# compiler files at the same time. Check every copy before setup ends.
-(
-	set -e
+load_checked() {
+	# These downloads are for the test processes. The setup builds
+	# need only the downloads of the main Go modules.
+	runs="${STEGO_TEST_RUNS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
+	copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
+	copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"
+}
+
+load_downloads() {
+	gopath="$(go env GOPATH)"
 	modules="$(go env GOMODCACHE)"
 	npm_cache="$(npm config get cache)"
-	test -n "$modules" && test -n "$npm_cache" || exit 1
+	test -n "$gopath" && test -n "$modules" && test -n "$npm_cache" || exit 1
 	copy "$seed/go/pkg/mod/cache/download" "$modules/cache/download"
 	copy "$seed/go/pkg/sumdb" "$gopath/pkg/sumdb"
 	copy "$seed/npm" "$npm_cache"
-) &
-downloads=$!
-# internal/localtest keeps its module cache in STEGO_TEST_RUNS, else in the user cache folder (os.UserCacheDir), and
-# its checksum database state in localtest-gopath beside it.
-runs="${STEGO_TEST_RUNS:-${XDG_CACHE_HOME:-$HOME/.cache}}"
-(
-	set -e
-	copy "$seed/localtest-modules/cache/download" "$runs/localtest-modules/cache/download"
-	copy "$seed/localtest-gopath/pkg/sumdb" "$runs/localtest-gopath/pkg/sumdb"
-) &
-checked=$!
+}
 
 # Use the compiler artifacts from the signed image only in an empty job
 # cache. The job owns its copy. No test result or application build moves
@@ -78,11 +73,24 @@ load_objects() {
 			;;
 	esac
 }
+
+# The hub can start the builds while the checked modules load.
+# With no argument, load all caches and wait for each copy.
+case "${1:-all}" in
+	checked) load_checked; exit 0 ;;
+	build) checked= ;;
+	all) (set -e; load_checked) & checked=$! ;;
+	*) echo "usage: seed-caches.sh [all|build|checked]" >&2; exit 2 ;;
+esac
+(set -e; load_downloads) &
+downloads=$!
 (set -e; load_objects) &
 compiler=$!
 
 failed=0
 wait "$downloads" || failed=1
-wait "$checked" || failed=1
 wait "$compiler" || failed=1
+if [ -n "$checked" ]; then
+	wait "$checked" || failed=1
+fi
 exit "$failed"

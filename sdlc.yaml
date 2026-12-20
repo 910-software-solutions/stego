@@ -65,7 +65,6 @@ cluster:
 # compiler and download caches (Go modules, the checksum database, localtest modules and npm) into the cache folders of the
 # user, so a cold run downloads nothing the locks name; anywhere else it does nothing.
 setup: |
-  sh ci/seed-caches.sh
   # The hub copies the setup cache into the Docker VM. Build the shared
   # dependencies before that copy. Each Go build uses the checks' flags.
   # The cache belongs to this run. Each check still builds and runs its tests.
@@ -81,6 +80,11 @@ setup: |
   }
   preparing=
   if [ "${SDLC_RUNNER:-}" = 1 ]; then
+    # The two builds use GOMODCACHE. Only the tests need the
+    # separate module downloads of localtest.
+    sh ci/seed-caches.sh checked &
+    checked=$!
+    sh ci/seed-caches.sh build
     (
       set -e
       export GOWORK=off GOMAXPROCS=3 GOGC=800 GOMEMLIMIT=1024MiB
@@ -103,6 +107,8 @@ setup: |
     runtime_build=$!
     (set -e; prepare_tools) &
     tools=$!
+  else
+    sh ci/seed-caches.sh
   fi
   ref="$(sed -n 's/^  LATHE_REF: //p' .github/workflows/proof-run.yml)"
   test -n "$ref"
@@ -120,6 +126,7 @@ setup: |
     wait "$preparing" || failed=1
     wait "$runtime_build" || failed=1
     wait "$tools" || failed=1
+    wait "$checked" || failed=1
     test "$failed" = 0
   else
     prepare_tools
