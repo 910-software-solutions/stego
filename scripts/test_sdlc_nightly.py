@@ -300,12 +300,12 @@ class Workflow(unittest.TestCase):
             self.assertCountEqual(
                 [check["id"] for check in stego_checks],
                 ["go-test-stego-" + suffix for suffix in
-                 ("build", "artifacts", "qualification", "commands")],
+                 ("build", "artifacts", "scaffold", "qualification", "commands")],
             )
             for check in stego_checks:
                 self.assertNotIn("-race", check["run"], check["id"])
                 required = {"postgres"}
-                if check["id"] in {"go-test-stego-commands", "go-test-stego-artifacts"}:
+                if check["id"] in {"go-test-stego-commands", "go-test-stego-artifacts", "go-test-stego-scaffold"}:
                     required.add("docker")
                 self.assertLessEqual(required, set(check["needs"]), check["id"])
             # The compiler, generator and rest checks run without -race per change and with -race in the nightly's
@@ -860,7 +860,7 @@ class SplitChecks(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R13-T04 every go test check of sdlc.yaml, split or not, together runs each"
                           " top-level test of each Go module of the repository in exactly one check"):
             # A count alone misses a check that runs twice in place of another one.
-            root = ("stego-build", "stego-artifacts", "stego-qualification", "stego-commands",
+            root = ("stego-build", "stego-artifacts", "stego-scaffold", "stego-qualification", "stego-commands",
                     "compiler-wiring", "compiler", "generators", "generators-b", "rest-generators",
                     "generators-l-p", "generators-q-z", "core")
             expected = [("go-test-" + name, ".") for name in root]
