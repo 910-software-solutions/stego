@@ -1,5 +1,5 @@
 // Package localtest gives the tests of one test binary of the root module the local services and the module cache
-// that ST-STD-LOCAL asks for. It is test support: only test files import it, and no generated code does.
+// that ST-STD-LOCAL asks for. It is test support: only tests and their tools import it, and no generated code does.
 //
 // A package's TestMain calls Main. A test then calls PostgresDSN for the superuser URL of a local PostgreSQL server,
 // and GoEnv for the environment of a go command in a generated module.
@@ -44,6 +44,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1397,6 +1398,77 @@ func ModulesFolder() string {
 	return filepath.Join(filepath.Dir(source), "testdata", "modules")
 }
 
+// The generator tests need the same list of packages of the two test
+// modules. Include the selection of module paths in their test binaries.
+// No value from the environment or from the module cache sets this list.
+// Every binary still runs go mod tidy -diff, reads the graph, asks the Go
+// tool to check each module, and checks all the extracted folders.
+var generatorSelection string // Set by the linker for this group only.
+
+type moduleSelection struct {
+	Inputs string
+	Paths  []string
+}
+
+var selectedModules map[string]moduleSelection
+
+// GeneratorModules runs the fill before the group starts. It returns only
+// the paths of the modules whose packages need archives, with a digest of
+// their inputs. It supplies no files, test results or module checksums.
+func GeneratorModules() (string, error) {
+	modulesOnce.Do(func() {
+		selectedModules = make(map[string]moduleSelection)
+		downloadModules()
+	})
+	if modulesWhy != "" {
+		return "", errors.New(modulesWhy)
+	}
+	if len(selectedModules) != 2 {
+		return "", errors.New("missing generator module selection")
+	}
+	data, err := json.Marshal(selectedModules)
+	return base64.RawURLEncoding.EncodeToString(data), err
+}
+
+// The test modules import a local copy of the runtime. Changes to that
+// copy, the test module or the module graph require a new selection.
+func selectionInputs(root, folder string, list, graph []byte) (string, error) {
+	h := sha256.New()
+	fmt.Fprintln(h, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	for _, dir := range []string{folder, filepath.Join(root, "registry", "runtime")} {
+		sum, err := dirhash.HashDir(dir, "", dirhash.Hash1)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintln(h, sum)
+	}
+	fmt.Fprintf(h, "%x\n%x\n", sha256.Sum256(list), sha256.Sum256(graph))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func selectedArchives(encoded, name, inputs string) (map[string]bool, error) {
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	var selections map[string]moduleSelection
+	if err := json.Unmarshal(data, &selections); err != nil {
+		return nil, err
+	}
+	entry := selections[name]
+	if entry.Inputs != inputs || len(entry.Paths) == 0 {
+		return nil, fmt.Errorf("missing or stale generator module selection for %s", name)
+	}
+	zip := make(map[string]bool)
+	for _, path := range entry.Paths {
+		if path == "" || zip[path] {
+			return nil, fmt.Errorf("empty or repeated module path for %s", name)
+		}
+		zip[path] = true
+	}
+	return zip, nil
+}
+
 // downloadModules downloads each module that testdata/modules needs, with the go command of the test binary and the
 // proxy of the environment, and checks that its go.mod and go.sum are tidy. It sets modulesWhy on a failure.
 func downloadModules() {
@@ -1578,22 +1650,43 @@ func downloadModules() {
 		// genproto for google.golang.org/genproto/googleapis/rpc/status, gets its zip too: in workspace mode
 		// (localtest.RuntimeWorkspace) the go command reads it to check that the import is not ambiguous, also when
 		// no go.sum holds its hash.
-		built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}} {{$.ImportPath}}{{end}}", "all")
-		if !ok {
-			return
-		}
-		zip := map[string]bool{}
-		for _, line := range strings.Split(string(built), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) != 2 {
-				continue
+		name := filepath.Base(folder)
+		var inputs string
+		if generatorSelection != "" || selectedModules != nil {
+			inputs, err = selectionInputs(root, folder, list, graph)
+			if err != nil {
+				fail(folder, err, nil)
+				return
 			}
-			zip[fields[0]] = true
-			for prefix := fields[1]; strings.Contains(prefix, "/"); {
-				prefix = prefix[:strings.LastIndex(prefix, "/")]
-				if paths[prefix] {
-					zip[prefix] = true
+		}
+		var zip map[string]bool
+		if generatorSelection != "" {
+			zip, err = selectedArchives(generatorSelection, name, inputs)
+			if err != nil {
+				fail(folder, err, nil)
+				return
+			}
+		} else {
+			built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}} {{$.ImportPath}}{{end}}", "all")
+			if !ok {
+				return
+			}
+			zip = map[string]bool{}
+			for _, line := range strings.Split(string(built), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) != 2 {
+					continue
 				}
+				zip[fields[0]] = true
+				for prefix := fields[1]; strings.Contains(prefix, "/"); {
+					prefix = prefix[:strings.LastIndex(prefix, "/")]
+					if paths[prefix] {
+						zip[prefix] = true
+					}
+				}
+			}
+			if selectedModules != nil {
+				selectedModules[name] = moduleSelection{Inputs: inputs, Paths: slices.Sorted(maps.Keys(zip))}
 			}
 		}
 		for round := 0; round < 2 && len(next) > 0; round++ {

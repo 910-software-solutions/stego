@@ -158,6 +158,17 @@ def postgres(image, env, *, private_seconds=None):
         output("docker", "rm", "-f", container, env=env)
 
 
+def generator_tests(args):
+    """Give the generator tests the selection for this build only."""
+    if args[:2] != ["go", "test"]:
+        raise ValueError("expected the generator test command")
+    selected = output("go", "run", "-mod=readonly", "scripts/generator-modules.go")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", selected):
+        raise ValueError("missing or invalid generator module selection")
+    name = "github.com/910-software-solutions/stego/internal/localtest.generatorSelection"
+    return subprocess.run(args[:2] + ["-ldflags", f"-X {name}={selected}"] + args[2:]).returncode
+
+
 def private_server(args, *, runtime):
     """Run a group of tests on a separate server."""
     images = Path("ci/guest-images.txt").read_text().splitlines()
@@ -266,6 +277,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["generator-tests"]:
+        sys.exit(generator_tests(sys.argv[2:]))
     if sys.argv[1:2] in (["runtime-server"], ["private-server"]):
         sys.exit(private_server(sys.argv[2:], runtime=sys.argv[1] == "runtime-server"))
     sys.exit(main())

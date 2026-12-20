@@ -287,7 +287,7 @@ checks:
       logs="$(mktemp -d)"
       trap 'rm -rf "$logs"' EXIT
       STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$|GRPC|Generated(GRPC|StreamCompletion|AuthorityRejection|TLSProbe)|RelationshipOutbox$)' ./internal/compiler >"$logs/compiler" & compiler=$!
-      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" python3 -I scripts/sdlc-batch.py generator-tests go test ${STEGO_TEST_RACE:-} -count=1 -p=6 -json -mod=readonly -timeout=20m $packages >"$logs/generators" & generators=$!
       python3 -I scripts/sdlc-batch.py runtime-server go test -C registry/runtime -race -count=1 -json -mod=readonly -timeout=11m "$command_package" >"$logs/command" & command_pid=$!
       python3 -I scripts/sdlc-batch.py runtime-server go test -C registry/runtime -race -count=1 -p=6 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $runtime_packages >"$logs/runtime" & runtime_pid=$!
       failed=0
