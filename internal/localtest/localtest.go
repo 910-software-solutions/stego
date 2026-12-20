@@ -1729,6 +1729,36 @@ func dirStamp(dir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), err
 }
 
+// firstHash lets one process make the first set of directory stamps.
+// Other processes can then check the stamps against their own list
+// and hashes. The lock only saves work. If a lock is unavailable or
+// the first writer takes too long, each process hashes as usual.
+func firstHash(stamps string) *os.File {
+	if _, err := os.Stat(stamps); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	folder, err := os.Open(filepath.Dir(stamps))
+	if err != nil {
+		return nil
+	}
+	until := time.Now().Add(10 * time.Second)
+	for {
+		err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return folder
+		}
+		if err != syscall.EWOULDBLOCK || time.Now().After(until) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := os.Stat(stamps); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	folder.Close()
+	return nil
+}
+
 // verifyDirs hashes each extracted module folder of dirs, as go mod verify does, and fails with each module whose
 // folder does not have the checked hash of its zip: "dir has been modified". A module with no folder or no hash, such
 // as a version of which only the go.mod was read, is not hashed. A folder whose stamp (dirStamp) and checked hash are
@@ -1747,6 +1777,9 @@ func verifyDirs(dirs []fillDir, stampsFile string) error {
 		todo = append(todo, d)
 	}
 	type record struct{ Sum, Stamp string }
+	if lock := firstHash(stampsFile); lock != nil {
+		defer lock.Close()
+	}
 	known := map[string]record{}
 	if data, err := os.ReadFile(stampsFile); err == nil {
 		_ = json.Unmarshal(data, &known)
