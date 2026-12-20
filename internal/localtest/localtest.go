@@ -1374,14 +1374,15 @@ func GeneratedChecks(t testing.TB, dir, pkg, timeout string, services []string) 
 	}
 }
 
-// CompileTests builds the test binaries of the packages of the module in dir, with env and the build flags that the
-// timed run of those tests gives (such as -race and -mod=readonly), before the time limit of that run starts. The run
-// then takes compiled packages from the build cache. Use -c so no TestMain or race detector starts during the
-// compile. Only the calling test limits this step. Give the time the compile took and the output of go on a failure.
+// CompileTests compiles the packages of the module in dir, with their
+// test files and the build flags of the timed run. The Go build cache
+// holds the compiled packages. Let the timed go test do the link once,
+// as it must make a new binary for the run. The caller limits the
+// compile. Return the time it took and show the Go output on a failure.
 func CompileTests(t testing.TB, dir string, env []string, buildFlags ...string) time.Duration {
 	t.Helper()
 	started := time.Now()
-	cmd := exec.Command("go", append(append([]string{"test", "-c", "-o", os.DevNull}, buildFlags...), "./...")...)
+	cmd := exec.Command("go", append(append([]string{"list", "-export", "-test"}, buildFlags...), "./...")...)
 	cmd.Dir = dir
 	cmd.Env = env
 	if output, err := cmd.CombinedOutput(); err != nil {
