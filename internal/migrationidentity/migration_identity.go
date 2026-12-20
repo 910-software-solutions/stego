@@ -221,7 +221,7 @@ var partsClassifiedFor = map[string]string{
 	// v0.263.1, so Parts and WorkerParts are those of v0.263.1.
 	"v0.263.2": "h1:gFO3EOfM4gulRFe/FDh/Xs9d6Q1qQOKGuLZ+TUDFg54=",
 	// v0.263.3 changes only tests and their internal helper. Parts and WorkerParts stay as in v0.263.2.
-	"v0.263.3": "h1:qg/JGESKCcbS0Pcc6atJY7vtHW1z7snr9F+DvGaMzEY=",
+	"v0.263.3": "h1:qPQMOrq8T8k0zpeni6BZYGmfNL4EBuTICHSnvSAjB7E=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
