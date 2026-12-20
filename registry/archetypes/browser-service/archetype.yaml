@@ -1,14 +1,14 @@
 kind: archetype
 name: browser-service
 language: go
-version: 1.355.0
+version: 1.356.0
 # The runtime library that every service of this archetype imports (ST-SUP-INV10). It is the module in
 # registry/runtime, released with the common registry by the tag registry/runtime/<version>; sum is the go.sum hash
 # of that folder at the version. A new runtime version moves it in a new archetype version.
 runtime:
   module: github.com/910-software-solutions/stego/registry/runtime
-  version: v0.263.2
-  sum: h1:gFO3EOfM4gulRFe/FDh/Xs9d6Q1qQOKGuLZ+TUDFg54=
+  version: v0.263.3
+  sum: h1:qPQMOrq8T8k0zpeni6BZYGmfNL4EBuTICHSnvSAjB7E=
 # The official Go SDK that every service of this archetype builds with (ST-SUP-INV08): its release and the inventory
 # of its contents, the SHA-256 digest of its ordered file list with the file count and the byte count. stego build
 # refuses any other SDK (ST-BLD-INV05). A new Go release moves it in a new archetype version.

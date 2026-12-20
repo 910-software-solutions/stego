@@ -231,6 +231,20 @@ func (f *tickerFixture) park(ctx context.Context) error {
 	return ctx.Err()
 }
 
+// waitParked waits for the first tenant to finish its write and wait for
+// cancellation. The fill reports its start before it writes to PostgreSQL.
+func (f *tickerFixture) waitParked() {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for f.parked == 0 {
+		if f.atRest() {
+			f.t.Fatal("the tick ended before the tenant could wait for its deadline")
+		}
+		f.changed.Wait()
+	}
+}
+
 // stepped takes a step of the scheduler, on the goroutine of the ticker.
 func (f *tickerFixture) stepped(s tickStep, due time.Time) {
 	f.mu.Lock()
@@ -508,8 +522,11 @@ func TestTicker(t *testing.T) {
 	t.Run("ST-SUP-RC35-OC07-T02 A slow tenant ends at its own deadline and the next tenant gets its own", func(t *testing.T) {
 		e.exec(`UPDATE orders SET status = 'new'`)
 		clock := newFakeClock(aligned(time.Minute))
+		timers := clock.view()
+		tenants := []tenant.Tenant{mustTenant(t, "t1"), mustTenant(t, "t2")}
+		list := func(context.Context) ([]tenant.Tenant, error) { return tenants, nil }
 		var f *tickerFixture
-		f = startTicker(t, e, clock, time.Minute, nil, []string{"t1", "t2"}, func(ctx context.Context, tenantID string, h *Handle[testProbe]) error {
+		f = startTickerOn(t, e, clock, timers, time.Minute, nil, list, func(ctx context.Context, tenantID string, h *Handle[testProbe]) error {
 			if err := write(ctx, h, "slow-"+tenantID); err != nil {
 				return err
 			}
@@ -519,15 +536,27 @@ func TestTicker(t *testing.T) {
 			return nil
 		})
 		f.waitArms(1)
+		// aligned starts one second after the minute.
+		timers.asked(t, "the first tick", 59*time.Second)
 		clock.advance(time.Minute)
 		if r := f.next(); r.tenant != "t1" {
 			t.Fatalf("the tick started with %s", r.tenant)
 		}
-		f.waitArms(2)
+		f.waitParked()
+		// The scheduler and the tenant arm their timers on separate
+		// goroutines. Both must be ready before we move the clock.
+		waits := []time.Duration{<-timers.asks, <-timers.asks}
+		slices.Sort(waits)
+		if waits[0] != 30*time.Second || waits[1] != 59*time.Second {
+			t.Fatalf("the tenant and scheduler timers are %v, want 30s and 59s", waits)
+		}
 		clock.advance(31 * time.Second)
 		if second := f.next(); second.tenant != "t2" {
 			t.Fatalf("the second run was %s", second.tenant)
 		}
+		// The next tick is now 28 seconds away. It limits the second
+		// tenant even though the first tenant used its full 30 seconds.
+		timers.asked(t, "the second tenant", 28*time.Second)
 		f.waitTickDone()
 		if failed := f.failedRuns(1); len(failed) != 1 || failed[0] != probe.WorkerRolledBack {
 			t.Fatalf("the failed runs are %v", failed)

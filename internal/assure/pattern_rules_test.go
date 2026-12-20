@@ -184,6 +184,57 @@ func (p goCodeProof) servesAnEssentialRecord(t *testing.T) {
 	}
 }
 
+// Each domain checks a different set of files against the same code faults.
+// Read the specification and the tree at one commit. Share only the results
+// of a complete scan. Check each domain and its base commit separately.
+var codeScan struct {
+	sync.Mutex
+	root, commit string
+	records      []TechnicalRecord
+	all, known   []CodeFault
+}
+
+func scanCodeAtHead(t *testing.T, root string) ([]TechnicalRecord, []CodeFault, []CodeFault) {
+	t.Helper()
+	commit := strings.TrimSpace(gitIn(t, root, "rev-parse", "--verify", "HEAD^{commit}"))
+	codeScan.Lock()
+	defer codeScan.Unlock()
+	if codeScan.root == root && codeScan.commit == commit {
+		return codeScan.records, codeScan.all, codeScan.known
+	}
+	spec, err := ReadCommittedSpec(root, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := ReadCommittedTree(root, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The files that the domain's fills name, with their helper files, and their packages.
+	all, err := CodeFaults(spec, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list TechnicalRecord
+	for _, record := range spec.Technical {
+		if record.ID == knownCodeFaultsRecord {
+			list = record
+		}
+	}
+	data, held := tree.File(list.File)
+	if !held {
+		t.Fatalf("the spec at HEAD has no list of known faults %s", knownCodeFaultsRecord)
+	}
+	known, err := readKnownCodeFaults(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	codeScan.root, codeScan.commit = root, commit
+	codeScan.records, codeScan.all, codeScan.known = spec.Technical, all, known
+	return spec.Technical, all, known
+}
+
 // meetsTheCodeStandard proves ST-PAT-GO-CODE-R03 in the domain, against the list of known faults and its ratchet.
 func (p goCodeProof) meetsTheCodeStandard(t *testing.T) {
 	domain, records := p.domain, p.records
@@ -192,17 +243,9 @@ func (p goCodeProof) meetsTheCodeStandard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		spec, err := ReadCommittedSpec(root, "HEAD")
-		if err != nil {
-			t.Fatal(err)
-		}
-		tree, err := ReadCommittedTree(root, "HEAD")
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The files that the domain's fills name, with their helper files, and their packages.
+		technical, all, known := scanCodeAtHead(t, root)
 		files := map[string]bool{}
-		for _, record := range spec.Technical {
+		for _, record := range technical {
 			if _, filled := records[record.ID]; filled {
 				files[record.File] = true
 				for _, helper := range record.Helpers {
@@ -226,24 +269,6 @@ func (p goCodeProof) meetsTheCodeStandard(t *testing.T) {
 				}
 			}
 			return false
-		}
-		all, err := CodeFaults(spec, tree)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var list TechnicalRecord
-		for _, record := range spec.Technical {
-			if record.ID == knownCodeFaultsRecord {
-				list = record
-			}
-		}
-		data, held := tree.File(list.File)
-		if !held {
-			t.Fatalf("the spec at HEAD has no list of known faults %s", knownCodeFaultsRecord)
-		}
-		known, err := readKnownCodeFaults(data)
-		if err != nil {
-			t.Fatal(err)
 		}
 		var got, listed []CodeFault
 		for _, fault := range all {

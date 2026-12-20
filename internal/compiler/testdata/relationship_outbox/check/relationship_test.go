@@ -71,12 +71,25 @@ func writeFile(t *testing.T, name string, data []byte) string {
 	return file
 }
 
-// freePort gives a free loopback TCP port.
-func freePort(t *testing.T) string {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	must(t, err)
-	defer listener.Close()
-	return fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)
+// serviceURL reads the HTTP port that this service bound. A port that the test
+// opens and closes can pass to a worker in another test before the service starts.
+func serviceURL(t *testing.T, log string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(log, "\n") {
+		var event struct {
+			Name       string `json:"event.name"`
+			Attributes struct {
+				Server  string `json:"stego.server"`
+				Address string `json:"stego.address"`
+			} `json:"attributes"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Name == "service.listening" && event.Attributes.Server == "http" {
+			_, port, err := net.SplitHostPort(event.Attributes.Address)
+			must(t, err)
+			return "http://127.0.0.1:" + port
+		}
+	}
+	return ""
 }
 
 // serverTLS writes a server certificate for localhost, signed by a new CA, into the data folder of the server with
@@ -502,13 +515,11 @@ func start(t *testing.T) *service {
 	s.key = authntest.NewKey(t, "k1")
 	cursor := make([]byte, 32)
 	_, _ = rand.Read(cursor)
-	port := freePort(t)
-	s.base = "http://127.0.0.1:" + port
 	log := &strings.Builder{}
 	var logMu sync.Mutex
 	writer := writerFunc(func(p []byte) (int, error) { logMu.Lock(); defer logMu.Unlock(); return log.Write(p) })
 	process := exec.Command(binary)
-	process.Env = append(append(os.Environ(), common...), "PORT="+port, "DATABASE_URL="+as(stegoruntime.RuntimeRole),
+	process.Env = append(append(os.Environ(), common...), "PORT=0", "STEGO_LOG_LEVEL=info", "DATABASE_URL="+as(stegoruntime.RuntimeRole),
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_KEYS_FILE="+writeFile(t, "keys.json", authntest.Document(s.key.JWK())),
 		"STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0")
@@ -531,11 +542,15 @@ func start(t *testing.T) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
+		logMu.Lock()
+		lines := log.String()
+		logMu.Unlock()
+		if s.base = serviceURL(t, lines); s.base != "" {
+			if response, err := http.Get(s.base + "/livez"); err == nil {
+				response.Body.Close()
+				if response.StatusCode == http.StatusOK {
+					break
+				}
 			}
 		}
 		select {

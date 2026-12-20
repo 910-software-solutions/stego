@@ -89,13 +89,13 @@ func TestRelationshipOutbox(t *testing.T) {
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
 	binary := filepath.Join(p.dir, "bin", "service")
-	p.goCommand("build", "-o", binary, "./out")
+	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	output, runErr := runTLSCheck(t, p.dir, "./out/relationshipcheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_RELATIONSHIP_BINARY="+binary),
 		"-test.count=1", "-test.timeout=300s", "-test.v", "-test.run", "^TestRelationshipOutbox$")
 	// passed fails the subtest when the check of the same name did not run and pass in the generated module.
 	passed := func(t *testing.T) {
 		name := strings.TrimPrefix(t.Name(), "TestRelationshipOutbox/")
-		if !strings.Contains(string(output), "--- PASS: TestRelationshipOutbox/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestRelationshipOutbox/"+name+" ") {
 			t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(name, "_", 2)[0], runErr, output)
 		}
 	}

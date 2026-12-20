@@ -392,7 +392,7 @@ func TestBaseCarriesNoAllocation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/widget\ngo 1.26.12\n"+localtest.RuntimeRequirement(t)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "build", "-mod=readonly", "-o", filepath.Join(dir, "render"), "./out/deploy/render")
+	build := exec.Command("go", "build", "-mod=readonly", "-ldflags=-w", "-o", filepath.Join(dir, "render"), "./out/deploy/render")
 	build.Dir = dir
 	build.Env = localtest.GoEnv()
 	if output, err := build.CombinedOutput(); err != nil {

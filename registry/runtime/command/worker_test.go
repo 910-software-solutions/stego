@@ -1219,12 +1219,15 @@ func TestConsumers(t *testing.T) {
 			if r.state != "pending" || r.code != WorkerTupleMissingCode {
 				t.Fatalf("after attempt %d the message is %s with %q, want pending with %q", i, r.state, r.code, WorkerTupleMissingCode)
 			}
-			clock.add(10 * time.Minute)
+			if i < tries {
+				clock.add(10 * time.Minute)
+			}
 		}
 		if runs.Load() != 0 {
 			t.Fatalf("the fill ran %d times with the tuple missing, want 0", runs.Load())
 		}
-		if got := e.consumed.causeList(from); len(got) < tries || got[0] != "undecided/worker_tuple_missing" {
+		got := e.consumed.causeList(from)
+		if len(got) != tries || slices.ContainsFunc(got, func(cause string) bool { return cause != "undecided/worker_tuple_missing" }) {
 			t.Fatalf("worker.run.failed sent %v, want undecided/worker_tuple_missing for each attempt", got)
 		}
 		filter := tuples.last()
@@ -1232,12 +1235,13 @@ func TestConsumers(t *testing.T) {
 			filter.SubjectType != "service_account" || filter.SubjectID != "apply-partner-replies" {
 			t.Fatalf("the read names %+v, want the tuple of the worker apply-partner-replies on its tenant", filter)
 		}
-		// The controller writes the tuple: the next attempt runs the fill once, and the message is done.
-		tuples.held.Store(true)
+		// Keep the message pending until the new fill and the tuple are both ready.
+		// A retry while the old fill is installed would count an extra run.
 		cases.Store("tuple", func(ctx context.Context, _ map[string]string, h *Handle[testProbe]) error {
 			runs.Add(1)
 			return nil
 		})
+		tuples.held.Store(true)
 		clock.add(10 * time.Minute)
 		e.waitState(t, m, "done")
 		if runs.Load() != 1 {

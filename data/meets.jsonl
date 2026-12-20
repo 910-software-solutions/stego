@@ -14,6 +14,9 @@
 {"source_id":"ST-ASR-TOOL01","target_id":"ST-STD-LOCAL-R02"}
 {"source_id":"ST-ASR-TOOL02","target_id":"ST-STD-TRUST-R06"}
 {"source_id":"ST-ASR-TOOL05","target_id":"ST-STD-DOCS-R01"}
+{"source_id":"ST-ASR-TOOL28","target_id":"ST-STD-LOCAL-R02"}
+{"source_id":"ST-ASR-TOOL29","target_id":"ST-STD-CODE-R07"}
+{"source_id":"ST-ASR-TOOL29","target_id":"ST-STD-LOCAL-R02"}
 {"source_id":"ST-BLD-CMD06-H","target_id":"ST-STD-TRUST-R03"}
 {"source_id":"ST-BLD-CMD06-H","target_id":"ST-STD-TRUST-R04"}
 {"source_id":"ST-BLD-EV06-ET","target_id":"ST-STD-TRUST-R06"}
@@ -98,4 +101,6 @@
 {"source_id":"ST-SUP-TOOL16","target_id":"ST-STD-LOCAL-R04"}
 {"source_id":"ST-SUP-TOOL16","target_id":"ST-STD-LOCAL-R05"}
 {"source_id":"ST-SUP-TOOL17","target_id":"ST-STD-RUNTIME-R03"}
+{"source_id":"ST-SUP-TOOL20","target_id":"ST-STD-LOCAL-R01"}
+{"source_id":"ST-SUP-TOOL21","target_id":"ST-STD-LOCAL-R03"}
 {"source_id":"ST-VO61-VT","target_id":"ST-STD-TXN-R12"}

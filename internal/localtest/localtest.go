@@ -1,5 +1,5 @@
 // Package localtest gives the tests of one test binary of the root module the local services and the module cache
-// that ST-STD-LOCAL asks for. It is test support: only test files import it, and no generated code does.
+// that ST-STD-LOCAL asks for. It is test support: only tests and their tools import it, and no generated code does.
 //
 // A package's TestMain calls Main. A test then calls PostgresDSN for the superuser URL of a local PostgreSQL server,
 // and GoEnv for the environment of a go command in a generated module.
@@ -44,6 +44,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1345,15 +1347,43 @@ func RequireModules(t testing.TB) {
 	}
 }
 
-// CompileTests builds the test binaries of the packages of the module in dir, with env and the build flags that the
-// timed run of those tests gives (such as -race and -mod=readonly), before the time limit of that run starts. The run
-// then takes the binaries from the build cache, so its limit covers the tests alone and not a compile under load. It
-// runs no test (-run ^$) and has no time limit of its own: the go test that runs the calling test bounds it. It gives
-// the time the compile took, and fails the test with the output of go on a failure.
+// GeneratedChecks vets a generated module and builds its test package once.
+// Each call of the returned function starts a new process in the package folder.
+// The caller checks the exit status and the pass line of its own test record.
+func GeneratedChecks(t testing.TB, dir, pkg, timeout string, services []string) func(string) ([]byte, error) {
+	t.Helper()
+	tool := os.Getenv("STEGO_TEST_PINNED_GO")
+	if tool == "" {
+		tool = filepath.Join(runtime.GOROOT(), "bin", "go")
+	}
+	env := GoEnv(append([]string{"GOFLAGS=-mod=mod"}, services...)...)
+	binary := filepath.Join(t.TempDir(), filepath.Base(pkg)+".test")
+	for _, args := range [][]string{
+		{"vet", "-trimpath", "./..."},
+		{"test", "-trimpath", "-c", "-ldflags=-w", "-o", binary, "./" + pkg},
+	} {
+		cmd := exec.Command(tool, args...)
+		cmd.Dir, cmd.Env = dir, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+	return func(pattern string) ([]byte, error) {
+		cmd := exec.Command(binary, "-test.count=1", "-test.timeout="+timeout, "-test.v", "-test.run", pattern)
+		cmd.Dir, cmd.Env = filepath.Join(dir, pkg), env
+		return cmd.CombinedOutput()
+	}
+}
+
+// CompileTests compiles the packages of the module in dir, with their
+// test files and the build flags of the timed run. The Go build cache
+// holds the compiled packages. Let the timed go test do the link once,
+// as it must make a new binary for the run. The caller limits the
+// compile. Return the time it took and show the Go output on a failure.
 func CompileTests(t testing.TB, dir string, env []string, buildFlags ...string) time.Duration {
 	t.Helper()
 	started := time.Now()
-	cmd := exec.Command("go", append(append([]string{"test", "-count=1", "-run=^$"}, buildFlags...), "./...")...)
+	cmd := exec.Command("go", append(append([]string{"list", "-export", "-test"}, buildFlags...), "./...")...)
 	cmd.Dir = dir
 	cmd.Env = env
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -1366,6 +1396,77 @@ func CompileTests(t testing.TB, dir string, env []string, buildFlags ...string) 
 func ModulesFolder() string {
 	_, source, _, _ := runtime.Caller(0)
 	return filepath.Join(filepath.Dir(source), "testdata", "modules")
+}
+
+// The generator tests need the same list of packages of the two test
+// modules. Include the selection of module paths in their test binaries.
+// No value from the environment or from the module cache sets this list.
+// Every binary still runs go mod tidy -diff, reads the graph, asks the Go
+// tool to check each module, and checks all the extracted folders.
+var generatorSelection string // Set by the linker for this group only.
+
+type moduleSelection struct {
+	Inputs string
+	Paths  []string
+}
+
+var selectedModules map[string]moduleSelection
+
+// GeneratorModules runs the fill before the group starts. It returns only
+// the paths of the modules whose packages need archives, with a digest of
+// their inputs. It supplies no files, test results or module checksums.
+func GeneratorModules() (string, error) {
+	modulesOnce.Do(func() {
+		selectedModules = make(map[string]moduleSelection)
+		downloadModules()
+	})
+	if modulesWhy != "" {
+		return "", errors.New(modulesWhy)
+	}
+	if len(selectedModules) != 2 {
+		return "", errors.New("missing generator module selection")
+	}
+	data, err := json.Marshal(selectedModules)
+	return base64.RawURLEncoding.EncodeToString(data), err
+}
+
+// The test modules import a local copy of the runtime. Changes to that
+// copy, the test module or the module graph require a new selection.
+func selectionInputs(root, folder string, list, graph []byte) (string, error) {
+	h := sha256.New()
+	fmt.Fprintln(h, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	for _, dir := range []string{folder, filepath.Join(root, "registry", "runtime")} {
+		sum, err := dirhash.HashDir(dir, "", dirhash.Hash1)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintln(h, sum)
+	}
+	fmt.Fprintf(h, "%x\n%x\n", sha256.Sum256(list), sha256.Sum256(graph))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func selectedArchives(encoded, name, inputs string) (map[string]bool, error) {
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	var selections map[string]moduleSelection
+	if err := json.Unmarshal(data, &selections); err != nil {
+		return nil, err
+	}
+	entry := selections[name]
+	if entry.Inputs != inputs || len(entry.Paths) == 0 {
+		return nil, fmt.Errorf("missing or stale generator module selection for %s", name)
+	}
+	zip := make(map[string]bool)
+	for _, path := range entry.Paths {
+		if path == "" || zip[path] {
+			return nil, fmt.Errorf("empty or repeated module path for %s", name)
+		}
+		zip[path] = true
+	}
+	return zip, nil
 }
 
 // downloadModules downloads each module that testdata/modules needs, with the go command of the test binary and the
@@ -1432,6 +1533,9 @@ func downloadModules() {
 		fail(root, err, out)
 		return
 	} else if versions := strings.Fields(string(out)); len(versions) > 0 {
+		// The list has one line per package. Download each module version once.
+		slices.Sort(versions)
+		versions = slices.Compact(versions)
 		output, stderr, err, _ := retryTransport(ctx, func() ([]byte, []byte, error) {
 			download := exec.CommandContext(ctx, goTool, append([]string{"mod", "download", "-json"}, versions...)...)
 			download.Dir, download.Env = root, list.Env
@@ -1546,22 +1650,43 @@ func downloadModules() {
 		// genproto for google.golang.org/genproto/googleapis/rpc/status, gets its zip too: in workspace mode
 		// (localtest.RuntimeWorkspace) the go command reads it to check that the import is not ambiguous, also when
 		// no go.sum holds its hash.
-		built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}} {{$.ImportPath}}{{end}}", "all")
-		if !ok {
-			return
-		}
-		zip := map[string]bool{}
-		for _, line := range strings.Split(string(built), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) != 2 {
-				continue
+		name := filepath.Base(folder)
+		var inputs string
+		if generatorSelection != "" || selectedModules != nil {
+			inputs, err = selectionInputs(root, folder, list, graph)
+			if err != nil {
+				fail(folder, err, nil)
+				return
 			}
-			zip[fields[0]] = true
-			for prefix := fields[1]; strings.Contains(prefix, "/"); {
-				prefix = prefix[:strings.LastIndex(prefix, "/")]
-				if paths[prefix] {
-					zip[prefix] = true
+		}
+		var zip map[string]bool
+		if generatorSelection != "" {
+			zip, err = selectedArchives(generatorSelection, name, inputs)
+			if err != nil {
+				fail(folder, err, nil)
+				return
+			}
+		} else {
+			built, ok := output("list", modFile, "-e", "-deps", "-test", "-f", "{{with .Module}}{{.Path}} {{$.ImportPath}}{{end}}", "all")
+			if !ok {
+				return
+			}
+			zip = map[string]bool{}
+			for _, line := range strings.Split(string(built), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) != 2 {
+					continue
 				}
+				zip[fields[0]] = true
+				for prefix := fields[1]; strings.Contains(prefix, "/"); {
+					prefix = prefix[:strings.LastIndex(prefix, "/")]
+					if paths[prefix] {
+						zip[prefix] = true
+					}
+				}
+			}
+			if selectedModules != nil {
+				selectedModules[name] = moduleSelection{Inputs: inputs, Paths: slices.Sorted(maps.Keys(zip))}
 			}
 		}
 		for round := 0; round < 2 && len(next) > 0; round++ {
@@ -1671,6 +1796,8 @@ const verifiedFile = "verified-dirs.json"
 // each entry. A file that is added, removed or written changes it.
 func dirStamp(dir string) (string, error) {
 	h := sha256.New()
+	// Keep the stamp format. Reuse the buffer for each file of the module.
+	line := make([]byte, 0, 256)
 	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -1685,10 +1812,44 @@ func dirStamp(dir string) (string, error) {
 		if !entry.IsDir() && !info.Mode().IsRegular() {
 			return fmt.Errorf("%s holds %s, which is not a regular file or a folder", dir, rel)
 		}
-		fmt.Fprintf(h, "%q %d %o %d\n", rel, info.Size(), info.Mode(), info.ModTime().UnixNano())
+		line = strconv.AppendQuote(line[:0], rel)
+		line = strconv.AppendInt(append(line, ' '), info.Size(), 10)
+		line = strconv.AppendUint(append(line, ' '), uint64(info.Mode()), 8)
+		line = strconv.AppendInt(append(line, ' '), info.ModTime().UnixNano(), 10)
+		h.Write(append(line, '\n'))
 		return nil
 	})
 	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// firstHash lets one process make the first set of directory stamps.
+// Other processes can then check the stamps against their own list
+// and hashes. The lock only saves work. If a lock is unavailable or
+// the first writer takes too long, each process hashes as usual.
+func firstHash(stamps string) *os.File {
+	if _, err := os.Stat(stamps); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	folder, err := os.Open(filepath.Dir(stamps))
+	if err != nil {
+		return nil
+	}
+	until := time.Now().Add(10 * time.Second)
+	for {
+		err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return folder
+		}
+		if err != syscall.EWOULDBLOCK || time.Now().After(until) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		if _, err := os.Stat(stamps); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	folder.Close()
+	return nil
 }
 
 // verifyDirs hashes each extracted module folder of dirs, as go mod verify does, and fails with each module whose
@@ -1709,6 +1870,9 @@ func verifyDirs(dirs []fillDir, stampsFile string) error {
 		todo = append(todo, d)
 	}
 	type record struct{ Sum, Stamp string }
+	if lock := firstHash(stampsFile); lock != nil {
+		defer lock.Close()
+	}
 	known := map[string]record{}
 	if data, err := os.ReadFile(stampsFile); err == nil {
 		_ = json.Unmarshal(data, &known)

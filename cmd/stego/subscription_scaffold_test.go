@@ -133,7 +133,7 @@ func TestRPCSubscriptionScaffold(t *testing.T) {
 			strings.Contains(string(requirements), "STEGO_KAFKA_CONSUMER_TOPIC") {
 			t.Errorf("the reference or the platform requirements do not list the settings of each subscription by its name alone")
 		}
-		build := exec.Command("go", "build", "-mod=readonly", "-o", filepath.Join(t.TempDir(), "service"), "./out")
+		build := exec.Command("go", "build", "-trimpath", "-mod=readonly", "-o", filepath.Join(t.TempDir(), "service"), "./out")
 		build.Dir = project
 		build.Env = localtest.GoEnv()
 		if output, err := build.CombinedOutput(); err != nil {

@@ -352,7 +352,7 @@ func (e *evolution) buildWith(goBin, tag, root string) error {
 	for _, args := range [][]string{
 		{"mod", "edit", "-replace", "github.com/910-software-solutions/stego/registry/runtime=" + filepath.Join(root, "registry", "runtime")},
 		{"mod", "tidy"},
-		{"build", "-o", filepath.Join(e.bin, tag), "./out"},
+		{"build", "-trimpath", "-ldflags=-w", "-o", filepath.Join(e.bin, tag), "./out"},
 	} {
 		cmd := exec.Command(goBin, args...)
 		cmd.Dir, cmd.Env = dir, evolutionEnv(e)
@@ -462,7 +462,7 @@ func TestSchemaEvolution(t *testing.T) {
 		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-30*time.Second))
 	}
 	defer cancel()
-	args := []string{"test", "-count=1", "-timeout=" + timeout.Round(time.Second).String(), "-json", "-parallel=8"}
+	args := []string{"test", "-trimpath", "-count=1", "-timeout=" + timeout.Round(time.Second).String(), "-json", "-parallel=8"}
 	if only := os.Getenv("STEGO_TD04_CHECK_RUN"); only != "" {
 		args = append(args, "-run", only)
 	}
@@ -487,7 +487,7 @@ func TestSchemaEvolution(t *testing.T) {
 	t.Logf("the tests of the check, longest first:\n%s", report.table())
 	result := func(t *testing.T, id string) {
 		t.Helper()
-		if !report.passed(id) {
+		if runErr != nil || !report.passed(id) {
 			t.Fatalf("the check %s did not run and pass (go test: %v):\n%s", id, runErr, report.text.String())
 		}
 	}

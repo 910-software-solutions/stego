@@ -194,7 +194,8 @@ type waitClock struct {
 	asked     int
 	unbounded chan struct{}
 	// polls receives one value each time a bounded wait asks for its poll timer: its read ended and it waits.
-	polls chan struct{}
+	polls chan time.Duration
+	tick  chan time.Time // nil unless a test asks for another database read
 }
 
 // waitBound is one wait bound that the clock gave.
@@ -205,7 +206,7 @@ type waitBound struct {
 }
 
 func newWaitClock(t *testing.T) *waitClock {
-	c := &waitClock{t: t, bounds: make(chan *waitBound, 64), unbounded: make(chan struct{}, 64), polls: make(chan struct{}, 1024)}
+	c := &waitClock{t: t, bounds: make(chan *waitBound, 64), unbounded: make(chan struct{}, 64), polls: make(chan time.Duration, 1024)}
 	t.Cleanup(func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -227,15 +228,15 @@ func (c *waitClock) WithTimeout(parent context.Context, d time.Duration) (contex
 	return ctx, end
 }
 
-func (c *waitClock) After(time.Duration) <-chan time.Time {
+func (c *waitClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.asked == 0 {
 		c.unbounded <- struct{}{}
 		return nil
 	}
-	c.polls <- struct{}{}
-	return nil
+	c.polls <- d
+	return c.tick
 }
 
 // advance moves the clock and ends each bound whose end it reached.
@@ -569,30 +570,57 @@ func TestRevocationWait(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP06-LC24-T02 A waiting call holds no pooled connection", func(t *testing.T) {
-		// The cap of 2 s keeps every wait open while the test samples the pool, from 0.2 s to 0.7 s.
-		r := newRevocationEnv(t, 2*time.Second, 10)
-		location := r.create("u-7@t1", "k-lc24-2", "o5", nil).Response.Header.Get(authz.RevocationLocationHeader)
-		var wg sync.WaitGroup
-		for range 5 {
-			wg.Add(1)
-			go func() { defer wg.Done(); r.status("u-7@t1", location, "wait=5") }()
-		}
-		time.Sleep(200 * time.Millisecond)
-		// Between two reads a wait holds no connection. The five waits poll at the same times, so a sample can see
-		// their five short reads at once; but a wait that held its connection would keep one in use at every
-		// sample. So the pool must have no connection in use at some samples.
-		idle, busy := 0, 0
-		for range 50 {
-			if n := r.pool.Stats().InUse; n == 0 {
-				idle++
-			} else {
-				busy = max(busy, n)
+		// The five callers share one poll. Observe the real pool after
+		// each read finishes and before the next one starts. Exercise
+		// both the specified cap and the longer wait.
+		for _, limit := range []time.Duration{600 * time.Millisecond, 2 * time.Second} {
+			clock := newWaitClock(t)
+			clock.tick = make(chan time.Time, 1)
+			r := newRevocationEnvClock(t, limit, 10, 0, clock)
+			location := r.create("u-7@t1", "k-lc24-2", "o5", nil).Response.Header.Get(authz.RevocationLocationHeader)
+			var calls [5]<-chan statusAnswer
+			for i := range calls {
+				calls[i] = r.statusAsync("u-7@t1", location, "wait=5")
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		wg.Wait()
-		if idle == 0 {
-			t.Fatalf("five waits kept a pooled connection in use at each of 50 samples (up to %d), want none between two reads", busy)
+			for _, call := range calls {
+				if b := clock.waitBound(t, call); b.d != limit {
+					t.Fatalf("wait bound %s, want %s", b.d, limit)
+				}
+			}
+			// Advance the clock in 10 ms steps. At each poll wait for
+			// the database read before making any more observations.
+			var next time.Duration
+			for elapsed := time.Duration(0); elapsed < limit; elapsed += 10 * time.Millisecond {
+				if elapsed >= next {
+					if elapsed > 0 {
+						clock.tick <- time.Time{}
+					}
+					select {
+					case delay := <-clock.polls:
+						if delay <= 0 {
+							t.Fatal("no interval between reads")
+						}
+						next = elapsed + delay
+					case answer := <-calls[0]:
+						t.Fatalf("status read returned before the next poll: %+v", answer)
+					case <-time.After(30 * time.Second):
+						t.Fatal("the database read did not finish")
+					}
+				}
+				for _, call := range calls {
+					pending(t, call, "between two reads")
+				}
+				if n := r.pool.Stats().InUse; n != 0 {
+					t.Fatalf("five waits held %d connections between reads at %s, want none", n, elapsed)
+				}
+				clock.advance(10 * time.Millisecond)
+			}
+			for _, call := range calls {
+				a := <-call
+				if a.state != "pending" || a.applied != fmt.Sprintf("wait=%d", int(limit/time.Second)) {
+					t.Fatalf("status after %s: %+v, want pending with the applied bound", limit, a)
+				}
+			}
 		}
 	})
 }

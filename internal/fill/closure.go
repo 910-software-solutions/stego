@@ -415,6 +415,15 @@ func GoTestSetup(check compiler.FillCheck) ([]string, []string, func(), error) {
 		return nil, nil, nil, err
 	}
 	var flags []string
+	// With the test module sources, use the same paths as the build
+	// of the generated service. Reuse compiler output from an identical
+	// package. Always execute the fill tests. A user build of STEGO
+	// cannot select the test module sources and keeps its usual flags.
+	testModuleProxy.Lock()
+	if testModuleProxy.url != "" {
+		flags = append(flags, "-trimpath", "-count=1")
+	}
+	testModuleProxy.Unlock()
 	if overlay != "" {
 		flags = append(flags, "-overlay="+overlay)
 	}

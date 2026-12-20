@@ -29,11 +29,11 @@ const (
 	rolesOverlap      = "ST-STD-LOCAL-R01-T05 A check of a service of the same name waits for the roles while another check holds them, and then carries on"
 )
 
-// checkPassed fails the test unless output, the text of the go test -v run of the check, holds the pass line of the
-// subtest id of the test named test.
+// checkPassed requires a successful go test process and the pass line for id.
+// A cleanup can fail after a subtest prints its pass line.
 func checkPassed(t *testing.T, output string, runErr error, test, id string) {
 	t.Helper()
-	if !strings.Contains(output, "--- PASS: "+test+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
+	if runErr != nil || !strings.Contains(output, "--- PASS: "+test+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
 		t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 	}
 }
@@ -139,7 +139,7 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 	path := "PATH=" + filepath.Dir(goBinary) + string(os.PathListSeparator) + os.Getenv("PATH")
 	workspace := localtest.RuntimeWorkspace(t, project)
 	binary := filepath.Join(project, "bin", "service")
-	build := exec.Command(goBinary, "build", "-o", binary, "./out")
+	build := exec.Command(goBinary, "build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	build.Dir, build.Env = project, localtest.GoEnv(path, workspace)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build of the generated service: %v\n%s", err, output)
@@ -158,7 +158,7 @@ func runServiceCheck(t *testing.T, project, test string, files ...string) (strin
 			t.Fatalf("the outer go test has %s left before its deadline, too little for the check %s of the generated service: its package runs more tests than its -timeout holds", time.Until(deadline).Round(time.Second), test)
 		}
 	}
-	check := exec.Command(goBinary, "test", "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
+	check := exec.Command(goBinary, "test", "-trimpath", "-count=1", "-timeout="+timeout.String(), "-v", "-run", "^"+test+"$", "./out/servicecheck")
 	check.Dir = project
 	check.Env = localtest.GoEnv(path, workspace, postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_SERVICE_BINARY="+binary)
 	check.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -477,7 +477,7 @@ func TestAddServiceRuleFlow(t *testing.T) {
 				t.Fatalf("fill create did not write %s: %v", file, err)
 			}
 		}
-		vet := exec.Command(pinnedGo(t), "vet", "./fills/admin-policy/...")
+		vet := exec.Command(pinnedGo(t), "vet", "-trimpath", "./fills/admin-policy/...")
 		vet.Dir = p.dir
 		vet.Env = keyEnv(p.keys, p.keys.homes["no-key"])
 		if out, err := vet.CombinedOutput(); err != nil {
