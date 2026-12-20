@@ -325,6 +325,12 @@ class Workflow(unittest.TestCase):
             for check_id in ["go-test-runtime-command", "go-test-runtime-authz", "go-test-runtime", "go-test-assure", "postgres-provisioning", "examples"]:
                 self.assertRegex("\n".join(c["run"] for c in settings["checks"] if c["id"] == check_id),
                                  r"go test (-C \S+ )?-race ", check_id)
+            command = next(c["run"] for c in settings["checks"] if c["id"] == "go-test-runtime-command")
+            parts = [line for line in command.splitlines() if "go test " in line]
+            self.assertEqual(len(parts), 2)
+            for part, flag in zip(parts, ("-skip", "-run")):
+                self.assertIn("go test -C registry/runtime -race -count=1 ", part)
+                self.assertIn(f"{flag} '^TestAttempts$' $packages", part)
             # The compiler's reproducibility proof and the vulnerability scan run in the nightly, not per change.
             ids = {str(c["id"]) for c in settings["checks"]}
             self.assertFalse(ids & {"compiler-builds", "vulnerabilities"})
@@ -879,6 +885,7 @@ class SplitChecks(unittest.TestCase):
                 ("go-test-assure", "internal/assure"),
                 ("go-test-assure", "cmd/assure"),
                 ("postgres-provisioning", "registry/runtime"),
+                ("go-test-runtime-command", "registry/runtime"),
                 ("go-test-runtime-command", "registry/runtime"),
                 ("go-test-runtime-authz", "registry/runtime"),
                 ("go-test-runtime", "registry/runtime"),
