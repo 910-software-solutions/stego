@@ -161,12 +161,12 @@ func TestJWTKeySources(t *testing.T) {
 		"STEGO_KEYS_SIGNING_KEY="+private),
 		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^TestKeys$")
 	t.Run(jwtKeysCheck, func(t *testing.T) {
-		if !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtKeysCheck, " ", "_")+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtKeysCheck, " ", "_")+" ") {
 			t.Fatalf("the check ST-SUP-RC11-OC32-T01 of the generated services did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
 	t.Run(jwtAlgorithmsCheck, func(t *testing.T) {
-		if !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtAlgorithmsCheck, " ", "_")+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestKeys/"+strings.ReplaceAll(jwtAlgorithmsCheck, " ", "_")+" ") {
 			t.Fatalf("the check ST-SUP-RC11-OC34-T02 of the generated services did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})

@@ -112,7 +112,7 @@ func TestRuntimeGRPC(t *testing.T) {
 	for _, id := range grpcCheckIDs {
 		t.Run(id, func(t *testing.T) {
 			name := strings.ReplaceAll(id, " ", "_")
-			if !strings.Contains(string(output), "--- PASS: TestGRPC/"+name+" ") {
+			if runErr != nil || !strings.Contains(string(output), "--- PASS: TestGRPC/"+name+" ") {
 				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 			}
 		})

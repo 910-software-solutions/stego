@@ -487,7 +487,7 @@ func TestSchemaEvolution(t *testing.T) {
 	t.Logf("the tests of the check, longest first:\n%s", report.table())
 	result := func(t *testing.T, id string) {
 		t.Helper()
-		if !report.passed(id) {
+		if runErr != nil || !report.passed(id) {
 			t.Fatalf("the check %s did not run and pass (go test: %v):\n%s", id, runErr, report.text.String())
 		}
 	}

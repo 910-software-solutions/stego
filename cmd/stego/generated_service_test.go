@@ -29,11 +29,11 @@ const (
 	rolesOverlap      = "ST-STD-LOCAL-R01-T05 A check of a service of the same name waits for the roles while another check holds them, and then carries on"
 )
 
-// checkPassed fails the test unless output, the text of the go test -v run of the check, holds the pass line of the
-// subtest id of the test named test.
+// checkPassed requires a successful go test process and the pass line for id.
+// A cleanup can fail after a subtest prints its pass line.
 func checkPassed(t *testing.T, output string, runErr error, test, id string) {
 	t.Helper()
-	if !strings.Contains(output, "--- PASS: "+test+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
+	if runErr != nil || !strings.Contains(output, "--- PASS: "+test+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
 		t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 	}
 }

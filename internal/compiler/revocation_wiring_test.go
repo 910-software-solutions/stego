@@ -182,7 +182,7 @@ func TestRevocationWiring(t *testing.T) {
 	// passed fails the subtest when the check of the same name did not run and pass in the generated module.
 	passed := func(t *testing.T) {
 		name := strings.TrimPrefix(t.Name(), "TestRevocationWiring/")
-		if !strings.Contains(string(output), "--- PASS: TestRevocationWiring/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestRevocationWiring/"+name+" ") {
 			t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(name, "_", 2)[0], runErr, output)
 		}
 	}

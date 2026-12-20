@@ -300,7 +300,7 @@ func (p *project) checkRuns(binary, provider, issuerPath, endpoint, key string, 
 	output, runErr := cmd.CombinedOutput()
 	for _, id := range ids {
 		t.Run(id, func(t *testing.T) {
-			if !strings.Contains(string(output), "--- PASS: TestOIDC/"+strings.ReplaceAll(id, " ", "_")+" ") {
+			if runErr != nil || !strings.Contains(string(output), "--- PASS: TestOIDC/"+strings.ReplaceAll(id, " ", "_")+" ") {
 				t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 			}
 		})

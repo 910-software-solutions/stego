@@ -940,7 +940,7 @@ func TestRuntimeWiring(t *testing.T) {
 	passed := func(t *testing.T, id string) {
 		t.Helper()
 		name := strings.ReplaceAll(id, " ", "_")
-		if !strings.Contains(string(output), "--- PASS: TestWiring/"+name+" ") {
+		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestWiring/"+name+" ") {
 			t.Fatalf("the check %s of the generated service did not run and pass (go test: %v):\n%s", strings.SplitN(id, " ", 2)[0], runErr, output)
 		}
 	}
