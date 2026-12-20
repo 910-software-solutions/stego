@@ -29,8 +29,8 @@ import yaml
 
 
 # This order starts the long checks first. The settings alone select the checks.
-FIRST = """go-test-compiler-wiring
-go-test-assure go-test-generators go-test-stego-qualification go-test-compiler
+FIRST = """go-test-runtime-command go-test-runtime go-test-runtime-authz go-test-stego-commands go-test-compiler-wiring
+go-test-assure go-test-generators go-test-stego-qualification go-test-service-generators go-test-compiler
 go-test-stego-scaffold python-tests
 go-test-stego-build go-test-stego-artifacts examples go-test-core
 go-test-assure-local postgres-provisioning vet build""".split()
@@ -120,36 +120,22 @@ def postgres_image(root):
 
 
 @contextlib.contextmanager
-def postgres(image, env, *, private_seconds=None):
+def postgres(image, env):
     # Each check has a new cluster. Provisioning changes server roles and PUBLIC access.
     password = secrets.token_hex(24)
-    # The private servers use the hub's pgvector 18.6 image. Keep the
-    # limits and settings of the hub's per-check PostgreSQL server.
-    options = ["--user=70:70", "--memory=2g", "--cpus=2"]
-    settings = []
-    if private_seconds is not None:
-        options = ["--user=postgres", "--memory=768m", "--cpus=1"]
-        settings = ["-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
-                    "-c", "password_encryption=scram-sha-256", "-c", "max_connections=200",
-                    "-c", "shared_buffers=128MB"]
     container = output(
-        "docker", "run", "--rm", "-d", *options, "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--pids-limit=1024", "--shm-size=256m",
+        "docker", "run", "--rm", "-d", "--user=70:70", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--memory=2g", "--cpus=2", "--pids-limit=1024", "--shm-size=256m",
         "--tmpfs", "/var/lib/postgresql:rw,size=1400m,mode=1777",
         "--tmpfs", "/var/run/postgresql:rw,size=8m,mode=1777", "-p", "127.0.0.1::5432",
         "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust",
-        "--entrypoint", "timeout", image, f"{private_seconds or 3600}s", "docker-entrypoint.sh", "postgres", *settings,
+        "--entrypoint", "timeout", image, "3600s", "docker-entrypoint.sh", "postgres",
         env=dict(env, POSTGRES_PASSWORD=password))
     try:
         port = output("docker", "port", container, "5432/tcp", env=env).split(":")[-1]
         for _ in range(60):
             if subprocess.run(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                               env=env, capture_output=True).returncode == 0:
-                if private_seconds is not None:
-                    for extension in ("vector", "pg_trgm", "btree_gist"):
-                        output("docker", "exec", container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-                               "-U", "postgres", "-d", "postgres", "-c", f"CREATE EXTENSION IF NOT EXISTS {extension}",
-                               env=env)
                 yield dict(env, DATABASE_URL=f"postgres://postgres:{password}@127.0.0.1:{port}/postgres?sslmode=disable")
                 return
             time.sleep(0.5)
@@ -167,21 +153,6 @@ def generator_tests(args):
         raise ValueError("missing or invalid generator module selection")
     name = "github.com/910-software-solutions/stego/internal/localtest.generatorSelection"
     return subprocess.run(args[:2] + ["-ldflags", f"-X {name}={selected}"] + args[2:]).returncode
-
-
-def private_server(args, *, runtime):
-    """Run a group of tests on a separate server."""
-    images = Path("ci/guest-images.txt").read_text().splitlines()
-    image, = [line for line in images if re.fullmatch(r"docker\.io/pgvector/pgvector@sha256:[a-f0-9]{64}", line)]
-    # Keep the runtime's environment separate from the compiler's.
-    settings = os.environ.copy()
-    if runtime:
-        for key in ("STEGO_DATABASE_ALLOW_INSECURE_LOOPBACK", "STEGO_REQUIRE_POSTGRES",
-                    "STEGO_REQUIRE_PINNED_GO", "STEGO_REQUIRE_NODE", "STEGO_REQUIRE_LATHE"):
-            settings.pop(key, None)
-    with postgres(image, settings, private_seconds=900 if runtime else 1500) as env:
-        env["STEGO_TEST_POSTGRES_DSN"] = env["DATABASE_URL"]
-        return subprocess.run(args, env=env).returncode
 
 
 def run_checks(root, folder, checks, env, workers, image):
@@ -279,6 +250,4 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["generator-tests"]:
         sys.exit(generator_tests(sys.argv[2:]))
-    if sys.argv[1:2] in (["runtime-server"], ["private-server"]):
-        sys.exit(private_server(sys.argv[2:], runtime=sys.argv[1] == "runtime-server"))
     sys.exit(main())
