@@ -414,6 +414,13 @@ class GoBatchResults(unittest.TestCase):
             self.assertEqual(nested.returncode, 0, nested.stderr)
             self.assertIn("Go subtests passed 1 skipped 1", nested.stdout)
             self.assertIn("Skipped Go subtest TestOne/optional [sample]", nested.stdout)
+            name = "TestOne/ST-FIX-UC01-R01-T01_ST-FIX-UC01-R01-T02"
+            records = check(start, run, dict(Action="run", Test=name),
+                            dict(Action="output", Test=name, Output="Passed Go subtest TestOne/ST-FIX-UC01-R01-T03 [sample]"),
+                            dict(Action="pass", Test=name), passed, end)
+            self.assertEqual(records.returncode, 0, records.stderr)
+            self.assertIn(f"Passed Go subtest {name} [sample]", records.stdout)
+            self.assertNotIn("ST-FIX-UC01-R01-T03", records.stdout)
             for bad in [(), (start, end), (start, run, output, end), (start, run, passed), (start, run, passed, passed, end),
                         (start, run, end, passed), (start, run, child, passed, end),
                         (start, run, child, done, done, passed, end), (start, run, child, passed, done, end),

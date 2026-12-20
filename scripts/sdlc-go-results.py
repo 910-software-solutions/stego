@@ -52,6 +52,9 @@ def report(stream, log):
             subtests[action] += 1
             if action == "skip":
                 print(f"Skipped Go subtest {name} [{package}]")
+            elif action == "pass" and "ST-" in name:
+                # Keep the original Go name. One subtest can prove several records.
+                print(f"Passed Go subtest {name} [{package}]")
             continue
         seconds = event.get("Elapsed", 0)
         if name:
