@@ -257,18 +257,12 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  - id: go-test-stego-commands
-    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego | python3 -I scripts/sdlc-go-results.py
-    env: *go-test
-    needs: [postgres, docker]
-    timeout: 25m
-    runs_in: batch
-    runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
   # Test the services and the runtime together. Each package runs
   # in its own process. The compiler tests that use TLS start separate
   # servers. Give the runtime two more servers with the same image
   # and limits as the hub service. Only command uses the first one.
-  # Check all four exit statuses and all four test logs.
+  # When the runtime command tests end, start the STEGO commands
+  # on a new server. Check all five exit statuses and test logs.
   - id: go-test-compiler-wiring
     run: |
       prefix=github.com/910-software-solutions/stego
@@ -298,13 +292,16 @@ checks:
       python3 -I scripts/sdlc-batch.py runtime-server go test -C registry/runtime -race -count=1 -p=6 -parallel=4 -json -mod=readonly -timeout=11m -skip '^TestDatabaseProvisioningLifecycle$' $runtime_packages >"$logs/runtime" & runtime_pid=$!
       failed=0
       wait "$command_pid" || failed=1
+      STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" python3 -I scripts/sdlc-batch.py private-server go test -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(Build|Dependencies)|^Test(BuildRecordThroughTheCommand$|Image|Policy|DeliveryCandidateExecutableMatch$)|^Test(SchemaEvolution|Registry|Component|Commands|Lifecycle|Repair|Fleet|Migrate|Compat|Recover|Interrupted|PendingJournal|RecordFlow)|^Test(ArchetypeScaffolds|UserDocDeclarations|Architecture|Apply)|^Test(Capability|Fill)' ./cmd/stego >"$logs/cli" & cli_pid=$!
       wait "$runtime_pid" || failed=1
       wait "$compiler" || failed=1
       wait "$generators" || failed=1
+      wait "$cli_pid" || failed=1
       python3 -I scripts/sdlc-go-results.py <"$logs/compiler" || failed=1
       python3 -I scripts/sdlc-go-results.py <"$logs/generators" || failed=1
       python3 -I scripts/sdlc-go-results.py <"$logs/command" || failed=1
       python3 -I scripts/sdlc-go-results.py <"$logs/runtime" || failed=1
+      python3 -I scripts/sdlc-go-results.py <"$logs/cli" || failed=1
       exit "$failed"
     env: *go-test
     needs: [postgres, docker]

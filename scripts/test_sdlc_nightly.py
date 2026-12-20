@@ -289,25 +289,29 @@ class Workflow(unittest.TestCase):
             tests = race_steps["Run the cmd/stego tests with -race"]
             self.assertIn("go test -race -count=1 -mod=readonly", tests["run"])
             self.assertTrue(tests["run"].endswith(" ./cmd/stego/..."))
-            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-stego-commands")["env"]
+            go_test_env = next(c for c in settings["checks"] if c["id"] == "go-test-compiler-wiring")["env"]
             self.assertLessEqual(go_test_env.items(), tests["env"].items())
             issue = race_steps["Open or update the race issue"]
             self.assertEqual(issue["if"], "failure()")
             self.assertEqual(issue["env"]["GH_TOKEN"], "${{ github.token }}")
             for part in ["--label race --label nightly", "gh issue comment", "--assignee latheasaurus"]:
                 self.assertIn(part, issue["run"])
-            stego_checks = [c for c in settings["checks"] if str(c["id"]).startswith("go-test-stego")]
+            stego_checks = [(c, line) for c in settings["checks"] for line in c["run"].splitlines()
+                            if "go test " in line and " ./cmd/stego " in line]
             self.assertCountEqual(
-                [check["id"] for check in stego_checks],
+                [check["id"] for check, _ in stego_checks],
                 ["go-test-stego-" + suffix for suffix in
-                 ("build", "artifacts", "scaffold", "qualification", "commands")],
+                 ("build", "artifacts", "scaffold", "qualification")] + ["go-test-compiler-wiring"],
             )
-            for check in stego_checks:
-                self.assertNotIn("-race", check["run"], check["id"])
+            for check, line in stego_checks:
+                self.assertNotIn("-race", line, check["id"])
+                self.assertNotIn("STEGO_TEST_RACE", line, check["id"])
                 required = {"postgres"}
-                if check["id"] in {"go-test-stego-commands", "go-test-stego-artifacts", "go-test-stego-scaffold"}:
+                if check["id"] in {"go-test-compiler-wiring", "go-test-stego-artifacts", "go-test-stego-scaffold"}:
                     required.add("docker")
                 self.assertLessEqual(required, set(check["needs"]), check["id"])
+                if check["id"] == "go-test-compiler-wiring":
+                    self.assertIn("scripts/sdlc-batch.py private-server go test ", line)
             # The compiler, generator and rest checks run without -race per change and with -race in the nightly's
             # full run: each puts STEGO_TEST_RACE in its go test, and only the nightly's check job sets it. The runtime,
             # assure and examples checks keep -race per change.
@@ -739,7 +743,8 @@ def go_test_runs():
             before = []
             for line in lines:
                 if "go test" not in line:
-                    before.append(line)
+                    if not line.strip().startswith("wait "):
+                        before.append(line)
                     continue
                 variable = next((v for v in ("command_package", "runtime_packages") if "$" + v in line), "packages")
                 packages = subprocess.run(["bash", "-euo", "pipefail", "-c", "\n".join(before) +
@@ -878,7 +883,7 @@ class SplitChecks(unittest.TestCase):
         with self.subTest("ST-ASR-UC02-R13-T04 every go test check of sdlc.yaml, split or not, together runs each"
                           " top-level test of each Go module of the repository in exactly one check"):
             # A count alone misses a check that runs twice in place of another one.
-            root = ("stego-build", "stego-artifacts", "stego-scaffold", "stego-qualification", "stego-commands",
+            root = ("stego-build", "stego-artifacts", "stego-scaffold", "stego-qualification", "compiler-wiring",
                     "compiler-wiring", "compiler", "generators", "compiler-wiring", "core")
             expected = [("go-test-" + name, ".") for name in root]
             expected.extend([
