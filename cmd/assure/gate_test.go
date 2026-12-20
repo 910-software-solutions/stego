@@ -262,6 +262,8 @@ dir=$(dirname "$0")
 if [ "$#" != 2 ] || [ "$1" != check ] || [ "$2" != --json ]; then
     exec "$dir/cli" "$@"
 fi
+# Use the same pinned JavaScript in the subtests of this gate test.
+export NODE_COMPILE_CACHE="$dir/inputs/lathe-bytecode"
 sameTree() {
     git -c maintenance.auto=false -c gc.auto=0 diff --no-index --no-ext-diff --no-textconv --quiet -- . "$entry/tree"
 }
@@ -477,7 +479,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R01-T03 A change that retires an obligation to a successor with each standing it had at the base passes, and the decision reports the retirement", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t, inputs)
 		change := g.commit(t, g.base, movesOneLoan(true))
 		passed := g.keep(t, "moved", proofRun(change, pullRef, 40, "FX-LEND-INV02-T passed", "FX-LEND-INV05-T passed"))
 		result := g.gate(t, change, g.base, passed)
@@ -489,7 +491,7 @@ func TestGateChange(t *testing.T) {
 
 	t.Run("ST-ASR-UC02-R01-T04 A change whose retirement names a successor without a standing the retired obligation had at the base is refused, and the reason names the retirement", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t, inputs)
 		change := g.commit(t, g.base, movesOneLoan(false))
 		passed := g.keep(t, "unproved", proofRun(change, pullRef, 41, "FX-LEND-INV02-T passed"))
 		result := g.gate(t, change, g.base, passed)
@@ -600,8 +602,21 @@ func TestGateChange(t *testing.T) {
 		if err := os.Remove(filepath.Join(tree, "invalid")); err != nil {
 			t.Fatal(err)
 		}
-		tool = fixture.repeatedProofs(t, t.TempDir()).lathe
+		link := filepath.Join(tree, "link")
+		if err := os.Symlink("other", link); err != nil {
+			t.Fatal(err)
+		}
 		measure(7, true)
+		measure(7, true)
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("missing", link); err != nil {
+			t.Fatal(err)
+		}
+		measure(8, true)
+		tool = fixture.repeatedProofs(t, t.TempDir()).lathe
+		measure(9, true)
 	})
 
 	t.Run("ST-ASR-UC02-R03-T01 A refusal names each obligation that fell with its share and each test record that did not pass, and exits non-zero", func(t *testing.T) {
@@ -1530,7 +1545,7 @@ func TestGateRelease(t *testing.T) {
 	inputs := t.TempDir()
 	t.Run("ST-ASR-UC03-R01-T01 A release is refused while any obligation is not designed, built and proved, and each such obligation is named", func(t *testing.T) {
 		t.Parallel()
-		g := newGateRepository(t)
+		g := newGateRepository(t).repeatedProofs(t, inputs)
 		predicate := g.releasePredicate(t)
 		// FX-LEND-INV02 loses its test record, and FX-LEND-INV03 its rule and its test record.
 		short := g.commit(t, g.base, with(fullyProved, map[string]string{
