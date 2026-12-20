@@ -263,18 +263,17 @@ checks:
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; its -race run is the nightly's race-stego job, which the gateway (no C compiler) can't build
-  # Run the JWT and gRPC tests with the runtime wiring tests. They
-  # build their services while the other tests wait for PostgreSQL
-  # and SpiceDB. Each has its own project and server.
+  # Use the compiler-runtime selection of proof-run. Its three parallel
+  # tests can share the compiler binary. Each builds a separate service.
   - id: go-test-compiler-wiring
-    run: GOTMPDIR="${SDLC_RUNNER:+/tmp}" STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=5 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=3 -json -mod=readonly -timeout=20m -run '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
     runs_in: batch
     runs_in_reason: it stays in the batch test with the other long go test checks; the nightly runs it with -race (STEGO_TEST_RACE)
   - id: go-test-compiler
-    run: GOTMPDIR="${SDLC_RUNNER:+/tmp}" STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring|JWTKeySources$|RuntimeGRPC$)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
+    run: STEGO_TEST_PINNED_GO="$PWD/../pinned-sdk/go/bin/go" STEGO_TEST_POSTGRES_DSN="$DATABASE_URL" go test ${STEGO_TEST_RACE:-} -count=1 -parallel=8 -json -mod=readonly -timeout=20m -skip '^Test(RuntimeWiring|RuntimeExample|RevocationWiring)' ./internal/compiler | python3 -I scripts/sdlc-go-results.py
     env: *go-test
     needs: [postgres, docker]
     timeout: 25m
