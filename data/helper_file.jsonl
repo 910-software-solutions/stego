@@ -7,6 +7,7 @@
 {"record_id":"ST-DECL-INV37-RL","file":"internal/declaration/operation.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/settings_report.go"}
 {"record_id":"ST-DIS-EN06-TB","file":"registry/lifecycle/README.md"}
+{"record_id":"ST-DIS-TOOL06","file":"scripts/release-vulnscan.sh"}
 {"record_id":"ST-DLV-CMD01-H","file":"internal/delivery/environment_reference.go"}
 {"record_id":"ST-EXT-CH03","file":"cmd/stego/fill_upgrade_hook.go"}
 {"record_id":"ST-EXT-CMD01-H","file":"cmd/stego/scaffold.go"}

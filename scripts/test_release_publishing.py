@@ -939,5 +939,196 @@ class VulnerabilityScanModules(unittest.TestCase):
         self.assertEqual(len(versions), 1, pins)
 
 
+# The vulnerability scan of release.yml's plan job, scripts/release-vulnscan.sh. Each test builds a git repository in a
+# temporary folder with STEGO's module layout: a root module, the runtime library in registry/runtime, an examples
+# module that requires a runtime version that is not tagged or published yet (the version the publish job tags after
+# the plan), and a module under testdata. It runs the script as a process from the root of that repository, as the plan
+# job does. govulncheck is a fake that builds the module with the real go and reports a known vulnerability in every
+# package it builds whose source holds the marker, with govulncheck's exit status 3, so the tests reach no network and
+# no vulnerability database. GOPROXY is off: a module version that is not in the fixture's folders cannot be fetched.
+VULNSCAN = ROOT / "scripts" / "release-vulnscan.sh"
+UNPUBLISHED_RUNTIME = "v0.999.3"
+VULNERABILITY_MARKER = "FAKE-VULNERABILITY"
+
+# The fake govulncheck: like the real one it loads and type-checks the packages of the pattern (a build error fails),
+# then it finds the marker in the source of any package that they build with, also of a dependency such as the runtime.
+FAKE_GOVULNCHECK = r'''#!/usr/bin/env bash
+set -u
+printf '%s GOWORK=%s\n' "$PWD" "${GOWORK:-}" >> "$FAKE_GOVULNCHECK_LOG"
+go build -o /dev/null "$@" || exit 1
+dirs="$(go list -deps -f '{{if not .Standard}}{{.Dir}}{{end}}' "$@")" || exit 1
+for dir in $dirs; do
+  if grep -q MARKER "$dir"/*.go; then
+    echo "Vulnerability #1: GO-0000-0000 in $dir"
+    exit 3
+  fi
+done
+echo "No vulnerabilities found."
+'''.replace("MARKER", VULNERABILITY_MARKER)
+
+
+def vulnscan_gomod(path, requires=()):
+    text = "module " + path + "\n\ngo 1.21\n"
+    if requires:
+        text += "\nrequire (\n" + "".join("\t" + module + " " + version + "\n" for module, version in requires) + ")\n"
+    return text
+
+
+class VulnscanFixture:
+    def __init__(self, folder):
+        self.root = folder / "repo"
+        self.root.mkdir()
+        self.temp = folder / "runner-temp"
+        self.temp.mkdir()
+        self.log = folder / "govulncheck.log"
+        self.bin = folder / "bin"
+        self.bin.mkdir()
+        self.govulncheck = self.bin / "govulncheck"
+        self.govulncheck.write_text(FAKE_GOVULNCHECK)
+        self.govulncheck.chmod(0o755)
+        self.write({
+            "go.mod": vulnscan_gomod("example.com/root"),
+            "root.go": "package root\n",
+            "registry/runtime/go.mod": vulnscan_gomod(RUNTIME_MODULE),
+            "registry/runtime/runtime.go": "package runtime\n\nfunc Name() string { return \"runtime\" }\n",
+            "examples/app/go.mod": vulnscan_gomod("example.com/app", [(RUNTIME_MODULE, UNPUBLISHED_RUNTIME)]),
+            # As in the real examples, go.sum holds the sums of the version that is not published yet.
+            "examples/app/go.sum": (RUNTIME_MODULE + " " + UNPUBLISHED_RUNTIME + " h1:" + "A" * 43 + "=\n"
+                                    + RUNTIME_MODULE + " " + UNPUBLISHED_RUNTIME + "/go.mod h1:" + "B" * 43 + "=\n"),
+            "examples/app/main.go": ("package main\n\nimport \"" + RUNTIME_MODULE + "\"\n\n"
+                                     "func main() { println(runtime.Name()) }\n"),
+            "tools/go.mod": vulnscan_gomod("example.com/tools"),
+            "tools/tools.go": "package tools\n",
+            # Not scanned, as in vulnerability-scan.yml: a module under testdata is a fixture.
+            "internal/testdata/broken/go.mod": vulnscan_gomod("example.com/broken"),
+            "internal/testdata/broken/broken.go": "package broken\n\n// " + VULNERABILITY_MARKER + "\n",
+        })
+        self.git("init", "--quiet")
+        self.commit("the fixture")
+        # Cached builds and modules of the fixture stay in its folder; GOFLAGS=-modcacherw lets the clean-up remove
+        # them. GOPROXY=off: the unpublished runtime version cannot come from anywhere but the checkout.
+        self.env = {
+            "PATH": os.pathsep.join([str(self.bin), str(Path(shutil.which("go")).parent), "/usr/bin", "/bin"]),
+            "HOME": str(folder), "LANG": "C.UTF-8", "GOWORK": "off", "GOFLAGS": "-modcacherw",
+            "GOPROXY": "off", "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOTELEMETRY": "off",
+            "GOCACHE": os.environ.get("GOCACHE") or str(folder / "gocache"), "GOMODCACHE": str(folder / "gomod"),
+            "GOPATH": str(folder / "gopath"), "TMPDIR": str(folder), "FAKE_GOVULNCHECK_LOG": str(self.log),
+        }
+
+    def write(self, files):
+        for name, text in files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.root,
+                              check=True, capture_output=True, text=True, timeout=60).stdout
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "--quiet", "--allow-empty", "-m", message)
+
+    def scan(self):
+        self.log.write_text("")
+        done = subprocess.run(["bash", "-e", str(VULNSCAN), str(self.govulncheck), str(self.temp / "vulnscan")],
+                              cwd=self.root, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=300)
+        return done.returncode, done.stdout.decode()
+
+    def scanned(self):
+        return [line.split(" GOWORK=", 1) for line in self.log.read_text().splitlines()]
+
+    def assert_untouched(self, test):
+        """The scan leaves the checkout as the commit has it: the later steps of the plan job read the same tree."""
+        test.assertEqual(self.git("status", "--porcelain", "--ignored", "--untracked-files=all"), "")
+
+
+@unittest.skipUnless(shutil.which("go") and shutil.which("jq") and shutil.which("git"),
+                     "the scan runs go, jq and git, as the plan job's runner has them")
+class ReleaseVulnerabilityScan(unittest.TestCase):
+    # No design record owns STEGO's own dependency scan yet (question ST-ASR-Q01), so this test names no record.
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(temporary.cleanup)
+        self.fixture = VulnscanFixture(Path(temporary.name))
+
+    def test_an_example_scans_the_runtime_of_the_commit(self):
+        fixture = self.fixture
+        # Without the runtime of the checkout, the example does not build: its runtime version is not published.
+        done = subprocess.run([str(fixture.govulncheck), "./..."], cwd=fixture.root / "examples" / "app",
+                              env=fixture.env, capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(RUNTIME_MODULE + " " + UNPUBLISHED_RUNTIME, done.stdout + done.stderr)
+        self.assertIn("module lookup disabled by GOPROXY=off", done.stdout + done.stderr)
+        # The scan passes: every module outside testdata is scanned, the example with a go.work outside the checkout.
+        status, log = fixture.scan()
+        self.assertEqual(status, 0, log)
+        scanned = fixture.scanned()
+        self.assertEqual([Path(folder).relative_to(fixture.root).as_posix() for folder, _ in scanned],
+                         [".", "examples/app", "registry/runtime", "tools"])
+        work = dict(scanned)[str(fixture.root / "examples" / "app")]
+        self.assertTrue(Path(work).is_relative_to(fixture.temp / "vulnscan"), work)
+        self.assertIn("replace " + RUNTIME_MODULE + " => " + str(fixture.root / "registry" / "runtime"),
+                      Path(work).read_text())
+        # Every other module is scanned as before, with the job's GOWORK=off.
+        self.assertEqual({gowork for folder, gowork in scanned if not folder.endswith("examples/app")}, {"off"})
+        self.assertIn(RUNTIME_MODULE + ": scanned with the runtime of this commit", log)
+        fixture.assert_untouched(self)
+        # A second scan in the same folder starts from a fresh go.work.
+        status, log = fixture.scan()
+        self.assertEqual(status, 0, log)
+        fixture.assert_untouched(self)
+
+    def test_a_known_vulnerability_stops_the_release(self):
+        fixture = self.fixture
+        for name, path in [("a module", "tools/tools.go"), ("an example", "examples/app/vulnerable.go"),
+                           ("the runtime that an example builds with", "registry/runtime/vulnerable.go")]:
+            with self.subTest(name):
+                package = {"tools": "tools", "examples": "main", "registry": "runtime"}[path.split("/")[0]]
+                fixture.git("reset", "--quiet", "--hard")
+                fixture.write({path: "package " + package + "\n\n// " + VULNERABILITY_MARKER + "\n"})
+                fixture.commit(name)
+                status, log = fixture.scan()
+                self.assertEqual(status, 1, log)
+                self.assertIn("Vulnerability #1", log)
+                self.assertIn("::error::Known vulnerabilities in the modules:", log)
+                self.assertIn("Nothing is released.", log)
+                failed = log.split("in the modules:", 1)[1].split(".", 1)[0].split()
+                expected = {"a module": ["tools"], "an example": ["examples/app"],
+                            "the runtime that an example builds with": ["examples/app", "registry/runtime"]}[name]
+                self.assertEqual(failed, expected, log)
+                fixture.assert_untouched(self)
+                fixture.git("reset", "--quiet", "--hard", "HEAD~1")
+
+    def test_an_example_that_does_not_build_stops_the_release(self):
+        fixture = self.fixture
+        fixture.write({"examples/app/main.go": "package main\n\nimport \"" + RUNTIME_MODULE + "\"\n\n"
+                                               "func main() { println(runtime.Missing()) }\n"})
+        fixture.commit("a broken example")
+        status, log = fixture.scan()
+        self.assertEqual(status, 1, log)
+        self.assertIn("runtime.Missing", log)
+        self.assertIn("::error::Known vulnerabilities in the modules: examples/app. Nothing is released.", log)
+        fixture.assert_untouched(self)
+
+    def test_the_plan_job_runs_the_scan(self):
+        plan = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())["jobs"]["plan"]
+        names = [step.get("name") for step in plan["steps"]]
+        scan = plan["steps"][names.index("Scan every Go module for known vulnerabilities")]
+        # Before the runtime API comparison and the plan, which read the same checkout.
+        self.assertLess(names.index("Scan every Go module for known vulnerabilities"),
+                        names.index("Compare the runtime API with its last tag"))
+        self.assertEqual(plan["env"]["GOWORK"], "off")
+        self.assertEqual(scan["env"]["GOVULNCHECK_VERSION"], "v1.4.0")
+        self.assertIn('go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"', scan["run"])
+        self.assertIn('scripts/release-vulnscan.sh "$RUNNER_TEMP/bin/govulncheck" "$RUNNER_TEMP/vulnscan"', scan["run"])
+        self.assertNotIn("continue-on-error", scan)
+        # The same module listing as the weekly scan.
+        listing = "git ls-files -- 'go.mod' '*/go.mod' | grep -v '/testdata/' | xargs -n 1 dirname | sort"
+        self.assertIn(listing, VULNSCAN.read_text())
+        self.assertIn(listing, (ROOT / ".github" / "workflows" / "vulnerability-scan.yml").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

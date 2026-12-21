@@ -173,26 +173,17 @@ jobs:
           go-version: '1.26.12'
           cache: false
       # govulncheck over every Go module at the commit (the same listing and version as vulnerability-scan.yml): a
-      # known vulnerability stops the release. It left the per-change checks for the nightly and this job (John,
-      # 18 Dec 2026).
+      # known vulnerability, or a module that does not build, stops the release. It left the per-change checks for the
+      # nightly and this job (John, 18 Dec 2026). The examples require the runtime version that the publish job tags
+      # only after this job, so scripts/release-vulnscan.sh scans them against registry/runtime of the commit, with a
+      # go.work in the runner's temporary folder: the checkout stays as it is for the steps below.
       - name: Scan every Go module for known vulnerabilities
         env:
           GOVULNCHECK_VERSION: v1.4.0
         run: |
           set -euo pipefail
           GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
-          failed=""
-          for module in $(git ls-files -- 'go.mod' '*/go.mod' | grep -v '/testdata/' | xargs -n 1 dirname | sort); do
-            echo "::group::$module"
-            if ! (cd "$module" && "$RUNNER_TEMP/bin/govulncheck" ./...); then
-              failed="$failed $module"
-            fi
-            echo "::endgroup::"
-          done
-          if [ -n "$failed" ]; then
-            echo "::error::Known vulnerabilities in the modules:$failed. Nothing is released."
-            exit 1
-          fi
+          scripts/release-vulnscan.sh "$RUNNER_TEMP/bin/govulncheck" "$RUNNER_TEMP/vulnscan"
       - name: Compare the runtime API with its last tag
         env:
           RUNTIME_APIDIFF_REPORT: ${{ runner.temp }}/apidiff.json
