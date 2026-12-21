@@ -33,6 +33,14 @@ work_items:
   # the queue (no fallback to the batch Job). Rollback: remove this line and put heavy back to ["batch-test"];
   # batch-test.yml stays dispatchable for that.
   hub_pass_only: true
+  # hub_max_host_vcpus / hub_idle_host_cpu (Conveyor WI 01a2949f, docs/queue-yml.md): Conveyor sends stego's batch run
+  # to the runner hub's POST /v1/limited-runs with max_host_vcpus 8, so the whole AWS host is at most 8 vCPUs (no big
+  # VM, no owned spoke), the shape stego's full run was measured and tuned on (stego WI 01a28e34, b5bc8510e), and
+  # idle_host_cpu, so the run may also use the host's idle CPU at low priority (the hub allows it only at 8). With a
+  # cap, Conveyor never falls back to the batch Job: a run the hub refuses holds the queue (as hub_pass_only).
+  # Placement is the hub's. Rollback: remove these two lines.
+  hub_max_host_vcpus: 8
+  hub_idle_host_cpu: true
 batch:
   max_size: 3
 # No approval: work item mode has no review gate (Jared, 2026-12-09), and sdlc.yaml has review: skip.
