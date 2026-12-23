@@ -123,8 +123,16 @@ jobs:
   compare:
     name: compare
     needs: [plan, check]
-    if: always() && needs.plan.result == 'success'
-    runs-on: ubuntu-24.04
+    if: always() && needs.plan.result == 'success' && github.repository == '910-software-solutions/stego'
+    # The only job on a self-hosted runner: it calls Cockpit (vars.SDLC_COCKPIT), which GitHub-hosted runners can't
+    # reach. The SDLC runner hub's nightly door (runner README "The nightly door"): an AWS spoke of its own for this one
+    # job, its runner in org runner group 910-public-nightly (stego only, restricted to this file at refs/heads/main),
+    # no Docker, egress to the internet and, on the tailnet, Cockpit's CI proxy only (three read-only SDLC routes); gh
+    # and PyYAML provided read-only. `self-hosted` is the label the hub's GitHub webhook routes on. It runs git and
+    # Python on main's own scripts and uses no secret: the job's OIDC token is its only credential.
+    runs-on:
+      group: 910-public-nightly
+      labels: [self-hosted, 910-public-nightly]
     timeout-minutes: 10
     permissions:
       contents: read
