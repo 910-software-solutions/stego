@@ -262,7 +262,9 @@ class Workflow(unittest.TestCase):
             self.assertEqual(first["env"]["SDLC_PINNED_SIGNERS_FILE"], "scripts/sdlc/signers.pinned.json")
             self.assertEqual(first["run"], "/usr/bin/python3 -I scripts/sdlc/first_parent_drift.py")
             self.assertEqual(jobs["compare"]["steps"][0]["with"]["fetch-depth"], 0)
-            self.assertEqual(jobs["compare"]["if"], "always() && needs.plan.result == 'success'")
+            self.assertEqual(jobs["compare"]["if"], "always() && needs.plan.result == 'success'"
+                                                    " && github.repository == '910-software-solutions/stego'")
+            self.assertEqual(jobs["compare"]["runs-on"], {"group": "910-public-nightly", "labels": ["self-hosted", "910-public-nightly"]})
             for job in jobs.values():
                 for step in job["steps"]:
                     if "uses" in step:

@@ -492,8 +492,11 @@ class Workflow(unittest.TestCase):
                                              f"{name}: {run}")
                             calls += 1
             self.assertEqual(calls, 9)
-            # No workflow publishes the settings, and every job runs on a GitHub-hosted runner, none on a
-            # self-hosted one: Conveyor registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026).
+            # No workflow publishes the settings, and every job runs on a GitHub-hosted runner but one: Conveyor
+            # registers sdlc.yaml in Cockpit itself (Dale and Jared, 5 Dec 2026). The exception is the nightly's
+            # compare job, which calls Cockpit and so runs in the 910-public-nightly runner group (the SDLC runner hub's
+            # nightly door: stego only, restricted to sdlc-nightly.yml at refs/heads/main), only for this repository, on
+            # schedule or dispatch.
             self.assertFalse((ROOT / ".github/workflows/sdlc-pass.yml").exists())
             self.assertFalse((ROOT / ".github/actionlint.yaml").exists())
             workflows = sorted((ROOT / ".github/workflows").glob("*.yml")) + sorted(
@@ -509,6 +512,11 @@ class Workflow(unittest.TestCase):
                         self.assertNotIn("runs-on", job, where)
                     else:
                         self.assertIn("runs-on", job, f"{where} names no runner")
+                        if (path.name, job_id) == ("sdlc-nightly.yml", "compare"):
+                            self.assertEqual(job["runs-on"], {"group": "910-public-nightly",
+                                                              "labels": ["self-hosted", "910-public-nightly"]}, where)
+                            self.assertIn("github.repository == '910-software-solutions/stego'", job["if"], where)
+                            continue
                         runners = ["ubuntu-24.04", "ubuntu-latest"]
                         if path.name == "ci-image.yml":
                             # The CI image is built natively for linux/arm64 too, on GitHub's hosted Arm runner, for
