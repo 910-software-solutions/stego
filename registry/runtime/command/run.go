@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -270,6 +271,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, fmt.Errorf("command: the entity %s has a readable secret field or a file field, and the runtime has no key ring", e.entityName())
 		}
 	}
+	if err := checkMarked(cfg.Entities); err != nil {
+		return nil, err
+	}
 	rt := &Runtime{cfg: cfg, slots: &slotSeal{entities: map[Declared]bool{}}}
 	if cfg.Ring != nil {
 		store, err := files.NewStore(cfg.Ring)
@@ -425,6 +429,10 @@ type Resource struct {
 	// Run decides a create of an entity with no parent, as Provision does (ST-SUP-RC27-OC09): no row names it, so
 	// Run reads no row, and Token and ValidID are empty. It is empty for every other command.
 	Service string
+	// Marks is the statement Marks.Of of the entity of the resource when its rows can go to the trash or the archive, and
+	// empty otherwise: a command whose resource is in the trash gets the answer of one that is not there, unless its fill
+	// reads the row through a view of the trash (ST-SUP-RP10-LC72, Repository.With).
+	Marks string
 }
 
 // Command is one checked command declaration.
@@ -469,6 +477,9 @@ func NewCommand[P any](spec CommandSpec[P]) (*Command[P], error) {
 		return nil, err
 	}
 	if err := checkResource(spec.Name, spec.Permission, spec.Resource); err != nil {
+		return nil, err
+	}
+	if err := checkResourceMarks(spec.Name, spec.Resource, spec.Writes, spec.Reads); err != nil {
 		return nil, err
 	}
 	changeEvents, err := checkChangeEvents(spec.Name, spec.Writes, destinations, spec.ChangeEvents)
@@ -807,6 +818,9 @@ func runAttempt[Req, P any](ctx context.Context, rt *Runtime, cmd *Command[P], r
 		if err != nil {
 			s.close()
 			call.Returned()
+			if s.resourceHidden(err) {
+				err = ErrDenied
+			}
 			return idempotency.Response{}, &fillFailure{err: err}
 		}
 		response, err := callFill(ctx, s, call, func(ctx context.Context) (idempotency.Response, error) {
@@ -988,7 +1002,7 @@ func (s *state) decideCommand(ctx context.Context, permission string, r *Resourc
 	if r.Service == "" {
 		s.decide(r.Type, id)
 	}
-	return nil
+	return s.hideResource(ctx, r, id)
 }
 
 // callFill calls fill, ends the handle and the probe call when it returns or panics, and then, when the call met no
@@ -1034,6 +1048,9 @@ func callFill[R any](ctx context.Context, s *state, call *probe.Call, fill func(
 	case s.conflict != nil:
 		// A fill that ignores a conflict cannot commit (ST-SUP-RP10-LC25).
 		return zero, &fillFailure{err: s.conflict, conflict: true}
+	case s.resourceHidden(cmp.Or(s.broken, err)):
+		// The resource of the command is in the trash, so the call did not find it, whatever the fill did.
+		return zero, &fillFailure{err: ErrDenied}
 	case s.broken != nil:
 		return zero, &fillFailure{err: s.broken, logged: s.logged}
 	case err != nil:
