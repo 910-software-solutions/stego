@@ -65,6 +65,11 @@ func (o Operation) ChangesMark() bool { return o.OfMarks() && o != OpListTrash &
 // Marked tells whether the rows of the entity can go to the trash or the archive.
 func (e Entity) Marked() bool { return e.Trash != nil || e.Archive }
 
+// HasMark tells whether the entity declares the mark, OpTrash or OpArchive.
+func (e Entity) HasMark(mark Operation) bool {
+	return mark == OpTrash && e.Trash != nil || mark == OpArchive && e.Archive
+}
+
 // MarkColumns gives the columns that the marks of the entity add to its table, in their order, without
 // TrashedUnderColumn.
 func (e Entity) MarkColumns() []string {
@@ -81,8 +86,9 @@ func (e Entity) MarkColumns() []string {
 // TrashReachesBelow tells whether the trash of a row of a tree also writes its ID in each row below it (ST-SUP-RP10-LC74):
 // the entity has a unique rule or a sum rule that is wider than one parent, so a value of a row below a row in the
 // trash could be taken by a row that is not below it. The reason names the rule. A rule that holds the parent of the
-// tree needs no such write, because no row goes below a row in the trash.
-func (e Entity) TrashReachesBelow(invariants []DeclaredInvariant) (string, bool) {
+// tree needs no such write, because no row goes below a row in the trash. The upsert key of a collection over the
+// entity is a rule too: it has a unique index, and an upsert finds the row that it writes by it.
+func (e Entity) TrashReachesBelow(invariants []DeclaredInvariant, collections ...Collection) (string, bool) {
 	if e.Trash == nil || e.Tree == nil {
 		return "", false
 	}
@@ -99,6 +105,11 @@ func (e Entity) TrashReachesBelow(invariants []DeclaredInvariant) (string, bool)
 		// required fields, and the parent of a tree is optional, so each rule of the store is wider than one parent.
 		if on, _, _ := strings.Cut(i.On, "."); on == e.Name {
 			return "the invariant " + i.Name, true
+		}
+	}
+	for _, c := range collections {
+		if c.Entity == e.Name && len(c.UpsertKey) > 0 && !slices.Contains(c.UpsertLookup(), e.Tree.Parent) {
+			return "the upsert key of the collection " + c.Name, true
 		}
 	}
 	return "", false

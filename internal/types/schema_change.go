@@ -13,12 +13,14 @@ import (
 type SchemaChange struct {
 	// ID is the change's name in lower kebab case, unique in the declaration.
 	ID string `yaml:"id"`
-	// Kind is add, rename, retype, require, drop, unique, relax, within, seal or relate.
+	// Kind is add, rename, retype, require, drop, unique, relax, within, seal, relate, index, tree, trash, archive,
+	// untrash or unarchive.
 	Kind string `yaml:"kind"`
 	// Entity is the entity whose table the change changes.
 	Entity string `yaml:"entity"`
 	// Field is the field the change is about, by its name after the change; for unique, the name of the declared
 	// invariant of kind unique, or of a field of the entity that is unique or in a unique_composite (UniqueOfField).
+	// A change of a mark takes none, because it changes the table of the whole entity (Mark).
 	Field string `yaml:"field,omitempty"`
 	// From is, for rename, the field's name before the change, for retype, the field's type before it, and for seal,
 	// the sensitivity of the field before it, public or pii, or empty when it had none.
@@ -66,6 +68,23 @@ func (c SchemaChange) UniqueOfInvariant(entities []Entity, invariants []Declared
 		return false
 	}
 	return slices.ContainsFunc(invariants, func(i DeclaredInvariant) bool { return i.Name == c.Field && i.Kind == "unique" && i.On == c.Entity })
+}
+
+// Mark tells which mark a change is about, OpTrash or OpArchive, and whether the entity has the setting after it: trash
+// and archive give the setting to an entity whose table can have rows, and untrash and unarchive take it away
+// (ST-SUP-RC01-OC60). It gives false for each other kind.
+func (c SchemaChange) Mark() (mark Operation, gives, ok bool) {
+	switch c.Kind {
+	case "trash":
+		return OpTrash, true, true
+	case "archive":
+		return OpArchive, true, true
+	case "untrash":
+		return OpTrash, false, true
+	case "unarchive":
+		return OpArchive, false, true
+	}
+	return "", false, false
 }
 
 // WithoutUnique gives the fields of an entity before a unique of the field name: the field with no unique, no
