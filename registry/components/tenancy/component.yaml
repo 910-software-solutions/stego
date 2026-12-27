@@ -41,6 +41,18 @@ architecture:
 # The settings of the migration job of a service that declares an operator or an opener relation in its tenant
 # provisioning (ST-SUP-RP14-LC15). A person is their sub claim, and no secret.
 environment:
+  - name: STEGO_JOIN_DOMAIN_SIGHT
+    type: string
+    required: false
+    description: "The most time since the TXT record of a domain was last seen for a person to join by it, 4h or more. The default is 24h."
+    secret: false
+    example: "24h"
+  - name: STEGO_JOIN_DOMAIN_LAPSE
+    type: string
+    required: false
+    description: "The time with no sight of the TXT record that ends a domain, at most 720h. The default is 168h, 7 days."
+    secret: false
+    example: "168h"
   - name: STEGO_PROVISIONING_OPERATORS
     type: string
     required: false

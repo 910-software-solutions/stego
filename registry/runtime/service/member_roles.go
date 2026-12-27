@@ -85,7 +85,7 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	p := svc.parts.Provisioning
 	var domains *command.DomainJoin
 	if len(m.DomainRoles) > 0 {
-		domains = &command.DomainJoin{Roles: m.DomainRoles}
+		domains = &command.DomainJoin{Roles: m.DomainRoles, Times: svc.domainTimes}
 	}
 	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{Domains: domains, ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Recent: recent,

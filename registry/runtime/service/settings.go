@@ -18,6 +18,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The fixed names of the settings of the process environment (ST-SUP-RP14-LC01).
@@ -50,6 +51,10 @@ const (
 	// three forms (authn.CompanyDomain): claim=<claim that holds the domain>, email=<claim>,verified=<claim that must be
 	// true>, or only=<the one domain of the issuer>. It is optional: with no value nobody joins a tenant by a domain.
 	CompanyDomainSetting = "STEGO_AUTHN_COMPANY_DOMAIN"
+	// DomainSightSetting and DomainLapseSetting are the two times of the TXT record of a domain (tenant.DomainTimes), such
+	// as 24h. Each is optional.
+	DomainSightSetting = "STEGO_JOIN_DOMAIN_SIGHT"
+	DomainLapseSetting = "STEGO_JOIN_DOMAIN_LAPSE"
 	// PublicURLSetting is the URL of the service as apps see it, which the public document of the sign-in provider names
 	// (ST-SUP-RP14-LC16). It is optional: with no value there is no document. Only the api mode reads it.
 	PublicURLSetting = "STEGO_PUBLIC_URL"
@@ -143,6 +148,8 @@ type Settings struct {
 	FormerEnded bool
 	// CompanyDomain says what proves the company domain of a sign-in, or is zero.
 	CompanyDomain authn.CompanyDomain
+	// DomainTimes are the times of the record of a domain, with their defaults.
+	DomainTimes tenant.DomainTimes
 	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
 	PublicURL string
 	// AuthComponent is the auth provider of the declaration (Auth.Component), or empty for jwt-auth.
@@ -246,7 +253,7 @@ func settingComponent(variable, auth string) string {
 		return "query"
 	case KeyRingFileSetting:
 		return "command"
-	case OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
+	case DomainSightSetting, DomainLapseSetting, OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
 		return "tenancy"
 	}
 	return ""
@@ -306,6 +313,9 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.CompanyDomain, err = readCompanyDomain(os.Getenv(CompanyDomainSetting)); err != nil {
+		return Settings{}, err
+	}
+	if s.DomainTimes, err = readDomainTimes(os.Getenv(DomainSightSetting), os.Getenv(DomainLapseSetting)); err != nil {
 		return Settings{}, err
 	}
 	s.Replaces, s.AuthComponent = os.Getenv(ReplacesSetting), stated.Component
@@ -671,4 +681,27 @@ func readCompanyDomain(value string) (authn.CompanyDomain, error) {
 		return refused()
 	}
 	return d, nil
+}
+
+// readDomainTimes reads the values of DomainSightSetting and DomainLapseSetting.
+func readDomainTimes(sight, lapse string) (tenant.DomainTimes, error) {
+	var times tenant.DomainTimes
+	for _, field := range []struct {
+		name, value string
+		into        *time.Duration
+	}{{DomainSightSetting, sight, &times.Sight}, {DomainLapseSetting, lapse, &times.Lapse}} {
+		if field.value == "" {
+			continue
+		}
+		d, err := time.ParseDuration(field.value)
+		if err != nil || d <= 0 {
+			return tenant.DomainTimes{}, settingError(field.name, "must be a time such as 24h")
+		}
+		*field.into = d
+	}
+	times, err := times.Check()
+	if err != nil {
+		return tenant.DomainTimes{}, settingError(DomainSightSetting+" or "+DomainLapseSetting, "is out of its range: the sight is from 4h, and the end from the sight to 720h")
+	}
+	return times, nil
 }

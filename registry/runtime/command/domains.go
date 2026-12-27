@@ -65,7 +65,7 @@ const (
 	RoleField   = "role"
 	TitleField  = "title"
 	// DomainCheckJob is the name of the job of the controller that looks the records up again, and DomainCheckInterval how
-	// often it looks for domains whose check is due (tenant.DomainCheckEvery).
+	// often it looks for domains whose check is due (tenant.DomainTimes.CheckEvery).
 	DomainCheckJob      = "domain-check"
 	DomainCheckInterval = time.Hour
 	// maxDomainChecks is the most domains of one run, and domainCheckers the most lookups at one time.
@@ -77,6 +77,8 @@ const (
 type DomainJoin struct {
 	// Roles are the declared roles that a domain may give; the admin role is not one of them.
 	Roles []string
+	// Times are the two times of a record; a zero one is its default.
+	Times tenant.DomainTimes
 	// Resolver looks the records up. Nil: the resolver of the host.
 	Resolver companydomain.Resolver
 }
@@ -84,6 +86,10 @@ type DomainJoin struct {
 func (j *DomainJoin) check(m *members) error {
 	if len(j.Roles) == 0 {
 		return errors.New("command: the join by a domain needs a role")
+	}
+	var err error
+	if j.Times, err = j.Times.Check(); err != nil {
+		return err
 	}
 	for _, role := range j.Roles {
 		if !slices.Contains(m.declared, role) {
@@ -279,7 +285,7 @@ func (m *members) checkDomain(r *http.Request, body []byte, _ string) (*memberCh
 		return nil
 	}
 	change.write = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, _ string) (memberWrite, error) {
-		if _, err := tenant.CheckedDomain(ctx, q, m.Schema, t, id, challenge.Token, sight); err != nil {
+		if _, err := tenant.CheckedDomain(ctx, q, m.Schema, t, id, challenge.Token, sight, m.Domains.Times.Lapse); err != nil {
 			return memberWrite{}, err
 		}
 		written, err := m.domainAnswer(ctx, q, t, id, http.StatusOK, map[string]any{"sight": string(sight)})
@@ -386,7 +392,7 @@ func (m *members) joinable(w http.ResponseWriter, r *http.Request) {
 		m.rt.writeProblem(w, http.StatusUnauthorized, "", "")
 		return
 	}
-	open, err := tenant.JoinableTenants(r.Context(), m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles)
+	open, err := tenant.JoinableTenants(r.Context(), m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles, m.Domains.Times.Sight)
 	if err != nil {
 		o := memberOutcome(m.failed(err, "the tenants that a person may join were not read"))
 		otel.SetErrorCode(r.Context(), o.AnswerCode())
@@ -449,7 +455,7 @@ func (m *members) joinTenant(w http.ResponseWriter, r *http.Request) {
 // joinByDomain finds the tenant id among those that proved the domain of joiner, looks its record up again when the last
 // sight is old, and makes the person a member.
 func (m *members) joinByDomain(ctx context.Context, req Request, joiner tenant.Joiner, id string) (Result, tenantRevocation, error) {
-	open, err := tenant.JoinableTenants(ctx, m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles)
+	open, err := tenant.JoinableTenants(ctx, m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles, m.Domains.Times.Sight)
 	if err != nil {
 		return Result{}, tenantRevocation{}, m.failed(err, "the tenants that a person may join were not read")
 	}
@@ -472,7 +478,7 @@ func (m *members) joinByDomain(ctx context.Context, req Request, joiner tenant.J
 		if !ok {
 			return errors.New("command: the join has no transaction of the tenant runtime")
 		}
-		joined, err := tenant.JoinTenant(ctx, q, m.Schema, t, joiner, m.Domains.Roles, m.MaxMembers)
+		joined, err := tenant.JoinTenant(ctx, q, m.Schema, t, joiner, m.Domains.Roles, m.MaxMembers, m.Domains.Times.Sight)
 		if err != nil {
 			return err
 		}
@@ -511,7 +517,7 @@ func (m *members) checked(ctx context.Context, d tenant.DueDomain, sight tenant.
 	var check tenant.DomainCheck
 	hooked := false
 	err := tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, d.Tenant, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) (err error) {
-		if check, err = tenant.CheckedDomain(ctx, q, m.Schema, t, d.ID, d.Challenge.Token, sight); err != nil {
+		if check, err = tenant.CheckedDomain(ctx, q, m.Schema, t, d.ID, d.Challenge.Token, sight, m.Domains.Times.Lapse); err != nil {
 			return err
 		}
 		if check.State == tenant.DomainEnded {
@@ -555,7 +561,7 @@ func (m *members) recordEnd(ctx context.Context, tx *sql.Tx, t tenant.Tenant, id
 // checkDomains looks up the record of each domain whose check is due, and ends each one whose record was not seen in
 // time. A domain that fails does not stop the others; the error tells how many failed.
 func (m *members) checkDomains(ctx context.Context) error {
-	due, err := tenant.DueDomains(ctx, m.rt.cfg.DB, m.Schema, tenant.DomainCheckEvery, maxDomainChecks)
+	due, err := tenant.DueDomains(ctx, m.rt.cfg.DB, m.Schema, m.Domains.Times.CheckEvery(), maxDomainChecks)
 	if err != nil {
 		return err
 	}

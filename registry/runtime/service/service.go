@@ -226,6 +226,8 @@ type Service struct {
 	version      string
 	beat         *lease.Beat
 	tenants      *tenantProvisioning
+	// domainTimes are the times of the records of the domains, which the deployment may set.
+	domainTimes tenant.DomainTimes
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
@@ -431,7 +433,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	trusted := verifierSettings(s, p, svc.keys)
 	trusted.Former = s.Former
 	trusted.Former.Keys = svc.formerKeys
-	svc.subjectClaim = s.SubjectClaim
+	svc.subjectClaim, svc.domainTimes = s.SubjectClaim, s.DomainTimes
 	if svc.verifier, err = authn.New(trusted); err != nil {
 		return nil, err
 	}

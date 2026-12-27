@@ -373,8 +373,9 @@ made a member by a sign-in or by a read.
   suffix, such as `co.uk` or `github.io`, is refused.
 - **The record is looked up again,** twice a day by the controller, and at a join
   when the last sight is older than one hour. When DNS says that it is gone,
-  nobody joins until it is back. After 7 days with no sight the domain ends, and
-  its token is dead for good. A later owner of the domain must add it again in
+  nobody joins until it is back. When DNS gives no answer, the last sight is good
+  for 24 hours, or `STEGO_JOIN_DOMAIN_SIGHT`. After 7 days with no sight, or
+  `STEGO_JOIN_DOMAIN_LAPSE`, the domain ends, and its token is dead for good. A later owner of the domain must add it again in
   their own tenant.
 - **Members stay** when a domain ends. Remove whom you do not want.
 - **A person whom an administrator removed cannot join again** by the domain, and

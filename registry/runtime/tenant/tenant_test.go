@@ -537,11 +537,11 @@ func TestTenantIdentity(t *testing.T) {
 			"SetDomain": func() error { return SetDomain(ctx, db, "public", zero, "x", "editor", "") },
 			"EndDomain": func() error { return EndDomain(ctx, db, "public", zero, "x") },
 			"CheckedDomain": func() error {
-				_, err := CheckedDomain(ctx, db, "public", zero, "x", "token", SightSeen)
+				_, err := CheckedDomain(ctx, db, "public", zero, "x", "token", SightSeen, time.Hour)
 				return err
 			},
 			"JoinTenant": func() error {
-				_, err := JoinTenant(ctx, db, "public", zero, Joiner{}, []string{"editor"}, 1)
+				_, err := JoinTenant(ctx, db, "public", zero, Joiner{}, []string{"editor"}, 1, time.Hour)
 				return err
 			},
 			"JoinedBy":  func() error { _, err := JoinedBy(ctx, db, "public", zero, []string{"user:a"}); return err },
