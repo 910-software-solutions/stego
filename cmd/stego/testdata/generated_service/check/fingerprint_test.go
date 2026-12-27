@@ -97,6 +97,9 @@ func start(t *testing.T) *service {
 	return startWith(t, os.Getenv("STEGO_TEST_SPICEDB"))
 }
 
+// beforeMigration, when a check sets it, runs before the first migration job of startWith, with the job to run.
+var beforeMigration func(s *service, migrate func() ([]byte, error))
+
 // startWith is start with the service and the check reaching SpiceDB at endpoint, such as a proxy in front of the
 // server of STEGO_TEST_SPICEDB.
 func startWith(t *testing.T, endpoint string) *service {
@@ -174,9 +177,15 @@ func startWith(t *testing.T, endpoint string) *service {
 		"STEGO_SPICEDB_KEY_FILE="+writeFile(t, "spicedb.key", []byte(spiceKey)), "STEGO_SPICEDB_INSECURE_LOOPBACK=1")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	migrate := exec.CommandContext(ctx, binary, "migrate")
-	migrate.Env = append(env, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole))
-	if output, err := migrate.CombinedOutput(); err != nil {
+	migrate := func() ([]byte, error) {
+		job := exec.CommandContext(ctx, binary, "migrate")
+		job.Env = append(env, "STEGO_MIGRATION_DATABASE_URL="+as(stegoruntime.OwnerRole))
+		return job.CombinedOutput()
+	}
+	if beforeMigration != nil {
+		beforeMigration(s, migrate)
+	}
+	if output, err := migrate(); err != nil {
 		t.Fatalf("the migration job failed: %v\n%s", err, output)
 	}
 	cursor := make([]byte, 32)

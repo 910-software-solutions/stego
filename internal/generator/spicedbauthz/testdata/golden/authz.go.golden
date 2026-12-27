@@ -21,9 +21,10 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// Schema is the service's schema authz/schema.zed with the floor marker definition stego_floor added, which the relay
-// touches to raise the revocation floor (ST-SUP-RP06-LC13); schema.zed holds the same text. The migration
-// job writes it to the provider with WriteSchema (ST-SUP-RC29-OC23); generation never does (ST-SUP-RC29-OC13).
+// Schema is the service's schema authz/schema.zed with two definitions added: ServiceMark, and the floor
+// marker stego_floor, which the relay touches to raise the revocation floor (ST-SUP-RP06-LC13);
+// schema.zed holds the same text. The migration job writes it to the provider with WriteSchema
+// (ST-SUP-RC29-OC23); generation never does (ST-SUP-RC29-OC13).
 const Schema = `definition user {}
 
 // The operators who resolve a parked outbox message (ST-SUP-RC29-OC20).
@@ -55,13 +56,20 @@ definition service {
 	permission create = creator
 }
 
+definition stego_service/sdocuments {}
+
 definition stego_floor {
 	relation marker: stego_floor
 }
 `
 
-// Definitions are the definitions of Schema. After the migration job writes Schema, it waits until SpiceDB
-// serves each of them, so the release does not start while a read of a new resource type fails (ST-SUP-Q140).
+// ServiceMark is the definition of Schema that names the service. The migration job reads it in the schema that
+// SpiceDB serves before each write, and refuses the SpiceDB of another service (ST-SUP-RP14-LC21).
+const ServiceMark = "stego_service/sdocuments"
+
+// Definitions are the definitions of Schema but ServiceMark, which is no resource type. After the migration
+// job writes Schema, it waits until SpiceDB serves each of them, so the release does not start while a read of a
+// new resource type fails (ST-SUP-Q140).
 var Definitions = []string{"document", "outbox_destination", "project", "service", "service_account", "stego_floor", "user"}
 
 // Relations are the relations of Schema but that of the floor marker: the allow list of the relay, which refuses

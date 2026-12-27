@@ -29,6 +29,8 @@ definition service {
 	permission create = creator
 }
 
+definition stego_service/sdocuments {}
+
 definition stego_floor {
 	relation marker: stego_floor
 }

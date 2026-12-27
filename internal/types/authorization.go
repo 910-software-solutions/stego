@@ -1,5 +1,11 @@
 package types
 
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
 // Authorization is the authorization setting of a declaration (ST-DECL-EN11): the provider that supplies the decision
 // and relationship ports, the path of the service's own .zed schema in its source, the subject type that a request's
 // identity maps to, and the subject type that a system principal acts as.
@@ -108,6 +114,31 @@ const SystemSubjectType = "service_account"
 // FloorMarkerType is the definition of the floor marker that the authorization generator adds to the schema it
 // writes to the provider (ST-SUP-RP06-LC13), so the service's own schema does not define it.
 const FloorMarkerType = "stego_floor"
+
+// ServiceMarkPrefix is the type prefix of the definition that names the service in the schema that the authorization
+// generator writes to the provider (ServiceMark), so the service's own schema defines no type with it. The runtime
+// reads the served schema by the same prefix (authz.ServiceMarkPrefix of the runtime library).
+const ServiceMarkPrefix = "stego_service/"
+
+// serviceMarkName is the form of a service name (ST-DECL-INV86), which ServiceMark takes. It has no underscore, so
+// two names never give one mark.
+var serviceMarkName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ServiceMark gives the name of the one empty definition that names the service in its emitted schema, by which the
+// migration job knows the SpiceDB of its own service (ST-SUP-RP14-LC21). It is the one place that turns the identity
+// of a service into the mark: a service has a name only today, and a permanent ID of the service replaces the name
+// here. SpiceDB takes a type name of 3 to 64 lower-case letters, digits and underscores, so the mark is
+// stego_service/s<name with _ for ->, and stego_service/x_<letter> for a name of one letter. authz.MarkedService of the
+// runtime library is its inverse.
+func ServiceMark(service string) (string, error) {
+	if !serviceMarkName.MatchString(service) {
+		return "", fmt.Errorf("the service name %q does not match %s", service, serviceMarkName)
+	}
+	if len(service) == 1 {
+		return ServiceMarkPrefix + "x_" + service, nil
+	}
+	return ServiceMarkPrefix + "s" + strings.ReplaceAll(service, "-", "_"), nil
+}
 
 // SlotAuthorization holds what a slot binding states for authorization (part of ST-DECL-EN05): the relations, as
 // resource_type#relation, that its fills may write. It is inline in SlotDeclaration.

@@ -374,6 +374,15 @@ func TestDeclareAuthorization(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DECL-UC06-R01-T07 A schema that defines a type with the prefix stego_service of the mark of a service is refused, naming it", func(t *testing.T) {
+		project := td03Project(t, td03)
+		putFile(t, project, "authz/schema.zed", td03Schema(t)+"\ndefinition stego_service/sother {}\n")
+		fault := expectRefusal(t, project, "schema-names", "stego_service/sother", "the definition that names the service")
+		if fault.Found != "stego_service/sother" || fault.Path != "authorization.schema_path" {
+			t.Errorf("the fault does not name stego_service/sother at the schema path: %+v", fault)
+		}
+	})
+
 	t.Run("ST-DECL-UC06-R03-T06 A system subject type other than service_account is refused, also when the schema defines it and grants it relations", func(t *testing.T) {
 		service := edit(t, td03, "  subject_from_identity: user\n", "  subject_from_identity: user\n  system_subject_type: user\n") + systemBinding
 		fault := expectRefusal(t, td03WithFills(t, service), "no-bypass", "user", "is not service_account")

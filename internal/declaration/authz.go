@@ -721,6 +721,12 @@ func validateSchemaNames(service *types.ServiceDeclaration, schema *AuthzSchema)
 		faults = append(faults, ValidationError{Category: "authorization", Rule: "schema-names", Path: "authorization.schema_path", Found: types.FloorMarkerType,
 			Message: fmt.Sprintf("the schema %s defines %s, the floor marker that STEGO adds to the schema it writes to the provider; remove the definition %s from the schema", schema.Path, types.FloorMarkerType, types.FloorMarkerType)})
 	}
+	for _, definition := range schema.typeNames() {
+		if strings.HasPrefix(definition, types.ServiceMarkPrefix) {
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "schema-names", Path: "authorization.schema_path", Found: definition,
+				Message: fmt.Sprintf("the schema %s defines %s, but STEGO keeps the prefix %s for the definition that names the service, which it adds to the schema it writes to the provider (ST-SUP-RP14-LC21); remove the definition %s from the schema, or give it another prefix", schema.Path, definition, types.ServiceMarkPrefix, definition)})
+		}
+	}
 	if subject := service.Authorization.SubjectFromIdentity; subject != "" && !schema.Defines(subject) {
 		lacks("authorization.subject_from_identity", "subject type", subject, "the authorization setting", schema.typeNames())
 	}
