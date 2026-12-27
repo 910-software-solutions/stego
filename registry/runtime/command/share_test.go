@@ -79,6 +79,44 @@ func TestShare(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC68-T08 A tenant that is alone holds each connection, and a call of the next tenant gets the first one that comes free", func(t *testing.T) {
+		rt := e.runtime(func(c *Config) { c.Share = limit.NewShare(4, 3).Lend(0) })
+		release, holding := make(chan struct{}), make(chan struct{}, 8)
+		var calls sync.WaitGroup
+		for i := range 8 {
+			calls.Go(func() {
+				if _, err := e.runOn(rt, cmd, e.request("t1", u7(t), "alone"+strconv.Itoa(i), `{}`),
+					fillOf(func(context.Context, *Handle[testProbe]) error { holding <- struct{}{}; <-release; return nil })); err != nil {
+					t.Errorf("a call of the tenant that was alone gave %v", err)
+				}
+			})
+		}
+		for range 4 {
+			<-holding
+		}
+		quiet := make(chan error, 1)
+		go func() {
+			_, err := e.runOn(rt, cmd, e.request("t2", u7(t), "alone-next", `{}`), nothing)
+			quiet <- err
+		}()
+		select {
+		case err := <-quiet:
+			t.Errorf("the call of the next tenant gave %v while the other one held each connection", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		// One call ends. Its connection goes to the next tenant, before the calls of the first one that wait longer, and then
+		// the first one holds its part.
+		release <- struct{}{}
+		if err := <-quiet; err != nil {
+			t.Errorf("the call of the next tenant gave %v", err)
+		}
+		if len(holding) != 0 {
+			t.Error("the first tenant got a connection over its part")
+		}
+		close(release)
+		calls.Wait()
+	})
+
 	t.Run("ST-SUP-RP10-LC68-T02 A panic, a rerun, a refusal and a cancel give the place back", func(t *testing.T) {
 		e.seedOrg("t1", "o-share", 1)
 		e.seedUser("t1", "u-share", "o-share", false, 0, 1)

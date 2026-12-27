@@ -934,7 +934,7 @@ environment:
       - postgres-adapter
     type: integer
     required: false
-    description: The most connections of the main pool that the requests of one tenant hold at one time; the size of the pool shares nothing. When it has no value, it is three quarters of the pool.
+    description: The most connections of the main pool that one tenant holds while another tenant is active; the size of the pool shares nothing. When it has no value, it is three quarters of the pool.
     secret: false
     allowed: 1 to 1024
   - name: STEGO_HTTP_REQUIRE_TLS

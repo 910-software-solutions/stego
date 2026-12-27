@@ -12,8 +12,9 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
-// TenantConnectionsSetting is the most connections of the main pool that the requests of one tenant hold at one time,
-// from 1 to the size of the pool, where the size of the pool shares nothing. With no value it is the size less one
+// TenantConnectionsSetting is the most connections of the main pool that the requests of one tenant hold at one time
+// while another tenant is active, from 1 to the size of the pool, where the size of the pool shares nothing. A tenant with
+// no other one beside it may hold each of them. With no value it is the size less one
 // quarter of it, rounded up, and at least 1 (ST-SUP-RP10-LC68).
 const TenantConnectionsSetting = "STEGO_DATABASE_TENANT_CONNECTIONS"
 
@@ -34,8 +35,8 @@ func tenantConnections() (int, error) {
 	return number, nil
 }
 
-// sharedPool gives the share of a pool of size connections of which one tenant holds at most per, or the default for 0
-// (ST-SUP-RP10-LC68); nil shares nothing. It refuses a per that is over size, because that number does not do what it
+// sharedPool gives the share of a pool of size connections of which one tenant beside others holds at most per, or the
+// default for 0 (ST-SUP-RP10-LC68); nil shares nothing. It refuses a per that is over size, because that number does not do what it
 // says.
 func sharedPool(size, per int) (limit.Places, error) {
 	if per > size {
@@ -44,7 +45,7 @@ func sharedPool(size, per int) (limit.Places, error) {
 	if per == 0 {
 		per = max(size-(size+3)/4, 1)
 	}
-	share := limit.NewShare(size, per)
+	share := limit.NewShare(size, per).Lend(0)
 	if share == nil {
 		return nil, nil
 	}

@@ -1273,16 +1273,26 @@ Each generated client knows the answer:
   times the number, and a restart begins again. So a limit is no quota for a
   bill.
 
-One tenant also holds at most three quarters of the database connections of a
-pod, in each mode. Its other requests wait in a line of its own, at most 5
-seconds, and then get 503 with `Retry-After: 1`. See [the connections of one
+While another tenant is active, one tenant also holds at most three quarters of
+the database connections of a pod, in each mode. Its other requests wait in a
+line of its own, at most 5 seconds, and then get 503 with `Retry-After: 1`. A
+tenant that is alone uses all of them. See [the connections of one
 tenant](delivery.md#the-connections-of-one-tenant).
 
-The gRPC server of a pod handles 128 calls and 32 streams at one time. One
-tenant alone holds at most 96 calls and 24 streams, and more busy tenants hold
-about equal parts. The last 16 calls and 4 streams stay for tenants that hold
-few or none. A call with no place gets `RESOURCE_EXHAUSTED` at once. An RPC
-process of its own (`grpc-processes`) has no such part.
+The gRPC server of a pod handles 128 calls and 32 streams at one time. A tenant
+that is alone uses all 128 calls and 28 streams. While another tenant is
+active, one tenant holds at most 96 calls and 24 streams, and more busy tenants
+hold about equal parts. A call of a tenant that holds few waits at most 2
+seconds for a place. Each other call or stream with no place gets
+`RESOURCE_EXHAUSTED` at once.
+
+A stream can stay open for minutes, so the pod keeps 4 streams free for the
+next tenant. `STEGO_GRPC_STREAMS_KEPT` changes the 4, from 0 to 8. With 0, one
+tenant can use all 32, and the next one can wait until a stream ends. An RPC
+process of its own (`grpc-processes`) shares nothing among tenants.
+
+These places are apart from the limits above: with `mode: enforce`, a tenant
+that is alone still gets 429 over its rate.
 
 Both rules protect the tenants from each other. Between the people of one
 tenant, only the limit of the caller protects.
