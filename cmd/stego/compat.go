@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -179,6 +180,7 @@ func validateCause(err error) string {
 func formatBaseCheck(check compiler.BaseCheck) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Base: %s at commit %s, taken as the version that runs now.\n", check.BaseRef, check.BaseCommit)
+	out.WriteString(formatRenamed(check))
 	if !check.Released {
 		out.WriteString("No fault: the base holds no record, so no release of the service has run, and any stored shape is accepted.\n")
 		return out.String()
@@ -199,6 +201,16 @@ func formatBaseCheck(check compiler.BaseCheck) string {
 		for _, change := range fault.Declare {
 			fmt.Fprintf(&out, "  declare: %s\n", change)
 		}
+	}
+	return out.String()
+}
+
+// formatRenamed gives one line for each entity and field whose name is not its ID (ST-GEN-INV44): when two new names
+// have each other's ID, no check can see it, and only the author who reads these lines can.
+func formatRenamed(check compiler.BaseCheck) string {
+	var out strings.Builder
+	for _, renamed := range check.Renamed {
+		fmt.Fprintf(&out, "renamed: %s\n", renamed)
 	}
 	return out.String()
 }
@@ -541,12 +553,17 @@ type baseGate struct {
 // a branch that holds a declaration committed before apply, while the version that runs is a release tag: the remedy
 // then also names --base <release tag> (walkthrough 8 and 9, rank 3).
 func baseRemedy(check compiler.BaseCheck) string {
-	record := false
+	record, declare, drop := false, false, false
 	for _, fault := range check.Faults {
-		if len(fault.Declare) > 0 {
-			return "declare the schema changes that it names"
-		}
+		declare = declare || len(fault.Declare) > 0
+		drop = drop || slices.ContainsFunc(fault.Declare, func(c compiler.SuggestedChange) bool { return c.Kind == "drop" })
 		record = record || fault.Rule == compiler.BaseRecordRule
+	}
+	if drop {
+		return "declare the schema changes that it names, but a drop only when its stored values can go, because its contract step deletes them for good; for a field or an entity that only has a new name, do what the fault says of the name"
+	}
+	if declare {
+		return "declare the schema changes that it names"
 	}
 	if record {
 		return fmt.Sprintf("correct each fault as its text says; or, if the version that runs is a release tag and not %s, name that tag with --base <release tag>", check.BaseRef)
@@ -619,6 +636,7 @@ func checkBaseBeforePlan(named string, stdout io.Writer) (baseGate, error) {
 			return gate, err
 		}
 	}
+	fmt.Fprint(stdout, formatRenamed(check))
 	if len(steps) > 0 {
 		gate.steps = steps
 		if gate.data, err = compiler.AppendSchemaSteps(data, steps); err != nil {

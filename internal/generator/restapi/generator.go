@@ -1339,6 +1339,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
+		nameMembers(&schema, e, apiVersion(basePath))
 		spec.Components.Schemas[e.Name] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
@@ -1426,11 +1427,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(createRequired) > 0 {
 			createSchema.Required = createRequired
 		}
+		nameMembers(&createSchema, e, apiVersion(basePath))
 		spec.Components.Schemas[e.Name+"CreateRequest"] = createSchema
 		if hasUpdateRequest(e) {
 			if len(updateRequired) > 0 {
 				updateSchema.Required = updateRequired
 			}
+			nameMembers(&updateSchema, e, apiVersion(basePath))
 			spec.Components.Schemas[e.Name+"UpdateRequest"] = updateSchema
 		}
 	}
@@ -1497,7 +1500,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Name:        "search",
 					In:          "query",
 					Required:    false,
-					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed),
+					Description: searchDescription(entityMap[eb.Entity], eb.Implicit, prefixed, apiVersion(basePath)),
 					Schema:      openAPISchema{Type: "string"},
 				})
 				// When scope is set without a parent, the scope value is passed
@@ -1693,6 +1696,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					patchSchema.Properties["kind"] = openAPISchema{Type: "string", Enum: []string{eb.Entity}, Description: "The name of the entity; a patch may leave it out."}
 				}
 				patchSchema.Closed = true
+				nameMembers(&patchSchema, entity, apiVersion(basePath))
 				patchSchemaName := collPascal + "PatchRequest"
 				spec.Components.Schemas[patchSchemaName] = patchSchema
 
@@ -2434,6 +2438,11 @@ type openAPISchema struct {
 	// OutputOnly marks a member of a create, update or upsert request that the server sets: the body may give it, as
 	// a read gives it, and the server ignores the value (ST-SUP-RC20-OC55).
 	OutputOnly bool `json:"x-output-only,omitempty"`
+	// Deprecated marks a member that a client no longer uses.
+	Deprecated bool `json:"deprecated,omitempty"`
+	// OldNameOf marks an old name of the member that it gives, which holds the same value: a request gives one of the
+	// two (ST-SUP-RC20-OC73).
+	OldNameOf string `json:"x-stego-old-name-of,omitempty"`
 	// Nullable takes null as a value, as an x-output-only member of a request does: a read gives null for an optional
 	// field (OpenAPI 3.0).
 	Nullable bool `json:"nullable,omitempty"`
@@ -3684,12 +3693,12 @@ func nullRequired(body []byte, request *openapi3.RequestBody) string {
 // searchDescription is the description of the search parameter of a list of the entity: conditions field = value
 // joined by and, and field ^= 'text', which matches the start of a string field in any case, on each public string
 // field in the search that is not implicit and has a prefix index (prefixed, ST-SUP-RC20-OC60, decision ST-SUP-Q244).
-func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool) string {
+func searchDescription(e types.Entity, implicit map[string]string, prefixed func(entity, field string) bool, version int) string {
 	description := "Conditions field = value joined by and: a text value in single quotes, with two quotes for one, a number, or true or false"
 	var prefix []string
 	for _, f := range e.Fields {
 		if _, ok := implicit[f.Name]; !ok && searchKind(f, prefixed != nil && prefixed(e.Name, f.Name)) == "KindString" {
-			prefix = append(prefix, f.Name)
+			prefix = append(prefix, apiNames(f, version)...)
 		}
 	}
 	if len(prefix) > 0 {

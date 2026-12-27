@@ -230,6 +230,20 @@ collections:
 			expectOneFault(t, check(t, c.service), "child-entity", c.want...)
 		})
 	}
+	// A command loads the row of a parent only through an entity of its writes or its reads.
+	addLine := func(writes, reads string) string {
+		return childService + "commands:\n  - {name: add-line, writes: [" + writes + "], reads: [" + reads + "], resource_type: order, permission: view, resource_member: order_id, fill: add-line, route: \"POST /orders/{order_id}/lines\"}\n"
+	}
+	t.Run("ST-DECL-INV38-T A command that writes a child entity and names its required parent is accepted", func(t *testing.T) {
+		expectAccepted(t, check(t, addLine("OrderLine", "Order")))
+		expectAccepted(t, check(t, addLine("OrderLine, Order", "")))
+		// A command that only reads the child loads no parent, because the read decides on the ID of the parent.
+		expectAccepted(t, check(t, addLine("Product", "OrderLine")))
+	})
+	t.Run("ST-DECL-INV38-T A command that writes a child entity and does not name its required parent is refused", func(t *testing.T) {
+		expectOneFault(t, check(t, addLine("OrderLine", "")), "child-entity", "commands[0].writes[0]", "add-line", "OrderLine", "Order", "order_id", "add Order to reads")
+		expectOneFault(t, check(t, addLine("Product, OrderLine", "")), "child-entity", "commands[0].writes[1]", "add-line", "OrderLine", "Order", "order_id")
+	})
 	t.Run("ST-DECL-INV31-T A collection over a child entity is refused, naming the entity and the collection", func(t *testing.T) {
 		service := readTD03(t, childService+"collections:\n  lines: {entity: OrderLine, operations: [read]}\n")
 		expectOneFault(t, validateAuthorizationCoverage(service), "authorization-coverage", "OrderLine", "lines")

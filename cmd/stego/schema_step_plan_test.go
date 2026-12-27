@@ -46,7 +46,7 @@ func TestSchemaStepPlan(t *testing.T) {
 			if err == nil {
 				t.Errorf("stego %s exits 0 on an undeclared rename:\n%s", args[0], output)
 			}
-			for _, want := range []string{"Note.title", "rename note-title-rename (Note.heading from title) at expand"} {
+			for _, want := range []string{"Note.title", "write id: title on the line of its new name"} {
 				if !strings.Contains(output, want) {
 					t.Errorf("stego %s does not name %q:\n%s", args[0], want, output)
 				}

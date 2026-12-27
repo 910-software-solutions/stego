@@ -512,6 +512,10 @@ func validationDocument(spec []byte) ([]byte, error) {
 		}
 	}
 	visit(doc["paths"])
+	schemas, _ := components["schemas"].(map[string]any)
+	for _, schema := range schemas {
+		oneNameIsEnough(schema)
+	}
 	for kind, value := range components {
 		group, ok := value.(map[string]any)
 		// The security schemes stay: the security requirements of the document name them, not by $ref.
@@ -535,6 +539,24 @@ func validationDocument(spec []byte) ([]byte, error) {
 		return nil, err
 	}
 	return document, nil
+}
+
+// oneNameIsEnough takes out of the required members of a schema each one that has an old name: a request may give the
+// value under the old name only. The handler checks that a request gives one of the names (ST-SUP-RC20-OC73).
+func oneNameIsEnough(value any) {
+	schema, _ := value.(map[string]any)
+	properties, _ := schema["properties"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	for _, property := range properties {
+		if property, ok := property.(map[string]any); ok && property["x-stego-old-name-of"] != nil {
+			required = slices.DeleteFunc(required, func(name any) bool { return name == property["x-stego-old-name-of"] })
+		}
+	}
+	if len(required) == 0 {
+		delete(schema, "required")
+	} else {
+		schema["required"] = required
+	}
 }
 
 // checkValidationDocument loads, validates and routes the document of the validation middleware as the middleware

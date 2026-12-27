@@ -49,9 +49,87 @@ rest-crud 3.264.0, `patchable` does not stop a retype: the patch request
 takes the field by its name, as the create and the update do. `stego validate` and `stego plan` refuse such a change. The fault
 names the entity, the field and the part that names it, such as `the entity
 Cart: generation does not rename the field customer_ref yet, because the
-collection carts names it by its declared name`. To change the name of such
-a field in the store, add a field with the new name and drop the old one.
-This changes the API, so it is a breaking change for each client.
+collection carts names it by its declared name`. Keep the name of such a
+field for now.
+
+### Give a field or an entity a new name
+
+Change the name, and write the first name as `id` on the same line. This is
+not a schema change. No table, no column and no value changes, and both
+releases can run at one time (ST-DECL-INV125):
+
+```yaml
+name: store
+id: shop
+entities:
+  - name: Client
+    id: Customer
+    fields:
+      - name: surname
+        id: last_name
+        old_names: [{name: last_name, last_version: 1}]
+        type: string
+```
+
+The `id` is the permanent ID. Everything that STEGO stores goes by it: the
+table, the column, the seal of a `secret` field, the permissions in SpiceDB,
+the audit and the change events. A thing with no `id` has its name as the ID,
+so add the line only when you give it a new name. This works for the service,
+an entity and a field, also for a `secret` field.
+
+- **Write the name** in each reference of the declaration: `to`, `writes`,
+  `patchable`, `scope`, an invariant and the other keys.
+- **Write the ID** in `schema_changes`, in `schema_history` and in the settings
+  of a component.
+- **Never change or remove an `id`.** STEGO never writes one.
+
+Each run of `stego compat`, `stego plan` and `stego apply` names what the new
+name shows, such as `renamed: Client.surname has the id last_name, and shows
+the values stored for it`. Read these lines: when two things get a new name in
+one release, only you can see that two IDs are crossed.
+
+When you forget the `id`, STEGO sees a thing that is gone, and refuses the
+change. The fault gives the line to write. Do not declare a `drop` for the old
+name: the contract step of a drop deletes the stored values for good.
+
+| What you want | What to do |
+|---|---|
+| Another new name later | Change the `name` again. The `id` stays. |
+| The first name back | Write it as the `name`, remove the `id`, and put the other name in `old_names`. |
+| A new field with the name of a dropped field | Give it an `id` that is not used, such as `email_2`. The fault gives a free one. |
+| Two things that change names with each other | This is not possible while both exist, because a schema change could then mean either one. Use another name. |
+
+#### Both names in the API
+
+A client that knows only the old name must not break, so the API serves a
+renamed field under both names until its next major version (ST-SUP-RC20-OC73).
+`old_names` holds each old name, and `last_version` the last major version of
+the API that serves it: the number at the end of `base_path`, or 1 when the
+`base_path` has none. When you forget the line, `stego compat` refuses the
+change and gives the line to write.
+
+- **Answers** give the same value under both names.
+- **Requests** take either name, also in `fields`, `orderBy` and `search`. Two
+  names with one value are one value.
+- **Two different values** happen when a client reads a row, changes the name
+  that it knows and sends the whole row back. The name whose value is not the
+  stored one is the change. When both differ from the stored value, and on each
+  create, the answer is 400 with an entry for each name. A `secret` field is
+  never compared, so two different values for it are always 400.
+- **The OpenAPI document** marks the old name `deprecated` and names the new one.
+- **The CLI** takes the old flag and the old member of a file, sends the new
+  name, and says so on standard error.
+
+To take the old name away, raise the major version, such as `/api/shop/v2`, and
+leave `old_names` as it is or remove it: a version after `last_version` neither
+takes the old name nor gives it.
+
+The API keeps the ID of an entity as its `kind`. Fills, events and the audit
+name a field by its ID. The names of the Kubernetes objects, the image, the database
+roles, the Kafka groups and the telemetry keep the ID of the service.
+
+### The checks of a schema change
+
 `stego validate` and `stego plan` also warn when the sign-off of a fill counts only
 because of a key that the change adds to `SIGNERS`; with `--strict` this is a fault.
 `stego plan --strict` also refuses a plan that would change a generated file; see
@@ -138,7 +216,8 @@ value that the new release writes, so both releases run on the same schema.
 The check against the base refuses a narrowing: a shorter `max_length`, an
 enum value taken away, a field made required, and a type change that
 PostgreSQL cannot make without a rewrite, such as an enum made a string with a
-`max_length`. Those still need a new field, a copy and a drop. `stego compat`
+`max_length`. Those still need a new field, a copy and a drop, in that order:
+the contract step of the drop deletes the old values for good. `stego compat`
 names the relax to declare when you relax a field with no schema change.
 
 `stego compat` exits 2 with a cause class, and never says `No fault`, when it cannot run the checks of `stego validate` for a cause other than the registry (see [stego compat](compat.md)).
@@ -457,6 +536,10 @@ A drop removes a field or an entity in two releases (ST-GEN-Q47). The release
 with the expand step stops reading and writing the old column or table, and
 the release before it keeps running on the same database. A later release,
 with the contract step, drops the old column or table.
+
+A drop is only for values that can go: the contract step deletes them for good.
+If the field or the entity only has a new name, do not declare a drop. See
+[Give a field or an entity a new name](#give-a-field-or-an-entity-a-new-name).
 
 ### Drop a field
 

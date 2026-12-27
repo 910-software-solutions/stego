@@ -365,3 +365,36 @@ func TestFactoryOpaqueSensitive(t *testing.T) {
 		}
 	})
 }
+
+const renamedDocument = `{"openapi": "3.0.3", "info": {"title": "contacts", "version": "1"}, "paths": {
+ "/api/v1/contacts": {"post": {"operationId": "createContact",
+   "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["mobile"], "properties": {
+     "mobile": {"type": "string"}, "phone": {"type": "string", "deprecated": true, "x-stego-old-name-of": "mobile"},
+     "code": {"type": "string", "writeOnly": true}, "pin": {"type": "string", "writeOnly": true, "deprecated": true, "x-stego-old-name-of": "code"}}}}}},
+   "responses": {"201": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}}}}}`
+
+func TestFactoryOldNames(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC73 The CLI has one field for a member with an old name, which holds the old flag, and shows no field of its own for the old name", func(t *testing.T) {
+		ctx := gen.Context{ModuleName: "example.com/contacts-cli", OutDirName: "out", OutputNamespace: "cli", ServiceName: "contacts", ComponentConfig: map[string]any{}, ServiceOpenAPI: []byte(renamedDocument)}
+		files, _, err := new(cliapplication.Generator).Generate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			if file.Path != "cli/app/commands.go" {
+				continue
+			}
+			text := string(file.Bytes())
+			for _, want := range []string{
+				`{Flag: "mobile", Key: "mobile", Type: "string", Required: true, Old: []command.OldField{{Flag: "phone", Key: "phone"}}}`,
+				`{Flag: "", Key: "code", Type: "string", Required: false, Old: []command.OldField{{Flag: "", Key: "pin"}}}`,
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the commands hold no %s:\n%s", want, text)
+				}
+			}
+			return
+		}
+		t.Error("there is no commands.go")
+	})
+}
