@@ -890,7 +890,9 @@ Two kinds of entity have repositories of different forms:
 - A child entity has no resource type of its own and a reference to an
   entity with one, such as a line item under an order. Its rows have no
   permissions of their own: each locked read, update and delete decides on
-  the row of its parent, so each of these takes the loaded parent row.
+  the row of its parent, so each of these takes the loaded parent row. Only
+  a command writes or reads a child entity (see [Declare a child
+  entity](commands-queries-workers.md#declare-a-child-entity)).
 - Each other entity has its own resource type, also when it has a reference
   to another entity, such as a Parcel under a Shipment. Its rows have their
   own permissions, so its locked reads, update and delete take no parent.

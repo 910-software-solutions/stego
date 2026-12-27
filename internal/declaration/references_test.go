@@ -104,6 +104,138 @@ func TestReferences(t *testing.T) {
 	})
 }
 
+// childService is referencesService with OrderLine, a child entity: it has no resource type of its own, a required
+// reference to an Order and one to a Product (ST-SUP-RP10-LC05).
+const childService = referencesService + `  - name: OrderLine
+    references:
+      order_id: {permission: view}
+      product_id: {permission: view}
+    fields:
+      - name: order_id
+        type: ref
+        to: Order
+      - name: product_id
+        type: ref
+        to: Product
+        optional: true
+      - name: quantity
+        type: int32
+`
+
+// TestChildReferences proves the references of a child entity (ST-DECL-Q57): each names the permission alone.
+func TestChildReferences(t *testing.T) {
+	files := fstest.MapFS{"authz/schema.zed": {Data: []byte(referencesSchema)}}
+	check := func(t *testing.T, service string) []ValidationError {
+		t.Helper()
+		var kept []ValidationError
+		// The whole authorization check, so no other rule of it refuses a child that this one accepts.
+		for _, fault := range CheckAuthorization(readTD03(t, service), files) {
+			if fault.Rule != "authorization-coverage" && !strings.Contains(fault.Message, "outbox_destination") {
+				kept = append(kept, fault)
+			}
+		}
+		return kept
+	}
+	t.Run("ST-DECL-INV85-T A child entity names the permission of each reference and no relation", func(t *testing.T) {
+		expectAccepted(t, check(t, childService))
+		for _, c := range []struct {
+			name, from, to string
+			want           []string
+		}{
+			{"no reference", "      order_id: {permission: view}\n", "", []string{"entities[3].references.order_id", "OrderLine", "name the permission of Order", "no relation"}},
+			{"a relation alone", "order_id: {permission: view}", "order_id: {relation: customer}", nil},
+			{"a relation beside the permission", "order_id: {permission: view}", "order_id: {relation: customer, permission: view}",
+				[]string{"entities[3].references.order_id.relation", `remove the relation "customer"`, "resource type of its own"}},
+			{"no permission", "order_id: {permission: view}", "order_id: {}", []string{"entities[3].references.order_id.permission", "name the permission"}},
+			{"an unknown permission", "order_id: {permission: view}", "order_id: {permission: ship}",
+				[]string{"entities[3].references.order_id.permission", `no permission "ship" on "order"`}},
+			{"references of another field", "      order_id: {permission: view}\n", "      order_id: {permission: view}\n      quantity: {permission: view}\n",
+				[]string{"entities[3].references.quantity", "quantity"}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				faults := check(t, change(t, childService, c.from, c.to))
+				if c.want == nil {
+					// Both faults are told at once: the relation to remove and the permission to name.
+					if len(faults) != 2 || !strings.HasSuffix(faults[0].Path, "order_id.relation") || !strings.HasSuffix(faults[1].Path, "order_id.permission") {
+						t.Fatalf("got the faults %+v, want one of the relation and one of the permission", faults)
+					}
+					return
+				}
+				expectOneFault(t, faults, "entity-references", c.want...)
+			})
+		}
+	})
+	t.Run("ST-DECL-INV85-T A child entity whose references are all optional is refused, because a row with none would have no parent", func(t *testing.T) {
+		optional := change(t, childService, "        to: Order\n      - name: product_id", "        to: Order\n        optional: true\n      - name: product_id")
+		expectOneFault(t, check(t, optional), "child-entity", "entities[3].fields", "order_id, product_id", "required")
+	})
+	t.Run("ST-DECL-INV85-T An entity with a resource type of its own keeps its relation", func(t *testing.T) {
+		// The same reference is a fault on an entity with a resource type, as it was before a child was accepted.
+		typed := change(t, childService, "  - name: OrderLine\n", "  - name: OrderLine\n    resource_type: order_line\n    permissions: {read: view, list: view}\n")
+		schema := referencesSchema + "definition order_line {\n\trelation order: order\n\trelation product: product\n\tpermission view = order->view\n}\n"
+		faults := validateReferences(readTD03(t, typed).Entities, compileTD03(t, schema))
+		if len(faults) != 2 || !strings.HasSuffix(faults[0].Path, "order_id.relation") || !strings.HasSuffix(faults[1].Path, "product_id.relation") {
+			t.Fatalf("got the faults %+v, want one of the relation of each reference", faults)
+		}
+	})
+}
+
+// TestChildEntityPaths proves that each path with no decision on the parent of a child entity is refused, so no
+// declaration opens a row of a child to a caller that may not read its parent (ST-DECL-Q57).
+func TestChildEntityPaths(t *testing.T) {
+	check := func(t *testing.T, service string) []ValidationError {
+		t.Helper()
+		return validateChildEntities(readTD03(t, service))
+	}
+	// A note of a line has no resource type and refers to the line alone, so it reaches the order only through it.
+	const lineNote = "  - name: LineNote\n    fields:\n      - {name: line_id, type: ref, to: OrderLine}\n"
+	worker := func(writes, reads string) string {
+		return "workers:\n  - {name: pick, trigger: every 1m, writes: [" + writes + "], reads: [" + reads + "], resource_type: order, permission: view, fill: pick}\n"
+	}
+	t.Run("ST-DECL-INV31-T A child entity that no undecided path reaches is accepted", func(t *testing.T) {
+		expectAccepted(t, check(t, childService))
+		expectAccepted(t, check(t, childService+lineNote+worker("Order", "Product")))
+		// A command decides each row of a child, and a collection that only reads takes no reference from a request.
+		expectAccepted(t, check(t, childService+"commands:\n  - {name: add-line, writes: [OrderLine], reads: [Order], resource_type: order, permission: view, resource_member: order_id, fill: add-line, route: \"POST /orders/{order_id}/lines\"}\n"))
+		expectAccepted(t, check(t, childService+"collections:\n  orders: {entity: Order, operations: [create, read, list]}\n"))
+	})
+	for _, c := range []struct {
+		name, service string
+		want          []string
+	}{
+		{"permissions that nothing decides", change(t, childService, "  - name: OrderLine\n", "  - name: OrderLine\n    permissions: {read: view}\n"),
+			[]string{"entities[3].permissions", "OrderLine", "remove the permissions"}},
+		{"relationships that nothing writes", change(t, childService, "  - name: OrderLine\n", "  - name: OrderLine\n    relationships: [{relation: owner, subject_source: caller, subject_type: user}]\n"),
+			[]string{"entities[3].relationships", "OrderLine", "remove the relationships"}},
+		{"context fields that nothing reads", change(t, childService, "  - name: OrderLine\n", "  - name: OrderLine\n    context_fields: [request.region]\n"),
+			[]string{"entities[3].context_fields", "OrderLine"}},
+		{"the tenant system", change(t, childService, "  - name: OrderLine\n", "  - name: OrderLine\n    tenant: system\n"),
+			[]string{"entities[3].tenant", "OrderLine", "tenant owns"}},
+		{"a worker that writes a child", childService + worker("Order, OrderLine", ""), []string{"workers[0].writes[1]", "pick", "OrderLine", "command"}},
+		{"a worker that reads a child", childService + worker("Order", "OrderLine"), []string{"workers[0].reads[0]", "pick", "OrderLine", "command"}},
+		{"a worker that reads a child of a child", childService + lineNote + worker("Order", "LineNote"), []string{"workers[0].reads[0]", "pick", "LineNote"}},
+		{"a query that reads a child", childService + "queries:\n  - {name: open-lines, reads: [Order, OrderLine], resource_type: order, permission: view, fill: open-lines, route: GET /open-lines}\n",
+			[]string{"queries[0].reads[1]", "open-lines", "OrderLine", "command"}},
+		{"a collection whose request names a row of a child", childService + `  - name: Return
+    resource_type: return
+    permissions: {create: public, read: view}
+    public_reasons: {create: the order decides it}
+    fields:
+      - {name: line_id, type: ref, to: OrderLine}
+collections:
+  returns: {entity: Return, operations: [create, read]}
+`, []string{"collections.returns.operations", "line_id", "OrderLine", "command"}},
+	} {
+		t.Run("ST-DECL-INV31-T A child entity is refused with "+c.name, func(t *testing.T) {
+			expectOneFault(t, check(t, c.service), "child-entity", c.want...)
+		})
+	}
+	t.Run("ST-DECL-INV31-T A collection over a child entity is refused, naming the entity and the collection", func(t *testing.T) {
+		service := readTD03(t, childService+"collections:\n  lines: {entity: OrderLine, operations: [read]}\n")
+		expectOneFault(t, validateAuthorizationCoverage(service), "authorization-coverage", "OrderLine", "lines")
+	})
+}
+
 // withinService is a pooled declaration whose Ticket of a Project refers to an optional Sprint of a Project, with
 // the references of sprint_id given, and the schema changes given (ST-DECL-Q42).
 func withinService(sprint string, changes ...string) string {

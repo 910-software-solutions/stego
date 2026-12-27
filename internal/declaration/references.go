@@ -3,6 +3,7 @@ package declaration
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -12,6 +13,10 @@ import (
 // entity's own resource type for the referenced type, and a permission that the schema declares on the referenced
 // resource type. A reference that leaves either out, names one that the schema does not declare, or is given for a
 // field that is no such reference is refused, naming the field.
+//
+// A child entity has no resource type of its own (ST-SUP-RP10-LC05), so no relation can name its rows and the runtime
+// writes none: each such field names the permission alone, and a relation is refused (ST-DECL-Q57). One of these
+// references is required, because a row that sets none of them has no parent to decide on.
 func validateReferences(entities []types.Entity, schema *AuthzSchema) []ValidationError {
 	var faults []ValidationError
 	byName := map[string]*types.Entity{}
@@ -21,12 +26,18 @@ func validateReferences(entities []types.Entity, schema *AuthzSchema) []Validati
 	for ei, e := range entities {
 		path := fmt.Sprintf("entities[%d]", ei)
 		references := map[string]bool{}
+		child, decided := e.ResourceType == "", false
+		var optional []string
 		for _, f := range e.Fields {
 			to := byName[f.To]
 			if f.Type != types.FieldTypeRef || to == nil || to.ResourceType == "" {
 				continue
 			}
 			references[f.Name] = true
+			decided = decided || !f.Optional
+			if f.Optional {
+				optional = append(optional, f.Name)
+			}
 			fault := func(key, found, message string, allowed []string) {
 				faults = append(faults, ValidationError{Category: "authorization", Rule: "entity-references",
 					Path: path + ".references." + f.Name + key, Found: found, Allowed: allowed,
@@ -34,9 +45,16 @@ func validateReferences(entities []types.Entity, schema *AuthzSchema) []Validati
 			}
 			ref, ok := e.References[f.Name]
 			switch {
+			case !ok && child:
+				fault("", f.Name, fmt.Sprintf("name the permission of %s that decides the rows of %s in references, and no relation, because %s is a child entity with no resource type of its own", to.Name, e.Name, e.Name), schema.permissionsOf(to.ResourceType))
+				continue
 			case !ok:
 				fault("", f.Name, "name its relation and its permission in references", nil)
 				continue
+			case child && ref.Relation != "":
+				fault(".relation", ref.Relation, fmt.Sprintf("remove the relation %q, because %s is a child entity with no resource type of its own, so the runtime writes no relation for its rows; keep the permission alone, or give %s a resource type of its own", ref.Relation, e.Name, e.Name), nil)
+			case child:
+				// A child entity has no relation to name.
 			case ref.Relation == "":
 				fault(".relation", f.Name, "name the relation that the runtime writes to the referenced row", nil)
 			case schema != nil && !schema.relationAdmits(e.ResourceType, ref.Relation, to.ResourceType):
@@ -48,6 +66,10 @@ func validateReferences(entities []types.Entity, schema *AuthzSchema) []Validati
 			case schema != nil && !schema.declaresPermission(to.ResourceType, ref.Permission):
 				fault(".permission", ref.Permission, fmt.Sprintf("the schema %s declares no permission %q on %q", schema.Path, ref.Permission, to.ResourceType), schema.permissionsOf(to.ResourceType))
 			}
+		}
+		if child && len(references) > 0 && !decided {
+			faults = append(faults, ValidationError{Category: "authorization", Rule: "child-entity", Path: path + ".fields", Found: strings.Join(optional, ", "),
+				Message: fmt.Sprintf("entity %q has no resource type of its own, so each of its rows is decided on a row that it refers to, but each reference to an entity with a resource type is optional (%s): a row with none of them set would be decided on nothing; make one of these fields required, or give %s a resource type of its own", e.Name, strings.Join(optional, ", "), e.Name)})
 		}
 		for _, name := range sortedKeys(e.References) {
 			if !references[name] {
@@ -71,9 +93,111 @@ func (s *AuthzSchema) declaresPermission(resourceType, permission string) bool {
 	return ok && definition.permissions[permission]
 }
 
-// permissionsOf gives the permission names of the definition resourceType.
+// permissionsOf gives the permission names of the definition resourceType, or none with no schema.
 func (s *AuthzSchema) permissionsOf(resourceType string) []string {
+	if s == nil {
+		return nil
+	}
 	return sortedKeys(s.definitions[resourceType].permissions)
+}
+
+// validateChildEntities refuses each use of a child entity that no decision on its parent guards (ST-DECL-Q57). The
+// runtime decides a row of a child, an entity with no resource type and a reference to an entity with one, on the row
+// that it refers to, but only in a command (ST-SUP-RP10-LC05, ST-SUP-RP10-LC13). So a declaration that binds
+// authorization is refused when:
+//   - a child states permissions, relationships or context fields, or belongs to no tenant: none of them would be
+//     decided on;
+//   - a worker writes or reads a child, or an entity whose references reach an entity with a resource type only
+//     through a child: a worker reads such a row with no lock and creates it with no decision;
+//   - a query reads a child: the query runtime decides only an entity with a resource type;
+//   - a collection that writes rows serves an entity that refers to a child: the request gives the reference, and a
+//     reference is decided only on an entity with a resource type.
+//
+// A collection over a child is refused by validateAuthorizationCoverage.
+func validateChildEntities(service *types.ServiceDeclaration) []ValidationError {
+	var faults []ValidationError
+	fault := func(path, found, message string) {
+		faults = append(faults, ValidationError{Category: "authorization", Rule: "child-entity", Path: path, Found: found, Message: message})
+	}
+	byName := map[string]types.Entity{}
+	for _, e := range service.Entities {
+		byName[e.Name] = e
+	}
+	for ei, e := range service.Entities {
+		if child, _ := childEntity(e, byName); !child {
+			continue
+		}
+		path := fmt.Sprintf("entities[%d]", ei)
+		for _, part := range []struct {
+			key, what string
+			given     bool
+		}{{"permissions", "permissions", len(e.Permissions) > 0}, {"relationships", "relationships", len(e.Relationships) > 0},
+			{"context_fields", "context fields", len(e.ContextFields) > 0}} {
+			if part.given {
+				fault(path+"."+part.key, e.Name, fmt.Sprintf("entity %q names %s but no resource type, so nothing would decide on them: it is a child entity, whose rows are decided on the row that they refer to; remove the %s, or give the entity a resource type of its own", e.Name, part.what, part.what))
+			}
+		}
+		if e.Tenant == types.TenantSystem {
+			fault(path+".tenant", e.Tenant, fmt.Sprintf("entity %q has the tenant system and refers to an entity with a resource type, whose rows a tenant owns; remove the tenant, or the reference", e.Name))
+		}
+	}
+	for wi, worker := range service.Workers {
+		for _, list := range []struct {
+			key   string
+			names []string
+		}{{"writes", worker.Writes}, {"reads", worker.Reads}} {
+			for i, name := range list.names {
+				if e, ok := byName[name]; ok && e.ResourceType == "" && reachesResourceType(e, byName, map[string]bool{}) {
+					fault(fmt.Sprintf("%s.%s[%d]", workerPath(wi), list.key, i), name, fmt.Sprintf("worker %q names %s in %s, a child entity with no resource type of its own: a worker reads a row of a child, and creates one, with no decision on the row that it refers to (ST-DECL-Q57); give %s a resource type of its own, or do this work in a command", worker.Name, name, list.key, name))
+				}
+			}
+		}
+	}
+	for qi, query := range service.Queries {
+		for i, name := range query.Reads {
+			if child, _ := childEntity(byName[name], byName); child {
+				fault(fmt.Sprintf("%s.reads[%d]", queryPath(qi), i), name, fmt.Sprintf("query %q reads %s, a child entity with no resource type of its own, and a query decides only the rows of an entity with one; read %s in a command, or give it a resource type of its own", query.Name, name, name))
+			}
+		}
+	}
+	for _, collection := range service.Collections {
+		e, ok := byName[collection.Entity]
+		if !ok || !slices.ContainsFunc(collection.Operations, writesRows) {
+			continue
+		}
+		for _, f := range e.Fields {
+			to, ok := byName[f.To]
+			if f.Type != types.FieldTypeRef || !ok || to.ResourceType != "" || !reachesResourceType(to, byName, map[string]bool{}) {
+				continue
+			}
+			fault("collections."+collection.Name+".operations", f.Name, fmt.Sprintf("the collection %q writes %s, whose field %q refers to %s, a child entity with no resource type of its own: the request names the row of %s, and nothing decides that the caller may act on it; write %s in a command, or give %s a resource type of its own", collection.Name, e.Name, f.Name, to.Name, to.Name, e.Name, to.Name))
+		}
+	}
+	return faults
+}
+
+// writesRows tells whether the operation of a collection writes a row from the body of a request.
+func writesRows(op types.Operation) bool {
+	switch op {
+	case types.OpRead, types.OpList, types.OpDelete:
+		return false
+	}
+	return true
+}
+
+// reachesResourceType tells whether a reference of the entity names an entity with a resource type, or an entity
+// that reaches one: its rows then hang under rows that the authorization protects.
+func reachesResourceType(e types.Entity, byName map[string]types.Entity, visited map[string]bool) bool {
+	if visited[e.Name] {
+		return false
+	}
+	visited[e.Name] = true
+	for _, f := range e.Fields {
+		if to, ok := byName[f.To]; f.Type == types.FieldTypeRef && ok && (to.ResourceType != "" || reachesResourceType(to, byName, visited)) {
+			return true
+		}
+	}
+	return false
 }
 
 // validateWithin checks the within of each reference (ST-DECL-INV93, ST-DECL-Q42): within is none, or a field that

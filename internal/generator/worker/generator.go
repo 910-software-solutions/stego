@@ -380,7 +380,7 @@ func (m *model) planLists(p *worker) error {
 			plan, err = command.ViewListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key, p.decl.Reads)
 			entity += "View"
 		} else {
-			plan, err = command.ListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key)
+			plan, err = command.ListStatements(list, m.ctx.Entities, m.ctx.Tenancy.Key, p.decl.Reads)
 		}
 		if err != nil {
 			return fmt.Errorf("worker: the worker %s: %w", p.decl.Name, err)

@@ -1355,7 +1355,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		for _, key := range c.decl.UpsertLookup() {
 			list.Filter = append(list.Filter, types.ListTerm{Field: key, Op: types.ListEquals, Param: key})
 		}
-		plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key)
+		plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil)
 		if err != nil {
 			return nil, err
 		}

@@ -611,7 +611,7 @@ func (m *model) planLists(cmd *command, byName map[string]types.Entity) error {
 			plan, err = ViewListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads)
 			entity += "View"
 		} else {
-			plan, err = ListStatements(list, m.ctx.Entities, m.tenantKey)
+			plan, err = ListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads)
 		}
 		if err != nil {
 			return fmt.Errorf("command: the command %s: %w", cmd.decl.Name, err)

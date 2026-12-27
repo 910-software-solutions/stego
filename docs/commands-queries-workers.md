@@ -90,6 +90,13 @@ entities:
       - { name: warehouse_id, type: ref, to: Warehouse }
       - { name: status, type: enum, values: [draft, placed, fulfilled, shipped], default: draft }
       - { name: total_units, type: int32, min: 0, max: 1000000, default: 0 }
+  - name: OrderLine
+    references:
+      order_id: {permission: edit}
+    fields:
+      - { name: order_id, type: ref, to: Order }
+      - { name: sku, type: string, min_length: 3, max_length: 40 }
+      - { name: quantity, type: int32, min: 1, max: 1000000 }
   - name: Shipment
     resource_type: shipment
     permissions: {create: ship, read: view, list: view, update: manage, delete: manage}
@@ -132,6 +139,19 @@ commands:
         filter:
           - {field: warehouse_id, op: equals, param: warehouse_id}
     waits_for_own_writes: true
+  - name: add-order-line
+    writes: [OrderLine]
+    reads: [Order]
+    resource_type: order
+    permission: edit
+    resource_member: order_id
+    fill: add-order-line
+    route: POST /orders/{order_id}/lines
+    lists:
+      - name: lines-of-order
+        entity: OrderLine
+        filter:
+          - {field: order_id, op: equals, parent: true}
   - name: grant-clerk
     writes: [Warehouse]
     resource_type: warehouse
@@ -290,6 +310,18 @@ message PlaceOrderResponse {
   string order_id = 1;
   string status = 2;
   int32 total_units = 3;
+}
+
+// AddOrderLineRequest adds a line to an order.
+message AddOrderLineRequest {
+  string order_id = 1;
+  string sku = 2;
+  int32 quantity = 3;
+}
+
+message AddOrderLineResponse {
+  string order_line_id = 1;
+  int32 lines = 2;
 }
 
 // GrantClerkRequest makes a user a clerk of a warehouse.
@@ -827,6 +859,91 @@ only a row that this handle read. Before it reads a row, it decides the
 permission of the reference on the parent, so a caller that may act on one
 order never lists the rows of another order.
 
+## Declare a child entity
+
+A child entity has no resource type of its own and a reference to an entity
+with one, such as a line under an order. Its rows have no permissions of their
+own: the runtime decides each read and each write of a row on the row that it
+refers to, its parent. Use a child entity for rows that a user never shares
+apart from their parent. Give an entity a resource type of its own when a
+collection, a query or a worker serves it.
+
+`OrderLine` is a child of `Order`:
+
+<!-- excerpt -->
+```yaml
+  - name: OrderLine
+    references:
+      order_id: {permission: edit}
+    fields:
+      - { name: order_id, type: ref, to: Order }
+      - { name: sku, type: string, min_length: 3, max_length: 40 }
+      - { name: quantity, type: int32, min: 1, max: 1000000 }
+```
+
+The command `add-order-line` writes it, and reads the order to give its row as
+the parent:
+
+<!-- excerpt -->
+```yaml
+  - name: add-order-line
+    writes: [OrderLine]
+    reads: [Order]
+    resource_type: order
+    permission: edit
+    resource_member: order_id
+    fill: add-order-line
+    route: POST /orders/{order_id}/lines
+    lists:
+      - name: lines-of-order
+        entity: OrderLine
+        filter:
+          - {field: order_id, op: equals, parent: true}
+```
+
+The fill gives the loaded order to the create and to the list:
+
+```go
+orders, err := commands.OrderReader(h)
+if err != nil {
+	return nil, err
+}
+order, err := orders.Get(ctx, request.OrderId)
+if err != nil {
+	return nil, err
+}
+lines, err := commands.OrderLineRepository(h)
+if err != nil {
+	return nil, err
+}
+line, err := lines.Create(ctx, commands.OrderLine{OrderID: order.ID(), Sku: request.Sku, Quantity: request.Quantity}, order)
+if err != nil {
+	return nil, err
+}
+stored, err := lines.List(ctx, commands.AddOrderLineLinesOfOrderWith(order), 100)
+```
+
+The rules of the declaration, which `stego validate` checks:
+
+- Each reference to an entity with a resource type names its `permission` in
+  `references`, and no `relation`: the runtime writes no relation for a row
+  with no resource type. A create, a locked read, an update, a delete and a
+  list of the rows decide this permission on the parent.
+- At least one of these references is required. A row that sets none of them
+  would have no parent to decide on.
+- A child entity has no `resource_type`, `permissions`, `relationships` or
+  `context_fields`.
+- Only a command writes or reads a child entity. A collection, a query and a
+  worker that names one is refused, because none of them decides each row on
+  its parent. A collection with a create, an update, a patch or an upsert is
+  also refused when its entity refers to a child entity: the request would
+  name a row that nothing decides.
+
+The repository of a child entity takes the parent in each locked read and each
+write; see [The repository of an entity](fills.md#the-repository-of-an-entity).
+A read with no lock decides the read permission of the parent; see
+[An entity that a command only reads](#an-entity-that-a-command-only-reads).
+
 ## Declare a query
 
 <!-- excerpt -->
@@ -1316,7 +1433,7 @@ A worker fill reads a set of rows through a declared list (ST-DECL-INV94).
 | `value` | A constant of the field type. `is_set` takes no value. |
 | `now` | `true` in place of `value`: the time of the run. This is the time of the tick of an `every` worker, and the start of the run of a consuming worker. Use it only on a timestamp field. |
 | `param` | A name in lower snake case, in place of `value`: a parameter whose value the fill gives at call time, such as a field of the message. Each parameter has its own name in the list. `is_set` takes no parameter. |
-| `parent` | `true` in place of `value`, with `equals`, on the reference of a child entity: the fill gives the loaded parent row, such as a `LoadedOrder`. A child entity has no resource type and a reference to an entity with one. A list of a child needs exactly one parent term, and a list of any other entity has none. |
+| `parent` | `true` in place of `value`, with `equals`, on the reference of a child entity: the fill gives the loaded parent row, such as a `LoadedOrder`. A child entity has no resource type and a reference to an entity with one. A list of a child needs exactly one parent term, and a list of any other entity has none. Only a command has such a list: `stego validate` refuses a worker that writes or reads a child entity (see [Declare a child entity](#declare-a-child-entity)). |
 | `lock` | Optional. When true, `ListForUpdate` locks the rows. The entity must declare `lock_at_most`, a whole number from 1 to 1000. |
 
 `stego apply` writes one typed list for each declared list in `out/workers`.

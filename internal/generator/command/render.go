@@ -618,25 +618,26 @@ type ListParam struct {
 // filter again, and locks FOR NO KEY UPDATE. Each term with a value binds it as a parameter from $3: a constant, the
 // time of the run for now, or a declared parameter, which the fill gives through the generated With function; is_set
 // binds none. Both order by the key, so a schema step that adds or renames a column changes the list with the release
-// and no fill gives SQL text. Lock is empty for a list that does not lock.
-func ListStatements(list types.WorkerList, entities []types.Entity, tenantKey string) (ListPlan, error) {
-	return listStatements(list, entities, tenantKey, nil)
+// and no fill gives SQL text. Lock is empty for a list that does not lock. reads are the entities that the command or
+// the worker only reads: a parent term takes the loaded row of its parent as the fill has it, Loaded<Entity>View for
+// a parent of reads, else Loaded<Entity>.
+func ListStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string) (ListPlan, error) {
+	return listStatements(list, entities, tenantKey, reads, false)
 }
 
 // ViewListStatements gives the plan of a declared list of a worker over an entity that it reads (ST-SUP-RC35-OC19):
 // the statements return the columns of the read-only declaration, which hold no secret column, and a list over it
-// does not lock. A parent term takes the loaded row of its parent as the worker has it: Loaded<Entity>View when the
-// worker reads the parent, else Loaded<Entity>.
+// does not lock. A parent term takes the loaded row of its parent as ListStatements states.
 func ViewListStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string) (ListPlan, error) {
 	if list.Lock {
 		return ListPlan{}, fmt.Errorf("command: the list %s locks rows of %s, which the worker only reads (ST-DECL-INV94)", list.Name, list.Entity)
 	}
-	return listStatements(list, entities, tenantKey, reads)
+	return listStatements(list, entities, tenantKey, reads, true)
 }
 
-// listStatements builds a list plan; reads is nil for a list over a written entity, and else the entities that the
-// worker reads, whose list reads the view of the entity.
-func listStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string) (ListPlan, error) {
+// listStatements builds a list plan; reads are the entities that the command or the worker only reads, and view tells
+// that the entity of the list is one of them, whose list reads the view of the entity.
+func listStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string, view bool) (ListPlan, error) {
 	byName := map[string]types.Entity{}
 	for _, e := range entities {
 		byName[e.Name] = e
@@ -737,7 +738,7 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 		}
 		return read, lock
 	}
-	if reads != nil {
+	if view {
 		// A list over an entity that the worker reads returns the columns of its view, which hold no secret column
 		// and so no column that a seal step moves (ST-SUP-RC35-OC19).
 		plan.Read, plan.Lock = statements(e.view())
