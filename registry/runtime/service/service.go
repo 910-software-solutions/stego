@@ -201,21 +201,23 @@ type Service struct {
 	verifier *authn.Verifier
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
-	issuer      string
-	spice       *grpc.ClientConn
-	telemetry   *otel.Runtime
-	probes      *probe.Runtime
-	queue       *outbox.Queue
-	authz       *authz.Runtime
-	writer      *audit.Writer
-	commands    *command.Runtime
-	collections *command.Runtime
-	workers     *command.Runtime
-	queries     *query.Runtime
-	parked      *parked
-	version     string
-	beat        *lease.Beat
-	tenants     *tenantProvisioning
+	issuer string
+	// subjectClaim is the claim that the verifier takes the subject from; empty is sub.
+	subjectClaim string
+	spice        *grpc.ClientConn
+	telemetry    *otel.Runtime
+	probes       *probe.Runtime
+	queue        *outbox.Queue
+	authz        *authz.Runtime
+	writer       *audit.Writer
+	commands     *command.Runtime
+	collections  *command.Runtime
+	workers      *command.Runtime
+	queries      *query.Runtime
+	parked       *parked
+	version      string
+	beat         *lease.Beat
+	tenants      *tenantProvisioning
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
@@ -375,7 +377,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
-	svc.issuer = s.Issuer
+	svc.issuer, svc.subjectClaim = s.Issuer, s.SubjectClaim
 	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
 		return nil, err
 	}

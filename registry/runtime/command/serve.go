@@ -777,6 +777,8 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 		// The revocation that the command waits for was still pending: the client sends it again after a second
 		// (decision ST-SUP-Q238 (b)).
 		w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+	case httpStatus == http.StatusServiceUnavailable && code == ErrorCodeOpenBusy:
+		// The handler states when the hour has room again (ST-SUP-RC27-OC19).
 	case httpStatus == http.StatusServiceUnavailable:
 		// A 503 is a decision that the provider could not make now; the client may try again (ST-SUP-Q140).
 		w.Header().Set("Retry-After", authz.RetryAfter())
