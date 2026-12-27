@@ -273,4 +273,31 @@ func TestResumableUpload(t *testing.T) {
 			t.Errorf("after the cancel the store holds %v", got)
 		}
 	})
+
+	t.Run("ST-SUP-RC20-OC67-T10 A request of an upload with no permission gets its answer while every place is taken, and one with it waits for a place", func(t *testing.T) {
+		u := newResumes(t, nil)
+		address := u.begin("p1", 1000, large[:100])
+		for n := 0; ; n++ {
+			release := u.rt.transfers.Take(fmt.Sprint("other-", n), "a", 0)
+			if release == nil {
+				break
+			}
+			defer release()
+		}
+		requests := func() map[string]answer {
+			return map[string]answer{"the next bytes": u.patch(address, 100, large[100:200], false),
+				"a start": u.call(http.MethodPut, "/pictures/p2/extra", large[:100], "Content-Type", "image/png", UploadCompleteHeader, "?0", UploadLengthHeader, "1000")}
+		}
+		for name, a := range requests() {
+			if a.status != http.StatusServiceUnavailable || a.code() != CodeFileBusy {
+				t.Errorf("%s with no free place gave %d %v", name, a.status, a.body)
+			}
+		}
+		u.decision.setAllow(func(_, action, _ string) bool { return action != "upload" })
+		for name, a := range requests() {
+			if a.status != http.StatusNotFound {
+				t.Errorf("%s with no permission gave %d %v", name, a.status, a.body)
+			}
+		}
+	})
 }
