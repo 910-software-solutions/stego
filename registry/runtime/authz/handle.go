@@ -569,6 +569,36 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 	return filled, nil
 }
 
+// Grants returns one page of the keys of the rows of resourceType, of the handle's tenant, on which the principal
+// itself holds relation, or ErrNoSearch when the provider reads no grants (ST-SUP-RP06-LC28). It is not a decision: a
+// row that a permission, a group or a parent gives is no result, and a caller decides each row before it shows it. The
+// read runs at least as fresh as the revocation floor at this page, and a later page keeps the first page's
+// consistency in its page token, as in Search. The provider reads only the resource IDs that start with the prefix of
+// the tenant (TenantPrefix), and the page maps each result back to the key of its row and drops and counts every
+// other one, as Search does. A page can hold fewer results than page.Limit before the end, and none only at the end:
+// when a drop empties a page, Grants reads the next one, at most maxSearchCalls pages, and gives ErrSearchExhausted
+// after that. Each of these pages has the same limit, because SpiceDB binds the limit into its cursor.
+func (h *Handle) Grants(ctx context.Context, resourceType, relation string, page Page) (SearchResult, error) {
+	floor, err := h.floor(ctx)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	request := GrantRequest{ResourceType: resourceType, ResourceIDPrefix: TenantPrefix(h.tenant), Relation: relation,
+		Subject: h.principal.subject, Consistency: atFloor(floor, Token{}), Page: page}
+	for range maxSearchCalls {
+		result, err := h.runtime.port.grants(ctx, request)
+		if err != nil {
+			return SearchResult{}, err
+		}
+		mapped := h.runtime.mapSearch(ctx, h.tenant, resourceType, SearchResult{Resources: result.Resources, Next: result.Next, Token: result.Token})
+		if len(mapped.Keys) > 0 || mapped.Next.IsZero() {
+			return mapped, nil
+		}
+		request.Page.Token = mapped.Next
+	}
+	return SearchResult{}, ErrSearchExhausted
+}
+
 // mapSearch keeps the results of one search page that map back to a row of tenant t: a resource of resourceType
 // whose ID is the tenant-qualified form of t, with its key in Keys. It drops every other result, one of another
 // tenant or one that is not tenant-qualified, and counts it in DroppedResults and the metric authz.search.dropped
@@ -737,8 +767,10 @@ const (
 
 // TenantPrefix is the start of each tenant-qualified resource ID of the tenant t (ST-SUP-RP06-LC22): its tenant part
 // and the separator /.
-func TenantPrefix(t tenant.Tenant) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(t.ID())) + "/"
+func TenantPrefix(t tenant.Tenant) string { return tenantPrefix(t.ID()) }
+
+func tenantPrefix(tenantID string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(tenantID)) + "/"
 }
 
 // payloadVersion is the version of the relay payload. Version 2 holds tenant-qualified resource IDs

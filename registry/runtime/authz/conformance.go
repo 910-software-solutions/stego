@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 // Permission is one permission that the conformance suite checks: a subject that the grant tuple gives the
@@ -43,6 +44,8 @@ type Report struct {
 	// Searches reports whether the provider searches. When it does not, the search group is not run and every list
 	// uses batch evaluation.
 	Searches bool
+	// Grants holds the cases of the group of direct grants; it is empty when the provider is no GrantReader.
+	Grants []CaseResult
 	// Note says what the run left out, such as the search group of a provider that does not search.
 	Note string
 }
@@ -52,7 +55,7 @@ func (r Report) Passed() bool {
 	if len(r.Cases) == 0 {
 		return false
 	}
-	for _, c := range append(append([]CaseResult(nil), r.Cases...), r.Search...) {
+	for _, c := range slices.Concat(r.Cases, r.Search, r.Grants) {
 		if !c.Passed {
 			return false
 		}
@@ -64,8 +67,9 @@ func (r Report) Passed() bool {
 // and one deny; the other-tenant case, in which the subject of the first grant is denied on the same key of another
 // tenant (ST-SUP-RP06-LC22); the new-enemy case, in which a check at least as fresh as the token of a removed relation denies;
 // and, as an optional group, a search for the allowed resource. A provider that does not search reports so, and
-// the group is not run. Each case checks at least as fresh as the token of its own write, through Port, so a
-// provider that answers from an older state fails.
+// the group is not run. A provider that is a GrantReader also runs the group of direct grants (ST-SUP-RP06-LC28).
+// Each case checks at least as fresh as the token of its own write, through Port, so a provider that answers from an
+// older state fails.
 func Conform(ctx context.Context, suite Suite) (Report, error) {
 	if suite.Decision == nil || suite.Relationships == nil {
 		return Report{}, errors.New("authz: the suite needs the decision port and the relationships port")
@@ -88,6 +92,13 @@ func Conform(ctx context.Context, suite Suite) (Report, error) {
 	}
 	report.Cases = append(report.Cases, otherTenant(ctx, port, suite.Relationships, suite.Permissions[0]),
 		newEnemy(ctx, port, suite.Relationships, suite.Permissions[0]))
+	if _, ok := suite.Decision.(GrantReader); ok {
+		for _, permission := range suite.Permissions {
+			if permission.Grant.SubjectRelation == "" {
+				report.Grants = append(report.Grants, grantsCase(ctx, port, suite.Relationships, permission))
+			}
+		}
+	}
 	if !report.Searches {
 		report.Note = "the provider does not search: the search group is not run, and every list uses batch evaluation"
 		return report, nil
@@ -169,6 +180,65 @@ func searchCase(ctx context.Context, port *Port, relationships Relationships, pe
 		page.Token = found.Next
 	}
 	result.Detail = fmt.Sprintf("the search did not find %s", permission.Grant.Resource)
+	return result
+}
+
+// grantsCase writes the grant and expects it in the direct grants of its subject and not in those of the stranger, then
+// removes it and expects it in neither, each read at least as fresh as the token of the write before it.
+func grantsCase(ctx context.Context, port *Port, relationships Relationships, permission Permission) CaseResult {
+	result := CaseResult{Name: "grants " + permission.Name}
+	grant := permission.Grant
+	holds := func(subject Subject, token Token) (bool, error) {
+		tenantID, _, _ := splitResourceID(grant.Resource.ID)
+		request := GrantRequest{ResourceType: grant.Resource.Type, ResourceIDPrefix: tenantPrefix(tenantID), Relation: grant.Relation,
+			Subject: subject, Consistency: AtLeast(token)}
+		for range 1000 {
+			found, err := port.grants(ctx, request)
+			if err != nil {
+				return false, err
+			}
+			if slices.Contains(found.Resources, grant.Resource) {
+				return true, nil
+			}
+			if found.Next.IsZero() {
+				return false, nil
+			}
+			request.Page.Token = found.Next
+		}
+		return false, errors.New("the read of the grants does not end")
+	}
+	token, err := relationships.Touch(ctx, []Tuple{grant}, nil)
+	if err != nil {
+		result.Detail = fmt.Sprintf("touch %s: %v", grant.Name(), err)
+		return result
+	}
+	for _, step := range []struct {
+		what    string
+		subject Subject
+		remove  bool
+		want    bool
+	}{
+		{"the subject of the grant", grant.Subject, false, true},
+		{"the stranger", permission.Stranger, false, false},
+		{"the subject of the removed grant", grant.Subject, true, false},
+	} {
+		if step.remove {
+			if token, err = relationships.Delete(ctx, []Filter{FilterOf(grant)}, nil); err != nil {
+				result.Detail = fmt.Sprintf("delete %s: %v", grant.Name(), err)
+				return result
+			}
+		}
+		got, err := holds(step.subject, token)
+		if err != nil {
+			result.Detail = fmt.Sprintf("read the grants of %s: %v", step.what, err)
+			return result
+		}
+		if got != step.want {
+			result.Detail = fmt.Sprintf("the grants of %s hold %s: %t, want %t", step.what, grant.Name(), got, step.want)
+			return result
+		}
+	}
+	result.Passed = true
 	return result
 }
 

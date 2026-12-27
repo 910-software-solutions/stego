@@ -258,23 +258,112 @@ func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResu
 		result.Next = NewPageToken(spiceDBName, last, lookupConsistency)
 	}
 	if later && len(result.Resources) > 0 {
-		evaluations := make([]EvaluationRequest, len(result.Resources))
-		for i, resource := range result.Resources {
-			evaluations[i] = EvaluationRequest{Subject: request.Subject, Action: request.Action, Resource: resource,
-				Context: request.Context, Consistency: request.Consistency}
-		}
-		checked, err := s.EvaluateBatch(ctx, BatchRequest{Evaluations: evaluations, Semantic: ExecuteAll})
+		result.Resources, result.Token, err = s.inForce(ctx, EvaluationRequest{Subject: request.Subject, Action: request.Action,
+			Context: request.Context, Consistency: request.Consistency}, result.Resources)
 		if err != nil {
 			return SearchResult{}, err
 		}
-		var allowed []Resource
-		for i, check := range checked {
-			if check.Allowed {
-				allowed = append(allowed, result.Resources[i])
-			}
-			result.Token = check.Token
+	}
+	return result, nil
+}
+
+// inForce keeps the resources of a later page on which the check allows, with one CheckBulkPermissions call at the
+// consistency of the check, and gives the token of the call.
+func (s *SpiceDB) inForce(ctx context.Context, check EvaluationRequest, resources []Resource) ([]Resource, Token, error) {
+	evaluations := make([]EvaluationRequest, len(resources))
+	for i, resource := range resources {
+		evaluations[i] = check
+		evaluations[i].Resource = resource
+	}
+	checked, err := s.EvaluateBatch(ctx, BatchRequest{Evaluations: evaluations, Semantic: ExecuteAll})
+	if err != nil {
+		return nil, Token{}, err
+	}
+	var allowed []Resource
+	var token Token
+	for i, result := range checked {
+		if result.Allowed {
+			allowed = append(allowed, resources[i])
 		}
-		result.Resources = allowed
+		token = result.Token
+	}
+	return allowed, token, nil
+}
+
+// Grants returns one page of a read of direct grants with ReadRelationships (ST-SUP-RP06-LC28). The filter names the
+// resource type, the start of the resource ID, the relation, and the subject with no subject relation, so a
+// relationship of a group that holds the subject is no result; a relationship with a caveat holds only in a context,
+// which the request does not have, so it is no result either. The page token is that of Search: the
+// after_result_cursor with the consistency of the first page. SpiceDB reads a later page at the revision of the first
+// one, so the results of a later page are filtered with one CheckBulkPermissions call for the relation at the
+// request's consistency, and a grant that was removed since is no result.
+func (s *SpiceDB) Grants(ctx context.Context, request GrantRequest) (GrantResult, error) {
+	if request.ResourceType == "" || request.ResourceIDPrefix == "" || request.Relation == "" || request.Page.Limit <= 0 {
+		return GrantResult{}, Refused(errors.New("authz: a read of grants must name one resource type, one prefix, one relation and a limit"))
+	}
+	readConsistency := request.Consistency
+	cursor, first, later := request.Page.Token.CursorFor(spiceDBName)
+	if later {
+		readConsistency = first
+	} else if !request.Page.Token.IsZero() {
+		return GrantResult{}, errors.New("authz: the page token is not a SpiceDB page token")
+	}
+	consistency, err := spiceConsistency(readConsistency)
+	if err != nil {
+		return GrantResult{}, err
+	}
+	read := &v1.ReadRelationshipsRequest{
+		Consistency: consistency,
+		RelationshipFilter: &v1.RelationshipFilter{
+			ResourceType:             request.ResourceType,
+			OptionalResourceIdPrefix: request.ResourceIDPrefix,
+			OptionalRelation:         request.Relation,
+			OptionalSubjectFilter: &v1.SubjectFilter{SubjectType: request.Subject.Type, OptionalSubjectId: request.Subject.ID,
+				OptionalRelation: &v1.SubjectFilter_RelationFilter{}},
+		},
+		OptionalLimit: uint32(request.Page.Limit),
+	}
+	if later {
+		read.OptionalCursor = &v1.Cursor{Token: cursor}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := s.permissions.ReadRelationships(ctx, read)
+	if err != nil {
+		return GrantResult{}, spiceError("read the grants", err)
+	}
+	var result GrantResult
+	var last string
+	found := 0
+	for {
+		response, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return GrantResult{}, spiceError("read the grants", err)
+		}
+		found++
+		last = response.GetAfterResultCursor().GetToken()
+		if result.Token, err = tokenOf(response.GetReadAt()); err != nil {
+			return GrantResult{}, err
+		}
+		if response.GetRelationship().GetOptionalCaveat() != nil {
+			continue
+		}
+		object := response.GetRelationship().GetResource()
+		result.Resources = append(result.Resources, Resource{Type: object.GetObjectType(), ID: object.GetObjectId()})
+	}
+	// A full page may have more after it; a short page is the end.
+	if found == request.Page.Limit && last != "" {
+		result.Next = NewPageToken(spiceDBName, last, readConsistency)
+	}
+	if later && len(result.Resources) > 0 {
+		result.Resources, result.Token, err = s.inForce(ctx, EvaluationRequest{Subject: request.Subject,
+			Action: Action{Name: request.Relation}, Consistency: request.Consistency}, result.Resources)
+		if err != nil {
+			return GrantResult{}, err
+		}
 	}
 	return result, nil
 }
