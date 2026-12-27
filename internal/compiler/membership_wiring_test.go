@@ -136,18 +136,7 @@ func TestMembershipWiring(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	postgres := tlsPostgres(t)
-	p := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
-	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(revocationFixture, "project"))); err != nil {
-		t.Fatal(err)
-	}
-	p.write("authz/schema.zed", membershipSchema)
-	p.write("service.yaml", membershipService)
-	p.mustQualifyFills()
-	binary := filepath.Join(p.dir, "bin", "service")
-	if err := p.release(binary); err != nil {
-		t.Fatal(err)
-	}
+	p, binary := membershipProject(t, membershipSchema, membershipService)
 	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
 	t.Run("ST-SUP-RC27-OC20-T05 The generated wiring states the limit of one person and no claim, and the architecture shows its two routes", func(t *testing.T) {
 		for _, want := range []string{"p.OpenPerPerson = 2"} {
@@ -165,23 +154,45 @@ func TestMembershipWiring(t *testing.T) {
 			}
 		}
 	})
-	helpers, err := os.ReadFile(filepath.Join("testdata", "self_service", "check", "open_test.go"))
-	if err != nil {
+	checkMembership(t, p, binary, "TestMembers", membershipChecks)
+}
+
+// membershipProject generates and builds the service of the declaration and gives its project and binary.
+func membershipProject(t *testing.T, schema, service string) (*wiringProject, string) {
+	t.Helper()
+	p := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
+	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(revocationFixture, "project"))); err != nil {
 		t.Fatal(err)
 	}
-	check, err := os.ReadFile(filepath.Join("testdata", "membership_wiring", "check", "member_test.go"))
-	if err != nil {
+	p.write("authz/schema.zed", schema)
+	p.write("service.yaml", service)
+	p.mustQualifyFills()
+	binary := filepath.Join(p.dir, "bin", "service")
+	if err := p.release(binary); err != nil {
 		t.Fatal(err)
 	}
-	p.write("out/opencheck/open_test.go", string(helpers))
-	p.write("out/opencheck/member_test.go", string(check))
+	return p, binary
+}
+
+// checkMembership runs the test function name of testdata/membership_wiring/check against the binary of p, and gives the
+// result of each of its subtests ids.
+func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []string) {
+	t.Helper()
+	postgres := tlsPostgres(t)
+	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go"} {
+		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.write("out/opencheck/"+to, string(data))
+	}
 	p.goCommand("mod", "tidy")
 	endpoint, key := startWiringSpiceDB(t)
 	output, runErr := runTLSCheck(t, p.dir, "./out/opencheck", localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_OPEN_BINARY="+binary),
-		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^TestMembers$")
-	for _, id := range membershipChecks {
+		"-test.count=1", "-test.timeout=240s", "-test.v", "-test.run", "^"+name+"$")
+	for _, id := range ids {
 		t.Run(id, func(t *testing.T) {
-			if !strings.Contains(string(output), "--- PASS: TestMembers/"+strings.ReplaceAll(id, " ", "_")+" ") {
+			if !strings.Contains(string(output), "--- PASS: "+name+"/"+strings.ReplaceAll(id, " ", "_")+" ") {
 				t.Fatalf("the check did not run and pass (%v):\n%s", runErr, output)
 			}
 		})
@@ -189,4 +200,57 @@ func TestMembershipWiring(t *testing.T) {
 	if runErr != nil && !t.Failed() {
 		t.Fatalf("the checks of the generated service: %v\n%s", runErr, output)
 	}
+}
+
+// membersService and membersSchema are the service of the membership test with the roles manager and editor, which its
+// members give each other (ST-DECL-EN29).
+var (
+	membersService = strings.Replace(membershipService, "authorization:\n", `  members:
+    permission: manage_members
+    view: see_members
+    admin_given_by: manage_admins
+    roles:
+      manager: {given_by: manage_admins}
+      editor: {label: Can write}
+    open_invitations: 3
+authorization:
+`, 1)
+	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
+	relation editor: user
+	permission manage_admins = admin
+	permission manage_members = admin + manager
+	permission see_members = admin + manager + editor
+	permission create_document = admin + manager + editor
+`, 1)
+)
+
+// rolesChecks are the checks of the generated service that TestMemberRolesWiring runs.
+var rolesChecks = []string{
+	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC24-T05 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
+}
+
+// The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.
+func TestMemberRolesWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, membersSchema, membersService)
+	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
+		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
+		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
+			if !strings.Contains(wiring, want) {
+				t.Errorf("the generated wiring holds no %s", want)
+			}
+		}
+		architecture := p.read("architecture/architecture.json")
+		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant"} {
+			if !strings.Contains(architecture, `"id": "`+want+`"`) {
+				t.Errorf("the architecture holds no %s", want)
+			}
+		}
+	})
+	checkMembership(t, p, binary, "TestRoles", rolesChecks)
 }
