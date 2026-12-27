@@ -169,11 +169,12 @@ func TestRenewalNotSent(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC64-T03 A renewal that was not sent brings no session back after the sign-out", func(t *testing.T) {
 		f := setup(t)
 		mine := dueSession(t, f)
+		rows := sessionRows(t, f)
 		ctx := context.Background()
 		_, err := f.backend.store.claimRefresh(ctx, mine.Value)
 		require(t, err == nil && f.backend.store.remove(ctx, mine.Value) == nil, "the sign-out failed")
 		require(t, errors.Is(f.backend.store.releaseRefresh(ctx, mine.Value), errSession), "the release found the removed session")
-		require(t, sessionRows(t, f) == 1, "the release brought the session back")
+		require(t, sessionRows(t, f) == rows-1, "the release brought the session back")
 	})
 }
 
@@ -192,8 +193,8 @@ func TestCutAnswer(t *testing.T) {
 			}
 			e, r, _ := f.oidc.counts()
 			require(t, e == exchanges+1 && r == refreshes+1, mode+": a request with a lost answer was sent again")
-			// Only the row of the first login of each session is left (ST-SUP-RC02-OC24).
-			require(t, sessionRows(t, f) == i+1, mode+": a lost answer left a row")
+			// Only the row of the first login of each session is left (ST-SUP-RC02-OC24), and the list of the one person.
+			require(t, sessionRows(t, f) == i+2, mode+": a lost answer left a row")
 			f.oidc.setMode("")
 		}
 	})
