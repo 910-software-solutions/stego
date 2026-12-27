@@ -183,6 +183,12 @@ When you remove or rename one service and add another, merge the first change
 before the second one. When you copy a folder to start a new service, give the
 copy a name of its own and remove its `.stego/state.yaml`.
 
+The same rules hold for a service whose `service.yaml` is in the base with no
+record: for example, when `main` got the declaration before the first
+`stego apply`. While no release is in the base, the command refuses only what
+it finds, such as a release of this service in the default branch. Then the
+base is from before that release: name a base that holds it.
+
 A release can run on after its folder is gone from `main`. Thus, when a service
 that `main` removed comes back, name the last commit that held it with
 `--base`, and put the service back at the path that it had there.
@@ -192,8 +198,10 @@ their history. It takes the default branch from `origin`, else the local `main`
 or `master`. If the default branch of `origin` has another name, run
 `git remote set-head origin --auto` one time in the clone. The check of a new
 service refuses a clone whose history is cut: run `git fetch --unshallow`, or
-set `fetch-depth: 0` for `actions/checkout`. A service that the base holds at
-its path needs only the commit of the base.
+set `fetch-depth: 0` for `actions/checkout`. A service with a release in the
+base needs only the commit of the base, and so does the first service of a
+repository when the base holds its `service.yaml`. Keep `.stego` a folder: the
+check cannot read a record behind a symbolic link, and refuses it.
 
 Two changes in one step can still pass as a new service, because no record
 shows them: a folder that moved and got another name while a copy of the old
