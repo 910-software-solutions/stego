@@ -546,6 +546,58 @@ can go to `oidc-auth` in one release:
 The issuer does not change, so each person keeps their grants. The pods must
 reach the discovery document at `<issuer>/.well-known/openid-configuration`.
 
+## Tell apps where to sign in
+
+An installed app needs the address of the sign-in provider before it has a
+token. From the next stego release, a service can give it in a public
+document, the protected resource metadata of
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html). So the app needs only
+the address of the service.
+
+Set `STEGO_PUBLIC_URL` to the URL of the service as apps see it: the host that
+apps call and the base path, with no slash at its end.
+
+```
+STEGO_PUBLIC_URL=https://api.example.com/api/tasks/v1
+```
+
+The service then answers, with no token:
+
+```
+$ curl https://api.example.com/.well-known/oauth-protected-resource/api/tasks/v1
+{"resource":"https://api.example.com/api/tasks/v1",
+ "authorization_servers":["https://idm.example.com/oauth2/openid/tasks"],
+ "bearer_methods_supported":["header"]}
+```
+
+- **The path starts with `/.well-known/`, before the base path.** An ingress
+  that passes on only `/api/...` must also pass on
+  `/.well-known/oauth-protected-resource`.
+- The document names the present issuer and no other setting. Each token and
+  each sign-in page shows that address too. To keep the service silent, do not
+  set `STEGO_PUBLIC_URL`: the path then answers 404.
+- The service takes the URL only from the setting, never from the `Host` of a
+  request. Each page may read the document, and a cache keeps it for up to
+  5 minutes.
+- A value that is not an HTTPS URL, or that has a user, a query, a fragment or
+  a slash at its end, refuses the start at
+  `service.start.setting.<auth provider>.STEGO_PUBLIC_URL`.
+- A gRPC API has no such document.
+
+What an app does:
+
+1. It gets the document from the address of the service that it has, over
+   HTTPS and with no redirect to another host.
+2. It checks that `resource` is that address, character for character, and
+   stops when it is not.
+3. It gives `authorization_servers[0]` to its OpenID Connect library as the
+   issuer, and signs the person in through the browser of the system, where
+   the person sees the address of the provider.
+
+An app that a person points at a false service signs in at a false provider.
+The document does not change that, so show the person which service the app
+uses.
+
 ## Accept an ID token as the bearer (oidc-auth)
 
 From runtime v0.204.0 (rest-crud 3.273.0, rpc-service and browser-service
