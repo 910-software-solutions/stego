@@ -52,7 +52,7 @@ func validateProvisioning(service *types.ServiceDeclaration) []ValidationError {
 			faults = append(faults, fault(path+"."+part.key, part.value, "the tenant provisioning declares %s public; Provision and Retire are never public, so name a permission of the schema", part.what))
 		}
 	}
-	return faults
+	return append(faults, validateSelfService(service)...)
 }
 
 // checkAdminRelation holds the admin relation of the tenant provisioning to the schema (ST-DECL-INV95): a relation
@@ -129,7 +129,8 @@ func checkProvisioningSchema(service *types.ServiceDeclaration, schema *AuthzSch
 		faults = append(faults, ValidationError{Category: "authorization", Rule: "tenant-provisioning", Path: path + ".resource_type", Found: listTenantsPermission,
 			Message: fmt.Sprintf("the permission %q of the resource type %s reaches a wildcard subject of the schema %s, so anyone could list the tenants; the tenant list is never public", listTenantsPermission, provisioning.ResourceType, schema.Path)})
 	}
-	return append(faults, checkAdminRelation(service, schema, definition)...)
+	faults = append(faults, checkAdminRelation(service, schema, definition)...)
+	return append(faults, checkSelfServiceSchema(service, schema, definition)...)
 }
 
 // checkTenantServiceRelation holds the relation service of the type tenant to the tenant provisioning
