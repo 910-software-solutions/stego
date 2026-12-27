@@ -1,0 +1,74 @@
+package declaration
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/910-software-solutions/stego/internal/types"
+	"gopkg.in/yaml.v3"
+)
+
+// identityDeclaration has a service, an entity and two fields with an id that is not the name, and references by name.
+const identityDeclaration = `kind: service
+name: store
+id: shop
+archetype: rest-crud
+language: go
+entities:
+  - name: Client
+    id: Customer
+    fields:
+      - {name: surname, id: last_name, type: string}
+      - {name: city, type: string}
+  - name: Order
+    fields:
+      - {name: client_id, type: ref, to: Client}
+collections:
+  clients: {entity: Client, operations: [create, read, update], patchable: [surname]}
+`
+
+func TestPermanentIDFaults(t *testing.T) {
+	t.Parallel()
+	faults := func(t *testing.T, text string) []ValidationError {
+		t.Helper()
+		var service types.ServiceDeclaration
+		if err := yaml.Unmarshal([]byte(text), &service); err != nil {
+			t.Fatal(err)
+		}
+		return validateIdentities(&service)
+	}
+	t.Run("ST-DECL-INV126-T A declaration whose ids each stand for one thing has no fault", func(t *testing.T) {
+		t.Parallel()
+		if got := faults(t, identityDeclaration); len(got) != 0 {
+			t.Errorf("want no fault, got %+v", got)
+		}
+	})
+	t.Run("ST-DECL-INV126-T An id or a name that stands for two things, an id with a wrong form and a reference by an id are refused", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range []struct{ name, from, to, path, says string }{
+			{"two fields with one id", "{name: city, type", "{name: city, id: last_name, type", "entities[0].fields[1].id", "has the id last_name, and so has"},
+			{"two entities with one id", "  - name: Order\n", "  - name: Order\n    id: Customer\n", "entities[1].id", "has the id Customer, and so has"},
+			{"an id that is the name and the id of another field", "{name: surname, id: last_name", "{name: surname, id: city", "entities[0].fields[0].id", "has the id city, and so has city"},
+			{"two fields with one name and two ids", "{name: city, type", "{name: surname, id: town, type", "entities[0].fields[1].name", "have the name surname, with the ids last_name and town"},
+			{"a name that is the id of another live field", "{name: city, type", "{name: last_name, id: city, type", "entities[0].fields[1].name", "is free for a new field only after a drop of surname"},
+			{"a service id with a wrong form", "id: shop\n", "id: Shop_1\n", "id", `the id "Shop_1" of the service store`},
+			{"an entity id with a wrong form", "id: Customer", "id: customer", "entities[0].id", `the id "customer" of the entity Client`},
+			{"a field id with a wrong form", "id: last_name", "id: LastName", "entities[0].fields[0].id", `the id "LastName" of the field surname`},
+			{"a service name with a wrong form beside an id", "name: store\n", "name: Store\n", "name", `the service name "Store" does not match`},
+			{"a reference to an entity by its id", "to: Client", "to: Customer", "entities[1].fields[0].to", "names the entity Customer by its id; a reference takes the name, so write Client"},
+			{"a reference to a field by its id", "patchable: [surname]", "patchable: [last_name]", "", "names the field last_name by its id; a reference takes the name, so write surname"},
+		} {
+			if !strings.Contains(identityDeclaration, c.from) {
+				t.Fatalf("%s: the declaration holds no %q", c.name, c.from)
+			}
+			found := false
+			got := faults(t, strings.Replace(identityDeclaration, c.from, c.to, 1))
+			for _, f := range got {
+				found = found || (c.path == "" || f.Path == c.path) && strings.Contains(f.Message, c.says)
+			}
+			if !found {
+				t.Errorf("%s: want a fault at %q that says %q, got %+v", c.name, c.path, c.says, got)
+			}
+		}
+	})
+}
