@@ -217,7 +217,7 @@ func TestNames(t *testing.T) {
 			t.Errorf("there are %d orders after the refusals, and %d before", got, orders)
 		}
 	})
-	t.Run("ST-SUP-RC20-OC76-T01 The present and the old address of an entity with a new name serve the same rows, each with its own kind and links", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC77-T01 The present and the old address of an entity with a new name serve the same rows, each with its own kind and links", func(t *testing.T) {
 		for _, at := range []struct{ path, kind string }{{"/purchases", "Purchase"}, {"/orders", "Order"}} {
 			status, row, text := send(http.MethodGet, at.path+"/"+id, "")
 			if status != http.StatusOK || row["kind"] != at.kind || row["href"] != "/api/shop/v1"+at.path+"/"+id || row["id"] != id {

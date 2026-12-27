@@ -132,7 +132,7 @@ const AtAddress = "At"
 
 // WithoutOldAddresses takes the operations at the old addresses of a collection, and the schemas that only they use, out
 // of a document, and gives the operations at the present address the first operation IDs. A client that is made now uses
-// the present address, which gives the same rows, and its methods keep their names (ST-SUP-RC20-OC76).
+// the present address, which gives the same rows, and its methods keep their names (ST-SUP-RC20-OC77).
 func WithoutOldAddresses(doc *openapi3.T) {
 	const mark = "x-stego-old-address"
 	var old []string
