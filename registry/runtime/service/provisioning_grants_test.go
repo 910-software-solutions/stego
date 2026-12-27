@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // grantsSchema is the schema of the test service with the relations of the operators and the openers.
@@ -29,8 +32,10 @@ type grantsFixture struct {
 	spice    SpiceDB
 	conn     *grpc.ClientConn
 	declared Parts
-	// auth is the auth provider of the declaration; the zero value is jwt-auth with nothing stated.
-	auth Auth
+	// auth is what the declaration states of the auth provider, and wrote, when it is set, runs at each write of the
+	// schema.
+	auth  Auth
+	wrote func()
 }
 
 func newGrantsFixture(t *testing.T) *grantsFixture {
@@ -71,6 +76,9 @@ func (g *grantsFixture) job() error {
 	}
 	m := g.migration(nil)
 	m.WriteSchema = func(ctx context.Context, conn grpc.ClientConnInterface) error {
+		if g.wrote != nil {
+			g.wrote()
+		}
 		_, err := v1.NewSchemaServiceClient(conn).WriteSchema(ctx, &v1.WriteSchemaRequest{Schema: "use expiration\n" + grantsSchema})
 		return err
 	}
@@ -391,5 +399,163 @@ func TestProvisioningGrants(t *testing.T) {
 		if err != nil || len(grants.lists) != 1 || len(grants.lists[0].persons) != 1 || grants.lists[0].persons[0].ID != personID("https://declared.example", "ann") {
 			t.Fatalf("the declared issuer gave %+v and %v", grants, err)
 		}
+	})
+}
+
+// TestMigratePersonIssuer proves that a migration job that gives grants to persons stops before its first write when
+// the person issuer of the settings is not the one of the database and nothing states why (ST-SUP-RP14-LC18).
+func TestMigratePersonIssuer(t *testing.T) {
+	const first, second, third = "https://issuer.example", "https://next.example", "https://third.example"
+	ctx := context.Background()
+	g := newGrantsFixture(t)
+	name := g.declared.Service
+	operator := func(issuer string) string { return name + "#operator@user:" + personID(issuer, "ann") }
+	// started gives the person issuer of a start to the row, as New does as the runtime role.
+	started := func(t *testing.T, issuer, replaces string) {
+		t.Helper()
+		db, err := sql.Open("pgx", g.runtimeURL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := tenant.HoldPersonIssuer(ctx, db, "public", issuer, replaces); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// run runs the job with its lines, and gives them with the names of its steps and the count of its schema writes.
+	run := func(f *grantsFixture) (steps []string, writes int, logs string, err error) {
+		var buffer bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buffer, nil)))
+		stepped = func(step string, _ *sql.Conn) { steps = append(steps, step) }
+		defer func() { stepped = nil; slog.SetDefault(previous) }()
+		f.wrote = func() { writes++ }
+		defer func() { f.wrote = nil }()
+		err = f.job()
+		return steps, writes, buffer.String(), err
+	}
+	passes := func(t *testing.T, f *grantsFixture, tuples ...string) {
+		t.Helper()
+		steps, writes, _, err := run(f)
+		if err != nil || writes != 2 || steps[slices.Index(steps, StepLedgerCheck)+1] != StepPersonIssuer {
+			t.Fatalf("the job gave %v with %d writes of the schema and the steps %v, want it to end, with %s before the first write", err, writes, steps, StepPersonIssuer)
+		}
+		if got := g.tuples(t); !slices.Equal(got, slices.Sorted(slices.Values(tuples))) {
+			t.Fatalf("SpiceDB holds %q, want %q", got, tuples)
+		}
+	}
+	refused := func(t *testing.T, what string, tuples ...string) {
+		t.Helper()
+		steps, writes, logs, err := run(g)
+		var setting *SettingError
+		if !errors.As(err, &setting) || setting.Variable != IssuerSetting || setting.Component != "oidc-auth" || Stage(err) != "migrate.person_issuer" {
+			t.Fatalf("%s: the job gave %v at the stage %s, want a refusal of %s of oidc-auth at migrate.person_issuer", what, err, Stage(err), IssuerSetting)
+		}
+		if want := []string{StepOwnerRole, StepJobLock, StepLedgerCheck, StepPersonIssuer}; !slices.Equal(steps, want) || writes != 0 {
+			t.Errorf("%s: the job ran the steps %v and wrote the schema %d times, want %v and no write", what, steps, writes, want)
+		}
+		if got := g.tuples(t); !slices.Equal(got, tuples) {
+			t.Errorf("%s: SpiceDB holds %q, want %q", what, got, tuples)
+		}
+		var failure *StepError
+		if !errors.As(err, &failure) || failure.FaultClass() != SettingFault || failure.FaultObject() != "stego_authn_issuer" {
+			t.Fatalf("%s: the fault of the job is %v", what, err)
+		}
+		for _, name := range []string{KnownAsSetting, KnownAsForSetting, ReplacesSetting} {
+			if !strings.Contains(failure.FaultRemedy(), name) {
+				t.Errorf("%s: the remedy does not name %s: %s", what, name, failure.FaultRemedy())
+			}
+		}
+		for _, value := range []string{".example", "ann", personID(first, "ann")} {
+			if strings.Contains(err.Error()+failure.FaultRemedy()+logs, value) {
+				t.Errorf("%s: the refusal or the log holds %s", what, value)
+			}
+		}
+	}
+	state := func(t *testing.T, issuer, knownAs, knownFor, replaces string) {
+		t.Helper()
+		t.Setenv(IssuerSetting, issuer)
+		t.Setenv(KnownAsSetting, knownAs)
+		t.Setenv(KnownAsForSetting, knownFor)
+		t.Setenv(ReplacesSetting, replaces)
+	}
+	g.auth = Auth{Component: "oidc-auth"}
+	t.Setenv(OperatorsSetting, `[{"subject": "ann"}]`)
+
+	t.Run("ST-SUP-RP14-LC18-T05 A database of a release from before the person issuer row stops no job", func(t *testing.T) {
+		if _, err := g.admin.ExecContext(ctx, `DROP TABLE public.stego_person_issuer`); err != nil {
+			t.Fatal(err)
+		}
+		state(t, first, "", "", "")
+		passes(t, g, operator(first))
+	})
+
+	t.Run("ST-SUP-RP14-LC18-T01 A changed issuer that nothing states stops the job before its first write, and each grant stays", func(t *testing.T) {
+		started(t, first, "")
+		state(t, first, "", "", "")
+		passes(t, g, operator(first))
+		state(t, second, "", "", "")
+		refused(t, "another issuer", operator(first))
+		state(t, second, "", "", third)
+		refused(t, "a replaced issuer that the database does not hold", operator(first))
+		state(t, second, third, second, "")
+		refused(t, "another known-as issuer", operator(first))
+		state(t, first+"/", "", "", "")
+		refused(t, "the issuer with a slash", operator(first))
+		// A list that names each issuer, and openers with no person, are refused too.
+		state(t, second, "", "", "")
+		t.Setenv(OperatorsSetting, `[{"subject": "ann", "issuer": "https://issuer.example"}]`)
+		refused(t, "a list that names the issuer before", operator(first))
+		t.Setenv(OperatorsSetting, "")
+		t.Setenv(OpenersSetting, OpenersEveryone)
+		refused(t, "everyone as the openers", operator(first))
+		// With no grant to give, the job has no such step, and the start of the pod refuses the issuer.
+		t.Setenv(OpenersSetting, "")
+		if steps, _, _, err := run(g); err != nil || slices.Contains(steps, StepPersonIssuer) {
+			t.Errorf("a job with no list gave %v and the steps %v", err, steps)
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC18-T02 A planned change that the deployment states goes on", func(t *testing.T) {
+		t.Setenv(OperatorsSetting, `[{"subject": "ann"}]`)
+		state(t, second, first, second, "")
+		passes(t, g, operator(first))
+		// New persons: the job gives the grant to the new ID, before and after the first pod records the new issuer.
+		state(t, second, "", "", first)
+		passes(t, g, operator(second))
+		started(t, second, first)
+		passes(t, g, operator(second))
+		state(t, second, "", "", "")
+		passes(t, g, operator(second))
+		state(t, first, "", "", "")
+		refused(t, "the replaced issuer", operator(second))
+	})
+
+	t.Run("ST-SUP-RP14-LC18-T04 An issuer that is not the declared one is refused before the job opens the database", func(t *testing.T) {
+		g.auth.Issuer = second
+		t.Setenv(OperatorsSetting, `[{"subject": "ann", "issuer": "https://issuer.example"}]`)
+		state(t, first, "", "", "")
+		steps, writes, _, err := run(g)
+		var setting *SettingError
+		if !errors.As(err, &setting) || setting.Variable != IssuerSetting || Stage(err) != "migrate.settings" || len(steps) != 0 || writes != 0 {
+			t.Fatalf("the job gave %v after the steps %v", err, steps)
+		}
+		state(t, "", "", "", "")
+		passes(t, g, operator(first))
+		// With no issuer in the declaration and in the environment there is nothing to compare.
+		g.auth.Issuer = ""
+		if steps, _, _, err := run(g); err != nil || slices.Contains(steps, StepPersonIssuer) {
+			t.Errorf("a job with no issuer gave %v and the steps %v", err, steps)
+		}
+	})
+
+	// The last one, because the parts of the test service name the owner role of the last fixture.
+	t.Run("ST-SUP-RP14-LC18-T03 A first install stops no job, nor does a corrected issuer before the first start", func(t *testing.T) {
+		fresh := *g
+		fresh.fixture = newFixture(t)
+		state(t, first, "", "", "")
+		passes(t, &fresh, operator(first))
+		state(t, second, "", "", "")
+		passes(t, &fresh, operator(second))
 	})
 }
