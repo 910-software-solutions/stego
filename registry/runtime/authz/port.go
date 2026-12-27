@@ -378,7 +378,9 @@ func (p PageToken) Provider() string {
 	return p.provider
 }
 
-// Page is the page of a resource search: the token of the page and the most resources to return.
+// Page is the page of a resource search: the token of the page and the most resources to return. Limit can be another
+// value at each page of one search, and a provider must take each: zero leaves the size of the page to the provider,
+// and a page can hold fewer resources than Limit before the end, which only a zero Next tells.
 type Page struct {
 	Token PageToken
 	Limit int
