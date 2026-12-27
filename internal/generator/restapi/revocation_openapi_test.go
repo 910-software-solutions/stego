@@ -13,6 +13,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/910-software-solutions/stego/internal/generator/spicedbauthz"
+	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 )
 
 // revocationOperation is what the test reads of one operation of the OpenAPI document.
@@ -216,6 +217,10 @@ func TestUpsertDocumentPending(t *testing.T) {
 		}
 		upserts, others := 0, 0
 		for path, operations := range document.Paths {
+			if strings.HasSuffix(path, tenancy.MyAccountPath) || strings.Contains(path, tenancy.AddSignInPath) {
+				// The account of the caller names no revocation: its 503 is a database that cannot serve (ST-SUP-RC27-OC34).
+				continue
+			}
 			for method, op := range operations {
 				pending, ok := op.Responses["503"]
 				if !ok {

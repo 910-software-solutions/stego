@@ -399,7 +399,7 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 	file := jsonContent(fileSchema(f))
 	operations := map[string]openAPIOperation{
 		"get": revocationHeaders("get", openAPIOperation{
-			Summary:     "Download the " + f.Name + " of one " + e.Name + " via " + c.Name,
+			Summary:     "Download the " + f.Name + " of one " + e.WrittenName() + " via " + c.Name,
 			OperationID: "download" + pascal,
 			Tags:        []string{c.Name},
 			Parameters: append(params(), openAPIParam{Name: "If-None-Match", In: "header", Schema: openAPISchema{Type: "string"},
@@ -412,7 +412,7 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 			},
 		}),
 		"put": revocationHeaders("put", openAPIOperation{
-			Summary:     "Upload the " + f.Name + " of one " + e.Name + " via " + c.Name,
+			Summary:     "Upload the " + f.Name + " of one " + e.WrittenName() + " via " + c.Name,
 			OperationID: "upload" + pascal,
 			Tags:        []string{c.Name},
 			Upload:      true,
@@ -488,7 +488,7 @@ func versionOperations(c types.Collection, e types.Entity, f types.Field, file m
 	pascal := collectionToPascalCase(c.Name) + toPascalCase(f.Name)
 	id := append(append([]openAPIParam{}, parents...), openAPIParam{Name: "id", In: "path", Required: true, Schema: openAPISchema{Type: "string"}})
 	one := file["get"]
-	one.Summary = "Download one version of the " + f.Name + " of one " + e.Name + " via " + c.Name
+	one.Summary = "Download one version of the " + f.Name + " of one " + e.WrittenName() + " via " + c.Name
 	one.OperationID = "download" + pascal + "Version"
 	one.Parameters = append(append([]openAPIParam{}, id...), openAPIParam{Name: "version", In: "path", Required: true, Schema: openAPISchema{Type: "integer", Format: "int32"}, Description: "The number of the version"})
 	one.Parameters = append(one.Parameters, file["get"].Parameters[len(id):]...)
@@ -506,7 +506,7 @@ func versionOperations(c types.Collection, e types.Entity, f types.Field, file m
 			"next": {Type: "string", Description: "The cursor of the next page; absent at the end"}}}
 	}
 	list := revocationHeaders("get", openAPIOperation{
-		Summary:     "List the versions of the " + f.Name + " of one " + e.Name + " via " + c.Name,
+		Summary:     "List the versions of the " + f.Name + " of one " + e.WrittenName() + " via " + c.Name,
 		OperationID: "list" + pascal + "Versions",
 		Tags:        []string{c.Name},
 		Parameters: append(append([]openAPIParam{}, id...),
@@ -563,7 +563,7 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 	for name, header := range uploadHeaders("Upload-Complete") {
 		whole[name] = header
 	}
-	about := " an upload of the " + f.Name + " of one " + e.Name + " via " + c.Name
+	about := " an upload of the " + f.Name + " of one " + e.WrittenName() + " via " + c.Name
 	operations := map[string]openAPIOperation{
 		"head": revocationHeaders("head", openAPIOperation{
 			Summary:     "Read how much is stored of" + about,

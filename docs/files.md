@@ -333,7 +333,9 @@ Two things go later than the row:
 
 - **An upload that is open when its row goes:** its sealed pieces stay until the
   upload ends, 7 minutes at most for 25 MiB, or until the cleaning when its pod
-  stops, about 70 minutes at most. No request can read them.
+  stops, about 70 minutes at most. An upload in parts, with [object
+  storage](object-storage.md), waits for its client: its sealed bytes stay for up to
+  24 hours. No request can read them.
 - **A delete by a pod of the release before the file field:** that pod deletes the
   row and does not know the file. This can occur during the rollout that adds the
   first file field of an entity. The cleaning of the new release removes the file

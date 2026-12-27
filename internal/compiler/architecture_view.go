@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-
 )
 
 // The architecture view (ST-GEN-TM20, ST-GEN-UC08): the one HTML file architecture/index.html that apply writes

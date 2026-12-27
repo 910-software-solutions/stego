@@ -351,7 +351,7 @@ const (
 )
 
 // operationKeys are the keys of an operation that the check compares itself or that no client depends on.
-var operationKeys = []string{"operationId", "parameters", "requestBody", "responses", "summary", "description", "tags", "deprecated", "externalDocs"}
+var operationKeys = []string{"operationId", "parameters", "requestBody", "responses", "summary", "description", "tags", "deprecated", "externalDocs", "x-stego-old-address"}
 
 func (c *apiComparison) operation(old, now apiOperation) error {
 	// The generated clients and the CLI name their method from the operation ID.
@@ -479,7 +479,7 @@ func (c *apiComparison) content(way direction, what string, before, after any) {
 
 // annotationKeys are the keys of a schema that no client depends on, and shapeKeys those that schema compares.
 var (
-	annotationKeys = []string{"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "x-sensitive", "x-stego-opaque"}
+	annotationKeys = []string{"title", "description", "example", "examples", "externalDocs", "deprecated", "xml", "x-sensitive", "x-stego-opaque", "x-stego-old-name-of", "x-stego-old-address"}
 	shapeKeys      = []string{"type", "format", "properties", "required", "items", "additionalProperties", "allOf", "anyOf", "enum", "nullable",
 		"minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "minimum", "maximum", "pattern", "default", "readOnly", "writeOnly", "x-kept", "x-output-only"}
 )

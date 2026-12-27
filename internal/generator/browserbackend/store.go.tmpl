@@ -144,9 +144,10 @@ func(s *sessionStore)consumeLogin(ctx context.Context,id string)error{
 func(s *sessionStore)activate(ctx context.Context,id string,value session,previous string)([]session,error){
  hash,err:=sessionHash(id);if err!=nil{return nil,err};payload,err:=s.seal(id,value);if err!=nil{return nil,err}
  tx,err:=s.db.BeginTx(ctx,nil);if err!=nil{return nil,errSession};defer tx.Rollback()
- if previous!=""{old,err:=sessionHash(previous);if err!=nil{return nil,errSession};if _,err:=tx.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1",old);err!=nil{return nil,errSession}}
- // The lock of the new sessions keeps two sign-ins of one person apart too.
+ // The lock of the new sessions keeps two sign-ins of one person apart too. It comes before each row that a sign-in
+ // removes: the previous session of one browser can be the oldest one that another sign-in of the person ends.
  if _,err:=tx.ExecContext(ctx,"SELECT pg_catalog.pg_advisory_xact_lock(1937007983,1651666807)");err!=nil{return nil,errStore}
+ if previous!=""{old,err:=sessionHash(previous);if err!=nil{return nil,errSession};if _,err:=tx.ExecContext(ctx,"DELETE FROM public.stego_browser_sessions WHERE id_hash=$1",old);err!=nil{return nil,errSession}}
  ended,err:=s.endOldest(ctx,tx,hash,value);if err!=nil{return nil,err}
  if err:=sessionCapacity(ctx,tx);err!=nil{return nil,err}
  if _,err:=tx.ExecContext(ctx,"INSERT INTO public.stego_browser_sessions(id_hash,payload,state,expires_at) VALUES($1,$2,'active',$3)",hash,payload,time.Unix(value.Expires,0));err!=nil{return nil,errSession}

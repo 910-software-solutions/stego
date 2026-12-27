@@ -1166,7 +1166,7 @@ func uniqueAddFaults(base, head *types.ServiceDeclaration) []BaseFault {
 		}
 		entity, _ := findStoredEntity(head, change.Entity)
 		for _, field := range entity.Fields {
-			if field.Name == change.Field && (field.Unique || field.UniqueWhenLive || len(field.UniqueComposite) > 0) && field.Default != nil {
+			if field.Name == change.Field && (field.Unique || len(field.UniqueComposite) > 0) && field.Default != nil {
 				faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: change.Entity, Field: change.Field, Message: fmt.Sprintf("the add %s gives %s.%s both unique and a default; every row of the table gets the default, so its unique index cannot be built: remove the default and make the field optional, or leave out unique", change.ID, change.Entity, change.Field)})
 			}
 		}
@@ -1313,7 +1313,6 @@ type fieldShape struct {
 	Max             *float64
 	Unique          bool
 	UniqueComposite []string
-	UniqueWhenLive  bool
 	Optional        bool
 	Default         any
 	Values          []string
@@ -1329,16 +1328,15 @@ type fieldShape struct {
 
 func shapeOf(field types.Field) fieldShape {
 	return fieldShape{Type: field.Type, MinLength: field.MinLength, MaxLength: field.MaxLength, Min: field.Min, Max: field.Max,
-		Unique: field.Unique, UniqueComposite: field.UniqueComposite, UniqueWhenLive: field.UniqueWhenLive,
+		Unique: field.Unique, UniqueComposite: field.UniqueComposite,
 		Optional: field.Optional, Default: field.Default, Values: field.Values, To: field.To,
 		Secret: field.Secret() && !field.ClearStored, CompareOnly: field.Secret() && !field.ClearStored && field.CompareOnly,
 		Unsearched: field.Public() && field.Unsearched()}
 }
 
 // storedEntity is the stored shape of one entity: its fields in the order of the declaration, the declared
-// invariants of kind unique on it, and the settings of the entity that change its table: its tenant, versioned,
-// kind and generation fields; and the parent of its tree, or empty. A loose entity is one that a drop removed: only its
-// name is known.
+// invariants of kind unique on it, and the settings of the entity that change its table: its tenant, its kind and the
+// parent of its tree, or empty. A loose entity is one that a drop removed: only its name is known.
 type storedEntity struct {
 	Name     string
 	Fields   []storedField
@@ -1357,7 +1355,8 @@ type storedUnique struct {
 	Name, By, Where string
 }
 
-// entitySettings gives the settings of an entity that change its table, with the defaults written out.
+// entitySettings gives the settings of an entity that change its table, with the defaults written out. The settings
+// of the removed store, such as versioned, change no table, so a head can take them out of its declaration.
 func entitySettings(entity types.Entity) string {
 	tenant, kind := entity.Tenant, entity.Kind
 	if tenant == "" {
@@ -1366,7 +1365,7 @@ func entitySettings(entity types.Entity) string {
 	if kind == "" {
 		kind = "data"
 	}
-	return fmt.Sprintf("tenant %s, kind %s, versioned %t, generation_fields [%s]", tenant, kind, entity.Versioned, strings.Join(entity.GenerationFields, ", "))
+	return fmt.Sprintf("tenant %s, kind %s", tenant, kind)
 }
 
 // treeFault refuses a tree of the entity that differs from the one of the base (ST-DECL-INV118, ST-SUP-RC01-OC59): the
@@ -1509,7 +1508,7 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 							if i == field {
 								entity.Fields[i].Shape.Unique = false
 							}
-							entity.Fields[i].Shape.UniqueComposite, entity.Fields[i].Shape.UniqueWhenLive = nil, false
+							entity.Fields[i].Shape.UniqueComposite = nil
 						}
 					}
 				}
@@ -1721,7 +1720,7 @@ func fieldFaults(ids identities, base, head *storedEntity) []BaseFault {
 		if made := field.Shape; !field.Loose && !now.Loose && !madeUnique(field.Shape) && madeUnique(now.Shape) {
 			// A field of the base that the head makes unique, or puts in a unique_composite, with no other change, is
 			// a unique of a field (ST-GEN-Q48).
-			made.Unique, made.UniqueComposite, made.UniqueWhenLive = now.Shape.Unique, now.Shape.UniqueComposite, now.Shape.UniqueWhenLive
+			made.Unique, made.UniqueComposite = now.Shape.Unique, now.Shape.UniqueComposite
 			if reflect.DeepEqual(made, now.Shape) {
 				faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: head.Name, Field: field.Name, Message: fmt.Sprintf("the head makes %s.%s unique, which no schema step declares; the rows of the base can hold one value twice, so declare a unique of the field, whose index migration builds the unique index and stops the migration job while two rows hold one value", head.Name, field.Name),
 					Declare: []SuggestedChange{{ID: kebab(head.Name) + "-" + kebab(field.Name) + "-unique", Kind: "unique", Entity: head.Name, Field: field.Name, Phase: "expand"}}})
@@ -2009,7 +2008,7 @@ func withinFaults(base, head *types.ServiceDeclaration) []BaseFault {
 func fieldOf(field storedField) types.Field {
 	s := field.Shape
 	f := types.Field{Name: field.Name, Type: s.Type, MinLength: s.MinLength, MaxLength: s.MaxLength, Min: s.Min, Max: s.Max,
-		Unique: s.Unique, UniqueComposite: s.UniqueComposite, UniqueWhenLive: s.UniqueWhenLive, Optional: s.Optional,
+		Unique: s.Unique, UniqueComposite: s.UniqueComposite, Optional: s.Optional,
 		Default: s.Default, Values: s.Values, To: s.To}
 	if f.Type == types.FieldTypeString && s.Unsearched != f.LongText() {
 		searchable := !s.Unsearched

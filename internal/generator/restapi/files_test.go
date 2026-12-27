@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,12 @@ func fileDocument(t *testing.T, fields ...types.Field) (map[string]string, *open
 	ctx := todoIdempotencyContext()
 	ctx.Entities[0].Fields = append(slices.Clone(ctx.Entities[0].Fields), fields...)
 	ctx.Entities[0].Permissions = map[types.Operation]string{types.OpUpload: "attach"}
+	return contextDocument(t, ctx)
+}
+
+// contextDocument is fileDocument for a context.
+func contextDocument(t *testing.T, ctx gen.Context) (map[string]string, *openapi3.T) {
+	t.Helper()
 	files, _, err := new(Generator).Generate(onRuntime(ctx))
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +238,33 @@ func TestFileDocument(t *testing.T) {
 			t.Error("a field with no scan states a limit of a scanner")
 		}
 	})
+	t.Run("ST-SUP-RC20-OC77-T03 The files and the activity of a row are served at the old address of its entity too, with the operations at the old one deprecated", func(t *testing.T) {
+		ctx := todoIdempotencyContext()
+		outside := photo
+		outside.Outside = true
+		e, c := &ctx.Entities[0], &ctx.Collections[0]
+		e.Fields = append(slices.Clone(e.Fields), outside)
+		e.Label, e.OldNames, c.EntityLabel = "Task", []types.OldName{{Name: e.Name, LastVersion: 1}}, "Task"
+		e.Permissions = map[types.Operation]string{types.OpUpload: "attach", types.OpActivity: "audit"}
+		c.Operations = append(slices.Clone(c.Operations), types.OpActivity)
+		files, document := contextDocument(t, ctx)
+		for end, methods := range map[string]string{"/photo": "GET PUT", "/photo/uploads/{upload}": "DELETE HEAD PATCH", "/activity": "GET"} {
+			now, old := document.Paths.Value("/api/todo/v1/tasks/{id}"+end), document.Paths.Value("/api/todo/v1/todos/{id}"+end)
+			if now == nil || old == nil {
+				t.Errorf("%s is at the present address %v and at the old one %v", end, now != nil, old != nil)
+				continue
+			}
+			for _, method := range strings.Fields(methods) {
+				if a, b := now.GetOperation(method), old.GetOperation(method); a == nil || b == nil || a.Deprecated || !b.Deprecated || a.OperationID == b.OperationID {
+					t.Errorf("%s %s is not one operation at each address, the old one deprecated", method, end)
+				}
+				if route := fmt.Sprintf("{Old: %q, New: %q,", method+" /api/todo/v1/todos/{id}"+end, "/api/todo/v1/tasks/{id}"+end); method != "HEAD" && !strings.Contains(files["internal/api/old_addresses.go"], route) {
+					t.Errorf("the door has no route %s", route)
+				}
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC63-T17 The handler decides an upload on the permission upload and a download on the permission read, and a personal file or a personal name makes the download personal", func(t *testing.T) {
 		public := photo
 		public.Sensitivity = "public"

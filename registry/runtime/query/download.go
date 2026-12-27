@@ -233,15 +233,11 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, part.end-part.start))
 		defer cancel()
 	}
-	ctx, stop := files.Watch(ctx, w, decideEvery, func(ctx context.Context) error {
+	ctx, stop := files.Watch(ctx, func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }, decideEvery, func(ctx context.Context) error {
 		now, err := again(ctx)
 		if err == nil && now.file.ID() != at.file.ID() && s.Of.EntityID == "" {
 			// In a field that keeps its versions, the file of this download stays when the next version comes.
 			err = ErrNotFound
-		}
-		if err != nil && ctx.Err() == nil {
-			// A write that waits for a client that stands still ends too.
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
 		}
 		return err
 	})

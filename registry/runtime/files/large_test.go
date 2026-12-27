@@ -338,6 +338,55 @@ func TestLargeFile(t *testing.T) {
 		check("a delete", 9)
 	})
 
+	t.Run("ST-SUP-RP31-LC02-T18 The objects of a large file whose row a release before large files deleted go after a wait, and those of each other large file stay", func(t *testing.T) {
+		b := newMemory("bucket")
+		l := newLarges(t, "bucket", b)
+		kept, gone := l.whole(t, "r1", data), l.whole(t, "r2", data)
+		staged, err := l.begin("r3", "image/png", size)
+		if err == nil {
+			err = l.send(staged, data[:GroupBytes+9])
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The delete of such a release takes the record, and tells nobody of the objects.
+		l.must(t, `DELETE FROM stego_files.files WHERE id = $1`, gone.ID())
+		day := func() {
+			t.Helper()
+			l.must(t, `UPDATE stego_files.stores SET swept_at = swept_at - interval '25 hours'`)
+			for range 2 {
+				if why := l.run(t, l.mover); why != "" {
+					t.Fatal(why)
+				}
+			}
+		}
+		before := len(b.names(ObjectPrefix))
+		day()
+		if n := len(b.names(ObjectPrefix)); n != before || l.count(t, `SELECT count(*) FROM stego_files.objects WHERE lost_at IS NOT NULL`) != 3 {
+			t.Errorf("on the first day %d objects of %d are left", n, before)
+		}
+		// A record that is there again, such as after a policy that hid it, ends the wait.
+		l.must(t, `UPDATE stego_files.objects SET lost_at = pg_catalog.clock_timestamp() - interval '47 hours'`)
+		day()
+		if n := l.count(t, `SELECT count(*) FROM stego_files.objects WHERE lost_at IS NOT NULL`); n != 3 || len(b.names(ObjectPrefix)) != before {
+			t.Errorf("before the end of the wait %d objects wait, and %d are left", n, len(b.names(ObjectPrefix)))
+		}
+		l.must(t, `UPDATE stego_files.objects SET lost_at = lost_at - interval '2 hours' WHERE lost_at IS NOT NULL`)
+		day()
+		if n := len(b.names(ObjectPrefix)); n != before-3 || l.count(t, `SELECT count(*) FROM stego_files.objects WHERE file_id = $1`, gone.ID()) != 0 {
+			t.Errorf("after the wait %d objects of %d are left", n, before)
+		}
+		if got, err := l.anywhere(t, "a", kept.ID(), nil); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("the other file gave %d bytes, %v", len(got), err)
+		}
+		if staged, err = l.again("r3", staged.ID()); err == nil {
+			err = l.send(staged, data[GroupBytes+9:])
+		}
+		if err != nil {
+			t.Errorf("the upload does not go on: %v", err)
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC07-T05 A large file moves to another store object by object and goes on after a stop, and never into the database, which the health shows", func(t *testing.T) {
 		from, to := newMemory("bucket"), newMemory("new")
 		l := newLarges(t, "bucket", from)
