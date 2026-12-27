@@ -86,6 +86,37 @@ comma-separated list of `name=origin`, such as
   time, put an API gateway behind one entry.
 - A local application cannot declare `apis`.
 
+### Files
+
+The proxy takes at most 1 MiB for a request and 4 MiB for an answer. For an API
+with file fields, or with commands that take files, give its OpenAPI document in
+`file_documents`:
+
+```yaml
+overrides:
+  browser-backend:
+    api_prefix: /api/files/v1
+    file_documents: [api/files.json]
+```
+
+The path is relative to the project. Copy the document that `stego apply` writes in the
+project of the API (`out/internal/api/openapi.json`), and copy it again when a
+file field changes. The backend takes the uploads, the downloads and the commands
+with files from it, with the largest size of each. It passes them on piece by
+piece and stores nothing.
+
+- The backend checks the session, the CSRF value and the length before it reads
+  the first byte. An upload with no length gets 411, and one that is too large
+  413.
+- The transfers have 16 places of their own, and one session has at most 4. The
+  next one gets 503 with `Retry-After: 1`. A transfer takes no place of another
+  request.
+- A download reaches the browser only as an attachment, never as a page of the
+  console. The backend answers 502 for an answer of the API that is not an
+  attachment of a declared type.
+- Each document must hold a route with a file under `api_prefix` or a prefix of
+  `apis`. A local application cannot declare `file_documents`.
+
 Run the service binary with the one argument `migrate` before service startup
 (version 4.6.0). The Kubernetes base writes this migration Job with the Secret
 `<service>-database-owner`, as for a rest-crud service. The mode migrate reads

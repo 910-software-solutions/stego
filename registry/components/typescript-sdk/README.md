@@ -108,3 +108,12 @@ The value must use W3C version `00`, nonzero lowercase trace and span IDs, and
 flags `00` or `01`. Invalid values fail before a network request. The client
 does not accept arbitrary headers, `tracestate`, or `baggage`. A trace context
 does not grant API access.
+
+An operation with a file takes and gives a `Blob`. An upload has the members
+`file` and `mediaType` in its input. With no `mediaType`, the client sends the
+type of the `Blob`. A download gives the bytes in `body` and the name of the file
+in `fileName`, or `null` when the answer gives no safe name. A command with files
+takes `files`, an object with a `Blob` for each name that the body gives. The
+largest size comes from the document, and a file that does not fit makes no
+request. These operations end after 40 seconds and 1 second for each 64 KiB. See
+[Files](../../../docs/files.md).

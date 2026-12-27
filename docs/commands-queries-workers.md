@@ -1135,6 +1135,13 @@ Before, a list compared text in the collation of the database, such as
 A query fill that orders text with its own SQL gets the collation that it
 writes.
 
+## Commands that take files
+
+A command with `files` takes many small files with its request, in one
+transaction, such as 1,000 short sounds. A fill can also make a file with
+`h.NewFile`. See [Commands and workers](files.md#commands-and-workers) in the
+guide of the files.
+
 ## Commands and queries in the OpenAPI document
 
 From rest-api 4.17.0, the OpenAPI document of the service
