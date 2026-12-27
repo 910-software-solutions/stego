@@ -148,4 +148,31 @@ func TestFeedGeneration(t *testing.T) {
 		p := newCrudProject(t, c, crudFiles(t, c))
 		p.mustGo("vet", "-trimpath", "./out/...")
 	})
+
+	t.Run("ST-SUP-RC20-OC70-T17 Generation refuses a feed whose route another collection has too", func(t *testing.T) {
+		for _, op := range []types.Operation{types.OpActivity, types.OpViewers} {
+			c := crudContext()
+			for i := range c.Entities {
+				if c.Entities[i].Name == "Folder" {
+					c.Entities[i].Permissions[op] = "see"
+				}
+			}
+			for i := range c.Collections {
+				if c.Collections[i].Name == "folders" {
+					c.Collections[i].Operations = append(slices.Clone(c.Collections[i].Operations), op)
+				}
+			}
+			if _, _, err := new(Generator).Generate(c); err != nil {
+				t.Fatalf("the feed %s of the folders is refused: %v", op, err)
+			}
+			for i := range c.Collections {
+				if c.Collections[i].Name == "folder-quotas" {
+					c.Collections[i].PathPrefix = "/folders/{folder_id}/" + string(op)
+				}
+			}
+			if files, _, err := new(Generator).Generate(c); err == nil || files != nil || !strings.Contains(err.Error(), "conflicting route") {
+				t.Errorf("a list on the route of the feed %s gave %d files and %v, want a refusal of the route", op, len(files), err)
+			}
+		}
+	})
 }
