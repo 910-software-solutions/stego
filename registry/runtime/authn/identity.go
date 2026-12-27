@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/910-software-solutions/stego/registry/runtime/companydomain"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
@@ -49,7 +50,10 @@ type Identity struct {
 	email      string
 	givenName  string
 	familyName string
-	expires    time.Time
+	// companyDomain and company are what the settings of the issuer read of the company of the person.
+	companyDomain companydomain.Domain
+	company       string
+	expires       time.Time
 }
 
 // Principal is the verified issuer and subject pair that names the caller (ST-SUP-RP13-LC13).

@@ -143,6 +143,10 @@ type Settings struct {
 	// AttributeClaims are the names of the top-level claims that the Identity carries as attributes, at most
 	// MaxAttributes (ST-SUP-RP13-LC18).
 	AttributeClaims []string
+	// CompanyDomain says which sign-ins prove a company domain, and Company names the claim that tells apart the
+	// companies of an issuer that serves more than one, such as tid or hd. The deployment states both; empty: none.
+	CompanyDomain CompanyDomain
+	Company       string
 	// Header is the request header that Middleware reads. Empty: Authorization.
 	Header string
 	// BareToken opts the configured header in to a bare token with no Bearer scheme, for a proxy such as
@@ -176,6 +180,7 @@ type Verifier struct {
 	rolePath   []string
 	tenantPath []string
 	attributes []string
+	company    company
 	header     string
 	bare       bool
 	idToken    bool
@@ -246,6 +251,10 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 			return nil, setting("an attribute claim name is not valid")
 		}
 	}
+	company, err := newCompany(s.CompanyDomain, s.Company)
+	if err != nil {
+		return nil, err
+	}
 	problem := "about:blank"
 	if s.ProblemType != "" {
 		base, err := url.Parse(s.ProblemType)
@@ -267,7 +276,7 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 		return nil, setting("the key set is missing")
 	}
 	return &Verifier{issuer: s.Issuer, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
-		rolePath: rolePath, tenantPath: tenantPath, attributes: slices.Clone(s.AttributeClaims), header: header,
+		rolePath: rolePath, tenantPath: tenantPath, attributes: slices.Clone(s.AttributeClaims), company: company, header: header,
 		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, now: now}, nil
 }
 
@@ -372,9 +381,10 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
+	domain, company := v.company.read(claims)
 	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
-		familyName: p.familyName, expires: expires}, nil
+		familyName: p.familyName, companyDomain: domain, company: company, expires: expires}, nil
 }
 
 // tokenKind refuses a token that is no access token (ST-SUP-RP13-LC03): a logout token, which holds events, always;
