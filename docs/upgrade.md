@@ -461,6 +461,47 @@ drop that the base already declares.
 
 See [Relax steps](schema-changes.md#drop-the-search-index-of-a-field).
 
+## Serve who changed and who viewed a row
+
+Do this only when you add the operation `activity` or `viewers` to a collection
+(see [Show who changed and who viewed a row](activity.md)). A service that
+declares neither gets no new step, no table and no index, and its generated code
+stays as it is.
+
+1. Upgrade STEGO first, in a release of its own with no new operation, and wait
+   until no pod of the release before runs. Then a rollback in the next steps
+   goes to a release that knows the index.
+2. Add the permissions to the schema and to the entity, and the operations to
+   the collection. Run `stego compat` and `stego plan`, and deploy.
+3. The migration job does up to two new steps. The step `audit_activity_index`
+   makes the index `audit_event_activity`. PostgreSQL builds the part of each
+   month while the service runs, and reads and writes go on. Only the index of
+   the whole table, which holds no row, needs a short lock: the job waits at most
+   a second for it, and tries again. The step `viewers` makes the table
+   `stego_viewers.entries`.
+4. The job has 10 minutes. When a large audit needs longer, the job fails with
+   the name of the step, and the running release goes on. Run the job again: it
+   keeps the index of each month that is done.
+
+While the index is not ready, the pods of the running release can log an alert
+that names an index of a month. It ends with the job. During the rollout, a pod
+of the release before records no view, and a delete that it runs leaves the
+entries of who viewed that row. Nobody can read them, and the controller removes
+them when they are old.
+
+**A rollback to a STEGO before this change** sees an index that it does not know:
+its migration job refuses, and names the index. Remove the index as the owner
+role first, and roll back then:
+
+```sql
+DROP INDEX IF EXISTS public.audit_event_activity;
+```
+
+To stop serving, remove the operations and deploy. The migration job removes the
+index and the table when no pod that serves them runs. While one does, it keeps
+them, logs `migrate.unserved.kept`, and removes them in the next run. The entries
+of who viewed a row are then gone. The audit rows stay.
+
 ## Take the code-point order of text
 
 Do this in the release that takes the code-point order (the row with

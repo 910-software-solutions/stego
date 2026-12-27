@@ -1157,6 +1157,8 @@ If one of them fails, the delete fails and changes nothing. This is what is left
 | The messages that a fill stages itself, for a worker or a destination | The delete does not change them. They hold what the fill put in them, in clear | 7 days after they are done, and with no fixed end while one waits or is parked |
 | The events of another service that a subscription consumed | The delete does not change them. They hold the fields that the other service sends | 7 days after they are done, and with no fixed end while one waits or is parked |
 | The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
+| Who viewed the row, for an entity with `viewers` | Gone | - |
+| Who changed the row, for an entity with `activity` | A read of the audit rows. After the delete only a holder of the permission `activity_after_delete` sees it | As the audit rows |
 | The change event of the delete | The ID, and `null` for each `pii` field | - |
 | Earlier change events with a `pii` field that `events` lists, delivered | The payload in the outbox is emptied when the event is delivered. STEGO cannot reach the topic and its consumers | The retention of the topic, and as long as each consumer keeps its copy |
 | Such change events that wait or are parked | The delete does not change them. They hold the value in clear in the outbox, and it goes to the topic | No fixed end: until the broker takes the event. A parked one waits for a person (see [The outbox](#the-outbox)) |
@@ -1185,6 +1187,12 @@ deleted](#delete-again-what-was-deleted).
 
 These rules hold for a delete through a collection, a command or a worker. A
 delete in SQL by a person closes no copy.
+
+When a person leaves, their ID stays in who viewed and who changed the rows of
+others: in the viewers until `audit.viewers_kept` after their last view, 90 days
+by default, and in the audit rows until their retention ends. The ID names nobody
+once your own list of people does not hold it, unless it holds an address (see
+[Show who changed and who viewed a row](activity.md)).
 
 An entry of the default audit sink goes when the retention of the audit rows
 ends. The table `stego_audit_sink.entries` has one partition for each month, and
