@@ -2,7 +2,6 @@ package service
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -31,8 +30,8 @@ import (
 const (
 	// OperatorsSetting is a JSON list of 1 to MaxGrantPersons persons, such as [{"subject": "ann"}]: subject is the sub
 	// claim of the person, and issuer the issuer of their tokens, which is the issuer of the service when it is left
-	// out. The grant holds the person issuer, so the present issuer, the known-as issuer and the former
-	// issuer name the same person (ST-SUP-RP13-LC25, LC26).
+	// out. The grant holds the person issuer, so the present issuer, the known-as issuer and the former issuer name the
+	// same person, and any other issuer is refused (ST-SUP-RP13-LC25, LC26, ST-SUP-RP14-LC15).
 	OperatorsSetting     = "STEGO_PROVISIONING_OPERATORS"
 	OperatorsFileSetting = "STEGO_PROVISIONING_OPERATORS_FILE"
 	// OpenersSetting is OpenersNone, OpenersEveryone or a list of the form of OperatorsSetting.
@@ -63,7 +62,7 @@ type ProvisioningGrants struct {
 	lists    []grantList
 	// person is the person issuer of the settings, and replaces the value of ReplacesSetting, which the job compares with
 	// the person issuer row before it writes (ST-SUP-RP14-LC18). person is empty when the deployment gives no issuer:
-	// then each person of a list has one of their own, and there is nothing to compare. component is the auth provider.
+	// then no list names a person, and there is nothing to compare. component is the auth provider.
 	person, replaces, component string
 }
 
@@ -156,8 +155,12 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (ProvisioningGrants, error
 // nothing.
 func (g ProvisioningGrants) checkIssuer(ctx context.Context, conn *sql.Conn, schema string) error {
 	err := tenant.CheckPersonIssuer(ctx, conn, schema, g.person, g.replaces)
-	if errors.Is(err, tenant.ErrPersonIssuer) {
+	switch {
+	case errors.Is(err, tenant.ErrPersonIssuer):
 		return changedIssuer(g.component)
+	case errors.Is(err, tenant.ErrNoPersonIssuer):
+		// A first install, or the first job of the release that brings the table: no start has recorded an issuer.
+		return nil
 	}
 	return err
 }
@@ -220,10 +223,13 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 	if len(persons) > MaxGrantPersons {
 		return nil, settingError(name, fmt.Sprintf("names more than %d persons", MaxGrantPersons))
 	}
-	issuer, issuerErr := declared(IssuerSetting, stated.Issuer)
+	issuer, err := declared(IssuerSetting, stated.Issuer)
+	if err != nil {
+		return nil, ofComponent(err, stated)
+	}
 	known, err := readKnownAs(stated, issuer)
 	if err != nil {
-		return nil, ofComponent(cmp.Or(issuerErr, err), stated)
+		return nil, ofComponent(err, stated)
 	}
 	personIssuer, err := authn.PersonIssuer(issuer, known)
 	if err != nil {
@@ -231,16 +237,13 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 	}
 	former, _, err := readFormer(stated, issuer, stated.Audience, known, time.Now())
 	if err != nil {
-		return nil, ofComponent(cmp.Or(issuerErr, err), stated)
+		return nil, ofComponent(err, stated)
 	}
 	subjects := make([]authz.Subject, 0, len(persons))
 	seen := make(map[authz.Subject]bool, len(persons))
 	for i, person := range persons {
 		at := fmt.Sprintf("the person %d of the list", i+1)
 		if person.Issuer == "" {
-			if issuerErr != nil {
-				return nil, ofComponent(issuerErr, stated)
-			}
 			person.Issuer = issuer
 		}
 		switch {
@@ -249,8 +252,14 @@ func grantPersons(list listText, subjectType string, stated Auth, openers bool) 
 		case !grantPart(person.Subject) || !grantPart(person.Issuer):
 			return nil, settingError(name, fmt.Sprintf("has no valid subject or issuer at %s: each is text of 1 to %d bytes with no control character", at, maxGrantPart))
 		}
-		if person.Issuer == issuer || person.Issuer == former.Issuer {
+		// The service accepts no token of another issuer, so a grant to a person of one would wait for nobody, and an entry
+		// that names an address from between two moves would take the grant from its person (ST-SUP-RP14-LC15).
+		switch person.Issuer {
+		case issuer, former.Issuer:
 			person.Issuer = personIssuer
+		case personIssuer:
+		default:
+			return nil, settingError(name, "names an issuer at "+at+" that is not the present, the known-as or the former issuer of the service; leave the issuer out")
 		}
 		subject, err := authz.PersonSubject(subjectType, person.Issuer, person.Subject)
 		switch {

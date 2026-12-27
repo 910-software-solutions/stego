@@ -181,20 +181,20 @@ func TestProvisioningGrants(t *testing.T) {
 		if !strings.Contains(text, `"relation":"opener","added":1,"removed":0,"everyone":true`) || strings.Count(text, GrantsEvent) != 1 {
 			t.Fatalf("the line of the openers is %s", text)
 		}
-		// The operators, one of another issuer; the one that a person wrote by hand is not in the list and goes. The
+		// Two operators, one with the issuer of the service; the one that a person wrote by hand is not in the list and goes. The
 		// openers become two persons, in place of everyone, a group and a grant that ends.
 		g.write(t, name, "opener", "service", name, "operator", false)
 		g.write(t, name, "opener", "user", personID(issuer, "bob"), "", true)
-		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "ann", "issuer": "https://next.example"}]`)
+		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "dan", "issuer": "https://issuer.example"}]`)
 		t.Setenv(OpenersSetting, "")
 		t.Setenv(OpenersFileSetting, writeFile(t, "openers.json", []byte(`[{"subject":"bob"},{"subject":"mallory"}]`)))
 		text = logged(func() { g.migrate(t) })
-		full := []string{tuple("operator", issuer, "ann"), tuple("operator", "https://next.example", "ann"), tuple("opener", issuer, "bob"), tuple("opener", issuer, "mallory")}
+		full := []string{tuple("operator", issuer, "ann"), tuple("operator", issuer, "dan"), tuple("opener", issuer, "bob"), tuple("opener", issuer, "mallory")}
 		want(t, full...)
 		if !strings.Contains(text, `"relation":"operator","added":2,"removed":1,"everyone":false`) || !strings.Contains(text, `"relation":"opener","added":2,"removed":2,"everyone":false`) {
 			t.Fatalf("the lines of the grants are %s", text)
 		}
-		for _, person := range []string{"ann", "bob", "mallory", "by-hand"} {
+		for _, person := range []string{"ann", "dan", "bob", "mallory", "by-hand"} {
 			if strings.Contains(text, person) || strings.Contains(text, base64.RawURLEncoding.EncodeToString([]byte(person))) {
 				t.Errorf("the log names the person %s: %s", person, text)
 			}
@@ -240,12 +240,6 @@ func TestProvisioningGrants(t *testing.T) {
 				t.Fatalf("an operator with %s changed a grant: %s", title, text)
 			}
 		}
-		// A person of a third issuer is another person.
-		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "ann", "issuer": "https://third.example"}]`)
-		g.migrate(t)
-		want(t, append(held, tuple("operator", "https://third.example", "ann"))...)
-		t.Setenv(OperatorsSetting, `[{"subject": "ann"}]`)
-		g.migrate(t)
 
 		// The two issuers of the service name one person, and a statement for another issuer changes nothing.
 		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "ann", "issuer": "https://next.example"}, {"subject": "zoe"}]`)
@@ -262,6 +256,16 @@ func TestProvisioningGrants(t *testing.T) {
 		t.Setenv(OperatorsSetting, `[{"subject": "zoe"}]`)
 		t.Setenv(IssuerSetting, "https://third.example")
 		refused(KnownAsForSetting)
+
+		// After a second move, an entry with the address between the two moves names nobody who can sign in, so the job
+		// stops and the person keeps the grant.
+		t.Setenv(KnownAsForSetting, "https://third.example")
+		t.Setenv(OpenersSetting, "")
+		t.Setenv(OperatorsSetting, `[{"subject": "ann", "issuer": "https://next.example"}]`)
+		refused(OperatorsSetting)
+		t.Setenv(OperatorsSetting, "")
+		t.Setenv(OpenersSetting, `[{"subject": "bob"}, {"subject": "ann", "issuer": "https://next.example"}]`)
+		refused(OpenersSetting)
 	})
 
 	t.Run("ST-SUP-RP14-LC15-T04 The job changes no other relation and no other resource", func(t *testing.T) {
@@ -326,6 +330,9 @@ func TestProvisioningGrants(t *testing.T) {
 			"a long subject":                    {env: operators(`[{"subject":"` + long + `"}]`), names: OperatorsSetting},
 			"a subject over the subject limit":  {env: operators(`[{"subject":"` + long[:300] + `"}]`), names: OperatorsSetting},
 			"the same person twice":             {env: operators(`[{"subject":"zoe"},{"subject":"zoe","issuer":"https://issuer.example"}]`), names: OperatorsSetting},
+			"another issuer":                    {env: operators(`[{"subject":"zoe","issuer":"https://next.example"}]`), names: OperatorsSetting},
+			"the issuer with a slash":           {env: operators(`[{"subject":"zoe","issuer":"https://issuer.example/"}]`), names: OperatorsSetting},
+			"no issuer but the one of an entry": {env: map[string]string{OperatorsSetting: `[{"subject":"zoe","issuer":"https://issuer.example"}]`, IssuerSetting: ""}, names: IssuerSetting},
 			"too many persons":                  {env: operators(many), names: OperatorsSetting},
 			"the setting and its file":          {env: map[string]string{OperatorsSetting: `[{"subject":"zoe"}]`, OperatorsFileSetting: "/tmp/x"}, names: OperatorsSetting},
 			"a file that is not there":          {env: map[string]string{OperatorsFileSetting: "/no/such/file"}, names: OperatorsFileSetting},
@@ -502,10 +509,8 @@ func TestMigratePersonIssuer(t *testing.T) {
 		refused(t, "another known-as issuer", operator(first))
 		state(t, first+"/", "", "", "")
 		refused(t, "the issuer with a slash", operator(first))
-		// A list that names each issuer, and openers with no person, are refused too.
+		// Openers with no person are refused too.
 		state(t, second, "", "", "")
-		t.Setenv(OperatorsSetting, `[{"subject": "ann", "issuer": "https://issuer.example"}]`)
-		refused(t, "a list that names the issuer before", operator(first))
 		t.Setenv(OperatorsSetting, "")
 		t.Setenv(OpenersSetting, OpenersEveryone)
 		refused(t, "everyone as the openers", operator(first))
@@ -533,7 +538,9 @@ func TestMigratePersonIssuer(t *testing.T) {
 
 	t.Run("ST-SUP-RP14-LC18-T04 An issuer that is not the declared one is refused before the job opens the database", func(t *testing.T) {
 		g.auth.Issuer = second
-		t.Setenv(OperatorsSetting, `[{"subject": "ann", "issuer": "https://issuer.example"}]`)
+		t.Setenv(OperatorsSetting, "")
+		t.Setenv(OpenersSetting, OpenersEveryone)
+		everyone := name + "#opener@user:*"
 		state(t, first, "", "", "")
 		steps, writes, _, err := run(g)
 		var setting *SettingError
@@ -541,7 +548,7 @@ func TestMigratePersonIssuer(t *testing.T) {
 			t.Fatalf("the job gave %v after the steps %v", err, steps)
 		}
 		state(t, "", "", "", "")
-		passes(t, g, operator(first))
+		passes(t, g, operator(second), everyone)
 		// With no issuer in the declaration and in the environment there is nothing to compare.
 		g.auth.Issuer = ""
 		if steps, _, _, err := run(g); err != nil || slices.Contains(steps, StepPersonIssuer) {
@@ -551,6 +558,7 @@ func TestMigratePersonIssuer(t *testing.T) {
 
 	// The last one, because the parts of the test service name the owner role of the last fixture.
 	t.Run("ST-SUP-RP14-LC18-T03 A first install stops no job, nor does a corrected issuer before the first start", func(t *testing.T) {
+		t.Setenv(OpenersSetting, OpenersNone)
 		fresh := *g
 		fresh.fixture = newFixture(t)
 		state(t, first, "", "", "")

@@ -319,9 +319,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		stages.end(ctx, stage)
 	}
 	// A database whose persons have the IDs of another issuer refuses the start until the deployment states what the
-	// change means (ST-SUP-RP14-LC17). The check runs before the release report too.
+	// change means (ST-SUP-RP14-LC17). The check runs before the release report too, and writes nothing.
 	stage = stages.begin(StagePersonIssuer)
-	if err := holdPersonIssuer(ctx, svc.pool, s, p, svc.person); err != nil {
+	if err := personIssuerFault(ctx, tenant.CheckPersonIssuer(ctx, svc.pool, p.tenantSchema(), svc.person, s.Replaces), s, p); err != nil {
 		return nil, err
 	}
 	stages.end(ctx, stage)
@@ -520,6 +520,12 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.parked, err = newParked(svc); err != nil {
 		return nil, err
 	}
+	// The last step records the person issuer: a start that fails before it, such as on an issuer that does not answer,
+	// leaves the database as it was, so the issuer before or the right one still starts (ST-SUP-RP14-LC17). Another
+	// start can have recorded another issuer since the check, and this one is then refused.
+	if err := personIssuerFault(ctx, tenant.HoldPersonIssuer(ctx, svc.pool, p.tenantSchema(), svc.person, s.Replaces), s, p); err != nil {
+		return nil, err
+	}
 	stages.total(ctx)
 	return svc, nil
 }
@@ -584,12 +590,11 @@ func (p Parts) tenantSchema() string {
 	return p.Workers.TenantSchema
 }
 
-// holdPersonIssuer gives the person issuer of the start to the row of the database and refuses the start when the row
-// holds another one (ST-SUP-RP14-LC17). The refusal is of the setting of the issuer, whose stage and remedy name the two
-// ways out and no value (changedIssuer). A database without the row's table has not had the migration job of this
-// release, so the process stops as with a pending migration (ST-SUP-RP14-LC07).
-func holdPersonIssuer(ctx context.Context, db *sql.DB, s Settings, p Parts, person string) error {
-	err := tenant.HoldPersonIssuer(ctx, db, p.tenantSchema(), person, s.Replaces)
+// personIssuerFault gives the refusal of a start for err, the result of the check or of the write of the person issuer
+// row (ST-SUP-RP14-LC17). A row with another issuer is a refusal of the setting of the issuer, whose stage and remedy
+// name the two ways out and no value (changedIssuer). A database without the row's table has not had the migration job
+// of this release, so the process stops as with a pending migration (ST-SUP-RP14-LC07).
+func personIssuerFault(ctx context.Context, err error, s Settings, p Parts) error {
 	switch {
 	case errors.Is(err, tenant.ErrPersonIssuer):
 		return changedIssuer(s.AuthComponent)
@@ -605,12 +610,13 @@ func holdPersonIssuer(ctx context.Context, db *sql.DB, s Settings, p Parts, pers
 }
 
 // changedIssuer is the refusal of a person issuer that is not the one of the database, for a start and for the migration
-// job: it names the setting of the issuer of the auth provider component, the two ways out and no value.
+// job: it names the setting of the issuer of the auth provider component, the two ways out and no value. The failure record
+// of the process drops a remedy of more than 512 bytes.
 func changedIssuer(component string) error {
-	return ofComponent(settingError(IssuerSetting, "names another issuer than the one in the IDs of the persons of the database: "+
-		"when it names the same persons, state the issuer before as "+KnownAsSetting+" and this one as "+KnownAsForSetting+
-		", or as known_as and known_as_for in the declaration when it states the issuer; when its persons are new and the persons before lose their access, "+
-		"set "+ReplacesSetting+" to the issuer before, which the table "+tenant.PersonIssuerTable+" holds"), Auth{Component: component})
+	return ofComponent(settingError(IssuerSetting, "is not the issuer in the IDs of the persons of the database: "+
+		"for the same persons, state the issuer before as "+KnownAsSetting+" and this one as "+KnownAsForSetting+", or known_as and known_as_for in the declaration; "+
+		"for new persons, review the lists of operators and openers, as one sub can now be another person, then set "+ReplacesSetting+
+		" to the issuer in the table "+tenant.PersonIssuerTable+", and the persons before lose access"), Auth{Component: component})
 }
 
 // ErrMigrationChanged is the refusal of a start on a database whose migration ledger holds another body of a
