@@ -86,6 +86,10 @@ func TestRuntimeWiringRename(t *testing.T) {
 		{"[Note, Order]", "[Note, Purchase]"},
 		{"writes: [Order]", "writes: [Purchase]"},
 		{"reads: [Order]", "reads: [Purchase]"},
+		{"  - name: add-note\n", "  - name: write-note\n    id: add-note\n"},
+		{"  - name: get-order-summary\n", "  - name: sum-of-purchase\n    id: get-order-summary\n"},
+		{"  - name: sync-partner-orders\n", "  - name: refresh-purchases\n    id: sync-partner-orders\n"},
+		{"  - name: apply-note-replies\n", "  - name: answer-notes\n    id: apply-note-replies\n"},
 	} {
 		if !strings.Contains(head, r[0]) {
 			t.Fatalf("the declaration of the fixture holds no %q", r[0])
@@ -94,7 +98,7 @@ func TestRuntimeWiringRename(t *testing.T) {
 	}
 	p.write("service.yaml", head)
 	second := filepath.Join(p.dir, "bin", "second")
-	t.Run("ST-DECL-INV125-T A release with new names for the service, an entity and its fields changes the API and the digest of the declaration only", func(t *testing.T) {
+	t.Run("ST-DECL-INV125-T A release with new names for the service, an entity, its fields, a command, a query and the workers changes the API and the digest of the declaration only", func(t *testing.T) {
 		if output, err := p.stegoExec(nil, "compat", "--base", "main"); err != nil {
 			t.Fatalf("stego compat of the new names with their ids: %v\n%s", err, output)
 		}

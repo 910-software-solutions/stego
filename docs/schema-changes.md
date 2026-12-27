@@ -54,7 +54,8 @@ field for now.
 
 ### Give a field or an entity a new name
 
-Change the name, and write the first name as `id` on the same line. This is
+This holds for the service, an entity, a field, a command, a query, a worker and
+a controller. Change the name, and write the first name as `id` on the same line. This is
 not a schema change. No table, no column and no value changes, and both
 releases can run at one time (ST-DECL-INV125):
 
@@ -74,11 +75,22 @@ entities:
 The `id` is the permanent ID. Everything that STEGO stores goes by it: the
 table, the column, the seal of a `secret` field, the permissions in SpiceDB,
 the audit and the change events. A thing with no `id` has its name as the ID,
-so add the line only when you give it a new name. This works for the service,
-an entity and a field, also for a `secret` field.
+so add the line only when you give it a new name. This works also for a
+`secret` field.
+
+A command, a query, a worker and a controller take the line in the same way:
+
+```yaml
+workers:
+  - {name: write-to-people, id: send-mail, trigger: consumes mail, writes: [Order], fill: send-mail}
+```
+
+The waiting messages of the worker, its lease, its audit and its relation
+`worker_send_mail` in SpiceDB go by the ID, so the worker goes on with its work
+under the new name. The four kinds share one scope: no two of them have one ID.
 
 - **Write the name** in each reference of the declaration: `to`, `writes`,
-  `patchable`, `scope`, an invariant and the other keys.
+  `patchable`, `scope`, `emitted_by`, an invariant and the other keys.
 - **Write the ID** in `schema_changes`, in `schema_history` and in the settings
   of a component.
 - **Never change or remove an `id`.** STEGO never writes one.
@@ -90,7 +102,10 @@ one release, only you can see that two IDs are crossed.
 
 When you forget the `id`, STEGO sees a thing that is gone, and refuses the
 change. The fault gives the line to write. Do not declare a `drop` for the old
-name: the contract step of a drop deletes the stored values for good.
+name: the contract step of a drop deletes the stored values for good. For a
+command, a query, a controller and a worker on a schedule, `stego compat` cannot
+tell a new name from a removal and an addition in one release. So take the old
+one out in a release of its own when it must go.
 
 | What you want | What to do |
 |---|---|

@@ -1407,6 +1407,7 @@ workers:
 | Key | What it is |
 |---|---|
 | `name` | The name, in lower case with hyphens. |
+| `id` | The first name, when you give the worker a new name. Its waiting messages, its lease and its permissions go by it. See [Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name). Optional. |
 | `trigger` | `every <interval>`, in whole seconds, minutes or hours (`s`, `m`, `h`) from `10s` to `24h`, or `consumes <destination>`. |
 | `writes` | The entities that the fill can read and write. |
 | `resource_type` | A SpiceDB type of the rows that the worker reads and writes. |

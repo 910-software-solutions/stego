@@ -55,18 +55,21 @@ type BaseCheck struct {
 	// accepts any stored shape.
 	Released bool        `json:"base_released"`
 	Faults   []BaseFault `json:"faults"`
-	// Renamed is the service, each entity and each field of the head whose name is not its ID, so that the author sees whose stored
-	// values each new name shows (ST-GEN-INV44).
+	// Renamed is each thing of the head whose name is not its ID, so that the author sees whose stored values each new
+	// name shows (ST-GEN-INV44).
 	Renamed []RenamedThing `json:"renamed,omitempty"`
 	// Warnings are what the author must know about a head that the check does not refuse for it (ST-GEN-UC14-R06).
 	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
-// RenamedThing is the service, an entity, or a field of one, whose name is not its ID, by the names that the author wrote.
+// RenamedThing is the service, an entity, a field of one, or a command, a query, a worker or a controller, which Kind
+// tells, whose name is not its ID, by the names that the author wrote.
 type RenamedThing struct {
 	Service string `json:"service,omitempty"`
 	Entity  string `json:"entity,omitempty"`
 	Field   string `json:"field,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
 	ID      string `json:"id"`
 }
 
@@ -74,6 +77,9 @@ type RenamedThing struct {
 func (r RenamedThing) String() string {
 	if r.Service != "" {
 		return fmt.Sprintf("the service %s has the id %s, and keeps the permissions, the events and the addresses of it", r.Service, r.ID)
+	}
+	if r.Name != "" {
+		return fmt.Sprintf("the %s %s has the id %s, and goes on in its place: %s", r.Kind, r.Name, r.ID, actionHolds(r.Kind))
 	}
 	name := r.Entity
 	if r.Field != "" {
@@ -159,7 +165,7 @@ func (c BaseCheck) HasFaults() bool { return len(c.Faults) > 0 }
 func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, error) {
 	check := BaseCheck{BaseRef: base.Ref, BaseCommit: base.Commit, Faults: []BaseFault{}}
 	for _, r := range head.Renamed() {
-		check.Renamed = append(check.Renamed, RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, ID: r.ID})
+		check.Renamed = append(check.Renamed, RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, Kind: r.Kind, Name: r.Action, ID: r.ID})
 	}
 	if base.Record == nil {
 		return check, nil

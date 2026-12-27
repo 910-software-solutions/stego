@@ -6,6 +6,10 @@ package types
 type Worker struct {
 	// Name is the worker's name in lower kebab case, unique among the commands, queries, workers and controllers.
 	Name string `yaml:"name"`
+	// ID is the permanent ID that the declaration states (ST-DECL-INV125), and Label the written name when it is not the
+	// ID. After reading, Name is the ID.
+	ID    string `yaml:"id,omitempty" json:"-"`
+	Label string `yaml:"-" json:"-"`
 	// Trigger is when the worker runs: every <interval>, such as every 1m, or consumes <destination>.
 	Trigger string `yaml:"trigger"`
 	// Writes names the entities that the worker handle may read and write.
