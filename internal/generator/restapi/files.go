@@ -102,10 +102,7 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 		w.f("\tAnswerHolds: %s,\n", writes[0])
 	}
 	token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", commandTableName(e.Name))
-	if c.keepsVersions() {
-		w.f("\tRetryOnConflict: command.UploadReruns,\n")
-	}
-	w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token)
+	w.f("\tRetryOnConflict: command.UploadReruns,\n\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token)
 }
 
 // fileHandlerFields writes the members of the handler that hold its download and upload handlers.

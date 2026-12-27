@@ -103,6 +103,8 @@ func TestFileFields(t *testing.T) {
 			"a name from an int":          {"entities[0].fields[2].name_from", []string{"name_from: name", "name_from: count"}},
 			"a name from nowhere":         {"entities[0].fields[2].name_from", []string{"name_from: name", "name_from: title"}},
 			"a name from a secret":        {"entities[0].fields[2].name_from", []string{"format: file_name", "sensitivity: secret"}},
+			"one version of three":        {"entities[0].fields[2].versions", []string{"name_from: name", "versions: 3"}},
+			"versions of a string":        {"entities[0].fields[0].versions", []string{"format: file_name", "versions: keep"}},
 			"a unique file":               {"entities[0].fields[2].unique", []string{"name_from: name", "unique: true"}},
 			"a file with a composite key": {"entities[0].fields[2].unique_composite", []string{"name_from: name", "unique_composite: [name]"}},
 			"a file in a composite key":   {"entities[0].fields[2]", []string{"type: int32", "type: int32, unique_composite: [content]"}},
@@ -146,6 +148,13 @@ func TestFileFields(t *testing.T) {
 		faults := Validate(photoWith(t, "operations: [read]", "operations: [read, upload]")).All()
 		if !slices.ContainsFunc(faults, func(f ValidationError) bool { return f.Path == "collections.photos.operations[1]" }) {
 			t.Errorf("a collection with the operation upload is not refused: %v", faults)
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A file field that keeps its versions is accepted", func(t *testing.T) {
+		service := photoWith(t, "name_from: name", "name_from: name, versions: keep")
+		if faults := fileFaults(service); len(faults) != 0 || !service.Entities[0].Fields[2].KeepsVersions() || photoWith(t).Entities[0].Fields[2].KeepsVersions() {
+			t.Errorf("a field that keeps its versions gives %v", faults)
 		}
 	})
 

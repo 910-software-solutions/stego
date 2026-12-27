@@ -52,11 +52,7 @@ func newUploadsOf(t *testing.T, change func(*Config), shape func(*EntitySpec[pic
 	for i := 1; i < 10; i++ {
 		u.exec(fmt.Sprintf(`INSERT INTO pictures (tenant_id, id, order_id) VALUES ('t1', 'p%d', 'o1')`, i))
 	}
-	reruns := 0
-	if u.pictures.spec.Files[0].Keep {
-		reruns = UploadReruns
-	}
-	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: reruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
+	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", RetryOnConflict: UploadReruns, Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
 		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}})
 	if err != nil {
 		t.Fatal(err)

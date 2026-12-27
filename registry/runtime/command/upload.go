@@ -29,7 +29,7 @@ const ReprDigestHeader = "Repr-Digest"
 // abandonTime bounds the removal of an upload that did not become a file.
 const abandonTime = 5 * time.Second
 
-// UploadReruns is how often the generated upload command of a field that keeps its versions runs again after a conflict.
+// UploadReruns is how often the generated upload command runs again after a conflict.
 const UploadReruns = 5
 
 // fileRefusals are the refusals of an upload that is not complete.
@@ -66,10 +66,9 @@ type upload[T any] struct {
 	rt    *Runtime
 	spec  UploadSpec[T]
 	field FileField[T]
-	rows  turns
 }
 
-// turns gives the uploads of one row in this pod their turn, one at a time, for their last transaction. Each such
+// turns gives the uploads of one row in this pod, to each of its file fields, their turn, one at a time, for their last transaction. Each such
 // transaction holds the row FOR SHARE from its decision on and then writes it, so two of them at one time would stop each
 // other until the database ends one. The uploads of two pods can still meet: UploadReruns is for these.
 type turns struct {
@@ -130,9 +129,9 @@ func ServeUpload[T any](rt *Runtime, spec UploadSpec[T]) (http.Handler, error) {
 	if i < 0 {
 		return nil, fmt.Errorf("command: %s has no file field %s", spec.Entity.spec.Name, spec.Field)
 	}
-	if spec.Entity.spec.Files[i].Keep && spec.Command.spec.RetryOnConflict == 0 {
-		// Of two uploads at one time the database can stop one, which then finds the version of the other one.
-		return nil, fmt.Errorf("command: the upload of %s.%s keeps the versions of the file, so its command must run again after a conflict", spec.Entity.spec.Name, spec.Field)
+	if spec.Command.spec.RetryOnConflict == 0 {
+		// Of two uploads to one row at one time in two pods the database can stop one, which then finds what the other one wrote.
+		return nil, fmt.Errorf("command: the upload of %s.%s needs a command that runs again after a conflict", spec.Entity.spec.Name, spec.Field)
 	}
 	u := &upload[T]{rt: rt, spec: spec, field: spec.Entity.spec.Files[i]}
 	return http.HandlerFunc(u.serve), nil
@@ -438,7 +437,7 @@ func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte, re
 // show sets the file on its row in one command, which locks the row, decides the permission again, and writes the
 // audit record and the change event.
 func (u *upload[T]) show(ctx context.Context, r *http.Request, req Request, f files.File, replaces version) (Result, error) {
-	done := u.rows.take(ctx, req.Tenant.ID()+"\x00"+req.Resource)
+	done := u.rt.uploads.take(ctx, req.Tenant.ID()+"\x00"+u.field.EntityID+"\x00"+req.Resource)
 	if done == nil {
 		return Result{}, u.cut()
 	}
