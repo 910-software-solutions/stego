@@ -508,10 +508,22 @@ timer hold one more each. For example, a worker that consumes five topics
 and has three destinations has S = 4 + 5 = 9 and W = 16. With
 `STEGO_DATABASE_MAX_OPEN_CONNECTIONS` 4, the same worker has W = 11, not 4.
 
+The authz relay asks for eight claim slots, so that the tuples of a burst go
+to SpiceDB together. The slots past its part of S are extra slots. They use
+only the connections of W that are free after S + 2, so they never make W
+larger. With three destinations and no Kafka inbox, the relay gets all eight
+when W is 13 or more, as with the default of 16. With
+`STEGO_DATABASE_MAX_OPEN_CONNECTIONS` 4, W is 6 and there is no extra slot, so
+the relay lands tuples from its own slots only. If new rows of such a
+service become readable too slowly under load, set the value to 13 for the
+worker Deployment, after you size the server for it. An extra slot sleeps
+while there is no tuple to land.
+
 To count the destinations of the outbox worker, count each of these that
 the service has (walkthrough 27, D-PS):
 
 - `audit-sink`, when the service has the audit-log component.
+- `authz`, when the service binds authorization.
 - `kafka`, when the service has the kafka-producer component.
 - `rest-api.after-slots`, when the service has the rest-api component, also
   when no collection binds an after slot.

@@ -91,8 +91,8 @@ type ownerTable struct {
 }
 
 // Relay is the outbox destination authz (ST-SUP-RP06-LC06). It writes each tuple to the provider with its
-// relationships port, raises the service's revocation floor to the returned token in a short transaction of its
-// own, stores the token on the owning row and on the tuple of its revocation, and only then reports the delivery
+// relationships port, together with the tuples of the other deliveries that wait, raises the service's revocation floor
+// to the returned token in a short transaction of its own, stores the token on the owning row and on the tuple of its revocation, and only then reports the delivery
 // done. The outbox worker delivers its entries in order per resource key and parks one that the provider refuses.
 type Relay struct {
 	principal     Principal
@@ -114,6 +114,9 @@ type Relay struct {
 
 	mu    sync.Mutex
 	above bool
+
+	// rounds are the tuples that wait for the floor lock in this process (round.go).
+	rounds rounds
 
 	// afterFloor runs after the floor is raised and before the delivery is done. Only a test sets it.
 	afterFloor func() error
@@ -237,11 +240,11 @@ func (r *Relay) Principal() Principal { return r.principal }
 func (r *Relay) AlertBound() time.Duration { return r.bound }
 
 // Destination returns the registration of the relay on the outbox worker (ST-SUP-RP06-LC06, ST-SUP-RP01-LC25): the
-// destination authz, idempotent and must land, with Deliver as its handler and Hook as its state hook.
+// destination authz, idempotent and must land, with Deliver as its handler, Hook as its state hook and RelaySlots slots.
 func (r *Relay) Destination() outbox.Destination {
 	rules := Rules()
 	return outbox.Destination{Name: rules.Name, Idempotent: rules.Idempotent, MustLand: rules.MustLand, Handler: r.Deliver, StateHook: r.Hook,
-		NotUnderstoodBound: NotUnderstoodBound}
+		NotUnderstoodBound: NotUnderstoodBound, Slots: RelaySlots}
 }
 
 // NotUnderstoodBound is the not-understood bound of the destination authz, and no setting changes it: a tuple that
@@ -343,11 +346,12 @@ func (r *Relay) uncounted(ctx context.Context, state outbox.State) {
 	}
 }
 
-// Deliver is the outbox handler of the relay. It lands one tuple write (ST-SUP-RP06-LC13): in a short transaction
-// of its own it locks the floor row, writes the tuple, touch or delete, together with a TOUCH of the fixed marker
-// relationship in one WriteRelationships request, sets the floor to that request's one written_at token and commits;
-// only then does it store the same token on the owning row in tx, the worker's transaction of the delivery's
-// tenant, which commits with done. It refuses, as a permanent refusal, a payload that no release can read and a
+// Deliver is the outbox handler of the relay. It lands one tuple write (ST-SUP-RP06-LC13): it checks the tuple against
+// the tenant of the delivery, and waits for the round that lands it with the tuples of the other deliveries that wait,
+// of any tenant; a round locks the floor row in a short transaction of its own, writes its tuples, touch or delete,
+// together with a TOUCH of the fixed marker relationship in one WriteRelationships request, sets the floor to that
+// request's one written_at token and commits. Only then does Deliver store the same token on the owning row in tx, the
+// worker's transaction of the delivery's tenant, which commits with done. It refuses, as a permanent refusal, a payload that no release can read and a
 // write the provider refuses, so the outbox parks the entry (ST-SUP-RP06-LC06). A message of a newer release, which
 // this release cannot read, is not understood, and the relay writes nothing for it: a payload of a later version,
 // with a field or an operation that this release does not know, a tuple of a relation that is not on the allow list,
@@ -398,7 +402,7 @@ func (r *Relay) Deliver(ctx context.Context, tx *sql.Tx, delivery outbox.Deliver
 	if resourceKey(tuple.Resource.Type, key) != delivery.ResourceKey {
 		return outbox.PermanentRefusal(errors.New("authz: the relay payload is for another resource key"))
 	}
-	token, err := r.writeWithFloor(ctx, message.Operation, tuple)
+	token, err := r.land(ctx, message.Operation, tuple)
 	if err != nil {
 		return err
 	}
@@ -488,15 +492,11 @@ func (r *Relay) deliverTenantDelete(ctx context.Context, delivery outbox.Deliver
 // raiseFloor touches the marker under the lock of the floor row and raises the floor to its token, in a short
 // transaction of its own: the token is at least as fresh as each delete that landed before it.
 func (r *Relay) raiseFloor(ctx context.Context, resourceType string) error {
-	floorTx, err := r.db.BeginTx(ctx, nil)
+	floorTx, err := r.lockFloor(ctx)
 	if err != nil {
-		return fixed("authz: the floor transaction cannot begin", err)
+		return err
 	}
 	defer func() { _ = floorTx.Rollback() }()
-	var current string
-	if err := floorTx.QueryRowContext(ctx, "SELECT token FROM "+r.schema+".authz_floor WHERE only_row FOR UPDATE").Scan(&current); err != nil {
-		return fixed("authz: the floor row cannot be locked", err)
-	}
 	token, err := r.relationships.Write(ctx, []Tuple{r.marker}, nil, nil)
 	if err != nil {
 		return fmt.Errorf("authz: the marker after the delete of the tuples of %s failed: %w", resourceType, err)
@@ -504,14 +504,7 @@ func (r *Relay) raiseFloor(ctx context.Context, resourceType string) error {
 	if token.IsZero() {
 		return fmt.Errorf("authz: the provider gave no token for the delete of the tuples of %s", resourceType)
 	}
-	if _, err := floorTx.ExecContext(ctx, "UPDATE "+r.schema+".authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row",
-		token.Text()); err != nil {
-		return fixed("authz: the floor cannot be written", err)
-	}
-	if err := floorTx.Commit(); err != nil {
-		return fixed("authz: the floor transaction cannot commit", err)
-	}
-	return nil
+	return r.commitFloor(ctx, floorTx, token)
 }
 
 // TenantDeleteEvent is the event name of the log line of each attempt of the delete of a retired tenant's tuples.
@@ -531,62 +524,6 @@ func (r *Relay) logTenantDelete(ctx context.Context, resourceType string, delete
 	record.AddAttributes(attribute.String("stego.resource_type", resourceType), attribute.Int64("stego.deleted", int64(deleted)),
 		attribute.Bool("stego.more", more))
 	r.logger.Emit(context.WithoutCancel(ctx), record)
-}
-
-// writeWithFloor writes the tuple and the marker in one request under the floor lock and raises the floor to the
-// request's written_at token, in one short transaction of its own. The marker write commits after the lock is
-// granted, in the same request as the tuple, so the token is at least as fresh as the tuple's write and as every
-// earlier floor, on every datastore: the floor never falls, and no two tokens are compared. No head read is used.
-// The lock is held for that one provider call only.
-func (r *Relay) writeWithFloor(ctx context.Context, operation Operation, tuple Tuple) (Token, error) {
-	floorTx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Token{}, fixed("authz: the floor transaction cannot begin", err)
-	}
-	defer func() { _ = floorTx.Rollback() }()
-	var current string
-	if err := floorTx.QueryRowContext(ctx, "SELECT token FROM "+r.schema+".authz_floor WHERE only_row FOR UPDATE").Scan(&current); err != nil {
-		return Token{}, fixed("authz: the floor row cannot be locked", err)
-	}
-	touches := []Tuple{r.marker}
-	var deletes []Filter
-	switch operation {
-	case OperationTouch:
-		touches = append([]Tuple{tuple}, r.marker)
-	case OperationDelete:
-		deletes = []Filter{FilterOf(tuple)}
-	case OperationDeleteRelation:
-		// A filtered delete cannot go in one request with the marker. It is made first, under the floor lock, and
-		// the marker TOUCH after it gives the token, which is then at least as fresh as the delete.
-		filter, err := RelationFilter(tuple.Resource, tuple.Relation)
-		if err != nil {
-			return Token{}, outbox.PermanentRefusal(err)
-		}
-		if _, err := r.relationships.Delete(ctx, []Filter{filter}, nil); err != nil {
-			if IsRefused(err) {
-				return Token{}, outbox.PermanentRefusal(fmt.Errorf("authz: the provider refused the %s of %s: %w", operation, tuple.Resource.Type+"#"+tuple.Relation, err))
-			}
-			return Token{}, fmt.Errorf("authz: the %s of %s failed: %w", operation, tuple.Resource.Type+"#"+tuple.Relation, err)
-		}
-	}
-	token, err := r.relationships.Write(ctx, touches, deletes, nil)
-	if err != nil {
-		if IsRefused(err) {
-			return Token{}, outbox.PermanentRefusal(fmt.Errorf("authz: the provider refused the %s of %s: %w", operation, tuple.Name(), err))
-		}
-		return Token{}, fmt.Errorf("authz: the %s of %s failed: %w", operation, tuple.Name(), err)
-	}
-	if token.IsZero() {
-		return Token{}, fmt.Errorf("authz: the provider gave no token for the %s of %s", operation, tuple.Name())
-	}
-	if _, err := floorTx.ExecContext(ctx, "UPDATE "+r.schema+".authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row",
-		token.Text()); err != nil {
-		return Token{}, fixed("authz: the floor cannot be written", err)
-	}
-	if err := floorTx.Commit(); err != nil {
-		return Token{}, fixed("authz: the floor transaction cannot commit", err)
-	}
-	return token, nil
 }
 
 // Check TOUCHes the marker relationship once, so a service whose schema does not declare it, definition stego_floor

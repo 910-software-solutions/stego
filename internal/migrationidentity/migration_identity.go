@@ -236,6 +236,10 @@ var partsClassifiedFor = map[string]string{
 	// generated upsert calls when its insert meets a unique key. Only the source of the package command changes, with
 	// that one new exported name. Parts and WorkerParts are those of v0.264.1.
 	"v0.265.0": "h1:vnnOf72EN8SgBWmL4QZvXUFzwQngjkkHcUzeUZhdt4w=",
+	// v0.266.0 is v0.265.0 with the authz relay landing the relationship writes that wait in one request, and with
+	// extra claim slots for it within the worker pool. The source of the packages authz, outbox and service changes.
+	// Parts and WorkerParts are those of v0.265.0.
+	"v0.266.0": "h1:MegaG5ywU246rOTF3UvjcCL2czvzTyqrfHEsjgrm0HY=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
