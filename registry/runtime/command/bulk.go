@@ -118,7 +118,7 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	}
 	result, err := s.exec(ctx, e.spec.DeleteRows, s.tenant.ID(), ids)
 	if err != nil {
-		return 0, false, s.fail(ctx, step, err)
+		return 0, false, r.failDelete(ctx, step, err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {

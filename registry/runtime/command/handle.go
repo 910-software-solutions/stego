@@ -1604,6 +1604,16 @@ func (r *Repository[T]) checkWithin(value T, ref reference, p rowRef) error {
 	return nil
 }
 
+// failDelete is fail for the statement that deletes rows of the entity: a foreign key of another row, or of a row of the
+// same table, that holds one of them (foreign_key_violation, or restrict_violation for a key with ON DELETE RESTRICT) is
+// ErrInUse, also one that another transaction wrote while the delete waited for its lock (ST-SUP-RP10-LC69).
+func (r *Repository[T]) failDelete(ctx context.Context, step string, err error) error {
+	if state := sqlState(err); state == "23503" || state == "23001" {
+		return r.st.breakWith(fmt.Errorf("%w: %s", ErrInUse, r.entity.spec.Name))
+	}
+	return r.st.fail(ctx, step, err)
+}
+
 // failWrite is fail for the row statement of a create or an update of the entity: a foreign key violation (SQLSTATE
 // 23503) of the composite key of a reference held within a field, from a race or from a write of the referenced
 // row, and a violation (SQLSTATE 23514) of the CHECK of its within field, is ErrInvalid naming the reference, never an
@@ -3241,14 +3251,8 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		return s.fail(ctx, step, err)
 	}
 	result, err := s.exec(ctx, e.spec.Delete, s.tenant.ID(), from2.meta.ID, from2.meta.Version)
-	if state := sqlState(err); state == "23503" || state == "23001" {
-		// A foreign key of another row, or of a row of the same table, holds the row (foreign_key_violation, or
-		// restrict_violation for a key with ON DELETE RESTRICT): also one that another transaction wrote while the
-		// delete waited for its lock (ST-SUP-RP10-LC69).
-		return s.breakWith(fmt.Errorf("%w: %s", ErrInUse, e.spec.Name))
-	}
 	if err != nil {
-		return s.fail(ctx, step, err)
+		return r.failDelete(ctx, step, err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
