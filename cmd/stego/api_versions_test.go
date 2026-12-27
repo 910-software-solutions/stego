@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// The checks of TestAPIVersions in the module of the generated service, each with the ID of the test record it proves.
-var apiVersionChecks = []string{
-	"ST-DECL-INV129-T One binary serves both versions, and each shows its own fields and operations",
-}
-
 // versionedService is ST-DECL-TD02 at version 2 of its API, beside version 1. Version 1 alone has the fields done and
 // note of Todo, the delete, the patch of color, the old name label of the field tag, and
 // the old name Todo of the entity Task with its address.
@@ -47,7 +42,7 @@ func TestAPIVersions(t *testing.T) {
 	}
 	// The helpers of the checks are in fingerprint_test.go.
 	output, runErr := runServiceCheck(t, project, "TestAPIVersions", "fingerprint_test.go", "versions_test.go")
-	for _, id := range apiVersionChecks {
-		t.Run(id, func(t *testing.T) { checkPassed(t, output, runErr, "TestAPIVersions", id) })
-	}
+	t.Run("ST-DECL-INV129-T One binary serves both versions, and each shows its own fields and operations", func(t *testing.T) {
+		checkPassed(t, output, runErr, "TestAPIVersions", "ST-DECL-INV129-T One binary serves both versions, and each shows its own fields and operations")
+	})
 }
