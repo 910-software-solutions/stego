@@ -28,6 +28,9 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 const rolePassword = "auditsink-test"
 
+// retention is the retention of the audit rows and of the default sink in the tests, in months.
+const retention = 12
+
 // env is one database of the local PostgreSQL server of pgtest (ST-STD-LOCAL) with the outbox runtime's queue, the
 // audit runtime's tables and the default sink, which an owner role made, and a runtime role and a worker role that
 // are not superusers.
@@ -79,14 +82,14 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.ExecContext(ctx, "GRANT CREATE ON DATABASE "+u.Path[1:]+" TO "+roles[0]); err != nil {
+	if _, err := admin.ExecContext(ctx, "GRANT CREATE ON DATABASE "+u.Path[1:]+" TO "+roles[0]+"; GRANT USAGE, CREATE ON SCHEMA public TO "+roles[0]); err != nil {
 		t.Fatal(err)
 	}
 	queueDDL, err := outbox.Migration(outboxRelay, roles[1], roles[2])
 	if err != nil {
 		t.Fatal(err)
 	}
-	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[1], AnchorPeriod: time.Hour, RetentionMonths: 12})
+	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[1], AnchorPeriod: time.Hour, RetentionMonths: retention})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,12 +138,22 @@ func (e *env) migrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	maintain, err := MaintainMigration(e.runtimeRole, retention)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.asOwner(t, PartitionMigration()+text+maintain)
+}
+
+// asOwner runs text as the owner role in one transaction, with the lock timeout of the migration job.
+func (e *env) asOwner(t *testing.T, text string) {
+	t.Helper()
 	tx, err := e.admin.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec("SET LOCAL ROLE " + e.ownerRole); err != nil {
+	if _, err := tx.Exec("SET LOCAL lock_timeout = '1s'; SET LOCAL ROLE " + e.ownerRole); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(text); err != nil {
@@ -246,6 +259,10 @@ func TestTableSink(t *testing.T) {
 		ctx := context.Background()
 		anchor := audit.Anchor{Tenant: "t1", Kind: audit.AnchorPeriodic, Head: bytes.Repeat([]byte{7}, 32), Count: 1}
 		event := e.record(t, "t1", "r1", &anchor)
+		var payload []byte
+		if err := e.admin.QueryRowContext(ctx, "SELECT payload FROM stego_outbox.messages WHERE id = $1::uuid", event.ID.String()).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
 		sink, err := NewTableSink(e.worker)
 		if err != nil {
 			t.Fatal(err)
@@ -260,13 +277,14 @@ func TestTableSink(t *testing.T) {
 		// The event row holds the event's ID, hash, previous hash, tenant and its canonical sink message, the bytes of
 		// its outbox row.
 		var kind, tenantID string
-		var hash, prev, body, payload []byte
+		var hash, prev, body []byte
 		if err := e.admin.QueryRowContext(ctx, "SELECT kind, tenant_id, hash, prev_hash, body FROM "+Schema+"."+Table+" WHERE entry_id = $1",
 			event.ID.String()).Scan(&kind, &tenantID, &hash, &prev, &body); err != nil {
 			t.Fatalf("the default table holds no row of the event: %v", err)
 		}
-		if err := e.admin.QueryRowContext(ctx, "SELECT payload FROM stego_outbox.messages WHERE id = $1::uuid", event.ID.String()).Scan(&payload); err != nil {
-			t.Fatal(err)
+		// The outbox keeps no copy of an entry that the sink took (part (a) of ST-SUP-Q188).
+		if n := e.count(t, "SELECT count(*) FROM stego_outbox.messages WHERE state = 'done' AND payload = '{}'::bytea"); n != 2 {
+			t.Errorf("%d delivered messages of the sink are empty, want 2", n)
 		}
 		if kind != KindEvent || tenantID != "t1" || !bytes.Equal(hash, event.Hash) || !bytes.Equal(prev, event.PrevHash) || !bytes.Equal(body, payload) {
 			t.Fatalf("the event row is %s %s with hash %x, prev %x and body\n%s\nwant event t1, the event's hashes and the outbox payload\n%s",

@@ -130,8 +130,11 @@ func errorCodes(config map[string]any) ([]string, error) {
 	}
 	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
 	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
-	if !slices.Contains(codes, revocationPendingCode) {
-		codes = append(codes, revocationPendingCode)
+	// So is the answer 409 reference.in_use of a delete of a row that other rows refer to (ST-SUP-RC24-OC19).
+	for _, code := range []string{revocationPendingCode, inUseCode} {
+		if !slices.Contains(codes, code) {
+			codes = append(codes, code)
+		}
 	}
 	sort.Strings(codes)
 	return codes, nil
@@ -140,6 +143,9 @@ func errorCodes(config map[string]any) ([]string, error) {
 // revocationPendingCode is the problem code of the answer 503 of a request over a waiter limit whose revocation is
 // still pending (decision ST-SUP-Q238 (b)).
 const revocationPendingCode = "revocation_pending"
+
+// inUseCode is the problem code of the answer 409 of a delete of a row that other rows refer to.
+const inUseCode = "reference.in_use"
 
 func raw(v any) (schema, error) {
 	data, err := json.Marshal(v)

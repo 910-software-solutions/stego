@@ -244,12 +244,22 @@ var partsClassifiedFor = map[string]string{
 	// line authn.token.refused of a refused token too. Only the source of the package authn changes. Parts and
 	// WorkerParts are those of v0.266.0.
 	"v0.266.1": "h1:R0N2O9fqywgIp6UIL0YE580Qb2/ZzbiH3kcsa4fJJ/g=",
+	// v0.267.0 is v0.266.1 with a locked read of a child row that decides the given parent before it reads the row,
+	// and that answers a row under another parent as a missing one. Only the source of the package command changes,
+	// with no new exported name. Parts and WorkerParts are those of v0.266.1.
+	"v0.267.0": "h1:e+3+NBLwTxyE0Ib2l6PuMou1nPHpoJ55FMtxdm6TjZM=",
+	// v0.268.0 is v0.267.0 with the erasure of stored answers, slot messages and sink entries, the activity and the
+	// viewers of a row, a delete of a row in use as an answer of its own, and the page limit of a resource search. The
+	// source of the packages audit, authz, command, idempotency, lease, manifest, outbox, query and service changes.
+	// Parts has the new fields Activity and ViewersKept, which the migration job reads, so they are in no list below.
+	// WorkerParts are those of v0.267.0.
+	"v0.268.0": "h1:h651lE/XWsoHpvuGBYqGSSNzB2XJD3OExOUPjnuMBKA=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
 // partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Schema,
-// the roles, AuthzSchema, Grants and Workers (the joined schema manifest, the tenant keys, the grants of the worker
-// role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
+// the roles, AuthzSchema, Grants, Activity and ViewersKept (the index of the activity of a row and the table of the
+// viewers) and Workers (the joined schema manifest, the tenant keys, the grants of the worker role). The value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it
 // runs no code (it has no call). Every other field is, so a field that a later runtime adds is part of the identity
 // until it is classified.
 var partsNotRead = []string{

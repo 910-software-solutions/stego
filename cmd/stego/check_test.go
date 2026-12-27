@@ -244,7 +244,7 @@ func TestCheckADeclaration(t *testing.T) {
 	})
 
 	t.Run("ST-DECL-UC03-FL-T An author checks a declaration, sees every fault, and the project is unchanged", func(t *testing.T) {
-		project := td02Project(t, td02)
+		project := td02Project(t, td02Owned)
 		before := projectFiles(t, project)
 		document, run := validateJSON(t, project)
 		if run.code != 0 || !document.Accepted || len(document.Faults) != 0 {
@@ -269,12 +269,12 @@ func TestCheckADeclaration(t *testing.T) {
 	})
 }
 
-// acceptedReport is the whole standard output that stego validate prints for ST-DECL-TD02 when it accepts it: the
+// acceptedReport is the whole standard output that stego validate prints for td02Owned when it accepts it: the
 // line that says no fault was found, then the standing of each component pin on lines of its own. The pins are
 // read from the record that stego apply writes in a second project with the same declaration and registry.
 func acceptedReport(t *testing.T) string {
 	t.Helper()
-	applied := td02Project(t, td02)
+	applied := td02Project(t, td02Owned)
 	if run := stegoIn(t, applied, nil, "apply"); run.code != 0 {
 		t.Fatalf("stego apply on ST-DECL-TD02 exits %d:\n%s%s", run.code, run.stdout, run.stderr)
 	}

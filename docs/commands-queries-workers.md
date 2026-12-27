@@ -36,6 +36,13 @@ that your schema needs. The example declares:
 - The worker `ship-orders`, which runs every minute, creates one shipment for
   each fulfilled order and marks the order `shipped`.
 
+The entity `Warehouse` declares the relationship `manager` with
+`subject_source: caller`: the runtime makes the caller of the create the
+manager of the new warehouse. Declare such a relationship in the first release
+of an entity when you may at a later time limit its rows to their creator. No
+later step can give it to the rows that are there (see [Who writes the
+relations of a new row](fills.md#who-writes-the-relations-of-a-new-row)).
+
 A test of the STEGO repository runs `stego validate` on this declaration,
 with the schema and the proto file below (ST-STD-DOCS-R02). Each smaller
 part of a declaration on this page is a part of this declaration.
@@ -622,6 +629,33 @@ release before: the retry gets `idempotency-key-reused`, and the client sends
 it again with a new key. The runtime never answers the sealed bytes as a
 body.
 
+A delete of a row closes the answers that can hold it. When a command or a
+worker deletes a row of an entity with a `pii` field, or an update empties
+such a field, the runtime replaces each stored answer that can hold the value
+with status 410 and the problem type `idempotency-answer-erased`, in the
+same transaction. A retry with the key of that answer gets the 410: the first
+request ran, and its answer is no longer kept. It gives no value back and
+makes no new row. The same key with another request is still
+`idempotency-key-reused`.
+
+- A command that answers with an empty body, or with `{}`, keeps its answer.
+  Give a command that deletes a row an empty answer, so that a retry of it
+  gets the same answer.
+- A command that deletes a row with a `pii` field and answers with content
+  gives that answer once. A retry of it gets the 410.
+- A create, an update or a patch of a collection keeps its own answer, also
+  when it empties a `pii` field, because that answer is the row after the
+  write. So a client that clears a phone number and loses the connection gets
+  the 200 on its retry. A command that empties such a field and answers with
+  content gives that answer once, because the content can hold the old value.
+- A command that read a row with no lock, and whose row another command
+  changed or deleted before the end, also gives its answer once. So a 410 does
+  not always mean that the row is gone: the row was deleted **or changed**.
+- An answer that an entity with a `pii` field is not in does not change.
+
+See [What a delete leaves](operations.md#what-a-delete-leaves) for the other
+copies of a deleted row.
+
 ### Refusals
 
 A refusal is an answer that the fill gives when a business rule stops the
@@ -662,16 +696,19 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A key that is not one structured string of 1 to 255 characters | 400 | `InvalidArgument` | `idempotency-key-invalid` |
 | The same key with another request | 422 | `FailedPrecondition` | `idempotency-key-reused` |
 | The same key while the first request runs | 409 | `Aborted` | `idempotency-key-in-progress` |
+| The same request again, after a delete closed its answer | 410 | `FailedPrecondition` | `idempotency-answer-erased` |
 | A message that cannot be read | 400 | `InvalidArgument` | `bad_request` |
 | An `authz-revocation-after` value that is not a revocation, or more than one `authz-revocation-after` value | 400 | `InvalidArgument` | `bad_request` |
 | A call that its client cancelled, or whose deadline passed, during the wait for a revocation | none | `Canceled` or `DeadlineExceeded`, the status of the context | the text of the context error |
 | A value that the checks of the command refuse | 400 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the field | `invalid` |
+| A change that its audit record cannot hold (see [How large a value can be](#how-large-a-value-can-be)) | 413 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the largest field and the limit | `too_large` |
 | The caller does not have the permission on the row, or the row is not there | 404 | `NotFound` | `denied` |
 | The fill returns `command.ErrNotFound` | 404 | `NotFound` | `not_found` |
 | A declared refusal of status 400 or 422 | 400, 422 | `InvalidArgument` | the code of the refusal |
 | A declared refusal of status 403 | 403 | `PermissionDenied` | the code of the refusal |
 | A declared refusal of status 404 | 404 | `NotFound` | the code of the refusal |
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
+| A delete of a row that other rows refer to | 409 | `FailedPrecondition` | `reference.in_use` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
 | A decision that the authorization provider cannot make now, a database that cannot serve now, or a statement that ran past its statement timeout (SQLSTATE 57014) while the caller still waits | 503 | `Unavailable` | `undecided` or `unavailable` |
 | Any other error | 500 | `Internal` | `internal` |
@@ -931,6 +968,9 @@ The rules of the declaration, which `stego validate` checks:
   would have no parent to decide on.
 - A child entity has no `resource_type`, `permissions`, `relationships` or
   `context_fields`.
+- A command that writes a child entity names the entity of each required
+  reference to a parent in its `writes` or its `reads`, because the fill gives
+  the loaded parent to each write and each locked read.
 - Only a command writes or reads a child entity. A collection, a query and a
   worker that names one is refused, because none of them decides each row on
   its parent. A collection with a create, an update, a patch or an upsert is
@@ -1795,6 +1835,26 @@ each connection of the pool prepare its statements again, and runs the
 command once more with no wait. A query answers 500 one time, and the next
 call passes (ST-SUP-RP04-LC11).
 
+### How large a value can be
+
+Two limits hold for a value, and each is 1 MiB (1,048,576 bytes):
+
+- **The body of a request.** A collection write over it is answered 413, and
+  a command 400. JSON makes some values longer: a line break takes 2 bytes,
+  and a control character 6.
+- **The audit record of a change.** It holds each `public` value: the new one
+  two times, in the state and in the patch, and the old one one time. Thus a
+  create can hold about 520,000 bytes of public values, and a replacement of
+  one value by another of the same length about 345,000 bytes. A write over
+  the limit is answered 413 `too_large`, or `InvalidArgument` over gRPC, before
+  the statement of the row. The answer names the limit and the field that takes
+  the most, and no value. The fill does not run again, and the idempotency key
+  can be used again.
+
+The audit record does not hold a `pii` or `secret` value, so only the first
+limit holds for it. Give a field that can be large a `max_length` under these
+limits, so that the caller sees the bound in the OpenAPI contract.
+
 ### A value that breaks a declared constraint
 
 Each entity checks the declared constraints of its fields before a create or
@@ -1825,6 +1885,23 @@ unique in the whole tenant. Make it unique under its parent with
 such as `{ name: name, type: string, unique_composite: [team_id, name] }`. Then
 the conflict tells only of the rows under the parent of the write. A get query of a key that is not a UUID is a missing
 row: 404, or `NotFound` over gRPC, with no statement.
+
+### A delete of a row in use
+
+A row that another row refers to cannot be deleted. The foreign key of the
+table refuses the delete, also when another request adds the other row at the
+same moment. The answer is 409 with the problem code `reference.in_use`, from
+a collection and from a command, or `FailedPrecondition` over gRPC. Nothing
+changes, and the fill does not run again. The same request works when the
+other rows are gone.
+
+The answer does not say which rows refer to the row, because the caller may not
+be allowed to see them. It does tell a caller who may delete the row that
+something refers to it.
+
+The browser client gives the error `apiCode: "reference.in_use"`. The Go SDK
+gives `ReferenceInUse(status, body)`. The CLI prints the last part of the
+problem type, `reference-in-use`, when the service sets `error_type_base`.
 
 ### A declared invariant
 
@@ -1870,7 +1947,9 @@ new index or trigger on a table of the base. For a `unique` invariant that
 step is the unique change of the invariant, from postgres-adapter 6.42.0
 (see [The unique change of a declared invariant](schema-changes.md#the-unique-change-of-a-declared-invariant)):
 the changes of its entity before that change's first step are then no
-refusal.
+refusal. A release of rest-crud 3.306.0 to 3.362.0 left a declared invariant
+out of the database with no message: see [An invariant that an earlier release
+left out](schema-changes.md#an-invariant-that-an-earlier-release-left-out).
 
 ### Outage answers
 

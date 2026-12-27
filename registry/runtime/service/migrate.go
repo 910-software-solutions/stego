@@ -27,11 +27,16 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // StepRefusedEvent is the event name of the line that says why a step of the migration job is refused.
 const StepRefusedEvent = "migrate.step.refused"
+
+// UnservedKeptEvent is the event name of the line that says that the migration job left an object of a feature that
+// this release does not serve for its next run (ST-SUP-RC28-OC10).
+const UnservedKeptEvent = "migrate.unserved.kept"
 
 // logLevelSetting is otel.LogLevelSetting, the setting of the lowest level of the log lines (decision on
 // ST-SUP-Q210).
@@ -87,6 +92,23 @@ const (
 // outside a transaction, so it blocks no write (authz.BuildPendingIndex; ST-SUP-RP06-LC27, security review sec-106,
 // L1).
 const StepAuthorizationIndex = "authorization_index"
+
+// StepAuditActivityIndex is the step that builds the index of the activity of a row on the audit table, for a service
+// whose collection serves it, and that drops the index of an earlier release for one whose collections do not
+// (ST-SUP-RC28-OC10). A job with neither to do has no such step.
+const StepAuditActivityIndex = "audit_activity_index"
+
+// StepViewers is the step that makes the table of the viewers of the rows for a service whose collection serves them,
+// and that drops the table of an earlier release for one whose collections do not (ST-SUP-RP11-LC28). A job with
+// neither to do has no such step.
+const StepViewers = "viewers"
+
+// The features of the release reports of a process (lease.ServingLabel): a later release that serves none keeps the
+// index of the activity, or the table of the viewers, while a process with that feature reports itself.
+const (
+	servesActivity = "activity"
+	servesViewers  = "viewers"
+)
 
 // BackfillTimeout is the longest time that the backfill step of the migration job runs when Migration gives none.
 // A job that it stops resumes from the checkpoint on its next run.
@@ -343,7 +365,8 @@ const (
 // each owned table to the tenant list that the joined schema manifest names (manifest.Table.TenantKey), added NOT
 // VALID (StepTenantKeys) and then validated (StepTenantKeysValidate); the outbox, audit, idempotency and authorization migrations, each in one transaction, the audit step
 // with the lease table and the row of the controller lease (ControllerLease); the grants of
-// the runtime role; the audit partitions of this month and the next; the delete of the release reports older than
+// the runtime role; the audit partitions of this month and the next; for a service that
+// serves the activity of a row, its index of the audit table (StepAuditActivityIndex); for one that serves the viewers of a row, their table (StepViewers); the delete of the release reports older than
 // one day (lease.CleanReleases); WriteSchema again, so the release ends on
 // its own schema; the wait until SpiceDB serves every definition of that schema (StepSchemaServed); the schema manifest check before the backfills (StepManifestBefore); the backfills; and the schema
 // manifest check again (StepManifest). It stops at the first step that fails, with a StepError that names the step. After the owner role
@@ -512,6 +535,13 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if err != nil {
 		return failed(StepSettings, err)
 	}
+	// The table of the sink of a release before the partitions becomes a partition first, and the maintenance function
+	// takes the retention of the audit rows (ST-SUP-RP05-LC15).
+	sinkMaintain, err := auditsink.MaintainMigration(m.RuntimeRole, m.Parts.Workers.RetentionMonths)
+	if err != nil {
+		return failed(StepSettings, err)
+	}
+	sinkTable = auditsink.PartitionMigration() + sinkTable + sinkMaintain
 	if err := step(StepTables, func() error {
 		if _, err := conn.ExecContext(ctx, asOwner); err != nil {
 			return err
@@ -582,6 +612,12 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		}
 	}
 	if err := step(StepAuditPartitions, func() error { return maintainAudit(ctx, conn, m.OwnerRole) }); err != nil {
+		return err
+	}
+	if err := activityIndexStep(ctx, conn, m, step); err != nil {
+		return err
+	}
+	if err := viewersStep(ctx, conn, m, step); err != nil {
 		return err
 	}
 	// The job, not the runtime role, deletes the old release reports, and passes over a row that a session holds
@@ -978,7 +1014,7 @@ type tableGrant struct {
 // UPDATE on the table of each entity that a consuming worker writes (WorkerParts.ConsumerTables), and no DELETE,
 // since a worker declares no delete; INSERT on the audit events and SELECT, INSERT and UPDATE on the chain
 // heads, which the audit row of each write needs; SELECT, INSERT and UPDATE on the key table, which RunConsumer
-// writes the message identity to; and SELECT on the revocation floor, which each decision reads. Each table keeps
+// writes the message identity to, and SELECT and DELETE on its table of rows; and SELECT on the revocation floor, which each decision reads. Each table keeps
 // its row-level security and its tenant policy for every role. A service with no consuming worker gets none
 // (decision on ST-SUP-Q141, orchestrator under the owner's delegation, 2026-11-15).
 func consumerGrants(p *Parts) []tableGrant {
@@ -1000,7 +1036,9 @@ func consumerGrants(p *Parts) []tableGrant {
 		// The insert of an audit event returns no row, so it needs INSERT only (security review of PR #337, L4).
 		tableGrant{schema: audit.RecordSchema, table: audit.EventsTable, privileges: []string{"INSERT"}},
 		tableGrant{schema: audit.RecordSchema, table: audit.HeadsTable, privileges: []string{"SELECT", "INSERT", "UPDATE"}},
-		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}})
+		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}},
+		// An update of a worker that empties a pii field closes the stored answers of the row (ST-SUP-RP07-LC14).
+		tableGrant{schema: idempotency.KeySchema, table: idempotency.RowsTable, privileges: []string{"SELECT", "DELETE"}})
 	if p.AuthzSchema != "" {
 		grants = append(grants, tableGrant{schema: p.AuthzSchema, table: "authz_floor", privileges: []string{"SELECT"}},
 			// A consuming worker that creates a row with a reference relates its tuples and records their revocation:
@@ -1045,7 +1083,8 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 	}
 	// Each fixed table is a schema and a name, which the statement quotes, so it names the table with its schema
 	// (ST-STD-TXN-R19).
-	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"}}
+	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"},
+		{idempotency.KeySchema, idempotency.RowsTable}}
 	for _, table := range fixed {
 		text.WriteString("REVOKE ALL ON TABLE " + quote(table[0]) + "." + quote(table[1]) + " FROM " + role + ";\n")
 	}
@@ -1193,6 +1232,93 @@ func maintainAudit(ctx context.Context, conn *sql.Conn, owner string) error {
 		}
 	}
 	return errors.New("the audit partition maintenance did not finish")
+}
+
+// activityIndexStep makes the index of the activity of a row with the step StepAuditActivityIndex when a collection of
+// the service serves it, and the release reports of the processes that serve it. When none does, it drops the index
+// that an earlier release made, once no process that serves activity reports itself; while one does, or while
+// another session holds the audit table past the lock timeout, the index stays for the next run of the job, as the
+// schema manifest accepts it (ST-SUP-RC28-OC10).
+func activityIndexStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error) error {
+	if m.Parts.Activity {
+		return step(StepAuditActivityIndex, func() error {
+			locked := func(run func(tx *sql.Tx) error) error {
+				return lockedStep(ctx, conn, m.OwnerRole, StepAuditActivityIndex, run)
+			}
+			if err := locked(func(tx *sql.Tx) error { return lease.EnsureReleases(ctx, tx, m.RuntimeRole) }); err != nil {
+				return err
+			}
+			return audit.BuildActivityIndex(ctx, conn, locked)
+		})
+	}
+	return unservedStep(ctx, conn, m, step, StepAuditActivityIndex, servesActivity,
+		func(tx *sql.Tx) (bool, error) { return audit.HasActivityIndex(ctx, tx) }, func(tx *sql.Tx) error { return audit.DropActivityIndex(ctx, tx) })
+}
+
+// viewersStep makes the table of the viewers with the step StepViewers when a collection of the service serves them,
+// and the release reports of the processes that serve them, and drops the table of an earlier release when none does,
+// as activityIndexStep does with the index (ST-SUP-RP11-LC28).
+func viewersStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error) error {
+	if m.Parts.ViewersKept > 0 {
+		text, err := query.ViewersMigration(m.RuntimeRole)
+		if err != nil {
+			return failed(StepSettings, err)
+		}
+		return step(StepViewers, func() error {
+			return lockedStep(ctx, conn, m.OwnerRole, StepViewers, func(tx *sql.Tx) error {
+				if err := lease.EnsureReleases(ctx, tx, m.RuntimeRole); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, text)
+				return err
+			})
+		})
+	}
+	return unservedStep(ctx, conn, m, step, StepViewers, servesViewers,
+		func(tx *sql.Tx) (bool, error) { return query.HasViewers(ctx, tx) }, func(tx *sql.Tx) error { return query.DropViewers(ctx, tx) })
+}
+
+// unservedStep runs drop in the step name when the database has what only a process that serves the feature reads, as
+// has tells, and no step at all when it has not.
+func unservedStep(ctx context.Context, conn *sql.Conn, m Migration, step func(name string, run func() error) error, name, feature string,
+	has func(tx *sql.Tx) (bool, error), drop func(tx *sql.Tx) error) error {
+	var there bool
+	if err := ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) (err error) { there, err = has(tx); return err }); err != nil {
+		return failed(name, err)
+	}
+	if !there {
+		return nil
+	}
+	return step(name, func() error { return dropUnserved(ctx, conn, m.OwnerRole, feature, drop) })
+}
+
+// dropUnserved runs drop, which drops what only a process that serves the feature reads, in one transaction of the
+// owner role, when no such process reports itself. When one does, or when a lock wait ends at the lock timeout, it
+// changes nothing and logs that the next run of the job tries again.
+func dropUnserved(ctx context.Context, conn *sql.Conn, owner, feature string, drop func(tx *sql.Tx) error) error {
+	kept := ""
+	err := ownerStep(ctx, conn, owner, func(tx *sql.Tx) error {
+		serving, err := lease.Serving(ctx, tx, feature)
+		if err != nil {
+			return err
+		}
+		if serving {
+			kept = "a process that serves it still reports itself"
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", textLockTimeout); err != nil {
+			return err
+		}
+		return drop(tx)
+	})
+	if lockTimedOut(err) {
+		kept, err = "another session holds a table that the drop locks", nil
+	}
+	if err == nil && kept != "" {
+		slog.InfoContext(ctx, "the migration job leaves an object that this release does not use for its next run: "+kept,
+			otel.SlogEventKey, UnservedKeptEvent, "feature", feature)
+	}
+	return err
 }
 
 // quote quotes one SQL name.

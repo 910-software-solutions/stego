@@ -26,6 +26,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox/kafkainbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -51,7 +52,12 @@ const (
 	ResealJobName    = "reseal"
 	SealJobName      = "seal"
 	RelateJobName    = "relate"
+	ViewersJobName   = "viewers"
 )
+
+// ViewersInterval is the interval of the job of the controller mode that removes the entries of the viewers of the
+// rows whose time ended (ST-SUP-RP11-LC28). An entry past its time is not shown before the job removes it.
+const ViewersInterval = time.Hour
 
 // ResealInterval is the interval of the re-seal job of the secret fields in the controller mode (ST-SUP-RP14-LC12).
 const ResealInterval = 10 * time.Minute
@@ -647,11 +653,15 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil {
+	kept := svc.parts.ViewersKept
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && kept == 0 {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
 		return nil, errors.New("service: the audit jobs need the anchor period and the schema of the tenant list")
+	}
+	if kept > 0 && p.TenantSchema == "" {
+		return nil, errors.New("service: the clean-up of the viewers needs the schema of the tenant list")
 	}
 	client, err := lease.New(svc.pool, ControllerLease, holder, c.LeaseSettings)
 	if err != nil {
@@ -674,9 +684,14 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 			lease.Job{Name: AnchorJobName, Interval: p.AnchorPeriod, Run: func(ctx context.Context, _ *lease.Held) error {
 				return anchorer.Tick(ctx, time.Now())
 			}},
-			lease.Job{Name: MaintainJobName, Interval: MaintainInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			lease.Job{Name: MaintainJobName, Interval: MaintainInterval, Run: func(ctx context.Context, held *lease.Held) error {
 				_, err := maintainer.Run(ctx)
-				return err
+				if held == nil {
+					return err
+				}
+				// The entries of the default sink go when the retention of the audit rows ends (ST-SUP-RP05-LC15).
+				_, sinkErr := auditsink.Maintain(ctx, svc.pool, held)
+				return errors.Join(err, sinkErr)
 			}})
 	}
 	if reconcile != nil {
@@ -713,6 +728,13 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 		// backfill lease of its change (decision ST-SUP-Q212 (a)).
 		jobs = append(jobs, lease.Job{Name: RelateJobName, Interval: ResealInterval, Run: func(ctx context.Context, _ *lease.Held) error {
 			_, err := relate.Run(ctx)
+			return err
+		}})
+	}
+	if kept > 0 {
+		// Each tenant is cleaned, a retired one too, as its rows stay in the database (ST-SUP-RP11-LC28).
+		jobs = append(jobs, lease.Job{Name: ViewersJobName, Interval: ViewersInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			_, err := query.CleanViewers(ctx, svc.pool, p.TenantSchema, kept)
 			return err
 		}})
 	}

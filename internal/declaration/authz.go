@@ -367,6 +367,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, validateSystemPrincipal(service, schema)...)
 	faults = append(faults, checkProvisioningSchema(service, schema)...)
 	faults = append(faults, checkTenantServiceRelation(service, schema)...)
+	faults = append(faults, checkActivityAfterDelete(service, schema)...)
 	faults = append(faults, checkOutboxDestination(schema)...)
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
@@ -1066,7 +1067,7 @@ func (s *AuthzSchema) wildcardReachWork() (map[string]bool, int) {
 			for _, subject := range subjects {
 				switch {
 				case subject.wildcard:
-					g.wildcard(node)
+					g.start(node)
 				case subject.relation != "" && subject.relation != "...":
 					g.input(node, g.name(subject.namespace+"#"+subject.relation))
 				}
@@ -1109,14 +1110,21 @@ func (s *AuthzSchema) rewriteGate(g *reachGraph, typeName string, rewrite *core.
 		case c.GetUsersetRewrite() != nil:
 			g.input(gate, s.rewriteGate(g, typeName, c.GetUsersetRewrite()))
 		default:
-			g.input(gate, g.gate(false)) // a part that never reaches a wildcard, such as nil
+			// A part that never reaches a wildcard, such as nil. In the graph of tuples, only nil is never true.
+			part := g.gate(false)
+			if _, never := c.GetChildType().(*core.SetOperation_Child_XNil); g.tuples && !never {
+				g.start(part)
+			}
+			g.input(gate, part)
 		}
 	}
 	return gate
 }
 
 // arrowGate gives the OR gate of the arrow tupleset->computed of the type, one for each arrow: it is set when a
-// subject type of the tupleset is a wildcard, or when the computed relation of a subject type reaches one.
+// subject type of the tupleset is a wildcard, or when the computed relation of a subject type reaches one. In the
+// graph of tuples, the arrow also needs a tuple of the tupleset, so its gate is an AND gate of the tupleset and that
+// OR gate.
 func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed string) int {
 	key := typeName + "#" + tupleset + "->" + computed
 	if gate, ok := g.arrows[key]; ok {
@@ -1126,21 +1134,29 @@ func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed stri
 	g.arrows[key] = gate
 	for _, subject := range s.definitions[typeName].subjects[tupleset] {
 		if subject.wildcard {
-			g.wildcard(gate)
+			g.start(gate)
 		} else {
 			g.input(gate, g.name(subject.namespace+"#"+computed))
 		}
 	}
+	if g.tuples {
+		both := g.gate(true)
+		g.input(both, gate)
+		g.input(both, g.name(typeName+"#"+tupleset))
+		g.arrows[key] = both
+		return both
+	}
 	return gate
 }
 
-// reachGraph is the AND/OR graph of wildcardReach.
+// reachGraph is the AND/OR graph of wildcardReach and of grantable.
 type reachGraph struct {
+	tuples  bool           // whether an arrow also needs a tuple of its tupleset (grantable)
 	and     []bool         // whether each gate is an AND gate
 	unset   []int          // the inputs of each gate that are not set yet
 	outputs [][]int        // the gates that read each gate
 	set     []bool         // whether each gate is set
-	wild    []int          // the gates that a wildcard sets at the start
+	starts  []int          // the gates that are set at the start, such as by a wildcard
 	named   map[string]int // the gate of each relation and permission, by type#name
 	arrows  map[string]int // the gate of each arrow, by type#tupleset->computed
 	edges   map[[2]int]bool
@@ -1174,9 +1190,9 @@ func (g *reachGraph) input(gate, from int) {
 	g.outputs[from] = append(g.outputs[from], gate)
 }
 
-func (g *reachGraph) wildcard(gate int) { g.wild = append(g.wild, gate) }
+func (g *reachGraph) start(gate int) { g.starts = append(g.starts, gate) }
 
-// run sets the gates that a wildcard sets, and then each gate whose rule holds, following each edge once. An OR
+// run sets the gates of start, and then each gate whose rule holds, following each edge once. An OR
 // gate is set by one set input, and an AND gate when it has inputs and all of them are set. It gives the relations
 // and permissions that are set.
 func (g *reachGraph) run() map[string]bool {
@@ -1187,7 +1203,7 @@ func (g *reachGraph) run() map[string]bool {
 			work = append(work, gate)
 		}
 	}
-	for _, gate := range g.wild {
+	for _, gate := range g.starts {
 		if !g.and[gate] {
 			mark(gate)
 		}
@@ -1212,12 +1228,15 @@ func (g *reachGraph) run() map[string]bool {
 	return reach
 }
 
-// ScopedAccessWarnings gives one warning for each permission that a read, an update, a patch or a delete of a scoped
+// rowOperations are the operations of a collection that decide their permission on the row.
+var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers}
+
+// ScopedAccessWarnings gives one warning for each permission that an operation of rowOperations of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the
 // relation of the scope reference: an arrow such as organization->view, or an intersection with one. The handler of
 // a scoped collection decides only on the deepest resource of the path (ST-SUP-RC20-OC24, ST-SUP-Q156), so such a
 // permission opens the row through the scoped routes to a grant on the row alone; an earlier STEGO also decided the
-// read of each ancestor. The warning names the entity, the permission and the parent, and gives the intersection
+// read of each ancestor, except for activity and viewers, which it did not have. The warning names the entity, the permission and the parent, and gives the intersection
 // that keeps the earlier access (security review of PR #409, M1). A schema that does not compile gives none: the
 // checks of the schema refuse it.
 func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
@@ -1244,7 +1263,7 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 		if e.ResourceType == "" || p.ResourceType == "" || relation == "" || read == "" || read == types.PermissionPublic {
 			continue
 		}
-		for _, op := range []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete} {
+		for _, op := range rowOperations {
 			permission := e.Permissions[op]
 			// A permission is checked once for each scope: another scoped collection of the entity may reach it
 			// through another relation, from another parent.
@@ -1262,9 +1281,13 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			if isPermission {
 				expression = rewriteText(rewrite)
 			}
+			remedy := fmt.Sprintf("; an earlier STEGO also decided the read of the %s. Write it as an intersection, which keeps the access of an earlier STEGO", p.Name)
+			if op == types.OpActivity || op == types.OpViewers {
+				remedy = ". Write it as an intersection"
+			}
 			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op), Found: e.ResourceType + "#" + permission,
-				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s; an earlier STEGO also decided the read of the %s. Write it as an intersection, which keeps the access of an earlier STEGO: permission %s = (%s) & %s->%s",
-					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, p.Name, permission, expression, relation, read)})
+				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s%s: permission %s = (%s) & %s->%s",
+					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, remedy, permission, expression, relation, read)})
 		}
 		warnings = append(warnings, ancestorWarnings(service, schema, c, index, first, seen)...)
 	}
@@ -1281,7 +1304,7 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 	first map[string]types.Collection, seen map[string]bool) []ValidationError {
 	decides := false
 	if ei, ok := index[c.Entity]; ok && service.Entities[ei].ResourceType != "" {
-		for _, op := range []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete} {
+		for _, op := range rowOperations {
 			permission := service.Entities[ei].Permissions[op]
 			decides = decides || (slices.Contains(c.Operations, op) && permission != "" && permission != types.PermissionPublic)
 		}

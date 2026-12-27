@@ -1,6 +1,7 @@
 package {{.Package}}
 
 import (
+ "bytes"
  "context"
  {{if .EmbeddedAssets}}"crypto/sha256"
  "encoding/hex"
@@ -10,6 +11,7 @@ import (
  {{if .EmbeddedAssets}}"embed"{{end}}
  "encoding/json"
  "errors"
+ "io"
  "net/http"
  "net"
  "net/url"
@@ -31,7 +33,7 @@ const CSRFHeader="X-CSRF-Token"
 type asset struct{Source,Path,Hash string}
 type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
 type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile string}
-type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve chan struct{}}
+type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges chan struct{};away providerAway}
 
 // NewBrowserBackendWithTelemetry binds startup to the process telemetry runtime.
 // Generated assembly closes the backend before it closes that runtime.
@@ -97,7 +99,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
   authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
  });if err!=nil{provider.close();upstream.Close();closeAPIs(apis);return nil,err}
- b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests)}
+ b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges)}
  b.main=apiRoute{upstream:upstream};poolAPIs(&b.main,b.apis)
  err=startupStep(ctx,telemetry.StartupBrowserRoutes,func(context.Context)error{
   if json.Unmarshal([]byte(generatedConfiguration),&b.config)!=nil{return errors.New("invalid generated browser configuration")}
@@ -228,7 +230,8 @@ func(b *Backend)Run(ctx context.Context)error{ {{if .LocalApplication}}defer fun
   work,cancel:=context.WithTimeout(ctx,5*time.Second);_ = b.store.sweep(work);cancel()
  }}
 }
-func cookieID(r *http.Request,name string)string{value:="";count:=0;for _,cookie:=range r.Cookies(){if cookie.Name==name{count++;value=cookie.Value}};if count!=1{return ""};if _,err:=sessionHash(value);err!=nil{return ""};return value}
+func cookieValue(r *http.Request,name string)string{value:="";count:=0;for _,cookie:=range r.Cookies(){if cookie.Name==name{count++;value=cookie.Value}};if count!=1{return ""};return value}
+func cookieID(r *http.Request,name string)string{value:=cookieValue(r,name);if _,err:=sessionHash(value);err!=nil{return ""};return value}
 func setCookie(w http.ResponseWriter,name,value string,ttl int){mode:=http.SameSiteStrictMode;if name==LoginCookie{mode=http.SameSiteLaxMode};http.SetCookie(w,&http.Cookie{Name:name,Value:value,Path:"/",MaxAge:ttl,Secure:true,HttpOnly:true,SameSite:mode})}
 func clearCookie(w http.ResponseWriter,name string){setCookie(w,name,"",-1)}
 func response(w http.ResponseWriter,code int,value any){w.Header().Set("Content-Type","application/json");w.WriteHeader(code);_ = json.NewEncoder(w).Encode(value)}
@@ -243,6 +246,39 @@ func(b *Backend)returnPath(value string)string{u,err:=url.Parse(value);if err!=n
 // request of the reserve takes a permit of the backend when the reserve is full, so the reserve adds capacity and
 // takes none.
 const ReservedRequests=8
+// MaxLoginExchanges is the most callbacks that exchange a code at the identity provider at one time: half of the places
+// of its client. Anyone can send a callback with a made-up code, and the renewals of the sessions need the other half
+// (ST-SUP-RC02-OC65).
+const MaxLoginExchanges=client.MaxConcurrentRequests/2
+// providerAway holds back the renewals after one that waited for providerPause and got no answer about its token: for
+// providerPause nobody asks, and then one renewal at a time asks, until the provider answers one. The sessions stay, so
+// their pages ask again each second. Without this, a provider that takes connections and is silent would hold each
+// permit of the backend for as long as it is silent. A renewal that fails sooner holds no permit for long, and its cause
+// can be one person alone, such as a rate limit: it holds back no other person.
+// Each renewal with no answer also holds back the sessions of its own person, by the subject of the identity token, for
+// personPause. That is longer than the pause of all, so that the person who caused it does not take the next turn each
+// time, not with many sessions either.
+type providerAway struct{mu sync.Mutex;until time.Time;asking bool;people map[string]time.Time}
+type providerOutcome int
+const(
+ providerSilent providerOutcome=iota
+ providerFailed
+ providerAnswered
+ providerUnknown
+)
+const providerPause=time.Second
+const personPause=2*providerPause
+func(a *providerAway)held()bool{return !a.until.IsZero()&&(a.asking||time.Now().Before(a.until))}
+func(a *providerAway)waiting(subject string)bool{a.mu.Lock();defer a.mu.Unlock();return a.held()||time.Now().Before(a.people[subject])}
+// ask tells whether a renewal can ask, and whether it has the one turn after a pause. Only that one gives the turn back:
+// a renewal from before the pause can end while the turn is taken.
+func(a *providerAway)ask()(ok,turn bool){a.mu.Lock();defer a.mu.Unlock();if a.held(){return false,false};a.asking=!a.until.IsZero();return true,a.asking}
+func(a *providerAway)answer(subject string,turn bool,outcome providerOutcome){
+ a.mu.Lock();defer a.mu.Unlock();if turn{a.asking=false};now:=time.Now()
+ switch outcome{case providerAnswered:a.until=time.Time{};return;case providerUnknown:return;case providerSilent:a.until=now.Add(providerPause)}
+ for key,until:=range a.people{if !now.Before(until){delete(a.people,key)}}
+ if a.people==nil{a.people=map[string]time.Time{}};a.people[subject]=now.Add(personPause)
+}
 // ownRoute tells whether the path is one that the backend answers itself, with no request to an API: a route of
 // /auth/*, and{{if .EmbeddedAssets}} each other path under no API prefix and not under /telemetry/: the embedded assets, the
 // documents of the routes and the 404 of another path{{else}} no other path: an asset and a document go to the application{{end}}.
@@ -250,15 +286,28 @@ func(b *Backend)ownRoute(p string)bool{
  if strings.HasPrefix(p,"/auth/"){return true}
  {{if .EmbeddedAssets}}return !strings.HasPrefix(p,"/telemetry/")&&b.apiPrefix(p)==nil{{else}}return false{{end}}
 }
+// maxLogoutForm is the most bytes of the sign-out form, and logoutFormTime the time that a client has to send it.
+const maxLogoutForm=4096
+const logoutFormTime=5*time.Second
+// readLogoutForm reads the sign-out form into memory before the request takes a place, and tells whether it came. Anyone
+// can send this request, so a client that sends its body slowly, or never, must hold no place of the other users.
+func readLogoutForm(w http.ResponseWriter,r *http.Request)bool{
+ c:=http.NewResponseController(w);_ = c.SetReadDeadline(time.Now().Add(logoutFormTime))
+ data,err:=io.ReadAll(io.LimitReader(r.Body,maxLogoutForm+1));if err!=nil{return false}
+ // The server sets the deadline of the next request itself. A body with more bytes keeps the short one.
+ if len(data)<=maxLogoutForm{_ = c.SetReadDeadline(time.Time{})}
+ r.Body=io.NopCloser(bytes.NewReader(data));return true
+}
 func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  w.Header().Set("Cache-Control","no-store");w.Header().Set("X-Content-Type-Options","nosniff");w.Header().Set("Referrer-Policy","no-referrer")
  w.Header().Set("Content-Security-Policy","default-src 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'")
  w.Header().Set("Strict-Transport-Security","max-age=31536000")
  {{if .LocalApplication}}if socketRequest(r){b.socket(w,r);return}
- {{end}}held:=b.permits
+ {{end}}if r.Method=="POST"&&r.URL.Path=="/auth/logout"&&!readLogoutForm(w,r){failure(w,400);return}
+ held:=b.permits
  if b.ownRoute(r.URL.Path){select{case b.reserve<-struct{}{}:held=b.reserve;default:}}
  if held==b.permits{select{case b.permits<-struct{}{}:default:failure(w,503);return}}
- defer func(){<-held}()
+ var once sync.Once;free:=func(){once.Do(func(){<-held})};defer free()
  original:=r;defer func(){original.Pattern=r.Pattern}()
  ctx,cancel:=context.WithTimeout(r.Context(),20*time.Second);defer cancel();r=r.WithContext(ctx)
  if r.TLS==nil||r.Host!=b.origin.Host||r.URL.RawPath!=""||len(r.URL.Path)>4096||len(r.URL.RawQuery)>8192||strings.ContainsAny(r.URL.Path,"\\\x00\r\n")||strings.Contains(r.URL.Path,"//")||strings.Contains(r.URL.Path+"/","/./")||strings.Contains(r.URL.Path+"/","/../"){failure(w,400);return}
@@ -285,11 +334,12 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  for _,a:=range b.config.Assets{if a.Path==target{
   {{if .LocalApplication}}if _,ok:=b.applicationSession(w,r);!ok{return}{{end}}
   if target!="/index.html"{r.Pattern="/assets/{asset}"}else if len(b.config.ScriptHashes)>0{w.Header().Set("Content-Security-Policy",strings.Replace(w.Header().Get("Content-Security-Policy"),"script-src 'self'","script-src 'self' "+strings.Join(b.config.ScriptHashes," "),1))}
-  body,err:=assets.ReadFile("public"+target);if err!=nil{failure(w,500);return}
+  file,err:=assets.Open("public"+target);if err!=nil{failure(w,500);return};defer file.Close();content,ok:=file.(io.ReaderAt);info,err:=file.Stat();if err!=nil||!ok{failure(w,500);return}
+  size:=info.Size();var body io.Reader=io.NewSectionReader(content,0,size)
   contentType:="application/octet-stream";switch{case strings.HasSuffix(target,".html"):contentType="text/html; charset=utf-8";case strings.HasSuffix(target,".js"):contentType="text/javascript; charset=utf-8";case strings.HasSuffix(target,".css"):contentType="text/css; charset=utf-8";case strings.HasSuffix(target,".svg"):contentType="image/svg+xml";case strings.HasSuffix(target,".png"):contentType="image/png";case strings.HasSuffix(target,".ico"):contentType="image/x-icon";case strings.HasSuffix(target,".woff2"):contentType="font/woff2";case strings.HasSuffix(target,".ttf"):contentType="font/ttf"}
   hash:=a.Hash
   if target=="/index.html"&&(b.config.TelemetryService!=""||b.config.DynamicStyles) {
-   at:=b.config.RuntimeConfigOffset;if at<=0||at>len(body){failure(w,500);return}
+   at:=int64(b.config.RuntimeConfigOffset);if at<=0||at>size{failure(w,500);return}
    var meta []byte
    if b.config.TelemetryService!=""{settings,_:=json.Marshal(telemetry.BrowserSettings(r.Context()));meta=append(meta,[]byte(`<meta name="stego-runtime-config" content="`+html.EscapeString(string(settings))+`">`)...)}
    if b.config.DynamicStyles {
@@ -297,12 +347,17 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
     meta=append(meta,[]byte(`<meta name="stego-style-nonce" content="`+nonce+`">`)...)
     w.Header().Set("Content-Security-Policy",strings.Replace(w.Header().Get("Content-Security-Policy"),"style-src 'self'","style-src 'self' 'nonce-"+nonce+"'; style-src-attr 'none'",1))
    }
-   decorated:=make([]byte,0,len(body)+len(meta));decorated=append(decorated,body[:at]...);decorated=append(decorated,meta...);decorated=append(decorated,body[at:]...);body=decorated
-   sum:=sha256.Sum256(body);hash=hex.EncodeToString(sum[:])
+   decorated:=func()io.Reader{return io.MultiReader(io.NewSectionReader(content,0,at),bytes.NewReader(meta),io.NewSectionReader(content,at,size-at))}
+   sum:=sha256.New();if _,err:=io.Copy(sum,decorated());err!=nil{failure(w,500);return};hash=hex.EncodeToString(sum.Sum(nil));body=decorated()
   }
   w.Header().Set("Content-Type",contentType);tag:=`"`+hash+`"`;w.Header().Set("ETag",tag)
   {{if not .LocalApplication}}if target!="/index.html"{w.Header().Set("Cache-Control","public, max-age=0, must-revalidate")}{{end}}
-  if r.Header.Get("If-None-Match")==tag{w.WriteHeader(304);return};if r.Method=="GET"{_,_=w.Write(body)};return
+  if r.Header.Get("If-None-Match")==tag{w.WriteHeader(304);return};if r.Method=="GET"{
+   // Anyone can ask for an asset and then read it slowly, or send a body slowly, for which the server waits before the
+   // answer. So the request gives its place back first. The bytes come from the binary in pieces, so that such a client
+   // holds no copy of the asset.
+   free();_,_=io.Copy(w,body)
+  };return
  }}
  {{end}}failure(w,404)
 }

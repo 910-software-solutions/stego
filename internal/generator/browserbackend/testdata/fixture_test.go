@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -174,6 +175,10 @@ type fakeOIDC struct {
 	mode                          string
 	exchanges, refreshes, revokes int
 	entered, release              chan struct{}
+	// holdCodes, when it is set, keeps each exchange of a code until it is closed.
+	holdCodes chan struct{}
+	// limited has refresh tokens that get 429, each after its time, as with a rate limit for one person.
+	limited map[string]time.Duration
 }
 
 func provider(t *testing.T) *fakeOIDC {
@@ -244,7 +249,31 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(200)
 			return
 		}
+		if wait, ok := f.limited[r.Form.Get("refresh_token")]; ok {
+			f.refreshes++
+			f.mu.Unlock()
+			time.Sleep(wait)
+			w.WriteHeader(429)
+			return
+		}
 		mode := f.mode
+		status, answered := strings.CutPrefix(mode, "status-")
+		if answered || mode == "cut" {
+			// The provider or a proxy got the whole request. It answers a status and does not use the code or the
+			// token, or its answer never arrives.
+			if r.Form.Get("grant_type") == "refresh_token" {
+				f.refreshes++
+			} else {
+				f.exchanges++
+			}
+			f.mu.Unlock()
+			if answered {
+				code, _ := strconv.Atoi(status)
+				w.WriteHeader(code)
+				return
+			}
+			panic(http.ErrAbortHandler)
+		}
 		if r.Form.Get("grant_type") == "refresh_token" {
 			f.refreshes++
 			entered, release := f.entered, f.release
@@ -260,17 +289,21 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if mode == "lost-refresh" {
-				w.WriteHeader(503)
-				return
-			}
 			json.NewEncoder(w).Encode(oauthTokens{Access: "refreshed-access-value", Refresh: "rotated-refresh-value", Type: "Bearer", Expires: 300})
 			return
 		}
 		auth, ok := f.codes[r.Form.Get("code")]
 		delete(f.codes, r.Form.Get("code"))
 		f.exchanges++
+		hold := f.holdCodes
 		f.mu.Unlock()
+		if hold != nil {
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		challenge := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		if !ok || r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("redirect_uri") != auth.redirect || base64.RawURLEncoding.EncodeToString(challenge[:]) != auth.challenge {
 			w.WriteHeader(400)
@@ -529,4 +562,14 @@ func expireAccess(t *testing.T, f *fixture, c *http.Cookie) {
 }
 func mutationHeaders(csrf string) http.Header {
 	return http.Header{"Origin": {origin}, CSRFHeader: {csrf}, "Content-Type": {"application/json"}}
+}
+
+// csrfOf gives the CSRF value of a session.
+func csrfOf(t *testing.T, f *fixture, active *http.Cookie) string {
+	t.Helper()
+	value, _, _, err := f.backend.store.read(context.Background(), active.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value.CSRF
 }
