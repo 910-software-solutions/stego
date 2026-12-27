@@ -48,6 +48,8 @@
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
 {"id":"ST-DECL-INV113-RL","title":"declaration.validateSelfService","invariant_id":"ST-DECL-INV113","file":"internal/declaration/self_service.go"}
 {"id":"ST-DECL-INV120-RL","title":"declaration.validateTenancySource","invariant_id":"ST-DECL-INV120","file":"internal/declaration/tenancy_source.go"}
+{"id":"ST-DECL-INV121-RL","title":"declaration.checkMembersSchema","invariant_id":"ST-DECL-INV121","file":"internal/declaration/members.go"}
+{"id":"ST-DECL-INV122-RL","title":"declaration.validateMembers","invariant_id":"ST-DECL-INV122","file":"internal/declaration/members.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
