@@ -25,6 +25,15 @@ func activityFiles(t *testing.T) (service, schema string) {
 func TestActivityAndViewers(t *testing.T) {
 	const inv = "ST-DECL-INV123-T"
 	service, schema := activityFiles(t)
+	t.Run(inv+" An activity after delete that reaches a wildcard subject is refused, and a feed of a row that reaches one is accepted", func(t *testing.T) {
+		everybody := change(t, schema, "relation auditor: user\n", "relation auditor: user | user:*\n")
+		expectOneFault(t, checkTD03(t, service, everybody), activityRule, "activity_after_delete", `"Todo"`, `"see_deleted"`, "user:*", "never public")
+		// An intersection with a relation that has no wildcard closes it, and an entity that names no such permission has none.
+		expectAccepted(t, checkTD03(t, service, change(t, everybody, "permission see_deleted = auditor\n", "permission see_deleted = auditor & operator\n")))
+		expectAccepted(t, checkTD03(t, change(t, service, "    activity_after_delete: see_deleted\n", ""), everybody))
+		row := change(t, schema, "permission see_history = owner\n", "relation all: user:*\n\tpermission see_history = all\n")
+		expectAccepted(t, checkTD03(t, service, row))
+	})
 	t.Run(inv+" Activity and viewers with a permission each, and the activity of a deleted row with one of the service-level resource, are accepted", func(t *testing.T) {
 		expectAccepted(t, checkTD03(t, service, schema))
 		// One permission for both, or the permission of read, is a choice of the author, written out.

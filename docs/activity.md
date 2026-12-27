@@ -54,13 +54,15 @@ definition document {
 - `activity_after_delete` names a permission of the resource type of
   `tenancy.provisioning`. A holder of it sees the activity of each deleted row
   of the entity in the tenant. With no such setting nobody sees it. The holder
-  sees nothing more of a row that is still there. On a collection with a
+  sees nothing more of a row that is still there. A permission that reaches a
+  wildcard subject such as `user:*` is refused: everybody would see it. On a collection with a
   `scope`, the deleted row is found under the parent that it had, while that
   parent is there.
 - `viewers` needs a collection over the entity that serves `read`.
-- `stego validate` and `stego plan` give the warning `feed-wildcard` when one of
-  these three permissions reaches a wildcard subject such as `user:*`, because
-  one relationship can then show the people to each user of the tenant. They
+- `stego validate` and `stego plan` give the warning `feed-wildcard` when the
+  permission of `activity` or `viewers` reaches a wildcard subject such as
+  `user:*`, because one relationship on a row then shows its people to each user
+  of the tenant, also to one who may not read the row. They
   give the warning `scoped-access` when a collection with a `scope` serves
   `activity` or `viewers` and the permission does not need the read of the
   parent. A warning stops nothing.

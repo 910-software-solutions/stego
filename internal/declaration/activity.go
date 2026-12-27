@@ -142,7 +142,8 @@ func activityAfterDeleteFaults(service *types.ServiceDeclaration, i int, e types
 }
 
 // checkActivityAfterDelete holds Activity after delete of each entity to the schema (ST-DECL-INV123): the resource
-// type of the tenant provisioning has the permission. A resource type that the schema lacks is a fault of the tenant
+// type of the tenant provisioning has the permission, and it reaches no wildcard subject such as user:*, which would
+// make it public in effect (security review, M1). A resource type that the schema lacks is a fault of the tenant
 // provisioning (ST-DECL-INV78).
 func checkActivityAfterDelete(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
 	if service.Tenancy == nil || service.Tenancy.Provisioning == nil {
@@ -155,44 +156,51 @@ func checkActivityAfterDelete(service *types.ServiceDeclaration, schema *AuthzSc
 	}
 	var faults []ValidationError
 	for i, e := range service.Entities {
-		if permission := e.ActivityAfterDelete; permission != "" && permission != types.PermissionPublic && !definition.permissions[permission] {
-			faults = append(faults, ValidationError{Category: "authorization", Rule: activityRule, Path: entityPath(i) + ".activity_after_delete", Found: permission, Allowed: sortedKeys(definition.permissions),
-				Message: fmt.Sprintf("the entity %q names the permission %q for the activity of its deleted rows, which the resource type %s of the schema %s lacks; that activity is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01)", e.Name, permission, resourceType, schema.Path)})
+		permission := e.ActivityAfterDelete
+		if permission == "" || permission == types.PermissionPublic {
+			continue
 		}
+		fault := ValidationError{Category: "authorization", Rule: activityRule, Path: entityPath(i) + ".activity_after_delete", Found: permission}
+		switch {
+		case !definition.permissions[permission]:
+			fault.Allowed = sortedKeys(definition.permissions)
+			fault.Message = fmt.Sprintf("the entity %q names the permission %q for the activity of its deleted rows, which the resource type %s of the schema %s lacks; that activity is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01)", e.Name, permission, resourceType, schema.Path)
+		case schema.reachesWildcard(resourceType, permission):
+			fault.Message = fmt.Sprintf("the entity %q names the permission %q for the activity of its deleted rows, which reaches a wildcard subject of the schema %s, such as user:*, so everybody in a tenant could see who created, changed and deleted each of its deleted rows; it names people, so it is never public: name a permission of %s that reaches no wildcard", e.Name, permission, schema.Path, resourceType)
+		default:
+			continue
+		}
+		faults = append(faults, fault)
 	}
 	return faults
 }
 
-// FeedWildcardWarnings gives one warning for each permission of an activity, of a viewers or of an Activity after
-// delete that a collection serves, when the permission can grant a wildcard subject of the schema, such as user:*
-// (reachesWildcard): one relationship with that subject then shows the people of the feed to each subject of that
-// type. It is a warning and not a fault, because an app can want that, as it can want the permission of the read
-// (ST-SUP-RC20-OC70). A schema that is nil gives none.
+// FeedWildcardWarnings gives one warning for each permission of an activity or of a viewers that a collection serves,
+// when the permission can grant a wildcard subject of the schema, such as user:* (reachesWildcard): one relationship
+// with that subject on a row then shows the people of the row to each subject of that type, also to one who may not
+// read the row. It is a warning and not a fault, because it is decided on one row, and an app can want that for a row
+// that is shared with everybody, as it can want the permission of the read (ST-SUP-RC20-OC70).
+// checkActivityAfterDelete refuses it for the activity of the deleted rows, which holds for each of them. A schema
+// that is nil gives none.
 func FeedWildcardWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []ValidationError {
 	if service == nil || schema == nil {
 		return nil
 	}
 	var warnings []ValidationError
-	warn := func(path, resourceType, permission, shows string) {
-		if schema.reachesWildcard(resourceType, permission) {
-			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "feed-wildcard", Path: path, Found: resourceType + "#" + permission,
-				Message: fmt.Sprintf("the permission %s of %s reaches a wildcard subject of the schema %s, such as user:*, so one relationship with that subject shows %s to every subject of that type in the tenant. Name a permission that reaches no wildcard, or ignore this warning when each of them may see that", permission, resourceType, schema.Path, shows)})
-		}
-	}
 	for i, e := range service.Entities {
-		serves := func(op types.Operation) bool {
-			return slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
-				return c.Entity == e.Name && slices.Contains(c.Operations, op)
+		for _, feed := range []struct {
+			operation types.Operation
+			shows     string
+		}{{types.OpActivity, "created and changed"}, {types.OpViewers, "viewed"}} {
+			permission := e.Permissions[feed.operation]
+			served := slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
+				return c.Entity == e.Name && slices.Contains(c.Operations, feed.operation)
 			})
-		}
-		if serves(types.OpActivity) {
-			warn(entityPath(i)+".permissions.activity", e.ResourceType, e.Permissions[types.OpActivity], "who created and changed a "+e.Name)
-			if service.Tenancy != nil && service.Tenancy.Provisioning != nil {
-				warn(entityPath(i)+".activity_after_delete", service.Tenancy.Provisioning.ResourceType, e.ActivityAfterDelete, "who created, changed and deleted each deleted "+e.Name)
+			if !served || !schema.reachesWildcard(e.ResourceType, permission) {
+				continue
 			}
-		}
-		if serves(types.OpViewers) {
-			warn(entityPath(i)+".permissions.viewers", e.ResourceType, e.Permissions[types.OpViewers], "who viewed a "+e.Name)
+			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "feed-wildcard", Path: fmt.Sprintf("%s.permissions.%s", entityPath(i), feed.operation), Found: e.ResourceType + "#" + permission,
+				Message: fmt.Sprintf("the permission %s of %s reaches a wildcard subject of the schema %s, such as user:*, so one relationship with that subject on a row shows who %s the %s to every subject of that type in the tenant, also to one who may not read the row. Name a permission that reaches no wildcard, or ignore this warning when each of them may see that", permission, e.ResourceType, schema.Path, feed.shows, e.Name)})
 		}
 	}
 	return warnings

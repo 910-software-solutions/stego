@@ -33,8 +33,8 @@ collections:
 `
 
 // feedSchema is the schema of feedDeclaration with the expression of each permission of the feeds.
-func feedSchema(history, viewers, deleted string) string {
-	return "definition user {}\ndefinition service {\n\trelation operator: user\n\trelation anyone: user:*\n\tpermission provision = operator\n\tpermission see_deleted = " + deleted + "\n}\n" +
+func feedSchema(history, viewers string) string {
+	return "definition user {}\ndefinition service {\n\trelation operator: user\n\tpermission provision = operator\n\tpermission see_deleted = operator\n}\n" +
 		"definition team {\n\trelation member: user | user:*\n}\n" +
 		"definition document {\n\trelation owner: user\n\trelation reader: user | user:*\n\trelation team: team\n\trelation banned: user:*\n\tpermission view = owner + reader\n" +
 		"\tpermission see_history = " + history + "\n\tpermission see_viewers = " + viewers + "\n}\n" +
@@ -47,15 +47,14 @@ func TestFeedWildcardWarnings(t *testing.T) {
 		if err := yaml.Unmarshal([]byte(feedDeclaration), &service); err != nil {
 			t.Fatal(err)
 		}
-		const activity, viewers, deleted = "entities[0].permissions.activity", "entities[0].permissions.viewers", "entities[0].activity_after_delete"
+		const activity, viewers = "entities[0].permissions.activity", "entities[0].permissions.viewers"
 		for _, c := range []struct {
 			name, schema string
 			want         []string
 		}{
-			{"no feed reaches a wildcard", feedSchema("owner", "owner - banned", "operator"), nil},
-			{"the permission of the read, and an arrow", feedSchema("view", "team->member", "operator"), []string{activity, viewers}},
-			{"an intersection that a relation with no wildcard closes", feedSchema("reader & owner", "reader & team->member", "operator"), []string{viewers}},
-			{"the activity of a deleted row", feedSchema("owner", "owner", "operator + anyone"), []string{deleted}},
+			{"no feed reaches a wildcard", feedSchema("owner", "owner - banned"), nil},
+			{"the permission of the read, and an arrow", feedSchema("view", "team->member"), []string{activity, viewers}},
+			{"an intersection that a relation with no wildcard closes", feedSchema("reader & owner", "reader & team->member"), []string{viewers}},
 		} {
 			project := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(project, "authz"), 0o755); err != nil {
