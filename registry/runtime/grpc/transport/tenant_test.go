@@ -1,0 +1,169 @@
+package transport
+
+import (
+	"context"
+	"crypto/x509"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
+)
+
+type tenantKey struct{}
+type personKey struct{}
+
+// tenantServer runs a transport whose calls and streams of the tenant busy stay until free ends. The token of a call is
+// <tenant>/<person>. entered counts the calls and streams of busy that reached their handler.
+func tenantServer(t *testing.T, roots *x509.CertPool, shared bool) (dial func() *grpc.ClientConn, entered *atomic.Int64, free context.CancelFunc) {
+	t.Helper()
+	t.Setenv("STEGO_GRPC_ADDR", "127.0.0.1:0")
+	held, free := context.WithCancel(context.Background())
+	entered = &atomic.Int64{}
+	stay := func(ctx context.Context) {
+		if ctx.Value(tenantKey{}) == "busy" {
+			entered.Add(1)
+			<-held.Done()
+		}
+	}
+	service := &grpc.ServiceDesc{ServiceName: "test.v1.Tenants", HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{MethodName: "Get", Handler: func(_ any, ctx context.Context, decode func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+			request := &emptypb.Empty{}
+			if err := decode(request); err != nil {
+				return nil, err
+			}
+			return interceptor(ctx, request, &grpc.UnaryServerInfo{FullMethod: "/test.v1.Tenants/Get"}, func(ctx context.Context, _ any) (any, error) {
+				stay(ctx)
+				return &emptypb.Empty{}, nil
+			})
+		}}},
+		Streams: []grpc.StreamDesc{{StreamName: "Watch", ServerStreams: true, Handler: func(_ any, s grpc.ServerStream) error {
+			stay(s.Context())
+			return s.SendMsg(&emptypb.Empty{})
+		}}}}
+	options := Options{IdentityInfo: func(ctx context.Context) (string, time.Time) {
+		person, _ := ctx.Value(personKey{}).(string)
+		return person, time.Now().Add(time.Hour)
+	}}
+	if shared {
+		options.Tenant = func(ctx context.Context) string { tenant, _ := ctx.Value(tenantKey{}).(string); return tenant }
+	}
+	r, err := New(func(ctx context.Context, token string) (context.Context, error) {
+		tenant, _, _ := strings.Cut(token, "/")
+		return context.WithValue(context.WithValue(ctx, tenantKey{}, tenant), personKey{}, token), nil
+	}, func(registrar grpc.ServiceRegistrar) error {
+		registrar.RegisterService(service, struct{}{})
+		return nil
+	}, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- r.Run(ctx) }()
+	t.Cleanup(func() { free(); stop(); <-served })
+	return func() *grpc.ClientConn {
+		c, err := grpc.NewClient(r.Addr().String(), grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}, entered, free
+}
+
+func TestTenantsShareTheTransport(t *testing.T) {
+	roots, cert, key := certificate(t)
+	t.Setenv("STEGO_GRPC_TLS_CERT", cert)
+	t.Setenv("STEGO_GRPC_TLS_KEY", key)
+	as := func(token string) context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		t.Cleanup(cancel)
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	}
+	get := func(c *grpc.ClientConn, token string) error {
+		return c.Invoke(as(token), "/test.v1.Tenants/Get", &emptypb.Empty{}, &emptypb.Empty{})
+	}
+	watch := func(c *grpc.ClientConn, token string) error {
+		s, err := c.NewStream(as(token), &grpc.StreamDesc{ServerStreams: true}, "/test.v1.Tenants/Watch")
+		if err != nil {
+			return err
+		}
+		_ = s.SendMsg(&emptypb.Empty{})
+		_ = s.CloseSend()
+		return s.RecvMsg(&emptypb.Empty{})
+	}
+	// busy sends n calls of the tenant busy at one time, over connections of 32 calls, as persons of 4 calls each. It
+	// gives how many reached the handler and how many were refused, once each of them did one of the two.
+	busy := func(t *testing.T, dial func() *grpc.ClientConn, entered *atomic.Int64, n int, send func(*grpc.ClientConn, string) error) (int, int, *sync.WaitGroup) {
+		t.Helper()
+		var refused atomic.Int64
+		var wg sync.WaitGroup
+		var c *grpc.ClientConn
+		for i := range n {
+			if i%32 == 0 {
+				c = dial()
+			}
+			conn := c
+			wg.Go(func() {
+				if err := send(conn, "busy/p"+string(rune('A'+i/4))); err != nil {
+					if status.Code(err) != codes.ResourceExhausted {
+						t.Errorf("a call of the busy tenant gave %v", err)
+					}
+					refused.Add(1)
+				}
+			})
+		}
+		for deadline := time.Now().Add(8 * time.Second); entered.Load()+refused.Load() < int64(n); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d calls reached the handler and %d were refused, want %d in all", entered.Load(), refused.Load(), n)
+			}
+		}
+		return int(entered.Load()), int(refused.Load()), &wg
+	}
+	for _, c := range []struct {
+		id, what string
+		n, most  int
+		send     func(*grpc.ClientConn, string) error
+	}{
+		{"ST-SUP-RC07-OC22-T01 A tenant with a call in each place it can get leaves places for the calls of another tenant", "calls", 128, 96, get},
+		{"ST-SUP-RC07-OC22-T02 A tenant with a stream in each place it can get leaves places for the streams of another tenant", "streams", 32, 24, watch},
+	} {
+		t.Run(c.id, func(t *testing.T) {
+			dial, entered, free := tenantServer(t, roots, true)
+			quiet := dial()
+			held, refused, done := busy(t, dial, entered, c.n, c.send)
+			defer func() { free(); done.Wait() }()
+			if held != c.most || refused != c.n-c.most {
+				t.Errorf("the busy tenant holds %d %s and %d were refused, want %d and %d", held, c.what, refused, c.most, c.n-c.most)
+			}
+			for i := range 20 {
+				if err := c.send(quiet, "quiet/one"); err != nil {
+					t.Fatalf("call %d of the quiet tenant gave %v", i, err)
+				}
+			}
+			// The places come back: after its calls end, the busy tenant gets one again.
+			free()
+			done.Wait()
+			if err := c.send(quiet, "busy/pA"); err != nil {
+				t.Errorf("a call of the busy tenant after the others ended gave %v", err)
+			}
+		})
+	}
+	t.Run("ST-SUP-RC07-OC22-T03 With no tenant function, as in a service of one tenant, each place serves the one tenant", func(t *testing.T) {
+		dial, entered, free := tenantServer(t, roots, false)
+		held, refused, done := busy(t, dial, entered, 128, get)
+		if held != 128 || refused != 0 {
+			t.Errorf("the one tenant holds %d calls and %d were refused, want 128 and none", held, refused)
+		}
+		free()
+		done.Wait()
+	})
+}

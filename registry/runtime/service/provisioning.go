@@ -348,6 +348,26 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 	return svc.tenants.provision, svc.tenants.retire
 }
 
+// CallTenant gives the function that names the tenant of a call which Authenticate verified, with which the gRPC
+// transport shares its places among the tenants (ST-SUP-RC07-OC22), or nil for a service of one tenant. A call with no
+// valid tenant has the name "", because each handler refuses it.
+func (svc *Service) CallTenant() func(context.Context) string {
+	if svc.single {
+		return nil
+	}
+	return func(ctx context.Context) string {
+		identity, ok := authn.FromContext(ctx)
+		if !ok {
+			return ""
+		}
+		t, err := tenant.New(tenant.Claim(identity))
+		if err != nil {
+			return ""
+		}
+		return t.ID()
+	}
+}
+
 // Authenticate verifies the credential of a gRPC call and, for a service that declares its provisioning, refuses a
 // call whose verified tenant is not an active tenant of the tenant list with PERMISSION_DENIED and the code
 // tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). A call over a rate limit is refused with

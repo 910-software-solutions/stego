@@ -31,6 +31,9 @@ const NoRoute = "none"
 const (
 	overLimitEvery = time.Minute
 	overLimitMost  = 20
+	// overLimitCaller is the most events of one caller in overLimitEvery, so that one caller over its limit on many
+	// routes leaves events that name the others (security review of 01a2b7e1, L3).
+	overLimitCaller = 3
 )
 
 // OverLimit is one request over a limit. Route is the registered pattern or gRPC method, never the path of the request,
@@ -57,12 +60,15 @@ func (l *overLimits) admit(key OverLimit) (int64, bool) {
 	if l.now != nil {
 		now = l.now()
 	}
+	own := 0
 	for k, at := range l.sent {
 		if now.Sub(at) >= overLimitEvery {
 			delete(l.sent, k)
+		} else if k.Principal == key.Principal {
+			own++
 		}
 	}
-	if _, sent := l.sent[key]; sent || len(l.sent) >= overLimitMost {
+	if _, sent := l.sent[key]; sent || own >= overLimitCaller || len(l.sent) >= overLimitMost {
 		l.held++
 		return 0, false
 	}

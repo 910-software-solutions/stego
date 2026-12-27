@@ -135,13 +135,15 @@ func (d *door) take(ctx context.Context, p passage, which string, table *limit.R
 	if outcome == limit.Admitted {
 		return nil
 	}
-	refuse := outcome == limit.Over && (fixed || d.limits.mode == LimitEnforce)
+	// A fixed limit protects a secret, so a request that the full table cannot count is refused too: another limit
+	// protects the capacity of the service and admits it.
+	refuse := fixed || outcome == limit.Over && d.limits.mode == LimitEnforce
 	over := probe.OverLimit{Route: p.route, Limit: which, Outcome: probe.RequestReported}
 	switch {
-	case outcome == limit.Untracked:
-		over.Outcome = probe.RequestUntracked
 	case refuse:
 		over.Outcome = probe.RequestRefused
+	case outcome == limit.Untracked:
+		over.Outcome = probe.RequestUntracked
 	}
 	if over.Route == "" {
 		over.Route = probe.NoRoute

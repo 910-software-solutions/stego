@@ -224,6 +224,8 @@ type Service struct {
 	tenants     *tenantProvisioning
 	// door counts each request against the rate limits (ST-SUP-RP14-LC19).
 	door *door
+	// single tells that the tenancy kind of the service is single, as Parts.SingleTenant.
+	single bool
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
@@ -392,7 +394,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	limits.log(ctx, declaredLimits)
-	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType)
+	svc.door, svc.single = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType), p.SingleTenant
 	svc.issuer = s.Issuer
 	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
 		return nil, err

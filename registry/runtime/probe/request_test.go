@@ -113,8 +113,18 @@ func TestOverLimit(t *testing.T) {
 		if n := len(events()) - before; n != 20 || len(r.core.overLimits.sent) != 20 {
 			t.Errorf("5,000 callers in one moment gave %d events and %d entries, want 20", n, len(r.core.overLimits.sent))
 		}
-		if n := len(r.Emissions("request.limited")); n != 5104 {
-			t.Errorf("the counter holds %d requests, want each of the 5104", n)
+		// One caller on many routes gets 3 events, so the next caller is named too.
+		now = now.Add(time.Hour)
+		before = len(events())
+		for i := range 40 {
+			send(fmt.Sprint("GET /r", i), LimitCaller, "user:u-1", "t1")
+		}
+		send("GET /a", LimitCaller, "user:u-2", "t1")
+		if n := len(events()) - before; n != 4 || held() != "37" {
+			t.Errorf("a caller on 40 routes and another caller gave %d events, and the last counts %s held back, want 4 and 37", n, held())
+		}
+		if n := len(r.Emissions("request.limited")); n != 5145 {
+			t.Errorf("the counter holds %d requests, want each of the 5145", n)
 		}
 	})
 }

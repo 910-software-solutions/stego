@@ -244,11 +244,53 @@ func TestDoor(t *testing.T) {
 			f.want("another route", f.codes(4, "GET", "/api/v1/orders", f.token("ann", "t1")), "200 200 200 200")
 			f.want("another caller", f.codes(1, "POST", "/api/v1/orders", f.token("ben", "t1")), "200")
 		}
+		// A caller that a full table cannot count could guess with no limit, so the fixed route refuses it. A route with
+		// another limit serves it.
+		full := newDoorFixture(t, Limits{Mode: LimitEnforce, Routes: []RouteLimit{{Name: "commands.send-campaign", Patterns: []string{"POST /api/v1/campaigns"}, Caller: slow(1)}}}, nil)
+		full.svc.door.routeCallers = limit.NewRates(1)
+		guesses, err := limit.ParseRate("2/h", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := full.svc.door.fixCaller("accept", guesses, "POST /api/v1/orders"); err != nil {
+			t.Fatal(err)
+		}
+		full.want("the caller that fills the table", full.codes(1, "POST", "/api/v1/campaigns", full.token("ann", "t1")), "200")
+		full.want("a new caller of the fixed route with a full table", full.codes(3, "POST", "/api/v1/orders", full.token("ben", "t1")), "caller caller caller")
+		full.want("a new caller of another route with a full table", full.codes(3, "POST", "/api/v1/campaigns", full.token("ben", "t1")), "200 200 200")
+		outcomes := map[string]int{}
+		for _, e := range full.recorder.Emissions("request.limited") {
+			outcomes[e.Fields[2].Value]++
+		}
+		if outcomes[probe.RequestRefused] != 3 || outcomes[probe.RequestUntracked] != 3 {
+			t.Errorf("the counter holds the outcomes %v, want 3 refused and 3 untracked", outcomes)
+		}
 		// A declared limit of the same route is refused, so it cannot replace the fixed one.
 		f := newDoorFixture(t, Limits{Mode: LimitEnforce, Routes: []RouteLimit{{Name: "x", Patterns: []string{"POST /api/v1/orders"}, Unlimited: true}}}, nil)
 		rate, _ := limit.ParseRate("2/h", 2)
 		if err := f.svc.door.fixCaller("accept", rate, "POST /api/v1/orders"); err == nil {
 			t.Error("a declared limit and a fixed one stand on one route")
+		}
+	})
+
+	t.Run("ST-SUP-RC07-OC22-T04 The service names the tenant of a verified call for the gRPC transport, and none for a service of one tenant", func(t *testing.T) {
+		f := newDoorFixture(t, Limits{Mode: LimitReport}, nil)
+		name := f.svc.CallTenant()
+		for _, want := range []string{"t1", "t2"} {
+			ctx := grpc.NewContextWithServerTransportStream(context.Background(), methodStream("/orders.v1.Orders/Get"))
+			verified, err := f.svc.Authenticate(ctx, "Bearer "+f.token("ann", want))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := name(verified); got != want {
+				t.Errorf("the tenant of a call is %q, want %q", got, want)
+			}
+		}
+		if got := name(context.Background()); got != "" {
+			t.Errorf("a call with no identity has the tenant %q", got)
+		}
+		if (&Service{single: true}).CallTenant() != nil {
+			t.Error("a service of one tenant shares the places of the transport")
 		}
 	})
 
