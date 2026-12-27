@@ -20,7 +20,6 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
-	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -31,8 +30,8 @@ import (
 type uploads struct {
 	*filer
 	server *httptest.Server
+	serve  func(h http.Handler) *httptest.Server
 	token  string
-	caller string
 }
 
 func newUploads(t *testing.T, change func(*Config)) *uploads {
@@ -68,17 +67,12 @@ func newUploads(t *testing.T, change func(*Config)) *uploads {
 	claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
 	claims["tenant"] = "t1"
 	u.token = authntest.Mint(t, authntest.Header("k1"), claims, key)
-	identity, err := verifier.Verify(context.Background(), u.token)
-	if err != nil {
-		t.Fatal(err)
+	u.serve = func(h http.Handler) *httptest.Server {
+		server := httptest.NewServer(verifier.Middleware(h))
+		t.Cleanup(server.Close)
+		return server
 	}
-	person, err := authz.Person("user", identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.caller = person.Subject().String()
-	u.server = httptest.NewServer(verifier.Middleware(mux))
-	t.Cleanup(u.server.Close)
+	u.server = u.serve(mux)
 	return u
 }
 
