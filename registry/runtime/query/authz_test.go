@@ -188,7 +188,7 @@ func TestAuthz(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		order, err := newLoaded(h.core, &orders.e, "o-1", mustToken(t, "t5"), Row{columns: []string{"id", "total"}, values: []any{"o-1", int64(0)}}, orders.load)
+		order, err := newLoaded(h.core, &orders.e, "o-1", mustToken(t, "t5"), Row{columns: []string{"id", "total"}, values: []any{"o-1", int64(0)}}, 0, orders.load)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -225,6 +225,8 @@ func ValidUUID(id string) bool {
 type Row struct {
 	columns []string
 	values  []any
+	// marks are no value of the row, so Value and the read audit do not know them.
+	marks loaded.Marks
 }
 
 // Value returns the value of the column, and false when the entity's Spec does not name it.
@@ -428,7 +430,8 @@ func (r Row) auditState(types map[string]ColumnType) (map[string]any, error) {
 type entity struct {
 	spec       Spec
 	table      string // schema.table
-	selectList string // the columns, then the token column of a protected entity
+	selectList string // the columns, then the token column of a protected entity, then the columns of its marks
+	climbs     []climb
 	// pii is true for an entity with a pii field that is no file: each read of it is one of personal data.
 	pii bool
 }
@@ -530,13 +533,25 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 	if err := spec.checkTree(); err != nil {
 		return nil, err
 	}
+	spec.cloneMarks()
+	if err := spec.checkMarks(); err != nil {
+		return nil, err
+	}
+	if spec.Marks != nil {
+		// The times of the marks come after the columns and the token, so no load and no read audit finds them.
+		for _, column := range []string{spec.Marks.Trashed, spec.Marks.Archived} {
+			if column != "" {
+				selectList += ", " + column
+			}
+		}
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
 	spec.Collated = append([]string(nil), spec.Collated...)
 	spec.Unsearched = append([]string(nil), spec.Unsearched...)
 	spec.Prefixed = append([]string(nil), spec.Prefixed...)
 	spec.Types = maps.Clone(spec.Types)
 	spec.Tree = spec.Tree.clone()
-	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii},
+	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii, climbs: climbsOf(spec)},
 		load: load}, nil
 }
 
@@ -559,7 +574,7 @@ type LoadedValue = loaded.Any
 // and each Value builds a new value from it with the generated load function, whose byte slices Row copies, so a
 // change to a slice or a map that the fill got never changes what the handle later sends or decides on. The load
 // function succeeded on this row when the handle read it, and it is a function of the row alone.
-func newLoaded[T any](origin *core, e *entity, id string, token authz.Token, row Row, load func(Row) (T, error)) (Loaded[T], error) {
+func newLoaded[T any](origin *core, e *entity, id string, token authz.Token, row Row, seen View, load func(Row) (T, error)) (Loaded[T], error) {
 	value, err := load(row)
 	if err != nil {
 		return nil, err
@@ -572,9 +587,9 @@ func newLoaded[T any](origin *core, e *entity, id string, token authz.Token, row
 		}
 		return fresh
 	}
-	issue := &issued{core: origin}
+	issue := &issued{core: origin, seen: seen}
 	l := loaded.New(value, reload, loaded.Ref{Owner: issue, Entity: e, EntityName: e.spec.Name,
-		ResourceType: e.spec.ResourceType, ID: id, Token: token.Text()})
+		ResourceType: e.spec.ResourceType, ID: id, Token: token.Text(), Marks: row.marks})
 	issue.value = l
 	return l, nil
 }
@@ -584,6 +599,8 @@ func newLoaded[T any](origin *core, e *entity, id string, token authz.Token, row
 type issued struct {
 	core  *core
 	value LoadedValue
+	// seen is the view of the read that loaded the value.
+	seen View
 }
 
 // rowOf returns what the authorization part needs of a loaded value: the handle that loaded it, its entity, its ID
@@ -603,6 +620,15 @@ func rowOf(value LoadedValue) (*core, *entity, string, authz.Token) {
 		return nil, nil, "", authz.Token{}
 	}
 	return issue.core, e, ref.ID, token
+}
+
+// seenBy gives the view of the read that loaded value.
+func seenBy(value LoadedValue) View {
+	ref, _ := loaded.Of(value)
+	if issue, ok := ref.Owner.(*issued); ok {
+		return issue.seen
+	}
+	return 0
 }
 
 // life is the lifetime of one handle: open while the fill runs, then closed for good (ST-SUP-RP11-LC09). Each call
@@ -729,6 +755,8 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 type Repository[T any] struct {
 	core   *core
 	entity *Entity[T]
+	// view names the marked rows that the reads also give (With).
+	view View
 }
 
 // Repo returns the repository of the entity e through the handle h. It refuses, with ErrNotRead and before any
@@ -747,8 +775,9 @@ func Repo[T, P any](h *Handle[P], e *Entity[T]) (*Repository[T], error) {
 	return &Repository[T]{core: h.core, entity: e}, nil
 }
 
-// scanRow reads the current row of rows into a Row of the entity and the row token of a protected entity.
-func scanRow(rows *sql.Rows, e *entity) (Row, authz.Token, error) {
+// scanRow reads the current row of rows into a Row of the entity, with its marks, and the row token of a protected
+// entity. above tells that the times of the marks above the row come last (marksAbove).
+func scanRow(rows *sql.Rows, e *entity, above bool) (Row, authz.Token, error) {
 	values := make([]any, len(e.spec.Columns))
 	dest := make([]any, 0, len(values)+1)
 	for i := range values {
@@ -757,6 +786,18 @@ func scanRow(rows *sql.Rows, e *entity) (Row, authz.Token, error) {
 	var token sql.NullString
 	if e.spec.ResourceType != "" {
 		dest = append(dest, &token)
+	}
+	var times [4]sql.NullTime
+	if m := e.spec.Marks; m != nil {
+		if m.Trashed != "" {
+			dest = append(dest, &times[0])
+		}
+		if m.Archived != "" {
+			dest = append(dest, &times[1])
+		}
+	}
+	if above && e.marked() {
+		dest = append(dest, &times[2], &times[3])
 	}
 	if err := rows.Scan(dest...); err != nil {
 		return Row{}, authz.Token{}, fmt.Errorf("query: read a row of %s: %w", e.spec.Name, err)
@@ -770,7 +811,8 @@ func scanRow(rows *sql.Rows, e *entity) (Row, authz.Token, error) {
 	if err != nil {
 		return Row{}, authz.Token{}, fmt.Errorf("query: the token of a row of %s: %w", e.spec.Name, err)
 	}
-	return Row{columns: e.spec.Columns, values: values}, t, nil
+	marks := loaded.Marks{Trashed: times[0].Time.UTC(), Archived: times[1].Time.UTC(), TrashedAbove: times[2].Time.UTC(), ArchivedAbove: times[3].Time.UTC()}
+	return Row{columns: e.spec.Columns, values: values, marks: marks}, t, nil
 }
 
 // load runs the generated load function on a row read through the handle and makes its loaded value.
@@ -779,7 +821,7 @@ func (r *Repository[T]) load(row Row, token authz.Token) (Loaded[T], error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := newLoaded(r.core, &r.entity.e, id, token, row, r.entity.load)
+	l, err := newLoaded(r.core, &r.entity.e, id, token, row, r.view, r.entity.load)
 	if err != nil {
 		return nil, fmt.Errorf("query: load a row of %s: %w", r.entity.e.spec.Name, err)
 	}
@@ -791,7 +833,9 @@ func (r *Repository[T]) load(row Row, token authz.Token) (Loaded[T], error) {
 // at the floor through the authorization handle; a row that is not there and a deny are both ErrNotFound, with no
 // data from the row. A read of an entity with a pii field writes its audit row before Get returns the value
 // (ST-SUP-RP11-LC08). A row of a tree that is marked, or that is below a marked row, is a missing row: it is not read,
-// and it is decided as one (ST-SUP-RP11-LC26).
+// and it is decided as one (ST-SUP-RP11-LC26). So is a row in the trash, by itself, by a row above it in its tree or by
+// the parent of a child row, unless the repository has the view of the trash (With). An archived row is given, and its
+// value tells its marks (ST-SUP-RP10-LC72 to LC75).
 func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -805,12 +849,12 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	// A key that does not have the form of the entity's key is a missing row: no statement reads it, and it is decided
 	// as a missing row is (walkthrough 10, B4).
 	if e.spec.ValidID == nil || e.spec.ValidID(id) {
-		statement, args := e.rowStatement(id)
+		statement, args := e.byID(e.selectList, id, r.view, true)
 		rows, err := c.tx.QueryContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}
-		if found, row, token, err = readOne(rows, e); err != nil {
+		if found, row, token, err = readOne(rows, e, len(e.climbs) > 0); err != nil {
 			return nil, err
 		}
 	}
@@ -846,7 +890,7 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 }
 
 // readOne reads the one row of rows, if there is one, and closes rows.
-func readOne(rows *sql.Rows, e *entity) (bool, Row, authz.Token, error) {
+func readOne(rows *sql.Rows, e *entity, above bool) (bool, Row, authz.Token, error) {
 	defer rows.Close()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
@@ -854,7 +898,7 @@ func readOne(rows *sql.Rows, e *entity) (bool, Row, authz.Token, error) {
 		}
 		return false, Row{}, authz.Token{}, nil
 	}
-	row, token, err := scanRow(rows, e)
+	row, token, err := scanRow(rows, e, above)
 	if err != nil {
 		return false, Row{}, authz.Token{}, err
 	}
@@ -870,7 +914,7 @@ func readRows(rows *sql.Rows, e *entity) ([]Row, []authz.Token, error) {
 	var page []Row
 	var tokens []authz.Token
 	for rows.Next() {
-		row, token, err := scanRow(rows, e)
+		row, token, err := scanRow(rows, e, false)
 		if err != nil {
 			return nil, nil, err
 		}
