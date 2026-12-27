@@ -36,9 +36,11 @@ const (
 // tenants share the places, and the principals of a tenant share those of the tenant, each as limit.Share does: one
 // tenant holds at most three quarters of them and one principal at most its number, and the last free place goes only
 // to a tenant that holds none, or in a tenant to a principal that holds none. So no tenant, and no few principals, can
-// hold every place.
+// hold every place. In a service with one tenant, that tenant has all places, and its principals share them.
 type Transfers struct {
-	// each is the most places of a principal, and per those of a tenant.
+	// one tells that the service has one tenant.
+	one bool
+	// each is the most places of a principal, and per those of a tenant. tenants is nil for one tenant.
 	each, per int
 	tenants   *limit.Share
 	mu        sync.Mutex
@@ -51,12 +53,14 @@ type sharers struct {
 	transfers  int
 }
 
-// NewTransfers gives all places for the transfers of a pod, at most each of them for one principal. Zero is the
-// default number. It refuses a number over MaxTransfers, and one for which half of the memory limit of the process
-// cannot hold TransferMemory for each place, when the process has such a limit.
-func NewTransfers(all, each int) (*Transfers, error) { return newTransfers(all, each, memoryLimit()) }
+// NewTransfers gives all places for the transfers of a pod, at most each of them for one principal, of a service with
+// one tenant or with more. Zero is the default number. It refuses a number over MaxTransfers, and one for which half of
+// the memory limit of the process cannot hold TransferMemory for each place, when the process has such a limit.
+func NewTransfers(all, each int, oneTenant bool) (*Transfers, error) {
+	return newTransfers(all, each, memoryLimit(), oneTenant)
+}
 
-func newTransfers(all, each int, memory int64) (*Transfers, error) {
+func newTransfers(all, each int, memory int64, oneTenant bool) (*Transfers, error) {
 	if all == 0 {
 		all = DefaultTransfers
 	}
@@ -70,10 +74,15 @@ func newTransfers(all, each int, memory int64) (*Transfers, error) {
 		return nil, fmt.Errorf("files: %d transfers at one time can take %d MiB, and half of the memory limit of the process, %d MiB, holds only %d of them",
 			all, all*TransferMemory>>20, memory>>20, most)
 	}
-	per := max(all-(all+3)/4, 1)
-	t := &Transfers{each: min(each, per), per: per, by: map[string]*sharers{}}
-	// A pod with one place has a share too, so that it never serves two.
-	t.tenants = limit.NewShare(all, min(per, all-1))
+	t := &Transfers{one: oneTenant, per: all, by: map[string]*sharers{}}
+	if !oneTenant {
+		t.per = max(all-(all+3)/4, 1)
+		// A pod with one place has a share too, so that it never serves two.
+		t.tenants = limit.NewShare(all, min(t.per, all-1))
+	}
+	// One principal holds at most all but one of the places of its tenant, so the share of the principals has a bound in
+	// a service with one tenant too, where it counts the places of the pod.
+	t.each = max(min(each, t.per-1), 1)
 	return t, nil
 }
 
@@ -93,11 +102,14 @@ func memoryLimit() int64 {
 // permission of the principal before, so that nobody without it takes a place of the others.
 func (t *Transfers) Take(tenant, principal string, bytes int64) (release func()) {
 	places := max(1, int(min((bytes+PlaceBytes-1)/PlaceBytes, int64(t.each))))
+	if t.one {
+		tenant = ""
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.by[tenant]
 	if s == nil {
-		s = &sharers{principals: limit.NewShare(t.per, t.each)}
+		s = &sharers{principals: limit.NewShare(t.per, min(t.each, t.per-1))}
 	}
 	own := s.principals.Try(principal, places)
 	if own == nil {

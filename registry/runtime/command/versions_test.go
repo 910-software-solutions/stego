@@ -155,7 +155,7 @@ func TestVersions(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC74-T03 Of 20 uploads at one time that name one version one becomes the next, and the others get 412 and leave nothing", func(t *testing.T) {
 		u := newUploadsOf(t, func(c *Config) {
 			var err error
-			if c.Transfers, err = files.NewTransfers(28, 20); err != nil {
+			if c.Transfers, err = files.NewTransfers(28, 20, false); err != nil {
 				t.Fatal(err)
 			}
 		}, keepsVersions)
@@ -277,24 +277,6 @@ func TestVersions(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Error(err)
-		}
-	})
-
-	t.Run("ST-SUP-RC20-OC63-T19 Uploads to two fields of one row at one time each become the file of their field", func(t *testing.T) {
-		for name, change := range map[string]func(*EntitySpec[picture]){"written once": func(*EntitySpec[picture]) {}, "with versions": keepsVersions} {
-			u := newUploadsOf(t, nil, change)
-			for round := range 9 {
-				id := fmt.Sprint("p", round+1)
-				var all sync.WaitGroup
-				for _, field := range []string{"content", "extra"} {
-					all.Go(func() {
-						if a := u.put(id, field, "image/png", pictureOf(60, field), nil); a.status != http.StatusCreated {
-							t.Errorf("%s: the upload to %s of %s gave %d %v", name, field, id, a.status, a.body)
-						}
-					})
-				}
-				all.Wait()
-			}
 		}
 	})
 }

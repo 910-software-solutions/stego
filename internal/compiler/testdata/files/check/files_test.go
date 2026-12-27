@@ -524,7 +524,7 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC20-OC63-T15 In a generated service the same bytes change nothing and other bytes give 409", func(t *testing.T) {
-		rows := s.count(t, "SELECT count(*) FROM audit_event")
+		rows := s.count(t, "SELECT count(*) FROM audit_event WHERE operation <> 'download'")
 		s.put(t, owner, path+"/sound", "audio/flac", sound).want(t, "the same upload again", http.StatusOK)
 		s.put(t, owner, path+"/sound", "audio/flac", flac(len(sound))).want(t, "an upload of other bytes", http.StatusConflict)
 		if got := s.get(t, owner, path+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, sound) {
@@ -533,7 +533,7 @@ func TestFiles(t *testing.T) {
 		if n, used := s.count(t, "SELECT count(*) FROM stego_files.files"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 1 || used != int64(len(sound)) {
 			t.Errorf("%d files with %d bytes stay, want the one with %d", n, used, len(sound))
 		}
-		if after := s.count(t, "SELECT count(*) FROM audit_event"); after > rows+1 {
+		if after := s.count(t, "SELECT count(*) FROM audit_event WHERE operation <> 'download'"); after > rows+1 {
 			t.Errorf("the second uploads wrote %d audit rows, want at most the one of the refusal", after-rows)
 		}
 	})
@@ -578,10 +578,10 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row when it is personal data", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row that names the field and the version", func(t *testing.T) {
 		id := s.post(t, owner, "/albums/"+first+"/documents:cover-sheet", `{}`).want(t, "add-cover-sheet", http.StatusOK).text(t, "documentId")
 		reads := func() int64 {
-			return s.count(t, "SELECT count(*) FROM audit_event WHERE resource_type = 'document' AND action LIKE '%read%'")
+			return s.count(t, "SELECT count(*) FROM audit_event WHERE resource_type = 'document' AND action = 'read' AND operation = 'download' AND jsonb_exists_all(after, ARRAY['field_id', 'version'])")
 		}
 		eventually(t, "the owner cannot read the cover sheet", func() bool { return s.get(t, owner, "/documents/"+id).status == http.StatusOK })
 		before := reads()
@@ -590,7 +590,7 @@ func TestFiles(t *testing.T) {
 			t.Errorf("the cover sheet came with %v", got.header)
 		}
 		if after := reads(); after != before+1 {
-			t.Errorf("the download wrote %d audit rows of a read, want 1", after-before)
+			t.Errorf("the download wrote %d audit rows of a download, want 1", after-before)
 		}
 	})
 

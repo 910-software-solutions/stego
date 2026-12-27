@@ -11,6 +11,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 
 	"github.com/910-software-solutions/stego/internal/localtest"
+	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // filesFixture is the example service with file fields: its project files and the check that runs in its module.
@@ -86,7 +87,7 @@ var filesChecks = []string{
 	"ST-SUP-RC20-OC63-T15 In a generated service the same bytes change nothing and other bytes give 409",
 	"ST-SUP-RC20-OC66-T05 A generated command takes 1,000 files in one request, and a replay gives the same answer",
 	"ST-SUP-RC20-OC66-T06 A generated command whose files do not fit its request adds nothing",
-	"ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row when it is personal data",
+	"ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row that names the field and the version",
 	"ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays",
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
@@ -173,6 +174,26 @@ func TestFilesService(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFileParts(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC65-T15 The generated code tells the runtime whether the service has one tenant, and names each entity with a file field with its table", func(t *testing.T) {
+		for kind, want := range map[string]string{"": "false", "shared": "false", "single": "true"} {
+			svc := &types.ServiceDeclaration{Entities: []types.Entity{{Name: "AlbumPhoto", Fields: []types.Field{{Name: "content", Type: types.FieldTypeFile}}}, {Name: "Note"}}}
+			if kind != "" {
+				svc.Tenancy = &types.Tenancy{Kind: kind}
+			}
+			source, err := renderRuntimeWiring(runtimeWiringData{Service: "s", ProblemCode: "s", Ring: true, Files: fileParts(svc)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{"service.ReadFileSettings(" + want + ")", `Entities: []files.Entity{{ID: "AlbumPhoto", Table: "album_photos"}}`} {
+				if !strings.Contains(string(source), text) {
+					t.Errorf("tenancy %q: the wiring does not hold %s", kind, text)
+				}
+			}
+		}
+	})
 }
 
 func TestNoFiles(t *testing.T) {

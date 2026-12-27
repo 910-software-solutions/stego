@@ -7,8 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -85,7 +84,7 @@ func (e Entity) clean(ctx context.Context, tx Tx, tenantID, after string) (n int
 	SELECT DISTINCT row_id FROM stego_files.files
 	WHERE tenant_id = $1 AND entity_id = $2 AND state <> 'staged' AND row_id > $3 ORDER BY row_id LIMIT $4
 ), alone AS (
-	SELECT s.row_id FROM step AS s WHERE NOT EXISTS (SELECT 1 FROM public.`+pgx.Identifier{e.Table}.Sanitize()+` AS r WHERE r.tenant_id = $1 AND r.id = s.row_id::uuid)
+	SELECT s.row_id FROM step AS s WHERE NOT EXISTS (SELECT 1 FROM public.`+manifest.QuoteIdent(e.Table)+` AS r WHERE r.tenant_id = $1 AND r.id = s.row_id::uuid)
 ), old AS (
 	SELECT f.id FROM stego_files.files AS f JOIN alone AS a ON a.row_id = f.row_id
 	WHERE f.tenant_id = $1 AND f.entity_id = $2 AND f.state <> 'staged' AND f.store = 'database' AND f.next_store IS NULL

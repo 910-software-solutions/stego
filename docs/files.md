@@ -107,11 +107,19 @@ read on each request, also for one that ends in 304. The answer always has
 `Content-Security-Policy: sandbox`, so a browser saves a file and does not open
 it as a page of the service. No route gives a link that works with no token.
 
+Before the first byte, the service writes one audit row for each download, also
+of a file that is no personal data. So an audit can tell who downloaded a file
+from who only saw its row. The row has the action `read` and the operation
+`download`, and its state holds the permanent `field_id` and the `version` of
+the file (with `audit.level: metadata` an audit row holds no state). With no
+audit row, the service sends no byte.
+
 A download is a read of personal data when the field is `pii`, or when the field
-of `name_from` is `pii`. Then the service writes one audit row before the first
-byte, and the answer has `Cache-Control: no-store`. For each other file, the
-browser can keep the bytes and asks the service again each time. A page with 30
-photos costs 30 downloads and 30 decisions, and for a `pii` field 30 audit rows.
+of `name_from` is `pii`. Then the answer has `Cache-Control: no-store`, and a
+request that gets no byte, such as a `HEAD`, writes an audit row with the
+operation `download-check`. For each other file, the browser can keep the bytes
+and asks the service again each time. An answer 304 is no download. A page with
+30 new photos costs 30 downloads, 30 decisions and 30 audit rows.
 
 A photo of a telephone can hold the place where it was made. STEGO stores the
 bytes as they are and removes nothing.
@@ -249,9 +257,9 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
   first, so a person with no permission takes no place. One tenant takes at most
   three quarters of the places, 12 of 16. The last free place of the pod goes only
   to a tenant with none, and the last one of a tenant only to a person with none.
-  A transfer with no place gets 503 `file.busy` with `Retry-After`. A service with
-  one tenant has the same three quarters: give `STEGO_FILES_TRANSFERS` a larger
-  number when it needs more. An account that may write can hold its places with a
+  In a service with `tenancy: {kind: single}`, the one tenant has all places, 16 of
+  16, and its persons share them in the same way.
+  A transfer with no place gets 503 `file.busy` with `Retry-After`. An account that may write can hold its places with a
   slow connection, so limit the connections of one address before the service.
 - **Memory:** one transfer takes at most 8 MiB, also for a file of 25 MiB. All
   places together take at most half of `GOMEMLIMIT`, or the pod does not start.

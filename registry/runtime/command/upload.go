@@ -29,7 +29,8 @@ const ReprDigestHeader = "Repr-Digest"
 // abandonTime bounds the removal of an upload that did not become a file.
 const abandonTime = 5 * time.Second
 
-// UploadReruns is how often the generated upload command runs again after a conflict.
+// UploadReruns is how often the generated upload command runs again after a conflict, such as of two uploads to one row
+// in two pods.
 const UploadReruns = 5
 
 // fileRefusals are the refusals of an upload that is not complete.
@@ -68,9 +69,10 @@ type upload[T any] struct {
 	field FileField[T]
 }
 
-// turns gives the uploads of one row in this pod, to each of its file fields, their turn, one at a time, for their last transaction. Each such
-// transaction holds the row FOR SHARE from its decision on and then writes it, so two of them at one time would stop each
-// other until the database ends one. The uploads of two pods can still meet: UploadReruns is for these.
+// turns gives the uploads to one row in this pod, also to two of its fields, their turn, one at a time, for their last
+// transaction. Each such transaction holds the row FOR SHARE from its decision on and then writes it, so two of them at
+// one time would stop each other until the database ends one. The uploads in two pods can still meet: UploadReruns is
+// for these.
 type turns struct {
 	mu   sync.Mutex
 	rows map[string]*turn
