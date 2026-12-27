@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -254,7 +255,7 @@ func EntityFileWithViews(pkg string, names, views []string, entities []types.Ent
 		}
 		p, err := planEntity(e, byName, tenantKey, relations)
 		if err != nil {
-			return nil, fmt.Errorf("command: the entity %s: %w", name, err)
+			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("command: the entity %s: %w", name, err)}
 		}
 		m.entities = append(m.entities, p)
 	}
@@ -266,7 +267,7 @@ func EntityFileWithViews(pkg string, names, views []string, entities []types.Ent
 		}
 		p, err := planEntity(e, byName, tenantKey, relations)
 		if err != nil {
-			return nil, fmt.Errorf("command: the entity %s: %w", name, err)
+			return nil, &gen.DeclarationFault{Entity: name, Err: fmt.Errorf("command: the entity %s: %w", name, err)}
 		}
 		viewPlans = append(viewPlans, p.view())
 	}
@@ -648,7 +649,7 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 	}
 	e, err := planEntity(decl, byName, tenantKey, Relations{})
 	if err != nil {
-		return ListPlan{}, fmt.Errorf("command: the entity %s: %w", list.Entity, err)
+		return ListPlan{}, &gen.DeclarationFault{Entity: list.Entity, Err: fmt.Errorf("command: the entity %s: %w", list.Entity, err)}
 	}
 	if len(list.Filter) == 0 {
 		return ListPlan{}, fmt.Errorf("command: the list %s has no filter term", list.Name)

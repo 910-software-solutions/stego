@@ -836,42 +836,41 @@ func runValidate(args []string) error {
 		result.Warnings = append(result.Warnings, declaration.ValidationError{Rule: "ST-EXT-UC04-R04", Path: "fills/" + notice.Fill + "/" + fill.ManifestFile, Message: notice.String()})
 	}
 
-	if !*structured {
-		fmt.Print(declaration.NewFaultsReader(result).Prose())
-		if result.HasErrors() {
-			return fmt.Errorf("validation failed with %d error(s)", len(result.Errors))
-		}
-		input.CheckOnly = true
-		plan, err := compiler.Reconcile(input)
-		if err != nil {
-			return err
-		}
-		return checkPinStanding(input, plan, os.Stdout)
-	}
-	// With --json, standard output holds only the one JSON document (ST-DECL-CLI02), so the pin standing goes to
-	// standard error. The document is printed after the pin standing is read, and a pin that does not stand is a
-	// fault in it, so the document never says accepted when validate fails.
+	// The check plan and the standing of the pins are parts of the check, so the faults are printed only after both:
+	// no output says that validation passed, or that the declaration is accepted, before the whole check is done
+	// (ST-DECL-UC03-R03).
+	var standing *pinReport
 	var standingErr error
 	if !result.HasErrors() {
-		input.CheckOnly = true
-		plan, err := compiler.Reconcile(input)
-		if err != nil {
-			standingErr = err
-			result.Errors = append(result.Errors, declaration.ValidationError{Rule: "plan", Path: "service.yaml", Message: err.Error()})
-		} else {
+		plan, faults := compiler.CheckPlan(input)
+		result.Errors = append(result.Errors, faults...)
+		if len(faults) == 0 {
 			report := readPinStanding(input, plan, time.Now())
-			report.write(os.Stderr)
-			if faults := report.faults(); len(faults) > 0 {
-				result.Errors = append(result.Errors, faults...)
-				standingErr = fmt.Errorf("a pin does not stand: %s", strings.Join(report.problems(), "; "))
+			standing = &report
+			if problems := report.problems(); len(problems) > 0 {
+				result.Errors = append(result.Errors, report.faults()...)
+				standingErr = fmt.Errorf("a pin does not stand: %s", strings.Join(problems, "; "))
 			}
 		}
 	}
-	document, err := declaration.NewFaultsReader(result).JSON()
-	if err != nil {
-		return err
+	reader := declaration.NewFaultsReader(result)
+	if *structured {
+		// With --json, standard output holds only the one JSON document (ST-DECL-CLI02), so the pin standing goes to
+		// standard error.
+		document, err := reader.JSON()
+		if err != nil {
+			return err
+		}
+		if standing != nil {
+			standing.write(os.Stderr)
+		}
+		fmt.Println(string(document))
+	} else {
+		fmt.Print(reader.Prose())
+		if standing != nil {
+			standing.write(os.Stdout)
+		}
 	}
-	fmt.Println(string(document))
 	if standingErr != nil {
 		return standingErr
 	}

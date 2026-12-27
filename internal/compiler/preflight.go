@@ -262,6 +262,19 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			}
 		}
 	}
+	// The settings that become the start configuration of the service are held to their form here, and not only when
+	// the plan writes the runtime wiring and the platform requirements, so checking names a wrong setting by its path.
+	for _, name := range componentNames {
+		if err := checkSettingDefaults(components[name], publicSettings(components[name], svcDecl)); err != nil {
+			return nil, err
+		}
+	}
+	if runtimeData && svcDecl.Tenancy != nil {
+		wiring := runtimeWiringInput{Service: svcDecl, Components: components, Names: componentNames, Generators: input.Generators, Contexts: resolved.Contexts}
+		if err := declaredAuthentication(wiring, &runtimeWiringData{TenantClaim: svcDecl.Tenancy.Claim}); err != nil {
+			return nil, err
+		}
+	}
 	resolved.HTTPRoutes = map[string][]gen.HTTPRoute{}
 	for _, name := range componentNames {
 		if provider, ok := input.Generators[name].(gen.HTTPRouteProvider); ok {

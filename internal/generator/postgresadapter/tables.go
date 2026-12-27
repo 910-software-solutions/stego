@@ -422,11 +422,11 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 		for _, field := range entity.Fields {
 			columnTypeName, err := columnType(field)
 			if err != nil {
-				return nil, fmt.Errorf("entity %s: %w", entity.Name, err)
+				return nil, tableFault(table, fmt.Errorf("entity %s: %w", entity.Name, err))
 			}
 			fieldDefault, err := columnDefault(field)
 			if err != nil {
-				return nil, fmt.Errorf("entity %s: %w", entity.Name, err)
+				return nil, tableFault(table, fmt.Errorf("entity %s: %w", entity.Name, err))
 			}
 			table.columns = append(table.columns, columnModel{name: field.ColumnName(), typ: columnTypeName,
 				notNull: !field.Optional && !field.Computed, defaultClause: fieldDefault, manifestDefault: literalDefault(field.Default, columnTypeName)})
@@ -478,6 +478,11 @@ func tableModels(ctx gen.Context) ([]tableModel, error) {
 	return models, nil
 }
 
+// tableFault gives err as a fault of the entity of the table, so that checking names the entity by its path.
+func tableFault(table tableModel, err error) error {
+	return &gen.DeclarationFault{Entity: table.entity, Err: err}
+}
+
 // checkNamesApart refuses two constraints of one table, or two tables or indexes of the schema, that take the same
 // name. PostgreSQL refuses such a migration only when it runs; generation names both parts here, before any
 // migration is written. The names stay as they are, so no database that holds them needs a rename (sec-413 I1): a
@@ -494,47 +499,47 @@ func checkNamesApart(models []tableModel) error {
 	}
 	for _, table := range models {
 		if err := claim(relations, table.name, "the table "+table.name); err != nil {
-			return err
+			return tableFault(table, err)
 		}
 	}
 	for _, table := range models {
 		constraints := map[string]string{}
 		primary := primaryName(table.name)
 		if err := claim(constraints, primary, "the primary key of "+table.name); err != nil {
-			return err
+			return tableFault(table, err)
 		}
 		if err := claim(relations, primary, "the primary key of "+table.name); err != nil {
-			return err
+			return tableFault(table, err)
 		}
 		for _, check := range table.checks {
 			if err := claim(constraints, check.name, "the CHECK "+check.name+" of "+table.name); err != nil {
-				return err
+				return tableFault(table, err)
 			}
 		}
 		for _, fk := range table.foreign {
 			if err := claim(constraints, fk.name, "the foreign key from "+table.name+" ("+strings.Join(fk.from, ", ")+")"); err != nil {
-				return err
+				return tableFault(table, err)
 			}
 		}
 		for _, columns := range table.unique {
 			if err := claim(relations, uniqueName(table.name, columns), "the unique index of "+table.name+" ("+strings.Join(columns, ", ")+")"); err != nil {
-				return err
+				return tableFault(table, err)
 			}
 		}
 		for _, column := range table.search {
 			if err := claim(relations, searchName(table.name, column), "the search index of "+table.name+" ("+column+")"); err != nil {
-				return err
+				return tableFault(table, err)
 			}
 		}
 		for _, column := range table.prefix {
 			if err := claim(relations, prefixName(table.name, column), "the prefix index of "+table.name+" ("+column+")"); err != nil {
-				return err
+				return tableFault(table, err)
 			}
 		}
 		for _, invariant := range table.invariants {
 			if invariant.kind == invariantUnique {
 				if err := claim(relations, invariant.name, "the index of the declared invariant "+invariant.name); err != nil {
-					return err
+					return tableFault(table, err)
 				}
 			}
 		}
@@ -545,7 +550,7 @@ func checkNamesApart(models []tableModel) error {
 		}
 		for _, column := range table.prefix {
 			if err := claim(columns, lowerName(column), "the lower-case copy of "+table.name+"."+column); err != nil {
-				return err
+				return tableFault(table, err)
 			}
 		}
 	}

@@ -43,8 +43,38 @@ func (*Generator) ConsumedSlots() []string {
 	return append([]string(nil), consumedSlots...)
 }
 
-// ValidateContext checks collection capabilities, fields, names, and routes.
+// ValidateContext checks collection capabilities, fields, names, and routes, and makes the generated data package,
+// whose commands and queries refuse an entity that they cannot read or write.
 func (*Generator) ValidateContext(ctx gen.Context) error {
+	if err := validateContext(ctx); err != nil || len(ctx.Collections) == 0 {
+		return err
+	}
+	entities, first := collectionEntities(ctx)
+	collections, err := runtimeCollections(ctx, entities, first)
+	if err != nil {
+		return err
+	}
+	_, _, err = generateRuntimeData(ctx, collections)
+	return err
+}
+
+// collectionEntities gives the entities by name, and the first collection of each entity.
+func collectionEntities(ctx gen.Context) (map[string]types.Entity, map[string]types.Collection) {
+	entities := make(map[string]types.Entity, len(ctx.Entities))
+	for _, entity := range ctx.Entities {
+		entities[entity.Name] = entity
+	}
+	first := make(map[string]types.Collection, len(ctx.Collections))
+	for _, collection := range ctx.Collections {
+		if _, exists := first[collection.Entity]; !exists {
+			first[collection.Entity] = collection
+		}
+	}
+	return entities, first
+}
+
+// validateContext holds the checks of ValidateContext that make no file.
+func validateContext(ctx gen.Context) error {
 	if err := gen.ValidateHTTPBasePath(ctx.BasePath); err != nil {
 		return err
 	}
@@ -171,22 +201,13 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 	return gen.ValidateGoPackageNamespace(ctx.OutputNamespace)
 }
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
-	if err := g.ValidateContext(ctx); err != nil {
+	if err := validateContext(ctx); err != nil {
 		return nil, nil, err
 	}
 	if len(ctx.Collections) == 0 {
 		return nil, nil, nil
 	}
-	entityMap := make(map[string]types.Entity, len(ctx.Entities))
-	for _, entity := range ctx.Entities {
-		entityMap[entity.Name] = entity
-	}
-	collectionMap := make(map[string]types.Collection, len(ctx.Collections))
-	for _, collection := range ctx.Collections {
-		if _, exists := collectionMap[collection.Entity]; !exists {
-			collectionMap[collection.Entity] = collection
-		}
-	}
+	entityMap, collectionMap := collectionEntities(ctx)
 	var files []gen.File
 	wiring := &gen.Wiring{}
 

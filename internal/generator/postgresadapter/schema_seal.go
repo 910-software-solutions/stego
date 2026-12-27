@@ -561,7 +561,7 @@ func openSeals(ctx gen.Context, models []tableModel, optional map[string][]syncT
 			return nil, err
 		}
 		if models, err = withSealing(ctx, models, earlier, change); err != nil {
-			return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+			return nil, changeFault(change, ": %w", err)
 		}
 		field, clear, sealed, err := sealedField(ctx, change)
 		if err != nil {
@@ -804,7 +804,7 @@ func relateChanges(ctx gen.Context) (string, int, error) {
 		}
 		target, err := relateOf(ctx, change)
 		if err != nil {
-			return "", 0, fmt.Errorf("schema change %s: %w", change.ID, err)
+			return "", 0, changeFault(change, ": %w", err)
 		}
 		table := "public." + sqlIdentifier(tableName(change.Entity))
 		id := sqlIdentifier(keyColumn)

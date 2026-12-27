@@ -158,6 +158,23 @@ type InputFault struct {
 
 func (f *InputFault) Error() string { return f.Message }
 
+// DeclarationFault is a fault of one part of the declaration that a generator finds: an entity, a field of it, or a
+// schema change, each by its name. A generator wraps its error in it, so that checking names the part by its path in
+// the declaration, and not only the archetype.
+type DeclarationFault struct {
+	// Entity is the name of the entity, and Field the name of its field; Field is empty for the entity as a whole.
+	Entity, Field string
+	// Change is the ID of the schema change, for a fault of a schema change.
+	Change string
+	// Err is the fault itself.
+	Err error
+}
+
+func (f *DeclarationFault) Error() string { return f.Err.Error() }
+
+// Unwrap gives the fault itself.
+func (f *DeclarationFault) Unwrap() error { return f.Err }
+
 // Reads are the inputs that a generator reads: the settings of its component's config schema, the ports and the
 // slots, each by its name (ST-SUP-UC01-R01).
 type Reads struct {
