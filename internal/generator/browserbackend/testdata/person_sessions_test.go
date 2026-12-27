@@ -39,8 +39,7 @@ func TestSessionsOfOnePerson(t *testing.T) {
 			}
 			require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{c}, nil).Code == want, "the wrong sessions of the person ended")
 		}
-		_, _, revokes := f.oidc.counts()
-		require(t, revokes == 2, "the tokens of the ended sessions were not revoked")
+		eventually(t, func() bool { _, _, revokes := f.oidc.counts(); return revokes == 2 }, "the tokens of the ended sessions were not revoked")
 		// A sign-out gives its place back.
 		require(t, send(f.backend, "POST", "/auth/logout", "", all[4:], mutationHeaders(csrfOf(t, f, all[4]))).Code == 204, "the sign-out failed")
 		next, _ := login(t, f)
@@ -110,5 +109,48 @@ func TestSessionsOfOnePerson(t *testing.T) {
 			require(t, <-done == nil, "a sign-in failed")
 		}
 		require(t, rowsOf(t, f, "active") == 2, "one person has more sessions than the limit")
+	})
+	t.Run("ST-SUP-RC02-OC68-T05 Two sign-ins at one time, one of them in the browser of the oldest session, do not block each other", func(t *testing.T) {
+		f := setup(t)
+		f.backend.store.perPerson = 1
+		sign := func(subject, previous string) (string, error) {
+			id, err := randomValue()
+			if err == nil {
+				_, err = f.backend.store.activate(context.Background(), id, session{Kind: "active", Subject: subject, Expires: time.Now().Add(time.Hour).Unix()}, previous)
+			}
+			return id, err
+		}
+		for range 12 {
+			oldest, err := sign("ann", "")
+			require(t, err == nil, "a sign-in failed")
+			done := make(chan error, 6)
+			for i := range cap(done) {
+				previous := []string{oldest, ""}[i%2]
+				go func() { _, err := sign("ann", previous); done <- err }()
+			}
+			for range cap(done) {
+				require(t, <-done == nil, "a sign-in failed beside another one of the person")
+			}
+		}
+	})
+	t.Run("ST-SUP-RC02-OC68-T06 A sign-in does not wait for the revocation of the session that it ended", func(t *testing.T) {
+		f := setup(t)
+		f.backend.store.perPerson = 1
+		login(t, f)
+		hold, got := make(chan struct{}), make(chan struct{}, 1)
+		f.oidc.mu.Lock()
+		f.oidc.holdRevokes, f.oidc.revokeGot = hold, got
+		f.oidc.mu.Unlock()
+		second, _ := login(t, f)
+		<-got
+		require(t, len(f.backend.exchanges) == 0, "the revocation holds a place of the callbacks")
+		require(t, send(f.backend, "GET", apiPrefix+"/records", "", []*http.Cookie{second}, nil).Code == 201, "the new session does not work before the provider revoked the old one")
+		_, _, revokes := f.oidc.counts()
+		require(t, revokes == 0, "the provider revoked the token before its time")
+		close(hold)
+		// The end of the backend waits for the revocation.
+		f.backend.Close()
+		_, _, revokes = f.oidc.counts()
+		require(t, revokes == 1, "the end of the backend broke the revocation off")
 	})
 }

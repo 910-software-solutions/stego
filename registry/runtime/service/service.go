@@ -81,6 +81,10 @@ type Parts struct {
 	Limits Limits
 	// ProblemType and ProblemCode are the problem base and the problem code prefix of a refused credential.
 	ProblemType, ProblemCode string
+	// SignInWithin is the most age of a sign-in that changes the account of its person, and SignInProof the claim that
+	// proves it. Zero is DefaultSignInAge, and an empty proof is auth_time (ST-SUP-RC27-OC34).
+	SignInWithin time.Duration
+	SignInProof  authn.SignInProof
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string, with its
 	// verified TLS policy (ST-SUP-RP04-LC09).
 	TenantConfig func(dsn string) (pgconn.Config, error)
@@ -565,7 +569,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if svc.tenants, err = newProvisioning(svc, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
+	if svc.tenants, err = newProvisioning(svc, s, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
 		return nil, err
 	}
 	activityMonths := 0
