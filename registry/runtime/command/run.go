@@ -277,6 +277,9 @@ func New(ctx context.Context, cfg Config) (*Runtime, error) {
 		if s, ok := e.(interface{ sealedEntity() bool }); ok && s.sealedEntity() && cfg.Ring == nil {
 			return nil, fmt.Errorf("command: the entity %s has a readable secret field or a file field, and the runtime has no key ring", e.entityName())
 		}
+		if s, ok := e.(interface{ largestFile() int64 }); ok && s.largestFile() > files.MaxFileBytes && cfg.FilesTo == "" {
+			return nil, fmt.Errorf("command: the entity %s has a file field over %d bytes, which only a service with a store outside the database takes (ST-SUP-RC20-OC65)", e.entityName(), files.MaxFileBytes)
+		}
 	}
 	rt := &Runtime{cfg: cfg, slots: &slotSeal{entities: map[Declared]bool{}}}
 	if cfg.Ring != nil {

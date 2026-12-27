@@ -20,10 +20,11 @@ import (
 )
 
 // The limits of the store in the database of the service (ST-SUP-RC20-OC65): MaxFileBytes is the most bytes of one
-// file, SmallBytes the most of a file that is stored with its row in one step, and DefaultFileBytes and
+// file, MaxOutsideBytes the most of a service whose files go to a store outside the database, SmallBytes the most of a file that is stored with its row in one step, and DefaultFileBytes and
 // DefaultTenantBytes the limits of a declaration that states none.
 const (
 	MaxFileBytes       = 25 << 20
+	MaxOutsideBytes    = 100 << 20
 	SmallBytes         = 1 << 20
 	DefaultFileBytes   = 10 << 20
 	DefaultTenantBytes = 1 << 30

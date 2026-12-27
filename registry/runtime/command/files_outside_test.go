@@ -1,8 +1,10 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -226,4 +228,63 @@ func TestFilesOutside(t *testing.T) {
 			t.Errorf("an upload after the move gave %d %v", a.status, a.body)
 		}
 	})
+
+	t.Run("ST-SUP-RP31-LC04-T13 A worker reads the bytes of a file from the store that holds it, a store that is down is a failure that passes, and a command reads none", func(t *testing.T) {
+		o := newOutsides(t)
+		if a := o.put("p1", "extra", "image/png", large, nil); a.status != http.StatusCreated {
+			t.Fatalf("the upload gave %d %v", a.status, a.body)
+		}
+		w := o.worker("preview", "edit", nil, o.pictures)
+		var got bytes.Buffer
+		run := func(change func(h *Handle[testProbe], f files.File) error) error {
+			got.Reset()
+			return RunWorker(o.ctx, o.rt, w, tick, mustTenant(t, "t1"), nil, func(ctx context.Context, _ time.Time, h *Handle[testProbe]) error {
+				row, err := repo(t, h, o.pictures).Get(ctx, "p1")
+				if err != nil {
+					return err
+				}
+				return change(h, row.Value().Extra)
+			})
+		}
+		whole := func(h *Handle[testProbe], f files.File) error { return h.ReadFile(o.ctx, f, &got) }
+		for _, where := range []string{"database", "bucket"} {
+			if err := run(whole); err != nil || !bytes.Equal(got.Bytes(), large) {
+				t.Errorf("from the %s the worker read %d bytes, %v", where, got.Len(), err)
+			}
+			if where == "database" {
+				if why := o.move(); why != "" || o.count(allPieces) != 0 {
+					t.Fatalf("the move says %q", why)
+				}
+			}
+		}
+		full := errors.New("the disk is full")
+		if err := run(func(h *Handle[testProbe], f files.File) error {
+			return h.ReadFile(o.ctx, f, writer(func(p []byte) (int, error) { return 0, full }))
+		}); !errors.Is(err, full) {
+			t.Errorf("a writer that fails gives %v", err)
+		}
+		if err := run(func(h *Handle[testProbe], _ files.File) error { return h.ReadFile(o.ctx, files.File{}, &got) }); !errors.Is(err, ErrInternal) {
+			t.Errorf("no file gives %v", err)
+		}
+		if err := o.edit("", func(ctx context.Context, h *Handle[testProbe], r *Repository[picture], _ Loaded[order]) error {
+			row, err := r.Get(ctx, "p1")
+			if err != nil {
+				return err
+			}
+			return h.ReadFile(ctx, row.Value().Extra, &got)
+		}); !errors.Is(err, ErrInternal) || got.Len() != 0 {
+			t.Errorf("a command read %d bytes, %v", got.Len(), err)
+		}
+		o.bucket.With(func() { o.bucket.Status = http.StatusServiceUnavailable })
+		if err := run(whole); !unavailableNow(err) {
+			t.Errorf("a store that is down gives %v", err)
+		}
+		if n := o.store.Readers(); n != 0 {
+			t.Errorf("%d readers are open", n)
+		}
+	})
 }
+
+type writer func(p []byte) (int, error)
+
+func (w writer) Write(p []byte) (int, error) { return w(p) }

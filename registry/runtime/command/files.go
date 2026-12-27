@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 
@@ -120,11 +121,70 @@ func (h *Handle[P]) File(name string) (files.File, error) {
 	return f, nil
 }
 
+// ErrFileNotReady is the error of a read of a file whose scan did not end, or that the scan refused. A fill sees the
+// state of a file before it reads it.
+var ErrFileNotReady = errors.New("command: the file is not ready to be read")
+
+// ReadFile writes the bytes of the file f, of a row that the fill of a worker read, to to, piece by piece, from the
+// store that holds them now (ST-SUP-RP31-LC04, ST-SUP-RP31-LC06). It keeps one piece in memory, so a fill that needs
+// no whole file gives a writer that keeps none. The transaction of the run stays open while it reads, so only a worker
+// reads a file: a client gets it from the download route, which holds no transaction. A store that does not answer is a
+// failure that passes, and the run, or its message, is tried again.
+func (h *Handle[P]) ReadFile(ctx context.Context, f files.File, to io.Writer) error {
+	s := h.st
+	if err := s.enter(); err != nil {
+		return err
+	}
+	defer s.leave()
+	const step = "read a file"
+	switch {
+	case s.permission == "":
+		return s.breakWith(internalf("%s is no worker, and only a worker reads the bytes of a file", s.action))
+	case s.rt.files == nil || f.IsZero() || f.IsNew() || to == nil:
+		return s.breakWith(internalf("%s reads a file that no row holds", s.action))
+	case f.State() != files.Ready:
+		return ErrFileNotReady
+	}
+	in := func(ctx context.Context, read func(ctx context.Context, tx files.Tx) error) error {
+		return read(ctx, filesTx{rowsTx{s}})
+	}
+	var reader *files.Reader
+	err := in(ctx, func(ctx context.Context, tx files.Tx) (err error) {
+		reader, err = s.rt.files.Open(ctx, tx, s.tenant.ID(), f.ID())
+		return err
+	})
+	if err != nil {
+		return s.fileFailed(ctx, step, err)
+	}
+	defer reader.Close()
+	for n := range reader.Pieces() {
+		piece, err := reader.Read(ctx, in, n)
+		if err != nil {
+			return s.fileFailed(ctx, step, err)
+		}
+		if _, err := to.Write(piece); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fileFailed gives the error of a read of a file.
+func (s *state) fileFailed(ctx context.Context, step string, err error) error {
+	switch {
+	case errors.Is(err, files.ErrUnreachable), errors.Is(err, files.ErrOtherStore):
+		return s.breakWith(unavailablef("a file was not read: its store does not answer, or this release does not know it"))
+	case errors.Is(err, files.ErrNotFound), errors.Is(err, files.ErrLost), errors.Is(err, files.ErrOpen):
+		return s.breakWith(internalf("a file was not read: %v", err))
+	}
+	return s.fail(ctx, step, err)
+}
+
 // checkFileFields refuses a file field that lacks a part or gives no limits.
 func checkFileFields[T any](entity string, fields []FileField[T]) error {
 	for i, f := range fields {
-		if f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxFileBytes {
-			return fmt.Errorf("command: a file field of %s needs its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxFileBytes)
+		if f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxOutsideBytes {
+			return fmt.Errorf("command: a file field of %s needs its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxOutsideBytes)
 		}
 		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name }) {
 			return fmt.Errorf("command: %s has the file field %s two times", entity, f.Name)

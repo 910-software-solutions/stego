@@ -704,6 +704,16 @@ func (e *Entity[T]) sealedEntity() bool {
 	return e.spec.Sealed || (len(e.spec.Files) > 0 && !e.spec.ReadOnly)
 }
 
+// largestFile gives the most bytes of a file that the entity writes.
+func (e *Entity[T]) largestFile() (most int64) {
+	for _, f := range e.spec.Files {
+		if !e.spec.ReadOnly {
+			most = max(most, f.MaxBytes)
+		}
+	}
+	return most
+}
+
 // NewEntity checks the declaration of one entity and makes its repository declaration. It refuses a missing name,
 // statement or function, a statement that does not take the tenant as $1, a locked read without its lock clause,
 // and a negative LockAtMost.
