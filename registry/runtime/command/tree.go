@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +87,9 @@ type Tree struct {
 	// Above reads the row $2 and its ancestors, from the row upwards and at most $3 rows: the ID, the parent's ID or
 	// NULL, and whether the row is marked.
 	Above string
+	// AboveAll reads each row of the IDs $2 and each row above one of them once, in any order, with the columns of Above.
+	// A marked row ends its way.
+	AboveAll string
 	// Height reads one number, the most levels of rows below the row $2, or 0 for none; it looks at most $3 levels down.
 	Height string
 	// HasBelow reads one boolean, whether a row names $2 as its parent.
@@ -114,24 +118,24 @@ func checkTree[T any](spec EntitySpec[T]) (*Tree, error) {
 	if spec.ResourceType == "" || spec.Parent[i].ResourceType != spec.ResourceType {
 		return nil, fmt.Errorf("command: the tree of %s needs a resource type on the entity and on its reference to itself", spec.Name)
 	}
+	above := map[string]string{"Above": tree.Above, "AboveAll": tree.AboveAll}
 	below := map[string]string{"Height": tree.Height, "HasBelow": tree.HasBelow, "Mark": tree.Mark, "Below": tree.Below,
 		"SelectMarked": tree.SelectMarked}
 	if spec.ReadOnly {
 		for name, text := range below {
 			if text != "" {
-				return nil, fmt.Errorf("command: the tree of the read-only entity %s has the statement %s; it takes only Above", spec.Name, name)
+				return nil, fmt.Errorf("command: the tree of the read-only entity %s has the statement %s; it takes only Above and AboveAll", spec.Name, name)
 			}
 		}
 		below = nil
 	} else if tree.MaxDepth < MinTreeDepth || tree.MaxDepth > MaxTreeDepth {
 		return nil, fmt.Errorf("command: the MaxDepth of the tree of %s is not %d to %d", spec.Name, MinTreeDepth, MaxTreeDepth)
 	}
-	if !strings.Contains(tree.Above, "$1") {
-		return nil, fmt.Errorf("command: the statement Above of the tree of %s does not take the tenant as $1", spec.Name)
-	}
-	for name, text := range below {
-		if !strings.Contains(text, "$1") {
-			return nil, fmt.Errorf("command: the statement %s of the tree of %s does not take the tenant as $1", name, spec.Name)
+	for _, statements := range []map[string]string{above, below} {
+		for name, text := range statements {
+			if !strings.Contains(text, "$1") {
+				return nil, fmt.Errorf("command: the statement %s of the tree of %s does not take the tenant as $1", name, spec.Name)
+			}
 		}
 	}
 	return &tree, nil
@@ -262,6 +266,71 @@ func (r *Repository[T]) readTree(ctx context.Context, value T) error {
 		return fmt.Errorf("%w: %s", ErrNotFound, r.entity.spec.Name)
 	}
 	return nil
+}
+
+// liveRows leaves out of the rows of a list those below a marked root, and those whose rows above were deleted since the
+// list read them, as a read by ID finds none of them (ST-SUP-RP10-LC67). One statement walks up from all the rows
+// together. An entity that is no tree runs none.
+func (r *Repository[T]) liveRows(ctx context.Context, rows []scanned[T]) ([]scanned[T], error) {
+	if r.entity.spec.Tree == nil {
+		return rows, nil
+	}
+	starts := map[string]bool{}
+	for _, row := range rows {
+		if parent := r.entity.treeParent(row.value); parent != "" {
+			starts[parent] = true
+		}
+	}
+	if len(starts) == 0 {
+		return rows, nil
+	}
+	s := r.st
+	step := "read the paths of " + r.entity.spec.Name
+	found, err := s.query(ctx, r.entity.spec.Tree.AboveAll, s.tenant.ID(), slices.Sorted(maps.Keys(starts)))
+	if err != nil {
+		return nil, s.fail(ctx, step, err)
+	}
+	defer found.Close()
+	above, known := map[string]string{}, map[string]bool{}
+	for found.Next() {
+		var id string
+		var parent sql.NullString
+		var marked bool
+		if err := found.Scan(&id, &parent, &marked); err != nil {
+			return nil, s.fail(ctx, step, err)
+		}
+		above[id] = parent.String
+		if marked {
+			known[id] = true
+		}
+	}
+	if err := found.Err(); err != nil {
+		return nil, s.fail(ctx, step, err)
+	}
+	// known holds whether a row is hidden. It holds no while the walk goes on, so a circle of old data ends it.
+	hidden := func(id string) bool {
+		var way []string
+		answer := false
+		for id != "" {
+			if found, ok := known[id]; ok {
+				answer = found
+				break
+			}
+			parent, there := above[id]
+			if !there {
+				answer = true
+				break
+			}
+			known[id] = false
+			way = append(way, id)
+			id = parent
+		}
+		for _, id := range way {
+			known[id] = answer
+		}
+		return answer
+	}
+	return slices.DeleteFunc(rows, func(row scanned[T]) bool { return hidden(r.entity.treeParent(row.value)) }), nil
 }
 
 // checkTreeMove checks, under the lock of the tree and after the decisions, the move of the row id from the parent from

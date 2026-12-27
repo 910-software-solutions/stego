@@ -50,6 +50,12 @@ func treeStatements() Tree {
   UNION ALL
   SELECT n.id, n.parent_id, n.tree_removed_at, up.level + 1 FROM up JOIN tree_nodes n ON n.tenant_id = $1 AND n.id = up.parent_id WHERE up.level < $3
 ) SELECT id, parent_id, tree_removed_at IS NOT NULL FROM up ORDER BY level`,
+		AboveAll: `WITH RECURSIVE up AS (
+  SELECT id, parent_id, tree_removed_at FROM tree_nodes WHERE tenant_id = $1 AND id = ANY($2::text[])
+  UNION
+  SELECT u.id, u.parent_id, u.tree_removed_at FROM up CROSS JOIN LATERAL (SELECT n.id, n.parent_id, n.tree_removed_at FROM tree_nodes n
+    WHERE n.tenant_id = $1 AND n.id = up.parent_id OFFSET 0) u WHERE up.tree_removed_at IS NULL
+) SELECT id, parent_id, tree_removed_at IS NOT NULL FROM up`,
 		Height: `WITH RECURSIVE down AS (
   SELECT id, 1 AS level FROM tree_nodes WHERE tenant_id = $1 AND parent_id = $2
   UNION ALL
@@ -286,7 +292,7 @@ func (e *treeEnv) refused(t *testing.T, err, want error, httpStatus int, code, t
 // <resource> when decided recorded it.
 func (e *treeEnv) names() []string {
 	tree := treeStatements()
-	short := map[string]string{setLockTimeout: "", tree.Above: "above", tree.Height: "height", tree.HasBelow: "has-below", tree.Mark: "mark",
+	short := map[string]string{setLockTimeout: "", tree.Above: "above", tree.AboveAll: "above-all", tree.Height: "height", tree.HasBelow: "has-below", tree.Mark: "mark",
 		tree.Below: "below", tree.SelectMarked: "select-marked", treeLock: "lock-tree", treeLockShared: "lock-tree-shared",
 		e.nodes.spec.Select: "select", e.nodes.spec.SelectForUpdate: "select-for-update", e.nodes.spec.SelectForDelete: "select-for-delete",
 		e.nodes.spec.Insert: "insert", e.nodes.spec.Update: "update", e.nodes.spec.Delete: "delete", e.spaces.spec.Select: "select-space"}
@@ -789,10 +795,12 @@ func TestTree(t *testing.T) {
 			"a depth of 1":        func(s *EntitySpec[treeNode]) { s.Tree.MaxDepth = 1 },
 			"a depth of 41":       func(s *EntitySpec[treeNode]) { s.Tree.MaxDepth = 41 },
 			"no walk up":          func(s *EntitySpec[treeNode]) { s.Tree.Above = "" },
+			"no walk of a list":   func(s *EntitySpec[treeNode]) { s.Tree.AboveAll = "" },
 			"no mark":             func(s *EntitySpec[treeNode]) { s.Tree.Mark = "" },
 			"a tenant not given":  func(s *EntitySpec[treeNode]) { s.Tree.Below = "SELECT id FROM tree_nodes" },
 			"a read-only entity":  func(s *EntitySpec[treeNode]) { *s = readNodeSpec(); s.Tree.Mark = "UPDATE tree_nodes $1" },
 			"a read with no walk": func(s *EntitySpec[treeNode]) { *s = readNodeSpec(); s.Tree.Above = "" },
+			"a list with no walk": func(s *EntitySpec[treeNode]) { *s = readNodeSpec(); s.Tree.AboveAll = "" },
 		} {
 			tree := treeStatements()
 			s := treeNodeSpec(&tree)
@@ -835,6 +843,82 @@ func TestTree(t *testing.T) {
 		if err := e.doWith(cmd, get); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("the read gave %v, want not found", err)
 		}
+	})
+
+	t.Run("ST-SUP-RP10-LC66-T18 No list, no locked list and no list of an entity that a command only reads holds a row below a marked root, with one statement for each list, also with a circle in old data", func(t *testing.T) {
+		tree := treeStatements()
+		full := treeNodeSpec(&tree)
+		full.LockAtMost = 20
+		e := newTreeEnvOf(t, full)
+		e.seed("r", "f<r", "g<f", "h<f", "k1", "k2<k1", "k3<k2")
+		// c1 and c2 are a circle of old data, with c3 below.
+		e.exec(`INSERT INTO tree_nodes (tenant_id, id, space_id, parent_id, name) VALUES ('t1', 'c1', 's1', NULL, 'c1'), ('t1', 'c2', 's1', 'c1', 'c2'), ('t1', 'c3', 's1', 'c2', 'c3')`,
+			`UPDATE tree_nodes SET parent_id = 'c2' WHERE id = 'c1'`)
+		readNodes, err := NewEntity(readNodeSpec())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const rows = `SELECT id, space_id, parent_id, name, version, authz_token FROM tree_nodes WHERE tenant_id = $1 AND tree_removed_at IS NULL`
+		of := func(nodes *Entity[treeNode], lock string) *List[treeNode] {
+			l, err := NewList(nodes, ListSpec{Name: "all", Read: rows + ` ORDER BY id LIMIT $2`, Lock: lock})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+		all, seen := of(e.nodes, rows+` AND id = ANY($2::text[]) ORDER BY id FOR NO KEY UPDATE`), of(readNodes, "")
+		cmd := e.command("list-tree", func(s *CommandSpec[testProbe]) { s.Lists = []AnyList{all} }, e.spaces, e.nodes)
+		readCmd := e.command("read-list", func(s *CommandSpec[testProbe]) { s.Reads, s.Lists = []Declared{readNodes}, []AnyList{seen} }, e.spaces)
+		names := func(cmd *Command[testProbe], list func(ctx context.Context, h *Handle[testProbe]) ([]Loaded[treeNode], error)) string {
+			e.statements.reset()
+			var got []string
+			if err := e.doWith(cmd, func(ctx context.Context, h *Handle[testProbe]) error {
+				got = nil
+				rows, err := list(ctx, h)
+				for _, row := range rows {
+					got = append(got, row.ID())
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range e.names() {
+				if name == "above" || name == "above-all" {
+					got = append(got, name)
+				}
+			}
+			return strings.Join(got, " ")
+		}
+		lists := func() []string {
+			return []string{
+				names(cmd, func(ctx context.Context, h *Handle[testProbe]) ([]Loaded[treeNode], error) {
+					return repo(t, h, e.nodes).List(ctx, all, 50)
+				}),
+				names(cmd, func(ctx context.Context, h *Handle[testProbe]) ([]Loaded[treeNode], error) {
+					return repo(t, h, e.nodes).ListForUpdate(ctx, all, nil)
+				}),
+				names(readCmd, func(ctx context.Context, h *Handle[testProbe]) ([]Loaded[treeNode], error) {
+					r, err := ReadRepo(h, readNodes)
+					if err != nil {
+						return nil, err
+					}
+					return r.List(ctx, seen, 50)
+				})}
+		}
+		check := func(want string) {
+			t.Helper()
+			for i, got := range lists() {
+				if got != want {
+					t.Errorf("list %d holds %q, want %q", i, got, want)
+				}
+			}
+		}
+		check("c1 c2 c3 f g h k1 k2 k3 r above-all")
+		e.exec(`UPDATE tree_nodes SET tree_removed_at = now() WHERE id = 'r'`)
+		check("c1 c2 c3 k1 k2 k3 above-all")
+		// A mark below the top level hides what is below it alone.
+		e.exec(`UPDATE tree_nodes SET tree_removed_at = now() WHERE id = 'k2'`)
+		check("c1 c2 c3 k1 above-all")
 	})
 
 	t.Run("ST-SUP-RP10-LC66-T17 A handler that takes the lock of the tree first reads each row as the write before it left it", func(t *testing.T) {
@@ -1467,7 +1551,7 @@ func readNodeSpec() EntitySpec[treeNode] {
 	full := treeNodeSpec(&tree)
 	return EntitySpec[treeNode]{Name: "Node", ResourceType: "node", ReadPermission: "view", ListPermission: "view", ReadOnly: true,
 		Select: full.Select, Scan: full.Scan, Clone: full.Clone, ValidID: full.ValidID, Parent: full.Parent,
-		Tree: &Tree{Field: "parent_id", Above: tree.Above}}
+		Tree: &Tree{Field: "parent_id", Above: tree.Above, AboveAll: tree.AboveAll}}
 }
 
 // firstLines gives the statements by their first lines, with each run of set_config of the lock timeout as one line and

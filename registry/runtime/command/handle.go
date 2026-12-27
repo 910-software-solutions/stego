@@ -2353,6 +2353,9 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	if err != nil {
 		return nil, err
 	}
+	if rows, err = r.liveRows(ctx, rows); err != nil {
+		return nil, err
+	}
 	allowed, err := r.allowedRows(ctx, rows, false)
 	if err != nil {
 		return nil, err
@@ -2391,6 +2394,11 @@ func (r *Repository[T]) ListForUpdate(ctx context.Context, l *List[T], parent Re
 	if len(rows) > e.spec.LockAtMost {
 		return nil, s.breakWith(internalf("the locked list %s of %s matches more than its Lock at most %d rows",
 			l.spec.Name, e.spec.Name, e.spec.LockAtMost))
+	}
+	// The limit counts the rows below a marked root too: the rows after the limit are not read, so the runtime cannot
+	// tell how many of them are live.
+	if rows, err = r.liveRows(ctx, rows); err != nil {
+		return nil, err
 	}
 	allowed, err := r.allowedRows(ctx, rows, true)
 	if err != nil {
