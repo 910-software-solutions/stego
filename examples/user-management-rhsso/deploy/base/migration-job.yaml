@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/component: migration
     app.kubernetes.io/name: user-management
     app.kubernetes.io/part-of: user-management
-  name: user-management-migrate-f5f6f566a1
+  name: user-management-migrate-c5287b72c8
 spec:
   activeDeadlineSeconds: 7200
   backoffLimit: 2

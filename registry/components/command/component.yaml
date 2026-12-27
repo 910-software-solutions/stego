@@ -72,9 +72,12 @@
 # ST-SUP-RC32-OC31-T05; security review sec-104, I1). It refuses a command that writes or reads a child of an entity
 # with no declared read, or a child of a child (ST-SUP-RC32-OC31-T06; security review sec-105, L1, M1). Only the code
 # of a child entity changes.
+# Version 1.37.0 takes, in the list of a child entity whose parent the command only reads, the read-only value of that
+# parent (Loaded<Parent>View) in the With<Parent> function of the list; before, the list named the value that only a
+# write gives, so the service did not compile (ST-SUP-RC32-OC16-T03). Only the code of such a list changes.
 kind: component
 name: command
-version: 1.36.0
+version: 1.37.0
 stage: ga
 output_namespace: commands
 

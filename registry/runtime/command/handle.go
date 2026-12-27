@@ -2196,9 +2196,19 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		if lock == lockDelete {
 			statement = e.statements().forDelete
 		}
+		decided := value
 		value, meta, err = lockOne(ctx, s, e, statement, id, meta)
 		if err != nil {
 			return nil, err
+		}
+		// A child has no authorization token that tells of a change, and its decision is on the rows that it referred to
+		// before the lock. A row that another transaction moved in between has a parent that no one decided on, so
+		// the fill gets no row but a conflict (ST-SUP-RP10-LC05); a run again reads the row as it is now.
+		if r.isChild() && !slices.Equal(e.references(decided), e.references(value)) {
+			if s.conflict == nil {
+				s.conflict = &conflictError{text: "a row of " + e.spec.Name + " moved to another parent before its lock"}
+			}
+			return nil, s.conflict
 		}
 		// The lock holds, at a token that the command's permission allows: a check of this row may run (decision
 		// ST-SUP-Q209 (d); security review of PR #491, L2).

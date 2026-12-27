@@ -388,6 +388,16 @@ func TestContract(t *testing.T) {
 		}
 		// The contract with the parent row compiles.
 		newProject(t, ctx, map[string][]byte{"fills/reserve-and-charge/fill.go": serviceFill}).mustGo("vet", "-trimpath", "./out/commands/...")
+		// The parent of a command that only reads it is a row of its reader, so the function takes the loaded view.
+		viewed := child(func(s *types.ServiceDeclaration) {
+			s.Commands[0].Writes, s.Commands[0].Reads = []string{"Reservation", "Charge", "Hold"}, []string{"Order"}
+			s.Commands[0].RelationshipsWritten = nil
+		})
+		if want, got := `func ReserveAndChargeOfOrderWith(order LoadedOrderView) *command.List[Reservation] {`,
+			strings.Join(strings.Fields(string(generated(t, viewed)["commands/commands.go"])), " "); !strings.Contains(got, want) {
+			t.Errorf("the contract of a command that only reads the parent does not hold %s:\n%s", want, got)
+		}
+		newProject(t, viewed, map[string][]byte{"fills/reserve-and-charge/fill.go": serviceFill}).mustGo("vet", "-trimpath", "./out/commands/...")
 		// A key parameter of a reference is checked with the key check (security review of PR #416, L1).
 		key := strings.Join(strings.Fields(string(generated(t, child(func(s *types.ServiceDeclaration) {
 			s.Commands[0].Lists = append(s.Commands[0].Lists, types.WorkerList{Name: "holds", Entity: "Hold",

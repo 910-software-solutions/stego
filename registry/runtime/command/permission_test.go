@@ -705,6 +705,40 @@ func TestCommandPermissionOnRows(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP10-LC05-T27 A locked read of a child row that moves to another parent before the lock gives no row", func(t *testing.T) {
+		e, step, get := children(t)
+		for name, read := range map[string]func(ctx context.Context, r *Repository[reservation], parent Ref) (Loaded[reservation], error){
+			"update": func(ctx context.Context, r *Repository[reservation], parent Ref) (Loaded[reservation], error) {
+				return r.GetForUpdate(ctx, "r5", parent)
+			},
+			"delete": func(ctx context.Context, r *Repository[reservation], parent Ref) (Loaded[reservation], error) {
+				return r.GetForDelete(ctx, "r5", parent)
+			},
+		} {
+			e.exec(`UPDATE reservations SET order_id = 'o5', sku = 's' WHERE id = 'r5'`)
+			// The caller may cancel o5 and not o6. Another transaction moves r5 under o6 with a new value after the
+			// handle decided o5 and before it locks the row.
+			record, moved := e.rt.recorder, false
+			e.rt.recorder = func(query string, args []any) {
+				record(query, args)
+				if !moved && query == "SAVEPOINT stego_command_lock" {
+					moved = true
+					e.exec(`UPDATE reservations SET order_id = 'o6', sku = 'of-o6', version = version + 1 WHERE id = 'r5'`)
+				}
+			}
+			var got Loaded[reservation]
+			err := step("moved-"+name, func(ctx context.Context, h *Handle[testProbe]) error {
+				var err error
+				got, err = read(ctx, repo(t, h, e.underOrder), get(ctx, h, "o5"))
+				return err
+			})
+			e.rt.recorder = record
+			if !moved || got != nil || !errors.Is(err, ErrConflict) {
+				t.Errorf("the locked read for %s of a row that moved (%t) gave %v, %v; want no row and a conflict", name, moved, got, err)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP10-LC05-T10 An effect for a child row decides on its parent", func(t *testing.T) {
 		e, step, get := children(t)
 		stage := func(id string, parents ...string) func(ctx context.Context, h *Handle[testProbe]) error {

@@ -227,6 +227,11 @@ var partsClassifiedFor = map[string]string{
 	// the source of the package authn changes, with two new exported names. Parts and WorkerParts are those of
 	// v0.263.3.
 	"v0.264.0": "h1:VxYnmHOosjLrZp6nX8DnpYVs3GBHReZ4eBeWvyJWT1U=",
+	// v0.264.1 is v0.264.0 with a fix of the package command: a locked read of a row of a child entity that moved to
+	// another parent before the lock is a conflict, as a write of that row is, and gives no row of a parent that the
+	// command did not decide. Only the source of the package command changes, with no change of the exported API.
+	// Parts and WorkerParts are those of v0.264.0.
+	"v0.264.1": "h1:h9SCRH6a73+gi9WnyjlXT/UyeflfuYv2jz0AWOcvSyY=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

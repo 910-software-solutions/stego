@@ -95,6 +95,13 @@
 {"source_id":"ST-DECL-Q55","target_id":"ST-DECL-UC10-R04"}
 {"source_id":"ST-DECL-Q56","target_id":"ST-DECL-UC09-FL-S01"}
 {"source_id":"ST-DECL-Q56","target_id":"ST-DECL-UC09-R07"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-DECL-INV31"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-DECL-INV85"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-DECL-INV94"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-SUP-RC32-OC31"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-SUP-RP10-LC05"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-SUP-RP10-LC13"}
+{"source_id":"ST-DECL-Q57","target_id":"ST-SUP-RP10-LC17"}
 {"source_id":"ST-DIS-Q265","target_id":"ST-DIS-UC11-R04"}
 {"source_id":"ST-DIS-Q265","target_id":"ST-DIS-UC11-R06"}
 {"source_id":"ST-DIS-Q266","target_id":"ST-DIS-UC04-FL-S01"}
