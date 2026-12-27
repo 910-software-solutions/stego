@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/files"
@@ -27,6 +28,10 @@ const ReprDigestHeader = "Repr-Digest"
 
 // abandonTime bounds the removal of an upload that did not become a file.
 const abandonTime = 5 * time.Second
+
+// UploadReruns is how often the generated upload command runs again after a conflict, such as of two uploads to one row
+// in two pods.
+const UploadReruns = 5
 
 // fileRefusals are the refusals of an upload that is not complete.
 var (
@@ -62,6 +67,49 @@ type upload[T any] struct {
 	rt    *Runtime
 	spec  UploadSpec[T]
 	field FileField[T]
+}
+
+// turns gives the uploads to one row in this pod, also to two of its fields, their turn, one at a time, for their last
+// transaction. Each such transaction holds the row FOR SHARE from its decision on and then writes it, so two of them at
+// one time would stop each other until the database ends one. The uploads in two pods can still meet: UploadReruns is
+// for these.
+type turns struct {
+	mu   sync.Mutex
+	rows map[string]*turn
+}
+
+type turn struct {
+	free  chan struct{}
+	users int
+}
+
+// take waits for the turn of row and gives the function that ends it, or nil when ctx ends first.
+func (t *turns) take(ctx context.Context, row string) func() {
+	t.mu.Lock()
+	if t.rows == nil {
+		t.rows = map[string]*turn{}
+	}
+	one := t.rows[row]
+	if one == nil {
+		one = &turn{free: make(chan struct{}, 1)}
+		t.rows[row] = one
+	}
+	one.users++
+	t.mu.Unlock()
+	leave := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if one.users--; one.users == 0 {
+			delete(t.rows, row)
+		}
+	}
+	select {
+	case one.free <- struct{}{}:
+		return func() { <-one.free; leave() }
+	case <-ctx.Done():
+		leave()
+		return nil
+	}
 }
 
 // ServeUpload gives the handler of PUT <collection path>/{id}/<field> (ST-SUP-RC20-OC63). It proves the identity,
@@ -344,6 +392,11 @@ func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (R
 // show sets the file on its row in one command, which locks the row, decides the permission again, and writes the
 // audit record and the change event.
 func (u *upload[T]) show(ctx context.Context, r *http.Request, req Request, f files.File) (Result, error) {
+	done := u.rt.uploads.take(ctx, req.Tenant.ID()+"\x00"+u.field.EntityID+"\x00"+req.Resource)
+	if done == nil {
+		return Result{}, u.cut()
+	}
+	defer done()
 	return u.run(ctx, req, func(ctx context.Context, h *Handle[struct{}], repo *Repository[T]) (idempotency.Response, error) {
 		row, err := repo.GetForUpdate(ctx, req.Resource)
 		if err != nil {

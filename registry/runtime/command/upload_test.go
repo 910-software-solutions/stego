@@ -360,6 +360,32 @@ func TestUpload(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC63-T19 Uploads to the two file fields of one row at one time both make their file, and none is stopped by the other", func(t *testing.T) {
+		u := newUploads(t, func(c *Config) {
+			var err error
+			if c.Transfers, err = files.NewTransfers(28, 20, false); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var wg sync.WaitGroup
+		for i := 1; i < 10; i++ {
+			for _, field := range []string{"content", "extra"} {
+				wg.Go(func() {
+					if a := u.put(fmt.Sprintf("p%d", i), field, "image/png", pictureOf(50, field), nil); a.status != http.StatusCreated {
+						t.Errorf("the upload to %s of p%d gave %d, %v", field, i, a.status, a.code())
+					}
+				})
+			}
+		}
+		wg.Wait()
+		if stored := u.stored(); stored != [3]int{18, 18, 18 * 50} {
+			t.Errorf("the store holds %v", stored)
+		}
+		if n := len(u.rt.uploads.rows); n != 0 {
+			t.Errorf("%d rows have a turn after the uploads", n)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T08 A pod with no free place answers 503 with Retry-After, and a tenant with no space 413 with the used bytes and the limit", func(t *testing.T) {
 		u := newUploads(t, func(c *Config) {
 			var err error

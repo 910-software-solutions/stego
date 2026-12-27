@@ -157,6 +157,8 @@ type Runtime struct {
 	// files is the store of the file fields, or nil with no key ring.
 	files     *files.Store
 	transfers *files.Transfers
+	// uploads gives the uploads of one row their turn.
+	uploads turns
 	// slots is set only by New: a Runtime that New did not make, such as new(Runtime), gives a slot key that
 	// FromRequest refuses (ST-SUP-RP10-LC32).
 	slots           *slotSeal

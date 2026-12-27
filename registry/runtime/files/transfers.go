@@ -54,9 +54,8 @@ type sharers struct {
 }
 
 // NewTransfers gives all places for the transfers of a pod, at most each of them for one principal, of a service with
-// one tenant or with more. Zero is the
-// default number. It refuses a number over MaxTransfers, and one for which half of the memory limit of the process
-// cannot hold TransferMemory for each place, when the process has such a limit.
+// one tenant or with more. Zero is the default number. It refuses a number over MaxTransfers, and one for which half of
+// the memory limit of the process cannot hold TransferMemory for each place, when the process has such a limit.
 func NewTransfers(all, each int, oneTenant bool) (*Transfers, error) {
 	return newTransfers(all, each, memoryLimit(), oneTenant)
 }
