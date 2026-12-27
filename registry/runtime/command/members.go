@@ -845,7 +845,7 @@ func (m *members) join(ctx context.Context, req Request, secret string) (Result,
 		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation
 	}
 	digest := sha256.Sum256([]byte(secret))
-	target, err := tenant.Invited(ctx, m.rt.cfg.DB, m.Schema, digest, req.Principal)
+	target, err := tenant.Invited(ctx, m.rt.cfg.DB, tenant.GivenSecret{Schema: m.Schema, Digest: digest}, req.Principal)
 	switch {
 	case errors.Is(err, tenant.ErrNoInvitation):
 		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation

@@ -367,8 +367,8 @@ func TestTenantIdentity(t *testing.T) {
 			}
 		}
 		sort.Strings(builders)
-		if strings.Join(builders, ",") != "FromContext,New,OfRequest,OpenTenant,ScanRows" {
-			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, New, OfRequest, OpenTenant and ScanRows", builders)
+		if strings.Join(builders, ",") != "FromContext,Invited,New,OfRequest,OpenTenant,ScanRows" {
+			t.Fatalf("the exported functions that return a Tenant are %v, want FromContext, Invited, New, OfRequest, OpenTenant and ScanRows", builders)
 		}
 		param := func(name string, i int) types.Type {
 			return scope.Lookup(name).Type().(*types.Signature).Params().At(i).Type()
@@ -492,7 +492,22 @@ func TestTenantIdentity(t *testing.T) {
 				_, err := OpenTenant(ctx, db, Opening{Schema: "public"}, zero, given(person{}), nil)
 				return err
 			},
-			"Retire": func() error { return Retire(ctx, db, "public", zero, nil) },
+			"Retire":        func() error { return Retire(ctx, db, "public", zero, nil) },
+			"ChangeMembers": func() error { return ChangeMembers(ctx, db, "public", zero, time.Second, nil) },
+			"RolesOf":       func() error { _, err := RolesOf(ctx, db, "public", zero, "user:a"); return err },
+			"SetRoles":      func() error { return SetRoles(ctx, db, "public", zero, "user:a", []string{"editor"}) },
+			"MembersOf":     func() error { _, _, err := MembersOf(ctx, db, "public", zero, "", 1); return err },
+			"Invite": func() error {
+				_, err := Invite(ctx, db, "public", zero, NewInvitation{ID: "x", Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
+				return err
+			},
+			"OpenInvitations": func() error { _, err := OpenInvitations(ctx, db, "public", zero); return err },
+			"InvitationState": func() error { _, _, err := InvitationState(ctx, db, "public", zero, "x"); return err },
+			"Withdraw":        func() error { _, err := Withdraw(ctx, db, "public", zero, "x"); return err },
+			"Accept": func() error {
+				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, personOf("user:a"), []string{"editor"}, 1)
+				return err
+			},
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {
@@ -690,8 +705,8 @@ func TestTenantSources(t *testing.T) {
 			}
 			switch name {
 			case "ScanRows", "New", "FromContext":
-			// The tenant of a Source, and the one of an opening row that the row reader read.
-			case "OfRequest", "OpenTenant":
+			// The tenant of a Source, and the ones of an opening row and of an invitation that the row reader read.
+			case "OfRequest", "OpenTenant", "Invited":
 			default:
 				t.Errorf("the exported function %s gives a Tenant", name)
 			}

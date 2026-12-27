@@ -62,7 +62,7 @@ func (e *pgEnv) invite(t *testing.T, id, inviter, secret string, roles ...string
 // accept gives what the acceptance of secret by who does, with the roles editor and manager declared.
 func (e *pgEnv) accept(t *testing.T, who, secret string, maxMembers int) (accepted Acceptance, err error) {
 	digest := sha256.Sum256([]byte(secret))
-	target, err := Invited(context.Background(), e.runtimeDB, "public", digest, personOf(who))
+	target, err := Invited(context.Background(), e.runtimeDB, GivenSecret{Schema: "public", Digest: digest}, personOf(who))
 	if err != nil {
 		return Acceptance{}, err
 	}
