@@ -212,7 +212,7 @@ func (f *reconcileFixture) tenantRoutes(spec TenantSpec) func(path, key, body st
 		"POST /stego/tenants/{tenantId}/retire": tenant.RetireAction} {
 		spec := spec
 		spec.ResourceType, spec.Schema, spec.SubjectType = f.base.ResourceType, f.base.Schema, f.base.SubjectType
-		spec.AdminRelation, spec.TrustedIssuers, spec.Members = f.base.AdminRelation, f.base.TrustedIssuers, f.base.Members
+		spec.AdminRelation, spec.TrustedIssuers, spec.Members, spec.Accounts = f.base.AdminRelation, f.base.TrustedIssuers, f.base.Members, f.base.Accounts
 		spec.Action, spec.Permission = action, string(action)
 		h, err := ServeTenant(f.rt, spec)
 		if err != nil {

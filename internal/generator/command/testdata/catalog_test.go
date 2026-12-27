@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -247,7 +248,7 @@ func (e *env) start() {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "ORD", Keys: keys})
+	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "ORD", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	mux := http.NewServeMux()
 	must(t, handlers.Register(mux, e.rt, handlers.BoundFills(), handlers.Options{}))
@@ -365,7 +366,7 @@ func (e *env) as(subject, tenantID string) caller {
 	// Each token is one of its own, also two of one person for two tenants in one second.
 	claims["jti"] = uuid.NewString()
 	c := caller{token: authntest.Mint(t, authntest.Header("k1"), claims, e.key)}
-	id, err := e.verifier.Verify(e.ctx, c.token)
+	id, err := accounttest.Verified(t, e.verifier, c.token)
 	must(t, err)
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	e.tenants.Store(c.token, tenantID)

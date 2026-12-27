@@ -615,7 +615,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	// The operators and the openers that the deployment names, on the schema that SpiceDB serves now. With no list the
 	// job has no such step (ST-SUP-RP14-LC15).
 	if s.Grants != nil && len(s.Grants.lists) > 0 {
-		if err := step(StepProvisioningGrants, func() error { return s.Grants.apply(ctx, spice) }); err != nil {
+		if err := step(StepProvisioningGrants, func() error { return s.Grants.apply(ctx, spice, conn, m.OwnerRole, tenants) }); err != nil {
 			return err
 		}
 	}

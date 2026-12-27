@@ -35,6 +35,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -282,8 +283,12 @@ func (s *service) join(bearer string) {
 	must(s.t, err)
 	var claims struct{ Iss, Sub string }
 	must(s.t, json.Unmarshal(text, &claims))
-	encode := func(v string) string { return base64.RawURLEncoding.EncodeToString([]byte(v)) }
-	_, err = s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+encode(claims.Iss)+"|"+encode(claims.Sub), org)
+	for _, statement := range []string{`INSERT INTO stego_accounts (account_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+		`INSERT INTO stego_members (person, tenant_id) VALUES ('user:' || $1, '` + org + `') ON CONFLICT DO NOTHING`} {
+		_, err = s.admin.Exec(statement, accounttest.ID(claims.Iss, claims.Sub))
+		must(s.t, err)
+	}
+	_, err = s.admin.Exec(`INSERT INTO stego_sign_ins (issuer, subject, account_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, claims.Iss, claims.Sub, accounttest.ID(claims.Iss, claims.Sub))
 	must(s.t, err)
 }
 

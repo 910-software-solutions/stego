@@ -46,6 +46,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -339,11 +340,12 @@ func (s *service) as(subject, tenantID string) caller {
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "CHECK", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(s.ctx, token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	c := caller{token: token}
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)

@@ -67,6 +67,9 @@ func TestTenantDocument(t *testing.T) {
 		if item == nil || item.Get == nil || item.Post == nil || item.Post.OperationID != "openMyTenant" {
 			t.Fatalf("with self-service the document gives %+v, want the list and the opening", item)
 		}
+		if account := item.Get.Responses.Value("200").Value.Content.Get("application/json").Schema.Value.Properties["account"]; account == nil || !account.Value.Nullable {
+			t.Errorf("the list describes the account of the caller as %+v, want a member that can be null", account)
+		}
 		for _, op := range item.Operations() {
 			for _, p := range op.Parameters {
 				if p.Value.Name == "Stego-Tenant" {

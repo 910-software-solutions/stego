@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -24,8 +24,23 @@ import (
 const memberIssuer = "https://issuer.example"
 
 func memberSubject(sub string) string {
-	encode := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
-	return "user:" + encode(memberIssuer) + "|" + encode(sub)
+	return "user:" + accounttest.ID(memberIssuer, sub)
+}
+
+// fixAccounts makes each account that the service on db makes from now on that of accounttest.
+func fixAccounts(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.Exec(accounttest.Fixed("public")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newAccount makes the account of the person sub of the test issuer.
+func newAccount(t *testing.T, db *sql.DB, sub string) {
+	t.Helper()
+	if _, err := db.Exec("SELECT public.stego_ensure_account($1, $2)", memberIssuer, sub); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func memberProvisioning() *Provisioning {
@@ -66,6 +81,7 @@ func newMemberService(t *testing.T) *memberService {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.db.Close() })
+	fixAccounts(t, s.db)
 	provision, retire := s.TenantRoutes()
 	p := memberProvisioning()
 	s.router.Handle(p.ProvisionRoute, provision)
@@ -93,6 +109,7 @@ func (s *memberService) member(t *testing.T, id string, subs ...string) {
 		t.Fatal(err)
 	}
 	for _, sub := range subs {
+		newAccount(t, s.db, sub)
 		if _, err := s.db.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", memberSubject(sub), id); err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +229,7 @@ func TestMemberGate(t *testing.T) {
 			}
 		}
 		for _, ids := range [][]string{nil, {"t2"}, {"a", "b"}} {
-			if w := s.get(t, "ann", "GET /api/v1/stego/my-tenants", ids...); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"items":[{"tenant_id":"t1"}]}` {
+			if w := s.get(t, "ann", "GET /api/v1/stego/my-tenants", ids...); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"account":"`+accounttest.ID(memberIssuer, "ann")+`","items":[{"tenant_id":"t1"}]}` {
 				t.Errorf("the own tenants with the header %v are %d %s, want t1", ids, w.Code, w.Body)
 			}
 		}
@@ -230,6 +247,8 @@ func TestMemberGate(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC27-OC11-T13 A list of members that cannot be read refuses each request, over HTTP and over gRPC", func(t *testing.T) {
+		newAccount(t, s.db, "carl")
+		newAccount(t, s.db, "dan")
 		if _, err := s.db.Exec("ALTER FUNCTION stego_tenants_of(text) RENAME TO moved"); err != nil {
 			t.Fatal(err)
 		}

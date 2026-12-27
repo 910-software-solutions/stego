@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	_ "embed"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -255,7 +255,7 @@ func (e *env) start() {
 	e.key = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(e.key.JWK()))
 	must(t, err)
-	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "ORD", Keys: keys})
+	e.verifier, err = authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "ORD", Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	mux := http.NewServeMux()
 	fills := handlers.BoundFills()
@@ -404,7 +404,7 @@ func (e *env) as(subject, tenantID string, expires time.Time) caller {
 	if expires.Before(time.Now()) {
 		return c
 	}
-	id, err := e.verifier.Verify(e.ctx, token)
+	id, err := accounttest.Verified(t, e.verifier, token)
 	must(t, err)
 	c.identity = id
 	c.tenant = tenanttest.Tenant(t, tenantID)
@@ -958,8 +958,8 @@ func TestCommand(t *testing.T) {
 		if seenTenant != "tA" {
 			t.Errorf("the fill got the tenant %q, want tA", seenTenant)
 		}
-		// The SpiceDB subject of u1 is built from the issuer of its token and u1 (ST-SUP-RP06-LC07).
-		u1 := base64.RawURLEncoding.EncodeToString([]byte(issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte("u1"))
+		// The SpiceDB subject of u1 is the account of the sign-in u1 of the issuer (ST-SUP-RP06-LC07).
+		u1 := accounttest.ID(issuer, "u1")
 		if seenSubject != (authz.Subject{Type: "user", ID: u1}) {
 			t.Errorf("the fill got the subject %+v, want user:%s (u1 of the issuer)", seenSubject, u1)
 		}

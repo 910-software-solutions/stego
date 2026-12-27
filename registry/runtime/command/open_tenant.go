@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -96,6 +97,9 @@ func ServeOpenTenant(rt *Runtime, spec OpenSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
+		// The spec of this request names its caller, whose account the opening makes when the sign-in has none.
+		spec := spec
+		spec.caller, _ = authn.FromContext(r.Context())
 		req := Request{Principal: b.Principal, Key: key, Fingerprint: fingerprint, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent(),
 			Retention: spec.Retention}
 		result, made, err := openTenant(r.Context(), rt, spec, req)

@@ -279,9 +279,11 @@ func (f *fixture) write(operation v1.RelationshipUpdate_Operation, relation, sub
 	must(f.t, err)
 }
 
-// subject is the subject ID of the person sub.
-func (f *fixture) subject(sub string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(f.issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte(sub))
+// subject is the subject ID of the person sub: their account, which it makes when no act made it before.
+func (f *fixture) subject(sub string) (account string) {
+	f.t.Helper()
+	must(f.t, f.admin.QueryRow("SELECT stego_ensure_account($1, $2)", f.issuer, sub).Scan(&account))
+	return account
 }
 
 // tuples gives each tuple of the type service, as id#relation@subject.
@@ -317,7 +319,8 @@ func (f *fixture) eventually(what string, ok func() bool) {
 // listed counts the active tenants of the person sub.
 func (f *fixture) listed(sub string) (n int) {
 	f.t.Helper()
-	must(f.t, f.admin.QueryRow("SELECT count(*) FROM stego_members m JOIN stego_tenants t USING (tenant_id) WHERE m.person = $1 AND t.retired_at IS NULL", "user:"+f.subject(sub)).Scan(&n))
+	must(f.t, f.admin.QueryRow(`SELECT count(*) FROM stego_members m JOIN stego_tenants t USING (tenant_id)
+ JOIN stego_sign_ins s ON m.person = 'user:' || s.account_id WHERE s.issuer = $1 AND s.subject = $2 AND t.retired_at IS NULL`, f.issuer, sub).Scan(&n))
 	return n
 }
 

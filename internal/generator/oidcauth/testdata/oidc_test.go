@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -91,6 +92,7 @@ type service struct {
 	rsa, ec  *authntest.Key
 	es       *authntest.ECKey
 	spice    *grpc.ClientConn
+	admin    *sql.DB
 	base     string
 	env      []string
 	binary   string
@@ -132,6 +134,7 @@ func start(t *testing.T) *service {
 	admin, err := sql.Open("pgx", server.String())
 	must(t, err)
 	t.Cleanup(func() { admin.Close() })
+	s.admin = admin
 	execAll(t, admin, tenancy.Roles)
 	for _, role := range []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole, stegoruntime.RelayRole, stegoruntime.OwnerRole} {
 		execAll(t, admin, "ALTER ROLE "+quote(role)+" LOGIN PASSWORD '"+password+"'")
@@ -338,7 +341,7 @@ func (s *service) identity(own, otherSubject string) {
 	}
 }
 
-// subject is the SpiceDB subject of the verified identity of the token, as the authorization runtime maps it: the
+// subject is the SpiceDB subject, with an account of the check in the database, of the verified identity of the token, as the authorization runtime maps it: the
 // identity that a verifier of the same issuer and the provider's keys gives.
 func (s *service) subject(token string) string {
 	t := s.t
@@ -347,11 +350,12 @@ func (s *service) subject(token string) string {
 	must(t, err)
 	// The opt-in to an ID token changes no access token, so it maps the ID tokens of ST-SUP-RC37-OC02-T04 too.
 	verifier, err := authn.New(authn.Settings{Issuer: s.issuer, Audience: audience, ProblemCode: "CHECK",
-		Algorithms: []string{authn.AlgorithmRS256, authn.AlgorithmES256}, AcceptIDToken: true, Keys: keys})
+		Algorithms: []string{authn.AlgorithmRS256, authn.AlgorithmES256}, AcceptIDToken: true, Keys: keys, Accounts: accounttest.Source(t)})
 	must(t, err)
 	defer verifier.Stop()
-	id, err := verifier.Verify(context.Background(), token)
+	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
+	accounttest.Give(t, s.admin, "public", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	return principal.Subject().ID

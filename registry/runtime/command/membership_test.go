@@ -3,7 +3,6 @@ package command
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account"
 	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
@@ -36,7 +36,7 @@ const memberService = "members"
 
 // memberSubject is the subject of the person sub of the issuer of the tests.
 func memberSubject(sub string) string {
-	return "user:" + base64.RawURLEncoding.EncodeToString([]byte(memberIssuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte(sub))
+	return "user:" + accounttest.ID(memberIssuer, sub)
 }
 
 // landed is a stand-in for the provider: it holds the tuples of one relation of each resource. land delivers what the
@@ -138,6 +138,8 @@ type memberFixture struct {
 	logs     *logRecorder
 	handler  http.Handler
 	signing  *authntest.Key
+	accounts *account.Accounts
+	routes   http.Handler
 	specs    map[tenant.RequestAction]TenantSpec
 	// list is the handler of the tenant list, which a test can replace.
 	list http.Handler
@@ -156,6 +158,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 	}
 	e.exec(list)
 	e.exec(members)
+	accounts := e.accounts(t)
 	f := &memberFixture{env: e, logs: &logRecorder{}, provider: &landed{e: e, tuples: map[string]bool{}}, specs: map[tenant.RequestAction]TenantSpec{}}
 	f.rt = e.runtime(func(c *Config) {
 		c.Entities, c.Service, c.Logger = nil, memberService, sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(f.logs)))
@@ -172,7 +175,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 		mux.Handle(route, h)
 	}
 	base := TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
-		Members: f.members, Holders: f.provider}
+		Members: f.members, Accounts: accounts, Holders: f.provider}
 	for route, c := range map[string]struct {
 		action     tenant.RequestAction
 		permission string
@@ -207,7 +210,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
-	f.handler = verifier.Middleware(mux)
+	f.accounts, f.routes, f.handler = accounts, mux, verifier.Middleware(mux)
 	// Each person may open a tenant, and only op holds the permissions of the operator.
 	e.decision.setAllow(func(subject, action, resource string) bool {
 		return resource == "UNQUALIFIED service:"+memberService && (action == openPermission || subject == memberSubject("op"))
@@ -305,6 +308,15 @@ func subjectsOf(subs ...string) []string {
 	return persons
 }
 
+// mine is the list of the tenants ids that the person sub gets.
+func mine(sub string, ids ...string) string {
+	items := make([]string, len(ids))
+	for i, id := range ids {
+		items[i] = `{"tenant_id":"` + id + `"}`
+	}
+	return `{"account":"` + accounttest.ID(memberIssuer, sub) + `","items":[` + strings.Join(items, ",") + `]}`
+}
+
 func adminsBody(id string, subs ...string) string {
 	admins := make([]Admin, len(subs))
 	for i, sub := range subs {
@@ -332,10 +344,10 @@ func TestMembershipOpening(t *testing.T) {
 		if n := f.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'open-tenant' AND actor_id = $2`, id, memberSubject("ann")); n != 1 {
 			t.Errorf("%d audit rows of the opening, want 1", n)
 		}
-		f.want(t, http.StatusOK, `{"items":[{"tenant_id":"`+id+`"}]}`, "ann", "GET /stego/my-tenants", "", "")
-		f.want(t, http.StatusOK, `{"items":[]}`, "bob", "GET /stego/my-tenants", "", "")
+		f.want(t, http.StatusOK, mine("ann", id), "ann", "GET /stego/my-tenants", "", "")
+		f.want(t, http.StatusOK, mine("bob"), "bob", "GET /stego/my-tenants", "", "")
 		// A header that names the tenant of another person changes neither route.
-		f.want(t, http.StatusOK, `{"items":[]}`, "bob", "GET /stego/my-tenants", "", "", tenant.Header, id)
+		f.want(t, http.StatusOK, mine("bob"), "bob", "GET /stego/my-tenants", "", "", tenant.Header, id)
 		if other := f.opened(t, "bob", "k-1"); other == id {
 			t.Error("another person with the same key got the tenant of ann")
 		}
@@ -357,7 +369,7 @@ func TestMembershipOpening(t *testing.T) {
 		}
 		f.exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ('` + memberSubject("bob") + `', 'other')`)
 		for _, route := range []string{"GET /stego/my-tenants", "GET /stego/my-tenants?person=bob&tenant_id=other&limit=1"} {
-			if got := f.want(t, http.StatusOK, "", "ann", route, "", "", tenant.Header, "other"); got != `{"items":[{"tenant_id":"a"},{"tenant_id":"b"}]}` {
+			if got := f.want(t, http.StatusOK, "", "ann", route, "", "", tenant.Header, "other"); got != mine("ann", "a", "b") {
 				t.Errorf("%s gave %s, want a and b", route, got)
 			}
 		}
@@ -479,7 +491,7 @@ func TestMembershipProvisioning(t *testing.T) {
 		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), id); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("right after the Retire the member got %v", err)
 		}
-		f.want(t, http.StatusOK, `{"items":[]}`, "ann", "GET /stego/my-tenants", "", "")
+		f.want(t, http.StatusOK, mine("ann"), "ann", "GET /stego/my-tenants", "", "")
 	})
 	t.Run("ST-SUP-RC27-OC10-T03 A member of a tenant, and a caller who names one in a header, get nothing on a provisioning route from it, and each refused call leaves a log line with the principal", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
@@ -544,6 +556,7 @@ func TestMembershipProvisioning(t *testing.T) {
 		}
 		for name, spec := range map[string]TenantSpec{
 			"no list of members": change(func(s *TenantSpec) { s.Members = nil }),
+			"no accounts":        change(func(s *TenantSpec) { s.Accounts = nil }),
 			"no reader":          change(func(s *TenantSpec) { s.Holders = nil }),
 			"no admin relation":  change(func(s *TenantSpec) { s.AdminRelation = "" }),
 			"the action open":    change(func(s *TenantSpec) { s.Action = tenant.OpenAction }),
@@ -580,7 +593,7 @@ func (f *memberFixture) principal(t *testing.T, sub string) authz.Principal {
 		t.Fatal(err)
 	}
 	t.Cleanup(v.Stop)
-	identity, err := v.Verify(f.ctx, authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "orders", sub, time.Now()), f.signing))
+	identity, err := accounttest.Verified(t, v, authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "orders", sub, time.Now()), f.signing))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,5 +760,102 @@ func TestSetAdmins(t *testing.T) {
 			t.Error("a change whose read failed wrote the members")
 		}
 		f.lines(t, [4]string{SetAdminsCommand, string(audit.OutcomeFailed), ErrorCodeInternal, memberSubject("op")})
+	})
+}
+
+// realAccounts makes the verifier of the fixture give each caller the account in the database, so a person whom no act
+// made an account for has none.
+func (f *memberFixture) realAccounts(t *testing.T) {
+	t.Helper()
+	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys, Accounts: f.accounts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(verifier.Stop)
+	f.handler = verifier.Middleware(f.routes)
+}
+
+func TestAccountsOfTenants(t *testing.T) {
+	const nobody = `{"account":null,"items":[]}`
+	known := func(f *memberFixture, sub string) int {
+		return f.count(`SELECT count(*) FROM public.stego_sign_ins WHERE subject = $1`, sub)
+	}
+	t.Run("ST-SUP-RC27-OC19-T14 The opening of a tenant makes the account of a person who has none, and a refused one makes none", func(t *testing.T) {
+		f := newMemberFixture(t, 1, 100)
+		f.realAccounts(t)
+		f.want(t, http.StatusOK, nobody, "ann", "GET /stego/my-tenants", "", "")
+		if known(f, "ann") != 0 {
+			t.Fatal("a read of the list made an account")
+		}
+		id := f.opened(t, "ann", "k-1")
+		f.want(t, http.StatusOK, mine("ann", id), "ann", "GET /stego/my-tenants", "", "")
+		if !slices.Equal(f.memberOf(t, id), subjectsOf("ann")) || known(f, "ann") != 1 {
+			t.Fatalf("the members are %v, with %d sign-ins of ann", f.memberOf(t, id), known(f, "ann"))
+		}
+		// The same request again gives the tenant that it made, and no second account.
+		if again := f.opened(t, "ann", "k-1"); again != id || f.count(`SELECT count(*) FROM public.stego_accounts`) != 1 {
+			t.Fatalf("the request again gave %s, want %s", again, id)
+		}
+		// The decision refuses bob, and the limit of the hour refuses cid: neither gets an account.
+		f.decision.setAllow(func(string, string, string) bool { return false })
+		f.want(t, http.StatusNotFound, "", "bob", "POST /stego/my-tenants", "k-2", "")
+		if known(f, "bob") != 0 {
+			t.Error("a denied opening made an account")
+		}
+		full := newMemberFixture(t, 1, 1)
+		full.realAccounts(t)
+		full.opened(t, "ann", "k-1")
+		full.want(t, http.StatusServiceUnavailable, "", "cid", "POST /stego/my-tenants", "k-2", "")
+		if known(full, "cid") != 0 {
+			t.Error("an opening past the limit made an account")
+		}
+	})
+	t.Run("ST-SUP-RC27-OC19-T15 A person with no account gets 404 on each route of an operator, and changes nothing", func(t *testing.T) {
+		f := newMemberFixture(t, 1, 100)
+		f.realAccounts(t)
+		// Also when the decision allows everyone: a person with no account holds no grant of an operator.
+		f.decision.setAllow(func(string, string, string) bool { return true })
+		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('org-a')`)
+		for route, body := range map[string]string{"POST /stego/tenants": adminsBody("org-n", "ann"), "POST /stego/tenants/org-a/retire": "",
+			"POST /stego/tenants/org-a/admins": adminsBody("", "ann"), "GET /stego/tenants": ""} {
+			key := "k-" + NewID()
+			if strings.HasPrefix(route, "GET") {
+				key = ""
+			}
+			f.want(t, http.StatusNotFound, "", "ann", route, key, body)
+		}
+		if f.count(`SELECT count(*) FROM public.stego_accounts`) != 0 || f.count(`SELECT count(*) FROM public.stego_tenants WHERE retired_at IS NULL`) != 1 {
+			t.Error("a refused call made an account or changed the list")
+		}
+	})
+	t.Run("ST-SUP-RC27-OC21-T08 An operator names an administrator by a sign-in, which makes the account, or by an account", func(t *testing.T) {
+		f := newMemberFixture(t, 1, 100)
+		if _, err := f.admin.Exec(`SELECT public.stego_ensure_account($1, 'op')`, memberIssuer); err != nil {
+			t.Fatal(err)
+		}
+		f.realAccounts(t)
+		f.want(t, http.StatusCreated, "org-a", "op", "POST /stego/tenants", "k-1", adminsBody("org-a", "ann"))
+		f.want(t, http.StatusOK, mine("ann", "org-a"), "ann", "GET /stego/my-tenants", "", "")
+		f.provider.land(t)
+		const route = "POST /stego/tenants/org-a/admins"
+		// ann by the account and bob by a sign-in.
+		f.want(t, http.StatusOK, "", "op", route, "k-2", `{"admins":[{"account":"`+accounttest.ID(memberIssuer, "ann")+`"},{"subject":"bob"}]}`)
+		f.provider.land(t)
+		if got := f.admins(t, "org-a"); !slices.Equal(got, subjectsOf("ann", "bob")) {
+			t.Fatalf("the administrators are %v, want ann and bob", got)
+		}
+		for name, admins := range map[string]string{
+			"one person by both names": `{"subject":"ann"},{"account":"` + accounttest.ID(memberIssuer, "ann") + `"}`,
+			"an account of nobody":     `{"subject":"zoe"},{"account":"` + accounttest.ID(memberIssuer, "nobody") + `"}`,
+		} {
+			f.want(t, http.StatusBadRequest, AdminsField, "op", route, "k-"+NewID(), `{"admins":[`+admins+`]}`)
+			if known(f, "zoe") != 0 || !slices.Equal(f.admins(t, "org-a"), subjectsOf("ann", "bob")) {
+				t.Errorf("%s: the refused list made an account or changed the administrators", name)
+			}
+		}
 	})
 }

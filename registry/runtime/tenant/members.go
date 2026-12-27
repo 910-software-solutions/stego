@@ -277,21 +277,26 @@ type Opening struct {
 	LockTimeout time.Duration
 }
 
-// OpenTenant makes the new tenant t for principal in the tenant list, and runs hooks in order, all in one transaction
+// errPersonOfOpening is the refusal of an opening with no person.
+var errPersonOfOpening = errors.New("tenant: the opening of a tenant needs the principal of a person")
+
+// OpenTenant makes the new tenant t for the principal that person gives in the tenant list, and runs hooks in order, all in one transaction
 // with t set, and commits only when every hook succeeds (ST-SUP-RP04-LC13). The caller builds t from the Decision of the
 // opening, with a random ID that no request gave. When the person has opened a tenant with the key of the opening,
 // OpenTenant changes nothing, runs no hook and gives that tenant, or ErrRetired when it is retired since, so one key
 // never makes two tenants. It gives ErrTenantLimit, ErrMemberLimit or *OpenBusy, and changes nothing, for an opening over
 // a limit. Two openings of one person, and two that count the window, come one after the other, so no limit is passed
 // when they run at one time; a wait that ends at LockTimeout is an error with the SQLSTATE 55P03.
-func OpenTenant(ctx context.Context, db *sql.DB, opening Opening, t Tenant, principal seal.Principal, hooks []Hook) (Tenant, error) {
+//
+// person gives the principal in the transaction of the opening, before the lock of the person, so an account that it makes
+// there is not left by an opening that is refused (ST-SUP-RP33-LC02).
+func OpenTenant(ctx context.Context, db *sql.DB, opening Opening, t Tenant, person func(ctx context.Context, q Querier) (seal.Principal, error), hooks []Hook) (Tenant, error) {
 	if t.IsZero() {
 		return Tenant{}, ErrZero
 	}
-	person, ok := seal.SubjectOf(principal)
 	switch {
-	case !ok:
-		return Tenant{}, errors.New("tenant: the opening of a tenant needs the principal of a person")
+	case person == nil:
+		return Tenant{}, errPersonOfOpening
 	case opening.PerPerson < 1 || opening.PerPerson > MaxTenantsPerPerson || opening.PerWindow < 1:
 		return Tenant{}, errors.New("tenant: the opening of a tenant needs its two limits")
 	case opening.LockTimeout < time.Millisecond:
@@ -314,11 +319,19 @@ func OpenTenant(ctx context.Context, db *sql.DB, opening Opening, t Tenant, prin
 	if err := setLockTimeout(ctx, tx, opening.LockTimeout); err != nil {
 		return fail(err)
 	}
+	principal, err := person(ctx, querier{tx: tx})
+	if err != nil {
+		return fail(err)
+	}
+	subject, ok := seal.SubjectOf(principal)
+	if !ok {
+		return fail(errPersonOfOpening)
+	}
 	var outcome string
 	var opened column
 	var wait float64
 	if err := tx.QueryRowContext(ctx, "SELECT o_outcome, o_tenant, o_wait FROM "+quotedSchema+".stego_open_tenant($1, $2, $3, $4, $5)",
-		t.id, person, opening.Key[:], opening.PerPerson, opening.PerWindow).Scan(&outcome, &opened, &wait); err != nil {
+		t.id, subject, opening.Key[:], opening.PerPerson, opening.PerWindow).Scan(&outcome, &opened, &wait); err != nil {
 		return fail(fmt.Errorf("tenant: open the tenant %s: %w", t.id, err))
 	}
 	switch outcome {

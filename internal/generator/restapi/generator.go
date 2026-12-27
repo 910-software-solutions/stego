@@ -1824,7 +1824,9 @@ func ownTenantOperations(opens bool) map[string]openAPIOperation {
 		Tags:        []string{"tenants"},
 		Responses: map[string]openAPIResponse{
 			"200": {Description: "The active tenants of the caller, at most 100, each one a value of the header " + tenantHeader,
-				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"items"}, Properties: map[string]openAPISchema{"items": {Type: "array", Items: &one}}})},
+				Content: jsonContent(openAPISchema{Type: "object", Required: []string{"account", "items"}, Properties: map[string]openAPISchema{
+					"account": {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
+					"items":   {Type: "array", Items: &one}}})},
 			"401": {Description: "Unauthorized"},
 			"500": {Description: "Internal error"},
 		},

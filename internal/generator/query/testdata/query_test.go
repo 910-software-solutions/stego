@@ -45,6 +45,7 @@ import (
 	"example.com/shop/out/queries"
 	"example.com/shop/out/queries/serve"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
@@ -247,7 +248,7 @@ func resourceID(tenantID, key string) string {
 
 // subject is the SpiceDB subject ID that the authorization runtime maps the user ID of a token of issuer to.
 func subject(user string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(issuer)) + "|" + base64.RawURLEncoding.EncodeToString([]byte(user))
+	return accounttest.ID(issuer, user)
 }
 
 // start makes the database, the schema in SpiceDB, the rows and the relationships, and serves the handlers.
@@ -425,7 +426,7 @@ func start(t *testing.T) *shop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SHOP", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SHOP", Keys: keys, Accounts: accounttest.Source(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +507,7 @@ func (s *shop) token(t *testing.T, user, tenantID string, life time.Duration) st
 // token of the request for, when the verifier takes the token, and with no identity, which each handler verifies itself.
 func (s *shop) admit(t *testing.T, verifier *authn.Verifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		identity, err := verifier.Verify(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		identity, err := accounttest.Verified(t, verifier, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		id, ok := s.tenants.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		if err == nil && ok {
 			person, err := authz.Person("user", identity)

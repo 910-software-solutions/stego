@@ -489,7 +489,7 @@ func TestTenantIdentity(t *testing.T) {
 			"SetAdmins":    func() error { _, err := SetAdmins(ctx, db, "public", zero, []string{"user:a"}); return err },
 			"EndMembers":   func() error { return EndMembers(ctx, db, "public", zero) },
 			"OpenTenant": func() error {
-				_, err := OpenTenant(ctx, db, Opening{Schema: "public"}, zero, person{}, nil)
+				_, err := OpenTenant(ctx, db, Opening{Schema: "public"}, zero, given(person{}), nil)
 				return err
 			},
 			"Retire": func() error { return Retire(ctx, db, "public", zero, nil) },

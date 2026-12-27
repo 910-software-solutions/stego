@@ -302,7 +302,7 @@ func TestOpenBusy(t *testing.T) {
 			n++
 			undone := errors.New("the opening is undone")
 			_, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256([]byte{byte(n)}), limitsOf{1, perHour}, time.Second),
-				opening(t, fmt.Sprintf("new-%d", n)), personOf(fmt.Sprintf("user:p%d", n)), []Hook{func(context.Context, Querier, Tenant) error { return undone }})
+				opening(t, fmt.Sprintf("new-%d", n)), given(personOf(fmt.Sprintf("user:p%d", n))), []Hook{func(context.Context, Querier, Tenant) error { return undone }})
 			var full *OpenBusy
 			switch {
 			case errors.Is(err, undone):
