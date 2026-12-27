@@ -186,10 +186,10 @@ func New(authenticate Authenticate, register func(grpc.ServiceRegistrar) error, 
 			return nil, status.Error(codes.Unauthenticated, "authentication is required")
 		}
 		verified, err := authenticate(ctx, fields[1])
+		// A refusal of the rate limits keeps its status and its details, such as the time to wait: a client that got
+		// UNAUTHENTICATED would sign in again and again (ST-SUP-RC07-OC21).
 		switch status.Code(err) {
 		case codes.PermissionDenied, codes.Internal, codes.Unavailable, codes.ResourceExhausted:
-			// A refusal of the rate limits keeps its status and its details, such as the time to wait: a client that got
-			// UNAUTHENTICATED would sign in again and again (ST-SUP-RC07-OC21).
 			return nil, err
 		}
 		if err != nil || verified == nil {
