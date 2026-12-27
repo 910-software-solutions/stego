@@ -97,6 +97,11 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 		sort.Strings(methods)
 		for _, method := range methods {
 			op := item.GetOperation(method)
+			if op.Extensions["x-stego-old-address"] == true {
+				// The command at the present address does the same. An apply document can still hold the old kind,
+				// so the resource of the old address stays (applyResource).
+				continue
+			}
 			c, ok := operationCommand(p, method, op)
 			c.IdempotentWrites = (method == "POST" || method == "PATCH") && keyed(item, op)
 			if ok && len(commands) < maxCommands {

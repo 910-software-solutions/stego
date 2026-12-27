@@ -123,7 +123,31 @@ func checkDocument(data []byte) error {
 }
 
 // documentMarks are the extensions that an OpenAPI input may hold, each with a boolean value.
-var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true}
+var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-old-address": true}
+
+// WithoutOldAddresses takes the operations at the old addresses of a collection, and the schemas that only they use, out
+// of a document. A client that is made now uses the present address, which gives the same rows (ST-SUP-RC20-OC73).
+func WithoutOldAddresses(doc *openapi3.T) {
+	const mark = "x-stego-old-address"
+	for p, item := range doc.Paths.Map() {
+		for method, operation := range item.Operations() {
+			if operation.Extensions[mark] == true {
+				item.SetOperation(method, nil)
+			}
+		}
+		if len(item.Operations()) == 0 {
+			doc.Paths.Delete(p)
+		}
+	}
+	if doc.Components == nil {
+		return
+	}
+	for name, schema := range doc.Components.Schemas {
+		if schema != nil && schema.Value != nil && schema.Value.Extensions[mark] == true {
+			delete(doc.Components.Schemas, name)
+		}
+	}
+}
 
 func Load(ctx gen.Context) (*openapi3.T, error) {
 	inputs := ctx.Inputs
@@ -166,6 +190,7 @@ func Load(ctx gen.Context) (*openapi3.T, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot resolve captured OpenAPI contract: %w", err)
 	}
+	WithoutOldAddresses(doc)
 	if err := checkSchemaGraph(doc); err != nil {
 		return nil, err
 	}

@@ -49,7 +49,7 @@ func TestBaseIdentity(t *testing.T) {
 	}
 	t.Run("ST-GEN-INV44-T A new name with the id of the base is accepted, and the check names each name that is not its ID", func(t *testing.T) {
 		t.Parallel()
-		head := change(t, identityBase, "name: store", "name: market", "name: Client\n", "name: Buyer\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer",
+		head := change(t, identityBase, "name: store", "name: market", "name: Client\n", "name: Buyer\n    old_names: [{name: Client, last_version: 1}]\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer",
 			"{name: city,", "{name: town, id: city, old_names: [{name: city, last_version: 1}],",
 			"{name: surname, id: last_name,", "{name: family_name, id: last_name, old_names: [{name: surname, last_version: 1}],")
 		got := check(t, identityBase, head)
@@ -78,6 +78,7 @@ func TestBaseIdentity(t *testing.T) {
 		for _, c := range []struct{ name, head, says string }{
 			{"an old name taken away", one, "old_names: [{name: last_name, last_version: 1}] on the line of surname"},
 			{"a new name with no old name", change(t, base, "{name: city,", "{name: town, id: city,"), "old_names: [{name: city, last_version: 1}] on the line of town"},
+			{"an entity with a new name and no old name", change(t, base, "name: Client\n", "name: Buyer\n", "to: Client", "to: Buyer", "entity: Client", "entity: Buyer"), "old_names: [{name: Client, last_version: 1}] below the name Buyer"},
 			{"a second new name that drops the first", change(t, base, "name: surname,", "name: family_name,"), "old_names: [{name: surname, last_version: 1}, {name: last_name, last_version: 1}] on the line of family_name"},
 		} {
 			got := check(t, base, c.head)

@@ -456,12 +456,15 @@ func keyRefusals(base string) string {
 // parts name, transitively, and every security scheme. The load of the full document at each start took seconds on
 // one CPU for a large service, nearly all of it in the decoding of the responses and of the operations that the
 // middleware passes.
-func validationDocument(spec []byte) ([]byte, error) {
+func validationDocument(spec []byte, kinds ...[]string) ([]byte, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(spec, &doc); err != nil {
 		return nil, fmt.Errorf("reading openapi.json: %w", err)
 	}
 	paths, _ := doc["paths"].(map[string]any)
+	documented, _ := doc["components"].(map[string]any)
+	schemas, _ := documented["schemas"].(map[string]any)
+	takeOldKinds(paths, schemas, kinds)
 	stub := func() map[string]any {
 		return map[string]any{"default": map[string]any{"description": "not read by the validation middleware"}}
 	}
@@ -512,7 +515,6 @@ func validationDocument(spec []byte) ([]byte, error) {
 		}
 	}
 	visit(doc["paths"])
-	schemas, _ := components["schemas"].(map[string]any)
 	for _, schema := range schemas {
 		oneNameIsEnough(schema)
 	}
