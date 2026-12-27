@@ -618,9 +618,13 @@ second move.
 - Never do it for another provider. When a person or an administrator there
   can choose a `sub`, that person gets the ID, and the data, of somebody
   else.
-- Who can change these settings can act as any person of the service, unless
-  the declaration states the issuer. Give that right only to those who may
-  deploy the service.
+- Who can change these settings can act as any person of the service. Give
+  that right only to those who may deploy the service. To take the settings
+  out of reach, state the issuer and the audience in the declaration. With an
+  issuer and no audience there, the ConfigMap can still name the audience of
+  another client of the same provider. With `jwt-auth`, state
+  `public_key_file` too: without it the ConfigMap names the keys, and who
+  names the keys can act as anybody.
 
 ### The move
 
@@ -628,8 +632,11 @@ second move.
    first pod records the issuer that the service has. To see it, run
    `SELECT issuer FROM stego_person_issuer` in the service database, in the
    schema of the table `stego_tenants`.
-2. Sign in one person at both addresses, and compare the `sub` of the two
-   tokens. Stop when they differ.
+2. Sign in one person at both addresses, and compare the claims of the two
+   tokens that the service reads: the subject claim, which is `sub` or the
+   `subject_claim` of the declaration, such as `oid`, the tenant claim and the
+   role claim. Stop when one differs: another subject is another person, and
+   another tenant claim puts the person in another tenant.
 3. Deploy the new issuer and the statement together:
 
    ```
@@ -708,7 +715,16 @@ stops at that pod, and the pods before go on. There are three answers:
   `STEGO_AUTHN_REPLACES` to the recorded issuer for one release. The first new
   pod records the new issuer. Remove the setting after the rollout. A pod with
   the old issuer then no longer starts. The grants and the rows of the people
-  before stay in the databases.
+  before stay in the databases. **First review the lists of the operators and
+  the openers:** an entry with no issuer then names the person with that `sub`
+  at the new provider, who can be somebody else.
+
+A pod records an issuer only when each other step of its start passed. So a
+new issuer that does not answer, or SpiceDB that is down, changes nothing, and
+the issuer before still starts. `jwt-auth` does not ask the provider for its
+issuer. When a first install with a wrong issuer started, nobody could sign
+in yet: set the right issuer, with `STEGO_AUTHN_REPLACES` set to the wrong
+one for one release.
 
 When the deployment
 [names the operators or the openers](#name-the-operators-of-a-service-in-its-deployment),
@@ -1618,9 +1634,13 @@ What to know:
   such grant. To remove the last operator, use `zed`: a list of operators has
   at least one person.
 - **The issuer.** A person gets the issuer of the service, from the
-  declaration or `STEGO_AUTHN_ISSUER`. An entry can also name one:
-  `{"subject": "dora", "issuer": "https://idp.example"}`. With no issuer from
-  any of the three, the job stops and names the setting.
+  declaration or `STEGO_AUTHN_ISSUER`. With neither, the job stops and names
+  the setting. An entry can also name the issuer of the service, its known-as
+  issuer or its former issuer:
+  `{"subject": "dora", "issuer": "https://idp.example"}`.
+  The job refuses each other one, because the service accepts no token of it.
+  Best leave the issuer out, so that an entry needs no change when the
+  provider moves.
 - **A move of the sign-in provider** needs no change of the list when you
   state the first issuer (see
   [Move the sign-in provider to a new address](#move-the-sign-in-provider-to-a-new-address)).
