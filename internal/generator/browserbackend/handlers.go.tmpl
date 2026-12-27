@@ -31,6 +31,12 @@ func(b *Backend)login(w http.ResponseWriter,r *http.Request){
  for key,value:=range map[string]string{"client_id":b.provider.options.ClientID,"redirect_uri":b.origin.String()+"/auth/callback","response_type":"code","scope":b.config.OAuthScope,"state":state,"nonce":nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
  target.RawQuery=values.Encode();setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target.String(),302)
 }
+// revokeEnded revokes the tokens of the sessions that a new sign-in ended, in 5 seconds for all. Their sessions are gone,
+// so a provider that is away does not stop the new sign-in; a token that stays ends at its own time.
+func(b *Backend)revokeEnded(ctx context.Context,ended []session){
+ if len(ended)==0{return};work,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
+ for _,value:=range ended{_ = b.provider.revoke(work,value)}
+}
 func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if len(values)!=1{failure(w,400);return};switch key{case "code","state","session_state","iss","error","error_description","error_uri":default:failure(w,400);return}}
  if query.Get("error")!=""||query.Get("code")==""||len(query.Get("code"))>4096||query.Get("state")==""||(query.Get("iss")!=""&&query.Get("iss")!=b.provider.options.Issuer){failure(w,400);return}
@@ -48,7 +54,8 @@ func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  published:=false;defer func(){if !published{_ = b.provider.revoke(r.Context(),session{Access:token.Access,Refresh:token.Refresh})}}()
  active,err:=b.provider.accept(r.Context(),token,value.Nonce,b.config.RolesClaim,nil);if err!=nil{failure(w,502);return}
  sessionID,err:=randomValue();if err!=nil{failure(w,503);return};active.CSRF,err=randomValue();if err!=nil{failure(w,503);return}
- if err:=b.store.activate(r.Context(),sessionID,active,value.Previous);err!=nil{failure(w,503);return};published=true{{if .LocalApplication}};b.sockets.end(value.Previous){{end}}
+ ended,err:=b.store.activate(r.Context(),sessionID,active,value.Previous);if err!=nil{failure(w,503);return};published=true{{if .LocalApplication}};b.sockets.end(value.Previous){{end}}
+ b.revokeEnded(r.Context(),ended)
  setCookie(w,SessionCookie,sessionID,int(active.Expires-time.Now().Unix()));{{if .LocalApplication}}b.completeApplicationLogin(w,value.ReturnTo){{else}}http.Redirect(w,r,value.ReturnTo,303){{end}}
 }
 func(b *Backend)active(ctx context.Context,id string)(session,error){

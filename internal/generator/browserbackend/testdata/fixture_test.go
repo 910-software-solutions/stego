@@ -180,6 +180,8 @@ type fakeOIDC struct {
 	// holdRevokes, when it is set, keeps each revocation until it is closed, and revokeGot tells that one came. A
 	// revocation that the backend breaks off does not count.
 	holdRevokes, revokeGot chan struct{}
+	// failRevokes makes each revocation fail.
+	failRevokes bool
 	// limited has refresh tokens that get 429, each after its time, as with a rate limit for one person.
 	limited map[string]time.Duration
 }
@@ -259,7 +261,12 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			f.mu.Lock()
 			f.revokes++
+			fail := f.failRevokes
 			f.mu.Unlock()
+			if fail {
+				w.WriteHeader(503)
+				return
+			}
 			w.WriteHeader(200)
 			return
 		}

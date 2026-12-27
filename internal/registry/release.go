@@ -951,7 +951,7 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		declare:  contrastService,
 	},
 	"browser-backend": {
-		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
+		settings: map[string][2]any{"logout_scope": {"console", "identity_provider"}, "sessions_per_person": {nil, 5}, "api_prefix": {"/api", "/backend/v2"}, "routes": {[]any{"/"}, []any{"/", "/tickets", "/tickets/settings"}}, "apis": {nil, nil}, "asset_bundle": {nil, nil}, "assets": {[]any{map[string]any{"source": "web/index.html", "path": "/index.html"}}, []any{map[string]any{"source": "dist/index.html", "path": "/index.html"}, map[string]any{"source": "dist/app.js", "path": "/assets/app.js"}}}, "roles_claim": {"roles", "realm_access.roles"}, "telemetry_service_name": {"orders-web", "tickets-web"}, "additional_scopes": {nil, []any{"profile"}}},
 		peers:    append([]string{"otel-tracing", "health-check"}, contrastDataPath...),
 		inputs: [2]map[string]string{
 			{"web/index.html": "<!doctype html><html><head><title>Orders</title></head><body></body></html>"},

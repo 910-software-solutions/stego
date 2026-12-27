@@ -53,6 +53,13 @@ type api struct{ Name, Prefix string }
 // requests and one waiting read, so its third request at one time gets 503 with Retry-After: 1.
 const MaxAPIs = 15
 
+// The sessions of one person that the session store keeps at one time, of 10,000 for all persons. Each one ends one hour
+// after its login, so 50 are more than a person with some browsers needs (ST-SUP-RC02-OC68).
+const (
+	defaultSessionsPerPerson = 50
+	maxSessionsPerPerson     = 500
+)
+
 var apiName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 type settings struct {
@@ -63,6 +70,7 @@ type settings struct {
 	APIs                                                          []api
 	Assets                                                        []asset
 	Bundle                                                        string `json:"-"`
+	SessionsPerPerson                                             int    `json:"-"`
 	ScriptHashes                                                  []string
 }
 
@@ -85,7 +93,7 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 		return s, fmt.Errorf("local application port must be 1024 through 65535")
 	}
 	for key := range values {
-		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "apis" {
+		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "sessions_per_person" && key != "apis" {
 			return s, fault(key, key, "unknown browser-backend setting %q", key)
 		}
 	}
@@ -131,6 +139,14 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 		s.LogoutScope, ok = value.(string)
 		if !ok || (s.LogoutScope != "console" && s.LogoutScope != "identity_provider") {
 			return s, fault("logout_scope", value, "browser logout_scope must be console or identity_provider")
+		}
+	}
+	s.SessionsPerPerson = defaultSessionsPerPerson
+	if value, present := values["sessions_per_person"]; present {
+		var ok bool
+		s.SessionsPerPerson, ok = value.(int)
+		if !ok || s.SessionsPerPerson < 1 || s.SessionsPerPerson > maxSessionsPerPerson {
+			return s, fault("sessions_per_person", value, "browser sessions_per_person must be a whole number of 1 through %d", maxSessionsPerPerson)
 		}
 	}
 	s.RolesClaim = "roles"
@@ -464,7 +480,8 @@ func (g *Generator) generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	data := struct {
 		Package, Client, Config, UnicodeValidation, Telemetry, Schema, SchemaSQL, Storage, Runtime string
 		LocalApplication, EmbeddedAssets                                                           bool
-	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), path.Dir(gen.TracingRuntimePackage), g.LocalApplicationPort != 0, len(s.Assets) != 0}
+		SessionsPerPerson                                                                          int
+	}{path.Base(ctx.OutputNamespace), root + "/client", string(configuration), gen.UnicodeEscapeValidation, gen.TracingRuntimePackage, root + "/schema", "", path.Join(ctx.ModuleName, ctx.OutDirName, ctx.PeerNamespaces["postgres-adapter"]), path.Dir(gen.TracingRuntimePackage), g.LocalApplicationPort != 0, len(s.Assets) != 0, s.SessionsPerPerson}
 	schemaSQL, err := sources.ReadFile("schema.sql.tmpl")
 	if err != nil {
 		return nil, nil, err
