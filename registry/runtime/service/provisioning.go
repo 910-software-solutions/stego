@@ -271,7 +271,9 @@ var gateUnavailableLog = authz.NewCauseLog(nil)
 // gated serves next only for a request whose verified tenant is an active tenant of the tenant list, after the
 // verifier and before any handler, decision or fill; the two provisioning routes of the main router are exempt,
 // because they are decided on the service-level resource and not on a tenant (ST-SUP-RC27-OC11), and a request that
-// the main router matches to no route gets the answer of the router (ST-SUP-RC27-OC14). It answers any other request with 403 and the code tenant.not_provisioned, also a verified token with no valid tenant claim, 503
+// the main router matches to no route gets the answer of the router (ST-SUP-RC27-OC14). It answers any other request with 403 and
+// the code tenant.not_provisioned, also a verified token with no valid tenant claim and a request that names another
+// tenant than its claim, 503
 // with Retry-After and the code unavailable when the database cannot serve the list now, or 500 when the list cannot
 // be read for another cause, with Cache-Control no-store.
 func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) http.Handler {
@@ -284,7 +286,7 @@ func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) ht
 			tp.notRouted(router, w, r)
 			return
 		}
-		switch err := tp.admit(r.Context()); {
+		switch err := tp.admitHTTP(r); {
 		case err == nil:
 			next.ServeHTTP(w, r)
 		case errors.Is(err, errNotProvisioned):
@@ -350,21 +352,19 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 
 // Authenticate verifies the credential of a gRPC call and, for a service that declares its provisioning, refuses a
 // call whose verified tenant is not an active tenant of the tenant list with PERMISSION_DENIED and the code
-// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). The transport answers any other error as
+// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). In each service a call that names another tenant than
+// the one of its claim, with the metadata key stego-tenant, gets the same answer. The transport answers any other error as
 // UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
 	if err != nil {
 		return nil, err
 	}
-	if svc.tenants == nil {
-		return verified, nil
-	}
-	switch err := svc.tenants.admit(verified); {
+	switch err := svc.admitRPC(verified); {
 	case err == nil:
 		return verified, nil
 	case errors.Is(err, errNotProvisioned):
-		return nil, status.Error(codes.PermissionDenied, tenant.ErrNotProvisionedCode)
+		return nil, notProvisionedRPC()
 	case tenant.Unavailable(err):
 		command.LogUnavailable(ctx, gateUnavailableLog, TenantGateAction, "grpc", err)
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)

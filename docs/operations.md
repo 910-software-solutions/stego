@@ -737,6 +737,12 @@ code `tenant.not_provisioned`. See
 Choose the claim before you provision the first tenant: when you change it
 later, the rows stay with the old tenants.
 
+The claim alone selects the tenant. A client need not name it, but it can,
+with the header `Stego-Tenant` or the gRPC metadata key `stego-tenant`. A
+request that names another tenant than the one of its token, more than one
+tenant or an empty value gets the same 403 `tenant.not_provisioned`, so a
+client never writes in another tenant than the one it named.
+
 These claims of Dex are not safe as the tenant, or cannot be one:
 
 | Claim | Why not |

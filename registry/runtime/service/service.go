@@ -1195,10 +1195,13 @@ func (svc *Service) Middleware(next http.Handler) http.Handler {
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
 // lets a request of a tenant that is not active through only when router matches it to the pattern of Provision or
 // of Retire, so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no
-// router, no request is exempt.
+// router, no request is exempt. In each service, a request that names another tenant than the one of its claim, with
+// the header Stego-Tenant, gets the same 403.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
 	if svc.tenants != nil {
 		next = svc.tenants.gated(router, next)
+	} else {
+		next = svc.claimGated(router, next)
 	}
 	return svc.verifier.Middleware(next)
 }
