@@ -362,7 +362,8 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  switch r.URL.Path{
  case "/auth/login":r.Pattern="/auth/login";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.login(w,r);return
  case "/auth/callback":r.Pattern="/auth/callback";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.callback(w,r);return
- case "/auth/attach":r.Pattern="/auth/attach";if len(b.providers)==0{failure(w,404);return};if r.Method=="GET"{b.signInNames(w,r);return};if r.Method!="POST"{w.Header().Set("Allow","GET, POST");failure(w,405);return};b.attach(w,r);return
+ case "/auth/providers":r.Pattern="/auth/providers";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.signInNames(w,r);return
+ case "/auth/attach":r.Pattern="/auth/attach";if r.Method!="POST"{w.Header().Set("Allow","POST");failure(w,405);return};b.attach(w,r);return
  case "/auth/session":r.Pattern="/auth/session";if r.Method!="GET"{w.Header().Set("Allow","GET");failure(w,405);return};b.session(w,r);return
  case "/auth/logout":r.Pattern="/auth/logout";if r.URL.RawQuery!=""{failure(w,400);return};if r.Method=="GET"{b.confirmLogout(w,r);return};if r.Method!="POST"{w.Header().Set("Allow","GET, POST");failure(w,405);return};b.logout(w,r);return
  }

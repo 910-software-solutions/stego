@@ -66,10 +66,10 @@ func(p *signInProvider)open(ctx context.Context,origin *url.URL)(*oauthProvider,
 // close ends the use of the provider. It keeps the turn to open it, so that no request opens it again.
 func(p *signInProvider)close(){p.opening<-struct{}{};if found:=p.opened.Load();found!=nil{found.close()}}
 func(b *Backend)signInProvider(name string)*signInProvider{for _,p:=range b.providers{if p.entry.Name==name{return p}};return nil}
-// signInNames answers with the names of the providers whose sign-in the person can add.
+// signInNames answers with the names of the providers that a page can offer beside the main one. Each visitor of the
+// app sees them there, so it needs no session.
 func(b *Backend)signInNames(w http.ResponseWriter,r *http.Request){
  if r.URL.RawQuery!=""{failure(w,400);return}
- if _,err:=b.active(r.Context(),cookieID(r,SessionCookie));err!=nil{sessionError(w,err);return}
  names:=[]string{};for _,p:=range b.providers{names=append(names,p.entry.Name)}
  response(w,200,map[string]any{"providers":names})
 }

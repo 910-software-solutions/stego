@@ -117,7 +117,7 @@ func TestAttachSignIn(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC70-T01 A signed-in person adds a sign-in of another provider, and no token reaches the browser or a row", func(t *testing.T) {
 		f := setupAttach(t)
 		active, csrf := login(t, f.fixture)
-		require(t, strings.TrimSpace(send(f.backend, "GET", "/auth/attach", "", []*http.Cookie{active}, nil).Body.String()) == `{"providers":["other"]}`, "the page does not see the provider")
+		require(t, strings.TrimSpace(send(f.backend, "GET", "/auth/providers", "", nil, nil).Body.String()) == `{"providers":["other"]}`, "the page does not see the provider")
 		rows := sessionRows(t, f.fixture)
 		pending, address := f.begin(t, active, csrf)
 		require(t, sessionRows(t, f.fixture) == rows, "a start wrote a row")
@@ -206,7 +206,7 @@ func TestAttachRefusesOtherPages(t *testing.T) {
 			"another origin":               {"POST", start, "", here, http.Header{"Origin": {"https://evil.example"}, CSRFHeader: {csrf}}, 403},
 			"a cross-site request":         {"POST", start, "", here, http.Header{"Origin": {origin}, CSRFHeader: {csrf}, "Sec-Fetch-Site": {"cross-site"}}, 403},
 			"a same-site request":          {"POST", start, "", here, http.Header{"Origin": {origin}, CSRFHeader: {csrf}, "Sec-Fetch-Site": {"same-site"}}, 403},
-			"a link":                       {"GET", start, "", here, http.Header{"Sec-Fetch-Site": {"same-origin"}}, 400},
+			"a link":                       {"GET", start, "", here, http.Header{"Sec-Fetch-Site": {"same-origin"}}, 405},
 			"a form":                       {"POST", start, "csrf_token=" + csrf, here, http.Header{"Origin": {origin}, "Content-Type": {"application/x-www-form-urlencoded"}}, 400},
 			"an unknown provider":          {"POST", "/auth/attach?provider=main", "", here, mutationHeaders(csrf), 404},
 			"two providers":                {"POST", start + "&provider=other", "", here, mutationHeaders(csrf), 400},
@@ -363,5 +363,6 @@ func TestAttachProviderAway(t *testing.T) {
 		active, csrf := login(t, f)
 		require(t, send(f.backend, "POST", "/auth/attach?provider=other", "", []*http.Cookie{active}, mutationHeaders(csrf)).Code == 404, "an addition started with no list")
 		require(t, send(f.backend, "GET", attachPrefix+"other?state=a&code=b", "", nil, nil).Code == 404, "a return came with no list")
+		require(t, strings.TrimSpace(send(f.backend, "GET", "/auth/providers", "", nil, nil).Body.String()) == `{"providers":[]}`, "a page sees a provider with no list")
 	})
 }
