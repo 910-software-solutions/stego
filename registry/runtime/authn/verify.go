@@ -20,8 +20,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
 // The bounds of a token (ST-SUP-RP13-LC05, ST-SUP-RP13-LC06).
@@ -118,7 +116,6 @@ const (
 	errExpiry        = refusal("expiry")
 	errNotBefore     = refusal("not before")
 	errRoles         = refusal("role claim")
-	errTenant        = refusal("tenant claim")
 	errContext       = refusal("context")
 )
 
@@ -138,8 +135,6 @@ type Settings struct {
 	Skew time.Duration
 	// RoleClaim is the dotted path of the role claim, such as realm_access.roles. Empty: the identity has no roles.
 	RoleClaim string
-	// TenantClaim is the dotted path of the tenant claim. Empty: the identity has no tenant claim.
-	TenantClaim string
 	// AttributeClaims are the names of the top-level claims that the Identity carries as attributes, at most
 	// MaxAttributes (ST-SUP-RP13-LC18).
 	AttributeClaims []string
@@ -174,7 +169,6 @@ type Verifier struct {
 	subject    string
 	skew       time.Duration
 	rolePath   []string
-	tenantPath []string
 	attributes []string
 	header     string
 	bare       bool
@@ -223,10 +217,6 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 	if err != nil {
 		return nil, err
 	}
-	tenantPath, err := claimPath(s.TenantClaim)
-	if err != nil {
-		return nil, err
-	}
 	header := s.Header
 	if header == "" {
 		header = "Authorization"
@@ -267,7 +257,7 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 		return nil, setting("the key set is missing")
 	}
 	return &Verifier{issuer: s.Issuer, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
-		rolePath: rolePath, tenantPath: tenantPath, attributes: slices.Clone(s.AttributeClaims), header: header,
+		rolePath: rolePath, attributes: slices.Clone(s.AttributeClaims), header: header,
 		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, now: now}, nil
 }
 
@@ -361,10 +351,6 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
-	tenant, hasTenant, err := readTenant(claims, v.tenantPath)
-	if err != nil {
-		return Identity{}, err
-	}
 	p, err := readProfile(claims, v.attributes)
 	if err != nil {
 		return Identity{}, err
@@ -372,7 +358,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
-	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, subject: subject, roles: roles,
+	return Identity{issuer: issuer, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
 		familyName: p.familyName, expires: expires}, nil
 }

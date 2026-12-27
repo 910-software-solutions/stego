@@ -68,12 +68,8 @@ type Parts struct {
 	// digests of the bodies that earlier versions of the adapter wrote for the migration, before a part of the body
 	// moved out of it and out of its digest (EarlierMigrationDigests of the adapter, ST-SUP-RC01-OC51).
 	EarlierMigrations map[string][]string
-	// SubjectType is the subject type of the schema that a verified identity maps to, and TenantClaim the dotted path
-	// of the claim that names the caller's tenant, empty with Membership.
-	SubjectType, TenantClaim string
-	// Membership is given for a service whose tenancy source is membership, and nil for one that takes the tenant of a
-	// request from TenantClaim.
-	Membership *Membership
+	// SubjectType is the subject type of the schema that a verified identity maps to.
+	SubjectType string
 	// ProblemType and ProblemCode are the problem base and the problem code prefix of a refused credential.
 	ProblemType, ProblemCode string
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string, with its
@@ -146,10 +142,10 @@ type Parts struct {
 	// key ring keys the idempotency fingerprints, which a request body with a secret or pii field needs, and seals
 	// the stored answers, so New refuses to start without it (ST-SUP-RP14-LC12; security review of PR #444, M1).
 	KeyRing bool
-	// Provisioning is the declared tenant provisioning of a pooled service, or nil for a service that declares none
-	// (ST-DECL-EN27). With it, New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse
-	// a request of a tenant that the tenant list in Workers.TenantSchema does not hold as active (ST-SUP-RC27-OC09,
-	// ST-SUP-RC27-OC11).
+	// Provisioning is the declared tenant provisioning, which each service needs: nobody could have a tenant without it
+	// (ST-DECL-EN27). New serves Provision and Retire (TenantRoutes), and Middleware and Authenticate refuse a request that
+	// does not name a tenant to which the verified person belongs, by the list of members in Workers.TenantSchema
+	// (ST-SUP-RC27-OC09, ST-SUP-RC27-OC11).
 	Provisioning *Provisioning
 	// SchemaText is the authorization schema text of the release, the text that its migration job writes
 	// (Migration.Schema). New computes its canonical digest once, and the command runtimes decide a reference to a row
@@ -168,6 +164,8 @@ func (p Parts) check() error {
 		return errors.New("service: the parts need the owner role, which owns the tables of the schema manifest")
 	case p.WorkerRole == "" || p.OutboxRelayRole == "" || p.RelayRole == "" || p.AuthzSchema == "" || p.PurgeRole == "":
 		return errors.New("service: the parts need the worker, outbox relay, relay and purge roles and the authorization schema, which the manifests of the outbox, the authorization runtime and the key table name")
+	case p.Provisioning == nil:
+		return errors.New("service: the parts need the tenant provisioning, or nobody could have a tenant")
 	case len(p.Grants) == 0:
 		return errors.New("service: the parts give no GRANT statement of the runtime role (Parts.Grants), so the schema manifest cannot check the grants of the entity tables; generate the service again, which gives the statements that its migration job grants")
 	case p.TenantConfig == nil || p.NewQueue == nil || p.AuditQueue == nil || p.NewAuthz == nil:
@@ -178,7 +176,7 @@ func (p Parts) check() error {
 		return fmt.Errorf("service: the parts name the schema steps %s but no release, the last migration of the release (Parts.Release), "+
 			"so the start check of the migration ledger %s cannot run; generate the service again with its PostgreSQL adapter", strings.Join(p.SchemaSteps, ", "), LedgerTable)
 	}
-	return p.checkMembership()
+	return p.Provisioning.check()
 }
 
 // declaresTenant tells whether the authorization schema of the parts declares the definition tenant.
@@ -204,34 +202,32 @@ type Service struct {
 	verifier *authn.Verifier
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
-	issuer string
-	// subjectClaim is the claim that the verifier takes the subject from; empty is sub.
-	subjectClaim string
-	spice        *grpc.ClientConn
-	telemetry    *otel.Runtime
-	probes       *probe.Runtime
-	queue        *outbox.Queue
-	authz        *authz.Runtime
-	writer       *audit.Writer
-	commands     *command.Runtime
-	collections  *command.Runtime
-	workers      *command.Runtime
-	queries      *query.Runtime
-	parked       *parked
-	version      string
-	beat         *lease.Beat
-	tenants      *tenantProvisioning
+	issuer      string
+	spice       *grpc.ClientConn
+	telemetry   *otel.Runtime
+	probes      *probe.Runtime
+	queue       *outbox.Queue
+	authz       *authz.Runtime
+	writer      *audit.Writer
+	commands    *command.Runtime
+	collections *command.Runtime
+	workers     *command.Runtime
+	queries     *query.Runtime
+	parked      *parked
+	version     string
+	beat        *lease.Beat
+	tenants     *tenantProvisioning
 	// blocked is the reason that makes each mode not ready from the start: the start check found a table or a
 	// column of the manifest missing (ST-SUP-RP14-LC06), or empty.
 	blocked string
 }
 
 // verifierSettings are the settings of the verifier of the service: the issuer, the audience, the algorithms, the
-// subject claim, the header, the role claim and the opt-in to an ID token of the settings, the tenant claim and the
+// subject claim, the header, the role claim and the opt-in to an ID token of the settings, the
 // problem type and code of the parts, and the key set (ST-SUP-RP14-LC02, ST-SUP-Q218).
 func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
 	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
-		TenantClaim: p.TenantClaim, Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
+		Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
 		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys}
 }
 
@@ -296,10 +292,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		}
 		stages.end(ctx, stage)
 	}
-	if p.Membership != nil {
-		if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
-			return nil, err
-		}
+	if p.Workers.TenantSchema == "" {
+		return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
+	}
+	if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+		return nil, err
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
 	// alerts (decision on finding F8, owner, 2026-11-13).
@@ -385,7 +382,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if svc.keys, err = keysLoad.take(ctx); err != nil {
 		return nil, err
 	}
-	svc.issuer, svc.subjectClaim = s.Issuer, s.SubjectClaim
+	svc.issuer = s.Issuer
 	if svc.verifier, err = authn.New(verifierSettings(s, p, svc.keys)); err != nil {
 		return nil, err
 	}
@@ -410,17 +407,12 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc.ring = s.Ring
-	var gate *tenant.Gate
-	if p.Provisioning != nil {
-		if p.Workers.TenantSchema == "" {
-			return nil, errors.New("service: the tenant provisioning needs the schema of the tenant list")
-		}
-		if gate, err = tenant.NewGate(svc.pool, p.Workers.TenantSchema, tenant.MaxGateAge); err != nil {
-			return nil, err
-		}
-		// A consumer of the service runs no fill for a message of a tenant that is not active (ST-SUP-RC27-OC12).
-		config.Tenants = gate
+	gate, err := tenant.NewGate(svc.pool, p.Workers.TenantSchema, tenant.MaxGateAge)
+	if err != nil {
+		return nil, err
 	}
+	// A consumer of the service runs no fill for a message of a tenant that is not active (ST-SUP-RC27-OC12).
+	config.Tenants = gate
 	if len(p.Commands) > 0 {
 		config.Entities = p.Commands
 		if svc.commands, err = command.New(ctx, config); err != nil {
@@ -439,7 +431,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		config.Entities = p.WorkerEntities
 		// A consumer attempt that does not commit writes one warn log line through the log provider (ST-SUP-RC35-OC06).
 		workers := config
-		if p.Provisioning != nil && p.declaresTenant() && svc.provider != nil {
+		if p.declaresTenant() && svc.provider != nil {
 			// A consumer runs no fill before the tuple of its worker is in SpiceDB, which Provision and the reconcile
 			// of the controller write (ST-SUP-RC35-OC18).
 			workers.WorkerTuples = svc.provider
@@ -448,17 +440,15 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
-	if p.Provisioning != nil {
-		// Provision and Retire are commands of their own, on a command runtime with no entity (ST-SUP-RC27-OC09),
-		// which logs the outcomes that write no audit row (ST-SUP-RC27-OC10).
-		config.Entities = nil
-		provisioning, err := command.New(ctx, config)
-		if err != nil {
-			return nil, err
-		}
-		if svc.tenants, err = newProvisioning(svc, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
-			return nil, err
-		}
+	// Provision and Retire are commands of their own, on a command runtime with no entity (ST-SUP-RC27-OC09), which logs
+	// the outcomes that write no audit row (ST-SUP-RC27-OC10).
+	config.Entities = nil
+	provisioning, err := command.New(ctx, config)
+	if err != nil {
+		return nil, err
+	}
+	if svc.tenants, err = newProvisioning(svc, provisioning, p.Provisioning, p.Workers.TenantSchema, gate); err != nil {
+		return nil, err
 	}
 	if svc.queries, err = query.New(query.Config{DB: svc.pool, AuditDB: svc.auditDB, Audit: svc.writer,
 		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
@@ -469,12 +459,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	}
 	// The tenant list of the operator, when the schema declares list_tenants (ST-SUP-RC27-OC16); its cursor is sealed
 	// as the query cursors are.
-	if svc.tenants != nil && p.Provisioning.List != "" {
+	if p.Provisioning.List != "" {
 		list := command.TenantListSpec{ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
-			Active: svc.tenants.gate.Active, Cursors: svc.queries}
-		if p.Membership != nil {
-			list.ServiceCursors = svc.queries
-		}
+			Cursors: svc.queries}
 		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, list); err != nil {
 			return nil, err
 		}
@@ -1197,26 +1184,20 @@ func StartStage(err error) string {
 func (svc *Service) Verifier() *authn.Verifier { return svc.verifier }
 
 // Middleware verifies the bearer token of each request before next; a request whose token the verifier refuses is
-// answered 401 and reaches no handler. For a service that declares its provisioning, a request whose verified tenant
-// is not an active tenant of the tenant list is answered 403 with the code tenant.not_provisioned and reaches no
-// handler (ST-SUP-RC27-OC11). Middleware knows no router, so it exempts no route: a service that serves the two
-// provisioning routes wraps its main router with RoutedMiddleware.
+// answered 401 and reaches no handler. A request that names no tenant is answered 400 with the code tenant.required, and
+// one that names a tenant to which the verified person does not belong 403 with the code tenant.not_provisioned
+// (ST-SUP-RC27-OC11). Middleware knows no router, so it exempts no route: a service that serves the routes of the
+// provisioning wraps its main router with RoutedMiddleware.
 func (svc *Service) Middleware(next http.Handler) http.Handler {
 	return svc.RoutedMiddleware(nil, next)
 }
 
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
-// lets a request of a tenant that is not active through only when router matches it to the pattern of Provision or
-// of Retire, so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no
-// router, no request is exempt. In each service, a request that names another tenant than the one of its claim, with
-// the header Stego-Tenant, gets the same 403.
+// lets a request that names no tenant through only when router matches it to the pattern of a route of the provisioning,
+// so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no router, no request
+// is exempt.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
-	if svc.tenants != nil {
-		next = svc.tenants.gated(router, next)
-	} else {
-		next = svc.claimGated(router, next)
-	}
-	return svc.verifier.Middleware(next)
+	return svc.verifier.Middleware(svc.tenants.gated(router, next))
 }
 
 // Commands is the command runtime of the declared commands, and nil when the service declares none.

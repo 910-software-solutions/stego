@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/http"
 	"unicode"
 	"unicode/utf8"
 
@@ -37,39 +36,18 @@ func (t Tenant) IsZero() bool { return t.id == "" }
 // String returns the tenant ID.
 func (t Tenant) String() string { return t.id }
 
-// Source is a source of a tenant that New accepts (ST-SUP-RP04-LC01): Claim of a verified Identity, Requested with a
-// Decision, or Member of a Membership. Its method is unexported, so only the values that this package builds satisfy it.
+// Source is a source of a tenant that New accepts (ST-SUP-RP04-LC01): Member of a Membership, or Requested with a
+// Decision. Its method is unexported, so only the values that this package builds satisfy it.
 // The other sources, an entry of the tenant list and the tenant column of a claimed outbox row, of a membership row or
 // of an opening row, are columns that a statement reads; List, ScanRows, Members and OpenTenant build those tenants. A
-// message payload, a header or a body field is not a source.
+// message payload, a claim of a token, a header or a body field is not a source.
 type Source interface {
 	tenantID() (string, error)
 }
 
-// Identity is a verified identity of the authentication runtime. It is sealed: only a package of the runtime
-// module can make one (ST-SUP-RP04-LC01).
-type Identity = seal.Identity
-
 // Decision is the decided permission of a request with a RequestAction, from the authorization runtime. It is
 // sealed: only a package of the runtime module can make one (ST-SUP-RC27-OC09).
 type Decision = seal.Decision
-
-type claimSource struct {
-	identity Identity
-}
-
-// Claim is the source of the tenant of a verified identity, for the authentication component.
-func Claim(identity Identity) Source { return claimSource{identity: identity} }
-
-// tenantID reads the tenant claim from the identity's seal mark only, through seal.TenantOf, never from a method
-// that an outer type can declare again.
-func (s claimSource) tenantID() (string, error) {
-	id, ok := seal.TenantOf(s.identity)
-	if !ok {
-		return "", errors.New("tenant: no verified identity with a tenant claim")
-	}
-	return id, nil
-}
 
 // RequestAction is the action of a request that names a tenant, or that opens a new one: provision, retire, admins or
 // open.
@@ -195,8 +173,8 @@ func validID(id string) error {
 
 type contextKey struct{}
 
-// WithTenant returns a copy of ctx that carries t. The authentication component calls it after it builds the tenant
-// from the verified identity. It refuses the zero value.
+// WithTenant returns a copy of ctx that carries t, for the code that proved the tenant of a request. It refuses the zero
+// value.
 func WithTenant(ctx context.Context, t Tenant) (context.Context, error) {
 	if t.IsZero() {
 		return ctx, ErrZero
@@ -212,40 +190,4 @@ func FromContext(ctx context.Context) (Tenant, error) {
 		return Tenant{}, ErrNoTenant
 	}
 	return t, nil
-}
-
-// Verifier is the authentication component's check of a request: it verifies the token of r and returns the
-// verified identity, or an error when the request is not authenticated. The service's own code passes it to
-// Middleware.
-type Verifier func(r *http.Request) (Identity, error)
-
-// Middleware returns the HTTP wrapper that sets the tenant of each request from the verified identity that verify
-// returns, through Claim and New, before next runs (ST-SUP-RP04-LC01, ST-SUP-RP04-LC02). It reads no header and no
-// body field of the request itself, so a client-supplied tenant is never a source. A request that verify refuses,
-// or whose identity holds no tenant claim, gets 401 and does not reach next.
-func Middleware(verify Verifier) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if verify == nil {
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-				return
-			}
-			identity, err := verify(r)
-			if err != nil {
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-				return
-			}
-			t, err := New(Claim(identity))
-			if err != nil {
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-				return
-			}
-			ctx, err := WithTenant(r.Context(), t)
-			if err != nil {
-				http.Error(w, "unauthenticated", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
 }

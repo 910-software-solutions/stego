@@ -25,10 +25,10 @@ type person struct{ seal.PrincipalMark }
 func personOf(subject string) person { return person{seal.NewPrincipalMark(subject)} }
 
 // newMembersPG is newPG with the list of members.
-func newMembersPG(t *testing.T, fromSubject bool) *pgEnv {
+func newMembersPG(t *testing.T) *pgEnv {
 	t.Helper()
 	env := newPG(t)
-	text, err := MembersMigration("public", env.runtime, fromSubject)
+	text, err := MembersMigration("public", env.runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +36,9 @@ func newMembersPG(t *testing.T, fromSubject bool) *pgEnv {
 	return env
 }
 
-func (e *pgEnv) members(t *testing.T, own func(string) (string, bool)) *Members {
+func (e *pgEnv) members(t *testing.T) *Members {
 	t.Helper()
-	members, err := NewMembers(e.runtimeDB, "public", MaxMembersAge, own)
+	members, err := NewMembers(e.runtimeDB, "public", MaxMembersAge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,14 +82,14 @@ func ids(tenants []Tenant) string {
 func TestMembership(t *testing.T) {
 	ctx := context.Background()
 	t.Run("ST-SUP-RP04-LC12-T01 A selection gives the tenant of a row of the person, and any other value gives none", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a", "user:b")
 		env.admins(t, "t2", "user:b")
 		env.admins(t, "retired", "user:a")
 		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "retired"), nil); err != nil {
 			t.Fatal(err)
 		}
-		members := env.members(t, nil)
+		members := env.members(t)
 		alice := personOf("user:a")
 		membership, err := members.Select(ctx, alice, "t1")
 		if err != nil {
@@ -117,10 +117,10 @@ func TestMembership(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T02 A membership gives no tenant for another principal, and a zero one gives none", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		alice := personOf("user:a")
-		membership, err := env.members(t, nil).Select(ctx, alice, "t1")
+		membership, err := env.members(t).Select(ctx, alice, "t1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,25 +140,22 @@ func TestMembership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := OfRequest(carried, nil, alice); err != nil || got.ID() != "t1" {
+		if got, err := OfRequest(carried, alice); err != nil || got.ID() != "t1" {
 			t.Errorf("the request of the member has the tenant %v, %v, want t1", got, err)
 		}
-		// The membership in the context wins over a claim, and a request of another person gets neither.
-		if got, err := OfRequest(carried, identityOf("t9"), personOf("user:b")); err == nil {
+		// A request of another person gets nothing from it.
+		if got, err := OfRequest(carried, personOf("user:b")); err == nil {
 			t.Errorf("the request of another person has the tenant %v, want none", got)
 		}
-		if got, err := OfRequest(ctx, identityOf(""), alice); err == nil {
-			t.Errorf("a request with no membership and no claim has the tenant %v, want none", got)
-		}
-		if got, err := OfRequest(ctx, identityOf("claimed"), alice); err != nil || got.ID() != "claimed" {
-			t.Errorf("a request of a service with a claim has the tenant %v, %v, want the claim", got, err)
+		if got, err := OfRequest(ctx, alice); err == nil {
+			t.Errorf("a request with no membership has the tenant %v, want none", got)
 		}
 		if _, err := WithMembership(ctx, Membership{}); !errors.Is(err, ErrZero) {
 			t.Errorf("WithMembership of a zero membership gave %v, want ErrZero", err)
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T03 The runtime role can neither read nor write the list of members, and calls only its functions", func(t *testing.T) {
-		env := newMembersPG(t, true)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		for _, statement := range []string{
 			"SELECT * FROM stego_members", "SELECT * FROM stego_openings",
@@ -191,12 +188,12 @@ func TestMembership(t *testing.T) {
 			t.Errorf("%d functions lack SECURITY DEFINER or the fixed search_path, or admit everyone (%v)", weak, err)
 		}
 	})
-	t.Run("ST-SUP-RP04-LC12-T04 A retired tenant is given to nobody, and a run of the migration deletes the members that an older release left", func(t *testing.T) {
-		env := newMembersPG(t, false)
+	t.Run("ST-SUP-RP04-LC12-T04 A retired tenant is given to nobody, and its Retire ends the memberships", func(t *testing.T) {
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		env.admins(t, "t2", "user:a")
-		members := env.members(t, nil)
-		// A release with the source claim retires with no hook for the members.
+		members := env.members(t)
+		// The read holds only active tenants, also when nothing ended the memberships of a retired one.
 		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatal(err)
 		}
@@ -206,14 +203,6 @@ func TestMembership(t *testing.T) {
 		if _, err := members.Select(ctx, personOf("user:a"), "t1"); !errors.Is(err, ErrNotMember) {
 			t.Fatalf("the selection of the retired tenant gave %v, want ErrNotMember", err)
 		}
-		text, err := MembersMigration("public", env.runtime, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		adminExec(t, env.ownerDB, text)
-		if n := env.count(t, "SELECT count(*) FROM stego_members WHERE tenant_id = 't1'"); n != 0 {
-			t.Errorf("the retired tenant still has %d members after the migration", n)
-		}
 		end := func(ctx context.Context, q Querier, tenant Tenant) error { return EndMembers(ctx, q, "public", tenant) }
 		if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), []Hook{end}); err == nil {
 			t.Error("the members of an active tenant ended")
@@ -221,14 +210,14 @@ func TestMembership(t *testing.T) {
 		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), []Hook{end}); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_members"); n != 0 {
-			t.Errorf("the list still holds %d members after the last Retire", n)
+		if n := env.count(t, "SELECT count(*) FROM stego_members WHERE tenant_id = 't2'"); n != 0 {
+			t.Errorf("the list still holds %d members after the Retire", n)
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T05 A flood of forged IDs reads the list at most 5 times in 5 s and changes no answer of another person", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a", "user:b")
-		members := env.members(t, nil)
+		members := env.members(t)
 		now := time.Unix(1_800_000_000, 0)
 		members.now = func() time.Time { return now }
 		reads := map[string]int{}
@@ -255,9 +244,9 @@ func TestMembership(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T05 A person who was just added is let in at once, and one taken out is out after Forget or the age", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
-		replica, serving := env.members(t, nil), env.members(t, nil)
+		replica, serving := env.members(t), env.members(t)
 		now := time.Unix(1_800_000_000, 0)
 		replica.now = func() time.Time { return now }
 		bob := personOf("user:b")
@@ -295,9 +284,9 @@ func TestMembership(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T05 A read that began before a change does not fill the cache after its Forget", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a", "user:b")
-		members := env.members(t, nil)
+		members := env.members(t)
 		bob := personOf("user:b")
 		var once sync.Once
 		members.read = func(string) {
@@ -313,9 +302,9 @@ func TestMembership(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T05 Many requests at one time share the read, and a full cache clears", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
-		members := env.members(t, nil)
+		members := env.members(t)
 		var reads atomic.Int64
 		members.read = func(string) { reads.Add(1); time.Sleep(20 * time.Millisecond) }
 		var wg sync.WaitGroup
@@ -342,9 +331,9 @@ func TestMembership(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T06 A failed read refuses the request and is not kept", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
-		members := env.members(t, nil)
+		members := env.members(t)
 		adminExec(t, env.ownerDB, "ALTER FUNCTION stego_tenants_of(text) RENAME TO moved")
 		if membership, err := members.Select(ctx, personOf("user:a"), "t1"); err == nil || errors.Is(err, ErrNotMember) || !membership.IsZero() {
 			t.Fatalf("a failed read gave %v, %v, want its error", membership, err)
@@ -361,83 +350,12 @@ func TestMembership(t *testing.T) {
 		}
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, err := env.members(t, nil).Select(canceled, personOf("user:a"), "t1"); !errors.Is(err, context.Canceled) {
+		if _, err := env.members(t).Select(canceled, personOf("user:a"), "t1"); !errors.Is(err, context.Canceled) {
 			t.Errorf("a canceled request got %v", err)
 		}
 	})
-	// ownOf and personFor map a person of the declared issuer to the tenant of their subject and back.
-	ownOf := func(person string) (string, bool) { return strings.CutPrefix(person, "user:issuer|") }
-	personFor := func(id string) (string, error) {
-		if len(id) > 40 {
-			return "", errors.New("too long")
-		}
-		return "user:issuer|" + id, nil
-	}
-	t.Run("ST-SUP-RP04-LC12-T07 The fill gives each tenant of a service with the claim sub to its own person and to no other", func(t *testing.T) {
-		env := newMembersPG(t, true)
-		for _, id := range []string{"p1", "p2", "gone", strings.Repeat("x", 41)} {
-			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, id), nil); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "gone"), nil); err != nil {
-			t.Fatal(err)
-		}
-		env.admins(t, "company", "user:other|boss")
-		filled, left, err := FillMembers(ctx, env.ownerDB, "public", personFor)
-		if err != nil || filled != 2 || left != 1 {
-			t.Fatalf("the fill gave %d filled, %d left, %v, want 2 and 1", filled, left, err)
-		}
-		members := env.members(t, ownOf)
-		for person, want := range map[string]string{"user:issuer|p1": "p1", "user:issuer|p2": "p2", "user:issuer|gone": "",
-			"user:issuer|company": "", "user:other|p1": "", "user:other|boss": "company"} {
-			if own, err := members.Of(ctx, personOf(person)); err != nil || ids(own) != want {
-				t.Errorf("%s has %q, %v, want %q", person, ids(own), err, want)
-			}
-		}
-		if n := env.count(t, "SELECT count(*) FROM stego_openings WHERE key_digest IS NULL"); n != 2 {
-			t.Errorf("the fill wrote %d opening rows, want 2", n)
-		}
-		if filled, left, err := FillMembers(ctx, env.ownerDB, "public", personFor); err != nil || filled != 0 || left != 1 {
-			t.Errorf("the second fill gave %d filled, %d left, %v, want none new", filled, left, err)
-		}
-	})
-	t.Run("ST-SUP-RP04-LC12-T08 A tenant that the release before opens after the fill is found, and its person gets no second one", func(t *testing.T) {
-		env := newMembersPG(t, true)
-		if _, _, err := FillMembers(ctx, env.ownerDB, "public", personFor); err != nil {
-			t.Fatal(err)
-		}
-		if err := ProvisionOwn(ctx, env.runtimeDB, "public", mustRequested(t, "late"), time.Second, nil); err != nil {
-			t.Fatal(err)
-		}
-		members := env.members(t, ownOf)
-		if own, err := members.Of(ctx, personOf("user:other|late")); err != nil || len(own) != 0 {
-			t.Fatalf("a person of another issuer with the same subject has %q, %v", ids(own), err)
-		}
-		late := personOf("user:issuer|late")
-		if _, err := members.Select(ctx, late, "late"); err != nil {
-			t.Fatalf("the person of the late tenant got %v", err)
-		}
-		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256([]byte("k")), limitsOf{1, 100}, time.Second), opening(t, "new"), late, nil); !errors.Is(err, ErrTenantLimit) {
-			t.Errorf("the person of the late tenant opened a second one: %v", err)
-		}
-		// Nobody takes a tenant that has a member or had an opening, whatever their subject is.
-		env.admins(t, "late", "user:other|boss")
-		if own, err := members.Of(ctx, late); err != nil || len(own) != 0 {
-			t.Errorf("the person took the tenant back: %q, %v", ids(own), err)
-		}
-		// The next release drops the function; a pod of this one goes on.
-		text, err := MembersMigration("public", env.runtime, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		adminExec(t, env.ownerDB, text)
-		if own, err := members.Of(ctx, late); err != nil || len(own) != 0 {
-			t.Errorf("with no function to adopt with, the read gave %q, %v", ids(own), err)
-		}
-	})
 	t.Run("ST-SUP-RP04-LC12-T09 Nobody passes 100 memberships, also when many changes run at one time", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		adminExec(t, env.ownerDB, "INSERT INTO stego_tenants (tenant_id) SELECT 'm' || n FROM generate_series(1, 98) AS n",
 			"INSERT INTO stego_members (person, tenant_id) SELECT 'user:a', 'm' || n FROM generate_series(1, 98) AS n")
 		var wg sync.WaitGroup
@@ -476,7 +394,7 @@ func TestMembership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		text, err := MembersMigration(schema, env.runtime, true)
+		text, err := MembersMigration(schema, env.runtime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,10 +406,10 @@ func TestMembership(t *testing.T) {
 			t.Error("the text holds a placeholder")
 		}
 		for _, name := range []string{"", "a\x00b"} {
-			if _, err := MembersMigration(name, env.runtime, true); err == nil {
+			if _, err := MembersMigration(name, env.runtime); err == nil {
 				t.Errorf("the schema %q was taken", name)
 			}
-			if _, err := MembersMigration("public", name, true); err == nil {
+			if _, err := MembersMigration("public", name); err == nil {
 				t.Errorf("the role %q was taken", name)
 			}
 		}
@@ -599,7 +517,7 @@ func TestOpenTenant(t *testing.T) {
 					limit++
 				case errors.As(err, &full):
 					busy++
-					if full.Wait < time.Second || full.Wait > OpenWindow {
+					if full.Wait < time.Second || full.Wait > time.Hour {
 						t.Errorf("a busy hour asks to wait %s", full.Wait)
 					}
 				default:
@@ -611,7 +529,7 @@ func TestOpenTenant(t *testing.T) {
 		return tenants, limit, busy
 	}
 	t.Run("ST-SUP-RP04-LC13-T01 20 openings of one person at one time with 20 keys and the limit 1 make one tenant", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		tenants, limit, busy := open(t, env, 20, limitsOf{1, 100}, func(i int) (string, string) { return "user:a", fmt.Sprint(i) })
 		if len(tenants) != 1 || limit != 19 || busy != 0 {
 			t.Errorf("%d tenants, %d refused by the limit, %d busy, want 1, 19 and 0", len(tenants), limit, busy)
@@ -623,7 +541,7 @@ func TestOpenTenant(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC13-T02 20 openings at one time with one key give one tenant", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		tenants, limit, busy := open(t, env, 20, limitsOf{10, 100}, func(int) (string, string) { return "user:a", "one" })
 		if len(tenants) != 1 || limit != 0 || busy != 0 {
 			t.Errorf("the tenants are %v, with %d and %d refused, want one tenant for all", tenants, limit, busy)
@@ -640,7 +558,7 @@ func TestOpenTenant(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC13-T03 Two openings at one time never both take the last place of the hour", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		for round := range 5 {
 			// Each round leaves one place: the hour holds round+1 tenants and the limit is one more.
 			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, fmt.Sprintf("operator-%d", round)), nil); err != nil {
@@ -654,7 +572,7 @@ func TestOpenTenant(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC13-T04 Leaving a tenant frees no place, a Retire does, and the key of a retired tenant opens nothing", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		alice, limits := personOf("user:a"), limitsOf{1, 100}
 		first, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), alice, nil)
 		if err != nil {
@@ -678,7 +596,7 @@ func TestOpenTenant(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC13-T05 A failed hook, a wait over the lock timeout and a wrong call leave nothing", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		alice, limits := personOf("user:a"), limitsOf{1, 100}
 		failure := errors.New("the hook fails")
 		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o1"), alice,
@@ -736,7 +654,7 @@ func TestOpenTenant(t *testing.T) {
 func TestSetAdmins(t *testing.T) {
 	ctx := context.Background()
 	t.Run("ST-SUP-RC27-OC21-T01 The change makes the members exactly the named persons, and refuses a tenant that is not active", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a", "user:b")
 		env.admins(t, "t2", "user:b")
 		if removed := env.admins(t, "t1", "user:c", "user:b"); !slices.Equal(removed, []string{"user:a"}) {
@@ -766,7 +684,7 @@ func TestSetAdmins(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC27-OC21-T01 Changes of two tenants that name the same persons in another order do not block each other", func(t *testing.T) {
-		env := newMembersPG(t, false)
+		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		env.admins(t, "t2", "user:a")
 		var wg sync.WaitGroup

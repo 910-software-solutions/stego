@@ -339,10 +339,9 @@ type Bound struct {
 	Principal authz.Principal
 }
 
-// BindIdentity takes the tenant that the tenant check of the service proved as a membership of the person of ctx, or that
-// of the verified claim (tenant.OfRequest), and maps the verified identity to its principal of
-// subjectType (ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A context with no verified identity, or one with no tenant
-// claim, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
+// BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
+// check of the service proved as a membership of that principal (tenant.OfRequest; ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A
+// context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
 func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
@@ -352,7 +351,7 @@ func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	if err != nil {
 		return Bound{}, err
 	}
-	t, err := tenant.OfRequest(ctx, identity, p)
+	t, err := tenant.OfRequest(ctx, p)
 	if err != nil {
 		return Bound{}, err
 	}
@@ -360,8 +359,7 @@ func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 }
 
 // BindCaller maps the verified identity of ctx to its principal of subjectType, and gives no tenant: for a route that
-// the tenant check of a service whose tenancy source is membership lets through, whose caller may belong to no tenant,
-// such as an operator, or a person who opens their first one (ST-SUP-RC27-OC11). A header that names a tenant changes
+// the tenant check lets through, whose caller may belong to no tenant, such as an operator, or a person who opens their first one (ST-SUP-RC27-OC11). A header that names a tenant changes
 // nothing there. A context with no verified identity is not bound.
 func BindCaller(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)

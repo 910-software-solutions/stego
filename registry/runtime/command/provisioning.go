@@ -63,7 +63,7 @@ const MaxTenantBody = 4096
 // TenantSpec is what varies with the declared tenant provisioning of a service (ST-DECL-EN27), which the service
 // runtime gives ServeTenant for each of the two commands (ST-SUP-RC27-OC09).
 type TenantSpec struct {
-	// Action is tenant.ProvisionAction or tenant.RetireAction, or, with Members, tenant.AdminsAction.
+	// Action is tenant.ProvisionAction or tenant.RetireAction or tenant.AdminsAction.
 	Action tenant.RequestAction
 	// ResourceType is the type of the service-level resource, whose ID is the service name, and Permission the
 	// declared permission of Action on it.
@@ -77,11 +77,6 @@ type TenantSpec struct {
 	// Changed, when it is not nil, gets the tenant ID after a commit that changed the tenant list, such as the
 	// Forget of the tenant gate.
 	Changed func(id string)
-	// Active, when it is not nil, tells whether the caller's own tenant is an active tenant of the tenant list, such
-	// as the Active of the tenant gate. A denied or failed call of a caller whose tenant is not active, or whose
-	// tenant cannot be read, writes no audit row: it writes a counted log line instead (ST-SUP-RC27-OC10), so the
-	// claim of a verified token never starts the audit chain of a tenant that the list does not hold.
-	Active func(ctx context.Context, t tenant.Tenant) (bool, error)
 	// Workers are the names of the declared workers, which the generated code gives (Parts.WorkerNames). A Provision
 	// stages, in its transaction and inside the idempotency wrapper of the call, the tuple
 	// tenant:<tenant resource ID>#worker_<name in snake case>@service_account:<name> of each, and a Retire stages the
@@ -95,12 +90,12 @@ type TenantSpec struct {
 	Reader  WorkerTupleReader
 	Release string
 	// AdminRelation is the declared relation of ResourceType that a Provision gives each first administrator of the
-	// new tenant that its body names, on the tenant-qualified service-level resource of that tenant only, or "" when
-	// the provisioning declares none (ST-SUP-RC27-OC13, ST-DECL-EN27).
+	// new tenant that its body names, on the tenant-qualified service-level resource of that tenant only
+	// (ST-SUP-RC27-OC13, ST-DECL-EN27).
 	AdminRelation string
 	// TrustedIssuers are the issuers whose tokens the verifier of the service accepts. A Provision refuses an admin
 	// whose issuer is not one of them, so no grant waits for a person whom no trusted issuer can name
-	// (ST-SUP-RC27-OC13, security review of PR #414, L1). With an admin relation, it holds at least one issuer.
+	// (ST-SUP-RC27-OC13, security review of PR #414, L1). It holds at least one issuer.
 	TrustedIssuers []string
 	// TenantTypes are the resource types whose resource IDs are tenant-qualified (ST-SUP-RP06-LC22): each definition
 	// of the schema but the subject type, service_account and ResourceType. A Retire stages, for each, the delete of
@@ -112,18 +107,17 @@ type TenantSpec struct {
 	// the schema decides who reads a row that relates only to the tenant resource (ST-SUP-RC27-OC18,
 	// ST-SUP-RP10-LC52).
 	ServiceRelation bool
-	// Members, when it is not nil, is the list of members of a service whose tenancy source is membership. The caller of
-	// the provisioning then has no tenant: the decision is made with none (ST-SUP-RP06-LC17), and each refused or failed
-	// call writes the counted log line, which names the principal, in place of an audit row (ST-SUP-RC27-OC10). A
-	// Provision makes the first administrators the members of the new tenant, and a Retire deletes the members.
+	// Members is the list of members of the service. A Provision makes the first administrators the members of the new
+	// tenant, and a Retire ends the memberships of the tenant. The caller of the provisioning has no tenant: the decision
+	// is made with none (ST-SUP-RP06-LC17), and each refused or failed call writes the counted log line, which names the
+	// principal, and no audit row (ST-SUP-RC27-OC10).
 	Members *tenant.Members
 	// Holders reads who holds the admin relation on the service-level resource of a tenant. The change of the
 	// administrators needs it (ST-SUP-RC27-OC21).
 	Holders AdminReader
-	// opening is true for the opening of the caller's own tenant (ServeOpenTenant), whose audit action is
-	// OpenTenantCommand and whose first lock has a time limit.
+	// opening is true for the opening of a new tenant (ServeOpenTenant), whose audit action is OpenTenantCommand.
 	opening bool
-	// perPerson and perHour are the limits of an opening with Members.
+	// perPerson and perHour are the limits of an opening.
 	perPerson, perHour int
 	// holding is who holds the admin relation of the tenant before a change of its administrators.
 	holding adminHolders
@@ -153,10 +147,9 @@ var errAdmins = errors.New("command: the admins of the provision request are not
 // adminSubjects checks the admins of a Provision body against the spec and gives the subject of each, in order: a
 // spec with an admin relation needs 1 to MaxAdmins persons, each once, with a subject and an issuer (the caller's
 // issuer when it is left out) that are not empty, are at most 1024 bytes and hold no control character; so does a
-// change of the administrators; a spec with
-// no admin relation, and a Retire, take no admins (ST-SUP-RC27-OC13).
+// change of the administrators; a Retire takes no admins (ST-SUP-RC27-OC13).
 func (s TenantSpec) adminSubjects(admins []Admin, given bool, callerIssuer string) ([]authz.Subject, error) {
-	if (s.Action != tenant.ProvisionAction && s.Action != tenant.AdminsAction) || s.AdminRelation == "" {
+	if s.Action == tenant.RetireAction {
 		if given {
 			return nil, errAdmins
 		}
@@ -445,24 +438,24 @@ func (s TenantSpec) check(rt *Runtime) error {
 		return errors.New("command: the tenant provisioning needs the command runtime")
 	case s.Action != tenant.ProvisionAction && s.Action != tenant.RetireAction && s.Action != tenant.AdminsAction:
 		return errors.New("command: the tenant provisioning serves provision, retire and the change of the administrators only")
-	case s.Action == tenant.AdminsAction && (s.Members == nil || s.Holders == nil):
-		return errors.New("command: the change of the administrators of a tenant needs the list of members and the reader of the admin relation")
-	case s.Members != nil && s.AdminRelation == "":
-		return errors.New("command: the tenant provisioning of a service whose tenancy source is membership needs the admin relation, or the first person of a tenant would hold no grant in it")
+	case s.Members == nil:
+		return errors.New("command: the tenant provisioning needs the list of members")
+	case s.Action == tenant.AdminsAction && s.Holders == nil:
+		return errors.New("command: the change of the administrators of a tenant needs the reader of the admin relation")
+	case s.AdminRelation == "":
+		return errors.New("command: the tenant provisioning needs the admin relation, or the first person of a tenant would hold no grant in it")
 	case s.ResourceType == "" || s.Permission == "" || s.Schema == "" || s.SubjectType == "":
 		return errors.New("command: the tenant provisioning needs the resource type, the permission, the schema of the tenant list and the subject type")
 	}
-	if s.AdminRelation != "" && len(s.TrustedIssuers) == 0 {
+	if len(s.TrustedIssuers) == 0 {
 		return errors.New("command: the admin relation of the tenant provisioning needs the trusted issuers of the verifier")
 	}
-	if s.AdminRelation != "" {
-		// The relation tenant and each worker relation are the runtime's own (ST-DECL-INV95).
-		if s.AdminRelation == authz.TenantRelation || strings.HasPrefix(s.AdminRelation, WorkerRelationPrefix) {
-			return fmt.Errorf("command: the admin relation %q of the tenant provisioning is a relation of the runtime", s.AdminRelation)
-		}
-		if _, err := authz.ParseRelation(s.ResourceType + "#" + s.AdminRelation); err != nil {
-			return fmt.Errorf("command: the admin relation %q of the tenant provisioning is no relation of %s: %w", s.AdminRelation, s.ResourceType, err)
-		}
+	// The relation tenant and each worker relation are the runtime's own (ST-DECL-INV95).
+	if s.AdminRelation == authz.TenantRelation || strings.HasPrefix(s.AdminRelation, WorkerRelationPrefix) {
+		return fmt.Errorf("command: the admin relation %q of the tenant provisioning is a relation of the runtime", s.AdminRelation)
+	}
+	if _, err := authz.ParseRelation(s.ResourceType + "#" + s.AdminRelation); err != nil {
+		return fmt.Errorf("command: the admin relation %q of the tenant provisioning is no relation of %s: %w", s.AdminRelation, s.ResourceType, err)
 	}
 	relations := map[string]string{}
 	for _, name := range s.Workers {
@@ -528,10 +521,9 @@ func tenantOutcome(err error) Outcome {
 // builds the tenant from the decision with tenant.Requested; then tenant.Provision or tenant.Retire changes the
 // tenant list with a hook that runs the idempotency wrapper and writes the one audit row of the change in the same
 // transaction, with the command as the action, the caller as the actor and the tenant as the resource
-// (ST-SUP-RC27-OC10). A deny is 404 and changes nothing. A denied or failed call writes its outcome row in its own
-// short transaction in the caller's tenant, so a caller without the permission writes no row into the tenant it
-// names; when the caller's own tenant is not an active tenant of the list (Active), it writes no row at all, only a
-// counted log line (UnlistedOutcomes). A Provision of a tenant that the list holds, active (tenant.provisioned) or retired (tenant.retired), and a Retire of a
+// (ST-SUP-RC27-OC10). A deny is 404 and changes nothing. A denied or failed call writes no audit row, because
+// the caller has no tenant whose chain could hold it and may not write into the tenant that it names: it writes a counted
+// log line with the principal (UnlistedOutcomes). A Provision of a tenant that the list holds, active (tenant.provisioned) or retired (tenant.retired), and a Retire of a
 // tenant that the list does not hold as active are 409, unless the key of the request holds the answer of an earlier call, which is replayed.
 // Retire deletes no row (ST-SUP-RC27-OC12).
 func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
@@ -545,7 +537,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 			return
 		}
-		b, err := spec.bind(r.Context())
+		b, err := BindCaller(r.Context(), spec.SubjectType)
 		if err != nil {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
@@ -565,9 +557,8 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
-		// In a service whose tenancy source is membership a request names its tenant in a header, so nobody could select a
-		// tenant with another ID (ST-SUP-RC27-OC13).
-		if err := tenant.ValidID(id); err != nil || (spec.Members != nil && spec.Action == tenant.ProvisionAction && !tenant.Selectable(id)) {
+		// A request names its tenant in a header, so nobody could select a tenant with another ID (ST-SUP-RC27-OC13).
+		if err := tenant.ValidID(id); err != nil || (spec.Action == tenant.ProvisionAction && !tenant.Selectable(id)) {
 			rt.writeFieldProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid, TenantIDField)
 			return
 		}
@@ -576,7 +567,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			callerIssuer = identity.Issuer()
 		}
 		// The admins are checked after the decision (runTenant), so a caller who may not provision learns nothing
-		// of them, such as whether the provisioning declares an admin relation (security review of PR #414, L3).
+		// of them (security review of PR #414, L3).
 		admins := func() ([]authz.Subject, error) {
 			return spec.adminSubjects(named.Admins, named.Admins != nil, callerIssuer)
 		}
@@ -585,7 +576,7 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
-		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
+		req := Request{Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
 			Resource: id, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent(),
 			Retention: spec.Retention}
 		result, made, err := runTenantOf(r.Context(), rt, spec, req, admins)
@@ -598,16 +589,11 @@ func ServeTenant(rt *Runtime, spec TenantSpec) (http.Handler, error) {
 }
 
 // answerTenant sends the answer of a change of the tenant list: the stored or new answer of result, or the outcome of
-// err, which it writes as one outcome row in the caller's own tenant b.Tenant when that is an active tenant of the
-// list, and else as a counted log line (ST-SUP-RC27-OC10).
+// err, which it writes as a counted log line (ST-SUP-RC27-OC10).
 func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec TenantSpec, b Bound, req Request, result Result, made tenantRevocation, err error) {
 	if err != nil {
 		o := tenantOutcome(err)
-		if spec.callerListed(r.Context(), b.Tenant) {
-			_ = rt.RecordFailure(r.Context(), req, spec.command(), TenantResourceType, o)
-		} else {
-			rt.unlistedOutcome(r.Context(), spec.command(), o, spec.logged(b.Principal))
-		}
+		rt.unlistedOutcome(r.Context(), spec.command(), o, b.Principal)
 		rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
@@ -665,25 +651,10 @@ func (rt *Runtime) endProvisionWait(p authz.Principal) {
 	}
 }
 
-// callerListed tells whether the outcome row of a denied or failed call goes into the chain of the caller's tenant
-// t: always when the spec has no Active, else only when Active holds t as an active tenant of the list. A failed
-// read of the list is not active, so no row is written.
-func (s TenantSpec) callerListed(ctx context.Context, t tenant.Tenant) bool {
-	if s.Members != nil {
-		return false // The caller has no tenant whose chain could hold the row.
-	}
-	if s.Active == nil {
-		return true
-	}
-	active, err := s.Active(ctx, t)
-	return err == nil && active
-}
-
-// unlistedOutcome counts and logs a denied or failed Provision or Retire of a caller whose tenant is not an active
-// tenant of the list, which writes no audit row (ST-SUP-RC27-OC10). The log line holds the command, the outcome and
-// the fixed code only, and no tenant ID, principal or tenant that the request names. In a service whose tenancy source is
-// membership the caller has no tenant, so caller is not zero, and the line then names it by its opaque subject: it is the
-// only trace of who made the call.
+// unlistedOutcome counts and logs a provisioning call that writes no audit row, because its caller has no tenant whose
+// chain could hold it: each refused or failed call, and each tenant list (ST-SUP-RC27-OC10, ST-SUP-RC27-OC16). The log line
+// is the only trace of who made the call, so it names the caller by its opaque subject, with the command, the outcome and
+// the fixed code. It holds no tenant that the request names.
 func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcome, caller authz.Principal) {
 	otel.SetErrorCode(ctx, o.AnswerCode())
 	rt.unlistedOutcomes.Add(1)
@@ -693,19 +664,16 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 	var record otellog.Record
 	record.SetSeverity(otellog.SeverityWarn)
 	record.SetEventName("command.tenant_outcome.unlisted")
-	record.SetBody(attribute.StringValue("a provisioning call of a caller whose tenant is not active wrote no audit row"))
+	if o.Audit == audit.OutcomeOK {
+		record.SetSeverity(otellog.SeverityInfo)
+	}
+	record.SetBody(attribute.StringValue("a provisioning call wrote no audit row, because its caller has no tenant"))
 	record.AddAttributes(
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
 		attribute.String("stego.error_code", o.Code),
+		attribute.String("stego.principal", caller.Subject().String()),
 	)
-	if !caller.IsZero() {
-		if o.Audit == audit.OutcomeOK {
-			record.SetSeverity(otellog.SeverityInfo)
-		}
-		record.SetBody(attribute.StringValue("a provisioning call wrote no audit row, because its caller has no tenant"))
-		record.AddAttributes(attribute.String("stego.principal", caller.Subject().String()))
-	}
 	rt.logger.Emit(ctx, record)
 }
 
@@ -726,8 +694,8 @@ func (rt *Runtime) undeclaredReadFailed(ctx context.Context) {
 	rt.logger.Emit(ctx, record)
 }
 
-// UnlistedOutcomes returns how many denied or failed provisioning calls of a caller whose tenant is not active wrote
-// no audit row (ST-SUP-RC27-OC10).
+// UnlistedOutcomes returns how many provisioning calls wrote the log line of unlistedOutcome in place of an audit row
+// (ST-SUP-RC27-OC10).
 func (rt *Runtime) UnlistedOutcomes() int64 { return rt.unlistedOutcomes.Load() }
 
 // tenantBody is the body of a Provision request; a Retire takes no body, or one whose tenant_id is its path value.
@@ -807,7 +775,7 @@ func runTenantOf(ctx context.Context, rt *Runtime, spec TenantSpec, req Request,
 // changeTenant changes the tenant list for target, whose decision the caller has made, with every hook of the
 // provisioning in the one transaction of the change: the idempotency wrapper, the audit row, and the tuples of the
 // administrators admins, the workers and the service relation. The caller builds target from the decision
-// (tenant.Requested), or from the verified claim of the person who opens it (tenant.Claim).
+// (tenant.Requested).
 func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request, target tenant.Tenant, admins []authz.Subject) (Result, tenantRevocation, error) {
 	var made tenantRevocation
 	// A runtime with a key ring keys the fingerprint and seals the answer, as for each other command (ST-SUP-RP16-LC05,
@@ -938,11 +906,6 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 	change := tenant.Provision
 	if spec.opening {
 		change = func(ctx context.Context, db *sql.DB, schema string, t tenant.Tenant, hooks []tenant.Hook) error {
-			return tenant.ProvisionOwn(ctx, db, schema, t, DefaultLockTimeout, hooks)
-		}
-	}
-	if spec.opening && spec.Members != nil {
-		change = func(ctx context.Context, db *sql.DB, schema string, t tenant.Tenant, hooks []tenant.Hook) error {
 			opened, err := tenant.OpenTenant(ctx, db, spec.openingOf(req), t, req.Principal, hooks)
 			if err != nil || opened == t {
 				return err
@@ -970,10 +933,8 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		if spec.Changed != nil {
 			spec.Changed(target.ID())
 		}
-		if spec.Members != nil {
-			spec.Members.ForgetTenant(target.ID())
-			spec.Members.Forget(changed...)
-		}
+		spec.Members.ForgetTenant(target.ID())
+		spec.Members.Forget(changed...)
 		return result, made, nil
 	case errors.Is(err, errAnswered):
 		return result, tenantRevocation{}, nil
@@ -984,7 +945,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		return Result{}, made, &errTenantState{code: ErrorCodeTenantLimit}
 	case errors.Is(err, tenant.ErrMemberLimit):
 		return Result{}, made, &errTenantState{code: ErrorCodeMemberLimit}
-	case spec.opening && spec.Members != nil && errors.Is(err, tenant.ErrRetired):
+	case spec.opening && errors.Is(err, tenant.ErrRetired):
 		return Result{}, made, &errTenantState{code: ErrorCodeRetired}
 	case errors.Is(err, unchanged):
 		// The list holds the change already: a request that is sent again gets the stored answer of its first call.
@@ -1002,7 +963,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
-	case (spec.opening || spec.Members != nil) && !hooked && sqlState(err) == "55P03":
+	case !hooked && sqlState(err) == "55P03":
 		// Another call holds the lock of the tenant, of the person or of the openings: nothing committed, and a retry
 		// gets the answer of the tenant list.
 		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")
@@ -1012,7 +973,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 		// key may pass (walkthrough 24, D-k). An error of the COMMIT itself stays 500, as its outcome may not be known.
 		return Result{}, made, unavailablef("the tenant list was not changed")
 	}
-	if hooked && spec.Members != nil {
+	if hooked {
 		// The connection broke at the COMMIT, so the change can hold: a person who is taken out must not stay admitted from
 		// the cache of this replica.
 		spec.Members.ForgetTenant(target.ID())
@@ -1025,43 +986,6 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 // (tenant.Unavailable), or a step of the runtime that ended with ErrUnavailable.
 func unavailableDB(err error) bool {
 	return tenant.Unavailable(err) || errors.Is(err, ErrUnavailable)
-}
-
-// decideTenant decides the declared permission of the request on the service-level resource <resource type>:<service
-// name>, which is of the whole service and not of a tenant, so its ID is not tenant-qualified (authz.ServiceResource,
-// ST-SUP-RP06-LC22). It reads the floor in a read-only transaction of the caller's tenant, through a handle bound with
-// no relation, and gives the decision that tenant.Requested takes, or ErrDenied (ST-SUP-RC27-OC09,
-// ST-SUP-RP06-LC17). A grant on a resource of one tenant, such as service:<tenant>/<service name>, decides nothing.
-func decideTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request) (tenant.Decision, error) {
-	if spec.Members != nil {
-		return decideWithNoTenant(ctx, rt, spec, req)
-	}
-	tx, err := tenant.Begin(ctx, rt.cfg.DB, req.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-	decided := tenantLogKey{service: rt.cfg.Service, step: "decide_tenant", permission: spec.Permission}
-	begun := decided
-	begun.begin = true
-	// The begin has a run of its own, which a begin that succeeds ends (security review of PR #458, I2).
-	logTenantDecision(ctx, begun, err)
-	if err != nil {
-		if authz.Transient(err) {
-			// A database that cannot serve now, such as for a lost connection, is 503 with Retry-After, as the
-			// tenant list answers it (security review of PR #455, I1).
-			return nil, ErrUndecided
-		}
-		return nil, internalf("the transaction of the decision did not begin")
-	}
-	defer func() { _ = tx.Rollback() }()
-	handle, err := rt.cfg.Authz.Bind(tx, req.Tenant, req.Principal, nil)
-	if err != nil {
-		return nil, internalf("the authorization handle was not bound")
-	}
-	resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
-	if err != nil {
-		return nil, internalf("the service-level resource was not built")
-	}
-	decision, allowed, err := handle.DecideTenantPermission(ctx, spec.Action, spec.Permission, req.Resource, resource, nil)
-	logTenantDecision(ctx, decided, err)
-	return decidedTenant(decision, allowed, err)
 }
 
 // decidedTenant gives the outcome of the decision of a tenant permission: the Decision of an allow, ErrDenied, or the
@@ -1093,27 +1017,19 @@ var tenantRuns = authz.NewCauseRuns(nil)
 // tenantLogKey names a decision of a tenant permission in the log: the service, the step, such as decide_tenant
 // or list_tenants, and the permission. Its key holds all three, so the runtimes of two services in one process, or a
 // TenantSpec permission named list_tenants and the tenant list, do not share a run or a log limit (security review of
-// PR #456, I2). begin tells a failure to begin the transaction of the decision, before the provider is asked. The key
-// holds begin too, so a failure to begin and a failure of the provider of the same cause, such as a store that cannot
-// serve, do not share a run or a log limit (security review of PR #458, I2).
+// PR #456, I2).
 type tenantLogKey struct {
 	service, step, permission string
-	begin                     bool
 }
 
 func (d tenantLogKey) key() string {
-	k := d.service + "/" + d.step + "/" + d.permission
-	if d.begin {
-		k += "/begin"
-	}
-	return k
+	return d.service + "/" + d.step + "/" + d.permission
 }
 
 // logTenantDecision records err, the outcome of the decision d, and logs a failure with the permission and the fixed
 // cause, as each other failed decision is logged (ST-SUP-Q140): at most one line for each decision and cause in each
 // authz.LogEvery, with the count held back and the length of the run of that cause, and no text of the provider or
-// of the database (ST-SUP-RP06-LC20). The line of a failure to begin names the transaction, not the provider
-// (security review of PR #456, I3).
+// of the database (ST-SUP-RP06-LC20).
 func logTenantDecision(ctx context.Context, d tenantLogKey, err error) {
 	run := tenantRuns.Observe(d.key(), err)
 	if err == nil {
@@ -1126,10 +1042,6 @@ func logTenantDecision(ctx context.Context, d tenantLogKey, err error) {
 	}
 	message, long := "command: the authorization provider could not decide",
 		"command: the authorization provider has not decided the tenant permission for a long time"
-	if d.begin {
-		message, long = "command: the transaction of the tenant decision did not begin",
-			"command: the transaction of the tenant decision has not begun for a long time"
-	}
 	level := slog.LevelWarn
 	if authz.Transient(err) && run >= LongUndecided {
 		level, message = slog.LevelError, long
@@ -1219,23 +1131,11 @@ const (
 	DefaultTenantPage = 100
 )
 
-// TenantCursors seals and opens the cursor of the tenant list, as the query runtime does for a list query
-// (ST-SUP-RP11-LC15).
-type TenantCursors interface {
-	CursorText(q *query.Query, t tenant.Tenant, p authz.Principal, c query.Cursor) (string, error)
-	ParseCursor(q *query.Query, t tenant.Tenant, p authz.Principal, text string) (query.Cursor, error)
-}
-
-// TenantListSpec is what the tenant list of a service needs: the service-level resource type, the schema of the
-// tenant list, the subject type of the persons, the Active of the tenant gate, and the cursors.
+// TenantListSpec is what the tenant list of a service needs: the service-level resource type, the schema of the tenant
+// list, the subject type of the persons, and the cursors.
 type TenantListSpec struct {
 	ResourceType, Schema, SubjectType string
-	Active                            func(ctx context.Context, t tenant.Tenant) (bool, error)
-	Cursors                           TenantCursors
-	// ServiceCursors, when it is not nil, are the cursors of a service whose tenancy source is membership, whose operator
-	// has no tenant: they take the place of Cursors, the decision is made with no tenant, and each call writes the counted
-	// log line, which names the principal, and no audit row (ST-SUP-RC27-OC16).
-	ServiceCursors ServiceCursors
+	Cursors                           ServiceCursors
 }
 
 // tenantItem is one tenant of the answer of the tenant list.
@@ -1254,14 +1154,14 @@ const tenantListQuery = "stego-list-tenants"
 // of the declared lists (400 invalid), and decides the permission list_tenants on the service-level resource
 // <resource type>:<service name> at the floor before it reads the list; a deny is 404 denied. It answers 200 with
 // items, each tenant in tenant ID order with tenant_id, state, provisioned_at and retired_at, and next, the cursor of
-// the next page, which only the same caller can open. Each call writes one audit row list-tenants in the chain of the
-// caller's tenant, with the outcome ok or denied; when the caller's tenant is not an active tenant of the list, it
-// writes a counted log line instead, as Provision does (ST-SUP-RC27-OC10).
+// the next page, which only the same caller can open. The caller has no tenant whose chain could hold an
+// audit row, so each call writes a counted log line with the principal and the outcome, as a refused Provision does
+// (ST-SUP-RC27-OC10).
 func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 	switch {
 	case rt == nil || rt.cfg.DB == nil:
 		return nil, errors.New("command: the tenant list needs the command runtime")
-	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || (spec.Cursors == nil && spec.ServiceCursors == nil):
+	case spec.ResourceType == "" || spec.Schema == "" || spec.SubjectType == "" || spec.Cursors == nil:
 		return nil, errors.New("command: the tenant list needs the resource type, the schema of the tenant list, the subject type and the cursors")
 	}
 	q, err := query.NewQuery(tenantListQuery)
@@ -1275,7 +1175,7 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 			return
 		}
-		b, err := spec.bind(r.Context())
+		b, err := BindCaller(r.Context(), spec.SubjectType)
 		if err != nil {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
@@ -1288,37 +1188,14 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 		if limit == 0 {
 			limit = DefaultTenantPage
 		}
-		cursor, err := spec.parse(q, b, r.URL.Query().Get(query.CursorParameter))
+		cursor, err := spec.Cursors.ParseServiceCursor(q, b.Principal, r.URL.Query().Get(query.CursorParameter))
 		after, ok := cursor.Key()
 		if err != nil || !ok {
 			rt.writeProblem(w, http.StatusBadRequest, "", ErrorCodeInvalid)
 			return
 		}
-		req := Request{Tenant: b.Tenant, Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
-			UserAgent: r.UserAgent(), Resource: rt.cfg.Service}
-		outcome := func(o Outcome) {
-			if spec.ServiceCursors != nil {
-				rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, b.Principal)
-				return
-			}
-			listed := spec.Active == nil
-			if !listed {
-				active, err := spec.Active(r.Context(), b.Tenant)
-				listed = err == nil && active
-			}
-			if !listed {
-				rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, authz.Principal{})
-				return
-			}
-			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), OutcomeTimeout)
-			defer cancel()
-			if o.Audit != audit.OutcomeOK {
-				_ = rt.RecordOutcome(recordCtx, req, ListTenantsCommand, spec.ResourceType, rt.cfg.Service, o.Audit, o.Code)
-				return
-			}
-			_ = rt.recordListed(recordCtx, req, spec.ResourceType)
-		}
-		allowed, err := decideTenantList(r.Context(), rt, spec, b)
+		outcome := func(o Outcome) { rt.unlistedOutcome(r.Context(), ListTenantsCommand, o, b.Principal) }
+		allowed, err := decideTenantList(r.Context(), rt, spec, b.Principal)
 		logTenantDecision(r.Context(), tenantLogKey{service: rt.cfg.Service, step: "list_tenants", permission: ListTenantsPermission}, err)
 		if err != nil {
 			o := Outcome{Status: http.StatusInternalServerError, Code: ErrorCodeInternal, Audit: audit.OutcomeFailed}
@@ -1345,8 +1222,8 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 		}
 		next := ""
 		if more && len(entries) > 0 {
-			if next, err = spec.text(q, b, query.KeyCursor(entries[len(entries)-1].ID)); err != nil {
-				// Each failed call after the allow is audited too (security review of PR #437, I6a).
+			if next, err = spec.Cursors.ServiceCursorText(q, b.Principal, query.KeyCursor(entries[len(entries)-1].ID)); err != nil {
+				// Each failed call after the allow is logged too (security review of PR #437, I6a).
 				o := Outcome{Status: http.StatusInternalServerError, Code: ErrorCodeInternal, Audit: audit.OutcomeFailed}
 				outcome(o)
 				rt.writeProblem(w, o.Status, "", o.AnswerCode())
@@ -1376,55 +1253,12 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 	}), nil
 }
 
-// recordListed writes the audit row ok of an allowed tenant list in a short transaction of the caller's tenant: the
-// action list-tenants, the caller as the actor and the service-level resource (ST-SUP-RC27-OC16).
-func (rt *Runtime) recordListed(ctx context.Context, req Request, resourceType string) error {
-	cfg := rt.cfg
-	e := audit.Event{
-		TenantID: req.Tenant.ID(), ActorID: req.Principal.Subject().String(), ActorKind: actorKind(req.Principal),
-		ActorIP: audit.Untrusted(req.ActorIP), UserAgent: audit.Untrusted(req.UserAgent),
-		Action: ListTenantsCommand, Operation: ListTenantsCommand, ResourceType: resourceType, ResourceID: cfg.Service,
-		Outcome: audit.OutcomeOK, RequestID: req.RequestID,
-		Service: cfg.Service, ServiceVersion: cfg.ServiceVersion, DeclarationVersion: cfg.DeclarationVersion,
-	}
-	if span := trace.SpanContextFromContext(ctx); span.IsValid() {
-		e.TraceID, e.SpanID = span.TraceID().String(), span.SpanID().String()
-	}
-	tx, err := tenant.Begin(ctx, cfg.DB, req.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := cfg.Audit.Record(ctx, tx, req.Tenant, []audit.Event{e}); err != nil {
-		rt.outcomeFailures.Add(1)
-		rt.logOutcomeFailure(ctx, e)
-		return err
-	}
-	return tenant.Commit(ctx, tx, req.Tenant)
-}
-
-// decideTenantList decides list_tenants on the service-level resource for the caller at the floor, in a read-only
-// transaction of the caller's tenant (ST-SUP-RC27-OC16).
-func decideTenantList(ctx context.Context, rt *Runtime, spec TenantListSpec, b Bound) (bool, error) {
-	if spec.ServiceCursors != nil {
-		resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
-		if err != nil {
-			return false, err
-		}
-		return rt.cfg.Authz.DecideServiceFor(ctx, b.Principal, ListTenantsPermission, resource)
-	}
-	tx, err := tenant.Begin(ctx, rt.cfg.DB, b.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	handle, err := rt.cfg.Authz.Bind(tx, b.Tenant, b.Principal, nil)
-	if err != nil {
-		return false, err
-	}
+// decideTenantList decides list_tenants on the service-level resource for the caller at the floor, with no tenant
+// (ST-SUP-RC27-OC16).
+func decideTenantList(ctx context.Context, rt *Runtime, spec TenantListSpec, caller authz.Principal) (bool, error) {
 	resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
 	if err != nil {
 		return false, err
 	}
-	return handle.DecideService(ctx, ListTenantsPermission, resource)
+	return rt.cfg.Authz.DecideServiceFor(ctx, caller, ListTenantsPermission, resource)
 }

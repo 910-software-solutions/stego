@@ -38,7 +38,7 @@ func TestGate(t *testing.T) {
 		if active(other) || active(plain) {
 			t.Fatal("a tenant that the list does not hold is active")
 		}
-		if err := ProvisionOwn(ctx, env.runtimeDB, "public", own, time.Second, nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "public", own, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !active(other) {

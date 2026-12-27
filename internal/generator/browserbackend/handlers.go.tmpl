@@ -150,10 +150,11 @@ func(b *Backend)applicationSession(w http.ResponseWriter,r *http.Request)(sessio
 }
 {{end}}// forwardedRequestHeaders is the allow list of the browser request headers that the API proxy sends to the API,
 // each at most one time; it sends no other browser header (ST-SUP-RC02-OC07). It holds the headers of content and
-// cache, and the request headers of the STEGO API contract: Idempotency-Key of a command (ST-SUP-RC32), and
-// Authz-Revocation-After and Prefer of a read after a write (ST-SUP-RP11-LC21). The proxy sends Prefer only as the
-// one preference wait=N that preferWait gives, and drops each other preference.
-var forwardedRequestHeaders=[...]string{"Accept","Content-Type","If-Match","If-None-Match","Idempotency-Key","Authz-Revocation-After","Prefer"{{if .TenantHeader}},"Stego-Tenant"{{end}}}
+// cache, and the request headers of the STEGO API contract: Idempotency-Key of a command (ST-SUP-RC32),
+// Authz-Revocation-After and Prefer of a read after a write (ST-SUP-RP11-LC21), and Stego-Tenant, the selection of a
+// tenant that the API proves (ST-SUP-RC27-OC11). The proxy sends Prefer only as the one preference wait=N that
+// preferWait gives, and drops each other preference.
+var forwardedRequestHeaders=[...]string{"Accept","Content-Type","If-Match","If-None-Match","Idempotency-Key","Authz-Revocation-After","Prefer","Stego-Tenant"}
 // maxWait is the longest wait for a revocation, in seconds, that a read through the proxy asks for: one second less
 // than the request timeout of the proxy client, so the API answers before the proxy stops the request.
 const maxWait=int((client.RequestTimeout-time.Second)/time.Second)
@@ -196,11 +197,9 @@ func revocationID(value string)(string,bool){
 // revocationState reads the state of the revocation once, with no wait, from the status route of the API, as the
 // session: pending, complete or expired for its maker, and unknown for any other answer, such as the 404 of a
 // revocation that another user made (decision ST-SUP-Q206 (a)).
-{{- if .TenantHeader}}
 // It names the tenant of the request, because the status route is behind the tenant check of the API too.
-{{- end}}
-func revocationState(ctx context.Context,api *client.Client,authorization,revocation string{{if .TenantHeader}},tenant []string{{end}})string{
- status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"}{{if .TenantHeader}},"Stego-Tenant":tenant{{end}}},nil)
+func revocationState(ctx context.Context,api *client.Client,authorization,revocation string,tenant []string)string{
+ status,err:=api.Do(ctx,"GET","/authz/revocations/"+revocation,http.Header{"Authorization":{authorization},"Accept":{"application/json"},"Prefer":{"wait=0"},"Stego-Tenant":tenant},nil)
  if err!=nil||status.StatusCode!=200{return "unknown"}
  var body struct{ID string `json:"id"`;State string `json:"state"`}
  if json.Unmarshal(status.Body,&body)!=nil||body.ID!=revocation{return "unknown"}
@@ -213,15 +212,7 @@ func revocationPending(w http.ResponseWriter,state string){
  w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation",state);w.Header().Set("Content-Type","application/problem+json")
  w.WriteHeader(503);_ = json.NewEncoder(w).Encode(map[string]any{"type":"about:blank","title":"Service Unavailable","status":503,"code":"revocation_pending"})
 }
-{{if not .TenantHeader}}// tenantNotForwarded refuses a request that names a tenant, which this proxy does not pass on: 400 with the problem code
-// tenant.not_forwarded. When the proxy dropped the header, the API would take the request as one that names no tenant
-// and serve it in the tenant of the token, so a write could land in another tenant than the one that the page named
-// (security review of the shared tenants, N1).
-func tenantNotForwarded(w http.ResponseWriter){
- w.Header().Set("Content-Type","application/problem+json");w.WriteHeader(400)
- _ = json.NewEncoder(w).Encode(map[string]any{"type":"about:blank","title":"Bad Request","status":400,"code":"tenant.not_forwarded","detail":"This browser backend does not send Stego-Tenant to its API."})
-}
-{{end}}// forwardedResponseHeaders is the allow list of the API response headers that the proxy returns to the browser,
+// forwardedResponseHeaders is the allow list of the API response headers that the proxy returns to the browser,
 // beside a checked Location: the headers of content and cache, and the response headers of the STEGO API contract.
 // Authz-Revocation-Location is returned only in the form of revocationLocation.
 var forwardedResponseHeaders=[...]string{"Content-Type","ETag","Retry-After","Idempotent-Replayed","Authz-Revocation","Preference-Applied"}
@@ -239,9 +230,6 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
  body,err:=io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}
  if (r.Method=="GET"||r.Method=="HEAD")&&len(body)!=0{failure(w,400);return}
-{{- if not .TenantHeader}}
- if len(r.Header.Values("Stego-Tenant"))!=0{tenantNotForwarded(w);return}
-{{- end}}
  headers:=http.Header{"Authorization":{"Bearer "+value.Access}}
  for _,name:=range forwardedRequestHeaders{values:=r.Header.Values(name);if len(values)>1{failure(w,400);return};if len(values)==1&&name!="Prefer"{headers.Set(name,values[0])}}
  waiting:=headers.Get("Authz-Revocation-After")!=""
@@ -270,7 +258,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
   case route.sessions.take(route.waits,id,revocation):
    defer route.sessions.give(route.waits,id,revocation)
   default:
-   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation{{if .TenantHeader}},headers["Stego-Tenant"]{{end}})
+   state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation,headers["Stego-Tenant"])
    if state!="complete"&&state!="expired"{revocationPending(w,state);return}
    headers.Set("Prefer","wait=0")
   }

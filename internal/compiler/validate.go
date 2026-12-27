@@ -750,14 +750,11 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
-	// The subject claim of the active auth provider, which the tenancy claim must be when a person may open their own
-	// tenant (ST-DECL-INV113): the setting subject_claim, or sub.
+	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
+	// setting subject_claim, or sub.
 	slices.Sort(names)
 	for _, name := range authProviders(names, components) {
 		facts.AuthProvider, facts.SubjectClaim = name, subjectClaim(resolveComponentConfig(components[name], svcDecl))
-		if fixed, ok := input.Generators[name].(gen.FixedTenantClaim); ok {
-			facts.TenantClaim = fixed.FixedTenantClaim()
-		}
 	}
 	for name := range components {
 		config, _ := svcDecl.Overrides[name].(map[string]any)

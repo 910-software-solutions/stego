@@ -61,7 +61,6 @@ const (
 	StepLedgerCheck         = "ledger_check"
 	StepAuthorizationSchema = "authorization_schema"
 	StepTables              = "tables"
-	StepMembers             = "members"
 	StepTenantKeys          = "tenant_keys"
 	StepTenantKeysValidate  = "tenant_keys_validate"
 	StepOutboxQueue         = "outbox_queue"
@@ -495,22 +494,11 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return failed(StepSettings, err)
 	}
 	tenantList += identityTable
-	// The list of members only for a service whose tenancy source is membership, so each other service gets the tables of
-	// before (ST-SUP-RP04-LC12).
-	var membership *Membership
-	if m.Parts != nil {
-		membership = m.Parts.Membership
+	members, err := tenant.MembersMigration(tenants, m.RuntimeRole)
+	if err != nil {
+		return failed(StepSettings, err)
 	}
-	if membership != nil {
-		members, err := tenant.MembersMigration(tenants, m.RuntimeRole, membership.FromSubject)
-		if err != nil {
-			return failed(StepSettings, err)
-		}
-		if membership.FromSubject && s.MembersIssuer == "" {
-			return failed(StepSettings, errors.New("the fill of the list of members needs the issuer of the persons (MigrationSettings.MembersIssuer)"))
-		}
-		tenantList += members
-	}
+	tenantList += members
 	sinkTable, err := auditsink.Migration(m.WorkerRole)
 	if err != nil {
 		return failed(StepSettings, err)
@@ -527,11 +515,6 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return textStep(ctx, conn, m.OwnerRole, StepTables, tenantList)
 	}); err != nil {
 		return err
-	}
-	if membership != nil && membership.FromSubject {
-		if err := step(StepMembers, func() error { return fillMembers(ctx, conn, tenants, m.Parts.SubjectType, s.MembersIssuer) }); err != nil {
-			return err
-		}
 	}
 	// After the tenant list, the foreign key of each owned table to it: added NOT VALID, which scans no row under its
 	// short strong lock, and then validated, which blocks no write (decision on ST-SUP-Q124 (a), orchestrator under

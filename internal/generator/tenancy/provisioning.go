@@ -12,7 +12,8 @@ import (
 const (
 	ProvisionPath = "/stego/tenants"
 	RetirePath    = ProvisionPath + "/{tenantId}/retire"
-	// OpenPath is the path of the opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+	// OpenPath is the path of the opening of a tenant by a signed-in person (ST-SUP-RC27-OC19), and of the list of the
+	// caller's own tenants (ST-SUP-RC27-OC20).
 	OpenPath = "/stego/my-tenants"
 	// AdminsPath is the path of the change of the administrators of a tenant (ST-SUP-RC27-OC21).
 	AdminsPath = ProvisionPath + "/{tenantId}/admins"
@@ -27,11 +28,11 @@ const (
 	// resource type that decides it, which the schema may declare (ST-SUP-RC27-OC16).
 	ListOperation  = "list-tenants"
 	ListPermission = "list_tenants"
-	// OpenOperation is the opening of a tenant by the person whose own token names it, which the declaration gives
-	// with self-service (ST-SUP-RC27-OC19).
+	// OpenOperation is the opening of a tenant by a signed-in person, which the declaration gives with self-service
+	// (ST-SUP-RC27-OC19).
 	OpenOperation = "open-tenant"
 	// MyTenantsOperation is the list of the caller's own tenants, and AdminsOperation the change of the administrators of
-	// a tenant, which only a service whose tenancy source is membership has (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+	// a tenant (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	MyTenantsOperation = "my-tenants"
 	AdminsOperation    = "set-admins"
 )
@@ -122,8 +123,7 @@ func GrantRelations(p *types.TenantProvisioning) (operator, opener string) {
 }
 
 // AdminRelation gives the relation that the generated Provision gives each first administrator of a new tenant: the
-// declared admin relation of the provisioning p, or "" when p is nil or declares none, so that Provision takes no
-// administrators (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).
+// admin relation of the provisioning p, or "" when p is nil (ST-SUP-RC27-OC13). Checking holds the relation to the schema first (ST-DECL-INV95).
 func AdminRelation(p *types.TenantProvisioning) string {
 	if p == nil {
 		return ""

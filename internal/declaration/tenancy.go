@@ -2,7 +2,6 @@ package declaration
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -16,22 +15,8 @@ const (
 	tenantSystem = "system"
 )
 
-// tokenClaimPath is the token claim path grammar (ST-DECL-INV19): one or more claim names joined by dots, each a
-// non-empty run of letters, digits, underscores, hyphens, colons or slashes.
-var tokenClaimPath = regexp.MustCompile(`^[A-Za-z0-9_:/-]+(\.[A-Za-z0-9_:/-]+)*$`)
-
-// requestParts are the first claim names that name a part of the request instead of a path in the verified
-// identity token, compared in any letter case.
-var requestParts = []string{"header", "headers", "body", "request", "query", "path", "cookie"}
-
 // writeOperations are the collection operations that write the entity.
 var writeOperations = map[types.Operation]bool{types.OpCreate: true, types.OpUpdate: true, types.OpDelete: true, types.OpUpsert: true, types.OpPatch: true}
-
-// TenantFromClientField is satisfied by a declaration whose tenancy claim has a first name that is a request part,
-// in any letter case (ST-DECL-SP02).
-func TenantFromClientField(service *types.ServiceDeclaration) bool {
-	return service.Tenancy != nil && claimRequestPart(service.Tenancy.Claim) != ""
-}
 
 // TenantlessPath is satisfied by a declaration with a controller that declares tenants none, a collection that
 // reads a system entity, or a binding that runs as tenant and writes a shared entity (ST-DECL-SP03).
@@ -44,51 +29,15 @@ func TenantlessPath(service *types.ServiceDeclaration) bool {
 	return len(systemCollections(service))+len(tenantWritesToShared(service)) > 0
 }
 
-// validateTenancyClaim enforces ST-DECL-INV19: the tenancy claim must be a token claim path, and its first name
-// must not be a request part. A pooled tenancy needs a claim and a key; tenancy kind single checks a claim only
-// when it gives one. A tenancy whose source is membership has no claim, which validateTenancySource checks.
-func validateTenancyClaim(service *types.ServiceDeclaration) []ValidationError {
-	tenancy := service.Tenancy
-	if tenancy == nil {
+// validateTenancyKey holds a stated pooled tenancy to its key (ST-DECL-EN09).
+func validateTenancyKey(service *types.ServiceDeclaration) []ValidationError {
+	if !statedPooled(service) || !blank(service.Tenancy.Key) {
 		return nil
 	}
-	pooled := tenancy.Kind == "" || tenancy.Kind == tenancyPooled
-	var faults []ValidationError
-	if pooled && blank(tenancy.Key) {
-		faults = append(faults, ValidationError{
-			Category: "service", Rule: "tenancy-key", Path: "tenancy.key",
-			Message: "pooled tenancy must name the key, the field that holds the tenant identifier",
-		})
-	}
-	if (!pooled || tenancy.FromMembership()) && tenancy.Claim == "" {
-		return faults
-	}
-	claim := tenancy.Claim
-	switch {
-	case !tokenClaimPath.MatchString(claim):
-		faults = append(faults, ValidationError{
-			Category: "service", Rule: "tenancy-claim", Path: "tenancy.claim", Found: claim,
-			Message: fmt.Sprintf("tenancy claim %q is not a token claim path: one or more claim names joined by dots, each a non-empty run of letters, digits, underscores, hyphens, colons or slashes", claim),
-		})
-	case claimRequestPart(claim) != "":
-		part := claimRequestPart(claim)
-		faults = append(faults, ValidationError{
-			Category: "service", Rule: "tenancy-claim", Path: "tenancy.claim", Found: claim,
-			Message: fmt.Sprintf("tenancy claim %q names the request part %s, not a path in the verified identity token", claim, part),
-		})
-	}
-	return faults
-}
-
-// claimRequestPart gives the request part that the first name of the claim names, or "" when it names none.
-func claimRequestPart(claim string) string {
-	first, _, _ := strings.Cut(claim, ".")
-	for _, part := range requestParts {
-		if strings.EqualFold(first, part) {
-			return part
-		}
-	}
-	return ""
+	return []ValidationError{{
+		Category: "service", Rule: "tenancy-key", Path: "tenancy.key",
+		Message: "pooled tenancy must name the key, the field that holds the tenant identifier",
+	}}
 }
 
 // validateEntityTenants enforces ST-DECL-UC05-R04: the tenant of an entity is owned, shared or system, and an

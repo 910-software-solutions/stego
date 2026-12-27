@@ -22,8 +22,7 @@ request with the same key and body. Give it in the parameters of the method,
 such as `DischargePatientParams{IdempotencyKey: key}` or
 `CreateApplicantsParams{IdempotencyKey: &key}`.
 
-Each operation of a service with `tenancy.source: membership` requires the
-header `Stego-Tenant`. Give the tenant in the parameters too, as `StegoTenant`.
+Each operation requires the header `Stego-Tenant`. Give the tenant in the parameters too, as `StegoTenant`.
 The SDK does not keep it for the next request, so no write goes to the tenant
 of an earlier call. `ListMyTenantsWithResponse` gives the tenants of the
 caller.

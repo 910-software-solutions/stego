@@ -3,9 +3,8 @@ package tenant
 import "errors"
 
 // Header is the request header, and MetadataKey the gRPC metadata key, with which a client names the tenant of its
-// request. In a service whose tenancy source is membership it selects one of the tenants that the verified person belongs
-// to; in a service with a tenancy claim, a request that names another tenant than the one of the claim is refused
-// (ST-SUP-RC27-OC11). No tenant is built from it.
+// request. It selects one of the tenants that the verified person belongs to (ST-SUP-RC27-OC11). No tenant is built from
+// it.
 const (
 	Header      = "Stego-Tenant"
 	MetadataKey = "stego-tenant"
@@ -25,7 +24,7 @@ func SelectionOf(values []string) (string, error) {
 }
 
 // Selectable tells whether id is a tenant ID that a request can name with Header: from 1 to 255 bytes, each a visible
-// ASCII character. A service whose tenancy source is membership provisions no other ID, or nobody could select it.
+// ASCII character. A service provisions no other ID, or nobody could select it.
 func Selectable(id string) bool {
 	if id == "" || len(id) > maxIDLength {
 		return false

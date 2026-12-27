@@ -77,7 +77,7 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, erro
 	if p == nil {
 		return nil, errors.New("service: the grants of the tenant provisioning need the declared provisioning")
 	}
-	if err := p.check(parts.Membership != nil); err != nil {
+	if err := p.check(); err != nil {
 		return nil, err
 	}
 	resource, err := authz.ServiceResource(p.ResourceType, parts.Service)

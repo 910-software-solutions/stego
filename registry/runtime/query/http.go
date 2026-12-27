@@ -334,11 +334,10 @@ type Probes interface {
 func NewRequestID() string { return uuid.NewString() }
 
 // BindContext gives the bound call of the query q for the verified identity of ctx (ST-SUP-RP11-LC17): the tenant that
-// the tenant check of the service proved as a membership of the person, or that of its verified claim
-// (tenant.OfRequest), the principal of subjectType that its subject maps to, and the probe call of probes bound to both
+// the tenant check of the service proved as a membership of the person (tenant.OfRequest), the principal of subjectType that its subject maps to, and the probe call of probes bound to both
 // and to the query name, with newProbe as the typed probe constructor. requestID is a request ID that the
 // server made for the call, such as NewRequestID gives, never a value of the client; empty gets a new one. A
-// context with no verified identity, or one whose claim gives no tenant, is not bound: an error that Serve answers
+// context with no verified identity, or one that passed no tenant check, is not bound: an error that Serve answers
 // with 401.
 func BindContext[P any](ctx context.Context, probes Probes, subjectType string, q *Query, newProbe func(*probe.Probe) P,
 	requestID string) (Bound[P], error) {
@@ -353,7 +352,7 @@ func BindContext[P any](ctx context.Context, probes Probes, subjectType string, 
 	if err != nil {
 		return Bound[P]{}, err
 	}
-	t, err := tenant.OfRequest(ctx, id, p)
+	t, err := tenant.OfRequest(ctx, p)
 	if err != nil {
 		return Bound[P]{}, err
 	}

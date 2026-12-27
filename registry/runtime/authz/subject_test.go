@@ -38,14 +38,12 @@ func identityOf(t *testing.T, issuer, userID string) authn.Identity {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SVC", Keys: set,
-		TenantClaim: "tenant"})
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SVC", Keys: set})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(verifier.Stop)
 	claims := authntest.Claims(issuer, audience, userID, time.Now())
-	claims["tenant"] = "t1"
 	identity, err := verifier.Verify(context.Background(), authntest.Mint(t, authntest.Header("k1"), claims, key))
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +189,7 @@ func TestSubjects(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(result.Allowed)
-		_, ok, err := handle.DecideTenant(ctx, tenant.ProvisionAction, "t9", Resource{Type: "platform", ID: "main"}, nil)
+		_, ok, err := rt.DecideTenantFor(ctx, mustPerson(t, "bob"), tenant.ProvisionAction, "provision", "t9", Resource{Type: "platform", ID: "main"})
 		if err != nil {
 			t.Fatal(err)
 		}

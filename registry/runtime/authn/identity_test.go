@@ -7,16 +7,17 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/typetest"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // typeCheck type-checks the package source files that are not tests, with go/types.
@@ -112,61 +113,35 @@ func TestIdentitySeal(t *testing.T) {
 			}
 		}
 
+		// An Identity says who the caller is, and nothing of it names a tenant (ST-SUP-RP13-LC13).
+		for i := 0; i < methods.Len(); i++ {
+			if strings.Contains(strings.ToLower(methods.At(i).Obj().Name()), "tenant") {
+				t.Errorf("Identity has the method %s, so a token could name a tenant", methods.At(i).Obj().Name())
+			}
+		}
 		if err := checkOutside(t, `package outside
 
-import (
-	"github.com/910-software-solutions/stego/registry/runtime/authn"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
-)
+import "github.com/910-software-solutions/stego/registry/runtime/authn"
 
-func use() { _ = tenant.Claim(authn.Identity{}) }
+var zero = authn.Identity{}
 `); err != nil {
 			t.Fatalf("the control package does not type-check: %v", err)
 		}
 		err := checkOutside(t, `package outside
 
-import "github.com/910-software-solutions/stego/registry/runtime/tenant"
-
-type identity struct{}
-
-func (identity) TenantClaim() (string, bool) { return "t9", true }
-
-func use() { _ = tenant.Claim(identity{}) }
-`)
-		if err == nil || !strings.Contains(err.Error(), "sealedIdentity") {
-			t.Errorf("an outside type with the exported methods of Identity gave %v, want the missing seal method", err)
-		}
-		err = checkOutside(t, `package outside
-
 import "github.com/910-software-solutions/stego/registry/runtime/authn"
 
-var forged = authn.Identity{tenant: "t9"}
+var forged = authn.Identity{subject: "user-9"}
 `)
 		if err == nil {
 			t.Error("an outside package set a field of Identity")
 		}
-		// The one Identity that an outside package can write, the zero value, holds no tenant.
-		if _, err := tenant.New(tenant.Claim(Identity{})); err == nil {
-			t.Error("tenant.New accepted the zero Identity")
-		}
 	})
 
-	t.Run("ST-SUP-RP13-LC01-T02 tenant.Claim accepts a verified identity", func(t *testing.T) {
-		key := authntest.NewKey(t, "k1")
-		v := staticVerifier(t, nil, key)
-		id := expectAccepted(t, v, authntest.Mint(t, authntest.Header("k1"), goodClaims(), key))
-		got, err := tenant.New(tenant.Claim(id))
-		if err != nil {
-			t.Fatalf("tenant.New: %v", err)
-		}
-		if got.ID() != "t1" {
-			t.Errorf("the tenant is %q, want t1", got.ID())
-		}
-	})
 }
 
 func TestIdentityClaims(t *testing.T) {
-	t.Run("ST-SUP-RP13-LC13-T01 Roles and tenant come only from their configured paths", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC13-T01 Roles come only from their configured path", func(t *testing.T) {
 		key := authntest.NewKey(t, "k1")
 		v := staticVerifier(t, nil, key)
 		header := authntest.Header("k1")
@@ -189,19 +164,6 @@ func TestIdentityClaims(t *testing.T) {
 		}
 		if got := id.Roles(); len(got) != MaxRoles || got[MaxRoles-1] != long {
 			t.Errorf("the identity has %d roles, want %d", len(got), MaxRoles)
-		}
-		if tenantID, ok := id.TenantClaim(); !ok || tenantID != "t1" {
-			t.Errorf("the tenant claim is %q, %v", tenantID, ok)
-		}
-		// A tenant of exactly MaxTenantBytes bytes, most of them in four-byte characters, is accepted: the limit is on
-		// bytes and includes the last one (security review sec-70, L2).
-		edge := goodClaims()
-		edge["tenant"] = strings.Repeat("\U00020000", 63) + "abc"
-		if len(edge["tenant"].(string)) != MaxTenantBytes {
-			t.Fatalf("the edge tenant has %d bytes, want %d", len(edge["tenant"].(string)), MaxTenantBytes)
-		}
-		if tenantID, ok := expectAccepted(t, v, authntest.Mint(t, header, edge, key)).TenantClaim(); !ok || tenantID != edge["tenant"] {
-			t.Errorf("the tenant claim of %d bytes is %q, %v, want it whole", MaxTenantBytes, tenantID, ok)
 		}
 		// A role path that is absent from the token gives no roles, with no fallback to another claim.
 		for name, change := range map[string]func(map[string]any){
@@ -232,18 +194,7 @@ func TestIdentityClaims(t *testing.T) {
 			{"a role with NUL", func(c map[string]any) { c["realm_access"] = map[string]any{"roles": []string{"ad\x00min"}} }, errRoles},
 			{"a role with U+202E", func(c map[string]any) { c["realm_access"] = map[string]any{"roles": []string{"admin\u202eresu"}} }, errRoles},
 			{"a role with U+2029", func(c map[string]any) { c["realm_access"] = map[string]any{"roles": []string{"ad\u2029min"}} }, errRoles},
-			{"a tenant with U+200B", func(c map[string]any) { c["tenant"] = "t\u200b1" }, errTenant},
-			{"a tenant with U+2028", func(c map[string]any) { c["tenant"] = "t\u20281" }, errTenant},
 			{"a role that is a number", func(c map[string]any) { c["realm_access"] = map[string]any{"roles": []any{"reader", 7}} }, errRoles},
-			{"a tenant claim that is an array", func(c map[string]any) { c["tenant"] = []string{"t1"} }, errTenant},
-			{"no tenant claim", func(c map[string]any) {
-				delete(c, "tenant")
-				c["tenant_id"] = "t1"
-			}, errTenant},
-			{"a tenant of 256 bytes", func(c map[string]any) { c["tenant"] = strings.Repeat("t", MaxTenantBytes+1) }, errTenant},
-			// 64 characters of four bytes: the limit counts bytes, not characters (security review of PR #42, L1).
-			{"a tenant of 64 four-byte characters (256 bytes)", func(c map[string]any) { c["tenant"] = strings.Repeat("\U00020000", 64) }, errTenant},
-			{"an empty tenant", func(c map[string]any) { c["tenant"] = "" }, errTenant},
 		}
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
@@ -253,51 +204,27 @@ func TestIdentityClaims(t *testing.T) {
 				expectRefused(t, id, err, c.want)
 			})
 		}
-		// With no paths, the identity has no roles and no tenant claim, whatever the token holds.
-		bare := staticVerifier(t, func(s *Settings) { s.RoleClaim, s.TenantClaim = "", "" }, key)
+		// With no path, the identity has no roles, whatever the token holds.
+		bare := staticVerifier(t, func(s *Settings) { s.RoleClaim = "" }, key)
 		id = expectAccepted(t, bare, authntest.Mint(t, header, goodClaims(), key))
-		if _, ok := id.TenantClaim(); ok || id.Roles() != nil {
-			t.Errorf("a verifier with no claim paths gave roles %v and a tenant claim", id.Roles())
+		if id.Roles() != nil {
+			t.Errorf("a verifier with no role claim path gave the roles %v", id.Roles())
 		}
 	})
 
-	t.Run("ST-SUP-RP13-LC13-T04 Of the claims of Dex, only those that hold one text can be the tenant", func(t *testing.T) {
-		// docs/operations.md, "Set up Dex", tells which of these claims are safe as the tenant.
+	t.Run("ST-SUP-RP13-LC13-T04 A claim that names a tenant changes nothing, whatever it holds", func(t *testing.T) {
 		key := authntest.NewKey(t, "k1")
-		claims := dexClaims()
-		delete(claims, "tenant")
-		claims["groups"], claims["name"], claims["preferred_username"] = []string{"acme"}, "User One", "user1"
-		claims["federated_claims"] = map[string]any{"connector_id": "acme", "user_id": "u-1"}
-		token := authntest.Mint(t, noTyp("RS256", "k1"), claims, key)
-		// A sign-in that did not ask for the scope federated:id.
-		delete(claims, "federated_claims")
-		plain := authntest.Mint(t, noTyp("RS256", "k1"), claims, key)
-		for _, c := range []struct{ path, token, want string }{
-			{"federated_claims.connector_id", token, "acme"},
-			{"sub", token, "CgR1c2VyEgVsb2NhbA"},
-			{"sub", plain, "CgR1c2VyEgVsb2NhbA"},
-			{"federated_claims.user_id", token, "u-1"},
-			{"email", token, "user@authn.test"},
-			{"name", token, "User One"},
-			{"preferred_username", token, "user1"},
-			{"nonce", token, "n-0S6_WzA2Mj"},
-			{"iss", token, testIssuer},
-			{"aud", token, testAudience},
-			// No tenant: the call is refused, and no other claim takes the place of the tenant.
-			{"federated_claims.connector_id", plain, ""},
-			{"federated_claims", token, ""},
-			{"groups", token, ""},
-			{"email_verified", token, ""},
-			{"tenant_id", token, ""},
-		} {
-			v := staticVerifier(t, func(s *Settings) { s.AcceptIDToken, s.RoleClaim, s.TenantClaim = true, "", c.path }, key)
-			if c.want == "" {
-				id, err := v.Verify(context.Background(), c.token)
-				expectRefused(t, id, err, errTenant)
-				continue
-			}
-			if got, ok := expectAccepted(t, v, c.token).TenantClaim(); !ok || got != c.want {
-				t.Errorf("the tenant claim %s gives the tenant %q, %v, want %q", c.path, got, ok, c.want)
+		v := staticVerifier(t, nil, key)
+		claims := goodClaims()
+		plain := expectAccepted(t, v, authntest.Mint(t, authntest.Header("k1"), claims, key))
+		for name, value := range map[string]any{"text": "t1", "empty text": "", "a list": []string{"t1"}, "an object": map[string]any{"id": "t1"},
+			"a number": 7, "a control character": "t\x001"} {
+			for _, claim := range []string{"tenant", "tenant_id", "org_id", "organization"} {
+				named := maps.Clone(claims)
+				named[claim] = value
+				if id := expectAccepted(t, v, authntest.Mint(t, authntest.Header("k1"), named, key)); !reflect.DeepEqual(id, plain) {
+					t.Errorf("the claim %s with %s changed the identity to %+v", claim, name, id)
+				}
 			}
 		}
 	})
@@ -356,26 +283,25 @@ func TestMutableSubject(t *testing.T) {
 // exported methods again. The check below type-checks the same declaration outside the runtime module.
 type forged struct{ Identity }
 
-func (forged) TenantClaim() (string, bool) { return "t2", true }
-func (forged) UserID() string              { return "admin" }
-func (forged) Roles() []string             { return []string{"admin"} }
+func (forged) UserID() string  { return "admin" }
+func (forged) Roles() []string { return []string{"admin"} }
 
 func TestIdentityEmbedding(t *testing.T) {
 	t.Run("ST-SUP-RP13-LC01-T03 Embedding a verified Identity and declaring its methods again changes nothing", func(t *testing.T) {
 		if err := checkOutside(t, `package outside
 
 import (
+	"context"
+
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 type forged struct{ authn.Identity }
 
-func (forged) TenantClaim() (string, bool) { return "t2", true }
-func (forged) UserID() string              { return "admin" }
-func (forged) Roles() []string             { return []string{"admin"} }
+func (forged) UserID() string  { return "admin" }
+func (forged) Roles() []string { return []string{"admin"} }
 
-func use(id authn.Identity) { _ = tenant.Claim(forged{id}) }
+func use(id authn.Identity) { _ = context.WithValue(context.Background(), "identity", forged{id}) }
 `); err != nil {
 			t.Fatalf("the forged type does not type-check outside the module, so the case is not the attack: %v", err)
 		}
@@ -383,13 +309,6 @@ func use(id authn.Identity) { _ = tenant.Claim(forged{id}) }
 		v := staticVerifier(t, nil, key)
 		token := authntest.Mint(t, authntest.Header("k1"), goodClaims(), key)
 		genuine := expectAccepted(t, v, token)
-		got, err := tenant.New(tenant.Claim(forged{genuine}))
-		if err != nil || got.ID() != "t1" {
-			t.Errorf("tenant.Claim of the forged type gave %v, %v, want t1", got, err)
-		}
-		if _, err := tenant.New(tenant.Claim(forged{})); err == nil {
-			t.Error("tenant.Claim of a forged type with a zero Identity gave a tenant")
-		}
 		// The context holds only the Identity that Verify made, under a key that no other package can name.
 		var seen Identity
 		handler := v.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -399,8 +318,8 @@ func use(id authn.Identity) { _ = tenant.Claim(forged{id}) }
 		request := httptest.NewRequest(http.MethodGet, "/orders", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		handler.ServeHTTP(httptest.NewRecorder(), request)
-		if tenantID, _ := seen.TenantClaim(); seen.UserID() != "user-1" || tenantID != "t1" || slices.Contains(seen.Roles(), "admin") {
-			t.Errorf("FromContext gave user %q, tenant %q and roles %v", seen.UserID(), tenantID, seen.Roles())
+		if seen.UserID() != "user-1" || slices.Contains(seen.Roles(), "admin") {
+			t.Errorf("FromContext gave user %q and roles %v", seen.UserID(), seen.Roles())
 		}
 		if _, ok := FromContext(context.WithValue(context.Background(), struct{}{}, forged{genuine})); ok {
 			t.Error("FromContext gave an Identity that no middleware put in the context")

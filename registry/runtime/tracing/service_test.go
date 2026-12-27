@@ -814,7 +814,7 @@ func TestAccessLineHostileInput(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				v, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", TenantClaim: "tenant", Keys: keys})
+				v, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -8,8 +8,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
 // The bounds of the mapped claims (ST-SUP-RP13-LC13, LC18).
@@ -18,8 +16,6 @@ const (
 	MaxRoles = 128
 	// MaxRoleBytes is the longest role.
 	MaxRoleBytes = 256
-	// MaxTenantBytes is the longest tenant claim.
-	MaxTenantBytes = 255
 	// MaxProfileBytes is the longest profile claim or attribute.
 	MaxProfileBytes = 256
 	// MaxAttributes is the most attribute claims that the settings may name.
@@ -31,16 +27,10 @@ const (
 	maxKeyIDBytes   = 255
 )
 
-// mark is the seal mark of the module, embedded by an alias so that Identity has no exported field. It holds the
-// verified tenant claim (ST-SUP-RP04-LC01).
-type mark = seal.IdentityMark
-
-// Identity is a verified identity. Only Verify makes one that holds a claim. Its tenant claim lives in the seal mark
-// of the runtime module, made by the mark's internal constructor, so tenant.Claim reads it through seal.TenantOf: a
-// type outside the runtime module that embeds an Identity and declares TenantClaim again cannot change the tenant
-// (ST-SUP-RP13-LC01). It has no setter. The zero Identity holds no claim and no tenant.
+// Identity is a verified identity. Only Verify makes one that holds a claim: it has no exported field and no setter
+// (ST-SUP-RP13-LC01). It says who the caller is, and holds no tenant: the request names its tenant, and the list of
+// members proves it (ST-SUP-RP04-LC12). The zero Identity holds no claim.
 type Identity struct {
-	mark
 	issuer     string
 	subject    string
 	roles      []string
@@ -69,10 +59,6 @@ func (id Identity) Principal() Principal { return Principal{Issuer: id.issuer, S
 
 // Roles is a copy of the roles of the configured role claim; nil when the claim is absent.
 func (id Identity) Roles() []string { return slices.Clone(id.roles) }
-
-// TenantClaim is the tenant of the configured tenant claim, read from the seal mark, and false when the verifier has
-// no tenant claim path.
-func (id Identity) TenantClaim() (string, bool) { return seal.TenantOf(id) }
 
 // Attributes is a copy of the configured attribute claims that the token holds.
 func (id Identity) Attributes() map[string]string { return maps.Clone(id.attributes) }
@@ -162,23 +148,6 @@ func readRoles(claims map[string]json.RawMessage, path []string) ([]string, erro
 		roles = append(roles, role)
 	}
 	return roles, nil
-}
-
-// readTenant reads the tenant only at the configured path, with no fallback: the claim must be one clean string of
-// 1 to MaxTenantBytes bytes. With no path, the identity has no tenant claim.
-func readTenant(claims map[string]json.RawMessage, path []string) (string, bool, error) {
-	if len(path) == 0 {
-		return "", false, nil
-	}
-	raw, ok := at(claims, path)
-	if !ok || len(raw) == 0 || raw[0] != '"' {
-		return "", false, errTenant
-	}
-	var tenant string
-	if json.Unmarshal(raw, &tenant) != nil || tenant == "" || len(tenant) > MaxTenantBytes || !clean(tenant) {
-		return "", false, errTenant
-	}
-	return tenant, true, nil
 }
 
 // profile is the profile claims of an Identity (ST-SUP-RP13-LC18).

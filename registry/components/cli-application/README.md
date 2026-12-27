@@ -134,7 +134,7 @@ explicit trust pool; omission selects system roots. The shared HTTP client does
 not follow redirects or use environment proxy settings. CLI requests have a
 15-second deadline.
 
-A service with `tenancy.source: membership` needs the tenant of each request.
+The service needs the tenant of each request.
 Give it with `--tenant ID`, on a command and on `apply`, or keep one with
 `login --tenant ID`. The flag wins over the kept one. With neither, the CLI
 sends nothing and says so: it never picks a tenant, also when you have only

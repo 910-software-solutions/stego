@@ -275,12 +275,6 @@ list. It sends each one only when the browser gives it one time, and refuses
 a request with two values of one with 400. It sends no other browser header,
 such as `Cookie`, `Origin`, `X-CSRF-Token` or `traceparent`.
 
-Without the setting `tenant_header: true` it refuses a request with the header
-`Stego-Tenant` with 400 and the problem code `tenant.not_forwarded`. The header
-names the tenant of the request. If the API prefix dropped it, the API would
-serve the request in the tenant of the token, and a write could land in another
-tenant than the one that the page named.
-
 | Request header | Why the API needs it |
 |---|---|
 | `Accept`, `Content-Type` | The media type of the request and of the answer. |
@@ -288,7 +282,7 @@ tenant than the one that the page named.
 | `Idempotency-Key` | Each STEGO command requires it. Send one new key for each command, and the same key when you send the command again. |
 | `Authz-Revocation-After` | A read or a write after your own write waits for the revocation that the write gave in `Authz-Revocation-Location`. Give that value as it is, such as on the create of a child at once after the create of its parent. |
 | `Prefer` | `wait=<seconds>` sets the longest wait of that read. The API prefix sends only this one preference, and drops each other preference. |
-| `Stego-Tenant` | Only with the setting `tenant_header: true`. It names the tenant of the request for an API whose declaration has `tenancy.source: membership`. The API proves that the signed-in person belongs to the tenant. Without the setting, the API prefix refuses a request that has it. |
+| `Stego-Tenant` | It names the tenant of the request. The API proves that the signed-in person belongs to the tenant, and answers 400 `tenant.required` to a request without it. |
 
 A read or a write with `Authz-Revocation-After` waits at most 4 seconds, one
 second less than the request timeout of the API prefix: the API prefix sends

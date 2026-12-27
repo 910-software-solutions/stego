@@ -80,11 +80,10 @@ type SlotConsumer interface {
 // RuntimeAuth is what an auth provider states for the verifier of the
 // runtime data path (ST-SUP-RP13): the verifier takes the key set of the
 // issuer from its discovery document (ST-SUP-RP13-LC21). An empty field is
-// not stated. TenantClaim, when set, is the one tenant claim that the
-// provider gives, and the declared tenancy claim must be the same.
+// not stated.
 type RuntimeAuth struct {
-	Issuer, Audience, Header, RoleClaim, SubjectClaim, TenantClaim, CAFile string
-	Algorithms                                                             []string
+	Issuer, Audience, Header, RoleClaim, SubjectClaim, CAFile string
+	Algorithms                                                []string
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
 }
@@ -95,13 +94,6 @@ type RuntimeAuth struct {
 // generated code.
 type RuntimeAuthProvider interface {
 	RuntimeAuth(ctx Context) (RuntimeAuth, error)
-}
-
-// FixedTenantClaim is an auth provider that takes the tenant of the caller
-// from one claim of its own, such as rh-sso-auth, and serves no other claim
-// and no other source of the tenant (ST-DECL-INV120).
-type FixedTenantClaim interface {
-	FixedTenantClaim() string
 }
 
 // DeclaredVariable is one environment variable that a declaration gives a
@@ -1197,11 +1189,8 @@ type Emitter struct {
 type Tenancy struct {
 	// Key is the name of the tenant column of each owned table: tenancy.key, or tenant_id when it is omitted.
 	Key string
-	// Provisioning is the declared tenant provisioning (ST-DECL-EN27), or nil when the declaration states none.
+	// Provisioning is the tenant provisioning (ST-DECL-EN27), the declared or the default one.
 	Provisioning *types.TenantProvisioning
-	// Membership is true when the tenant of a request comes from the list of members, which the request selects with the
-	// header Stego-Tenant, and not from a claim (ST-DECL-INV120).
-	Membership bool
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

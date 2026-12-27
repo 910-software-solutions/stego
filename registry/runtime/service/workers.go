@@ -409,11 +409,9 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		config.Auditor = &resolveAuditor{writer: svc.writer, settings: svc.parts.AuditSettings, service: svc.parts.Service,
 			version: svc.version, declaration: svc.parts.DeclarationVersion}
 	}
-	if svc.tenants != nil {
-		// A destination registered with ActiveTenants, such as the after slots, gets no message of a tenant that is
-		// not active (ST-SUP-RC27-OC12).
-		config.Tenants = svc.tenants.gate
-	}
+	// A destination registered with ActiveTenants, such as the after slots, gets no message of a tenant that is not
+	// active (ST-SUP-RC27-OC12).
+	config.Tenants = svc.tenants.gate
 	cfg, err := svc.parts.TenantConfig(c.Workers.WorkerDatabaseURL)
 	if err != nil {
 		return nil, err

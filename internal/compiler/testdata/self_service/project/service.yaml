@@ -10,7 +10,6 @@ error_type_base: https://errors.example.com/notes/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: sub
   provisioning:
     resource_type: service
     provision: provision

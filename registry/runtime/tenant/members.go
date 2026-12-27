@@ -31,7 +31,7 @@ var (
 	ErrMemberLimit = errors.New("tenant: the person belongs to as many tenants as a person may")
 )
 
-// OpenBusy is the error of OpenTenant while the tenant list holds as many tenants of the last OpenWindow as the Opening allows.
+// OpenBusy is the error of OpenTenant while the tenant list holds as many tenants of the last hour as the Opening allows.
 // Wait is the time until the window has room again.
 type OpenBusy struct{ Wait time.Duration }
 
@@ -41,8 +41,7 @@ func (e *OpenBusy) Error() string { return "tenant: the hour has no room for a n
 const maxMembershipsPlaceholder = "{{max_memberships}}"
 
 // membersText creates the list of members: who belongs to which tenant, and who opened which (ST-SUP-RP04-LC12,
-// ST-SUP-RP04-LC13). Only a service whose tenancy source is membership has it, so it is a text apart from
-// migrationText.
+// ST-SUP-RP04-LC13).
 //
 // A row of stego_members says only that the person belongs to the tenant; what the person may do there is a grant of
 // the authorization provider. An opening row stays when its person leaves and when its tenant is retired: it is the
@@ -50,16 +49,12 @@ const maxMembershipsPlaceholder = "{{max_memberships}}"
 //
 // The runtime role can neither read nor write the two tables. It reads the tenants of one person at a time, and
 // changes the tables only through functions that run as the owner. Each has the fixed search_path of
-// stego_provision_tenant, and each that writes changes only the tenant of the transaction, but for stego_adopt_own,
-// which has no transaction of a tenant and writes only for a tenant that nobody belongs to.
+// stego_provision_tenant, and each that writes changes only the tenant of the transaction.
 //
 // The locks come in one order: the lock of a tenant in the tenant list, then the lock of each person in byte order, then
 // the lock of the openings of the service. An opening takes no lock of its tenant, which no other transaction can name
 // yet. stego_member_room holds the limit of MaxMemberships in one place, under the lock of the person, so two writers at
 // one time cannot pass it; only the other functions call it and stego_add_member.
-//
-// A release of the service with the source claim can retire a tenant and leave its members, so each run deletes the
-// members of the retired tenants.
 var membersText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_members (
 	person text NOT NULL CHECK (octet_length(person) BETWEEN 1 AND 255),
 	tenant_id text NOT NULL REFERENCES {{schema}}.stego_tenants (tenant_id),
@@ -69,15 +64,13 @@ var membersText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_members (
 CREATE TABLE IF NOT EXISTS {{schema}}.stego_openings (
 	tenant_id text PRIMARY KEY REFERENCES {{schema}}.stego_tenants (tenant_id),
 	person text NOT NULL CHECK (octet_length(person) BETWEEN 1 AND 255),
-	key_digest bytea CHECK (octet_length(key_digest) = 32),
+	key_digest bytea NOT NULL CHECK (octet_length(key_digest) = 32),
 	opened_at timestamptz NOT NULL DEFAULT now(),
 	UNIQUE (person, key_digest)
 );
 ` + catalogfirst.Unless(catalogfirst.Exists(schemaTextPlaceholder+" || '.stego_members_tenant_id'"),
 	"CREATE INDEX IF NOT EXISTS stego_members_tenant_id ON {{schema}}.stego_members (tenant_id);") + `
 REVOKE ALL ON {{schema}}.stego_members, {{schema}}.stego_openings FROM PUBLIC, {{runtime_role}};
-DELETE FROM {{schema}}.stego_members AS m USING {{schema}}.stego_tenants AS t
-	WHERE t.tenant_id = m.tenant_id AND t.retired_at IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_tenants_of(p_person text) RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -214,50 +207,14 @@ GRANT EXECUTE ON FUNCTION {{schema}}.stego_set_admins(text, text[]) TO {{runtime
 GRANT EXECUTE ON FUNCTION {{schema}}.stego_end_members(text) TO {{runtime_role}};
 `
 
-// adoptText creates stego_adopt_own, which makes p_person the one member of the tenant p_tenant of a service whose
-// tenancy claim was the subject claim: an active tenant that nobody belongs to and that no opening made
-// (ST-SUP-RP04-LC12). The caller proves that p_tenant is the subject of p_person. A tenant with a member or an opening
-// is never taken, so the function gives nobody a tenant that the list of members already knows. The first read outside
-// the lock keeps the usual answer free of a lock.
-const adoptText = `
-CREATE OR REPLACE FUNCTION {{schema}}.stego_adopt_own(p_person text, p_tenant text) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-	IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_tenants WHERE tenant_id = p_tenant AND retired_at IS NULL) THEN
-		RETURN false;
-	END IF;
-	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.tenant-list:' || p_tenant, 0));
-	IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_tenants WHERE tenant_id = p_tenant AND retired_at IS NULL)
-		OR EXISTS (SELECT 1 FROM {{schema}}.stego_members WHERE tenant_id = p_tenant)
-		OR EXISTS (SELECT 1 FROM {{schema}}.stego_openings WHERE tenant_id = p_tenant) THEN
-		RETURN false;
-	END IF;
-	IF NOT {{schema}}.stego_add_member(p_person, p_tenant) THEN
-		RETURN false;
-	END IF;
-	INSERT INTO {{schema}}.stego_openings (tenant_id, person) VALUES (p_tenant, p_person);
-	RETURN true;
-END
-$$;
-
-REVOKE ALL ON FUNCTION {{schema}}.stego_adopt_own(text, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION {{schema}}.stego_adopt_own(text, text) TO {{runtime_role}};
-`
-
-// dropAdoptText drops stego_adopt_own, for a release that no longer fills the list of members from the subject claim.
-const dropAdoptText = `
-DROP FUNCTION IF EXISTS {{schema}}.stego_adopt_own(text, text);
-`
-
 // memberFunctions are the functions of membersText that the runtime role calls, with their argument types.
 var memberFunctions = []string{"stego_tenants_of(text)", "stego_open_tenant(text, text, bytea, integer, integer)",
 	"stego_set_admins(text, text[])", "stego_end_members(text)"}
 
 // MembersMigration returns the SQL text that creates the list of members in schema, the tables stego_members and
 // stego_openings with their functions, for the migration job to run as the owner role after the text of Migration
-// (ST-SUP-RP04-LC12). With fromSubject it creates stego_adopt_own too, for a service that fills the list from its
-// subject claim, and else it drops it. The text runs again with no error on a database that it made.
-func MembersMigration(schema, runtimeRole string, fromSubject bool) (string, error) {
+// (ST-SUP-RP04-LC12). The text runs again with no error on a database that it made.
+func MembersMigration(schema, runtimeRole string) (string, error) {
 	quotedSchema, err := quoteName("schema", schema)
 	if err != nil {
 		return "", err
@@ -266,16 +223,12 @@ func MembersMigration(schema, runtimeRole string, fromSubject bool) (string, err
 	if err != nil {
 		return "", err
 	}
-	text := membersText + dropAdoptText
-	if fromSubject {
-		text = membersText + adoptText
-	}
 	return strings.NewReplacer(schemaTextPlaceholder, catalogfirst.Text(quotedSchema), schemaPlaceholder, quotedSchema,
-		runtimeRolePlaceholder, quotedRole, maxMembershipsPlaceholder, strconv.Itoa(MaxMemberships)).Replace(text), nil
+		runtimeRolePlaceholder, quotedRole, maxMembershipsPlaceholder, strconv.Itoa(MaxMemberships)).Replace(membersText), nil
 }
 
 // MembersReady reports whether schema holds the list of members that this release reads: each function of it, which the
-// role of db may call. A service whose tenancy source is membership does not start before it does.
+// role of db may call. A service does not start before it does.
 func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) {
 	if db == nil {
 		return false, errors.New("tenant: no database")
@@ -295,58 +248,6 @@ func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) 
 		}
 	}
 	return true, nil
-}
-
-// FillMembers gives each active tenant of the tenant list of schema that has no member and no opening its own person:
-// person gives the subject of the person whose subject claim is a tenant ID, or an error for an ID that no person can
-// have. The migration job of a service that fills the list of members from its subject claim runs it as the owner role
-// after the text of MembersMigration, again on each release (ST-SUP-RP04-LC12). It gives how many tenants it filled, and
-// how many it left with no member. Each tenant is a transaction of its own, so it holds no lock while it goes on.
-func FillMembers(ctx context.Context, db Querier, schema string, person func(tenantID string) (string, error)) (filled, left int, err error) {
-	if db == nil || person == nil {
-		return 0, 0, errors.New("tenant: the fill of the list of members needs a database and the person of a tenant")
-	}
-	quotedSchema, err := quoteName("schema", schema)
-	if err != nil {
-		return 0, 0, err
-	}
-	next := func(after string) ([]Tenant, error) {
-		rows, err := db.QueryContext(ctx, "SELECT t.tenant_id FROM "+quotedSchema+".stego_tenants AS t WHERE t.retired_at IS NULL AND t.tenant_id > $1"+
-			" AND NOT EXISTS (SELECT 1 FROM "+quotedSchema+".stego_members AS m WHERE m.tenant_id = t.tenant_id)"+
-			" AND NOT EXISTS (SELECT 1 FROM "+quotedSchema+".stego_openings AS o WHERE o.tenant_id = t.tenant_id)"+
-			" ORDER BY t.tenant_id LIMIT $2", after, MaxListPage)
-		if err != nil {
-			return nil, err
-		}
-		return scanTenants(rows)
-	}
-	after := ""
-	for {
-		page, err := next(after)
-		if err != nil {
-			return filled, left, fmt.Errorf("tenant: read the tenants with no member: %w", err)
-		}
-		if len(page) == 0 {
-			return filled, left, nil
-		}
-		for _, t := range page {
-			after = t.id
-			subject, err := person(t.id)
-			if err != nil {
-				left++
-				continue
-			}
-			var adopted bool
-			if err := db.QueryRowContext(ctx, "SELECT "+quotedSchema+".stego_adopt_own($1, $2)", subject, t.id).Scan(&adopted); err != nil {
-				return filled, left, fmt.Errorf("tenant: fill the list of members for %s: %w", t.id, err)
-			}
-			if adopted {
-				filled++
-			} else {
-				left++
-			}
-		}
-	}
 }
 
 // scanTenants reads each row of rows, whose one column is a tenant column, and closes rows.
@@ -370,7 +271,7 @@ type Opening struct {
 	// Key is the digest of the idempotency key of the request.
 	Key [OpeningKeySize]byte
 	// PerPerson is the most tenants that one person may have opened and that are not retired, and PerWindow the most new
-	// tenants of the service in one OpenWindow, whoever made them.
+	// tenants of the service in one hour, whoever made them.
 	PerPerson, PerWindow int
 	// LockTimeout bounds each wait of the opening for a lock, at least one millisecond.
 	LockTimeout time.Duration
@@ -537,10 +438,4 @@ func EndMembers(ctx context.Context, q Querier, schema string, t Tenant) error {
 		return fmt.Errorf("tenant: end the members of %s: %w", t.id, err)
 	}
 	return nil
-}
-
-// undefinedFunction tells whether err is the answer of a database that lacks the function of the statement.
-func undefinedFunction(err error) bool {
-	var answer interface{ SQLState() string }
-	return errors.As(err, &answer) && answer.SQLState() == "42883"
 }

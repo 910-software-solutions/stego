@@ -1,56 +1,29 @@
 package declaration
 
 import (
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/910-software-solutions/stego/internal/parser"
 )
 
-// pooledWithClaim is the tenancy setting of a pooled service with the key org_id and the claim given.
-func pooledWithClaim(claim string) string {
-	return "tenancy:\n  kind: pooled\n  key: org_id\n  claim: " + strconv.Quote(claim) + "\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n" +
-		"authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}\n"
-}
-
-func TestTenancyClaim(t *testing.T) {
-	for _, claim := range []string{"org.id", "tenant", "https://example.com/claims:org_id"} {
-		t.Run("ST-DECL-INV19-T the token claim path "+claim+" is accepted", func(t *testing.T) {
-			if faults := faultsOf(readTD02(t, pooledWithClaim(claim))); len(faults) != 0 {
-				t.Fatalf("want no fault, got %+v", faults)
+func TestTenancyKey(t *testing.T) {
+	t.Run("ST-DECL-EN09-T A stated pooled tenancy with no key is refused, and one tenant needs no key", func(t *testing.T) {
+		service, schema := td03Files(t)
+		fault := expectOneFault(t, checkTD03(t, change(t, service, "  key: tenant_id\n", ""), schema), "tenancy-key", "must name the key")
+		if fault.Path != "tenancy.key" {
+			t.Errorf("want the fault at tenancy.key, got %+v", fault)
+		}
+		expectAccepted(t, faultsOf(readTD02(t, "tenancy: {kind: single, reason: one customer per deployment}\n")))
+	})
+	t.Run("ST-DECL-EN09-T A tenancy that says how a request gives its tenant is refused, because there is one way", func(t *testing.T) {
+		for key, value := range map[string]string{"claim": "org_id", "source": "membership", "members_from": "subject", "header": "X-Tenant-ID"} {
+			_, undeclared, err := parser.ReadServiceDeclaration([]byte(td02+"tenancy: {kind: pooled, key: tenant_id, "+key+": "+value+"}\n"), "service.yaml")
+			if err != nil || len(undeclared) != 1 || !strings.Contains(undeclared[0].Path, key) {
+				t.Errorf("want the key %s refused as one that the declaration does not have, got %v and %v", key, undeclared, err)
 			}
-		})
-	}
-	requestParts := map[string]string{
-		"header.X-Tenant-ID": "header", "Headers.x-tenant-id": "headers", "body.org_id": "body",
-		"request.body.org_id": "request", "query.tenant": "query", "cookie.tenant": "cookie", "path.org": "path",
-	}
-	for claim, part := range requestParts {
-		t.Run("ST-DECL-INV19-T the claim "+claim+" names a request part and is refused", func(t *testing.T) {
-			faults := faultsOf(readTD02(t, pooledWithClaim(claim)))
-			if len(faults) != 1 || faults[0].Path != "tenancy.claim" || faults[0].Found != claim || !strings.Contains(faults[0].Message, "request part "+part) {
-				t.Fatalf("want one fault that names the claim %s and the request part %s, got %+v", claim, part, faults)
-			}
-		})
-	}
-	for _, claim := range []string{"org..id", ".org", "org id", ""} {
-		t.Run("ST-DECL-INV19-T the claim "+strconv.Quote(claim)+" is not a token claim path and is refused", func(t *testing.T) {
-			faults := faultsOf(readTD02(t, pooledWithClaim(claim)))
-			if len(faults) != 1 || faults[0].Path != "tenancy.claim" || faults[0].Found != claim || !strings.Contains(faults[0].Message, "is not a token claim path") {
-				t.Fatalf("want one fault that names the claim as not a token claim path, got %+v", faults)
-			}
-		})
-	}
-}
-
-func TestTenantFromClientField(t *testing.T) {
-	cases := map[string]bool{"header.X-Tenant-ID": true, "BODY.org_id": true, "request.body.org_id": true, "org.id": false, "headerx.org": false}
-	for claim, satisfies := range cases {
-		t.Run("ST-DECL-SP02-T the claim "+claim, func(t *testing.T) {
-			if got := TenantFromClientField(readTD02(t, pooledWithClaim(claim))); got != satisfies {
-				t.Fatalf("TenantFromClientField = %v, want %v", got, satisfies)
-			}
-		})
-	}
+		}
+	})
 }
 
 // provisioner is the controller of ST-DECL-INV20-T, complete in each field but its tenants.

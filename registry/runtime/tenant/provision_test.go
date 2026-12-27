@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -290,25 +291,29 @@ func TestTenantProvisioning(t *testing.T) {
 	})
 }
 
-func TestOpenWait(t *testing.T) {
+func TestOpenBusy(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC19-T01 A full hour makes an opening wait until the oldest tenant of the hour leaves it", func(t *testing.T) {
-		env := newPG(t)
+		env := newMembersPG(t)
 		ctx := context.Background()
-		wait := func(id string, perHour int) time.Duration {
+		n := 0
+		// open gives how long the opening of a new person waits. An opening that does not wait is taken back.
+		open := func(perHour int) time.Duration {
 			t.Helper()
-			own := mustRequested(t, id)
-			tx, err := Begin(ctx, env.runtimeDB, own, &sql.TxOptions{ReadOnly: true})
-			if err != nil {
-				t.Fatal(err)
+			n++
+			undone := errors.New("the opening is undone")
+			_, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256([]byte{byte(n)}), limitsOf{1, perHour}, time.Second),
+				opening(t, fmt.Sprintf("new-%d", n)), personOf(fmt.Sprintf("user:p%d", n)), []Hook{func(context.Context, Querier, Tenant) error { return undone }})
+			var full *OpenBusy
+			switch {
+			case errors.Is(err, undone):
+				return 0
+			case errors.As(err, &full):
+				return full.Wait
 			}
-			defer func() { _ = tx.Rollback() }()
-			d, err := OpenWait(ctx, querier{tx: tx}, "public", own, perHour)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return d
+			t.Fatalf("the opening gave %v", err)
+			return 0
 		}
-		if d := wait("new", 1); d != 0 {
+		if d := open(1); d != 0 {
 			t.Fatalf("an opening of an empty service waits %s", d)
 		}
 		// Two tenants of an hour ago, one that is retired, and two of 50 and 10 minutes ago.
@@ -323,24 +328,15 @@ func TestOpenWait(t *testing.T) {
 		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "b"), nil); err != nil {
 			t.Fatal(err)
 		}
-		if d := wait("new", 3); d != 0 {
+		if d := open(3); d != 0 {
 			t.Errorf("the third opening of an hour of 3 waits %s", d)
 		}
 		// With a limit of 2 the tenant of 50 minutes ago leaves the hour in 10 minutes; with 1, the retired one of 10
 		// minutes ago in 50.
 		for limit, want := range map[int]time.Duration{2: 10 * time.Minute, 1: 50 * time.Minute} {
-			if d := wait("new", limit); d < want-time.Minute || d > want {
+			if d := open(limit); d < want-time.Minute || d > want {
 				t.Errorf("an opening over the limit %d waits %s, want about %s", limit, d, want)
 			}
-		}
-		// A person whose tenant the list holds already makes no new tenant, so the limit does not hold them back.
-		for _, id := range []string{"old-1", "a", "b"} {
-			if d := wait(id, 1); d != 0 {
-				t.Errorf("the owner of the listed tenant %s waits %s", id, d)
-			}
-		}
-		if _, err := OpenWait(ctx, nil, "public", mustRequested(t, "new"), 0); err == nil {
-			t.Error("a limit of 0 openings was taken")
 		}
 		var plan strings.Builder
 		rows, err := env.db.QueryContext(ctx, "SELECT indexdef FROM pg_indexes WHERE tablename = 'stego_tenants'")
@@ -357,36 +353,6 @@ func TestOpenWait(t *testing.T) {
 		}
 		if err := rows.Err(); err != nil || !strings.Contains(plan.String(), "(provisioned_at)") {
 			t.Errorf("the tenant list has no index on provisioned_at (%v):\n%s", err, plan.String())
-		}
-	})
-	t.Run("ST-SUP-RC27-OC19-T01 An opening that waits for another change of the same tenant ends at its lock timeout and changes nothing", func(t *testing.T) {
-		env := newPG(t)
-		ctx := context.Background()
-		own := mustRequested(t, "person-1")
-		held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-		go func() {
-			done <- Provision(ctx, env.runtimeDB, "public", own, []Hook{func(context.Context, Querier, Tenant) error {
-				close(held)
-				<-release
-				return errors.New("the first change fails")
-			}})
-		}()
-		<-held
-		started := time.Now()
-		err := ProvisionOwn(ctx, env.runtimeDB, "public", own, 100*time.Millisecond, nil)
-		took := time.Since(started)
-		close(release)
-		<-done
-		var refused *pgconn.PgError
-		if !errors.As(err, &refused) || refused.Code != "55P03" || took > 5*time.Second {
-			t.Fatalf("the opening behind a held lock ended after %s with %v, want the lock timeout", took, err)
-		}
-		var listed int
-		if err := env.db.QueryRowContext(ctx, "SELECT count(*) FROM stego_tenants").Scan(&listed); err != nil || listed != 0 {
-			t.Errorf("the tenant list holds %d tenants (%v), want none", listed, err)
-		}
-		if err := ProvisionOwn(ctx, env.runtimeDB, "public", own, 0, nil); err == nil {
-			t.Error("an opening with no lock timeout was taken")
 		}
 	})
 }

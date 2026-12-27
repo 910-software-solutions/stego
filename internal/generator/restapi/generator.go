@@ -328,7 +328,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	// conventions. CORS is wired as the outermost middleware layer so it
 	// runs before auth and before validation on every request.
 	if ctx.Conventions.CORS == "enabled" {
-		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil && ctx.Tenancy.Membership)
+		corsFile, err := generateCORS(ctx.OutputNamespace, ctx.Tenancy != nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("generating CORS middleware: %w", err)
 		}
@@ -849,8 +849,8 @@ func emitErrorTypeField(buf *bytes.Buffer, errorTypeBase, slug string) {
 // request, OPTIONS too, to the handler. With origins set, it compares the
 // request's Origin with each listed origin, echoes the one origin that matches
 // with Vary: Origin, and answers an OPTIONS preflight with 204 No Content.
-// membership lets a request name its tenant with no setting.
-func generateCORS(ns string, membership bool) (gen.File, error) {
+// pooled lets a request name its tenant with no setting.
+func generateCORS(ns string, pooled bool) (gen.File, error) {
 	var buf bytes.Buffer
 	pkg := path.Base(ns)
 
@@ -886,7 +886,7 @@ func generateCORS(ns string, membership bool) (gen.File, error) {
 	fmt.Fprintf(&buf, "\tallowedHeaders := os.Getenv(\"CORS_ALLOWED_HEADERS\")\n")
 	fmt.Fprintf(&buf, "\tif allowedHeaders == \"\" {\n")
 	allowed := "Content-Type,Authorization"
-	if membership {
+	if pooled {
 		// Each request of such a service names its tenant (ST-SUP-RC27-OC11).
 		allowed += "," + tenantHeader
 	}
@@ -1759,7 +1759,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	if len(spec.Paths) > 0 {
 		spec.Paths[revocationRoute] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationStatusOperation()}}
 	}
-	if tenants != nil && tenants.Membership {
+	if tenants != nil {
 		requireTenant(&spec)
 		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil)
 		if err := mergeRoutes(&spec, map[string]map[string]openAPIOperation{strings.TrimSuffix(basePath, "/") + tenancy.OpenPath: own}); err != nil {
@@ -1778,8 +1778,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	}, nil
 }
 
-// tenantHeader is the header with which a request selects one of the tenants of its person, in a service whose tenancy
-// source is membership (ST-SUP-RC27-OC11).
+// tenantHeader is the header with which a request selects one of the tenants of its person (ST-SUP-RC27-OC11).
 const tenantHeader = "Stego-Tenant"
 
 // requireTenant gives each operation of spec the required header Stego-Tenant and its two refusals: each route of the
@@ -1807,8 +1806,8 @@ func requireTenant(spec *openAPISpec) {
 	}
 }
 
-// ownTenantOperations gives the two operations with which a client finds the tenant of its other requests, in a service
-// whose tenancy source is membership: the list of the caller's own tenants (ST-SUP-RC27-OC20) and, with opens, the
+// ownTenantOperations gives the two operations with which a client finds the tenant of its other requests:
+// the list of the caller's own tenants (ST-SUP-RC27-OC20) and, with opens, the
 // opening of a new one (ST-SUP-RC27-OC19). The tenant check exempts both, so they take no Stego-Tenant.
 func ownTenantOperations(opens bool) map[string]openAPIOperation {
 	one := openAPISchema{Type: "object", Required: []string{"tenant_id"}, Properties: map[string]openAPISchema{"tenant_id": {Type: "string"}}}

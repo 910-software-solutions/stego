@@ -314,14 +314,12 @@ func read(ctx gen.Context) (plan, error) {
 			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.OpenOperation, ResourceType: provisioning.ResourceType,
 				Permission: self.Permission, Route: tenancy.OpenRoute(ctx.BasePath), Tenant: "open"})
 		}
-		// The two routes of a service whose tenancy source is membership: the change of the administrators, decided as
+		// The change of the administrators, decided as
 		// Provision, and the caller's own tenants, which each signed-in person reads with no decision, because the answer
 		// holds the own memberships only (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
-		if ctx.Tenancy.Membership {
-			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.AdminsOperation, ResourceType: provisioning.ResourceType,
-				Permission: provisioning.Provision, Route: tenancy.AdminsRoute(ctx.BasePath), Tenant: "admins"},
-				tenantPlan{Operation: tenancy.MyTenantsOperation, Route: tenancy.MyTenantsRoute(ctx.BasePath), Tenant: "mine"})
-		}
+		p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.AdminsOperation, ResourceType: provisioning.ResourceType,
+			Permission: provisioning.Provision, Route: tenancy.AdminsRoute(ctx.BasePath), Tenant: "admins"},
+			tenantPlan{Operation: tenancy.MyTenantsOperation, Route: tenancy.MyTenantsRoute(ctx.BasePath), Tenant: "mine"})
 	}
 	names := map[string]string{}
 	for _, e := range p.Entities {

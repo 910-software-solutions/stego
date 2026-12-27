@@ -103,10 +103,11 @@ func TestCommandAuthorization(t *testing.T) {
 		faults := CheckAuthorization(decl, fstest.MapFS{"authz/schema.zed": {Data: []byte(schema)}})
 		expectNamed(t, faults, "command-authorization", "approve", "writes[0]", "Line", "no parent")
 	})
-	t.Run("ST-DECL-INV40-T A command on service with no tenant provisioning names a resource member", func(t *testing.T) {
+	t.Run("ST-DECL-INV40-T A command on a type that is not the one of the tenant provisioning names a resource member", func(t *testing.T) {
 		service, schema := td03Files(t)
-		service = change(t, service, "  provisioning: {resource_type: service, provision: provision, retire: retire}\n", "")
-		schema = change(t, schema, "permission retire = operator", "permission retire = operator\n\tpermission record = operator")
+		service = change(t, service, "  provisioning: {resource_type: service, ", "  provisioning: {resource_type: platform, ")
+		schema = change(t, schema, "permission retire = operator", "permission retire = operator\n\tpermission record = operator") +
+			"\ndefinition platform {\n\trelation operator: user\n\trelation admin: user\n\tpermission provision = operator\n\tpermission retire = operator\n}\n"
 		decl := readTD03(t, service+"commands:\n"+standardCommand("approve", "resource_type: service", "permission: record"))
 		faults := CheckAuthorization(decl, fstest.MapFS{"authz/schema.zed": {Data: []byte(schema)}})
 		var named bool

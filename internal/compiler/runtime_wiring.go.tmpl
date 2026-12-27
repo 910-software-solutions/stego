@@ -66,10 +66,6 @@ const (
 	DeclarationVersion = {{printf "%q" .DeclarationVersion}}
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = {{printf "%q" .SubjectType}}
-{{- if not .Membership}}
-	// tenantClaim is the dotted path of the claim that names the caller's tenant.
-	tenantClaim = {{printf "%q" .TenantClaim}}
-{{- end}}
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.
 	problemType = {{printf "%q" .ProblemType}}
 	problemCode = {{printf "%q" .ProblemCode}}
@@ -216,12 +212,7 @@ var afterSlotsRules = outbox.Rules{Name: api.AfterSlotsDestination, Idempotent: 
 // destinations of the service's components{{if .API}} and the after slots of the collections (ST-SUP-RC20-OC34){{end}}.
 func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 	return service.Parts{
-		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,{{if not .Membership}} TenantClaim: tenantClaim,{{end}}
-{{- if .Membership}}
-		// The tenant of a request is one that its verified person belongs to, which the header Stego-Tenant selects
-		// (ST-DECL-INV120, ST-SUP-RP04-LC12).
-		Membership: &service.Membership{{"{"}}{{if .MembersFromSubject}}FromSubject: true{{end}}{{"}"}},
-{{- end}}
+		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType,
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
 		// The start refuses a database whose ledger holds another body of a migration of the release
@@ -297,9 +288,7 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- if .API}}
 		Collections: api.Entities(),
 {{- end}}
-{{- if .Provisioning}}
 		Provisioning: provisioning(),
-{{- end}}
 {{- if .Sealed}}
 		// The readable secret fields, which the controller moves to the first key of the key ring (ST-SUP-RP10-LC46).
 		Reseal: svcstorage.ResealColumns,
@@ -335,7 +324,6 @@ func destinations() []outbox.Rules {
 {{- end}}
 	return rules
 }
-{{- if .Provisioning}}
 
 // provisioning gives the declared tenant provisioning from the entries of Provision and Retire in the
 // operation-to-permission table (ST-SUP-RC27-OC09, ST-SUP-RC29-OC15).
@@ -351,20 +339,16 @@ func provisioning() *service.Provisioning {
 			p.List = o.Permission
 {{- if .SelfService}}
 		case "open":
-			// A signed-in person opens the tenant that their own token names (ST-SUP-RC27-OC19).
+			// A signed-in person opens a new tenant (ST-SUP-RC27-OC19).
 			p.Open, p.OpenRoute, p.OpenPerHour = o.Permission, o.Route, {{.SelfService.OpeningsPerHour}}
-{{- if .Membership}}
 			p.OpenPerPerson = {{.SelfService.TenantsPerPerson}}
 {{- end}}
-{{- end}}
-{{- if .Membership}}
 		case "admins":
 			// The change of the administrators of a tenant, which the Provision permission decides (ST-SUP-RC27-OC21).
 			p.AdminsRoute = o.Route
 		case "mine":
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			p.MyTenantsRoute = o.Route
-{{- end}}
 		}
 	}
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
@@ -372,10 +356,8 @@ func provisioning() *service.Provisioning {
 	if p.List != "" {
 		p.ListRoute = "GET " + strings.TrimSuffix(basePath, "/") + "/stego/tenants"
 	}
-{{- if .AdminRelation}}
 	// Provision gives each first administrator that its body names this relation in the new tenant (ST-SUP-RC27-OC13).
 	p.AdminRelation = {{printf "%q" .AdminRelation}}
-{{- end}}
 {{- if .OperatorRelation}}
 	// The migration job gives the operators that the deployment names this relation (ST-SUP-RP14-LC15).
 	p.OperatorRelation = {{printf "%q" .OperatorRelation}}
@@ -386,7 +368,6 @@ func provisioning() *service.Provisioning {
 {{- end}}
 	return p
 }
-{{- end}}
 
 // declaredModes are the modes that the declaration states, in the order api, worker, controller: the binary runs
 // these and no other, and all selects them all (ST-GEN-INV26, ST-DECL-EN01).
@@ -542,7 +523,6 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	// The parked-message list and resolve of an operator, behind authentication and in the api mode only
 	// (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
 	svc.RegisterParked(rt.routes, basePath, selection)
-{{- if .Provisioning}}
 	// Provision and Retire, which the service serves itself, come from their entries of the operation-to-permission
 	// table only (ST-SUP-RC27-OC09, ST-SUP-RC29-OC15).
 	provision, retire := svc.TenantRoutes()
@@ -559,22 +539,19 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			}
 {{- if .SelfService}}
 		case "open":
-			// The opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+			// The opening of a tenant by a signed-in person (ST-SUP-RC27-OC19).
 			if open := svc.OpenTenant(); open != nil {
 				rt.routes.Handle(o.Route, open)
 			}
 {{- end}}
-{{- if .Membership}}
 		case "admins":
 			// The change of the administrators of a tenant (ST-SUP-RC27-OC21).
 			rt.routes.Handle(o.Route, svc.TenantAdmins())
 		case "mine":
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			rt.routes.Handle(o.Route, svc.MyTenants())
-{{- end}}
 		}
 	}
-{{- end}}
 	return rt, nil
 }
 
@@ -772,12 +749,6 @@ func Migrate(ctx context.Context) error {
 	// The operators and the openers that the deployment names, read before the job opens the database
 	// (ST-SUP-RP14-LC15).
 	if settings.Grants, err = service.ReadProvisioningGrants(declared, declaredParts); err != nil {
-		return &service.StepError{Step: service.StepSettings, Err: err}
-	}
-{{- end}}
-{{- if .MembersFromSubject}}
-	// The issuer of the persons whom the job writes in the list of members (ST-SUP-RP04-LC12).
-	if settings.MembersIssuer, err = service.ReadMembersIssuer(declared); err != nil {
 		return &service.StepError{Step: service.StepSettings, Err: err}
 	}
 {{- end}}

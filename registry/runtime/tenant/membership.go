@@ -77,15 +77,11 @@ func WithMembership(ctx context.Context, membership Membership) (context.Context
 	return context.WithValue(ctx, membershipKey{}, membership), nil
 }
 
-// OfRequest gives the tenant of a request of principal, whose verified identity is identity: the tenant of the
-// membership that the tenant check proved, when ctx carries one, and else the tenant of the verified claim. A verifier
-// of a service whose tenancy source is membership reads no tenant claim, so a request of such a service that passed no
-// tenant check has no tenant.
-func OfRequest(ctx context.Context, identity Identity, principal seal.Principal) (Tenant, error) {
-	if membership, ok := ctx.Value(membershipKey{}).(Membership); ok {
-		return New(Member(membership, principal))
-	}
-	return New(Claim(identity))
+// OfRequest gives the tenant of a request of principal: the tenant of the membership that the tenant check of the service
+// proved, which ctx carries. A request that passed no tenant check has no tenant.
+func OfRequest(ctx context.Context, principal seal.Principal) (Tenant, error) {
+	membership, _ := ctx.Value(membershipKey{}).(Membership)
+	return New(Member(membership, principal))
 }
 
 // Members gives the tenants that a person belongs to, from the list of members of a schema (ST-SUP-RP04-LC12). It reads
@@ -93,12 +89,10 @@ func OfRequest(ctx context.Context, identity Identity, principal seal.Principal)
 // holds, and never by a tenant ID of a request. It keeps the answer of each person for at most MaxMembersAge, so a person
 // who is taken out of a tenant on another replica is out of it within that age. It keeps no error.
 type Members struct {
-	db               *sql.DB
-	tenantsOf, adopt string
-	maxAge           time.Duration
-	now              func() time.Time
-	// own gives the tenant ID that is the subject claim of a person, for a service that fills the list from it.
-	own func(person string) (tenantID string, ok bool)
+	db        *sql.DB
+	tenantsOf string
+	maxAge    time.Duration
+	now       func() time.Time
 	// read, when set by a test, runs after each read of the list and before its answer is stored.
 	read func(person string)
 
@@ -128,10 +122,7 @@ type personRead struct {
 }
 
 // NewMembers returns the reader of the list of members of schema on db, whose cached answers are at most maxAge old.
-// own, when it is not nil, gives the tenant ID that is the subject claim of a person, and Members then makes a person
-// with no tenant the member of that tenant when nobody belongs to it, for a service that fills the list from its
-// subject claim; it does nothing when the database holds no stego_adopt_own.
-func NewMembers(db *sql.DB, schema string, maxAge time.Duration, own func(person string) (tenantID string, ok bool)) (*Members, error) {
+func NewMembers(db *sql.DB, schema string, maxAge time.Duration) (*Members, error) {
 	if db == nil {
 		return nil, errors.New("tenant: the list of members needs a database")
 	}
@@ -142,9 +133,8 @@ func NewMembers(db *sql.DB, schema string, maxAge time.Duration, own func(person
 	if err != nil {
 		return nil, err
 	}
-	return &Members{db: db, maxAge: maxAge, now: time.Now, own: own, people: map[string]*personEntry{}, flights: map[string]*personRead{},
-		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)",
-		adopt:     "SELECT " + quotedSchema + ".stego_adopt_own($1, $2)"}, nil
+	return &Members{db: db, maxAge: maxAge, now: time.Now, people: map[string]*personEntry{}, flights: map[string]*personRead{},
+		tenantsOf: "SELECT tenant_id FROM " + quotedSchema + ".stego_tenants_of($1) AS t (tenant_id)"}, nil
 }
 
 // Of reads the tenants that principal belongs to, active ones only and at most MaxMemberships, from the list and not
@@ -263,31 +253,8 @@ func (m *Members) refresh(ctx context.Context, person string, now time.Time) ([]
 	return tenants, nil
 }
 
-// readTenants reads the tenants of person from the list. For a person with none, it first gives the person the tenant of
-// their own subject claim when the service fills the list from it.
+// readTenants reads the tenants of person from the list.
 func (m *Members) readTenants(ctx context.Context, person string) ([]Tenant, error) {
-	tenants, err := m.query(ctx, person)
-	if err != nil || len(tenants) > 0 || m.own == nil {
-		return tenants, err
-	}
-	id, ok := m.own(person)
-	if !ok {
-		return nil, nil
-	}
-	var adopted bool
-	switch err := m.db.QueryRowContext(ctx, m.adopt, person, id).Scan(&adopted); {
-	case undefinedFunction(err):
-		// A later release dropped the function with its last use, and this pod is one of the release before.
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("tenant: give a person the tenant of their claim: %w", err)
-	case !adopted:
-		return nil, nil
-	}
-	return m.query(ctx, person)
-}
-
-func (m *Members) query(ctx context.Context, person string) ([]Tenant, error) {
 	rows, err := m.db.QueryContext(ctx, m.tenantsOf, person)
 	if err != nil {
 		return nil, fmt.Errorf("tenant: read the tenants of a person: %w", err)

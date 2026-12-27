@@ -8,37 +8,17 @@ import (
 	"log/slog"
 	"net/http"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// Membership is given for a service whose tenancy source is membership (ST-DECL-INV120): the tenant of a request is one
-// that the verified person belongs to in the list of members, which the request selects with the header Stego-Tenant, and
-// not a claim of the token.
-type Membership struct {
-	// FromSubject fills the list of members from the subject claim, for a service whose tenancy claim was the subject
-	// claim before: the migration job makes the person whose subject is the ID of a tenant its one member, when the tenant
-	// has none (ST-SUP-RP04-LC12).
-	FromSubject bool
-}
-
 // AdminsTailPath is the path of the change of the administrators of a tenant after the path of the tenants.
 const AdminsTailPath = "/{tenantId}/admins"
-
-// checkMembership refuses parts whose tenancy source is stated twice or not at all.
-func (p Parts) checkMembership() error {
-	switch {
-	case p.Membership == nil && p.TenantClaim == "":
-		return errors.New("service: the parts need the tenant claim, or the membership as the tenancy source")
-	case p.Membership != nil && p.TenantClaim != "":
-		return fmt.Errorf("service: the parts name the tenant claim %s and the membership as the tenancy source; the tenant of a request has one source", p.TenantClaim)
-	case p.Membership != nil && p.Provisioning == nil:
-		return errors.New("service: a service whose tenancy source is membership needs its tenant provisioning, which writes the list of members")
-	}
-	return nil
-}
 
 // checkMembers refuses a database that lacks the list of members that this release reads, as checkRelease refuses one
 // whose migration job has not finished (ST-SUP-RP04-LC12): a request would else fail with no word of the cause.
@@ -57,70 +37,7 @@ func checkMembers(ctx context.Context, db *sql.DB, service, schema string) error
 	return &migrationError{err: fmt.Errorf("service: %w: %s", ErrMigrationPending, text), cause: MigrationCauseMissing}
 }
 
-// members gives the reader of the list of members of the service.
-func (svc *Service) members(schema string) (*tenant.Members, error) {
-	var own func(person string) (string, bool)
-	if svc.parts.Membership.FromSubject {
-		own = ownTenantOf(svc.parts.SubjectType, svc.issuer)
-	}
-	return tenant.NewMembers(svc.pool, schema, tenant.MaxMembersAge, own)
-}
-
-// ownTenantOf gives the tenant ID that is the subject claim of a person of issuer, in a service whose tenancy claim was
-// the subject claim. A person of another issuer has none, also when the subject is the same, and so has one whose
-// subject no header can carry, because that person could not select the tenant.
-func ownTenantOf(subjectType, issuer string) func(person string) (string, bool) {
-	return func(person string) (string, bool) {
-		id, ok := authz.SubOf(person, subjectType, issuer)
-		return id, ok && tenant.Selectable(id)
-	}
-}
-
-// personOfTenant is the inverse of ownTenantOf, for the migration job.
-func personOfTenant(subjectType, issuer string) func(tenantID string) (string, error) {
-	return func(tenantID string) (string, error) {
-		if !tenant.Selectable(tenantID) {
-			return "", errors.New("service: a request cannot name the tenant ID in a header")
-		}
-		subject, err := authz.PersonSubject(subjectType, issuer, tenantID)
-		if err != nil {
-			return "", err
-		}
-		return subject.String(), nil
-	}
-}
-
-// ReadMembersIssuer reads the issuer of the persons whom the migration job writes in the list of members: the one that
-// the declaration states, or IssuerSetting. The generated migration job of a service with Membership.FromSubject calls
-// it before it opens the database, and gives it to Migrate in MigrationSettings.
-func ReadMembersIssuer(stated Auth) (string, error) {
-	issuer, err := declared(IssuerSetting, stated.Issuer)
-	if err != nil {
-		return "", ofComponent(err, stated)
-	}
-	return issuer, nil
-}
-
-// MembersFilledEvent is the event name of the line that the migration job writes after it filled the list of members.
-const MembersFilledEvent = "migrate.members.filled"
-
-// fillMembers fills the list of members from the subject claim through conn, as the owner role, and logs the counts only.
-func fillMembers(ctx context.Context, conn *sql.Conn, schema, subjectType, issuer string) error {
-	filled, left, err := tenant.FillMembers(ctx, conn, schema, personOfTenant(subjectType, issuer))
-	if err != nil {
-		return err
-	}
-	level, text := slog.LevelInfo, "each active tenant has a member"
-	if left > 0 {
-		level = slog.LevelWarn
-		text = "active tenants have no member, because their IDs are the subject of no person who could select them; the operator sets their administrators"
-	}
-	slog.Log(ctx, level, "migrate: "+text, otel.SlogEventKey, MembersFilledEvent, "filled", filled, "left", left)
-	return nil
-}
-
-// errTenantRequired is the refusal of a request that names no tenant, or not exactly one, in a service whose tenancy
-// source is membership (ST-SUP-RC27-OC11).
+// errTenantRequired is the refusal of a request that names no tenant, or not exactly one (ST-SUP-RC27-OC11).
 var errTenantRequired = errors.New("service: the request names no tenant")
 
 // tenantRequiredDetail tells a client what is missing, so a proxy that drops the header shows at once.
@@ -154,14 +71,13 @@ func (tp *tenantProvisioning) admitMember(ctx context.Context, selected []string
 	return tenant.WithMembership(ctx, membership)
 }
 
+// notProvisionedRPC is the status of a refused tenant.
+func notProvisionedRPC() error {
+	return status.Error(codes.PermissionDenied, tenant.ErrNotProvisionedCode)
+}
+
 // admitHTTP checks the tenant of r, and gives the request that the handlers get.
 func (tp *tenantProvisioning) admitHTTP(w http.ResponseWriter, r *http.Request) (*http.Request, error) {
-	if tp.members == nil {
-		if err := claimSelected(r.Context(), r.Header.Values(tenant.Header)); err != nil {
-			return nil, err
-		}
-		return r, tp.admit(r.Context())
-	}
 	// Each answer behind the check depends on the header, a refusal too, so no cache gives the answer of one tenant to a
 	// request of another (ST-SUP-RC27-OC11).
 	w.Header().Add("Vary", tenant.Header)
@@ -173,20 +89,9 @@ func (tp *tenantProvisioning) admitHTTP(w http.ResponseWriter, r *http.Request) 
 }
 
 // MyTenants gives the handler of the list of the caller's own tenants, GET <base path>/stego/my-tenants, which the
-// generated code registers at the route of its entry of the operation-to-permission table, or nil for a service whose
-// tenancy source is a claim (ST-SUP-RC27-OC20).
-func (svc *Service) MyTenants() http.Handler {
-	if svc.tenants == nil || svc.tenants.mine == nil {
-		return nil
-	}
-	return svc.tenants.mine
-}
+// generated code registers at the route of its entry of the operation-to-permission table (ST-SUP-RC27-OC20).
+func (svc *Service) MyTenants() http.Handler { return svc.tenants.mine }
 
 // TenantAdmins gives the handler of the change of the administrators of a tenant, POST <base
 // path>/stego/tenants/{tenantId}/admins, as MyTenants gives its own (ST-SUP-RC27-OC21).
-func (svc *Service) TenantAdmins() http.Handler {
-	if svc.tenants == nil || svc.tenants.admins == nil {
-		return nil
-	}
-	return svc.tenants.admins
-}
+func (svc *Service) TenantAdmins() http.Handler { return svc.tenants.admins }
