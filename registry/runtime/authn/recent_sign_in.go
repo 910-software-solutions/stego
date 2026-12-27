@@ -16,7 +16,7 @@ type SignInProof string
 
 const (
 	// SignInByAuthTime takes auth_time, the time when the person last signed in actively. A token that a refresh
-	// renewed keeps it (RFC 9470 section 6.2), so a thief who can refresh gets no recent sign-in. The empty proof is
+	// renewed keeps it (RFC 9470 section 6.1), so a thief who can refresh gets no recent sign-in. The empty proof is
 	// this one.
 	SignInByAuthTime SignInProof = "auth_time"
 	// SignInByIssueTime takes iat, the age of the token. It is the weaker proof, for a provider that signs no

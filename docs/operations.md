@@ -1004,8 +1004,9 @@ When a user of Dex gets 401, read [Find why a token gets
 
 Some operations give lasting access to others, so they need a person who signed
 in a short time ago. A thief who has an old token, or who can renew one, is then
-refused. No operation needs this unless the declaration of the service asks for
-it, and a service that does not ask needs nothing from this section.
+refused. No operation of a generated service asks for it yet, so a service of
+today needs nothing from this section. The runtime library holds the check
+(`authn.RecentSignIn`) for the operations that will.
 
 The proof is the claim `auth_time` of the access token: the time when the person
 last signed in actively. A renewed token keeps the first value (RFC 9470). When
