@@ -154,16 +154,22 @@ with no loss: each person becomes the one member of the tenant that they have.
    token. An older pod does not look at the header: during the move it would
    write a request for a second tenant in the person's first tenant, and answer
    success. `stego compat` refuses the move while the base is older.
-2. Change each client to send `Stego-Tenant`, and release the clients. The
+2. **Let the header through.** Set `tenant_header: true` in the browser backend
+   and release it, and wait until each of its pods runs it. Do the same with
+   each other proxy between a client and the service. A proxy that drops the
+   header hides from the service that the client named a tenant, so the first
+   step does not help. The browser backend of this version refuses the request
+   when it does not send the header; an older one drops it.
+3. Change each client to send `Stego-Tenant`, and release the clients. The
    tenant ID of a person is their `sub`, as before, and `my-tenants` gives it.
    A service with a claim takes the header too, so the clients work with both.
-3. In the declaration, replace `claim: sub` with `source: membership`, and add
+4. In the declaration, replace `claim: sub` with `source: membership`, and add
    `members_from: subject`.
-4. Give the migration job the issuer, `STEGO_AUTHN_ISSUER`, when the
+5. Give the migration job the issuer, `STEGO_AUTHN_ISSUER`, when the
    declaration does not state it. Release. The job fills the list and writes
    one line, `migrate.members.filled`, with the count of the tenants that it
    filled and the count of those it left, and no ID.
-5. In a later release, remove `members_from`.
+6. In a later release, remove `members_from`.
 
 - **While the two releases run, add no tenant and change no administrators.**
   A pod of the release before does not know the list. A tenant that you add
