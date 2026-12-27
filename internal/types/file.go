@@ -55,7 +55,7 @@ func (s *FileScan) Keep() (time.Duration, error) {
 
 // FileMediaTypes are the media types that a file field may name: those that the file runtime checks by the first bytes
 // of a file. The order is the one of the file runtime.
-var FileMediaTypes = []string{"image/jpeg", "image/png", "image/webp", "image/heic", "application/pdf", "audio/flac", "audio/wav"}
+var FileMediaTypes = []string{"image/jpeg", "image/png", "image/webp", "image/heic", "video/mp4", "video/quicktime", "application/pdf", "audio/flac", "audio/wav"}
 
 // ByteSize is a number of bytes as the declaration writes it: a whole number, or one with the unit KiB, MiB, GiB or
 // TiB, such as 5MiB. It keeps the text, so that checking can name a value that is no size.

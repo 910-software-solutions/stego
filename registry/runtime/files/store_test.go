@@ -768,7 +768,7 @@ func TestSpace(t *testing.T) {
 func TestTypesAndNames(t *testing.T) {
 	heads := map[string]string{
 		"image/jpeg": "\xff\xd8\xff\xe0", "image/png": "\x89PNG\r\n\x1a\n", "image/webp": "RIFF\x00\x00\x00\x00WEBP", "image/heic": "\x00\x00\x00\x18ftypheic",
-		"application/pdf": "%PDF-1.7", "audio/flac": "fLaC\x00", "audio/wav": "RIFF\x00\x00\x00\x00WAVE",
+		"video/mp4": "\x00\x00\x00\x20ftypisom", "video/quicktime": "\x00\x00\x00\x14ftypqt  ", "application/pdf": "%PDF-1.7", "audio/flac": "fLaC\x00", "audio/wav": "RIFF\x00\x00\x00\x00WAVE",
 	}
 
 	t.Run("ST-SUP-RC20-OC63-T01 Each type that a declaration may name is known by its first bytes, and a file that its bytes do not fit is refused", func(t *testing.T) {
