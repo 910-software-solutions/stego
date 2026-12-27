@@ -25,14 +25,12 @@ func newFilesProject(t *testing.T) *wiringProject {
 }
 
 // filesReleases are the releases of the example service after its first one, in their order: the file field content of
-// the documents gets the name paper, goes, and a new field gets the name content. Each one has the steps of the ones
+// the documents goes, and a new field gets the name content. Each one has the steps of the ones
 // before it and one step more.
 var filesReleases = []struct{ env, change, phase string }{
-	{"STEGO_FILES_RENAME_BINARY", "document-paper-rename", "expand"},
-	{"STEGO_FILES_RENAMED_BINARY", "document-paper-rename", "contract"},
-	{"STEGO_FILES_DROP_BINARY", "document-paper-drop", "expand"},
-	{"STEGO_FILES_DROPPED_BINARY", "document-paper-drop", "contract"},
-	{"STEGO_FILES_AGAIN_BINARY", "document-content-add", "expand"},
+	{"STEGO_FILES_DROP_BINARY=", "document-content-drop", "expand"},
+	{"STEGO_FILES_DROPPED_BINARY=", "document-content-drop", "contract"},
+	{"STEGO_FILES_AGAIN_BINARY=", "document-content-add", "expand"},
 }
 
 // filesRelease gives the project of the release number i of filesReleases. The command that writes the file field of the
@@ -49,8 +47,7 @@ func filesRelease(t *testing.T, i int) *wiringProject {
 		text = strings.Replace(text, old, by, 1)
 	}
 	declared := map[string]string{
-		"document-paper-rename": "{id: document-paper-rename, kind: rename, entity: Document, field: paper, from: content}",
-		"document-paper-drop":   "{id: document-paper-drop, kind: drop, entity: Document, field: paper, definition: \"file, after name\"}",
+		"document-content-drop": "{id: document-content-drop, kind: drop, entity: Document, field: content, definition: \"file, after name\"}",
 		"document-content-add":  "{id: document-content-add, kind: add, entity: Document, field: content}",
 	}
 	changes, history := "schema_changes:\n", "schema_history:\n"
@@ -60,23 +57,18 @@ func filesRelease(t *testing.T, i int) *wiringProject {
 		}
 		history += "  - {change: " + r.change + ", phase: " + r.phase + "}\n"
 	}
-	switch filesReleases[i].change {
-	case "document-paper-rename":
-		replace(field, strings.Replace(field, "name: content", "name: paper", 1))
-	default:
-		from, to := strings.Index(text, "  - name: add-cover-sheet\n"), strings.Index(text, "  - name: empty-album\n")
-		if from < 0 || to < from {
-			t.Fatal("service.yaml has no command add-cover-sheet before empty-album")
-		}
-		text = text[:from] + text[to:]
-		if err := os.RemoveAll(filepath.Join(p.dir, "fills", "add-cover-sheet")); err != nil {
-			t.Fatal(err)
-		}
-		if filesReleases[i].change == "document-paper-drop" {
-			replace(field, "")
-			replace("permissions: {create: public, read: view, list: view, upload: edit, delete: edit}\n    public_reasons: {create: a new document",
-				"permissions: {create: public, read: view, list: view, delete: edit}\n    public_reasons: {create: a new document")
-		}
+	from, to := strings.Index(text, "  - name: add-cover-sheet\n"), strings.Index(text, "  - name: empty-album\n")
+	if from < 0 || to < from {
+		t.Fatal("service.yaml has no command add-cover-sheet before empty-album")
+	}
+	text = text[:from] + text[to:]
+	if err := os.RemoveAll(filepath.Join(p.dir, "fills", "add-cover-sheet")); err != nil {
+		t.Fatal(err)
+	}
+	if filesReleases[i].change == "document-content-drop" {
+		replace(field, "")
+		replace("permissions: {create: public, read: view, list: view, upload: edit, delete: edit}\n    public_reasons: {create: a new document",
+			"permissions: {create: public, read: view, list: view, delete: edit}\n    public_reasons: {create: a new document")
 	}
 	p.write("service.yaml", text+"\n"+changes+history)
 	p.useLocalRuntime()
@@ -97,7 +89,7 @@ var filesChecks = []string{
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
 	"ST-SUP-RC20-OC65-T10 A setting of the files that is no number, or that the memory cannot hold, stops the start at its stage",
-	"ST-SUP-RP31-LC02-T13 A renamed file field keeps its files, and the upload, the download and the delete go on in each release",
+	"ST-SUP-RP31-LC02-T13 The record of each file holds the ID of its entity and of its field, and no other name",
 	"ST-SUP-RC01-OC47-T03 A drop of a file field waits while a file of it is left, and then leaves no file and no used space",
 	"ST-SUP-RP31-LC02-T14 A new file field with the name of a field of before sees no file of it",
 }
@@ -123,7 +115,7 @@ func TestFilesService(t *testing.T) {
 	projects := map[string]*wiringProject{}
 	for i, r := range filesReleases {
 		projects[r.env] = filesRelease(t, i)
-		next = append(next, r.env+"="+filepath.Join(projects[r.env].dir, "bin", "service"))
+		next = append(next, r.env+filepath.Join(projects[r.env].dir, "bin", "service"))
 	}
 	built := buildBeside(t, func() error {
 		for _, r := range filesReleases {
@@ -140,7 +132,7 @@ func TestFilesService(t *testing.T) {
 	if err := built(); err != nil {
 		t.Fatal(err)
 	}
-	if dir := os.Getenv("STEGO_KEEP"); dir != "" {
+	if dir := os.Getenv("STEGO_FILES_ARTIFACTS"); dir != "" {
 		_ = os.CopyFS(dir, os.DirFS(p.dir))
 	}
 	endpoint, key := startWiringSpiceDB(t)

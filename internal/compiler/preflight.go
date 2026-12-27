@@ -514,8 +514,6 @@ func storedEntities(svcDecl *types.ServiceDeclaration, changes []types.SchemaCha
 	// A field that an open retype from int32 widens holds the int32 bounds in its API and its commands while the
 	// release before runs (ST-DECL-Q48).
 	all = gen.HeldBounds(all, changes, svcDecl.SchemaHistory)
-	// The record of each file names the permanent ID of its field (ST-DECL-INV125).
-	all = gen.FileFieldIDs(all, changes, svcDecl.SchemaHistory)
 	for _, entity := range all {
 		if entity.DroppedBy != "" {
 			dropped = append(dropped, entity)

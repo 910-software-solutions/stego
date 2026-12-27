@@ -126,10 +126,10 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				}
 			}
 			for k, change := range service.SchemaChanges {
-				if change.Entity == entity.Name && change.Field == field.Name && change.Kind != "add" && change.Kind != "rename" && change.Kind != "drop" {
-					// The value of the field is a pointer to bytes that are sealed already: no conversion of a column makes
-					// or reads them, and a seal has nothing to do. A rename keeps each file (ST-DECL-INV125).
-					add(fmt.Sprintf("schema_changes[%d].kind", k), change.Kind, []string{"add", "rename", "drop"}, "%s is in a schema change of the kind %s; its value points at sealed bytes, which no change of a column can make, read or check", where, change.Kind)
+				if change.Entity == entity.Name && change.Field == field.Name && change.Kind != "add" && change.Kind != "drop" {
+					// The value of the field only points at bytes that are sealed already: no copy or conversion of a
+					// column makes or reads them, and the record of each file holds the ID of its field.
+					add(fmt.Sprintf("schema_changes[%d].kind", k), change.Kind, []string{"add", "drop"}, "%s is in a schema change of the kind %s, which makes a new column; its value points at sealed bytes, whose record holds the ID of the field, so no change of a column can move them", where, change.Kind)
 				}
 			}
 			for _, c := range service.Collections {

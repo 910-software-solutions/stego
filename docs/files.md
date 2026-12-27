@@ -229,6 +229,6 @@ out of the reach of STEGO.
   with the release before, and run the Job again. The contract step removes the
   uploads that did not end and the files of deleted rows, and gives their space
   back.
-- **Retype and seal:** a file field takes neither. Its value only points to bytes
-  that are sealed already, and no conversion of a column can make or read them.
-  Add another field and drop the old one.
+- **Rename, retype and seal:** a file field takes none of these schema changes. Each
+  of them makes a new column, and the value of a file field only points to bytes that
+  are sealed already. Add another field and drop the old one.

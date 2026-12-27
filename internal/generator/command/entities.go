@@ -1072,8 +1072,8 @@ func renderFiles(w *writer, e *entity) {
 	w.f("\tFiles: []command.FileField[%s]{\n", e.goName)
 	for _, f := range e.fields {
 		if f.decl.IsFile() {
-			w.f("\t\t{Name: %q, ID: %q, MediaTypes: %#v, MaxBytes: %d, Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
-				f.decl.Name, f.decl.PermanentID, []string(f.decl.MediaTypes), f.decl.FileBytes(), e.goName, f.goName, e.goName, f.goName)
+			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d, Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
+				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), e.goName, f.goName, e.goName, f.goName)
 		}
 	}
 	w.f("\t},\n")

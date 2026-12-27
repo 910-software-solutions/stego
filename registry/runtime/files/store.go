@@ -58,11 +58,11 @@ type Tx interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// Owner is the row and the field that a file belongs to, and the number of its version, from 1. Field is the permanent
-// ID of the field, a UUID, and never its name, which a rename changes (ST-DECL-INV125).
+// Owner is the row and the field that a file belongs to, and the number of its version, from 1. EntityID and FieldID are
+// the permanent IDs of the entity and of the field in the declaration, never a name that can change.
 type Owner struct {
-	Field, Row string
-	Version    int
+	EntityID, Row, FieldID string
+	Version                int
 }
 
 // Store keeps files in the database of the service (ST-SUP-RP31-LC02). It holds the key ring and no connection.
@@ -139,11 +139,11 @@ type New struct {
 // putBatch is the most pieces that one statement of Put writes: 4 MiB.
 const putBatch = 16
 
-const putFilesSQL = `INSERT INTO stego_files.files (tenant_id, id, field_id, row_id, version, state, store, bytes, media_type, sha256, file_key, piece_bytes)
-SELECT $1, f.id, f.field_id, f.row_id, f.version, f.state, 'database', f.bytes, f.media_type, f.sha256, f.file_key, $9
-FROM ROWS FROM (pg_catalog.unnest($2::uuid[]), pg_catalog.unnest($3::uuid[]), pg_catalog.unnest($4::text[]),
-	pg_catalog.unnest($5::integer[]), pg_catalog.unnest($6::bigint[]), pg_catalog.unnest($7::text[]), pg_catalog.unnest($8::text[]), pg_catalog.unnest($10::bytea[]),
-	pg_catalog.unnest($11::text[])) AS f(id, field_id, row_id, version, bytes, media_type, sha256, file_key, state)`
+const putFilesSQL = `INSERT INTO stego_files.files (tenant_id, id, entity_id, row_id, field_id, version, state, store, bytes, media_type, sha256, file_key, piece_bytes)
+SELECT $1, f.id, f.entity_id, f.row_id, f.field_id, f.version, f.state, 'database', f.bytes, f.media_type, f.sha256, f.file_key, $10
+FROM ROWS FROM (pg_catalog.unnest($2::uuid[]), pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::text[]), pg_catalog.unnest($5::text[]),
+	pg_catalog.unnest($6::integer[]), pg_catalog.unnest($7::bigint[]), pg_catalog.unnest($8::text[]), pg_catalog.unnest($9::text[]), pg_catalog.unnest($11::bytea[]),
+	pg_catalog.unnest($12::text[])) AS f(id, entity_id, row_id, field_id, version, bytes, media_type, sha256, file_key, state)`
 
 const putPiecesSQL = `INSERT INTO stego_files.chunks (tenant_id, file_id, number, sealed)
 SELECT $1, c.file_id, c.number, c.sealed
@@ -157,11 +157,11 @@ FROM ROWS FROM (pg_catalog.unnest($2::uuid[]), pg_catalog.unnest($3::integer[]),
 // tenant until the end of the transaction.
 func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64, error) {
 	var (
-		ids, fields, rows, types, sums, states []string
-		versions                               []int32
-		sizes                                  []int64
-		keys                                   [][]byte
-		total                                  int64
+		ids, entities, rows, fields, types, sums, states []string
+		versions                                         []int32
+		sizes                                            []int64
+		keys                                             [][]byte
+		total                                            int64
 	)
 	for _, n := range all {
 		if !n.File.IsNew() || n.File.content.tenant != tenant {
@@ -176,7 +176,7 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 			}
 			continue
 		}
-		ids, fields, rows = append(ids, n.File.id), append(fields, n.Owner.Field), append(rows, n.Owner.Row)
+		ids, entities, rows, fields = append(ids, n.File.id), append(entities, n.Owner.EntityID), append(rows, n.Owner.Row), append(fields, n.Owner.FieldID)
 		versions, sizes = append(versions, int32(n.Owner.Version)), append(sizes, n.File.bytes)
 		types, sums, keys, states = append(types, n.File.mediaType), append(sums, n.File.sha256), append(keys, n.File.content.key), append(states, n.File.state)
 		total += n.File.bytes
@@ -184,7 +184,7 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	if _, err := tx.ExecContext(ctx, putFilesSQL, tenant, ids, fields, rows, versions, sizes, types, sums, PieceBytes, keys, states); err != nil {
+	if _, err := tx.ExecContext(ctx, putFilesSQL, tenant, ids, entities, rows, fields, versions, sizes, types, sums, PieceBytes, keys, states); err != nil {
 		return 0, err
 	}
 	var (
@@ -216,8 +216,8 @@ func (s *Store) Put(ctx context.Context, tx Tx, tenant string, all []New) (int64
 }
 
 func (o Owner) check() error {
-	if _, err := uuid.Parse(o.Field); err != nil || o.Row == "" || o.Version < 1 {
-		return errors.New("files: a file needs the permanent ID of the field, the row and the version that it belongs to")
+	if o.EntityID == "" || o.Row == "" || o.FieldID == "" || o.Version < 1 {
+		return errors.New("files: a file needs the entity, the row, the field and the version that it belongs to")
 	}
 	return nil
 }
@@ -302,9 +302,9 @@ func (s *Store) Stage(ctx context.Context, tx Tx, tenant string, at Owner, media
 		return nil, err
 	}
 	u.key = key
-	if _, err := tx.ExecContext(ctx, `INSERT INTO stego_files.files (tenant_id, id, field_id, row_id, version, state, store, bytes, media_type, file_key, piece_bytes)
-VALUES ($1, $2::uuid, $3::uuid, $4, $5, 'staged', 'database', $6, $7, $8, $9)`,
-		tenant, u.id, at.Field, at.Row, at.Version, size, mediaType, stored, PieceBytes); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO stego_files.files (tenant_id, id, entity_id, row_id, field_id, version, state, store, bytes, media_type, file_key, piece_bytes)
+VALUES ($1, $2::uuid, $3, $4, $5, $6, 'staged', 'database', $7, $8, $9, $10)`,
+		tenant, u.id, at.EntityID, at.Row, at.FieldID, at.Version, size, mediaType, stored, PieceBytes); err != nil {
 		return nil, err
 	}
 	return u, Reserve(ctx, tx, tenant, size, limit)
@@ -366,9 +366,9 @@ SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
 // record, or a piece of it, is not there, or when the record names another row or field than the one that takes it.
 func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 	f := n.File
-	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $8, sha256 = $3, touched_at = pg_catalog.clock_timestamp()
-WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.field_id = $5::uuid AND f.row_id = $6 AND f.version = $7
-	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.Field, n.Owner.Row, n.Owner.Version, f.state)
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, touched_at = pg_catalog.clock_timestamp()
+WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_id = $5 AND f.row_id = $6 AND f.field_id = $7 AND f.version = $8
+	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state)
 	if err != nil {
 		return err
 	}

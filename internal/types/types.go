@@ -141,9 +141,6 @@ type Field struct {
 	// its name before its first rename, and stores it in the column of its declared name (ST-GEN-UC12-R04). The
 	// declaration never sets it.
 	Column string `yaml:"-" json:"Column,omitempty"`
-	// PermanentID is, for a file field, the permanent ID that the record of each of its files names (gen.FileFieldIDs,
-	// ST-DECL-INV125).
-	PermanentID string `yaml:"-" json:"PermanentID,omitempty"`
 	// SealedFrom is the clear column of a readable secret whose seal step is open: from its expand step to its
 	// contract step the field is in two columns, the clear one, which a release before writes, and Column, its
 	// sealed column <column>_sealed (ST-SUP-RC01-OC49). The declaration never sets it.

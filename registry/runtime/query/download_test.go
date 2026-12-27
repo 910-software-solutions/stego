@@ -136,7 +136,7 @@ func (d *downloads) put(t *testing.T, id, name string, data []byte) files.File {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	u, err := d.store.Stage(ctx, tx, "t1", files.Owner{Field: "01a2b723-0000-8000-8000-0000000000c1", Row: id, Version: 1}, files.Type(data[:min(len(data), files.SniffBytes)]), int64(len(data)), files.DefaultTenantBytes)
+	u, err := d.store.Stage(ctx, tx, "t1", files.Owner{EntityID: "Doc", Row: id, FieldID: "content", Version: 1}, files.Type(data[:min(len(data), files.SniffBytes)]), int64(len(data)), files.DefaultTenantBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func (d *downloads) put(t *testing.T, id, name string, data []byte) files.File {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.store.Put(ctx, tx, "t1", []files.New{{Owner: files.Owner{Field: "01a2b723-0000-8000-8000-0000000000c1", Row: id, Version: 1}, File: f}}); err != nil {
+	if _, err := d.store.Put(ctx, tx, "t1", []files.New{{Owner: files.Owner{EntityID: "Doc", Row: id, FieldID: "content", Version: 1}, File: f}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO app.photos (tenant_id, id, name, content) VALUES ('t1', $1, $2, $3)`, id, name, files.Column(f)); err != nil {
