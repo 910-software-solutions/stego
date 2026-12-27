@@ -2,7 +2,6 @@ package restapi
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -35,10 +34,7 @@ func TestTenantDocument(t *testing.T) {
 	pooled := func(self *types.SelfService) *gen.Tenancy {
 		return &gen.Tenancy{Key: "tenant_id", Provisioning: &types.TenantProvisioning{ResourceType: "service", Provision: "provision", Retire: "retire", Admin: "admin", SelfService: self}}
 	}
-	t.Run("ST-SUP-RC20-OC35-T05 Each operation requires Stego-Tenant and gives its two refusals, and the document of a service with one tenant has none of it", func(t *testing.T) {
-		if text, err := json.Marshal(document(t, nil)); err != nil || strings.Contains(string(text), "Stego-Tenant") || strings.Contains(string(text), "tenants") {
-			t.Errorf("the document of a service with one tenant names the header or the own tenants (%v)", err)
-		}
+	t.Run("ST-SUP-RC20-OC35-T05 Each operation requires Stego-Tenant and gives its two refusals", func(t *testing.T) {
 		doc, operations := document(t, pooled(nil)), 0
 		for path, item := range doc.Paths.Map() {
 			for method, op := range item.Operations() {

@@ -49,6 +49,7 @@ definition project {
 
 definition service {
 	relation operator: user
+	relation admin: user
 	relation creator: user
 	permission provision = operator
 	permission retire = operator
@@ -66,7 +67,7 @@ var Definitions = []string{"document", "outbox_destination", "project", "service
 
 // Relations are the relations of Schema but that of the floor marker: the allow list of the relay, which refuses
 // a delivered tuple of any other relation (ST-SUP-RP06-LC06).
-var Relations = []stegoauthz.Relation{{ResourceType: "document", Name: "owner"}, {ResourceType: "document", Name: "viewer"}, {ResourceType: "outbox_destination", Name: "operator"}, {ResourceType: "project", Name: "owner"}, {ResourceType: "service", Name: "creator"}, {ResourceType: "service", Name: "operator"}}
+var Relations = []stegoauthz.Relation{{ResourceType: "document", Name: "owner"}, {ResourceType: "document", Name: "viewer"}, {ResourceType: "outbox_destination", Name: "operator"}, {ResourceType: "project", Name: "owner"}, {ResourceType: "service", Name: "admin"}, {ResourceType: "service", Name: "creator"}, {ResourceType: "service", Name: "operator"}}
 
 // DatabaseSchema is the SQL schema of the protected tables and of the authorization tables.
 const DatabaseSchema = "public"
@@ -124,6 +125,8 @@ var Operations = []Operation{
 	{Collection: "projects", Operation: "list", ResourceType: "project", Permission: "view"},
 	{Operation: "provision-tenant", ResourceType: "service", Permission: "provision", Route: "POST /stego/tenants", Tenant: "provision"},
 	{Operation: "retire-tenant", ResourceType: "service", Permission: "retire", Route: "POST /stego/tenants/{tenantId}/retire", Tenant: "retire"},
+	{Operation: "set-admins", ResourceType: "service", Permission: "provision", Route: "POST /stego/tenants/{tenantId}/admins", Tenant: "admins"},
+	{Operation: "my-tenants", ResourceType: "", Permission: "", Route: "GET /stego/my-tenants", Tenant: "mine"},
 	{Operation: "revocation-status", Route: "GET /authz/revocations/{id}", Writer: true},
 }
 

@@ -567,14 +567,13 @@ func TestBaseCompat(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-INV33-T A head that adds pooled tenancy to a base with no tenancy, which adds the tenant column to 001_initial, is refused", func(t *testing.T) {
+	t.Run("ST-GEN-INV33-T A head that adds pooled tenancy to a base with one tenant, which adds the tenant column to 001_initial, is refused", func(t *testing.T) {
 		t.Parallel()
 		td01 := string(userManagementBase(t))
-		single := strings.Replace(td01, "tenancy:\n  kind: pooled\n  key: tenant_id\n  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}\n", "", 1)
-		if single == td01 {
-			t.Fatal("the base still has its tenancy")
+		if strings.Contains(td01, "tenancy:") {
+			t.Fatal("the head states its tenancy; the default, pooled tenancy, is what the base with one tenant changes to")
 		}
-		base := []byte(single)
+		base := []byte(td01 + "tenancy: {kind: single, reason: one customer for each deployment}\n")
 		adapterOnly := completeRecord(t, []byte("format_version: 5\nlast_applied:\n  service_hash: "+HashBytes(base)+"\n  components:\n    postgres-adapter: {version: 6.2.0}\n"))
 		for name, record := range map[string][]byte{"a record that names postgres-adapter and no tenancy": adapterOnly, "a record that names no component": recordFor(base)} {
 			check, err := CheckBase(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: record}, parseHead(t, td01))
