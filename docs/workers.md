@@ -43,7 +43,9 @@ never deletes the tuple of a worker that the new release adds.
 
 ## One service owns its schema
 
-One service owns its SpiceDB schema and its definition `tenant`. Two services
+One service owns its SpiceDB schema and its definition `tenant`. The migration
+Job refuses the SpiceDB of another service (see [One SpiceDB for each
+service](operations.md#one-spicedb-for-each-service)). Two services
 must not share one definition `tenant`: the reconcile of each service would
 delete the worker tuples of the other service.
 

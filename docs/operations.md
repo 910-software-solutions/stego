@@ -1277,6 +1277,81 @@ What to do:
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`
   (security review of PR #14, L4).
 
+## One SpiceDB for each service
+
+Give each service a SpiceDB of its own, and each SpiceDB a database of its own
+(decision ST-SUP-Q335 (b)). A schema write replaces the whole schema of
+SpiceDB. Thus, in a shared SpiceDB, the migration Job of one service would
+remove the definitions of the other one, also when the type names have a
+prefix.
+
+The SpiceDB servers can use one PostgreSQL server:
+
+1. Make one database and one login for each SpiceDB, apart from the database
+   of the service.
+2. Start each SpiceDB with `--datastore-engine postgres`,
+   `--datastore-conn-uri` for its own database, and a preshared key of its own.
+   A key opens a whole SpiceDB, so never use one key for two services.
+3. Put the address in `STEGO_SPICEDB_ENDPOINT` of the service and the key in
+   its Secret `<service>-spicedb`.
+4. Add the connections to `max_connections` of PostgreSQL. With its default
+   settings one SpiceDB process holds about 30 connections: 20 to read and 10
+   to write. For a small service, make the two pools smaller with the flags
+   `--datastore-conn-pool-read-max-open`, `--datastore-conn-pool-read-min-open`,
+   `--datastore-conn-pool-write-max-open` and
+   `--datastore-conn-pool-write-min-open`.
+
+One more SpiceDB process at rest used about 25 MiB of memory (measured on
+SpiceDB 1.57.1, 2026-12-27, two processes on one PostgreSQL server).
+
+### The migration Job refuses the SpiceDB of another service
+
+The schema of each release holds one empty definition that names the service,
+such as `stego_service/sorders` for the service `orders`. Before each of its
+two schema writes the migration Job reads the schema that SpiceDB serves
+(ST-SUP-RP14-LC21):
+
+| The served schema | The Job |
+|---|---|
+| is empty, or names this service | goes on |
+| names another service | fails, and writes nothing to SpiceDB |
+| names no service, and the database of the service holds a release | goes on, with one WARN line `migrate.schema.adopted`: this is the first upgrade to a release with the definition, and you do nothing |
+| names no service, and this is the first release of the database | fails, and writes nothing to SpiceDB |
+
+A refused Job gives the fault `spicedb.schema_owner`. The line
+`migrate.step.refused` before it names the other service. Correct
+`STEGO_SPICEDB_ENDPOINT` and the key, and run the Job again.
+
+The Job cannot find each error. Two Jobs that start at the same time on one
+empty SpiceDB can both pass the check, and a release from before the
+definition checks nothing. Thus give each service its own SpiceDB from the
+start. The definition holds the name of the service only, so use a SpiceDB of
+its own for each environment too.
+
+### Take over a SpiceDB
+
+Do this only when no other service uses the SpiceDB, such as after you rename
+a service, or for a SpiceDB that a removed service left:
+
+1. Read the value in the line `migrate.step.refused`: the name of the other
+   service, or `no_service` when the schema names none.
+2. Set `STEGO_SPICEDB_TAKE_OVER` to that value in the ConfigMap
+   `<service>-config`.
+3. Run the migration Job again. It writes one WARN line
+   `migrate.schema.taken_over`.
+4. Remove `STEGO_SPICEDB_TAKE_OVER`. While it stays, the Job would take over
+   the SpiceDB of that service again.
+
+SpiceDB still refuses a schema that removes a definition or a relation that
+has relationships. The take-over changes no relationship.
+
+After a rename, write the grants on the service-level resource again (see
+[below](#write-a-grant-in-spicedb-yourself)): its ID is the name of the
+service, such as `service:orders`. The names of the database roles also come
+from the name of the service, unless you set `runtime_role` and `owner_role`
+of the component `tenancy`. Set them to the old names before you rename a
+service that has a database.
+
 ## Write a grant in SpiceDB yourself
 
 Most grants come from the service: Provision, a command, or the owner of a new
