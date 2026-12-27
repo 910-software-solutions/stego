@@ -204,6 +204,8 @@ type Service struct {
 	accounts *account.Accounts
 	// issuer is the issuer whose tokens the verifier accepts, the one trusted issuer of an admin of Provision
 	// (ST-SUP-RC27-OC13).
+	// signIn is the public document that names the sign-in providers (ST-SUP-RP14-LC16).
+	signIn      signInDocument
 	issuer      string
 	spice       *grpc.ClientConn
 	telemetry   *otel.Runtime
@@ -255,6 +257,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	svc := &Service{parts: p}
+	if svc.signIn, err = newSignInDocument(s.PublicURL, s.Issuer, s.Header); err != nil {
+		return nil, err
+	}
 	identifyLog(p.Service, "")
 	stages := newStartStages()
 	var running []abandoner
