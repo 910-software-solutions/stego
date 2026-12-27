@@ -333,8 +333,8 @@ type Probes interface {
 // the command runtime makes one for a command (ST-SUP-RP11-LC19). No value of the client is the request ID.
 func NewRequestID() string { return uuid.NewString() }
 
-// BindContext gives the bound call of the query q for the verified identity of ctx (ST-SUP-RP11-LC17): the tenant of
-// its verified claim, the principal of subjectType that its subject maps to, and the probe call of probes bound to
+// BindContext gives the bound call of the query q for the verified identity of ctx (ST-SUP-RP11-LC17): the tenant that
+// the tenant check of the service proved as a membership of the person, or that of its verified claim (tenant.OfRequest), the principal of subjectType that its subject maps to, and the probe call of probes bound to
 // both and to the query name, with newProbe as the typed probe constructor. requestID is a request ID that the
 // server made for the call, such as NewRequestID gives, never a value of the client; empty gets a new one. A
 // context with no verified identity, or one whose claim gives no tenant, is not bound: an error that Serve answers
@@ -348,11 +348,11 @@ func BindContext[P any](ctx context.Context, probes Probes, subjectType string, 
 	if !ok {
 		return Bound[P]{}, errors.New("query: the request holds no verified identity")
 	}
-	t, err := tenant.New(tenant.Claim(id))
+	p, err := authz.Person(subjectType, id)
 	if err != nil {
 		return Bound[P]{}, err
 	}
-	p, err := authz.Person(subjectType, id)
+	t, err := tenant.OfRequest(ctx, id, p)
 	if err != nil {
 		return Bound[P]{}, err
 	}

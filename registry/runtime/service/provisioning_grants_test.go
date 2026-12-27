@@ -322,7 +322,7 @@ func TestProvisioningGrants(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC15-T03 One relation cannot hold the operators and the openers", func(t *testing.T) {
 		p := *g.declared.Provisioning
 		p.OpenerRelation = p.OperatorRelation
-		if err := p.check(); err == nil {
+		if err := p.check(false); err == nil {
 			t.Fatal("the same relation for the two was taken")
 		}
 	})

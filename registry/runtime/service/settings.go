@@ -141,6 +141,9 @@ type MigrationSettings struct {
 	// Grants are the operators and the openers that the deployment names, which ReadProvisioningGrants reads for a
 	// service that declares a relation for them; nil writes nothing (ST-SUP-RP14-LC15).
 	Grants *ProvisioningGrants
+	// MembersIssuer is the issuer of the persons whom the job writes in the list of members, which ReadMembersIssuer reads
+	// for a service that fills the list from the subject claim (Membership.FromSubject).
+	MembersIssuer string
 }
 
 // SettingError is a missing or malformed setting that ReadSettings or ReadMigrationSettings refused. It names the

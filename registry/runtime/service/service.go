@@ -69,8 +69,11 @@ type Parts struct {
 	// moved out of it and out of its digest (EarlierMigrationDigests of the adapter, ST-SUP-RC01-OC51).
 	EarlierMigrations map[string][]string
 	// SubjectType is the subject type of the schema that a verified identity maps to, and TenantClaim the dotted path
-	// of the claim that names the caller's tenant.
+	// of the claim that names the caller's tenant, empty with Membership.
 	SubjectType, TenantClaim string
+	// Membership is given for a service whose tenancy source is membership, and nil for one that takes the tenant of a
+	// request from TenantClaim.
+	Membership *Membership
 	// ProblemType and ProblemCode are the problem base and the problem code prefix of a refused credential.
 	ProblemType, ProblemCode string
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string, with its
@@ -159,8 +162,8 @@ func (p Parts) check() error {
 	switch {
 	case p.Service == "" || p.DeclarationVersion == "":
 		return errors.New("service: the parts need the service name and the declaration version")
-	case p.SubjectType == "" || p.TenantClaim == "" || p.ProblemCode == "":
-		return errors.New("service: the parts need the subject type, the tenant claim and the problem code")
+	case p.SubjectType == "" || p.ProblemCode == "":
+		return errors.New("service: the parts need the subject type and the problem code")
 	case p.OwnerRole == "":
 		return errors.New("service: the parts need the owner role, which owns the tables of the schema manifest")
 	case p.WorkerRole == "" || p.OutboxRelayRole == "" || p.RelayRole == "" || p.AuthzSchema == "" || p.PurgeRole == "":
@@ -175,7 +178,7 @@ func (p Parts) check() error {
 		return fmt.Errorf("service: the parts name the schema steps %s but no release, the last migration of the release (Parts.Release), "+
 			"so the start check of the migration ledger %s cannot run; generate the service again with its PostgreSQL adapter", strings.Join(p.SchemaSteps, ", "), LedgerTable)
 	}
-	return nil
+	return p.checkMembership()
 }
 
 // declaresTenant tells whether the authorization schema of the parts declares the definition tenant.
@@ -292,6 +295,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 		stages.end(ctx, stage)
+	}
+	if p.Membership != nil {
+		if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema); err != nil {
+			return nil, err
+		}
 	}
 	// The process reports its release before the schema check, so a contract step sees it even while the check
 	// alerts (decision on finding F8, owner, 2026-11-13).
@@ -462,9 +470,12 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	// The tenant list of the operator, when the schema declares list_tenants (ST-SUP-RC27-OC16); its cursor is sealed
 	// as the query cursors are.
 	if svc.tenants != nil && p.Provisioning.List != "" {
-		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, command.TenantListSpec{
-			ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
-			Active: svc.tenants.gate.Active, Cursors: svc.queries}); err != nil {
+		list := command.TenantListSpec{ResourceType: p.Provisioning.ResourceType, Schema: p.Workers.TenantSchema, SubjectType: p.SubjectType,
+			Active: svc.tenants.gate.Active, Cursors: svc.queries}
+		if p.Membership != nil {
+			list.ServiceCursors = svc.queries
+		}
+		if svc.tenants.list, err = command.ServeTenantList(svc.tenants.rt, list); err != nil {
 			return nil, err
 		}
 	}

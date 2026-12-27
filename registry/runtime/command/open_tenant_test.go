@@ -335,7 +335,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		good := TenantSpec{ResourceType: "service", Permission: openPermission, Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{"https://issuer.example"}}
 		none := good
 		none.AdminRelation = ""
-		for name, spec := range map[string]OpenSpec{"no admin relation": {none, 1}, "no openings": {good, 0}, "too many openings": {good, MaxOpeningsPerHour + 1}} {
+		for name, spec := range map[string]OpenSpec{"no admin relation": {TenantSpec: none, PerHour: 1}, "no openings": {TenantSpec: good}, "too many openings": {TenantSpec: good, PerHour: MaxOpeningsPerHour + 1}} {
 			if _, err := ServeOpenTenant(f.rt, spec); err == nil {
 				t.Errorf("a spec with %s was taken", name)
 			}

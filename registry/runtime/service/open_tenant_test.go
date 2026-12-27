@@ -52,7 +52,7 @@ func TestOpenTenantRoute(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC27-OC19-T08 The opening takes a permission and a route of its own", func(t *testing.T) {
-		if err := declared().check(); err != nil {
+		if err := declared().check(false); err != nil {
 			t.Fatal(err)
 		}
 		for name, change := range map[string]func(*Provisioning){
@@ -65,7 +65,7 @@ func TestOpenTenantRoute(t *testing.T) {
 			"a route with no permission":   func(p *Provisioning) { p.Open = "" },
 		} {
 			p := declared()
-			if change(p); p.check() == nil {
+			if change(p); p.check(false) == nil {
 				t.Errorf("an opening with %s was taken", name)
 			}
 		}

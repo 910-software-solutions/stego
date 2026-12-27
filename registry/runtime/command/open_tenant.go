@@ -47,6 +47,9 @@ func (e *errOpenBusy) Error() string { return "command: the hour has no room for
 type OpenSpec struct {
 	TenantSpec
 	PerHour int
+	// PerPerson is the most tenants that one person may have opened and that are not retired, for a service whose tenancy
+	// source is membership (Members), and else 0: the tenant is then the one of the token (ST-DECL-INV113).
+	PerPerson int
 }
 
 // ServeOpenTenant gives the HTTP handler of POST <base path>/stego/my-tenants, through which a signed-in person opens
@@ -60,6 +63,11 @@ type OpenSpec struct {
 // tenants of the last hour, it is 503 tenant.open_busy with Retry-After. A committed opening writes one audit row
 // open-tenant with the caller as the actor in its transaction; a refused call of a caller with no active tenant writes
 // a counted log line only (ST-SUP-RC27-OC10).
+//
+// In a service whose tenancy source is membership (Members), the tenant is a new one with a random ID, and the caller
+// becomes its one member (ST-SUP-RP04-LC13). A repeat with the same key then gives the same tenant ID, also after the
+// stored answer is gone; a person who has opened PerPerson tenants is 409 tenant.limit, and one who belongs to
+// tenant.MaxMemberships tenants is 409 member.limit.
 func ServeOpenTenant(rt *Runtime, spec OpenSpec) (http.Handler, error) {
 	spec.Action, spec.opening = tenant.ProvisionAction, true
 	switch err := spec.check(rt); {
@@ -69,7 +77,12 @@ func ServeOpenTenant(rt *Runtime, spec OpenSpec) (http.Handler, error) {
 		return nil, errors.New("command: the opening of a tenant needs the admin relation of the tenant provisioning, or the person would hold no grant in it")
 	case spec.PerHour < 1 || spec.PerHour > MaxOpeningsPerHour:
 		return nil, fmt.Errorf("command: the opening of a tenant needs from 1 to %d new tenants in one hour, not %d", MaxOpeningsPerHour, spec.PerHour)
+	case spec.Members == nil && spec.PerPerson != 0:
+		return nil, errors.New("command: a person opens more than the one tenant of their token only in a service whose tenancy source is membership")
+	case spec.Members != nil && (spec.PerPerson < 1 || spec.PerPerson > tenant.MaxTenantsPerPerson):
+		return nil, fmt.Errorf("command: the opening of a tenant needs from 1 to %d tenants for each person, not %d", tenant.MaxTenantsPerPerson, spec.PerPerson)
 	}
+	spec.perPerson, spec.perHour = spec.PerPerson, spec.PerHour
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
@@ -82,7 +95,7 @@ func ServeOpenTenant(rt *Runtime, spec OpenSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
 		}
-		b, err := BindIdentity(r.Context(), spec.SubjectType)
+		b, err := spec.bind(r.Context())
 		if err != nil {
 			// A verified token whose claim is no tenant ID, such as one longer than 255 bytes, names no tenant that can
 			// open: the tenant check answers it so on each other route (ST-SUP-RC27-OC11), and a new sign-in changes
@@ -131,6 +144,9 @@ func emptyObject(body []byte) bool {
 // openTenant decides the opening and runs the Provision of the caller's own tenant with the caller as its one
 // administrator.
 func openTenant(ctx context.Context, rt *Runtime, spec OpenSpec, req Request, identity authn.Identity) (Result, tenantRevocation, error) {
+	if spec.Members != nil {
+		return openMembership(ctx, rt, spec, req)
+	}
 	// One tenant for one person: the tenant of the claim is the subject of the token (ST-DECL-INV113). The start of the
 	// service checks it for the names of the two claims, and each opening for their values.
 	if req.Tenant.ID() != identity.UserID() {

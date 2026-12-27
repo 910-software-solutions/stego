@@ -79,6 +79,24 @@ func PersonSubject(subjectType, issuer, sub string) (Subject, error) {
 	return subject, nil
 }
 
+// SubOf gives the subject (sub) claim of the person whom subject names, type:id as Subject.String gives it, when the
+// person is of subjectType and of issuer: the inverse of PersonSubject. It gives false for each other subject.
+func SubOf(subject, subjectType, issuer string) (string, bool) {
+	id, ok := strings.CutPrefix(subject, subjectType+":"+base64.RawURLEncoding.EncodeToString([]byte(issuer))+"|")
+	if !ok || issuer == "" {
+		return "", false
+	}
+	sub, err := base64.RawURLEncoding.DecodeString(id)
+	if err != nil {
+		return "", false
+	}
+	// Only the exact text that PersonSubject gives is a person, never another encoding of the same bytes.
+	if person, err := PersonSubject(subjectType, issuer, string(sub)); err != nil || person.String() != subject {
+		return "", false
+	}
+	return string(sub), true
+}
+
 // MaxSubjectBytes is the longest subject, type:id, that SubjectOf gives, so it fits the principal column of an outbox
 // message (ST-SUP-RP10-LC16).
 const MaxSubjectBytes = 255

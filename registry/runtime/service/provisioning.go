@@ -41,6 +41,12 @@ type Provisioning struct {
 	// service in one hour. With no Open, the service serves no such route (ST-SUP-RC27-OC19).
 	Open, OpenRoute string
 	OpenPerHour     int
+	// OpenPerPerson is the most tenants that one person may have opened, MyTenantsRoute GET <base path>/stego/my-tenants,
+	// the list of the caller's own tenants, and AdminsRoute POST <base path>/stego/tenants/{tenantId}/admins, which the
+	// Provision permission decides (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21). Only a service whose tenancy source is
+	// membership (Parts.Membership) has them, and it has both routes.
+	OpenPerPerson               int
+	MyTenantsRoute, AdminsRoute string
 	// OperatorRelation and OpenerRelation are the declared relations of ResourceType that the migration job gives the
 	// operators, and the people who may open a tenant, that the deployment names, or "" (ST-SUP-RP14-LC15).
 	// OpenersMayBeEveryone is true when the schema admits the wildcard of the persons on OpenerRelation.
@@ -57,8 +63,9 @@ const (
 )
 
 // check refuses a provisioning that lacks a part, or whose routes are not POST <base path>/stego/tenants and POST
-// <base path>/stego/tenants/{tenantId}/retire of one base path.
-func (p *Provisioning) check() error {
+// <base path>/stego/tenants/{tenantId}/retire of one base path. membership tells whether the tenancy source of the service
+// is membership, whose two routes the provisioning then has, and else has not.
+func (p *Provisioning) check(membership bool) error {
 	if p.ResourceType == "" || p.Provision == "" || p.Retire == "" {
 		return errors.New("service: the tenant provisioning needs the resource type and the Provision and Retire permissions")
 	}
@@ -66,6 +73,18 @@ func (p *Provisioning) check() error {
 	if !ok || !strings.HasPrefix(base, "/") || !strings.HasSuffix(base, TenantsPath) ||
 		p.RetireRoute != p.ProvisionRoute+RetireTailPath || strings.ContainsAny(base, " {}") {
 		return fmt.Errorf("service: the provisioning routes must be POST <base path>%s and POST <base path>%s%s", TenantsPath, TenantsPath, RetireTailPath)
+	}
+	mine, admins, perPerson := "", "", 0
+	if membership {
+		mine, admins, perPerson = "GET "+strings.TrimSuffix(base, TenantsPath)+MyTenantsPath, p.ProvisionRoute+AdminsTailPath, p.OpenPerPerson
+	}
+	switch {
+	case p.MyTenantsRoute != mine || p.AdminsRoute != admins:
+		return fmt.Errorf("service: the routes of the caller's tenants and of the administrators must be GET <base path>%s and POST <base path>%s%s for a service whose tenancy source is membership, and no other service has them", MyTenantsPath, TenantsPath, AdminsTailPath)
+	case p.OpenPerPerson != perPerson:
+		return errors.New("service: a person opens more than the one tenant of their token only in a service whose tenancy source is membership")
+	case membership && p.AdminRelation == "":
+		return errors.New("service: a service whose tenancy source is membership needs the admin relation of the tenant provisioning, or the first person of a tenant would hold no grant in it")
 	}
 	if p.ListRoute != "" && p.ListRoute != "GET "+base {
 		return fmt.Errorf("service: the route of the tenant list must be GET <base path>%s", TenantsPath)
@@ -108,6 +127,13 @@ type tenantProvisioning struct {
 	// self-service (ST-SUP-RC27-OC19).
 	open        http.Handler
 	problemType string
+	// members is the list of members of a service whose tenancy source is membership, which the tenant check reads in
+	// place of the claim, and else nil; subjectType is the subject type of its persons.
+	members     *tenant.Members
+	subjectType string
+	// mine is the list of the caller's own tenants, and admins the change of the administrators of a tenant, or nil with no
+	// members (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
+	mine, admins http.Handler
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
 	// (ST-SUP-RC35-OC13).
 	rt *command.Runtime
@@ -119,7 +145,7 @@ type tenantProvisioning struct {
 // newProvisioning makes the handlers of the declared provisioning p on the command runtime rt, whose tenant list in
 // schema gate reads.
 func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema string, gate *tenant.Gate) (*tenantProvisioning, error) {
-	if err := p.check(); err != nil {
+	if err := p.check(svc.parts.Membership != nil); err != nil {
 		return nil, err
 	}
 	if gate == nil {
@@ -136,9 +162,26 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		tp.patterns[p.ListRoute] = true
 		tp.exempt.Handle(p.ListRoute, tp.marker)
 	}
-	if p.Open != "" {
-		if err := svc.oneTenantForOnePerson(); err != nil {
+	var err error
+	if svc.parts.Membership != nil {
+		if svc.provider == nil {
+			return nil, errors.New("service: the change of the administrators of a tenant needs the authorization provider")
+		}
+		if tp.members, err = svc.members(schema); err != nil {
 			return nil, err
+		}
+		tp.subjectType = svc.parts.SubjectType
+		// The caller of either may belong to no tenant, and neither is decided on one (ST-SUP-RC27-OC11).
+		for _, route := range []string{p.MyTenantsRoute, p.AdminsRoute} {
+			tp.patterns[route] = true
+			tp.exempt.Handle(route, tp.marker)
+		}
+	}
+	if p.Open != "" {
+		if tp.members == nil {
+			if err := svc.oneTenantForOnePerson(); err != nil {
+				return nil, err
+			}
 		}
 		// The person has no tenant yet, and the opening is decided on the service-level resource, so the tenant check
 		// exempts its route as the two others; and it keeps no answer of an absent tenant, so the person is admitted on
@@ -150,7 +193,7 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
-		Changed: gate.Forget, Active: gate.Active, Workers: svc.parts.WorkerNames, Release: svc.parts.Release}
+		Changed: gate.Forget, Active: gate.Active, Workers: svc.parts.WorkerNames, Release: svc.parts.Release, Members: tp.members}
 	if svc.provider != nil && svc.parts.declaresTenant() {
 		// A Retire also deletes the tuples of undeclared workers, under the fence of the release identity row.
 		spec.Reader = svc.provider
@@ -168,7 +211,6 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	if spec.ServiceRelation {
 		tp.service = p.ResourceType
 	}
-	var err error
 	spec.Action, spec.Permission, spec.AdminRelation = tenant.ProvisionAction, p.Provision, p.AdminRelation
 	if p.AdminRelation != "" {
 		// An admin of another issuer than the one the verifier trusts could never call (security review of PR #414, L1).
@@ -178,9 +220,21 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		return nil, err
 	}
 	if p.Open != "" {
-		open := command.OpenSpec{TenantSpec: spec, PerHour: p.OpenPerHour}
+		open := command.OpenSpec{TenantSpec: spec, PerHour: p.OpenPerHour, PerPerson: p.OpenPerPerson}
 		open.Permission = p.Open
 		if tp.open, err = command.ServeOpenTenant(rt, open); err != nil {
+			return nil, err
+		}
+	}
+	if tp.members != nil {
+		// The change of the administrators writes the members and the admin tuples only: the operator who may provision a
+		// tenant may name who administers it (ST-SUP-RC27-OC21).
+		admins := command.TenantSpec{Action: tenant.AdminsAction, ResourceType: p.ResourceType, Permission: p.Provision, Schema: schema,
+			SubjectType: svc.parts.SubjectType, AdminRelation: p.AdminRelation, TrustedIssuers: spec.TrustedIssuers, Members: tp.members, Holders: svc.provider}
+		if tp.admins, err = command.ServeTenant(rt, admins); err != nil {
+			return nil, err
+		}
+		if tp.mine, err = command.ServeMyTenants(rt, command.MyTenantsSpec{SubjectType: svc.parts.SubjectType, Members: tp.members}); err != nil {
 			return nil, err
 		}
 	}
@@ -346,9 +400,13 @@ func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) ht
 			tp.notRouted(router, w, r)
 			return
 		}
-		switch err := tp.admit(r.Context()); {
+		admitted, err := tp.admitHTTP(w, r)
+		switch {
 		case err == nil:
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, admitted)
+		case errors.Is(err, errTenantRequired):
+			otel.SetErrorCode(r.Context(), tenant.ErrRequiredCode)
+			writeTenantProblemWith(w, http.StatusBadRequest, tp.problemType, tenant.ErrRequiredCode, tenantRequiredDetail)
 		case errors.Is(err, errNotProvisioned):
 			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrNotProvisionedCode)
 		case tenant.Unavailable(err):
@@ -375,9 +433,17 @@ func refuseTenant(w http.ResponseWriter, r *http.Request, httpStatus int, base, 
 // writeTenantProblem writes the problem response (RFC 9457) of a refused tenant, with the fixed code only, for the
 // declared problem base.
 func writeTenantProblem(w http.ResponseWriter, httpStatus int, base, code string) {
+	writeTenantProblemWith(w, httpStatus, base, code, "")
+}
+
+// writeTenantProblemWith is writeTenantProblem with a fixed detail, which holds no value of the request.
+func writeTenantProblemWith(w http.ResponseWriter, httpStatus int, base, code, detail string) {
 	// The type is the type of the code under the declared problem base, never the bare base (ST-SUP-RC27-OC17).
 	body := "{\"type\":" + strconv.Quote(authn.ProblemTypeOf(base, httpStatus, code)) + ",\"title\":" + strconv.Quote(http.StatusText(httpStatus)) +
 		",\"status\":" + strconv.Itoa(httpStatus)
+	if detail != "" {
+		body += ",\"detail\":" + strconv.Quote(detail)
+	}
 	if code != "" {
 		body += ",\"code\":" + strconv.Quote(code)
 	}
@@ -422,7 +488,9 @@ func (svc *Service) TenantRoutes() (provision, retire http.Handler) {
 
 // Authenticate verifies the credential of a gRPC call and, for a service that declares its provisioning, refuses a
 // call whose verified tenant is not an active tenant of the tenant list with PERMISSION_DENIED and the code
-// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). The transport answers any other error as
+// tenant.not_provisioned before any handler (ST-SUP-RC27-OC11). In a service whose tenancy source is membership, a call
+// that does not name one tenant in the metadata key stego-tenant gets INVALID_ARGUMENT with the code tenant.required and
+// a detail that names the key. The transport answers any other error as
 // UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
 	verified, err := svc.verifier.Authenticate(ctx, credential)
@@ -432,9 +500,12 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 	if svc.tenants == nil {
 		return verified, nil
 	}
-	switch err := svc.tenants.admit(verified); {
+	admitted, err := svc.tenants.admitRPC(verified)
+	switch {
 	case err == nil:
-		return verified, nil
+		return admitted, nil
+	case errors.Is(err, errTenantRequired):
+		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()
 	case errors.Is(err, errNotProvisioned):
 		return nil, status.Error(codes.PermissionDenied, tenant.ErrNotProvisionedCode)
 	case tenant.Unavailable(err):

@@ -303,7 +303,7 @@ func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) 
 // have. The migration job of a service that fills the list of members from its subject claim runs it as the owner role
 // after the text of MembersMigration, again on each release (ST-SUP-RP04-LC12). It gives how many tenants it filled, and
 // how many it left with no member. Each tenant is a transaction of its own, so it holds no lock while it goes on.
-func FillMembers(ctx context.Context, db *sql.DB, schema string, person func(tenantID string) (string, error)) (filled, left int, err error) {
+func FillMembers(ctx context.Context, db Querier, schema string, person func(tenantID string) (string, error)) (filled, left int, err error) {
 	if db == nil || person == nil {
 		return 0, 0, errors.New("tenant: the fill of the list of members needs a database and the person of a tenant")
 	}

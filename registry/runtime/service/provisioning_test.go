@@ -29,7 +29,7 @@ func gateFixture(t *testing.T) *tenantProvisioning {
 	t.Helper()
 	p := &Provisioning{ResourceType: "service", Provision: "provision", Retire: "retire",
 		ProvisionRoute: "POST /api/v1/stego/tenants", RetireRoute: "POST /api/v1/stego/tenants/{tenantId}/retire"}
-	if err := p.check(); err != nil {
+	if err := p.check(false); err != nil {
 		t.Fatal(err)
 	}
 	tp := &tenantProvisioning{exempt: http.NewServeMux(), marker: &exemptRoute{},
