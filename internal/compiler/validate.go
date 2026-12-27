@@ -55,7 +55,7 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 	}
 	result, err := validateSource(input, source)
 	if result != nil {
-		result.Settings = declaration.ResolvedSettings(source.Service)
+		result.Settings = append(declaration.ResolvedSettings(source.Service), guestReachSettings(source.Service, input.ProjectDir)...)
 		unproved := result.Warnings
 		result.Warnings = aliasNotices(source.Registry, source.Service, declaration.Warnings(source.Service))
 		result.Warnings = append(result.Warnings, scopedAccessWarnings(source.Service, input.ProjectDir)...)
@@ -83,16 +83,8 @@ func ScopedAccessWarnings(input ReconcilerInput) []ValidationError {
 // its parent (declaration.ScopedAccessWarnings, ST-SUP-Q156), from the schema that the declaration binds in the
 // project folder. A schema that cannot be read gives none: the checks of the schema report it.
 func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) []ValidationError {
-	if service == nil || service.Authorization == nil || service.Authorization.SchemaPath == "" {
-		return nil
-	}
-	root, err := os.OpenRoot(projectDir)
-	if err != nil {
-		return nil
-	}
-	defer root.Close()
-	schema, err := declaration.ReadAuthzSchema(service, root.FS())
-	if err != nil {
+	schema := boundSchema(service, projectDir)
+	if schema == nil {
 		return nil
 	}
 	// An entity that a worker can create with no parent needs the worker's permission on the type tenant
@@ -107,6 +99,32 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	// A permission that nobody can hold hides its rows with no other sign.
 	warnings = append(warnings, declaration.UngrantedPermissionWarnings(service, schema)...)
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
+}
+
+// guestReachSettings gives what each share of the service opens to a guest (ST-DECL-INV134).
+func guestReachSettings(service *types.ServiceDeclaration, projectDir string) []declaration.Setting {
+	if service == nil || service.Tenancy == nil || service.Tenancy.Guests == nil {
+		return nil
+	}
+	return declaration.GuestReachSettings(service, boundSchema(service, projectDir))
+}
+
+// boundSchema gives the authorization schema that the declaration binds in the project folder, or nil when it binds none
+// or when it cannot be read, which the checks of the schema report.
+func boundSchema(service *types.ServiceDeclaration, projectDir string) *declaration.AuthzSchema {
+	if service == nil || service.Authorization == nil || service.Authorization.SchemaPath == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	schema, err := declaration.ReadAuthzSchema(service, root.FS())
+	if err != nil {
+		return nil
+	}
+	return schema
 }
 
 // aliasNotices gives, for each deprecated alias that the declaration binds, one notice that names the mixins of the
@@ -774,6 +792,8 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	}
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
+	// The part of the runtime that admits a guest is not built yet (ST-DECL-EN32).
+	facts.GuestsUnserved = true
 	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
 	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the

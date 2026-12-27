@@ -12,8 +12,49 @@ type Tenancy struct {
 	Reason string `yaml:"reason,omitempty"`
 	// Provisioning is how an operator adds and retires a tenant of a pooled service (ST-DECL-EN27).
 	Provisioning *TenantProvisioning `yaml:"provisioning,omitempty" json:"Provisioning,omitempty"`
+	// Guests lets a person of a tenant share one row with a person outside it, or is nil when nobody can (ST-DECL-EN32).
+	Guests *TenantGuests `yaml:"guests,omitempty" json:"Guests,omitempty"`
 	// Omitted is true for the default tenancy of a declaration that states none (FillTenancy).
 	Omitted bool `yaml:"-" json:"-"`
+}
+
+// GuestSubjectType is the subject type of a guest in the authorization schema: a person who reaches one row of a tenant
+// through a share and is no member. A person is a subject of another type as a member, so no relationship of the member
+// counts for the guest, and no wildcard of the members does (ST-DECL-INV133).
+const GuestSubjectType = "guest"
+
+// TenantGuests is the sharing of single rows with people outside a tenant (ST-DECL-EN32). The relations that a person
+// can give are the Shares of each entity.
+type TenantGuests struct {
+	// Permission is the permission on the service-level resource of a tenant that lists all its guests and may end each
+	// share.
+	Permission string `yaml:"permission,omitempty" json:"Permission,omitempty"`
+	// MaxGuests is the most guests of a tenant, from 1 to 10,000. Nil means DefaultMaxGuests.
+	MaxGuests *int `yaml:"max_guests,omitempty" json:"MaxGuests,omitempty"`
+	// MaxPeople is the most people that one row is shared with, from 1 to 100. Nil means DefaultMaxPeople.
+	MaxPeople *int `yaml:"max_people,omitempty" json:"MaxPeople,omitempty"`
+}
+
+// The numbers of the guests that a declaration does not state (ST-DECL-EN32).
+const (
+	DefaultMaxGuests = 1000
+	DefaultMaxPeople = 20
+)
+
+// Guests gives the most guests of a tenant: the stated number, or the default.
+func (g TenantGuests) Guests() int {
+	if g.MaxGuests == nil {
+		return DefaultMaxGuests
+	}
+	return *g.MaxGuests
+}
+
+// People gives the most people that one row is shared with: the stated number, or the default.
+func (g TenantGuests) People() int {
+	if g.MaxPeople == nil {
+		return DefaultMaxPeople
+	}
+	return *g.MaxPeople
 }
 
 // DefaultTenantKey is the field that holds the tenant identifier when a declaration omits its tenancy: the column name

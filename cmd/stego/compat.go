@@ -91,6 +91,9 @@ func runCompat(args []string, stdout io.Writer) error {
 	if err := warnRateLimits(check, base, head, os.Stderr); err != nil {
 		return err
 	}
+	if err := warnGuestReach(check, base, head, os.Stderr); err != nil {
+		return err
+	}
 	// compat generates nothing, so it takes the generated files of the head from the record of the head, which
 	// stego apply writes and the drift check holds to the generated files (ST-GEN-INV38).
 	headState, err := compiler.LoadState(".stego/state.yaml")
@@ -142,6 +145,45 @@ func warnRateLimits(check compiler.BaseCheck, base compiler.BaseSource, head *ty
 	}
 	for _, change := range declaration.RateLimitChanges(declared, head) {
 		fmt.Fprintf(stderr, "warning: %s; clients that the base serves can now get a 429, so tell them before you deploy (ST-DECL-INV124)\n", change)
+	}
+	return nil
+}
+
+// warnGuestReach warns on stderr of each operation that a share opens in the head and not at the base
+// (declaration.GuestReachChanges): a guest who holds the share today gets it with the release, and nobody shared that with
+// them. It changes no fault and no exit status, because the author may want it.
+func warnGuestReach(check compiler.BaseCheck, base compiler.BaseSource, head *types.ServiceDeclaration, stderr io.Writer) error {
+	if !check.Released || base.Declaration == nil || head.Tenancy == nil || head.Tenancy.Guests == nil {
+		return nil
+	}
+	declared, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	if err != nil {
+		return err
+	}
+	if declared.Tenancy == nil || declared.Tenancy.Guests == nil || declared.Authorization == nil {
+		return nil // The base has no guest.
+	}
+	if base.Schema == nil {
+		return fmt.Errorf("the base ref %s does not hold %s, the authorization schema of its service.yaml, so the check cannot tell what its guests reach", base.Ref, declared.Authorization.SchemaPath)
+	}
+	was, err := declaration.CompileAuthzSchema(declared.Authorization.SchemaPath, base.Schema)
+	if err != nil {
+		return fmt.Errorf("the authorization schema at the base ref %s: %w", base.Ref, err)
+	}
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	is, err := declaration.ReadAuthzSchema(head, root.FS())
+	if err != nil {
+		return nil // The declaration checks of the head name the fault of its schema.
+	}
+	filled, tenancy := *head, *head.Tenancy // ParseServiceDeclaration fills no tenancy, and the head stays as it is.
+	filled.Tenancy = &tenancy
+	filled.FillTenancy()
+	for _, change := range declaration.GuestReachChanges(declaration.GuestReach(declared, was), declaration.GuestReach(&filled, is)) {
+		fmt.Fprintf(stderr, "warning: %s; nobody shared that with them, so tell the people who share, or use another share (ST-DECL-INV134)\n", change)
 	}
 	return nil
 }

@@ -24,6 +24,8 @@ type Facts struct {
 	// RateLimitsUnserved is true when the active component set is known and does not hold the components of the runtime
 	// data path, whose service runtime counts the requests (ST-SUP-RP14-LC19).
 	RateLimitsUnserved bool
+	// GuestsUnserved is true when no part of the service serves the guests of a tenant (ST-DECL-EN32).
+	GuestsUnserved bool
 	// CollectionsUnserved is true when the active component set is known and has no component that serves
 	// collections (ST-DECL-INV92).
 	CollectionsUnserved bool
@@ -59,6 +61,7 @@ func ValidateComposition(service *types.ServiceDeclaration, facts Facts) []Valid
 	faults = append(faults, validateOperationRoutes(service, facts)...)
 	faults = append(faults, validateOwnRoutes(service)...)
 	faults = append(faults, validateSelfServiceProvider(service, facts)...)
+	faults = append(faults, validateGuestsServed(service, facts)...)
 	faults = append(faults, validateOperationRefusals(service)...)
 	faults = append(faults, validateCommandRetry(service.Commands)...)
 	faults = append(faults, validateWorkerNames(service)...)
