@@ -541,7 +541,7 @@ func TestTreePackages(t *testing.T) {
 		}
 		p.write("go.sum", sums)
 		p.write("go.mod", []byte("module "+crudModule+"\n\ngo 1.26.12\n\nrequire github.com/910-software-solutions/stego/registry/runtime v0.236.0\n\nreplace github.com/910-software-solutions/stego/registry/runtime => "+runtimeDir+"\n"))
-		p.mustGo("mod", "tidy")
+		p.tidy()
 		localtest.CheckSums(t, p.dir)
 		p.mustGo("vet", "-trimpath", "./...")
 		if output := p.mustGo("test", "-trimpath", "-count=1", "./..."); strings.Count(output, "/api\t") != 3 || strings.Count(output, "ok  \t") != 3 {

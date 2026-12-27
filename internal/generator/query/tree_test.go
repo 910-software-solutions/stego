@@ -235,7 +235,7 @@ func buildView(t *testing.T, source string) {
 			t.Fatal(err)
 		}
 	}
-	goCommand(t, project, nil, "mod", "tidy")
+	tidy(t, project)
 	localtest.CheckSums(t, project)
 	goCommand(t, project, nil, "test", "-trimpath", "./...")
 }

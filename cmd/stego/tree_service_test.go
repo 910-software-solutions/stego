@@ -1,9 +1,6 @@
 package main
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // treeService is a service with a tree: Node, whose rows are in a Space (ST-DECL-INV118). Its limit of 4 levels lets a
 // check reach it. The name of a node has an index for a search by its start, so the order of a list has no regard to case.
@@ -87,15 +84,18 @@ definition node {
 }
 `
 
-// The checks of testdata/generated_service/check/tree_test.go.
-var treeChecks = []string{
-	"ST-SUP-RC20-OC68-T01 A built service lists the rows with no parent of a space and the rows below a row, sorted and page by page, with no answer for a space or a row that the caller may not read",
-	"ST-SUP-RC20-OC68-T02 A built service gives the path of a row down from the highest one that the caller may read, and the number of the rows below it",
-	"ST-SUP-RC20-OC69-T01 A built service lists the rows that others gave to the caller, and tells nothing of a folder or a space that the caller may not read but the ID of the parent",
-	"ST-SUP-RC20-OC69-T02 A built service refuses a move that makes a circle, a level too many or a row in another space, and changes nothing",
-	"ST-SUP-RC20-OC69-T03 A built service answers each request on a row below a deleted folder with 404 from the delete on, leaves it out of each list, and then removes the rows",
-	"ST-SUP-RC20-OC69-T04 A built service stores the caller as the maker of a row, and no request changes it",
-}
+// The checks of testdata/generated_service/check, of tree_test.go and then of tree_clients_test.go.
+const (
+	treeLevels           = "ST-SUP-RC20-OC68-T01 A built service lists the rows with no parent of a space and the rows below a row, sorted and page by page, with no answer for a space or a row that the caller may not read"
+	treePathAndSize      = "ST-SUP-RC20-OC68-T02 A built service gives the path of a row down from the highest one that the caller may read, and the number of the rows below it"
+	treeShared           = "ST-SUP-RC20-OC69-T01 A built service lists the rows that others gave to the caller, and tells nothing of a folder or a space that the caller may not read but the ID of the parent"
+	treeMoves            = "ST-SUP-RC20-OC69-T02 A built service refuses a move that makes a circle, a level too many or a row in another space, and changes nothing"
+	treeDeletes          = "ST-SUP-RC20-OC69-T03 A built service answers each request on a row below a deleted folder with 404 from the delete on, leaves it out of each list, and then removes the rows"
+	treeMaker            = "ST-SUP-RC20-OC69-T04 A built service stores the caller as the maker of a row, and no request changes it"
+	treeGoClient         = "ST-SUP-RC20-OC68-T20 The Go client of a built service lists the levels of a tree page by page, reads the path and the size of a row and the shared rows, and gets the code of a refused move"
+	treeTypeScriptClient = "ST-SUP-RC20-OC68-T21 The TypeScript client of a built service takes the answers of a tree, sends the parameters of each request, and gives the listed codes of its refusals"
+	treeCLI              = "ST-SUP-RC20-OC68-T22 The CLI of a built service has a command for each request of a tree, and none of its writes takes the maker of a row"
+)
 
 // TestTree generates the service of treeService with its clients, builds it with the pinned Go SDK, and runs the checks
 // of a tree against it over HTTP and through each client. A missing server fails the test: a missing result
@@ -112,13 +112,16 @@ func TestTree(t *testing.T) {
 	}
 	// The helpers of the checks are in fingerprint_test.go, which the check of a tree takes too.
 	output, runErr := runServiceCheck(t, project, "(TestTree|TestTreeClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_clients_test.go", "tree_clients.mjs")
-	for _, check := range treeChecks {
-		t.Run(strings.SplitN(check, " ", 2)[0], func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", check) })
-	}
-	for _, check := range treeClientChecks {
-		t.Run(strings.SplitN(check, " ", 2)[0], func(t *testing.T) {
-			skipWithoutNode(t, check)
-			checkPassed(t, output, runErr, "TestTreeClients", check)
-		})
-	}
+	t.Run(treeLevels, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeLevels) })
+	t.Run(treePathAndSize, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treePathAndSize) })
+	t.Run(treeShared, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeShared) })
+	t.Run(treeMoves, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeMoves) })
+	t.Run(treeDeletes, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeDeletes) })
+	t.Run(treeMaker, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeMaker) })
+	t.Run(treeGoClient, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoClient) })
+	t.Run(treeCLI, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeCLI) })
+	t.Run(treeTypeScriptClient, func(t *testing.T) {
+		skipWithoutNode(t)
+		checkPassed(t, output, runErr, "TestTreeClients", treeTypeScriptClient)
+	})
 }

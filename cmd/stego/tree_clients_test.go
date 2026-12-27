@@ -23,20 +23,11 @@ const clientMixins = "mixins: [go-sdk, cli-application, typescript-sdk]\n"
 // declaration lists (ST-SUP-RC24-OC09).
 var treeClientsService = strings.Replace(treeService, "overrides:\n", "overrides:\n  typescript-sdk: {error_codes: [tree.circle, tree.depth, tree.not_empty, tree.too_many_shared]}\n", 1) + clientMixins
 
-// The checks of testdata/generated_service/check/tree_clients_test.go, which TestTree runs.
-var treeClientChecks = []string{
-	"ST-SUP-RC20-OC68-T20 The Go client of a built service lists the levels of a tree page by page, reads the path and the size of a row and the shared rows, and gets the code of a refused move",
-	typeScriptTreeCheck,
-	"ST-SUP-RC20-OC68-T22 The CLI of a built service has a command for each request of a tree, and none of its writes takes the maker of a row",
-}
-
-const typeScriptTreeCheck = "ST-SUP-RC20-OC68-T21 The TypeScript client of a built service takes the answers of a tree, sends the parameters of each request, and gives the listed codes of its refusals"
-
 // skipWithoutNode skips the check of the TypeScript client, which skipped itself, when there is no Node.js and the run
 // does not require it.
-func skipWithoutNode(t *testing.T, check string) {
+func skipWithoutNode(t *testing.T) {
 	t.Helper()
-	if _, err := exec.LookPath("node"); check == typeScriptTreeCheck && err != nil && os.Getenv("STEGO_REQUIRE_NODE") != "1" {
+	if _, err := exec.LookPath("node"); err != nil && os.Getenv("STEGO_REQUIRE_NODE") != "1" {
 		t.Skip("Node.js is unavailable")
 	}
 }
