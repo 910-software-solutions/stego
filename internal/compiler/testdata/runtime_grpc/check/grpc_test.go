@@ -296,7 +296,7 @@ func start(t *testing.T) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
+		response, err := http.Get(s.base + "/readyz")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -305,11 +305,11 @@ func start(t *testing.T) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the service does not answer /livez: %v\n%s", err, s.log)
+			t.Fatalf("the service does not answer /readyz: %v\n%s", err, s.log)
 		}
 	}
 	pool := x509.NewCertPool()

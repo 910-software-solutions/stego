@@ -1,17 +1,20 @@
 package gen
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEnvironmentGuard(t *testing.T) {
 	dir := t.TempDir()
 	t.Run("ST-SUP-UC01-R10-T04 A process refuses at start a variable that a library would read and that the service does not take, and names it, never its value", func(t *testing.T) {
-		program := "package main\n\nimport \"os\"\n\nfunc main() {\n\tstegoRefuseEnvironment()\n\t_, _ = os.Stdout.WriteString(\"started\")\n}\n" + EnvironmentGuardSource
+		program := "package main\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc main() {\n\tstegoRefuseEnvironment()\n\t_, _ = os.Stdout.WriteString(\"started\")\n}\n" + EnvironmentGuardSource
 		if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(program), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -42,6 +45,25 @@ func TestEnvironmentGuard(t *testing.T) {
 			name, _, _ := strings.Cut(refused, "=")
 			if err == nil || !strings.Contains(output, name) || strings.Contains(output, "CANARY") || strings.Contains(output, "started") {
 				t.Errorf("%s: the process started, does not name the variable, or shows its value: %v\n%s", name, err, output)
+			}
+			if strings.HasPrefix(output, "fatal error: removed GODEBUG") {
+				// Go 1.27 itself ends a process with a GODEBUG setting that it removed, before main runs.
+				continue
+			}
+			// The refusal is one failure record of the form of each other one, and the exit code stays 2.
+			var record struct {
+				Timestamp  time.Time
+				Event      string `json:"event.name"`
+				Attributes map[string]string
+			}
+			var exit *exec.ExitError
+			if json.Unmarshal([]byte(output), &record) != nil || record.Timestamp.IsZero() || record.Event != "service.failed" ||
+				record.Attributes["stego.stage"] != "environment" || record.Attributes["stego.fault"] != "setting" ||
+				record.Attributes["stego.object"] != strings.ToLower(name) || !strings.Contains(record.Attributes["stego.remedy"], name) {
+				t.Errorf("%s: the refusal is no failure record with the fault, the object and the remedy: %s", name, output)
+			}
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+				t.Errorf("%s: the process ended with %v, want the exit code 2", name, err)
 			}
 		}
 		for _, allowed := range []string{"", "GODEBUG=panicnil=1", "GRPC_GO_LOG_SEVERITY_LEVEL=info", "PGHOST=", "TZ=UTC"} {

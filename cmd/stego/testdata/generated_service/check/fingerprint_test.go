@@ -91,7 +91,7 @@ type service struct {
 }
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary on
-// it, and starts the binary until it answers /livez. The database and SpiceDB are on the loopback address, which the
+// it, and starts the binary until it answers /readyz. The database and SpiceDB are on the loopback address, which the
 // loopback test modes of the adapters take with no TLS.
 func start(t *testing.T) *service {
 	return startWith(t, os.Getenv("STEGO_TEST_SPICEDB"))
@@ -205,7 +205,7 @@ func startWith(t *testing.T, endpoint string) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
+		response, err := http.Get(s.base + "/readyz")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -214,11 +214,11 @@ func startWith(t *testing.T, endpoint string) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the service does not answer /livez: %v\n%s", err, s.log)
+			t.Fatalf("the service does not answer /readyz: %v\n%s", err, s.log)
 		}
 	}
 }

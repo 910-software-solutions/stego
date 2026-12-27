@@ -129,7 +129,7 @@ type service struct {
 
 // start makes a database of its own with the roles of the tenancy component, runs the migration job of the binary,
 // provisions the tenant of the tokens, and starts the binary in the api mode with the environment extra, until it
-// answers /livez. It stops the service and drops the database and the roles when the test ends.
+// answers /readyz. It stops the service and drops the database and the roles when the test ends.
 func start(t *testing.T, binary string, extra ...string) *service {
 	dsn, endpoint, key := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY")
 	root, err := sql.Open("pgx", dsn)
@@ -207,7 +207,7 @@ func start(t *testing.T, binary string, extra ...string) *service {
 		}
 	})
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if response, err := http.Get(s.base + "/livez"); err == nil {
+		if response, err := http.Get(s.base + "/readyz"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return s
@@ -215,11 +215,11 @@ func start(t *testing.T, binary string, extra ...string) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", s.log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", s.log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the service does not answer /livez:\n%s", s.log)
+			t.Fatalf("the service does not answer /readyz:\n%s", s.log)
 		}
 	}
 }

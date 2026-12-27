@@ -31,7 +31,7 @@ last_applied:
                 mode: 420
         sha256: 6104b7cb5b0dd24952f2e12506b940560cc91ee25e67263bc25847df98ea9f88
     compiler_build:
-        go_version: go1.26.12
+        go_version: go1.27.5
         goos: linux
         goarch: amd64
         module_version: (devel)
@@ -160,7 +160,7 @@ last_applied:
         internal/authz/authz.go: 98ebc766bd33003ccf7e5881b39f9b97b811a375cfe14dcc635ad8ce1448659c
         internal/authz/schema.zed: b367c32af4283fa3bb39bc88067e4b1045d94fd04e8a71e504199a85b13185b4
         internal/outbox/outbox.go: ce5623df26b0bd98e0de1dc4e77c821d1999639c03c31750e3b2795fc7365313
-        internal/stegoruntime/runtime.go: a65ec213be52208b450f4fddf86e500f8fae653bc6429169013ee25458ed4aef
+        internal/stegoruntime/runtime.go: 4c0936acc63ba8778dbb35f10b7f68f87fd658f123e53ed5e68ecaac86746f11
         internal/storage/database.go: 8aba5d59ead4e131d8037ab5b6a84367ca3e565f9fb59d124f29e78d2a56f7df
         internal/storage/migrate.go: 7946ae5c698b0ef799a54f07d37f39e3e6f3447334d16d6eec1d80bd9eafb91e
         internal/storage/migrations/001_initial.sql: 101f991cab8be1fd465ad8c484ab842c0e56c27d56d4c4222527b96cce36ce3e
@@ -173,7 +173,7 @@ last_applied:
         internal/tenancy/migrations/roles.sql: 97d9f345a8bd6feff7c0e64d64d6bac390ebb4b10a3c051e5cf9da7cf4f1c955
         internal/tenancy/migrations/row_security.sql: 6813d74ed06f5df636433d5335339bcb4338f05de418002cd7ef94b60f44b6d9
         internal/tenancy/row_security.go: 0810ecf62fc5261a835ab12ea0242a31c614d2cc54bc141209a26e7842459a7a
-        main.go: 40c14b7ff672d144666ddbf277f1ade2e75438364e93c8cf655accc111e57961
+        main.go: 1d1e6bff503c82a77674a45d80aacb2e0054b4b61404551c66caae53e941360e
         probes/observations.json: 3219f8292bdb4a47a2882aa87528a231132ea9219db88c094ea0051559fad046
         probes/probes.go: d008e60c2fa9a0b1872a64c188b03c20bcb35603a24af874f447aa5a1393596b
         slots/after_create.go: 03242bcad46578176c9ac819f42390080ebebb94f72c480316f09740289ad80f
@@ -236,4 +236,4 @@ last_applied:
             sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2
             files: 15066
             bytes: 233167778
-record_sha256: 2b3cae62964f8e65e7c5da10a2c8cd38cec54510ffdee5fe6c78c970aacb45fd
+record_sha256: 5565035f7ab63c9e652d25a9c22d5c5afa3e5a51c27a9c307a0fed497dddd620

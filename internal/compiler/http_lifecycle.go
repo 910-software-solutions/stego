@@ -80,6 +80,14 @@ func stegoHTTPError(err error) error {
 ` + httpDiagnosticsSource
 
 func httpServerExpression(input AssemblerInput, renames map[int][]constructorRename, handler string) string {
+	if name := httpErrorLogger(input, renames); name != "" {
+		return fmt.Sprintf("stegoHTTPServerWithErrorLog(%s, %s.HTTPErrorLog())", handler, name)
+	}
+	return fmt.Sprintf("stegoHTTPServer(%s)", handler)
+}
+
+// httpErrorLogger gives the variable of the constructor that provides the error log of the HTTP server, or empty.
+func httpErrorLogger(input AssemblerInput, renames map[int][]constructorRename) string {
 	for i, component := range input.Wirings {
 		if component.Wiring == nil || component.Wiring.HTTPErrorLogger == nil {
 			continue
@@ -92,9 +100,9 @@ func httpServerExpression(input AssemblerInput, renames map[int][]constructorRen
 				break
 			}
 		}
-		return fmt.Sprintf("stegoHTTPServerWithErrorLog(%s, %s.HTTPErrorLog())", handler, name)
+		return name
 	}
-	return fmt.Sprintf("stegoHTTPServer(%s)", handler)
+	return ""
 }
 
 // startStagesSource times the stages of the start of a process with an HTTP server: main marks each stage when it

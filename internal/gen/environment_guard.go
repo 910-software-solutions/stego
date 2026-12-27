@@ -10,10 +10,12 @@ import "slices"
 // the service (#344 security review M2). The log settings of grpc-go stay allowed, and so does a GODEBUG with no
 // tls, x509 or http2debug setting, such as panicnil=1: a tls or x509 setting can turn a TLS or certificate check off,
 // and http2debug logs the HTTP/2 header fields, with the bearer tokens in them (#370 security review L3). The guard names the
-// variable, never its value, and uses only the package os, which each main imports.
+// variable, never its value, in one failure record of the form of each other one, and ends with the exit code 2. It uses
+// only the packages os and time, which each main imports.
 const EnvironmentGuardSource = `
 // stegoRefuseEnvironment stops the process when the environment gives a value to a variable that a library would
-// read and that the service does not take. It names the variable, never its value.
+// read and that the service does not take. It names the variable, never its value, in the failure record of the
+// process, before anything else is read, so the record names no service.
 func stegoRefuseEnvironment() {
 	for _, entry := range os.Environ() {
 		name, value := entry, ""
@@ -26,13 +28,21 @@ func stegoRefuseEnvironment() {
 		if value == "" || !stegoRefusedVariable(name) && !(name == "GODEBUG" && stegoWeakensTLS(value)) {
 			continue
 		}
+		object := make([]byte, 0, len(name))
 		for i := 0; i < len(name); i++ {
-			if c := name[i]; !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
-				name = "with a name that is not plain"
+			c := name[i]
+			if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+				name, object = "with a name that is not plain", []byte("environment_variable")
 				break
 			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			object = append(object, c)
 		}
-		os.Stderr.WriteString("the environment variable " + name + " is not taken by this service; give its setting through a declared variable\n")
+		os.Stderr.WriteString("{\"timestamp\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"severity\":\"ERROR\",\"service.name\":\"unknown_service\"," +
+			"\"event.name\":\"service.failed\",\"message\":\"Service failed\",\"attributes\":{\"stego.stage\":\"environment\",\"stego.fault\":\"setting\",\"stego.object\":\"" + string(object) +
+			"\",\"stego.remedy\":\"the environment variable " + name + " is not taken by this service, as a library would read it: remove it and give its setting through a declared variable, then start the process again\",\"stego.cause\":\"invalid_setting\"}}\n")
 		os.Exit(2)
 	}
 }
