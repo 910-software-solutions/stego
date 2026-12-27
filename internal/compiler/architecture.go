@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -479,7 +481,21 @@ func (d *deriver) dataModel() {
 		}
 		m.Actions = append(m.Actions, ArchAction{ID: "command:tenant-admins", Kind: "command", Name: "tenant-admins", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning.provision"}},
 			ArchAction{ID: "query:my-tenants", Kind: "query", Name: "my-tenants", Fills: []string{}, Source: ArchSource{Declaration: "tenancy.provisioning"}})
+		for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+			m.Actions = append(m.Actions, ArchAction{ID: memberAction(o), Kind: memberActionKind(o), Name: o.Name, Fills: []string{}, Source: ArchSource{Declaration: "tenancy.members"}})
+		}
 	}
+}
+
+// memberAction gives the ID of an operation of the members of a tenant in the architecture, and memberActionKind its kind:
+// a list is a query, and each other one a command.
+func memberAction(o tenancy.MemberOperation) string { return memberActionKind(o) + ":" + o.Name }
+
+func memberActionKind(o tenancy.MemberOperation) string {
+	if o.Method == http.MethodGet {
+		return "query"
+	}
+	return "command"
 }
 
 // tenantProvisioning gives the tenant provisioning of a pooled declaration, or nil.

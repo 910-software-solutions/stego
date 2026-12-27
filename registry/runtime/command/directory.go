@@ -391,13 +391,13 @@ func (m *members) directoryItem(ctx context.Context, q tenant.Querier, t tenant.
 		return directoryItem{}, err
 	}
 	base := m.Directory.PublicURL + m.Directory.Path
-	item := directoryItem{DirectoryID: d.ID, Issuer: d.Issuer, Company: d.Company, DomainToo: d.DomainToo, GivesAdmin: d.GivesAdmin, MadeBy: d.MadeBy, MadeAt: d.MadeAt.UTC(),
+	item := directoryItem{DirectoryID: d.ID, Issuer: d.Issuer, Company: d.Company, DomainToo: d.DomainToo, GivesAdmin: d.GivesAdmin, MadeBy: m.accountOf(d.MadeBy), MadeAt: d.MadeAt.UTC(),
 		MatchedAt: given(d.MatchedAt), People: d.Users, Active: d.Active, Waiting: d.Waiting, Groups: d.Groups, Address: base, TokenURL: base + "/token", Secrets: []directorySecretItem{}}
 	if d.DefaultRole != "" {
 		item.DefaultRole = &m.roleItems([]string{d.DefaultRole})[0]
 	}
 	for _, s := range secrets {
-		item.Secrets = append(item.Secrets, directorySecretItem{SecretID: s.ID, MadeBy: s.MadeBy, MadeAt: s.MadeAt.UTC(), UsedAt: given(s.UsedAt)})
+		item.Secrets = append(item.Secrets, directorySecretItem{SecretID: s.ID, MadeBy: m.accountOf(s.MadeBy), MadeAt: s.MadeAt.UTC(), UsedAt: given(s.UsedAt)})
 	}
 	return item, nil
 }
@@ -613,14 +613,19 @@ func (m *members) mapGroup(_ *http.Request, body []byte, _ string) (*memberChang
 // nameBackups names who becomes the administrator when none is left. It gives them no right before.
 func (m *members) nameBackups(_ *http.Request, body []byte, _ string) (*memberChange, string, error) {
 	var asked struct {
-		Persons []string `json:"persons"`
+		Accounts []string `json:"accounts"`
 	}
 	if err := decodeMembers(body, &asked); err != nil {
 		return nil, "", err
 	}
-	if asked.Persons == nil || len(asked.Persons) > tenant.MaxBackups || len(asked.Persons) == 2 && asked.Persons[0] == asked.Persons[1] ||
-		slices.ContainsFunc(asked.Persons, func(person string) bool { return !m.goodPerson(person) }) {
-		return nil, "persons", nil
+	persons := make([]string, len(asked.Accounts))
+	bad := asked.Accounts == nil || len(asked.Accounts) > tenant.MaxBackups || len(asked.Accounts) == 2 && asked.Accounts[0] == asked.Accounts[1]
+	for i, account := range asked.Accounts {
+		person, ok := m.personOf(account)
+		persons[i], bad = person, bad || !ok
+	}
+	if bad {
+		return nil, "accounts", nil
 	}
 	change := m.ofDirectory(NameBackupsCommand, MemberResourceType, "", true)
 	change.write = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, _ string) (memberWrite, error) {
@@ -629,11 +634,11 @@ func (m *members) nameBackups(_ *http.Request, body []byte, _ string) (*memberCh
 		if err != nil {
 			return memberWrite{}, err
 		}
-		if err := tenant.SetBackups(ctx, q, m.Schema, t, asked.Persons); err != nil {
+		if err := tenant.SetBackups(ctx, q, m.Schema, t, persons); err != nil {
 			return memberWrite{}, err
 		}
 		after := before
-		after.Backups = asked.Persons
+		after.Backups = persons
 		texts := func(persons []string) map[string]any {
 			list := make([]any, len(persons))
 			for i, person := range persons {
@@ -641,7 +646,7 @@ func (m *members) nameBackups(_ *http.Request, body []byte, _ string) (*memberCh
 			}
 			return map[string]any{"backups": list}
 		}
-		return memberWrite{before: texts(before.Backups), after: texts(after.Backups), status: http.StatusOK, answer: standingItem(after)}, nil
+		return memberWrite{before: texts(before.Backups), after: texts(after.Backups), status: http.StatusOK, answer: m.standingItem(after)}, nil
 	}
 	return change, "", nil
 }
@@ -655,8 +660,11 @@ type standing struct {
 	Claims []claimItem `json:"claims,omitempty"`
 }
 
-func standingItem(s tenant.Standing) standing {
-	item := standing{Administrators: s.Administrators, Backups: append([]string{}, s.Backups...), Warnings: []string{}}
+func (m *members) standingItem(s tenant.Standing) standing {
+	item := standing{Administrators: s.Administrators, Backups: []string{}, Warnings: []string{}}
+	for _, person := range s.Backups {
+		item.Backups = append(item.Backups, m.accountOf(person))
+	}
 	switch s.Administrators {
 	case 0:
 		item.Warnings = append(item.Warnings, "no_administrator")
@@ -674,7 +682,7 @@ func (m *members) getBackups(ctx context.Context, q tenant.Querier, _ *http.Requ
 	if err != nil {
 		return nil, m.failed(err, "the administrators were not read")
 	}
-	item := standingItem(s)
+	item := m.standingItem(s)
 	if s.Administrators == 0 {
 		if item.Claims, err = m.claimItems(ctx, q, b.Tenant); err != nil {
 			return nil, m.failed(err, "the claims of the admin role were not read")
@@ -700,8 +708,8 @@ type directoryUserItem struct {
 	UserName string `json:"user_name"`
 	Name     string `json:"name,omitempty"`
 	// State is waiting for one who may come in and did not yet, bound for one who did, and off.
-	State  string `json:"state"`
-	Person string `json:"person,omitempty"`
+	State   string `json:"state"`
+	Account string `json:"account,omitempty"`
 }
 
 type directoryGroupItem struct {
@@ -772,7 +780,7 @@ func (m *members) listDirectoryUsers(ctx context.Context, q tenant.Querier, r *h
 			if err != nil {
 				return nil, 0, 0, err
 			}
-			items[i] = directoryUserItem{UserID: u.ID, UserName: u.UserName, Name: kept.DisplayName, State: "waiting", Person: u.Person}
+			items[i] = directoryUserItem{UserID: u.ID, UserName: u.UserName, Name: kept.DisplayName, State: "waiting", Account: m.accountOf(u.Person)}
 			switch {
 			case !u.Active:
 				items[i].State = "off"

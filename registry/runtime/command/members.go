@@ -74,10 +74,10 @@ const (
 	invitationSecretSize = 32
 	// InvitationPathValue is the path value of the ID of an invitation.
 	InvitationPathValue = "id"
-	// PersonField, RolesField and SecretField are the members of the request bodies.
-	PersonField = "person"
-	RolesField  = "roles"
-	SecretField = "secret"
+	// AccountField, RolesField and SecretField are the members of the request bodies.
+	AccountField = "account"
+	RolesField   = "roles"
+	SecretField  = "secret"
 	// maxMemberBody is the largest request body of these routes.
 	maxMemberBody = 16 << 10
 	// memberAttempts is how often a change starts again because the roles changed between its decision and its lock.
@@ -755,10 +755,15 @@ func goodRoles(roles, allowed []string) ([]string, bool) {
 	return roles, !slices.ContainsFunc(roles, func(role string) bool { return !slices.Contains(allowed, role) })
 }
 
-// goodPerson tells whether person can be the ID of a member, type:id of the subject type of the persons.
-func (m *members) goodPerson(person string) bool {
-	id, ok := strings.CutPrefix(person, m.SubjectType+":")
-	return ok && id != "" && len(person) <= 255 && adminPart(person)
+// personOf gives the person of the list of members whose account a request names, and false for a text that is no account
+// ID in its one form. The routes show and take the account alone: the type of the subject is of the authorization schema.
+func (m *members) personOf(account string) (string, bool) {
+	return m.SubjectType + ":" + account, authn.ValidAccount(account)
+}
+
+// accountOf gives the account of a person of the list of members.
+func (m *members) accountOf(person string) string {
+	return strings.TrimPrefix(person, m.SubjectType+":")
 }
 
 // invite makes an invitation with roles that the caller may give (ST-SUP-RC27-OC22). The secret is in the first answer
@@ -849,43 +854,45 @@ func (m *members) withdraw(r *http.Request, body []byte, _ string) (*memberChang
 
 // memberAnswerItem is the answer of a change of one member.
 type memberAnswerItem struct {
-	Person string     `json:"person"`
-	Roles  []roleItem `json:"roles"`
+	Account string     `json:"account"`
+	Roles   []roleItem `json:"roles"`
 }
 
 // setRoles makes the roles of a member exactly the given ones, and is decided on the permission of each role that it
 // gives or takes (ST-SUP-RC27-OC24). It makes nobody a member.
 func (m *members) setRoles(_ *http.Request, body []byte, _ string) (*memberChange, string, error) {
 	var asked struct {
-		Person string   `json:"person"`
-		Roles  []string `json:"roles"`
+		Account string   `json:"account"`
+		Roles   []string `json:"roles"`
 	}
 	if err := decodeMembers(body, &asked); err != nil {
 		return nil, "", err
 	}
+	person, known := m.personOf(asked.Account)
 	roles, ok := goodRoles(asked.Roles, append([]string{m.AdminRelation}, m.declared...))
 	switch {
-	case !m.goodPerson(asked.Person):
-		return nil, PersonField, nil
+	case !known:
+		return nil, AccountField, nil
 	case !ok:
 		return nil, RolesField, nil
 	}
-	return m.ofMember(SetRolesCommand, asked.Person, roles), "", nil
+	return m.ofMember(SetRolesCommand, person, roles), "", nil
 }
 
 // remove takes a member out of the tenant, and is decided on the permission of each role that the member holds
 // (ST-SUP-RC27-OC24).
 func (m *members) remove(_ *http.Request, body []byte, _ string) (*memberChange, string, error) {
 	var asked struct {
-		Person string `json:"person"`
+		Account string `json:"account"`
 	}
 	if err := decodeMembers(body, &asked); err != nil {
 		return nil, "", err
 	}
-	if !m.goodPerson(asked.Person) {
-		return nil, PersonField, nil
+	person, known := m.personOf(asked.Account)
+	if !known {
+		return nil, AccountField, nil
 	}
-	return m.ofMember(RemoveMemberCommand, asked.Person, nil), "", nil
+	return m.ofMember(RemoveMemberCommand, person, nil), "", nil
 }
 
 // ofMember is the change of the roles of person to roles; with none the person leaves the tenant.
@@ -937,7 +944,7 @@ func (m *members) setMember(ctx context.Context, q tenant.Querier, t tenant.Tena
 		return memberWrite{}, err
 	}
 	written := memberWrite{before: states(held), after: states(roles), person: person, got: roles, status: http.StatusOK,
-		answer: memberAnswerItem{Person: person, Roles: m.roleItems(roles)}}
+		answer: memberAnswerItem{Account: m.accountOf(person), Roles: m.roleItems(roles)}}
 	written.lost = m.others(roles)
 	return written, nil
 }
@@ -1097,7 +1104,7 @@ func invitationSecret(text string) bool {
 
 // memberItem is one member of the list of members.
 type memberItem struct {
-	Person       string     `json:"person"`
+	Account      string     `json:"account"`
 	Roles        []roleItem `json:"roles"`
 	MemberSince  time.Time  `json:"member_since"`
 	InvitationID string     `json:"invitation_id,omitempty"`
@@ -1156,7 +1163,7 @@ func (m *members) reads(command, resourceType, permission string, list func(ctx 
 	})
 }
 
-// listMembers gives one page of the members: the opaque subject, the roles, the time and the invitation of each, and no
+// listMembers gives one page of the members: the account, the roles, the time and the invitation of each, and no
 // name, address or other tenant (ST-SUP-RC27-OC24).
 func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Request, b Bound) ([]byte, error) {
 	limit, err := query.Limit(r)
@@ -1178,7 +1185,7 @@ func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Req
 	caller := b.Principal.Subject().String()
 	items := make([]memberItem, len(rows))
 	for i, row := range rows {
-		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), By: string(row.Way), Me: row.Person == caller}
+		items[i] = memberItem{Account: m.accountOf(row.Person), Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), By: string(row.Way), Me: row.Person == caller}
 		if row.Way == tenant.ByInvitation {
 			items[i].InvitationID = row.Source
 		}
@@ -1203,7 +1210,7 @@ func (m *members) listInvitations(ctx context.Context, q tenant.Querier, _ *http
 	}
 	items := make([]invitationItem, len(rows))
 	for i, row := range rows {
-		items[i] = invitationItem{InvitationID: row.ID, Roles: m.roleItems(row.Roles), Inviter: row.Inviter, MadeAt: row.MadeAt.UTC(), ExpiresAt: row.EndsAt.UTC()}
+		items[i] = invitationItem{InvitationID: row.ID, Roles: m.roleItems(row.Roles), Inviter: m.accountOf(row.Inviter), MadeAt: row.MadeAt.UTC(), ExpiresAt: row.EndsAt.UTC()}
 	}
 	return query.EncodePage(items, "")
 }

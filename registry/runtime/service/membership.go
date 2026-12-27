@@ -28,8 +28,13 @@ func checkAccounts(ctx context.Context, db *sql.DB, service, schema string) erro
 }
 
 // checkMembers refuses a database that lacks the list of members that this release reads (ST-SUP-RP04-LC12).
-func checkMembers(ctx context.Context, db *sql.DB, service, schema string) error {
+// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15).
+func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles bool) error {
 	ready, err := tenant.MembersReady(ctx, db, schema)
+	if err == nil && ready && roles {
+		ready, err = tenant.MemberRolesReady(ctx, db, schema)
+		return checkMigrated(ctx, ready, err, service, schema, "the roles and the invitations of the members", "stego_member_roles")
+	}
 	return checkMigrated(ctx, ready, err, service, schema, "the list of members", "stego_members")
 }
 

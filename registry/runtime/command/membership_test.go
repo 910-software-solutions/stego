@@ -145,7 +145,7 @@ type memberFixture struct {
 	list http.Handler
 }
 
-func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
+func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *memberFixture {
 	t.Helper()
 	e := newEnv(t)
 	list, err := tenant.Migration("public", e.roles[0])
@@ -175,7 +175,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 		mux.Handle(route, h)
 	}
 	base := TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
-		Members: f.members, Accounts: accounts, Holders: f.provider}
+		Members: f.members, Accounts: accounts, Holders: f.provider, Roles: roles}
 	for route, c := range map[string]struct {
 		action     tenant.RequestAction
 		permission string

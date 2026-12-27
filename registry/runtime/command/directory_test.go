@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/account/accounttest"
 	"github.com/910-software-solutions/stego/registry/runtime/scim"
 )
 
@@ -295,8 +296,8 @@ func TestDirectory(t *testing.T) {
 		d := connected(t)
 		d.joined(t, "bob")
 		d.must(t, http.StatusOK, `"warnings":["one_administrator","no_backup"]`, "bob", "GET /stego/members/backups", "", "")
-		d.must(t, http.StatusNotFound, "", "ann", "POST /stego/members/backups", "b1", `{"persons":["`+memberSubject("dan")+`"]}`)
-		d.must(t, http.StatusOK, `"warnings":["one_administrator"]`, "ann", "POST /stego/members/backups", "b2", `{"persons":["`+memberSubject("bob")+`"]}`)
+		d.must(t, http.StatusNotFound, "", "ann", "POST /stego/members/backups", "b1", `{"accounts":["`+accounttest.ID(memberIssuer, "dan")+`"]}`)
+		d.must(t, http.StatusOK, `"warnings":["one_administrator"]`, "ann", "POST /stego/members/backups", "b2", `{"accounts":["`+accounttest.ID(memberIssuer, "bob")+`"]}`)
 		ann := d.add(t, "ann")
 		d.wantMembers(t, "ann=admin+editor bob=editor")
 		d.off(t, ann)

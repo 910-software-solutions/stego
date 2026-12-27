@@ -341,7 +341,7 @@ func (m *members) useProof(ctx context.Context, req Request, id string) (proofIt
 // claimItem is an open claim of the admin role.
 type claimItem struct {
 	ClaimID string     `json:"claim_id"`
-	Person  string     `json:"person"`
+	Account string     `json:"account"`
 	AskedAt time.Time  `json:"asked_at"`
 	SeenAt  *time.Time `json:"seen_at,omitempty"`
 	DueAt   *time.Time `json:"due_at,omitempty"`
@@ -354,7 +354,7 @@ func (m *members) claimItems(ctx context.Context, q tenant.Querier, t tenant.Ten
 	claims, err := tenant.Claims(ctx, q, m.Schema, t)
 	var items []claimItem
 	for _, c := range claims {
-		item := claimItem{ClaimID: c.ID, Person: c.Person, AskedAt: c.AskedAt.UTC(), SeenAt: given(c.SeenAt)}
+		item := claimItem{ClaimID: c.ID, Account: m.accountOf(c.Person), AskedAt: c.AskedAt.UTC(), SeenAt: given(c.SeenAt)}
 		if !c.SeenAt.IsZero() {
 			item.DueAt = given(c.SeenAt.Add(m.Domains.AdminClaimWait))
 		}

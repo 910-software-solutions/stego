@@ -12,4 +12,4 @@ client.logout();
 void [body, name, SDKError];
 
 const denied=new SDKError("http_error",403);
-void denied;
+const again: string|undefined=denied.loginUrl;client.login(again);client.login();

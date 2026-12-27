@@ -76,6 +76,7 @@ func(b *Backend)socket(w http.ResponseWriter,r *http.Request){
  if accepted{return}
  if err==nil{failure(w,502);return}
  if errors.Is(err,client.ErrSocketCapacity){failure(w,503);return}
+ if refusal:=(*client.SocketRefusal)(nil);status==401&&errors.As(err,&refusal){if age,ok:=signInTooOld(refusal.Header);ok{signInAgain(w,age);return}}
  if status==401{if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};b.sockets.end(id);clearCookie(w,SessionCookie);reauthenticate(w);return}
  if status==403||status==404{failure(w,status);return}
  failure(w,502)

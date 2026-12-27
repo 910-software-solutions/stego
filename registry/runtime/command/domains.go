@@ -160,7 +160,7 @@ func (m *members) domainItem(d tenant.DomainRow) domainItem {
 		t = t.UTC()
 		return &t
 	}
-	item := domainItem{DomainID: d.ID, Domain: d.Domain, State: d.State(), Role: m.roleItems([]string{d.Role})[0], Title: d.Title, MadeBy: d.MadeBy,
+	item := domainItem{DomainID: d.ID, Domain: d.Domain, State: d.State(), Role: m.roleItems([]string{d.Role})[0], Title: d.Title, MadeBy: m.accountOf(d.MadeBy),
 		MadeAt: d.MadeAt.UTC(), ProvedAt: at(d.ProvedAt), SeenAt: at(d.SeenAt), Missing: d.Missing && !d.ProvedAt.IsZero(), EndedAt: at(d.EndedAt), EndCause: d.EndCause}
 	if d.State() != tenant.DomainEnded {
 		item.Record = &domainRecord{Type: "TXT", Name: d.Challenge.Name, Value: d.Challenge.Value()}

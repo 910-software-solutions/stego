@@ -35,7 +35,6 @@ error_type_base: https://errors.example.test/wallets/
 tenancy:
   kind: pooled
   key: tenant_id
-  claim: tenant
   provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
 authorization:
   provider: spicedb
@@ -1124,19 +1123,17 @@ provisioning resource type. A schema with no relation `service` on the type
 No route and no declaration writes the relation `auditor` of a person on the
 tenant resource. To give the rows to a person who is not an admin of the
 Provision, an operator writes the grant in SpiceDB, on the tenant-qualified ID
-of the tenant resource. For the tenant `acme` and the user `dora` of the
-issuer `https://idp.example.test`:
+of the tenant resource. For the tenant `acme` and the user `dora`:
 
 ```bash
 b64() { printf %s "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
 t=$(b64 acme)
-zed relationship create "tenant:$t/$t" auditor "user:$(b64 https://idp.example.test)|$(b64 dora)"
+zed relationship create "tenant:$t/$t" auditor "user:<account of dora>"
 ```
 
-A grant on `tenant:acme` gives nothing. The ID of a user is the base64url of
-the issuer, a `|`, and the base64url of the `sub` claim. The issuer must be
-the `iss` claim of the token byte for byte: with another text, such as one
-with a `/` at the end, the grant names another user and gives nothing.
+A grant on `tenant:acme` gives nothing. The ID of a user is their account, which
+`GET <base path>/stego/my-tenants` gives to that person (see
+[Accounts](tenant-members.md#accounts)).
 
 The audit of the service does not see a grant that you write with `zed`.
 Record each such grant, who wrote it and why, in your own change log. To
