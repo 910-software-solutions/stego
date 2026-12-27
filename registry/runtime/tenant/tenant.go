@@ -39,9 +39,9 @@ func (t Tenant) String() string { return t.id }
 
 // Source is a source of a tenant that New accepts (ST-SUP-RP04-LC01): Claim of a verified Identity, Requested with a
 // Decision, or Member of a Membership. Its method is unexported, so only the values that this package builds satisfy it.
-// The other sources, an entry of the tenant list and the tenant column of a claimed outbox row, of a membership row or
-// of an opening row, are columns that a statement reads; List, ScanRows, Members and OpenTenant build those tenants. A
-// message payload, a header or a body field is not a source.
+// The other sources, an entry of the tenant list and the tenant column of a claimed outbox row, of a membership row, of
+// an opening row or of an invitation, are columns that a statement reads; List, ScanRows, Members, OpenTenant and
+// Invited build those tenants. A message payload, a header or a body field is not a source.
 type Source interface {
 	tenantID() (string, error)
 }

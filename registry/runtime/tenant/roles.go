@@ -616,19 +616,25 @@ func Withdraw(ctx context.Context, q Querier, schema string, t Tenant, id string
 	return after.String, nil
 }
 
-// Invited gives the tenant of the invitation whose secret has the digest digest, for principal, the person who gave the
-// secret: one that is live, or one that this person accepted and that has not reached its end time. For each other
-// secret it gives ErrNoInvitation, whatever the cause (ST-SUP-RP04-LC14).
-func Invited(ctx context.Context, db *sql.DB, schema string, digest [InvitationDigestSize]byte, principal seal.Principal) (Tenant, error) {
+// GivenSecret is the secret of an invitation that a person gave: its digest, and the schema of the invitations.
+type GivenSecret struct {
+	Schema string
+	Digest [InvitationDigestSize]byte
+}
+
+// Invited gives the tenant of the invitation of secret, for principal, the person who gave it: one that is live, or one
+// that this person accepted and that has not reached its end time. The tenant comes from the row, through the row reader
+// (ST-SUP-RP04-LC01). For each other secret it gives ErrNoInvitation, whatever the cause (ST-SUP-RP04-LC14).
+func Invited(ctx context.Context, db *sql.DB, secret GivenSecret, principal seal.Principal) (Tenant, error) {
 	person, ok := seal.SubjectOf(principal)
 	if !ok {
 		return Tenant{}, errors.New("tenant: an invitation needs the principal of a person")
 	}
-	quotedSchema, err := quoteName("schema", schema)
+	quotedSchema, err := quoteName("schema", secret.Schema)
 	if err != nil {
 		return Tenant{}, err
 	}
-	rows, err := db.QueryContext(ctx, "SELECT tenant_id FROM "+quotedSchema+".stego_invitation_of($1, $2) AS i (tenant_id)", digest[:], person)
+	rows, err := db.QueryContext(ctx, "SELECT tenant_id FROM "+quotedSchema+".stego_invitation_of($1, $2) AS i (tenant_id)", secret.Digest[:], person)
 	if err != nil {
 		return Tenant{}, fmt.Errorf("tenant: read the tenant of an invitation: %w", err)
 	}
