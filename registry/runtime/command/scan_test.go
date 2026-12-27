@@ -24,6 +24,9 @@ type scanner struct {
 	most   int64
 	sizes  []int64
 	during func()
+	// hold runs for each file while others can be scanned, and fault gives the error of a file.
+	hold  func(size int64)
+	fault func(size int64) error
 }
 
 func (s *scanner) Name() string    { return "stub" }
@@ -40,6 +43,9 @@ func (s *scanner) Scan(_ context.Context, size int64, body io.Reader) (files.Ver
 	if err != nil {
 		return files.Verdict{}, err
 	}
+	if s.hold != nil {
+		s.hold(size)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.during != nil {
@@ -51,6 +57,11 @@ func (s *scanner) Scan(_ context.Context, size int64, body io.Reader) (files.Ver
 	s.sizes = append(s.sizes, size)
 	if s.silent != nil {
 		return files.Verdict{}, s.silent
+	}
+	if s.fault != nil {
+		if err := s.fault(size); err != nil {
+			return files.Verdict{}, err
+		}
 	}
 	return files.Verdict{Refused: bytes.Contains(data, []byte("bad")), Name: "Test.Bad"}, nil
 }
@@ -95,6 +106,105 @@ func (s *scans) check() string {
 
 func (s *scans) inState(state string) int {
 	return s.count(`SELECT count(*) FROM pictures AS p JOIN stego_files.files AS f ON f.id = (p.extra->>'id')::uuid WHERE p.extra->>'state' = $1 AND f.state = $1`, state)
+}
+
+// other gives the row id of the tenant of a file that waits for its scan. The list of the tenants has t2 after t1.
+func (s *scans) other(of, id string, size int) {
+	s.t.Helper()
+	s.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('` + of + `') ON CONFLICT DO NOTHING`)
+	f, err := s.rt.files.Prepare(of, "image/png", pictureOf(size, id))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	f = f.ToCheck()
+	field := s.pictures.spec.Files[1]
+	if err := s.rt.inTenant(context.Background(), mustTenant(s.t, of), func(tx files.Tx) error {
+		_, err := s.rt.files.Put(context.Background(), tx, of, []files.New{{Owner: files.Owner{EntityID: field.EntityID, FieldID: field.ID, Row: id, Version: 1}, File: f}})
+		return err
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if _, err := s.admin.Exec(`INSERT INTO pictures (tenant_id, id, order_id, extra) VALUES ($1, $2, 'o1', $3)`, of, id, files.Column(f)); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+const waitsFor = `SELECT count(*) FROM stego_files.files WHERE state = 'checking' AND tenant_id = $1`
+
+func TestFairScans(t *testing.T) {
+	t.Run("ST-SUP-RP31-LC06-T11 The files of one tenant that take long, and those that it adds while the job runs, keep no file of another tenant from its scan, also of one that comes later", func(t *testing.T) {
+		s := newScans(t)
+		s.exec(`INSERT INTO pictures (tenant_id, id, order_id) SELECT 't1', 'x' || n, 'o1' FROM generate_series(1, 9) AS n`)
+		for i := range 9 {
+			s.put(fmt.Sprintf("x%d", i+1), "extra", "image/png", pictureOf(60, "slow"), nil)
+		}
+		s.other("t2", "v1", 77)
+		// Each file of t1 stays with the scanner until the end of the test.
+		hold := make(chan struct{})
+		s.scanner.hold = func(size int64) {
+			if size == 60 {
+				<-hold
+			}
+		}
+		ended := make(chan error, 1)
+		go func() { ended <- s.checks.Run(context.Background()) }()
+		eventually := func(what string, holds func() bool) {
+			t.Helper()
+			for end := time.Now().Add(2 * FileChecksEvery); !holds(); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Errorf("FAILED: %s", what)
+					return
+				}
+			}
+		}
+		eventually("the file of t2 got its answer", func() bool { return s.count(waitsFor, "t2") == 0 })
+		// The job runs still, and t3 comes with its first file.
+		s.other("t3", "w1", 78)
+		eventually("the file of a later tenant got its answer", func() bool { return s.count(waitsFor, "t3") == 0 })
+		select {
+		case err := <-ended:
+			t.Errorf("the job ended while t1 waits: %v", err)
+		default:
+		}
+		if n := s.count(waitsFor, "t1"); n != 9 {
+			t.Errorf("%d files of t1 wait", n)
+		}
+		close(hold)
+		if err := <-ended; err != nil || s.count(waitsFor, "t1") != 0 {
+			t.Errorf("the job gave %v, and left %d files", err, s.count(waitsFor, "t1"))
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC06-T12 Files of one tenant that get no answer stop no scan of another tenant, and a provider that does not answer its check gets no file until it does", func(t *testing.T) {
+		s := newScans(t)
+		for i := 1; i < 9; i++ {
+			s.put(fmt.Sprintf("p%d", i), "extra", "image/png", pictureOf(60, "none"), nil)
+		}
+		s.other("t2", "v1", 77)
+		s.scanner.fault = func(size int64) error {
+			if size == 60 {
+				return fmt.Errorf("%w: clamd says nothing", files.ErrScanner)
+			}
+			return nil
+		}
+		if why := s.check(); s.count(waitsFor, "t2") != 0 || !strings.Contains(why, "clamd says nothing") && s.count(waitsFor, "t1") != 8 {
+			t.Errorf("%d files of t2 and %d of t1 wait, and the job says %q", s.count(waitsFor, "t2"), s.count(waitsFor, "t1"), why)
+		}
+		// The provider goes away during a scan: no more than the scans of that moment are lost.
+		s.now = s.now.Add(checksRetryMax)
+		s.scanner.set(func() {
+			s.scanner.sizes, s.scanner.weak = nil, fmt.Errorf("%w: it went away", files.ErrScanner)
+		})
+		s.checks.checked["stub"] = s.now
+		if why := s.check(); !strings.Contains(why, "it went away") || len(s.scanner.sizes) > checksAtOnce {
+			t.Errorf("a provider that went away got %d files, and the job says %q", len(s.scanner.sizes), why)
+		}
+		s.scanner.set(func() { s.scanner.weak, s.scanner.fault = nil, nil })
+		s.now = s.now.Add(checksRetryMax)
+		if why := s.check(); why != "" || s.count(waitsFor, "t1") != 0 {
+			t.Errorf("after the provider came back %d files wait, and the job says %q", s.count(waitsFor, "t1"), why)
+		}
+	})
 }
 
 func TestFileScan(t *testing.T) {
@@ -200,13 +310,13 @@ func TestFileScan(t *testing.T) {
 		if why := s.check(); !strings.Contains(why, "more than 1 hour") {
 			t.Errorf("a wait of more than an hour gives %q", why)
 		}
-		// Three files with no answer end the scans of a run, and a provider that is not there gets none.
+		// Files with no answer are told, each one is tried once, and a provider that is not there gets none.
 		s.now = s.now.Add(time.Hour)
 		for i := 2; i < 9; i++ {
 			s.put(fmt.Sprintf("p%d", i), "extra", "image/png", pictureOf(60, "x"), nil)
 		}
 		s.scanner.sizes = nil
-		if why := s.check(); !strings.Contains(why, "the scanner stub gives no answer") || len(s.scanner.sizes) > checksFaults+checksAtOnce {
+		if why := s.check(); !strings.Contains(why, "the scanner stub gives no answer") || len(s.scanner.sizes) != 8 {
 			t.Errorf("the job says %q after %d scans", why, len(s.scanner.sizes))
 		}
 		s.scanner.set(func() {

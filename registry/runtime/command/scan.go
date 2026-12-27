@@ -1,6 +1,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -28,15 +30,14 @@ const (
 	FileChecksEvery = 5 * time.Second
 )
 
-// The bounds of one run of the job: the files of one read, the scans at one time, the scans in a row with no answer
-// that end the scans of the run, the times of the retries of one file, and the time between two checks of a provider.
+// The bounds of the job: the files of one read, the scans at one time, the times of the retries of one file, and the
+// time between two checks of a provider that answers.
 const (
 	checksBatch    = 50
 	checksAtOnce   = 4
-	checksFaults   = 3
 	checksRetryMin = 10 * time.Second
 	checksRetryMax = 5 * time.Minute
-	checksProvider = time.Hour
+	checksProvider = 5 * time.Minute
 	checksHeld     = 10000
 )
 
@@ -75,11 +76,14 @@ type FileChecks struct {
 	events map[string]ChangeEvents
 	now    func() time.Time
 
-	mu      sync.Mutex
-	retry   map[string]retryAt
-	checked map[string]time.Time
-	weak    map[string]string
-	reasons []string
+	mu    sync.Mutex
+	retry map[string]retryAt
+	// checked holds the time of the last check of each provider that answered it, and silent the cause for one that did
+	// not, which gets no file. weak holds what a check found wrong with the answers, and fault the cause of the last scan
+	// with no answer.
+	checked             map[string]time.Time
+	silent, weak, fault map[string]string
+	reasons             []string
 }
 
 type retryAt struct {
@@ -110,7 +114,8 @@ func NewFileChecks(rt *Runtime, cfg FileChecksConfig) (*FileChecks, error) {
 		return nil, err
 	}
 	c := &FileChecks{rt: rt, cfg: cfg, principal: principal, scanners: map[string]files.Scanner{}, fields: map[[2]string]checked{},
-		events: map[string]ChangeEvents{}, now: time.Now, retry: map[string]retryAt{}, checked: map[string]time.Time{}, weak: map[string]string{}}
+		events: map[string]ChangeEvents{}, now: time.Now, retry: map[string]retryAt{}, checked: map[string]time.Time{},
+		silent: map[string]string{}, weak: map[string]string{}, fault: map[string]string{}}
 	for _, s := range cfg.Scanners {
 		c.scanners[s.Name()] = s
 	}
@@ -153,83 +158,119 @@ func (c *FileChecks) Degraded() string {
 	return strings.Join(c.reasons, "; ")
 }
 
-// Run does the job once for each tenant of the tenant list. A scanner with no answer is a reason of Degraded and no
-// error; an error is a failure of the database.
+// Run gives each file that waits to its scanner, until no file is left that can be scanned now. A scanner with no answer
+// is a reason of Degraded and no error; an error is a failure of the database.
+//
+// The tenants share the scans (ST-SUP-RP32-LC03): one tenant has at most all but one of them at one time, and the last
+// free one goes to a tenant with none. While the files of some tenants are scanned, Run looks at each other tenant
+// again after FileChecksEvery. So the files of one tenant, however many they are and however long they take, keep no
+// file of another tenant from its scan.
 func (c *FileChecks) Run(ctx context.Context) error {
-	tenants, err := tenant.ListAll(ctx, c.rt.cfg.DB, c.cfg.Schema)
-	if err != nil {
-		return err
-	}
-	p := &pass{checks: c, faults: map[string]int{}, silent: map[string]string{}}
-	for name, s := range c.scanners {
-		c.checkProvider(ctx, name, s, p)
-	}
-	var failed []error
-	for _, t := range tenants {
-		if err := errors.Join(c.scanAll(ctx, t, p), c.empty(ctx, t)); err != nil {
-			failed = append(failed, fmt.Errorf("the files of a tenant: %w", err))
-		}
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reasons = nil
-	for _, name := range slices.Sorted(maps.Keys(c.scanners)) {
-		if why := p.silent[name]; why != "" {
-			c.reasons = append(c.reasons, "the scanner "+name+" gives no answer: "+why)
-		} else if why := c.weak[name]; why != "" {
-			c.reasons = append(c.reasons, why)
+	r := &round{checks: c, share: limit.NewShare(checksAtOnce, checksAtOnce-1), active: map[string]bool{}, failed: map[string]error{}, ended: make(chan tenant.Tenant)}
+	next := time.NewTicker(FileChecksEvery)
+	defer next.Stop()
+	err := r.all(ctx)
+	// The scans tell what the scanners answer now.
+	defer func() { r.checks.tell(r.found) }()
+	for len(r.active) > 0 {
+		select {
+		case t := <-r.ended:
+			delete(r.active, t.ID())
+			if ctx.Err() == nil {
+				r.one(ctx, t, &waits{})
+			}
+		case <-next.C:
+			if ctx.Err() == nil {
+				err = r.all(ctx)
+			}
 		}
 	}
-	if p.oldest > files.CheckLate {
-		c.reasons = append(c.reasons, "a file waits for more than 1 hour for the answer of its scan")
-	}
-	if p.lost {
-		c.reasons = append(c.reasons, "a file waits for a scan that its field does not declare any more")
-	}
-	return errors.Join(append(failed, ctx.Err())...)
+	return errors.Join(append(slices.Collect(maps.Values(r.failed)), err, ctx.Err())...)
 }
 
-// pass is the state of one run.
-type pass struct {
+// round is the state of one run. Only the goroutine of Run uses it.
+type round struct {
 	checks *FileChecks
-	mu     sync.Mutex
-	// faults counts the scans in a row with no answer of each provider, and silent holds the cause of the last one for
-	// a provider that gets no more files in this run.
-	faults map[string]int
-	silent map[string]string
+	share  *limit.Share
+	// active are the tenants whose files are scanned now, and ended takes each one when its scans ended. failed holds
+	// the error of the last look at a tenant.
+	active map[string]bool
+	ended  chan tenant.Tenant
+	failed map[string]error
+	// found is what the last look at all tenants found.
+	found waits
+}
+
+// waits is what a look at the tenants found: the longest wait of a file, and whether one waits for a scan that its
+// field does not declare.
+type waits struct {
 	oldest time.Duration
 	lost   bool
 }
 
-func (c *FileChecks) checkProvider(ctx context.Context, name string, s files.Scanner, p *pass) {
-	c.mu.Lock()
-	at, ok := c.checked[name]
-	c.mu.Unlock()
-	if ok && c.now().Sub(at) < checksProvider {
-		return
+// all looks at each tenant of the tenant list, and tells what the job cannot do.
+func (r *round) all(ctx context.Context) error {
+	c := r.checks
+	tenants, err := tenant.ListAll(ctx, c.rt.cfg.DB, c.cfg.Schema)
+	if err != nil {
+		return err
 	}
-	err := s.Check(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	switch {
-	case errors.Is(err, files.ErrScanner):
-		// It is asked again in the next run, and gets no file before.
-		delete(c.checked, name)
-		p.silent[name] = err.Error()
-		return
-	case err != nil:
-		c.weak[name] = err.Error()
-	default:
-		delete(c.weak, name)
+	for name := range c.scanners {
+		c.checkProvider(ctx, name, false)
 	}
-	c.checked[name] = c.now()
+	var found waits
+	for _, t := range tenants {
+		if ctx.Err() != nil {
+			return nil
+		}
+		r.one(ctx, t, &found)
+	}
+	r.found = found
+	c.tell(found)
+	return nil
 }
 
-// scanAll gives each file of the tenant that waits to its scanner.
-func (c *FileChecks) scanAll(ctx context.Context, t tenant.Tenant, p *pass) error {
+// one removes the bytes of the refused files of the tenant, looks at its files that wait, and starts their scans when
+// none runs for it.
+func (r *round) one(ctx context.Context, t tenant.Tenant, found *waits) {
+	c := r.checks
+	err := c.empty(ctx, t)
+	batch, errList := c.waiting(ctx, t, found)
+	if err = errors.Join(err, errList); err != nil {
+		r.failed[t.ID()] = fmt.Errorf("the files of a tenant: %w", err)
+	} else {
+		delete(r.failed, t.ID())
+	}
+	if len(batch) == 0 || r.active[t.ID()] {
+		return
+	}
+	r.active[t.ID()] = true
+	go func() {
+		defer func() { r.ended <- t }()
+		var scans sync.WaitGroup
+		defer scans.Wait()
+		for _, w := range batch {
+			release, err := r.share.Take(ctx, t.ID())
+			for errors.Is(err, limit.ErrBusy) {
+				release, err = r.share.Take(ctx, t.ID())
+			}
+			if err != nil {
+				return
+			}
+			scans.Go(func() {
+				defer release()
+				field := c.fields[[2]string{w.Owner.EntityID, w.Owner.FieldID}]
+				if c.answers(field.Provider) {
+					c.after(ctx, w, field.CheckedField, c.scan(ctx, t, w, field))
+				}
+			})
+		}
+	}()
+}
+
+// waiting gives the next files of the tenant that can be scanned now, at most checksBatch of them, the oldest first.
+func (c *FileChecks) waiting(ctx context.Context, t tenant.Tenant, found *waits) ([]files.Waiting, error) {
+	var due []files.Waiting
 	var after *files.Waiting
 	for ctx.Err() == nil {
 		var batch []files.Waiting
@@ -237,34 +278,77 @@ func (c *FileChecks) scanAll(ctx context.Context, t tenant.Tenant, p *pass) erro
 			batch, err = files.ListChecking(ctx, tx, t.ID(), after, checksBatch)
 			return err
 		}); err != nil {
-			return err
+			return nil, err
 		}
-		places := make(chan struct{}, checksAtOnce)
-		var wg sync.WaitGroup
 		for _, w := range batch {
-			p.mu.Lock()
-			p.oldest = max(p.oldest, w.Waited)
+			found.oldest = max(found.oldest, w.Waited)
 			field, ok := c.fields[[2]string{w.Owner.EntityID, w.Owner.FieldID}]
-			p.lost = p.lost || !ok
-			skip := !ok || p.silent[field.Provider] != ""
-			p.mu.Unlock()
-			if skip || !c.due(w.ID) {
-				continue
+			found.lost = found.lost || !ok
+			if ok && c.answers(field.Provider) && c.due(w.ID) {
+				due = append(due, w)
 			}
-			places <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-places }()
-				err := c.scan(ctx, t, w, field)
-				c.after(ctx, w, field.CheckedField, err, p)
-			})
 		}
-		wg.Wait()
-		if len(batch) < checksBatch {
-			return nil
+		if len(batch) < checksBatch || len(due) > 0 {
+			break
 		}
 		after = &batch[len(batch)-1]
 	}
-	return nil
+	return due, nil
+}
+
+// tell sets the reasons of Degraded.
+func (c *FileChecks) tell(found waits) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reasons = nil
+	for _, name := range slices.Sorted(maps.Keys(c.scanners)) {
+		if why := cmp.Or(c.silent[name], c.fault[name]); why != "" {
+			c.reasons = append(c.reasons, "the scanner "+name+" gives no answer: "+why)
+		} else if why := c.weak[name]; why != "" {
+			c.reasons = append(c.reasons, why)
+		}
+	}
+	if found.oldest > files.CheckLate {
+		c.reasons = append(c.reasons, "a file waits for more than 1 hour for the answer of its scan")
+	}
+	if found.lost {
+		c.reasons = append(c.reasons, "a file waits for a scan that its field does not declare any more")
+	}
+}
+
+// answers tells whether the provider answered its last check.
+func (c *FileChecks) answers(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.silent[name] == ""
+}
+
+// checkProvider checks the provider when its last good check is older than checksProvider, or now.
+func (c *FileChecks) checkProvider(ctx context.Context, name string, now bool) {
+	c.mu.Lock()
+	at, ok := c.checked[name]
+	c.mu.Unlock()
+	if ok && !now && c.now().Sub(at) < checksProvider {
+		return
+	}
+	err := c.scanners[name].Check(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.silent, name)
+	delete(c.weak, name)
+	switch {
+	case errors.Is(err, files.ErrScanner):
+		// The next look asks it again, and it gets no file before.
+		delete(c.checked, name)
+		c.silent[name] = err.Error()
+		return
+	case err != nil:
+		c.weak[name] = err.Error()
+	}
+	c.checked[name] = c.now()
 }
 
 // due tells whether the file may be scanned now, after the wait that a scan with no answer set.
@@ -275,30 +359,35 @@ func (c *FileChecks) due(id string) bool {
 	return !ok || !c.now().Before(r.at)
 }
 
-// after keeps the time of the next scan of a file with no answer, and counts the scans in a row with none.
-func (c *FileChecks) after(ctx context.Context, w files.Waiting, field CheckedField, err error, p *pass) {
+// after keeps the time of the next scan of a file with no answer. One file with no answer says nothing about the
+// provider, and its tenant may have made it so. So the provider is asked itself, and gets no more files only when it
+// does not answer its check.
+func (c *FileChecks) after(ctx context.Context, w files.Waiting, field CheckedField, err error) {
+	if err != nil && ctx.Err() != nil {
+		return
+	}
+	silent := errors.Is(err, files.ErrScanner)
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if err == nil {
 		delete(c.retry, w.ID)
-		p.faults[field.Provider] = 0
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if len(c.retry) >= checksHeld {
-		clear(c.retry)
-	}
-	delay := min(max(2*c.retry[w.ID].delay, checksRetryMin), checksRetryMax)
-	c.retry[w.ID] = retryAt{at: c.now().Add(delay), delay: delay}
-	slog.WarnContext(ctx, "a file has no answer of its scan", otel.SlogEventKey, "command.file.unchecked", "entity", field.Entity, "field", field.Field, "error", err.Error())
-	if errors.Is(err, files.ErrScanner) {
-		if p.faults[field.Provider]++; p.faults[field.Provider] >= checksFaults {
-			p.silent[field.Provider] = err.Error()
+		delete(c.fault, field.Provider)
+	} else {
+		if len(c.retry) >= checksHeld {
+			clear(c.retry)
 		}
+		delay := min(max(2*c.retry[w.ID].delay, checksRetryMin), checksRetryMax)
+		c.retry[w.ID] = retryAt{at: c.now().Add(delay), delay: delay}
+		if silent {
+			c.fault[field.Provider] = err.Error()
+		}
+	}
+	c.mu.Unlock()
+	if err == nil {
+		return
+	}
+	slog.WarnContext(ctx, "a file has no answer of its scan", otel.SlogEventKey, "command.file.unchecked", "entity", field.Entity, "field", field.Field, "error", err.Error())
+	if silent {
+		c.checkProvider(ctx, field.Provider, true)
 	}
 }
 
