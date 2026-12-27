@@ -499,11 +499,13 @@ func TestTenantIdentity(t *testing.T) {
 			"Each": func() error {
 				return Each(ctx, db, []Tenant{zero}, func(context.Context, Querier, Tenant) error { return nil })
 			},
-			"Provision": func() error { return Provision(ctx, db, "public", zero, nil) },
-			"Commit":    func() error { return Commit(ctx, nil, zero) },
-			"ActiveIn":  func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
-			"HoldList":  func() error { return HoldList(ctx, db, zero) },
-			"Retire":    func() error { return Retire(ctx, db, "public", zero, nil) },
+			"Provision":    func() error { return Provision(ctx, db, "public", zero, nil) },
+			"ProvisionOwn": func() error { return ProvisionOwn(ctx, db, "public", zero, time.Second, nil) },
+			"OpenWait":     func() error { _, err := OpenWait(ctx, db, "public", zero, 1); return err },
+			"Commit":       func() error { return Commit(ctx, nil, zero) },
+			"ActiveIn":     func() error { _, err := ActiveIn(ctx, db, "public", zero); return err },
+			"HoldList":     func() error { return HoldList(ctx, db, zero) },
+			"Retire":       func() error { return Retire(ctx, db, "public", zero, nil) },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {

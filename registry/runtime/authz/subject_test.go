@@ -32,13 +32,19 @@ func verifiedIdentity(t *testing.T, userID string) authn.Identity {
 // identityOf gives a genuine identity of the issuer for the user ID userID.
 func identityOf(t *testing.T, issuer, userID string) authn.Identity {
 	t.Helper()
+	return knownIdentity(t, issuer, authn.KnownAs{}, userID)
+}
+
+// knownIdentity gives a genuine identity of the issuer, whose persons are known by known, for the user ID userID.
+func knownIdentity(t *testing.T, issuer string, known authn.KnownAs, userID string) authn.Identity {
+	t.Helper()
 	const audience = "authz-api"
 	key := authntest.NewKey(t, "k1")
 	set, err := authn.ParseKeys(authntest.Document(key.JWK()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, ProblemCode: "SVC", Keys: set,
+	verifier, err := authn.New(authn.Settings{Issuer: issuer, KnownAs: known, Audience: audience, ProblemCode: "SVC", Keys: set,
 		TenantClaim: "tenant"})
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +110,39 @@ func TestSubjects(t *testing.T) {
 			if err != nil || result.Allowed != want {
 				t.Errorf("the subject %s got %+v, %v; want allowed %t", subject, result, err, want)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RP13-LC25-T01 A person of a new issuer keeps the ID that they had at the known-as issuer", func(t *testing.T) {
+		const first, second, third = "https://idm.authz.test/client/1", "https://idm.authz.test/client/2", "https://sso.authz.test/client/3"
+		before, err := SubjectOf("user", identityOf(t, first, "u-42"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// After a second move the known-as issuer is still the first one.
+		for _, present := range []string{second, third} {
+			identity := knownIdentity(t, present, authn.KnownAs{Issuer: first, For: present}, "u-42")
+			after, err := SubjectOf("user", identity)
+			if err != nil || after != before {
+				t.Errorf("the person at %s is %s, %v, want %s as before", present, after, err, before)
+			}
+			if identity.Issuer() != present || identity.PersonIssuer() != first || identity.Principal() != (authn.Principal{Issuer: first, Subject: "u-42"}) {
+				t.Errorf("the identity holds the issuer %s, the person issuer %s and the principal %+v, want %s, %s and the person", identity.Issuer(), identity.PersonIssuer(), identity.Principal(), present, first)
+			}
+			named, err := authn.PersonIssuer(present, authn.KnownAs{Issuer: first, For: present})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if granted, err := PersonSubject("user", named, "u-42"); err != nil || granted != before {
+				t.Errorf("a grant to the person before the first call names %s, %v, want %s", granted, err, before)
+			}
+		}
+		other, err := SubjectOf("user", knownIdentity(t, second, authn.KnownAs{Issuer: first, For: second}, "u-43"))
+		if err != nil || other == before {
+			t.Errorf("another person of the new issuer is %s, %v, want another subject", other, err)
+		}
+		if unstated, err := SubjectOf("user", identityOf(t, second, "u-42")); err != nil || unstated == before {
+			t.Errorf("a person of an issuer that nobody stated is %s, %v, want another subject", unstated, err)
 		}
 	})
 

@@ -1,0 +1,50 @@
+kind: service
+name: notes
+archetype: rest-crud
+language: go
+base_path: /api/notes/v1
+error_type_base: https://errors.example.com/notes/
+# Each person has one tenant, which the subject of their token names, and opens it at the first sign-in
+# (ST-SUP-RC27-OC19). jwt-auth takes the subject from sub with no setting. The declaration names no issuer, the
+# deployment gives it with the URL of its keys.
+tenancy:
+  kind: pooled
+  key: tenant_id
+  claim: sub
+  provisioning:
+    resource_type: service
+    provision: provision
+    retire: retire
+    admin: admin
+    self_service: {permission: open_tenant, per_hour: 4}
+    operator: operator
+    opener: opener
+authorization:
+  provider: spicedb
+  schema_path: authz/schema.zed
+  subject_from_identity: user
+audit:
+  level: change
+idempotency:
+  required_on: [create]
+experimental_acceptances:
+  - {component: tenancy, accepted_until: 2027-04-30, reason: the runtime data path needs pooled tenancy}
+  - {component: spicedb-authz, accepted_until: 2027-04-30, reason: the runtime data path decides each permission}
+  - {component: audit-log, accepted_until: 2027-04-30, reason: the runtime data path audits each write}
+  - {component: idempotency, accepted_until: 2027-04-30, reason: the runtime data path keys each create}
+overrides:
+  postgres-adapter:
+    schema_generation: tables-v1
+    writer_lease: "off"
+entities:
+  - name: Note
+    resource_type: note
+    permissions: {create: create_note, read: view, list: view, delete: edit}
+    fields:
+      - {name: text, type: string, max_length: 200}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+collections:
+  notes:
+    entity: Note
+    operations: [create, read, list, delete]

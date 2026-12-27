@@ -56,8 +56,9 @@ authorities that verify a SpiceDB whose certificate a private authority signs, a
 the system roots), `STEGO_QUERY_CURSOR_KEY_FILE` for the key
 of the list cursors, and `STEGO_SERVICE_VERSION` for the release that each audit
 row names. It takes the issuer and the audience that the declaration states for
-jwt-auth; when the declaration states none, it reads `STEGO_AUTHN_ISSUER` and
-`STEGO_AUTHN_AUDIENCE`. When the declaration states no public key file, it reads
+jwt-auth or oidc-auth; when the declaration states none, it reads `STEGO_AUTHN_ISSUER` and
+`STEGO_AUTHN_AUDIENCE`. With oidc-auth it finds the key document through the discovery
+document of the issuer. With jwt-auth, when the declaration states no public key file, it reads
 the key document of the issuer from `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE`.
 With rh-sso-auth it finds the key document through the discovery document of the
 declared issuer, a Red Hat SSO realm, takes the tenant from the claim `org_id`, and
@@ -363,7 +364,10 @@ with no parent is then decided on the service-level resource of the tenant
 A create under a parent is decided on the parent through its reference, so it
 stays `public`. A pooled service also names its tenant
 provisioning: the resource type, with a definition of its own, on which an operator
-is allowed to provision and retire tenants.
+is allowed to provision and retire tenants. The deployment names the operators
+(see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
+When each person has a tenant of their own, people can open it themselves (see
+[Let people open their own tenant](docs/sign-up.md)).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case

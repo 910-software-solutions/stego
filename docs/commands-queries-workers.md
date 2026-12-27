@@ -490,10 +490,13 @@ service:<base64url of the tenant ID>/<base64url of the service name>
 base64url has no padding. For the tenant `acme` of the service `fulfilment`,
 the ID is `service:YWNtZQ/ZnVsZmlsbWVudA`. A grant on `service:fulfilment`,
 with no tenant, is not a grant in a tenant: the command answers 404. Only
-Provision and Retire are decided on `service:<service name>`.
+Provision, Retire, the tenant list and the opening of a person's own tenant
+are decided on `service:<service name>`.
 
 SpiceDB knows a person by the user ID
-`<base64url of the issuer>|<base64url of the sub claim>`.
+`<base64url of the issuer>|<base64url of the sub claim>`. The issuer is that of
+the person's token, or the first issuer of a service whose provider moved (see
+[Move the sign-in provider to a new address](operations.md#move-the-sign-in-provider-to-a-new-address)).
 
 The first grant in a new tenant comes from Provision. Declare the relation
 with `admin` in `tenancy.provisioning`, such as
@@ -516,6 +519,7 @@ path:
 | `POST <base path>/stego/tenants` | Provision: adds the tenant, with its first admins and workers. | `provision` |
 | `POST <base path>/stego/tenants/{tenantId}/retire` | Retire: stops the tenant. The rows stay. | `retire` |
 | `GET <base path>/stego/tenants` | Lists the tenants, with `limit` and `cursor`. Served only when the schema declares `permission list_tenants`. | `list_tenants` |
+| `POST <base path>/stego/my-tenants` | Opens the tenant that the caller's own token names, with the caller as its administrator. Served only when the declaration gives `self_service` (see [Let people open their own tenant](sign-up.md)). | the permission of `self_service`, such as `open_tenant` |
 
 For example, to retire the tenant `acme`:
 
@@ -721,7 +725,8 @@ runtime writes the tuple to SpiceDB after the commit.
 The runtime forms the SpiceDB ID of a user as the base64url form of the
 issuer, a `|`, and the base64url form of the `sub` claim. The contract has no
 helper that makes this ID for another user. The fill of the example makes it
-from the issuer part of the caller's own ID.
+from the issuer part of the caller's own ID. Do the same, and do not use the
+`iss` of a token: after a move of the sign-in provider they differ.
 
 ### The fill of a command
 

@@ -70,7 +70,13 @@ definition outbox_destination {
 // folder of the generated code.
 func routeService(t *testing.T, schema string) string {
 	t.Helper()
-	generatingProject(t, routeDeclaration)
+	return routeServiceOf(t, routeDeclaration, schema)
+}
+
+// routeServiceOf is routeService with the declaration given.
+func routeServiceOf(t *testing.T, declaration, schema string) string {
+	t.Helper()
+	generatingProject(t, declaration)
 	writeProjectFile(t, "authz/schema.zed", schema)
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOTOOLCHAIN", "local")
@@ -174,7 +180,8 @@ var collectionPaths = map[string]string{"create": "POST /%s", "read": "GET /%s/{
 var parkedPatterns = []string{"GET /stego/outbox/{destination}/parked", "POST /stego/outbox/{destination}/parked/{action}"}
 
 // topPatterns are the fixed discovery and health routes of the top router, which reach no data.
-var topPatterns = []string{"GET /openapi", "GET /openapi.html", "GET /{$}", "GET /livez", "GET /readyz", "GET /readyz/modes"}
+var topPatterns = []string{"GET /openapi", "GET /openapi.html", "GET /{$}", "GET /livez", "GET /readyz", "GET /readyz/modes",
+	"GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/"}
 
 // checkRouter checks the routes of the emitted service in out against the narrowed ST-SUP-RC29-OC15 (decision
 // ST-SUP-Q234 (a)), and gives the table routes.
@@ -247,6 +254,17 @@ func TestEmittedRouterRoutes(t *testing.T) {
 		t.Run("list_tenants", func(t *testing.T) {
 			if routes := checkRouter(t, routeService(t, routeSchema("\tpermission list_tenants = operator\n"))); !slices.Contains(routes, tenants) {
 				t.Errorf("the table lacks %s with list_tenants in the schema: %q", tenants, routes)
+			}
+		})
+		t.Run("self-service", func(t *testing.T) {
+			const open = "POST /stego/my-tenants"
+			schema := routeSchema("\trelation opener: user:*\n\trelation admin: user\n\tpermission open_tenant = opener\n")
+			if routes := checkRouter(t, routeService(t, schema)); slices.Contains(routes, open) {
+				t.Errorf("the table holds %s with no self-service in the declaration", open)
+			}
+			declared := strings.Replace(strings.Replace(routeDeclaration, "claim: tenant,", "claim: sub,", 1), "retire: retire}", "retire: retire, admin: admin, self_service: {permission: open_tenant}}", 1)
+			if routes := checkRouter(t, routeServiceOf(t, declared, schema)); !slices.Contains(routes, open) {
+				t.Errorf("the table lacks %s with self-service in the declaration: %q", open, routes)
 			}
 		})
 	})

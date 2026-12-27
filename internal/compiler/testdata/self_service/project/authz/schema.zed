@@ -1,0 +1,29 @@
+definition user {}
+
+definition service_account {}
+
+definition service {
+	relation operator: user
+	// Who may open the tenant of their own token: each signed-in person with the one tuple
+	// service:notes#opener@user:* (ST-DECL-INV113).
+	relation opener: user | user:*
+	// The person who opened a tenant, on the resource of that tenant only (ST-SUP-RC27-OC13).
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+	permission list_tenants = operator
+	permission open_tenant = opener
+	permission create_note = admin
+}
+
+definition note {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+
+// The operators who resolve the parked messages of an outbox destination (ST-SUP-RC29-OC20).
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}

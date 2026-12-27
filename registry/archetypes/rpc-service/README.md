@@ -91,6 +91,11 @@ route. See the READMEs of
 
 ## Tenants and the first grant
 
+When each person has a tenant of their own, a signed-in person can open it
+with no operator (see
+[Let people open their own tenant](../../../docs/sign-up.md)). For each other
+service, read on.
+
 The service holds no data until an operator provisions a tenant. Each
 permission is decided in SpiceDB. Thus a new tenant needs one person who has
 a grant in it. Provision gives this grant.
@@ -99,8 +104,11 @@ a grant in it. Provision gives this grant.
 
 The operator holds the relation `operator` on the service-level resource of
 the whole service, `service:<service name>`, such as `service:fulfilment`.
-This ID has no tenant. No STEGO path writes this grant. The platform operator
-writes it to SpiceDB directly, one time for each service:
+This ID has no tenant. No request of the service can write this grant. The
+migration job writes it for the persons that the deployment names (see
+[Name the operators of a service in its deployment](../../../docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
+A service that does not declare `operator` in its provisioning gets the grant
+from the platform operator, who writes it to SpiceDB directly, one time:
 
 ```bash
 zed relationship create service:fulfilment operator "user:<user ID of the operator>"

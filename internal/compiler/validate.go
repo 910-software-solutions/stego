@@ -750,6 +750,12 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
+	// The subject claim of the active auth provider, which the tenancy claim must be when a person may open their own
+	// tenant (ST-DECL-INV113): the setting subject_claim, or sub.
+	slices.Sort(names)
+	for _, name := range authProviders(names, components) {
+		facts.AuthProvider, facts.SubjectClaim = name, subjectClaim(resolveComponentConfig(components[name], svcDecl))
+	}
 	for name := range components {
 		config, _ := svcDecl.Overrides[name].(map[string]any)
 		destinations, _ := config["destinations"].([]any)
@@ -762,6 +768,15 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 		}
 	}
 	return facts, nil
+}
+
+// subjectClaim gives the token claim that an auth provider with this configuration takes the subject of the caller from:
+// its setting subject_claim, or sub, the default of the runtime verifier (ST-SUP-RP13-LC13).
+func subjectClaim(config map[string]any) string {
+	if claim, ok := config["subject_claim"].(string); ok && claim != "" {
+		return claim
+	}
+	return "sub"
 }
 
 // ResolveFillCheck reads the declaration and the active registry and gives

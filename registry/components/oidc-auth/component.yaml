@@ -1,3 +1,6 @@
+# The issuer and the audience are optional: a declaration that states none takes them from STEGO_AUTHN_ISSUER and
+# STEGO_AUTHN_AUDIENCE of the deployment, as jwt-auth does, and the service refuses to start without them
+# (ST-SUP-RC37-OC01, ST-SUP-Q311 (b)). A stated one wins, and the setting may then only be equal to it.
 # Version 0.3.0 states the components it is an alternative to (jwt-auth, rh-sso-auth), which share its output namespace
 # internal/auth: a service composes at most one of them (ST-SUP-UC01-R02, ST-SUP-Q247 (a)). Its emitted code does not change.
 kind: component
@@ -16,8 +19,31 @@ alternative_to: [jwt-auth, rh-sso-auth]
 config:
   issuer:
     type: string
+    optional: true
   audience:
     type: string
+    optional: true
+  # The first issuer of the service, whose persons keep their IDs and grants at the present issuer, and the present
+  # issuer, for which this is stated: both or none (ST-SUP-RP13-LC25, ST-SUP-Q313). STEGO never opens known_as. State it
+  # only when both issuers give each person the same subject.
+  known_as:
+    type: string
+    optional: true
+  known_as_for:
+    type: string
+    optional: true
+  # The issuer before the move, whose tokens the service accepts until former_until, a time of RFC 3339 in quotes and at
+  # most 90 days after a start; it needs known_as. former_audience is the audience of its tokens, when it is another
+  # (ST-SUP-RP13-LC26, ST-SUP-Q313).
+  former_issuer:
+    type: string
+    optional: true
+  former_audience:
+    type: string
+    optional: true
+  former_until:
+    type: string
+    optional: true
   algorithms:
     type: list
     items:
@@ -65,16 +91,64 @@ environment:
     type: url
     required: false
     default: "{settings.issuer}"
-    description: "The issuer that each bearer token must name, which must be equal to the issuer setting. When it has no value, the verifier uses the issuer setting."
+    description: "The issuer that each bearer token must name, which must be equal to the issuer setting when the declaration states one. When the declaration states none, the deployment must give it."
     secret: false
     example: "https://sso.example.com/realms/main"
   - name: STEGO_AUTHN_AUDIENCE
     type: string
     required: false
     default: "{settings.audience}"
-    description: "The audience that each bearer token must name, which must be equal to the audience setting. When it has no value, the verifier uses the audience setting."
+    description: "The audience that each bearer token must name, which must be equal to the audience setting when the declaration states one. When the declaration states none, the deployment must give it."
     secret: false
     example: "my-service"
+  - name: STEGO_AUTHN_KNOWN_AS
+    type: url
+    required: false
+    default: "{settings.known_as}"
+    description: "The first issuer of the service, whose persons keep their IDs at the present issuer. Give it together with STEGO_AUTHN_KNOWN_AS_FOR, unless the declaration states the issuer."
+    secret: false
+    example: "https://sso.example.com/realms/first"
+  - name: STEGO_AUTHN_KNOWN_AS_FOR
+    type: url
+    required: false
+    default: "{settings.known_as_for}"
+    description: "The present issuer, for which STEGO_AUTHN_KNOWN_AS is stated. It must be equal to the issuer, so state it again after each change of the issuer."
+    secret: false
+    example: "https://sso.example.com/realms/main"
+  - name: STEGO_AUTHN_FORMER_ISSUER
+    type: url
+    required: false
+    default: "{settings.former_issuer}"
+    description: "The issuer before a move, whose tokens the service accepts until STEGO_AUTHN_FORMER_UNTIL. It needs STEGO_AUTHN_KNOWN_AS, and never name an issuer whose domain you give up."
+    secret: false
+    example: "https://sso.example.com/realms/first"
+  - name: STEGO_AUTHN_FORMER_AUDIENCE
+    type: string
+    required: false
+    default: "{settings.former_audience}"
+    description: "The audience that each token of STEGO_AUTHN_FORMER_ISSUER must name. When it has no value, the verifier uses the audience of the service."
+    secret: false
+    example: "my-service"
+  - name: STEGO_AUTHN_FORMER_UNTIL
+    type: string
+    required: false
+    default: "{settings.former_until}"
+    description: "The time in RFC 3339 from which the tokens of STEGO_AUTHN_FORMER_ISSUER are refused, with no restart. It is at most 90 days after the start of the service."
+    secret: false
+    example: "2027-03-01T00:00:00Z"
+  - name: STEGO_AUTHN_REPLACES
+    type: url
+    required: false
+    description: "The issuer in the person issuer row of the database, which the present issuer replaces for one release. The persons before lose their access, and the persons of the present issuer are new."
+    secret: false
+    example: "https://sso.example.com/realms/first"
+  - name: STEGO_PUBLIC_URL
+    type: url
+    required: false
+    read_by_mode: api
+    description: "The HTTPS URL of the service as apps see it, with no slash at its end. With it, a public document tells apps where to sign in; when it has no value, there is no document."
+    secret: false
+    example: "https://api.example.com/api/orders/v1"
   - name: STEGO_AUTHN_KEYS_URL
     type: url
     required: false

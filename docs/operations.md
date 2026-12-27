@@ -81,10 +81,12 @@ the keys under `attributes`:
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
+| `service.authn.former_issuer_refused` | A start whose former issuer gives no key set, so its tokens are refused until the pod starts again (see [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth)) | none | WARN |
+| `service.authn.former_issuer_ended` | A start whose former issuer has an end time that is past | none | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
-| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`); main writes one for each of its stages after `service.listening` (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.312.0 / 1.312.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
+| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.person_issuer`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`, and `runtime.authn.former` with a former issuer); main writes one for each of its stages after `service.listening` (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.312.0 / 1.312.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
 | `service.start.runtime` | The service runtime started | `stego.duration_ms` | INFO |
 | `service.start.completed` | The HTTP server of main listens | `stego.duration_ms`, the time from the start of the process to the listener | INFO |
 | `migrate.job.started` | The migration Job starts | none | INFO |
@@ -135,8 +137,8 @@ reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
-| `issuer` | The `iss` of the token is not the declared issuer, character for character. |
-| `audience` | The `aud` of the token does not hold the declared audience; or, for an ID token, it holds another one too, or `azp` is not the audience. |
+| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, or `STEGO_AUTHN_ISSUER`), character for character. |
+| `audience` | The `aud` of the token does not hold the audience of the service; or, for an ID token, it holds another one too, or `azp` is not the audience. |
 | `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
 | `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
@@ -493,6 +495,236 @@ revocation. When a key leaked:
 
 When the service reads the key set from the file `STEGO_AUTHN_KEYS_FILE`, it
 reads the file only at start. Restart the pods after step 1 and after step 5.
+
+## Name the sign-in provider in the deployment (oidc-auth)
+
+From the next stego release, `oidc-auth` does not need the issuer and the
+audience in `service.yaml`. State neither when the repository is public, or
+when one release runs in more than one environment:
+
+```yaml
+overrides:
+  auth-provider: oidc-auth
+  oidc-auth:
+    algorithms: [ES256]
+```
+
+Then the deployment gives both, for example in the ConfigMap of the service:
+
+```
+STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_AUDIENCE=tasks
+```
+
+- The service finds the key set through the discovery document of the issuer,
+  as with an issuer in the declaration.
+- Without one of the two settings the service refuses to start. The failure
+  record names the setting, such as
+  `service.start.setting.oidc-auth.STEGO_AUTHN_ISSUER`.
+- A value that the declaration states wins. A setting that differs from it
+  refuses the start.
+- The algorithms, the subject claim, the role claim and `accept_id_token` stay
+  in the declaration.
+
+**Who can change the ConfigMap can then name the provider whose people the
+service lets in.** Give that right only to those who may deploy the service.
+To close it, state the issuer in the declaration.
+
+### Go from jwt-auth to oidc-auth
+
+A service that uses `jwt-auth` only because its declaration names no provider
+can go to `oidc-auth` in one release:
+
+1. In `service.yaml`, change `auth-provider: jwt-auth` to
+   `auth-provider: oidc-auth`, and move `algorithms`, `header` and
+   `roles_claim` under `oidc-auth`. `oidc-auth` has no `public_key_file` and
+   no `key_id`.
+2. Remove `STEGO_AUTHN_KEYS_URL` or `STEGO_AUTHN_KEYS_FILE` from the
+   deployment. The service refuses to start while one of them is set. Remove
+   it in the same rollout, because the release before needs it.
+3. Keep `STEGO_AUTHN_ISSUER` and `STEGO_AUTHN_AUDIENCE` as they are.
+
+The issuer does not change, so each person keeps their grants. The pods must
+reach the discovery document at `<issuer>/.well-known/openid-configuration`.
+
+## Tell apps where to sign in
+
+An installed app needs the address of the sign-in provider before it has a
+token. From the next stego release, a service can give it in a public
+document, the protected resource metadata of
+[RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html). So the app needs only
+the address of the service.
+
+Set `STEGO_PUBLIC_URL` to the URL of the service as apps see it: the host that
+apps call and the base path, with no slash at its end.
+
+```
+STEGO_PUBLIC_URL=https://api.example.com/api/tasks/v1
+```
+
+The service then answers, with no token:
+
+```
+$ curl https://api.example.com/.well-known/oauth-protected-resource/api/tasks/v1
+{"resource":"https://api.example.com/api/tasks/v1",
+ "authorization_servers":["https://idm.example.com/oauth2/openid/tasks"],
+ "bearer_methods_supported":["header"]}
+```
+
+- **The path starts with `/.well-known/`, before the base path.** An ingress
+  that passes on only `/api/...` must also pass on
+  `/.well-known/oauth-protected-resource`.
+- The document names the present issuer and no other setting. Each token and
+  each sign-in page shows that address too. To keep the service silent, do not
+  set `STEGO_PUBLIC_URL`: the path then answers 404.
+- The service takes the URL only from the setting, never from the `Host` of a
+  request. Each page may read the document, and a cache keeps it for up to
+  5 minutes.
+- A value that is not an HTTPS URL, or that has a user, a query, a fragment or
+  a slash at its end, refuses the start at
+  `service.start.setting.<auth provider>.STEGO_PUBLIC_URL`.
+- A gRPC API has no such document.
+
+What an app does:
+
+1. It gets the document from the address of the service that it has, over
+   HTTPS and with no redirect to another host.
+2. It checks that `resource` is that address, character for character, and
+   stops when it is not.
+3. It gives `authorization_servers[0]` to its OpenID Connect library as the
+   issuer, and signs the person in through the browser of the system, where
+   the person sees the address of the provider.
+
+An app that a person points at a false service signs in at a false provider.
+The document does not change that, so show the person which service the app
+uses.
+
+## Move the sign-in provider to a new address
+
+SpiceDB, the audit record and, with `tenancy.claim: sub`, the tenant list know
+a person by an ID that holds the issuer. So a service whose issuer changes
+would see only new people. From the next stego release, you can state that the
+new issuer names the same people, and each person keeps their ID, their
+grants and their rows. The ID holds the first issuer for ever, also after a
+second move.
+
+### Before you start
+
+- Do this only for **the same accounts at a new address**, such as a new
+  client ID at Kanidm or a new domain of the same provider. Each person must
+  have the same `sub` at both addresses.
+- Never do it for another provider. When a person or an administrator there
+  can choose a `sub`, that person gets the ID, and the data, of somebody
+  else.
+- Who can change these settings can act as any person of the service, unless
+  the declaration states the issuer. Give that right only to those who may
+  deploy the service.
+
+### The move
+
+1. Take the release with this function, and change nothing else in it. The
+   first pod records the issuer that the service has. To see it, run
+   `SELECT issuer FROM stego_person_issuer` in the service database, in the
+   schema of the table `stego_tenants`.
+2. Sign in one person at both addresses, and compare the `sub` of the two
+   tokens. Stop when they differ.
+3. Deploy the new issuer and the statement together:
+
+   ```
+   STEGO_AUTHN_ISSUER=https://idm.example.com/oauth2/openid/tasks-2
+   STEGO_AUTHN_KNOWN_AS_FOR=https://idm.example.com/oauth2/openid/tasks-2
+   STEGO_AUTHN_KNOWN_AS=https://idm.example.com/oauth2/openid/tasks
+   ```
+
+   When the declaration states the issuer, state `known_as` and
+   `known_as_for` beside it in `service.yaml` in place of the settings. The
+   service then refuses the settings.
+4. Point the apps to the new address. A new pod refuses a token of the old
+   address with 401, so each person signs in again. An old pod refuses a token
+   of the new address until the rollout ends. When people have installed apps
+   that you cannot change at once, see
+   [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth).
+
+Keep the two settings after the move. Without them the service refuses to
+start. For the next move, change `STEGO_AUTHN_ISSUER` and
+`STEGO_AUTHN_KNOWN_AS_FOR`, and keep `STEGO_AUTHN_KNOWN_AS`: it is always the
+first issuer. STEGO never connects to that address and accepts no token
+because a setting names it there, so you can give the old domain up. Do that
+only when it is not a former issuer any more.
+
+Two services that share one SpiceDB and its grants must state the same
+`STEGO_AUTHN_KNOWN_AS`.
+
+**Do not go back to a release from before step 1 after step 3.** That release
+knows nothing of the statement and gives each person a new ID.
+
+### Accept the old address for a time (oidc-auth)
+
+An installed app sends tokens of the old address until it is updated. With
+`oidc-auth` or `rh-sso-auth`, the service can accept them beside those of the
+new address, until a time that you give. Add this to step 3 of the move:
+
+```
+STEGO_AUTHN_FORMER_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_FORMER_UNTIL=2027-03-01T00:00:00Z
+STEGO_AUTHN_FORMER_AUDIENCE=tasks
+```
+
+- **Whoever controls the old address can sign in as anybody until that time.**
+  Never name an address whose domain you give up, and choose the shortest time
+  that your apps need. To stop it at once, remove the settings and restart the
+  pods.
+- The time is in RFC 3339 and at most 90 days after the start of a pod. A
+  later time refuses the start. From the time on, each running pod refuses the
+  tokens of the old address, with no restart. A stream that such a token opened
+  ends at that time too.
+- `STEGO_AUTHN_FORMER_AUDIENCE` is the audience of the tokens of the old
+  address. Leave it out when it is the present one.
+- It needs `STEGO_AUTHN_KNOWN_AS`, so a person has one ID with both
+  addresses. The keys come from the discovery document of the old address, and
+  a key of the one address never proves a token of the other.
+- When the old address does not answer at the start of a pod, the pod starts,
+  writes one line `service.authn.former_issuer_refused`, and refuses the
+  tokens of the old address until you restart it.
+- When the time is past, a pod starts, and writes one line
+  `service.authn.former_issuer_ended`. Remove the settings then.
+- When the declaration states the issuer, state `former_issuer`,
+  `former_until` and `former_audience` beside it. Put the time in quotes.
+- The [public document](#tell-apps-where-to-sign-in) names the new address
+  only.
+
+### A start that is refused after a change of the issuer
+
+A pod whose issuer is not the recorded one, and that no statement explains,
+refuses to start at the stage
+`service.start.setting.<auth provider>.STEGO_AUTHN_ISSUER`. A rolling deploy
+stops at that pod, and the pods before go on. There are three answers:
+
+- The change was a mistake: set the issuer back.
+- The new issuer names the same people: state it, as in the move above.
+- The people are new, and **the people before lose their access**: set
+  `STEGO_AUTHN_REPLACES` to the recorded issuer for one release. The first new
+  pod records the new issuer. Remove the setting after the rollout. A pod with
+  the old issuer then no longer starts. The grants and the rows of the people
+  before stay in the databases.
+
+When the deployment
+[names the operators or the openers](#name-the-operators-of-a-service-in-its-deployment),
+the migration job makes the same check, so the deploy stops before the first
+new pod. The job stops at the stage `migrate.person_issuer`, before its first
+write: the schema, the database and each grant stay as they are, and the pods
+before go on. The failure record names `stego_authn_issuer`. Give one of the
+three answers above, and run the job again. A job without such a list has no
+grant to move, so there the pod is the first to refuse. The first job on an
+empty database, and a job before the first start of a pod, are not stopped.
+
+### The ID of a person after a move
+
+When you write a grant with `zed`, or a user ID into a field, use the recorded
+issuer, and not the `iss` of the token. After a move they differ. In the body
+of Provision, an administrator can have the present issuer or the first one,
+and a former issuer until its time: the grant holds the first one in each
+case.
 
 ## Accept an ID token as the bearer (oidc-auth)
 
@@ -1271,11 +1503,98 @@ What to do:
 - In a client or a setup script that sends its first requests just after a
   Provision, retry a 403 `tenant.not_provisioned` for up to 5 seconds, with a
   short pause, such as 500 ms, between the attempts. Do not retry it after
-  that time: then the tenant is not provisioned.
+  that time: then the tenant is not provisioned. A service whose people open
+  their own tenants does not need this: its replicas keep no answer of a
+  tenant that is not in the list, so a new tenant works on each replica at
+  once (ST-SUP-RC27-OC11).
 - Before you tell a customer that a retire is done, wait 5 seconds plus the
   longest request time after the Retire answered: 15 seconds for a service
   with no gRPC stream, else 5 seconds plus `STEGO_GRPC_STREAM_TIMEOUT`
   (security review of PR #14, L4).
+
+## Name the operators of a service in its deployment
+
+An operator provisions, retires and lists the tenants of a service. The
+migration job can give the operators their grant, so nobody needs the SpiceDB
+preshared key on their own machine (ST-SUP-RP14-LC15).
+
+1. Name the relation in the declaration, and release:
+
+   ```yaml
+   provisioning: {resource_type: service, provision: provision, retire: retire, operator: operator}
+   ```
+
+2. Set the list in the ConfigMap `<service>-config`. `subject` is the `sub`
+   claim of the person:
+
+   ```yaml
+   STEGO_PROVISIONING_OPERATORS: '[{"subject": "dora"}, {"subject": "sam"}]'
+   ```
+
+3. Run the migration job. Argo CD runs it at each sync. With plain
+   `kubectl`, delete the finished Job and apply the base again.
+
+What to know:
+
+- **The list is exact.** The job adds each person of the list and removes
+  each other holder of the relation. The first run also removes the grants
+  that somebody wrote with `zed`, so name them all.
+- **No value changes nothing.** With no setting, the job reads and writes no
+  such grant. To remove the last operator, use `zed`: a list of operators has
+  at least one person.
+- **The issuer.** A person gets the issuer of the service, from the
+  declaration or `STEGO_AUTHN_ISSUER`. An entry can also name one:
+  `{"subject": "dora", "issuer": "https://idp.example"}`. With no issuer from
+  any of the three, the job stops and names the setting.
+- **A move of the sign-in provider** needs no change of the list when you
+  state the first issuer (see
+  [Move the sign-in provider to a new address](#move-the-sign-in-provider-to-a-new-address)).
+  An entry with no issuer, with the new one, with the first one or with the
+  former one is then the same person, who keeps the grant. Name each person
+  once: the job refuses the same person twice.
+- **A file.** `STEGO_PROVISIONING_OPERATORS_FILE` names a file that holds the
+  list, for a list that a mounted ConfigMap gives. Mount it with the mode
+  0440.
+- **A wrong list stops the job** before it changes the database or SpiceDB,
+  and the release does not start. The failure record names the setting, and no
+  person.
+- **Who can set the list can manage each tenant.** Review a change of it as a
+  change of the code. The job writes one line
+  `migrate.provisioning.grants_set` for each relation, with the counts and no
+  person: the history of the deployment is the record of who was named.
+- **To remove a relation from the schema**, first remove its grants: set the
+  openers to `none` and run the job, or delete the operators with `zed`.
+  SpiceDB refuses a schema that drops a relation which somebody holds.
+- A new or a removed grant can take up to 5 seconds to work (see
+  [Write a grant in SpiceDB yourself](#write-a-grant-in-spicedb-yourself)).
+
+A service needs no operator to start, or to let people open their own tenants.
+
+## Let people open their own tenant, or stop it
+
+A service that declares `self_service` in its tenant provisioning lets a
+signed-in person open the tenant that their token names. You decide who. Name
+the relation with `opener: opener` in the provisioning, then set
+`STEGO_PROVISIONING_OPENERS` as the list of the operators above. It takes a
+list of persons, or one of two words:
+
+| Value | Who may open a tenant |
+|---|---|
+| `everyone` | Each person that the identity provider signs in for the service. The relation must admit the wildcard: `relation opener: user \| user:*`. |
+| `none` | Nobody. The tenants that are open stay open. |
+| no value | The grants stay as they are. |
+
+To stop new tenants at once, delete the tuple. Then set the value `none`, or
+the next run of the migration job writes the tuple again:
+
+```bash
+zed relationship delete service:<service name> opener "user:*"
+```
+
+The WARN line `command.provisioning.open_busy` tells that the service has as
+many new tenants in the last hour as `per_hour` allows: look for an abuse of
+sign-up, or raise `per_hour` in the declaration and release. See
+[Let people open their own tenant](sign-up.md).
 
 ## Write a grant in SpiceDB yourself
 

@@ -12,6 +12,8 @@ import (
 const (
 	ProvisionPath = "/stego/tenants"
 	RetirePath    = ProvisionPath + "/{tenantId}/retire"
+	// OpenPath is the path of the opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+	OpenPath = "/stego/my-tenants"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -23,7 +25,25 @@ const (
 	// resource type that decides it, which the schema may declare (ST-SUP-RC27-OC16).
 	ListOperation  = "list-tenants"
 	ListPermission = "list_tenants"
+	// OpenOperation is the opening of a tenant by the person whose own token names it, which the declaration gives
+	// with self-service (ST-SUP-RC27-OC19).
+	OpenOperation = "open-tenant"
 )
+
+// OpenRoute gives the route of the opening of a tenant of a service whose base path is basePath: POST <base
+// path>/stego/my-tenants (ST-SUP-RC27-OC19).
+func OpenRoute(basePath string) string {
+	return "POST " + strings.TrimSuffix(basePath, "/") + OpenPath
+}
+
+// SelfService gives the declared self-service of the provisioning p, or nil when p is nil or declares none, so that
+// only the operator makes tenants. Checking holds it to ST-DECL-INV113 first.
+func SelfService(p *types.TenantProvisioning) *types.SelfService {
+	if p == nil {
+		return nil
+	}
+	return p.SelfService
+}
 
 // ListRoute gives the route of the tenant list of a service whose base path is basePath: GET <base
 // path>/stego/tenants (ST-SUP-RC27-OC16).
@@ -71,6 +91,16 @@ func CheckOwnRoute(route string) error {
 		return fmt.Errorf("the route %q is under %s/, which the generated service keeps for its own routes, such as the tenant provisioning; give it another path", route, ownPrefix)
 	}
 	return nil
+}
+
+// GrantRelations gives the declared relations of the operators and of the people who may open a tenant, whose lists the
+// migration job takes from the deployment (ST-SUP-RP14-LC15), or "" for each that the provisioning p does not name.
+// Checking holds them to the schema first (ST-DECL-EN27).
+func GrantRelations(p *types.TenantProvisioning) (operator, opener string) {
+	if p == nil {
+		return "", ""
+	}
+	return p.Operator, p.Opener
 }
 
 // AdminRelation gives the relation that the generated Provision gives each first administrator of a new tenant: the

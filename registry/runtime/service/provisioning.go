@@ -36,11 +36,22 @@ type Provisioning struct {
 	// path>/stego/tenants, the tenant list of the operator; with no List, the service serves no tenant list
 	// (ST-SUP-RC27-OC16).
 	List, ListRoute string
+	// Open is the permission of the self-service of ResourceType, OpenRoute POST <base path>/stego/my-tenants, through
+	// which a signed-in person opens the tenant that their own token names, and OpenPerHour the most new tenants of the
+	// service in one hour. With no Open, the service serves no such route (ST-SUP-RC27-OC19).
+	Open, OpenRoute string
+	OpenPerHour     int
+	// OperatorRelation and OpenerRelation are the declared relations of ResourceType that the migration job gives the
+	// operators, and the people who may open a tenant, that the deployment names, or "" (ST-SUP-RP14-LC15).
+	// OpenersMayBeEveryone is true when the schema admits the wildcard of the persons on OpenerRelation.
+	OperatorRelation, OpenerRelation string
+	OpenersMayBeEveryone             bool
 }
 
 // The path of the provisioning routes after the base path.
 const (
 	TenantsPath     = "/stego/tenants"
+	MyTenantsPath   = "/stego/my-tenants"
 	RetireTailPath  = "/{" + command.TenantPathValue + "}/retire"
 	tenantRoutesTag = "POST "
 )
@@ -62,6 +73,23 @@ func (p *Provisioning) check() error {
 	if p.List != "" && p.ListRoute == "" {
 		return errors.New("service: the tenant list needs its route")
 	}
+	if p.OperatorRelation != "" && p.OperatorRelation == p.OpenerRelation {
+		// The exact list of the one would take the grants of the other away, and an opener would be an operator.
+		return fmt.Errorf("service: the operators and the openers of the tenant provisioning have the same relation %s; each needs its own", p.OperatorRelation)
+	}
+	if p.Open == "" {
+		if p.OpenRoute != "" {
+			return errors.New("service: the opening of a tenant needs the permission of the self-service")
+		}
+		return nil
+	}
+	// A grant to open a tenant is a grant for nothing else (ST-DECL-INV113).
+	if p.Open == p.Provision || p.Open == p.Retire || p.Open == command.ListTenantsPermission {
+		return fmt.Errorf("service: the permission %s of the self-service is another permission of the tenant provisioning; the opening of a tenant needs one of its own", p.Open)
+	}
+	if want := tenantRoutesTag + strings.TrimSuffix(base, TenantsPath) + MyTenantsPath; p.OpenRoute != want {
+		return fmt.Errorf("service: the route of the opening of a tenant must be POST <base path>%s", MyTenantsPath)
+	}
 	return nil
 }
 
@@ -75,7 +103,10 @@ type tenantProvisioning struct {
 	provision http.Handler
 	retire    http.Handler
 	// list is the tenant list of the operator, or nil when the schema declares no list_tenants (ST-SUP-RC27-OC16).
-	list        http.Handler
+	list http.Handler
+	// open is the opening of a tenant by the person whose token names it, or nil when the declaration gives no
+	// self-service (ST-SUP-RC27-OC19).
+	open        http.Handler
 	problemType string
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
 	// (ST-SUP-RC35-OC13).
@@ -105,6 +136,17 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		tp.patterns[p.ListRoute] = true
 		tp.exempt.Handle(p.ListRoute, tp.marker)
 	}
+	if p.Open != "" {
+		if err := svc.oneTenantForOnePerson(); err != nil {
+			return nil, err
+		}
+		// The person has no tenant yet, and the opening is decided on the service-level resource, so the tenant check
+		// exempts its route as the two others; and it keeps no answer of an absent tenant, so the person is admitted on
+		// each replica at once (ST-SUP-RC27-OC11).
+		tp.patterns[p.OpenRoute] = true
+		tp.exempt.Handle(p.OpenRoute, tp.marker)
+		gate.KeepNoAbsent()
+	}
 	// Provision writes the tuple of each declared worker's relation on the new tenant, and Retire deletes it
 	// (ST-SUP-RC35-OC13).
 	spec := command.TenantSpec{ResourceType: p.ResourceType, Schema: schema, SubjectType: svc.parts.SubjectType,
@@ -130,10 +172,23 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 	spec.Action, spec.Permission, spec.AdminRelation = tenant.ProvisionAction, p.Provision, p.AdminRelation
 	if p.AdminRelation != "" {
 		// An admin of another issuer than the one the verifier trusts could never call (security review of PR #414, L1).
-		spec.TrustedIssuers = []string{svc.issuer}
+		// The known-as issuer names the same persons, and each grant holds it (ST-SUP-RP13-LC25).
+		spec.TrustedIssuers, spec.PersonIssuer = []string{svc.issuer}, svc.person
+		if svc.person != svc.issuer {
+			spec.TrustedIssuers = append(spec.TrustedIssuers, svc.person)
+			// The former issuer names them too, until its end time (ST-SUP-RP13-LC26).
+			spec.Accepts = svc.verifier.Accepts
+		}
 	}
 	if tp.provision, err = command.ServeTenant(rt, spec); err != nil {
 		return nil, err
+	}
+	if p.Open != "" {
+		open := command.OpenSpec{TenantSpec: spec, PerHour: p.OpenPerHour}
+		open.Permission = p.Open
+		if tp.open, err = command.ServeOpenTenant(rt, open); err != nil {
+			return nil, err
+		}
 	}
 	// A Retire takes no admins (ST-SUP-RC27-OC13), and deletes the tuples of the admin relation of the tenant
 	// (security review of PR #414, L4).
@@ -142,6 +197,19 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 		return nil, err
 	}
 	return tp, nil
+}
+
+// oneTenantForOnePerson refuses a service with self-service whose tenant claim is not the subject claim of its verifier:
+// the first person of an organization who calls would then own the tenant of all of it (ST-DECL-INV113).
+func (svc *Service) oneTenantForOnePerson() error {
+	subject := svc.subjectClaim
+	if subject == "" {
+		subject = "sub" // the default of the verifier (ST-SUP-RP13-LC13)
+	}
+	if svc.parts.TenantClaim != subject {
+		return fmt.Errorf("service: a person opens the tenant of their own token only when the tenant claim is the subject claim %s, and the tenant claim is %s", subject, svc.parts.TenantClaim)
+	}
+	return nil
 }
 
 // errNotProvisioned is the refusal of a request whose verified claim names a tenant that is not an active tenant of
@@ -171,7 +239,7 @@ func (tp *tenantProvisioning) admit(ctx context.Context) error {
 	return nil
 }
 
-// exemptRoute marks the two provisioning routes in the ServeMux of exempted. It is a pointer, so the handler that
+// exemptRoute marks the exempt routes in the ServeMux of exempted. It is a pointer, so the handler that
 // the ServeMux gives compares equal to it only for those routes.
 type exemptRoute struct{}
 
@@ -179,9 +247,9 @@ func (*exemptRoute) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNotFound)
 }
 
-// exempted tells whether r is a request of one of the two provisioning routes: a ServeMux with only those two
+// exempted tells whether r is a request of an exempt route, the routes of the provisioning: a ServeMux with only those
 // routes matches it, so a path that a ServeMux would clean or redirect first is not exempt, and the main router of
-// the service, router, matches it to the pattern of Provision or of Retire, the pattern that r.Pattern holds when the
+// the service, router, matches it to the pattern of one of them, the pattern that r.Pattern holds when the
 // router serves it. So a route of another handler that the router holds under <base path>/stego/, which would match
 // first, is not exempt. With no router, no request is exempt.
 func (tp *tenantProvisioning) exempted(router *http.ServeMux, r *http.Request) bool {
@@ -336,6 +404,16 @@ func (svc *Service) TenantList() http.Handler {
 		return nil
 	}
 	return svc.tenants.list
+}
+
+// OpenTenant gives the handler of the opening of a tenant by the person whose token names it, POST <base
+// path>/stego/my-tenants, which the generated code registers at the route of its entry of the operation-to-permission
+// table, or nil for a service with no self-service (ST-SUP-RC27-OC19).
+func (svc *Service) OpenTenant() http.Handler {
+	if svc.tenants == nil || svc.tenants.open == nil {
+		return nil
+	}
+	return svc.tenants.open
 }
 
 // TenantRoutes gives the handlers of Provision and Retire, which the generated code registers at the routes of their

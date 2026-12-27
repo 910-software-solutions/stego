@@ -88,7 +88,7 @@ func goodClaims() map[string]any {
 
 func isZero(id Identity) bool {
 	_, hasTenant := seal.TenantOf(id)
-	return id.issuer == "" && id.subject == "" && id.roles == nil && !hasTenant && id.attributes == nil &&
+	return id.issuer == "" && id.person == "" && id.subject == "" && id.roles == nil && !hasTenant && id.attributes == nil &&
 		id.username == "" && id.email == "" && id.givenName == "" && id.familyName == "" && id.expires.IsZero()
 }
 

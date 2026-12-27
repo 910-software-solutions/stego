@@ -30,6 +30,14 @@ func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 // formIDToken is the form of oidc-auth whose declaration states accept_id_token: true (ST-SUP-RC37-OC02-T04).
 const formIDToken = "oidc-auth-id-token"
 
+// formDeployment is the form of oidc-auth whose declaration states no issuer and no audience, so the deployment gives
+// both (ST-SUP-RC37-OC01-T03).
+const formDeployment = "oidc-auth-deployment"
+
+// formMove is formDeployment with the tenancy claim sub, so a person is their own tenant: the deployment moves the
+// service to a new address of its provider (ST-SUP-RP13-LC25-T06).
+const formMove = "oidc-auth-move"
+
 // shopModule is the module of the generated service, which the fills of the fixture import.
 const shopModule = "example.com/shop"
 
@@ -103,6 +111,15 @@ func newProject(t *testing.T, stego, provider string) *project {
 		auth += "    accept_id_token: true\n"
 		name = "idt-shop"
 	}
+	if provider == formDeployment {
+		auth = "  auth-provider: oidc-auth\n  oidc-auth:\n    algorithms: [RS256, ES256]\n"
+		name = "dep-shop"
+	}
+	claim := "org_id"
+	if provider == formMove {
+		auth = "  auth-provider: oidc-auth\n"
+		name, claim = "move-shop", "sub"
+	}
 	if provider == "rh-sso-auth" {
 		auth = "  auth-provider: rh-sso-auth\n  rh-sso-auth:\n    issuer: https://" + p.address + "/auth/realms/redhat-external\n    audience: orders-api\n"
 		name = "sso-shop"
@@ -110,7 +127,7 @@ func newProject(t *testing.T, stego, provider string) *project {
 	for old, replacement := range map[string]string{
 		"  jwt-auth:\n    issuer: https://issuer.wiring.test/realms/r1\n    audience: wiring-shop\n": auth,
 		"name: wiring-shop\n": "name: " + name + "\n",
-		"  claim: tenant\n":   "  claim: org_id\n",
+		"  claim: tenant\n":   "  claim: " + claim + "\n",
 	} {
 		if !strings.Contains(text, old) {
 			t.Fatalf("the fixture declaration holds no %q", old)
@@ -366,6 +383,10 @@ func TestOIDCService(t *testing.T) {
 			if strings.HasPrefix(name, "internal/auth/") {
 				t.Errorf("oidc-auth emitted the file %s", name)
 			}
+			// The two routes of the public document that names the provider are no key source (ST-SUP-RP14-LC16).
+			for _, route := range []string{"", "/"} {
+				text = strings.Replace(text, `topMux.Handle("GET /.well-known/oauth-protected-resource`+route+`", service.SignIn())`, "", 1)
+			}
 			for _, own := range []string{`"crypto/rsa"`, `"crypto/ecdsa"`, "NewKeySet", "ParseKeys", "jwks", ".well-known", "golang-jwt"} {
 				if strings.Contains(text, own) {
 					t.Errorf("the generated file %s holds %s: a verifier, key set or key source of the service's own", name, own)
@@ -387,6 +408,7 @@ func TestOIDCService(t *testing.T) {
 	binary = oidc.build()
 	oidc.checkRuns(binary, Component, "/realms/shop", endpoint, key,
 		"ST-SUP-RC37-OC01-T01 A provider is found through its discovery document, and a mismatched document is refused",
+		"ST-SUP-RC37-OC01-T04 A setting that differs from a stated issuer or audience refuses the start",
 		"ST-SUP-RC37-OC02-T01 A token for another audience or with another algorithm is refused",
 		"ST-SUP-RC37-OC03-T01 The subject and the tenant come only from the declared claims",
 		"ST-SUP-RC37-OC02-T04 An ID token is refused with 401 when the declaration does not opt in")
@@ -405,4 +427,31 @@ func TestOIDCService(t *testing.T) {
 	binary = idt.build()
 	idt.checkRuns(binary, formIDToken, "/realms/shop", endpoint, key,
 		"ST-SUP-RC37-OC02-T04 An ID token with a nonce passes with 200 when the declaration states accept_id_token, and an ID token of two audiences is refused with 401")
+
+	dep := newProject(t, stego, formDeployment)
+	if output, err := dep.run("apply"); err != nil {
+		t.Fatalf("stego apply of the service with oidc-auth that states no issuer and no audience: %v\n%s", err, output)
+	}
+	t.Run("ST-SUP-RC37-OC01-T03 A declaration that states no issuer and no audience names no provider in the generated code", func(t *testing.T) {
+		wiring := dep.generated()["internal/stegoruntime/runtime.go"]
+		for _, want := range []string{`declaredIssuer    = ""`, `declaredAudience  = ""`, `Discovery: true`} {
+			if !strings.Contains(wiring, want) {
+				t.Errorf("the runtime wiring does not hold %s", want)
+			}
+		}
+	})
+	dep.t = t
+	binary = dep.build()
+	dep.checkRuns(binary, formDeployment, "/realms/shop", endpoint, key,
+		"ST-SUP-RC37-OC01-T03 The service finds the provider that the deployment names, and refuses to start without the setting",
+		"ST-SUP-RP14-LC16-T06 An app with no token finds the provider of the service, and the 401 stays as it is")
+
+	move := newProject(t, stego, formMove)
+	if output, err := move.run("apply"); err != nil {
+		t.Fatalf("stego apply of the service with oidc-auth, no settings of it and the tenancy claim sub: %v\n%s", err, output)
+	}
+	binary = move.build()
+	move.checkRuns(binary, formMove, "/realms/shop", endpoint, key,
+		"ST-SUP-RP13-LC25-T06 A person whose provider moved reads and changes their own rows as before, and a stranger does not",
+		"ST-SUP-RP13-LC26-T08 In the days of a move a person reads their rows with a token of each address, and the running service refuses the former one at its end time")
 }
