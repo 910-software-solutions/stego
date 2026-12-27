@@ -40,6 +40,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -252,9 +253,10 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a conflict after the
-// last attempt is 409 conflict; ErrInUse, a delete of a row that other rows refer to, is 409 reference.in_use
-// (ST-SUP-RP10-LC69); a decision that the provider could
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a change that names
+// no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
+// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; ErrInUse, a delete of a row that other rows
+// refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -293,6 +295,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 	if errors.As(err, &large) {
 		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,
 			Field: large.field, Reason: ReasonTooLarge}
+	}
+	if status, code, ok := rowversion.Status(err); ok && !unavailableNow(err) {
+		// A change that names no version of its row, or another one than the stored row has (ST-SUP-RP35-LC01).
+		return Outcome{Status: status, Code: code, Audit: audit.OutcomeFailed}
 	}
 	var invalid *invalidError
 	if errors.As(err, &invalid) {
@@ -345,6 +351,10 @@ func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
 	if o.Code == ErrorCodeInUse {
 		st.Code = int32(codes.FailedPrecondition)
+	}
+	if o.Code == rowversion.CodeChanged {
+		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
+		st.Code = int32(codes.Aborted)
 	}
 	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
@@ -789,7 +799,8 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 // RPCCode is the gRPC status code of an HTTP status of a command answer.
 func RPCCode(httpStatus int) codes.Code {
 	switch httpStatus {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge,
+		http.StatusPreconditionRequired:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -871,15 +882,16 @@ func SetPath(field *string, value string) error {
 
 // The fixed titles of the problem responses.
 var titles = map[int]string{
-	http.StatusBadRequest:          "the request is not valid",
-	http.StatusUnauthorized:        "the request is not authenticated",
-	http.StatusForbidden:           "the request is not allowed",
-	http.StatusNotFound:            "the resource is not found",
-	http.StatusMethodNotAllowed:    "the method is not allowed",
-	http.StatusConflict:            "the request conflicts with the state of the resource",
-	http.StatusPreconditionFailed:  "a precondition of the request does not hold",
-	http.StatusUnprocessableEntity: "the request cannot be carried out",
-	http.StatusInternalServerError: "the command failed",
+	http.StatusBadRequest:           "the request is not valid",
+	http.StatusUnauthorized:         "the request is not authenticated",
+	http.StatusForbidden:            "the request is not allowed",
+	http.StatusNotFound:             "the resource is not found",
+	http.StatusMethodNotAllowed:     "the method is not allowed",
+	http.StatusConflict:             "the request conflicts with the state of the resource",
+	http.StatusPreconditionFailed:   "a precondition of the request does not hold",
+	http.StatusPreconditionRequired: "the request names no version of the resource",
+	http.StatusUnprocessableEntity:  "the request cannot be carried out",
+	http.StatusInternalServerError:  "the command failed",
 }
 
 // writeProblem writes a problem response (RFC 9457) with a fixed title, the status, the problem type, and the fixed
