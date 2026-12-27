@@ -217,7 +217,7 @@ func TestLoginCookie(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC24-T04 A login that a release before started ends once, and that release refuses a new one", func(t *testing.T) {
 		f := setup(t)
 		second := f.start(t)
-		// The start of browser-backend 4.24.0: one row, and a cookie with only its ID.
+		// The start of browser-backend 4.25.0: one row, and a cookie with only its ID.
 		c, target := startLogin(t, f)
 		_, value, err := f.backend.store.pendingLogin(context.Background(), c.Value)
 		if err != nil {
@@ -240,7 +240,7 @@ func TestLoginCookie(t *testing.T) {
 		refused(t, f, f.backend, "a wrong state", u.RequestURI(), old)
 		require(t, comeBack(second, target, old).Code == 303, "a login of the release before failed")
 		refused(t, f, f.backend, "a replay of a login of the release before", target, old)
-		// 4.24.0 reads the cookie of a login with cookieID, which gives no ID for a sealed one, so it answers 400.
+		// 4.25.0 reads the cookie of a login with cookieID, which gives no ID for a sealed one, so it answers 400.
 		r := httptest.NewRequest("GET", origin+target, nil)
 		r.AddCookie(c)
 		require(t, cookieID(r, LoginCookie) == "", "the release before reads a sealed login as an ID")
