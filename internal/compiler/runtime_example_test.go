@@ -51,7 +51,7 @@ func TestRuntimeExample(t *testing.T) {
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
 	endpoint, key := startWiringSpiceDB(t)
-	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire)$", "./out/examplecheck")
+	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire|TestRepeatedUpsert)$", "./out/examplecheck")
 	cmd.Dir = p.dir
 	cmd.Env = localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_EXAMPLE_BINARY="+binary)
 	// The inner run and each process it starts are in a process group of their own, which the cleanup stops.
@@ -99,6 +99,14 @@ func TestRuntimeExample(t *testing.T) {
 			t.Fatalf("the provisioning check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
+	for _, check := range repeatedUpsertChecks {
+		t.Run(check, func(t *testing.T) {
+			name := strings.ReplaceAll(check, " ", "_")
+			if runErr != nil || !strings.Contains(string(output), "--- PASS: TestRepeatedUpsert/"+name+" ") {
+				t.Fatalf("the repeated upsert check of the example did not run and pass (go test: %v):\n%s", runErr, output)
+			}
+		})
+	}
 }
 
 // nilTelemetryCheck is the check of TestExample that the generated NewService refuses a nil telemetry runtime with an
@@ -112,6 +120,15 @@ const oneInstanceCheck = "ST-SUP-RP03-LC16-T11 Each line of the HTTP layer and o
 // provisionRetireCheck is the check of TestProvisionRetire in the module of the example, with the ID of the test
 // record it proves.
 const provisionRetireCheck = "ST-SUP-RC35-OC13-T13 The generated user-management example provisions a tenant, creates and reads an organization, retires the tenant, and stays ready"
+
+// repeatedUpsertChecks are the checks of TestRepeatedUpsert in the module of the example, each with the ID of the
+// test record it proves.
+var repeatedUpsertChecks = []string{
+	"ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write and updates the row",
+	"ST-SUP-RC20-OC13-T08 An upsert of a key that a hidden row of another caller holds answers 409 at once and changes nothing",
+	"ST-SUP-RC20-OC13-T09 A repeated upsert over a waiter limit answers 503 revocation_pending and changes nothing",
+	"ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and updates",
+}
 
 // innerMargin is the part of the outer test's time that the inner go test leaves for the checks of its output and
 // for the cleanups.

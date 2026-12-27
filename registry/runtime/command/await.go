@@ -148,6 +148,32 @@ func (rt *Runtime) awaitOwnWritesOn(w http.ResponseWriter, r *http.Request, wait
 	return err
 }
 
+// AwaitOwnWritesAfterConflict is the wait of a generated upsert whose insert met a unique key (ST-SUP-RP10-LC61):
+// err is the error of Run of the command that looked for the row of the key, found none and tried to insert it. A row
+// that the caller wrote a moment ago is hidden from that lookup until the relay wrote its relationships, but it holds
+// the key already. For a unique violation, the call waits for the pending revocations of the own writes of principal
+// p in tenant t, as awaitOwnWrites does for a command that declares waits_for_own_writes, and gives again true: the
+// caller runs the command once more, and that run decides on its own at the provider. Again is true also when no
+// write was pending, because the relay can have written the relationships between the lookup and the insert. For
+// each other error, and for nil, it waits for nothing, reads nothing and gives false.
+//
+// The wait gives the command nothing but time: neither the caller nor the command learns which row holds the key, or
+// who wrote it. A write that is still pending at the end of the wait is no error. A wait over a waiter limit with a
+// write still pending gives ErrRevocationPending as waitErr and sets on w Retry-After: 1 and Authz-Revocation:
+// pending, as AwaitRevocationOn does, so the handler answers 503 with the code ErrorCodeRevocationPending.
+func (rt *Runtime) AwaitOwnWritesAfterConflict(w http.ResponseWriter, r *http.Request, t tenant.Tenant, p authz.Principal, err error) (again bool, waitErr error) {
+	if !uniqueConflict(err) {
+		return false, nil
+	}
+	if waitErr = rt.awaitOwnWritesOn(w, r, true, t, p); waitErr != nil {
+		if errors.Is(waitErr, ErrRevocationPending) {
+			w.Header().Set("Retry-After", authz.RevocationPendingRetryAfter)
+		}
+		return false, waitErr
+	}
+	return true, nil
+}
+
 // ErrRevocationPending is the error of AwaitRevocation, AwaitRevocationOn and AwaitRevocationRPC for a call over a
 // waiter limit whose revocation was still pending at its one read: the command did not run, and the handler answers
 // 503 with the code ErrorCodeRevocationPending and Retry-After: 1, or Unavailable over gRPC (decision ST-SUP-Q238

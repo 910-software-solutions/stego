@@ -416,7 +416,7 @@ func answerWaitFailure(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, query.ErrRevocationPending) {
 		// Over a waiter limit, the revocation is still pending; the runtime set Retry-After: 1 and Authz-Revocation
 		// (decision ST-SUP-Q238 (b)). The read or the write did not run: a 404 here would look final.
-		problem := errorForStatus(http.StatusServiceUnavailable, "the revocation that Authz-Revocation-After names is still pending; try again after Retry-After")
+		problem := errorForStatus(http.StatusServiceUnavailable, "a revocation that the request waits for is still pending; try again after Retry-After")
 		problem.Code = query.ErrorCodeRevocationPending
 		handleError(w, r, problem)
 		return
