@@ -326,7 +326,7 @@ func (u *upload[T]) decide(ctx context.Context, r *http.Request, req Request) (t
 
 // owner is the place of the file of the request.
 func (u *upload[T]) owner(req Request) files.Owner {
-	return files.Owner{Entity: u.spec.Entity.spec.Name, Row: req.Resource, Field: u.field.Name, Version: 1}
+	return files.Owner{EntityID: u.field.EntityID, Row: req.Resource, FieldID: u.field.ID, Version: 1}
 }
 
 // compare reads the bytes for a row that has its file already: the same ones are no change, so a client that lost the

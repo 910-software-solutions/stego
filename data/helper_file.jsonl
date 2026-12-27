@@ -68,6 +68,7 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
 {"record_id":"ST-GEN-QRY04-H","file":"internal/compiler/old_copies.go"}
+{"record_id":"ST-GL04","file":"internal/openapicontract/file.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
@@ -83,10 +84,15 @@
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_drop.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_relax.go"}
 {"record_id":"ST-SUP-RC01-G22","file":"internal/generator/postgresadapter/schema_seal.go"}
+{"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/files.go.tmpl"}
+{"record_id":"ST-SUP-RC02-G03","file":"internal/generator/browserbackend/testdata/files/files_test.go"}
 {"record_id":"ST-SUP-RC02-G09","file":"internal/generator/browserdom/declarations.d.ts"}
 {"record_id":"ST-SUP-RC03-G01","file":"internal/generator/browsertelemetry/declarations.d.ts"}
 {"record_id":"ST-SUP-RC03-G01","file":"internal/generator/browsertelemetry/testdata/usage.mts"}
 {"record_id":"ST-SUP-RC03-G02","file":"internal/generator/browsertelemetry/testdata/runtime.test.mjs"}
+{"record_id":"ST-SUP-RC06-G01","file":"internal/generator/gosdk/files.go"}
+{"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/files.go.tmpl"}
+{"record_id":"ST-SUP-RC06-G02","file":"internal/generator/gosdk/testdata/files_test.go"}
 {"record_id":"ST-SUP-RC07-G01","file":"internal/generator/grpcapplication/testdata/sample.go"}
 {"record_id":"ST-SUP-RC08-G02","file":"internal/generator/grpcapplication/testdata/process_factory.go"}
 {"record_id":"ST-SUP-RC10-G01","file":"internal/generator/httpapplication/testdata/sample.go"}

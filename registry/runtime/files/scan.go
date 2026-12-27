@@ -70,7 +70,7 @@ func ListChecking(ctx context.Context, tx Tx, tenant string, after *Waiting, lim
 	if after != nil {
 		from, id = after.position, after.ID
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id::text, entity, row_id, field, version, bytes, touched_at, extract(epoch FROM pg_catalog.clock_timestamp() - touched_at)::double precision
+	rows, err := tx.QueryContext(ctx, `SELECT id::text, entity_id, row_id, field_id, version, bytes, touched_at, extract(epoch FROM pg_catalog.clock_timestamp() - touched_at)::double precision
 FROM stego_files.files WHERE tenant_id = $1 AND state = 'checking' AND (touched_at, id) > ($2, $3::uuid) ORDER BY touched_at, id LIMIT $4`, tenant, from, id, limit)
 	if err != nil {
 		return nil, err
@@ -80,7 +80,7 @@ FROM stego_files.files WHERE tenant_id = $1 AND state = 'checking' AND (touched_
 	for rows.Next() {
 		var w Waiting
 		var seconds float64
-		if err := rows.Scan(&w.ID, &w.Owner.Entity, &w.Owner.Row, &w.Owner.Field, &w.Owner.Version, &w.Bytes, &w.position, &seconds); err != nil {
+		if err := rows.Scan(&w.ID, &w.Owner.EntityID, &w.Owner.Row, &w.Owner.FieldID, &w.Owner.Version, &w.Bytes, &w.position, &seconds); err != nil {
 			return nil, err
 		}
 		w.Waited = time.Duration(seconds * float64(time.Second))
@@ -148,15 +148,15 @@ func Settle(ctx context.Context, tx Tx, tenant string, f File) (bool, error) {
 	return n == 1, err
 }
 
-// EmptyRefused removes the bytes of at most CleanBatch refused files of the field that the scan refused longer than keep ago,
+// EmptyRefused removes the bytes of at most CleanBatch refused files of the field, which the IDs of the declaration name, that the scan refused longer than keep ago,
 // gives their space back, and keeps their records. The caller queues the removal of the objects that it gives in the
 // same transaction.
-func EmptyRefused(ctx context.Context, tx Tx, tenant, entity, field string, keep time.Duration) (n int64, left []Object, err error) {
+func EmptyRefused(ctx context.Context, tx Tx, tenant, entityID, fieldID string, keep time.Duration) (n int64, left []Object, err error) {
 	var freed int64
 	var outside []byte
 	err = tx.QueryRowContext(ctx, `WITH old AS (
 	SELECT id, bytes, store, object, next_store, next_object FROM stego_files.files
-	WHERE tenant_id = $1 AND entity = $2 AND field = $3 AND state = 'refused' AND NOT emptied AND touched_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => $4::double precision)
+	WHERE tenant_id = $1 AND entity_id = $2 AND field_id = $3 AND state = 'refused' AND NOT emptied AND touched_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => $4::double precision)
 	ORDER BY touched_at LIMIT $5 FOR UPDATE SKIP LOCKED
 ), gone AS (
 	UPDATE stego_files.files AS f SET emptied = true, store = 'database', object = NULL, next_store = NULL, next_object = NULL FROM old WHERE f.tenant_id = $1 AND f.id = old.id RETURNING f.id
@@ -166,7 +166,7 @@ func EmptyRefused(ctx context.Context, tx Tx, tenant, entity, field string, keep
 SELECT (SELECT pg_catalog.count(*) FROM gone), (SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM old),
 	(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', o.object)) FROM (
 		SELECT store, object FROM old WHERE store <> 'database' UNION SELECT next_store, next_object FROM old WHERE next_store <> 'database') AS o)`,
-		tenant, entity, field, keep.Seconds(), CleanBatch).Scan(&n, &freed, &outside)
+		tenant, entityID, fieldID, keep.Seconds(), CleanBatch).Scan(&n, &freed, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &left)
 	}

@@ -123,7 +123,9 @@ func (e *env) count(t *testing.T, query string, args ...any) (n int64) {
 	return n
 }
 
-func owner(row string) Owner { return Owner{Entity: "Photo", Row: row, Field: "content", Version: 1} }
+func owner(row string) Owner {
+	return Owner{EntityID: "Photo", Row: row, FieldID: "content", Version: 1}
+}
 
 func bytesOf(n int) []byte {
 	out := make([]byte, n)
@@ -284,7 +286,7 @@ func TestStore(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id = $1 AND state = 'staged' AND entity = 'Photo' AND row_id = 'r' AND field = 'content' AND version = 1 AND store = 'database'`, u.ID()); n != 1 {
+		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id = $1 AND state = 'staged' AND entity_id = 'Photo' AND row_id = 'r' AND field_id = 'content' AND version = 1 AND store = 'database'`, u.ID()); n != 1 {
 			t.Fatalf("%d records before the first byte, want 1", n)
 		}
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Append(ctx, tx, bytesOf(10)) }); !errors.Is(err, ErrIncomplete) {

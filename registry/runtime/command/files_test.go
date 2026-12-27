@@ -63,8 +63,8 @@ func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
 		})
 	s.Fields = audit.Fields{"content": audit.PII}
 	s.Files = []FileField[picture]{
-		{Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Get: func(v picture) files.File { return v.Content }, Set: func(v *picture, f files.File) { v.Content = f }},
-		{Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
+		{EntityID: "Picture", ID: "content", Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Get: func(v picture) files.File { return v.Content }, Set: func(v *picture, f files.File) { v.Content = f }},
+		{EntityID: "Picture", ID: "extra", Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
 	}
 	s.Parent = []Reference[picture]{{Entity: "Order", ResourceType: "order", ID: func(v picture) string { return v.OrderID }, Permission: "add", Relation: "order", Field: "order_id"}}
 	s.Relations = []string{"order", "viewer"}
@@ -146,7 +146,7 @@ func TestFilesOfARow(t *testing.T) {
 			t.Fatalf("the store holds %v", got)
 		}
 		if n := f.count(`SELECT count(*) FROM stego_files.files r JOIN pictures p ON p.content->>'id' = r.id::text
-			WHERE r.entity = 'Picture' AND r.row_id = 'p1' AND r.field = 'content' AND r.version = 1 AND r.state = 'ready' AND p.content->>'state' = 'ready'`); n != 1 {
+			WHERE r.entity_id = 'Picture' AND r.row_id = 'p1' AND r.field_id = 'content' AND r.version = 1 AND r.state = 'ready' AND p.content->>'state' = 'ready'`); n != 1 {
 			t.Errorf("%d records name the row, want 1", n)
 		}
 		if n := f.count(`SELECT count(*) FROM audit_event WHERE resource_id = 'p1' AND action = 'edit-pictures'`); n != 1 {

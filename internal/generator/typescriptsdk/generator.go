@@ -87,7 +87,19 @@ type operation struct {
 	Body       schema            `json:"body,omitempty"`
 	Required   bool              `json:"required"`
 	Responses  map[string]schema `json:"responses"`
+	// Upload is the file that the body of the operation is, and Download the one of its answer, or nil. Files tells that
+	// a command takes files beside its JSON body (ST-SUP-RC24-OC18).
+	Upload   *openapicontract.File `json:"upload,omitempty"`
+	Download *openapicontract.File `json:"download,omitempty"`
+	Files    bool                  `json:"files,omitempty"`
 }
+
+// fileInputs are the names that the input of an operation with a file has beside its parameters.
+var fileInputs = map[string]bool{"file": true, "mediaType": true, "files": true}
+
+// fileCodes are the problem codes of a refused file, which a client with a file operation lists by itself.
+var fileCodes = []string{"file.busy", "file.digest", "file.exists", "file.incomplete", "file.length_required", "file.parts", "file.space", "file.too_large", "file.type"}
+
 type compiled struct {
 	ErrorCodes []string             `json:"errorCodes"`
 	Models     map[string]schema    `json:"models"`
@@ -178,6 +190,7 @@ func compile(ctx gen.Context) (compiled, error) {
 			c.Models[name] = s
 		}
 	}
+	hasFiles := false
 	for route, item := range doc.Paths.Map() {
 		if !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") || strings.ContainsAny(route, "\\?#\r\n\x00") || path.Clean(route) != route {
 			return c, fmt.Errorf("SDK paths must be canonical relative paths")
@@ -198,6 +211,11 @@ func compile(ctx gen.Context) (compiled, error) {
 					return c, fmt.Errorf("SDK parameters require schemas")
 				}
 				header := ""
+				if p.In == "header" && !p.Required && http.CanonicalHeaderKey(p.Name) == "Repr-Digest" {
+					// The browser backend does not pass the hash of an upload on, and the length of the body and TLS keep
+					// the bytes whole.
+					continue
+				}
 				if p.In == "header" {
 					var forwarded bool
 					header = http.CanonicalHeaderKey(p.Name)
@@ -250,14 +268,23 @@ func compile(ctx gen.Context) (compiled, error) {
 			}
 			if op.RequestBody != nil {
 				b := op.RequestBody.Value
-				if b == nil || b.Content["application/json"] == nil || b.Content["application/json"].Schema == nil {
+				if b != nil && b.Content["application/json"] == nil {
+					if o.Upload, err = openapicontract.FileOf(b.Content); err != nil {
+						return c, err
+					}
+				}
+				if o.Upload != nil {
+					o.Required = true
+				} else if b == nil || b.Content["application/json"] == nil || b.Content["application/json"].Schema == nil {
 					return c, fmt.Errorf("SDK body requires a JSON schema")
+				} else {
+					o.Body, err = raw(b.Content["application/json"].Schema)
+					if err != nil {
+						return c, err
+					}
+					o.Required = b.Required
+					o.Files = b.Content["multipart/form-data"] != nil
 				}
-				o.Body, err = raw(b.Content["application/json"].Schema)
-				if err != nil {
-					return c, err
-				}
-				o.Required = b.Required
 			}
 			for code, ref := range op.Responses.Map() {
 				n, err := strconv.Atoi(code)
@@ -269,6 +296,20 @@ func compile(ctx gen.Context) (compiled, error) {
 					return c, fmt.Errorf("unresolved SDK response")
 				}
 				var s schema
+				if method == "GET" {
+					download, err := openapicontract.FileOf(r.Content)
+					if err != nil {
+						return c, err
+					}
+					if download != nil {
+						if o.Download != nil || len(o.Responses) > 0 {
+							return c, fmt.Errorf("an SDK download has one success status code")
+						}
+						o.Download = download
+						o.Responses[code] = nil
+						continue
+					}
+				}
 				if len(r.Content) > 0 {
 					media := r.Content["application/json"]
 					if media == nil || media.Schema == nil {
@@ -287,8 +328,22 @@ func compile(ctx gen.Context) (compiled, error) {
 			if len(o.Responses) == 0 {
 				return c, fmt.Errorf("SDK operations require explicit success status codes")
 			}
+			if o.Download != nil && len(o.Responses) > 1 {
+				return c, fmt.Errorf("an SDK download has one success status code")
+			}
 			c.Operations[op.OperationID] = o
+			if o.Upload != nil || o.Download != nil || o.Files {
+				hasFiles = true
+			}
 		}
+	}
+	if hasFiles {
+		for _, code := range fileCodes {
+			if !slices.Contains(c.ErrorCodes, code) {
+				c.ErrorCodes = append(c.ErrorCodes, code)
+			}
+		}
+		sort.Strings(c.ErrorCodes)
 	}
 	for _, s := range c.Models {
 		if err := checkSchema(s, c.Models, 0); err != nil {
@@ -594,9 +649,24 @@ func declare(c compiled) (string, error) {
 			}
 			fields = append(fields, "body"+optional+": "+ts(o.Body, "request", c.Models))
 		}
+		if o.Upload != nil {
+			required = true
+			types := "string"
+			if o.Upload.Types[0] != "*/*" {
+				names := make([]string, len(o.Upload.Types))
+				for i, name := range o.Upload.Types {
+					names[i] = quoted(name)
+				}
+				types = strings.Join(names, " | ")
+			}
+			fields = append(fields, "file: Blob", "mediaType?: "+types)
+		}
+		if o.Files {
+			fields = append(fields, "files?: { [part: string]: Blob }")
+		}
 		seen := map[string]bool{}
 		for _, p := range o.Parameters {
-			if seen[p.Name] || p.Name == "body" {
+			if seen[p.Name] || p.Name == "body" || (o.Upload != nil || o.Files) && fileInputs[p.Name] {
 				return "", fmt.Errorf("SDK parameter names conflict")
 			}
 			seen[p.Name] = true
@@ -609,8 +679,16 @@ func declare(c compiled) (string, error) {
 		for _, code := range keys(o.Responses) {
 			responses = append(responses, "("+ts(o.Responses[code], "response", c.Models)+")")
 		}
-		fmt.Fprintf(&out, "%s(input%s: { %s }, options?: RequestOptions): Promise<Result<%s>>;\n", quoted(name), optional, strings.Join(fields, "; "), strings.Join(responses, " | "))
+		result := "Result<" + strings.Join(responses, " | ") + ">"
+		if o.Download != nil {
+			result = "Download"
+		}
+		fmt.Fprintf(&out, "%s(input%s: { %s }, options?: RequestOptions): Promise<%s>;\n", quoted(name), optional, strings.Join(fields, "; "), result)
 	}
-	out.WriteString("}\nexport function createBrowserClient(): Client;\n")
+	out.WriteString("}\n")
+	if slices.ContainsFunc(keys(c.Operations), func(name string) bool { return c.Operations[name].Download != nil }) {
+		out.WriteString("export interface Download extends Result<Blob> { readonly fileName: string | null }\n")
+	}
+	out.WriteString("export function createBrowserClient(): Client;\n")
 	return out.String(), nil
 }

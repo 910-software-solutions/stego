@@ -136,7 +136,7 @@ func TestContinuedUpload(t *testing.T) {
 		if _, err := again(t, e, "r", "no-id"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("an ID that is no ID gave %v", err)
 		}
-		for name, at := range map[string]Owner{"b": owner("r"), "a": {Entity: "Photo", Row: "r", Field: "extra", Version: 1}} {
+		for name, at := range map[string]Owner{"b": owner("r"), "a": {EntityID: "Photo", Row: "r", FieldID: "extra", Version: 1}} {
 			if err := e.in(t, name, func(ctx context.Context, tx Tx) error {
 				_, err := e.store.Continue(ctx, tx, name, at, old.ID())
 				return err

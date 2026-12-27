@@ -684,6 +684,42 @@ func TestEventFields(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RP10-LC55-T04 The change event of a delete holds null for a pii field whose column has another name", func(t *testing.T) {
+		s := txnSpec()
+		s.Fields = audit.Fields{"note_string": audit.PII}
+		s.State = func(v txn) map[string]any {
+			return map[string]any{"id": v.ID, "kind": v.Kind, "note_string": StateOf(v.Note)}
+		}
+		s.EventPII = []string{"note"}
+		retyped, err := NewEntity(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := e.runtime(func(c *Config) { c.Entities, c.Ring = []Declared{retyped}, vaultRing(t, "1 "+throwawayKey(t)) })
+		cmd := e.command("record-retyped", func(s *CommandSpec[testProbe]) { s.ChangeEvents = changeEventsOf("Txn") }, retyped)
+		note := "rent of Ben"
+		if _, err := e.runOn(rt, cmd, e.request("ev-4", u7(t), "k-ev4", `{}`), fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+			r := repo(t, h, retyped)
+			x, err := r.Create(ctx, txn{ID: "x4", WalletID: "w1", Kind: "deposit", Amount: 40, Note: &note, At: at})
+			if err != nil {
+				return err
+			}
+			return r.Delete(ctx, x)
+		})); err != nil {
+			t.Fatal(err)
+		}
+		staged := e.staged("ev-4")
+		if len(staged) != 2 {
+			t.Fatalf("staged %s, want two change events", kinds(staged))
+		}
+		if !strings.Contains(staged[0].payload, `"note":"rent of Ben"`) || !strings.Contains(staged[1].payload, `"note":null`) || !strings.Contains(staged[1].payload, `"kind":"deposit"`) {
+			t.Errorf("the events hold %s and %s", staged[0].payload, staged[1].payload)
+		}
+		s.EventData, s.EventVersion = nil, 0
+		if _, err := NewEntity(s); err == nil || !strings.Contains(err.Error(), "EventData") {
+			t.Errorf("pii event fields with no EventData gave %v, want a refusal", err)
+		}
+	})
 	t.Run("ST-SUP-RP10-LC55-T01 EventData with no EventVersion, and an EventVersion with no EventData, are refused", func(t *testing.T) {
 		s := txnSpec()
 		s.EventVersion = 0

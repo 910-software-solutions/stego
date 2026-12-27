@@ -60,6 +60,12 @@ func newTransfers(all, each int, memory int64) (*Transfers, error) {
 	return &Transfers{all: all, each: each, by: map[string]int{}}, nil
 }
 
+// NewPlaces gives all places, at most each of them for one caller, to a process that passes files on and holds no more
+// than a buffer of one, such as the browser backend, so it does not check its memory.
+func NewPlaces(all, each int) *Transfers {
+	return &Transfers{all: max(all, 1), each: min(max(each, 1), max(all, 1)), by: map[string]int{}}
+}
+
 // memoryLimit gives the soft memory limit of the process, such as of GOMEMLIMIT, or math.MaxInt64 for none.
 func memoryLimit() int64 {
 	sample := []metrics.Sample{{Name: "/gc/gomemlimit:bytes"}}

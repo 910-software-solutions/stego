@@ -214,13 +214,13 @@ func dropExpandSQL(ctx gen.Context, position int, before, after []tableModel, ch
 // after a pod of the release before stored it. A file that has bytes in another store than the database stays, and
 // refuses the step.
 func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) string {
-	name, where := change.Entity, "f.tenant_id = t AND f.entity = "+sqlString(change.Entity)
+	name, where := change.Entity, "f.tenant_id = t AND f.entity_id = "+sqlString(change.Entity)
 	if change.Field != "" {
 		if dropped, reason := gen.DropDefinition(change.Definition); reason != "" || !dropped.Field.IsFile() {
 			return ""
 		}
 		name += "." + change.Field
-		where += " AND f.field = " + sqlString(change.Field)
+		where += " AND f.field_id = " + sqlString(change.Field)
 	} else if !slices.ContainsFunc(ctx.DroppedEntities, func(e types.Entity) bool {
 		return e.Name == change.Entity && slices.ContainsFunc(e.Fields, types.Field.IsFile)
 	}) {

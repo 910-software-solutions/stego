@@ -70,10 +70,10 @@ type FileChecks struct {
 	cfg       FileChecksConfig
 	principal authz.Principal
 	scanners  map[string]files.Scanner
-	fields    map[[2]string]CheckedField
-	entities  map[string]settler
-	events    map[string]ChangeEvents
-	now       func() time.Time
+	// fields are the fields with a scan by the IDs of their entity and of themselves, which the records of the files hold.
+	fields map[[2]string]checked
+	events map[string]ChangeEvents
+	now    func() time.Time
 
 	mu      sync.Mutex
 	retry   map[string]retryAt
@@ -87,10 +87,17 @@ type retryAt struct {
 	delay time.Duration
 }
 
+// checked is a CheckedField with its entity.
+type checked struct {
+	CheckedField
+	settler
+}
+
 // settler is an entity whose rows the job can write.
 type settler interface {
 	settleFile(ctx context.Context, s *state, id, field, file string, v files.Verdict) (bool, error)
-	scanned(field string) (most int64, ok bool)
+	// scanned gives the IDs and the most bytes of the file field, or false when it declares no scan.
+	scanned(field string) (ids [2]string, most int64, ok bool)
 }
 
 // NewFileChecks checks cfg against the entities of the runtime and gives the job.
@@ -102,8 +109,8 @@ func NewFileChecks(rt *Runtime, cfg FileChecksConfig) (*FileChecks, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &FileChecks{rt: rt, cfg: cfg, principal: principal, scanners: map[string]files.Scanner{}, fields: map[[2]string]CheckedField{},
-		entities: map[string]settler{}, events: map[string]ChangeEvents{}, now: time.Now, retry: map[string]retryAt{}, checked: map[string]time.Time{}, weak: map[string]string{}}
+	c := &FileChecks{rt: rt, cfg: cfg, principal: principal, scanners: map[string]files.Scanner{}, fields: map[[2]string]checked{},
+		events: map[string]ChangeEvents{}, now: time.Now, retry: map[string]retryAt{}, checked: map[string]time.Time{}, weak: map[string]string{}}
 	for _, s := range cfg.Scanners {
 		c.scanners[s.Name()] = s
 	}
@@ -113,27 +120,28 @@ func NewFileChecks(rt *Runtime, cfg FileChecksConfig) (*FileChecks, error) {
 		}
 		c.events[e.Entity] = e
 	}
+	entities := map[string]settler{}
 	for _, e := range rt.cfg.Entities {
 		if s, ok := e.(settler); ok && !e.readOnly() {
-			c.entities[e.entityName()] = s
+			entities[e.entityName()] = s
 		}
 	}
 	for _, f := range cfg.Fields {
 		if f.KeepRefused == 0 {
 			f.KeepRefused = files.KeepRefused
 		}
-		entity, scanner := c.entities[f.Entity], c.scanners[f.Provider]
+		entity, scanner := entities[f.Entity], c.scanners[f.Provider]
 		if entity == nil || scanner == nil || f.KeepRefused < 0 || f.KeepRefused > files.MaxKeepRefused {
 			return nil, fmt.Errorf("command: the scan of %s.%s names an entity that the service writes, a provider that it has, and a time of at most 30 days", f.Entity, f.Field)
 		}
-		most, ok := entity.scanned(f.Field)
+		ids, most, ok := entity.scanned(f.Field)
 		if !ok {
 			return nil, fmt.Errorf("command: %s.%s is no file field with a scan", f.Entity, f.Field)
 		}
 		if most > scanner.MaxBytes() {
 			return nil, fmt.Errorf("command: the scanner %s takes files of at most %d bytes, and %s.%s takes %d", f.Provider, scanner.MaxBytes(), f.Entity, f.Field, most)
 		}
-		c.fields[[2]string{f.Entity, f.Field}] = f
+		c.fields[ids] = checked{f, entity}
 	}
 	return c, nil
 }
@@ -236,7 +244,7 @@ func (c *FileChecks) scanAll(ctx context.Context, t tenant.Tenant, p *pass) erro
 		for _, w := range batch {
 			p.mu.Lock()
 			p.oldest = max(p.oldest, w.Waited)
-			field, ok := c.fields[[2]string{w.Owner.Entity, w.Owner.Field}]
+			field, ok := c.fields[[2]string{w.Owner.EntityID, w.Owner.FieldID}]
 			p.lost = p.lost || !ok
 			skip := !ok || p.silent[field.Provider] != ""
 			p.mu.Unlock()
@@ -246,8 +254,8 @@ func (c *FileChecks) scanAll(ctx context.Context, t tenant.Tenant, p *pass) erro
 			places <- struct{}{}
 			wg.Go(func() {
 				defer func() { <-places }()
-				err := c.scan(ctx, t, w, c.scanners[field.Provider])
-				c.after(ctx, w, field, err, p)
+				err := c.scan(ctx, t, w, field)
+				c.after(ctx, w, field.CheckedField, err, p)
 			})
 		}
 		wg.Wait()
@@ -286,7 +294,7 @@ func (c *FileChecks) after(ctx context.Context, w files.Waiting, field CheckedFi
 	}
 	delay := min(max(2*c.retry[w.ID].delay, checksRetryMin), checksRetryMax)
 	c.retry[w.ID] = retryAt{at: c.now().Add(delay), delay: delay}
-	slog.WarnContext(ctx, "a file has no answer of its scan", otel.SlogEventKey, "command.file.unchecked", "entity", w.Owner.Entity, "field", w.Owner.Field, "error", err.Error())
+	slog.WarnContext(ctx, "a file has no answer of its scan", otel.SlogEventKey, "command.file.unchecked", "entity", field.Entity, "field", field.Field, "error", err.Error())
 	if errors.Is(err, files.ErrScanner) {
 		if p.faults[field.Provider]++; p.faults[field.Provider] >= checksFaults {
 			p.silent[field.Provider] = err.Error()
@@ -295,7 +303,8 @@ func (c *FileChecks) after(ctx context.Context, w files.Waiting, field CheckedFi
 }
 
 // scan gives one file to the scanner and writes its answer. It holds no transaction while the scanner works.
-func (c *FileChecks) scan(ctx context.Context, t tenant.Tenant, w files.Waiting, scanner files.Scanner) error {
+func (c *FileChecks) scan(ctx context.Context, t tenant.Tenant, w files.Waiting, field checked) error {
+	scanner := c.scanners[field.Provider]
 	in := func(ctx context.Context, read func(ctx context.Context, tx files.Tx) error) error {
 		return c.rt.inTenant(ctx, t, func(tx files.Tx) error { return read(ctx, tx) })
 	}
@@ -319,17 +328,16 @@ func (c *FileChecks) scan(ctx context.Context, t tenant.Tenant, w files.Waiting,
 	if err != nil {
 		return err
 	}
-	settled, err := c.settle(ctx, t, w, verdict)
+	settled, err := c.settle(ctx, t, w, field, verdict)
 	if err == nil && settled && verdict.Refused {
-		slog.WarnContext(ctx, "the scan refused a file", otel.SlogEventKey, "command.file.refused", "entity", w.Owner.Entity, "field", w.Owner.Field, "scanner", scanner.Name(), "found", verdict.Name)
+		slog.WarnContext(ctx, "the scan refused a file", otel.SlogEventKey, "command.file.refused", "entity", field.Entity, "field", field.Field, "scanner", scanner.Name(), "found", verdict.Name)
 	}
 	return err
 }
 
 // settle writes the answer into the record and the row in one transaction. It gives false when the row or its file
 // went meanwhile.
-func (c *FileChecks) settle(ctx context.Context, t tenant.Tenant, w files.Waiting, v files.Verdict) (bool, error) {
-	entity := c.entities[w.Owner.Entity]
+func (c *FileChecks) settle(ctx context.Context, t tenant.Tenant, w files.Waiting, field checked, v files.Verdict) (bool, error) {
 	tx, err := tenant.Begin(ctx, c.rt.cfg.DB, t, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
@@ -346,7 +354,7 @@ func (c *FileChecks) settle(ctx context.Context, t tenant.Tenant, w files.Waitin
 	if err := s.setLockTimeout(ctx); err != nil {
 		return false, s.fail(ctx, "lock timeout", err)
 	}
-	settled, err := entity.settleFile(ctx, s, w.Owner.Row, w.Owner.Field, w.ID, v)
+	settled, err := field.settleFile(ctx, s, w.Owner.Row, field.Field, w.ID, v)
 	if err != nil || !settled {
 		return false, err
 	}
@@ -359,14 +367,13 @@ func (c *FileChecks) settle(ctx context.Context, t tenant.Tenant, w files.Waitin
 	return true, commit(ctx, s)
 }
 
-// scanned gives the most bytes of the file field, when it declares a scan.
-func (e *Entity[T]) scanned(field string) (int64, bool) {
+func (e *Entity[T]) scanned(field string) ([2]string, int64, bool) {
 	for _, f := range e.spec.Files {
 		if f.Name == field && f.Scan {
-			return f.MaxBytes, true
+			return [2]string{f.EntityID, f.ID}, f.MaxBytes, true
 		}
 	}
-	return 0, false
+	return [2]string{}, 0, false
 }
 
 // settleFile locks the row id, and writes the answer of the scan of its file into the row and into the record of the
@@ -414,12 +421,11 @@ func (e *Entity[T]) settleFile(ctx context.Context, s *state, id, name, file str
 
 // empty removes the bytes of the files of the tenant that a scan refused longer ago than their field keeps them.
 func (c *FileChecks) empty(ctx context.Context, t tenant.Tenant) error {
-	for _, f := range c.cfg.Fields {
-		keep := c.fields[[2]string{f.Entity, f.Field}].KeepRefused
+	for ids, f := range c.fields {
 		for n := int64(files.CleanBatch); n == files.CleanBatch && ctx.Err() == nil; {
 			if err := c.rt.inTenantTx(ctx, t, func(tx *sql.Tx) (err error) {
 				var left []files.Object
-				if n, left, err = files.EmptyRefused(ctx, tx, t.ID(), f.Entity, f.Field, keep); err != nil {
+				if n, left, err = files.EmptyRefused(ctx, tx, t.ID(), ids[0], ids[1], f.KeepRefused); err != nil {
 					return err
 				}
 				return filesoutbox.Leave(ctx, c.rt.cfg.Outbox, tx, left)

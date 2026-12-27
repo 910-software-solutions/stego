@@ -1031,7 +1031,8 @@ func renderCounter(w *writer, e *entity, f *entityField) {
 }
 
 // renderEventData writes EventData and EventVersion of an entity that declares event fields (ST-SUP-RC32-OC25): each
-// declared field by its declared name, in the order of the list, as the change event holds it (ST-SUP-RP10-LC55).
+// declared field by its declared name, in the order of the list, as the change event holds it (ST-SUP-RP10-LC55). It
+// writes EventPII too when one of them is pii: their declared names, which the event of a delete holds as null.
 func renderEventData(w *writer, e *entity) {
 	ev := e.decl.Events
 	if ev == nil {
@@ -1042,8 +1043,12 @@ func renderEventData(w *writer, e *entity) {
 		byName[f.decl.Name] = f
 	}
 	members := make([]string, 0, len(ev.Fields))
+	var pii []string
 	for _, name := range ev.Fields {
 		f := byName[name]
+		if f.sensitivity == "pii" {
+			pii = append(pii, strconv.Quote(name))
+		}
 		value := "v." + f.goName
 		switch {
 		case f.pointer:
@@ -1057,6 +1062,9 @@ func renderEventData(w *writer, e *entity) {
 	}
 	w.f("\t// The change event of each write holds these fields of the row (ST-SUP-RP10-LC55, decision ST-SUP-Q184 (c)).\n")
 	w.f("\tEventData: func(v %s) map[string]any {\n\t\treturn map[string]any{%s}\n\t},\n\tEventVersion: %d,\n", e.goName, strings.Join(members, ", "), ev.EventVersion())
+	if len(pii) > 0 {
+		w.f("\tEventPII: []string{%s},\n", strings.Join(pii, ", "))
+	}
 }
 
 // hasFiles tells whether the entity has a file field.
@@ -1077,8 +1085,8 @@ func renderFiles(w *writer, e *entity) {
 			if f.decl.Scan != nil {
 				scan = " Scan: true,"
 			}
-			w.f("\t\t{Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
-				f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), scan, e.goName, f.goName, e.goName, f.goName)
+			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
+				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), scan, e.goName, f.goName, e.goName, f.goName)
 		}
 	}
 	w.f("\t},\n")

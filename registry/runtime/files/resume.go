@@ -77,9 +77,9 @@ func (s *Store) StageContinued(ctx context.Context, tx Tx, tenant string, at Own
 	}
 	var freed int64
 	if err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files
-	WHERE tenant_id = $1 AND entity = $2 AND row_id = $3 AND field = $4 AND version = $5 AND state = 'staged' AND resumable RETURNING id, bytes),
+	WHERE tenant_id = $1 AND entity_id = $2 AND row_id = $3 AND field_id = $4 AND version = $5 AND state = 'staged' AND resumable RETURNING id, bytes),
 pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id IN (SELECT id FROM gone))
-SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenant, at.Entity, at.Row, at.Field, at.Version).Scan(&freed); err != nil {
+SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenant, at.EntityID, at.Row, at.FieldID, at.Version).Scan(&freed); err != nil {
 		return nil, err
 	}
 	c := &Continued{id: uuid.NewString(), tenant: tenant, at: at, size: size, sum: sha256.New(), mediaType: stated, state: stagedState}
@@ -88,9 +88,9 @@ SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenant, at.Entity,
 		return nil, err
 	}
 	c.key = key
-	if err := tx.QueryRowContext(ctx, `INSERT INTO stego_files.files (tenant_id, id, entity, row_id, field, version, state, store, bytes, media_type, file_key, piece_bytes, resumable)
+	if err := tx.QueryRowContext(ctx, `INSERT INTO stego_files.files (tenant_id, id, entity_id, row_id, field_id, version, state, store, bytes, media_type, file_key, piece_bytes, resumable)
 VALUES ($1, $2::uuid, $3, $4, $5, $6, 'staged', 'database', $7, $8, $9, $10, true) RETURNING touched_at`,
-		tenant, c.id, at.Entity, at.Row, at.Field, at.Version, size, stated, stored, PieceBytes).Scan(&c.turn); err != nil {
+		tenant, c.id, at.EntityID, at.Row, at.FieldID, at.Version, size, stated, stored, PieceBytes).Scan(&c.turn); err != nil {
 		return nil, err
 	}
 	if err := Release(ctx, tx, tenant, freed); err != nil {
@@ -112,8 +112,8 @@ func (s *Store) Continue(ctx context.Context, tx Tx, tenant string, at Owner, id
 	var pieceBytes int64
 	// The turn moves the time of the last piece by the smallest step, so a client that only asks does not keep the upload.
 	err := tx.QueryRowContext(ctx, `UPDATE stego_files.files SET touched_at = CASE WHEN state = 'staged' THEN touched_at + interval '1 microsecond' ELSE touched_at END
-WHERE tenant_id = $1 AND id = $2::uuid AND entity = $3 AND row_id = $4 AND field = $5 AND version = $6 AND resumable
-RETURNING state, bytes, received, touched_at, media_type, sha256, file_key, sum_state, piece_bytes`, tenant, id, at.Entity, at.Row, at.Field, at.Version).
+WHERE tenant_id = $1 AND id = $2::uuid AND entity_id = $3 AND row_id = $4 AND field_id = $5 AND version = $6 AND resumable
+RETURNING state, bytes, received, touched_at, media_type, sha256, file_key, sum_state, piece_bytes`, tenant, id, at.EntityID, at.Row, at.FieldID, at.Version).
 		Scan(&c.state, &c.size, &c.received, &c.turn, &c.mediaType, &hashed, &stored, &sum, &pieceBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

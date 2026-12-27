@@ -27,11 +27,12 @@ const MaxRows = 1000
 
 // FileField is one declared file field of an entity.
 type FileField[T any] struct {
-	// Name is the declared name of the field, MediaTypes its declared media types, or files.Any alone, and MaxBytes the
-	// most bytes of its file.
-	Name       string
-	MediaTypes []string
-	MaxBytes   int64
+	// EntityID and ID are the permanent IDs of the entity and of the field in the declaration, which the record of each
+	// file holds. Name is the name of the field in the API, MediaTypes its declared media types, or files.Any alone, and
+	// MaxBytes the most bytes of its file.
+	EntityID, ID, Name string
+	MediaTypes         []string
+	MaxBytes           int64
 	// Scan is true for a field that declares a scan: each new file of it waits for the answer before anyone reads it
 	// (ST-SUP-RP31-LC06).
 	Scan bool
@@ -186,10 +187,10 @@ func (s *state) fileFailed(ctx context.Context, step string, err error) error {
 // checkFileFields refuses a file field that lacks a part or gives no limits.
 func checkFileFields[T any](entity string, fields []FileField[T]) error {
 	for i, f := range fields {
-		if f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxOutsideBytes {
-			return fmt.Errorf("command: a file field of %s needs its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxOutsideBytes)
+		if f.EntityID == "" || f.ID == "" || f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxOutsideBytes {
+			return fmt.Errorf("command: a file field of %s needs the IDs of its entity and of itself, its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxOutsideBytes)
 		}
-		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name }) {
+		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name || o.ID == f.ID }) {
 			return fmt.Errorf("command: %s has the file field %s two times", entity, f.Name)
 		}
 	}
@@ -236,7 +237,7 @@ func (r *Repository[T]) newFiles(from *T, value T) (T, []files.New, error) {
 			after = after.ToCheck()
 			field.Set(&value, after)
 		}
-		out = append(out, files.New{Owner: files.Owner{Entity: e.spec.Name, Field: field.Name, Version: 1}, File: after})
+		out = append(out, files.New{Owner: files.Owner{EntityID: field.EntityID, FieldID: field.ID, Version: 1}, File: after})
 	}
 	return value, out, nil
 }
@@ -254,7 +255,7 @@ func (s *state) storeFiles(ctx context.Context, all []files.New) error {
 	s.rt.stepped("store files", s.tx)
 	added, err := s.rt.files.Put(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), all)
 	if errors.Is(err, files.ErrGone) {
-		return s.breakWith(&FileError{Status: http.StatusConflict, Code: CodeFileCut, Field: all[0].Owner.Field,
+		return s.breakWith(&FileError{Status: http.StatusConflict, Code: CodeFileCut, Field: all[0].Owner.FieldID,
 			Reason: "the upload is not there any more: it stopped for too long, or its row went"})
 	}
 	if err != nil {

@@ -116,6 +116,9 @@ func TestFileFields(t *testing.T) {
 			"an upsert key":               {"collections.photos.upsert_key", []string{"operations: [read]", "operations: [read, upsert]\n    upsert_key: [content]"}},
 			"a patchable file":            {"collections.photos.patchable", []string{"operations: [read]", "operations: [read, patch]\n    patchable: [content]"}},
 			"a rename":                    {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: rename, entity: Photo, field: content, from: old}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
+			"a retype to a file":          {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: retype, entity: Photo, field: content, from: string}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
+			"a retype from a file":        {"schema_changes[0].from", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: retype, entity: Photo, field: count, from: file}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
+			"a seal":                      {"schema_changes[0].kind", []string{"commands:\n", "schema_changes:\n  - {id: r, kind: seal, entity: Photo, field: content}\nschema_history:\n  - {change: r, phase: expand}\ncommands:\n"}},
 			"a limit of a string":         {"entities[0].fields[0].max_bytes", []string{"format: file_name", "max_bytes: 5"}},
 			"media types of a string":     {"entities[0].fields[0].media_types", []string{"format: file_name", "media_types: any"}},
 			"a format that is not known":  {"entities[0].fields[0].format", []string{"format: file_name", "format: email"}},
@@ -170,6 +173,13 @@ func TestFileFields(t *testing.T) {
 			if faults := fileFaults(photoWith(t, c.replace...)); len(faults) != 1 || faults[0].Path != c.path {
 				t.Errorf("%s gives %v, want one fault at %s", name, faults, c.path)
 			}
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A rename of the field that gives a file its name is accepted", func(t *testing.T) {
+		service := photoWith(t, "commands:\n", "schema_changes:\n  - {id: s, kind: rename, entity: Photo, field: name, from: title}\nschema_history:\n  - {change: s, phase: expand}\ncommands:\n")
+		if faults := fileFaults(service); len(faults) != 0 {
+			t.Errorf("a rename is refused: %v", faults)
 		}
 	})
 

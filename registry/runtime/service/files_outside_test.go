@@ -129,7 +129,7 @@ func photoEntity(t *testing.T) *command.Entity[photo] {
 		State: func(v photo) map[string]any {
 			return map[string]any{"id": v.ID, "status": v.Status, "photo": v.Photo.Audited()}
 		},
-		Files: []command.FileField[photo]{{Name: "photo", MediaTypes: []string{files.Any}, MaxBytes: files.MaxOutsideBytes, Scan: true,
+		Files: []command.FileField[photo]{{EntityID: "Order", ID: "photo", Name: "photo", MediaTypes: []string{files.Any}, MaxBytes: files.MaxOutsideBytes, Scan: true,
 			Get: func(v photo) files.File { return v.Photo }, Set: func(v *photo, f files.File) { v.Photo = f }}},
 		KeyChanged: func(photo, photo) bool { return false },
 		Clone:      func(v photo) photo { return v },

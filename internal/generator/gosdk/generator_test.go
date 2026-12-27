@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -176,6 +178,60 @@ components:
         created_time: {nullable: true, x-output-only: true, description: The server sets this member.}
 `
 
+// filesSample holds the operations with files, as the rest-api component writes them: an upload, a download and a
+// command that takes files beside its JSON.
+const filesSample = `
+  /scans/{id}:
+    get:
+      operationId: downloadScan
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: The bytes
+          content:
+            application/pdf: {schema: {type: string, format: binary, maxLength: 8388608}}
+            image/png: {schema: {type: string, format: binary, maxLength: 8388608}}
+        '404': {description: Missing}
+    put:
+      operationId: uploadScan
+      x-stego-upload: true
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: Prefer, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/pdf: {schema: {type: string, format: binary, maxLength: 8388608}}
+          image/png: {schema: {type: string, format: binary, maxLength: 8388608}}
+      responses:
+        '201': {description: Stored, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+  /scans:add:
+    post:
+      operationId: addScans
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AddScans'}}
+          multipart/form-data:
+            schema:
+              type: object
+              required: [request]
+              properties: {request: {$ref: '#/components/schemas/AddScans'}}
+              additionalProperties: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200': {description: Added, content: {application/json: {schema: {$ref: '#/components/schemas/File'}}}}
+components:
+  schemas:
+    File: {type: object, required: [state], properties: {state: {type: string}}}
+    AddScans: {type: object, required: [names], properties: {names: {type: array, items: {type: string}}}}
+`
+
+//go:embed testdata/files_test.go
+var filesRuntimeTest []byte
+
 func fixture() gen.Context {
 	return gen.Context{ModuleName: "example.com/sdkprobe", OutputNamespace: "sdk", ComponentConfig: map[string]any{"document": "api.yaml"}, Inputs: map[string][]byte{"api.yaml": []byte(sample)}}
 }
@@ -230,6 +286,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	if traced {
 		ctx.PeerNamespaces = map[string]string{"otel-tracing": "tracing"}
 		ctx.ServiceName = "sdk-probe"
+		ctx.Inputs["api.yaml"] = []byte(strings.Replace(sample, "\ncomponents:\n  schemas:\n", filesSample, 1))
 	}
 
 	g := new(Generator)
@@ -259,6 +316,21 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	}
 	files = append(files, gen.File{Path: "sdk/client_test.go", Content: []byte(runtimeTest)})
 	files = append(files, gen.File{Path: "sdk/nullable_test.go", Content: nullableRuntimeTest})
+	names := []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"}
+	if traced {
+		files = append(files, gen.File{Path: "sdk/files_test.go", Content: filesRuntimeTest})
+		names = append(names, "TestFiles",
+			"TestFiles/ST-SUP-RC06-OC13-T01_An_upload_of_the_emitted_SDK_client_streams_the_bytes_that_the_caller_gives,_and_a_file_that_does_not_fit_makes_no_request",
+			"TestFiles/ST-SUP-RC06-OC13-T02_A_download_of_the_emitted_SDK_client_writes_the_bytes_to_the_writer_of_the_caller,_and_ends_one_that_is_too_large_or_cut",
+			"TestFiles/ST-SUP-RC06-OC13-T03_A_command_of_the_emitted_SDK_client_sends_its_JSON_first_and_each_file_under_its_name",
+			"TestFiles/ST-SUP-RC06-OC13-T04_The_transfers_of_the_emitted_SDK_client_have_16_places_of_their_own_and_end_with_the_caller_and_with_Close")
+	} else {
+		for _, file := range files {
+			if bytes.Contains(file.Bytes(), []byte("FileUpload")) || bytes.Contains(file.Bytes(), []byte("mime/multipart")) {
+				t.Errorf("%s of a document with no file holds the code of files", file.Path)
+			}
+		}
+	}
 	root := t.TempDir()
 	for _, file := range files {
 		target := filepath.Join(root, file.Path)
@@ -271,12 +343,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	}
 	var mod strings.Builder
 	mod.WriteString("module example.com/sdkprobe\ngo 1.26.12\nrequire(\n")
-	names := make([]string, 0, len(requires))
-	for name := range requires {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(requires)) {
 		fmt.Fprintf(&mod, "%s %s\n", name, requires[name])
 	}
 	mod.WriteString(")\n")
@@ -314,7 +381,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 					passed[event.Test] = true
 				}
 			}
-			for _, name := range []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"} {
+			for _, name := range names {
 				if !passed[name] {
 					t.Fatal("missing generated SDK test result:", name)
 				}

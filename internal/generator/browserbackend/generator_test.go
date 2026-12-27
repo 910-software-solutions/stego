@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -194,6 +195,68 @@ func TestGeneratedRuntime(t *testing.T) {
 	ctx := fixture()
 	ctx.ComponentConfig["apis"] = []any{map[string]any{"name": "second", "prefix": "/api/second/v1"}}
 	testGeneratedRuntime(t, new(Generator), ctx, false)
+}
+
+// fileDocument is an OpenAPI document with file routes, as the rest-api component writes them.
+const fileDocument = `{"openapi": "3.0.3", "info": {"title": "Records", "version": "1"}, "paths": {
+"/api/records/v1/records/{id}/scan": {
+  "get": {"operationId": "downloadScan", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "responses": {"200": {"description": "Bytes", "content": {"application/pdf": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}}},
+  "put": {"operationId": "uploadScan", "x-stego-upload": true, "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/pdf": {"schema": {"type": "string", "format": "binary", "maxLength": 8388608}}}}, "responses": {"201": {"description": "Stored"}}}},
+"/api/records/v1/records:addScans": {
+  "post": {"operationId": "addScans", "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object"}}, "multipart/form-data": {"schema": {"type": "object", "properties": {"request": {"type": "object"}}, "additionalProperties": {"type": "string", "format": "binary", "maxLength": 1048576}}}}}, "responses": {"201": {"description": "Added"}}}},
+"/api/records/v1/records": {"get": {"operationId": "listRecords", "responses": {"200": {"description": "Rows"}}}}}}`
+
+// TestGeneratedFiles runs the tests of testdata/files in the generated module of a declaration with file_documents.
+func TestGeneratedFiles(t *testing.T) {
+	ctx := fixture()
+	ctx.ComponentConfig["file_documents"] = []any{"api/records.json"}
+	ctx.Inputs["api/records.json"] = []byte(fileDocument)
+	testGeneratedRuntime(t, new(Generator), ctx, false, "^TestFiles$")
+}
+
+func TestFileDocuments(t *testing.T) {
+	t.Run("ST-SUP-RC02-OC61-T05 A document with no file route, or with one that no API or two documents have, is refused, and a backend with none holds no code for files", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			value  any
+			inputs map[string]string
+			local  int
+			want   string
+		}{
+			"no list":              {"api.json", nil, 0, "file_documents"},
+			"an empty list":        {[]any{}, nil, 0, "file_documents"},
+			"a path out of it":     {[]any{"../api.json"}, nil, 0, "file_documents[0]"},
+			"one document twice":   {[]any{"api.json", "api.json"}, map[string]string{"api.json": fileDocument}, 0, "file_documents[1]"},
+			"no document":          {[]any{"api.json"}, nil, 0, "file_documents[0]"},
+			"no file route":        {[]any{"api.json"}, map[string]string{"api.json": `{"openapi": "3.0.3", "info": {"title": "a", "version": "1"}, "paths": {"/api/records/v1/a": {"get": {"operationId": "a", "responses": {"200": {"description": "a"}}}}}}`}, 0, "file_documents[0]"},
+			"a route of no API":    {[]any{"api.json"}, map[string]string{"api.json": strings.ReplaceAll(fileDocument, "/api/records/v1/", "/api/other/v1/")}, 0, "file_documents[0]"},
+			"one route two times":  {[]any{"api.json", "b.json"}, map[string]string{"api.json": fileDocument, "b.json": fileDocument}, 0, "file_documents[1]"},
+			"no largest size":      {[]any{"api.json"}, map[string]string{"api.json": strings.ReplaceAll(fileDocument, `, "maxLength": 8388608`, "")}, 0, "file_documents[0]"},
+			"a local application":  {[]any{"api.json"}, map[string]string{"api.json": fileDocument}, 8080, "file_documents"},
+			"a list of no strings": {[]any{1}, nil, 0, "file_documents[0]"},
+		} {
+			ctx := fixture()
+			ctx.ComponentConfig["file_documents"] = c.value
+			for input, text := range c.inputs {
+				ctx.Inputs[input] = []byte(text)
+			}
+			_, _, err := (&Generator{LocalApplicationPort: c.local}).Generate(ctx)
+			var fault *gen.InputFault
+			if !errors.As(err, &fault) || fault.Setting != c.want {
+				t.Errorf("%s gives %v, want a fault of %s", name, err, c.want)
+			}
+		}
+		files, _, err := new(Generator).Generate(fixture())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			for _, word := range []string{"registry/runtime/files", "fileRoute", "transfers"} {
+				if bytes.Contains(file.Bytes(), []byte(word)) {
+					t.Errorf("%s of a backend with no file_documents holds %s", file.Path, word)
+				}
+			}
+		}
+	})
 }
 
 func TestGeneratedLocalApplicationRuntime(t *testing.T) { testLocalApplicationRuntime(t, false, false) }
@@ -482,6 +545,15 @@ func writeRuntime(t *testing.T, project string, g *Generator, ctx gen.Context, l
 			if err := os.WriteFile(filepath.Join(project, "out/browser/application_"+entry.Name()), data, 0644); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	if ctx.ComponentConfig["file_documents"] != nil {
+		data, err := os.ReadFile("testdata/files/files_test.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, "out/browser/files_test.go"), data, 0644); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if ctx.PeerConfigs["kubernetes-service"] != nil {

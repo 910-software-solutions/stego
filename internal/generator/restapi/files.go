@@ -259,14 +259,18 @@ func fileSchema() openAPISchema {
 		}}
 }
 
-// binary is the body of a file.
-var binary = openAPISchema{Type: "string", Format: "binary"}
+// binary is the body of a file of at most most bytes, which maxLength states for a generated client.
+func binary(most int64) openAPISchema {
+	n := int(most)
+	return openAPISchema{Type: "string", Format: "binary", MaxLength: &n}
+}
 
 // fileContent gives the body of the file field f for each media type that it takes.
 func fileContent(f types.Field) map[string]openAPIMediaType {
 	out := map[string]openAPIMediaType{}
+	binary := binary(f.FileBytes())
 	if f.MediaTypes.Any() {
-		out["application/octet-stream"] = openAPIMediaType{Schema: binary}
+		out["*/*"] = openAPIMediaType{Schema: binary}
 		return out
 	}
 	for _, name := range f.MediaTypes {
@@ -411,7 +415,7 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 				openAPIParam{Name: "Upload-Offset", In: "header", Required: true, Schema: openAPISchema{Type: "integer", Format: "int64"}, Description: "How many bytes of the file come before those of this request: the Upload-Offset of the last answer"},
 				openAPIParam{Name: "Upload-Complete", In: "header", Required: true, Schema: openAPISchema{Type: "string", Enum: []string{"?0", "?1"}}, Description: "?1 when this request brings the last byte"},
 				openAPIParam{Name: "Repr-Digest", In: "header", Schema: openAPISchema{Type: "string"}, Description: "sha-256=:<base64>:, the hash of the whole file (RFC 9530), in the request that ends the upload: a file with another hash answers 400"}),
-			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{partialUpload: {Schema: binary}}},
+			RequestBody: &openAPIRequestBody{Required: true, Content: map[string]openAPIMediaType{partialUpload: {Schema: binary(f.FileBytes())}}},
 			Responses: map[string]openAPIResponse{
 				"200": {Description: "The row has this file already, with the same bytes; nothing changed", Headers: whole, Content: jsonContent(fileSchema())},
 				"201": {Description: "The upload is complete, and the row has the file now", Headers: whole, Content: jsonContent(fileSchema())},
@@ -444,11 +448,12 @@ func resumeOperations(c types.Collection, e types.Entity, f types.Field, parents
 func commandBody(c types.Command, body openAPISchema) *openAPIRequestBody {
 	content := jsonContent(body)
 	if c.Files != nil {
+		file := binary(1 << 20)
 		content["multipart/form-data"] = openAPIMediaType{Schema: openAPISchema{Type: "object", Required: []string{"request"},
 			Description: fmt.Sprintf("The part request, first, holds the JSON of the request. Each file follows in one part, whose name is the text of the member %s that names it. At most %d files, and %d bytes of them together.",
 				strings.Join(c.Files.Members, " or "), c.Files.Count(), c.Files.Bytes()),
 			Properties:           map[string]openAPISchema{"request": body},
-			AdditionalProperties: &binary}}
+			AdditionalProperties: &file}}
 	}
 	return &openAPIRequestBody{Required: true, Content: content}
 }

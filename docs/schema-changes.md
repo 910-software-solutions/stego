@@ -458,6 +458,9 @@ with the expand step stops reading and writing the old column or table, and
 the release before it keeps running on the same database. A later release,
 with the contract step, drops the old column or table.
 
+A drop of a file field, or of an entity with one, waits until no file of it is
+left (see [Change a file field](files.md#change-a-file-field)).
+
 ### Drop a field
 
 Remove the field from the entity, and declare a drop with the field and its

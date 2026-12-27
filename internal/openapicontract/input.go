@@ -59,10 +59,13 @@ func InputFiles(config map[string]any) ([]string, error) {
 // serviceDocument is the name under which Load reads the service's own OpenAPI document (gen.Context.ServiceOpenAPI).
 const serviceDocument = "openapi.json"
 
+// MaxDocument is the most bytes of an OpenAPI input.
+const MaxDocument = 1 << 20
+
 // Check syntax before the OpenAPI loader. YAML aliases and duplicate keys must
 // not change the meaning of a captured contract.
 func checkDocument(data []byte) error {
-	if len(data) == 0 || len(data) > 1<<20 {
+	if len(data) == 0 || len(data) > MaxDocument {
 		return fmt.Errorf("OpenAPI input must contain 1 through 1048576 bytes")
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -96,7 +99,8 @@ func checkDocument(data []byte) error {
 					// The marks of the document of the rest-api component, each a boolean: x-stego-command marks the
 					// operation of a command (ST-SUP-RC20-OC53), x-kept a patch member that a write cannot change
 					// (ST-SUP-RC20-OC46), x-stego-opaque a command answer with an opaque protobuf member
-					// (ST-SUP-RC20-OC54), and x-output-only a request member that the server sets (ST-SUP-RC20-OC55).
+					// (ST-SUP-RC20-OC54), x-output-only a request member that the server sets (ST-SUP-RC20-OC55), and
+					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63).
 					if !documentMarks[key.Value] || value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
 						return fmt.Errorf("unsupported OpenAPI extension")
 					}
@@ -121,7 +125,7 @@ func checkDocument(data []byte) error {
 }
 
 // documentMarks are the extensions that an OpenAPI input may hold, each with a boolean value.
-var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true}
+var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-upload": true}
 
 func Load(ctx gen.Context) (*openapi3.T, error) {
 	inputs := ctx.Inputs
@@ -192,16 +196,19 @@ func Load(ctx gen.Context) (*openapi3.T, error) {
 				return nil, fmt.Errorf("SDK callbacks are unsupported")
 			}
 			if op.RequestBody != nil {
-				for content := range op.RequestBody.Value.Content {
-					if content != "application/json" {
-						return nil, fmt.Errorf("SDK requests require application/json")
+				content := op.RequestBody.Value.Content
+				for name := range content {
+					// A command that takes files has a JSON body and, beside it, the parts of its files; an upload has
+					// the bytes of one file (ST-SUP-RC24-OC18, ST-SUP-RC06-OC13).
+					if name != "application/json" && (name != "multipart/form-data" || method != "POST" || content["application/json"] == nil) && (method != "PUT" || !Binary(content)) {
+						return nil, fmt.Errorf("SDK requests require application/json, or in a PUT the bytes of a file, or in a POST multipart/form-data beside application/json")
 					}
 				}
 			}
-			for _, response := range op.Responses.Map() {
-				for content := range response.Value.Content {
-					if content != "application/json" {
-						return nil, fmt.Errorf("SDK responses require application/json")
+			for code, response := range op.Responses.Map() {
+				for name := range response.Value.Content {
+					if name != "application/json" && (method != "GET" || code != "200" || !Binary(response.Value.Content)) {
+						return nil, fmt.Errorf("SDK responses require application/json, or for a 200 of a GET the bytes of a file")
 					}
 				}
 			}
