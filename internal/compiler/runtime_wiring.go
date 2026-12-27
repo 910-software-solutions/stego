@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/format"
 	"go/token"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -173,6 +174,10 @@ type runtimeWiringData struct {
 	Trees                    []wiredTree
 	TreeImports              []wiredImport
 	TreeAttempts, TreeValues bool
+	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
+	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
+	Limits       rateLimitData
+	SingleTenant bool
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
@@ -317,6 +322,17 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	data.AdminRelation = tenancy.AdminRelation(svc.Tenancy.Provisioning)
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
+	data.SingleTenant = svc.SingleTenant()
+	operations := map[string][]string{}
+	for _, w := range in.Wirings {
+		if w.Wiring != nil {
+			maps.Copy(operations, w.Wiring.OperationPatterns)
+		}
+	}
+	var err error
+	if data.Limits, err = rateLimits(svc, operations, in.QueryStreams); err != nil {
+		return nil, ComponentWiring{}, err
+	}
 	source, err := renderRuntimeWiring(data)
 	if err != nil {
 		return nil, ComponentWiring{}, err

@@ -216,11 +216,32 @@ func checkConsumerTopic() error {
 var afterSlotsRules = outbox.Rules{Name: api.AfterSlotsDestination, Idempotent: true, MustLand: true}
 {{- end}}
 
+// limits are the rate limits of the declaration, which the service runtime counts each request against and which the
+// deployment may change with STEGO_RATE_LIMITS (ST-SUP-RP14-LC19, ST-SUP-RP14-LC20).
+var limits = service.Limits{Mode: service.Limit{{if eq .Limits.Mode "enforce"}}Enforce{{else if eq .Limits.Mode "none"}}None{{else}}Report{{end}}
+{{- with .Limits.Caller}},
+	Caller: {{.}}{{end}}
+{{- with .Limits.Tenant}},
+	Tenant: {{.}}{{end}}
+{{- with .Limits.Routes}},
+	Routes: []service.RouteLimit{
+{{- range .}}
+		{Name: {{printf "%q" .Name}}, Patterns: []string{ {{- range $i, $p := .Patterns}}{{if $i}}, {{end}}{{printf "%q" $p}}{{end -}} }
+		{{- if .Unlimited}}, Unlimited: true{{end}}{{with .Caller}}, Caller: {{.}}{{end}}{{with .Tenant}}, Tenant: {{.}}{{end}}},
+{{- end}}
+	}
+{{- end}}}
+
 // parts are what varies with the declaration of the service, which service.New takes. The outbox worker gets the
 // destinations of the service's components{{if .API}} and the after slots of the collections (ST-SUP-RC20-OC34){{end}}.
 func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 	return service.Parts{
 		Service: Service, DeclarationVersion: DeclarationVersion, SubjectType: subjectType, TenantClaim: tenantClaim,
+		Limits: limits,
+{{- if .SingleTenant}}
+		// One tenant holds the whole service, so there are no connections to share among tenants.
+		SingleTenant: true,
+{{- end}}
 		// The open changes with a sync trigger, which the writer marker of each write names (ST-SUP-RC01-OC23).
 		SchemaSteps: svcstorage.SchemaSteps, Release: svcstorage.SchemaRelease,
 		// The start refuses a database whose ledger holds another body of a migration of the release

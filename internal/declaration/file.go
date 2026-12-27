@@ -15,6 +15,10 @@ type set struct {
 	stated bool
 }
 
+// downloadOperations are the operations that the query runtime writes in the audit rows of a download route
+// (query.OperationDownload and query.OperationDownloadCheck).
+var downloadOperations = []string{"download", "download-check"}
+
 // validateFileFields holds the declaration to ST-DECL-INV116 (decision ST-SUP-Q320): what a file field needs, its
 // limits, and each place where a file cannot be. It also holds the settings that only a file field or a string field
 // takes, the files of a service and the files of a command to their fields. Each fault names the field.
@@ -42,7 +46,7 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				}
 			}
 			if !field.IsFile() {
-				for _, member := range []set{{"max_bytes", field.MaxBytes != nil}, {"media_types", field.MediaTypes != nil}, {"name_from", field.NameFrom != ""}, {"versions", field.Versions != ""}} {
+				for _, member := range []set{{"max_bytes", field.MaxBytes != nil}, {"media_types", field.MediaTypes != nil}, {"name_from", field.NameFrom != ""}, {"versions", field.Versions != ""}, {"counts_as_view", field.CountsAsView != nil}} {
 					if member.stated {
 						add(path+"."+member.name, string(field.Type), []string{string(types.FieldTypeFile)}, "%s states %s, which is only for a file field", where, member.name)
 					}
@@ -152,6 +156,13 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 	for k, change := range service.SchemaChanges {
 		if change.Kind == "retype" && change.From == string(types.FieldTypeFile) {
 			add(fmt.Sprintf("schema_changes[%d].from", k), change.From, nil, "the schema change %s makes a file field a field of another type; its value points at sealed bytes, which no conversion of a column can read, so add another field and drop this one", change.ID)
+		}
+	}
+	if types.HasFiles(service.Entities) {
+		for i, query := range service.Queries {
+			if slices.Contains(downloadOperations, query.Name) {
+				add(fmt.Sprintf("queries[%d].name", i), query.Name, nil, "the query %q has the name that the audit gives to a download of a file, so nobody could tell its reads from downloads; give it another name", query.Name)
+			}
 		}
 	}
 	if service.Files != nil {

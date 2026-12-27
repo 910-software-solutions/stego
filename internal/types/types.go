@@ -148,6 +148,9 @@ type Field struct {
 	// Versions is, for a file field only, VersionsKeep for a field that keeps each version of its file, or empty for one
 	// whose file is written once (ST-DECL-EN03).
 	Versions string `yaml:"versions,omitempty" json:"Versions,omitempty"`
+	// CountsAsView is false for a file field that holds a preview, for a file field only: a download of it is no view of
+	// the row, and is recorded only when the file is personal data. Nil means true (ST-DECL-INV116).
+	CountsAsView *bool `yaml:"counts_as_view,omitempty" json:"CountsAsView,omitempty"`
 	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
 	// (ST-DECL-EN03).
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`
@@ -470,6 +473,9 @@ type Collection struct {
 	// they are empty, so a digest of a collection with neither stays as it was.
 	Can    []string `yaml:"can,omitempty" json:"Can,omitempty"`
 	Shared []string `yaml:"shared,omitempty" json:"Shared,omitempty"`
+	// RateLimits are the limits of the operations of the collection by operation name, and default for each operation
+	// that it does not name (ST-DECL-EN04).
+	RateLimits map[string]*RouteLimit `yaml:"rate_limits,omitempty"`
 }
 
 // ScopeField returns the scope field name (key) from the Scope map. For
@@ -657,6 +663,8 @@ type ServiceDeclaration struct {
 	SchemaChanges []SchemaChange `yaml:"schema_changes,omitempty"`
 	SchemaHistory []SchemaStep   `yaml:"schema_history,omitempty"`
 	Authorization *Authorization `yaml:"authorization,omitempty"`
+	// RateLimits are the rate limits of the service (ST-DECL-EN30). Nil reports a request over the default numbers.
+	RateLimits *RateLimits `yaml:"rate_limits,omitempty"`
 	// ExperimentalAcceptances are the components that are not ga that the service accepts (ST-DECL-EN07).
 	ExperimentalAcceptances []ExperimentalAcceptance `yaml:"experimental_acceptances,omitempty"`
 	// Delivery is the delivery stanza: the CI provider and the Argo CD delivery of the service (ST-DECL-EN01 field
@@ -982,6 +990,13 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 			return nil, err
 		}
 		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "authorization"}, aNode)
+	}
+	if sd.RateLimits != nil {
+		rNode := &yaml.Node{}
+		if err := rNode.Encode(sd.RateLimits); err != nil {
+			return nil, err
+		}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "rate_limits"}, rNode)
 	}
 
 	return &m, nil

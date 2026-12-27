@@ -584,7 +584,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			if r.ContentLength >= 0 {
 				most = r.ContentLength
 			}
-			release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), most)
+			release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), most)
 			if release == nil {
 				refuseUnread(w)
 				rt.writeOutcome(w, errFileBusy.outcome())

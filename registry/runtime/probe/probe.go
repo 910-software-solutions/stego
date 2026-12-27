@@ -144,7 +144,12 @@ const (
 	serviceClass
 	workerClass
 	backfillClass
+	requestClass
 )
+
+// correlated tells whether a record of the class carries the tenant, the principal and the operation of its call
+// (ST-SUP-RP12-LC03): a declared observation, and of the built-in ones request.over_limit only (ST-SUP-RP12-LC24).
+func (c class) correlated() bool { return c == declared || c == requestClass }
 
 // Observation is the descriptor of one observation: the generated code makes it once with Declare and passes it to
 // Emit. It has no exported field, so only Declare makes one.

@@ -123,6 +123,12 @@ environment:
     description: "The version of the release, which each audit row and the controller lease carry. When it has no value, they carry an empty version."
     secret: false
     example: "1.4.2"
+  - name: STEGO_RATE_LIMITS
+    type: string
+    required: false
+    description: "One JSON object that changes the mode (enforce or report) and the numbers of the declared rate limits, and that can remove none. With no value, the declared limits hold."
+    secret: false
+    example: '{"mode":"report","caller":{"rate":"50/s","burst":500}}'
   - name: GODEBUG
     type: string
     required: false

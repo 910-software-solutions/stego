@@ -543,13 +543,14 @@ func TestFairPlaces(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T13 Persons of one tenant whose uploads are slow leave a place for another person of the tenant and for another tenant", func(t *testing.T) {
 		u := start(t)
 		var held []net.Conn
-		for i := range 3 {
+		for i := range 4 {
 			u.token = u.as("t1", fmt.Sprintf("slow-%d", i))
 			for range files.DefaultTransfersEach {
 				held = append(held, u.open("p1", "extra", len(large)))
 			}
 		}
-		// Eleven of the twelve hold a place and wait for their first byte; the last place of the tenant stays free.
+		// The tenant is alone, so it may take 14 of the 16 places. 13 uploads hold one and wait for their first byte; the last
+		// one of the tenant stays free, because each of the four persons holds a place.
 		var busy atomic.Int32
 		var wg sync.WaitGroup
 		for _, conn := range held {
@@ -564,12 +565,14 @@ func TestFairPlaces(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if n := busy.Load(); n != 1 {
-			t.Errorf("%d of 12 slow uploads found no place, want 1", n)
+		if n := busy.Load(); n != 3 {
+			t.Errorf("%d of 16 slow uploads found no place, want 3", n)
 		}
-		for tenant, row := range map[string]string{"t1": "p1", "t2": "q1"} {
+		// In this order: once the other tenant is active, the first one holds more than its part and gets no place more.
+		for _, c := range [][2]string{{"t1", "p1"}, {"t2", "q1"}} {
+			tenant := c[0]
 			u.token = u.as(tenant, "quick")
-			if a := u.put(row, "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
+			if a := u.put(c[1], "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated {
 				t.Errorf("another person of %s got %d %v", tenant, a.status, a.body)
 			}
 		}

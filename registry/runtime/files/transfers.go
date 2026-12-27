@@ -1,6 +1,7 @@
 package files
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -33,25 +34,25 @@ const (
 )
 
 // Transfers holds the places for the transfers of one pod, which its command runtime and its query runtime share. The
-// tenants share the places, and the principals of a tenant share those of the tenant, each as limit.Share does: one
-// tenant holds at most three quarters of them and one principal at most its number, and the last free place goes only
-// to a tenant that holds none, or in a tenant to a principal that holds none. So no tenant, and no few principals, can
-// hold every place. In a service with one tenant, that tenant has all places, and its principals share them.
+// tenants share the places as a limit.Share that lends does: a tenant beside others holds at most three quarters of
+// them, and one that is alone all but an eighth, which stays for a tenant that comes, because a transfer can last
+// minutes. In a tenant, one principal holds at most its number, and the last place that the tenant may take goes only to
+// a principal that holds none. So no tenant, and no few principals, can hold every place. In a service with one tenant,
+// that tenant has all places, and its principals share them.
 type Transfers struct {
 	// one tells that the service has one tenant.
 	one bool
-	// each is the most places of a principal, and per those of a tenant. tenants is nil for one tenant.
-	each, per int
-	tenants   *limit.Share
-	mu        sync.Mutex
-	by        map[string]*sharers
+	// each is the most places of one principal.
+	each int
+	// pool holds the places, shared among the tenants, or among the principals in a service with one tenant.
+	pool *limit.Share
+	mu   sync.Mutex
+	// held are the places that each principal holds or waits for.
+	held map[transferer]int
 }
 
-// sharers are the places of one tenant with a transfer.
-type sharers struct {
-	principals *limit.Share
-	transfers  int
-}
+// transferer is a principal of a tenant.
+type transferer struct{ tenant, principal string }
 
 // NewTransfers gives all places for the transfers of a pod, at most each of them for one principal, of a service with
 // one tenant or with more. Zero is the default number. It refuses a number over MaxTransfers, and one for which half of
@@ -74,16 +75,15 @@ func newTransfers(all, each int, memory int64, oneTenant bool) (*Transfers, erro
 		return nil, fmt.Errorf("files: %d transfers at one time can take %d MiB, and half of the memory limit of the process, %d MiB, holds only %d of them",
 			all, all*TransferMemory>>20, memory>>20, most)
 	}
-	t := &Transfers{one: oneTenant, per: all, by: map[string]*sharers{}}
-	if !oneTenant {
-		t.per = max(all-(all+3)/4, 1)
+	if oneTenant {
+		each = min(each, max(all-1, 1))
 		// A pod with one place has a share too, so that it never serves two.
-		t.tenants = limit.NewShare(all, min(t.per, all-1))
+		return &Transfers{one: true, each: each, pool: limit.NewShare(all, min(each, all-1)), held: map[transferer]int{}}, nil
 	}
-	// One principal holds at most all but one of the places of its tenant, so the share of the principals has a bound in
-	// a service with one tenant too, where it counts the places of the pod.
-	t.each = max(min(each, t.per-1), 1)
-	return t, nil
+	per := max(all-(all+3)/4, 1)
+	// One principal leaves a place of its tenant to another one.
+	each = min(each, max(per-1, 1))
+	return &Transfers{each: each, pool: limit.NewShare(all, min(per, all-1)).Lend((all + 7) / 8), held: map[transferer]int{}}, nil
 }
 
 // memoryLimit gives the soft memory limit of the process, such as of GOMEMLIMIT, or math.MaxInt64 for none.
@@ -97,40 +97,59 @@ func memoryLimit() int64 {
 }
 
 // Take takes a place for a transfer of the principal in the tenant, or one for each PlaceBytes of bytes that stay in
-// memory at one time, but at most all the places of one principal. It never waits. The caller calls release at the end;
-// it is nil when no place is free, and the caller then answers 503 with Retry-After. The caller has decided the
-// permission of the principal before, so that nobody without it takes a place of the others.
-func (t *Transfers) Take(tenant, principal string, bytes int64) (release func()) {
+// memory at one time, but at most all the places of one principal. A principal with no transfer waits for them at most
+// limit.MaxWait and until ctx ends, and one with a transfer never waits. The caller calls release at the end; it is nil
+// when it got no place, and the caller then answers 503 with Retry-After. The caller has decided the permission of the
+// principal before, so that nobody without it takes a place of the others.
+func (t *Transfers) Take(ctx context.Context, tenant, principal string, bytes int64) (release func()) {
 	places := max(1, int(min((bytes+PlaceBytes-1)/PlaceBytes, int64(t.each))))
+	who, share := transferer{tenant, principal}, tenant
 	if t.one {
-		tenant = ""
+		share = principal
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	s := t.by[tenant]
-	if s == nil {
-		s = &sharers{principals: limit.NewShare(t.per, min(t.each, t.per-1))}
-	}
-	own := s.principals.Try(principal, places)
-	if own == nil {
+	held := t.held[who]
+	if held+places > t.each {
+		t.mu.Unlock()
 		return nil
 	}
-	pod := t.tenants.Try(tenant, places)
-	if pod == nil {
-		own()
-		return nil
+	t.held[who] = held + places
+	var give func()
+	// In a service with one tenant, the share itself keeps the last place for a principal with none. The lock stays for
+	// this, because spare holds places for a moment, which another principal would miss.
+	if held > 0 && (t.one || t.spare(tenant, places+1)) {
+		give = t.pool.Try(share, places)
 	}
-	s.transfers++
-	t.by[tenant] = s
-	return sync.OnceFunc(func() {
+	t.mu.Unlock()
+	if held == 0 {
+		// The lock is free, so a transfer that waits holds up no other one.
+		give, _ = t.pool.TakeSome(ctx, share, places)
+	}
+	release = sync.OnceFunc(func() {
+		if give != nil {
+			give()
+		}
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		own()
-		pod()
-		if s.transfers--; s.transfers == 0 {
-			delete(t.by, tenant)
+		if t.held[who] -= places; t.held[who] == 0 {
+			delete(t.held, who)
 		}
 	})
+	if give == nil {
+		release()
+		return nil
+	}
+	return release
+}
+
+// spare tells whether the tenant may take so many places now. A principal that holds places takes more only while one
+// more is there for another principal of its tenant.
+func (t *Transfers) spare(tenant string, places int) bool {
+	give := t.pool.Try(tenant, places)
+	if give != nil {
+		give()
+	}
+	return give != nil
 }
 
 // TransferTime is the most time of a transfer of bytes.

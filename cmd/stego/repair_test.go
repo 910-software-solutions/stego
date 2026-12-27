@@ -105,6 +105,7 @@ collections:
   todos:
     entity: Todo
     operations: [create, read, update, delete, list]
+rate_limits: {mode: enforce}
 `
 
 // td02 is td02Plain with the settings of the runtime data path, the only data path (ST-SUP-RC20-OC39).
@@ -133,6 +134,7 @@ slots:
   - collection: todos
     slot: before_create
     merge: [policy]
+rate_limits: {mode: enforce}
 `
 
 // threeFaults is threeFaultsPlain with the settings of the runtime data path.
@@ -258,10 +260,14 @@ func validateJSON(t *testing.T, project string) (declaration.FaultsDocument, ste
 	return document, run
 }
 
-// proseFaults gives the fault lines of the prose that stego validate prints for a person.
+// proseFaults gives the fault lines of the prose that stego validate prints for a person, and not those of its warnings,
+// which stand after the line of their count.
 func proseFaults(output string) []string {
 	var faults []string
 	for _, line := range strings.Split(output, "\n") {
+		if strings.HasSuffix(line, " warning(s):") {
+			break
+		}
 		if strings.HasPrefix(line, "  [") {
 			faults = append(faults, strings.TrimSpace(line))
 		}

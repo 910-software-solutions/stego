@@ -90,6 +90,32 @@ func TestLoginProxyRestartLogout(t *testing.T) {
 	t.Run("ST-SUP-RC02-OC07-T01 The emitted proxy sends only server-held credentials", proof)
 }
 
+func TestLimitReachesTheBrowser(t *testing.T) {
+	f := setup(t)
+	active, csrf := login(t, f)
+	t.Run("ST-SUP-RC02-OC63-T01 The API prefix gives a 429 of a limit to the browser as the API sent it, and sends the request one time", func(t *testing.T) {
+		for _, code := range []string{"rate.caller_limited", "rate.tenant_limited"} {
+			for _, method := range []string{"GET", "POST"} {
+				f.mu.Lock()
+				f.limitCode = code
+				before := len(f.requests)
+				f.mu.Unlock()
+				body, headers := "", http.Header(nil)
+				if method == "POST" {
+					body, headers = `{"name":"one"}`, mutationHeaders(csrf)
+				}
+				w := send(f.backend, method, apiPrefix+"/records", body, []*http.Cookie{active}, headers)
+				require(t, w.Code == 429 && w.Body.String() == `{"status":429,"code":"`+code+`"}`, "the 429 of the API changed on its way to the browser")
+				require(t, w.Header().Get("Retry-After") == "7" && w.Header().Get("Content-Type") == "application/problem+json", "the headers of the 429 did not reach the browser")
+				f.mu.Lock()
+				sent := len(f.requests) - before
+				f.mu.Unlock()
+				require(t, sent == 1, "the backend sent a limited request again")
+			}
+		}
+	})
+}
+
 func TestDeniedRequestsDoNotReachAPI(t *testing.T) {
 	f := setup(t)
 	active, csrf := login(t, f)
