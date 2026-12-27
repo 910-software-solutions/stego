@@ -81,10 +81,12 @@ the keys under `attributes`:
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, at most one line for each reason in one minute | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
+| `service.authn.former_issuer_refused` | A start whose former issuer gives no key set, so its tokens are refused until the pod starts again (see [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth)) | none | WARN |
+| `service.authn.former_issuer_ended` | A start whose former issuer has an end time that is past | none | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
-| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`); main writes one for each of its stages after `service.listening` (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.312.0 / 1.312.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
+| `service.start.stage` | A stage of the start ended. The service runtime writes one for each of its stages when the stage ends (`runtime.database.main`, `runtime.migration_ledger`, `runtime.person_issuer`, `runtime.release_report`, `runtime.schema_manifest`, `runtime.database.audit`, `runtime.database.charges`, `runtime.spicedb`, `runtime.authn`, `runtime.authn.discovery`, `runtime.authn.key_document`, and `runtime.authn.former` with a former issuer); main writes one for each of its stages after `service.listening` (`process.init`, from the start of the process to main, on Linux; `startup`; each `component.<name>.constructor[<n>]`; `http.handler`, `http.configure`, `http.listen`) (from runtime v0.224.0 and archetypes 3.312.0 / 1.312.0) | `stego.stage`, `stego.duration_ms`, and `stego.start_ms` (the time from the start of the service runtime to the start of the stage) on the lines of the runtime | INFO |
 | `service.start.runtime` | The service runtime started | `stego.duration_ms` | INFO |
 | `service.start.completed` | The HTTP server of main listens | `stego.duration_ms`, the time from the start of the process to the listener | INFO |
 | `migrate.job.started` | The migration Job starts | none | INFO |
@@ -635,19 +637,57 @@ second move.
    service then refuses the settings.
 4. Point the apps to the new address. A new pod refuses a token of the old
    address with 401, so each person signs in again. An old pod refuses a token
-   of the new address until the rollout ends.
+   of the new address until the rollout ends. When people have installed apps
+   that you cannot change at once, see
+   [Accept the old address for a time](#accept-the-old-address-for-a-time-oidc-auth).
 
 Keep the two settings after the move. Without them the service refuses to
 start. For the next move, change `STEGO_AUTHN_ISSUER` and
 `STEGO_AUTHN_KNOWN_AS_FOR`, and keep `STEGO_AUTHN_KNOWN_AS`: it is always the
-first issuer. STEGO never connects to that address and accepts no token of it,
-so you can give the old domain up.
+first issuer. STEGO never connects to that address and accepts no token
+because a setting names it there, so you can give the old domain up. Do that
+only when it is not a former issuer any more.
 
 Two services that share one SpiceDB and its grants must state the same
 `STEGO_AUTHN_KNOWN_AS`.
 
 **Do not go back to a release from before step 1 after step 3.** That release
 knows nothing of the statement and gives each person a new ID.
+
+### Accept the old address for a time (oidc-auth)
+
+An installed app sends tokens of the old address until it is updated. With
+`oidc-auth` or `rh-sso-auth`, the service can accept them beside those of the
+new address, until a time that you give. Add this to step 3 of the move:
+
+```
+STEGO_AUTHN_FORMER_ISSUER=https://idm.example.com/oauth2/openid/tasks
+STEGO_AUTHN_FORMER_UNTIL=2027-03-01T00:00:00Z
+STEGO_AUTHN_FORMER_AUDIENCE=tasks
+```
+
+- **Whoever controls the old address can sign in as anybody until that time.**
+  Never name an address whose domain you give up, and choose the shortest time
+  that your apps need. To stop it at once, remove the settings and restart the
+  pods.
+- The time is in RFC 3339 and at most 90 days after the start of a pod. A
+  later time refuses the start. From the time on, each running pod refuses the
+  tokens of the old address, with no restart. A stream that such a token opened
+  ends at that time too.
+- `STEGO_AUTHN_FORMER_AUDIENCE` is the audience of the tokens of the old
+  address. Leave it out when it is the present one.
+- It needs `STEGO_AUTHN_KNOWN_AS`, so a person has one ID with both
+  addresses. The keys come from the discovery document of the old address, and
+  a key of the one address never proves a token of the other.
+- When the old address does not answer at the start of a pod, the pod starts,
+  writes one line `service.authn.former_issuer_refused`, and refuses the
+  tokens of the old address until you restart it.
+- When the time is past, a pod starts, and writes one line
+  `service.authn.former_issuer_ended`. Remove the settings then.
+- When the declaration states the issuer, state `former_issuer`,
+  `former_until` and `former_audience` beside it. Put the time in quotes.
+- The [public document](#tell-apps-where-to-sign-in) names the new address
+  only.
 
 ### A start that is refused after a change of the issuer
 
@@ -675,8 +715,9 @@ the right IDs.
 
 When you write a grant with `zed`, or a user ID into a field, use the recorded
 issuer, and not the `iss` of the token. After a move they differ. In the body
-of Provision, an administrator can have the present issuer or the first one:
-the grant holds the first one in both cases.
+of Provision, an administrator can have the present issuer or the first one,
+and a former issuer until its time: the grant holds the first one in each
+case.
 
 ## Accept an ID token as the bearer (oidc-auth)
 
@@ -1338,9 +1379,9 @@ What to know:
 - **A move of the sign-in provider** needs no change of the list when you
   state the first issuer (see
   [Move the sign-in provider to a new address](#move-the-sign-in-provider-to-a-new-address)).
-  An entry with no issuer, with the new one or with the first one is then the
-  same person, who keeps the grant. Name each person once: the job refuses the
-  same person twice.
+  An entry with no issuer, with the new one, with the first one or with the
+  former one is then the same person, who keeps the grant. Name each person
+  once: the job refuses the same person twice.
 - **A file.** `STEGO_PROVISIONING_OPERATORS_FILE` names a file that holds the
   list, for a list that a mounted ConfigMap gives. Mount it with the mode
   0440.
