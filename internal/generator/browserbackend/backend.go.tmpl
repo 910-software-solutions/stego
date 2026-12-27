@@ -33,7 +33,7 @@ const CSRFHeader="X-CSRF-Token"
 type asset struct{Source,Path,Hash string}
 type configuration struct{DynamicStyles bool;RuntimeConfigOffset int;Prefix,RolesClaim,LogoutScope,TelemetryService,OAuthScope string;Routes []string;APIs []struct{Name,Prefix string};Assets []asset;ScriptHashes []string}
 type options struct{Origin,Upstream,Upstreams,UpstreamCA,Issuer,IssuerCA,ClientID,SecretFile,KeyFile string}
-type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve chan struct{}}
+type Backend struct{ {{if .LocalApplication}}sockets socketSet;{{end}}telemetryMu sync.Mutex;telemetryLimits map[string]telemetryBucket;store *sessionStore;provider *oauthProvider;upstream *client.Client;main apiRoute;apis []apiRoute;origin *url.URL;config configuration;logoutTarget,logoutOrigin string;routes []*regexp.Regexp;close sync.Once;permits,reserve,exchanges chan struct{};away providerAway}
 
 // NewBrowserBackendWithTelemetry binds startup to the process telemetry runtime.
 // Generated assembly closes the backend before it closes that runtime.
@@ -99,7 +99,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
   authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
  });if err!=nil{provider.close();upstream.Close();closeAPIs(apis);return nil,err}
- b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests)}
+ b:=&Backend{store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},client.MaxConcurrentRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges)}
  b.main=apiRoute{upstream:upstream};poolAPIs(&b.main,b.apis)
  err=startupStep(ctx,telemetry.StartupBrowserRoutes,func(context.Context)error{
   if json.Unmarshal([]byte(generatedConfiguration),&b.config)!=nil{return errors.New("invalid generated browser configuration")}
@@ -246,6 +246,39 @@ func(b *Backend)returnPath(value string)string{u,err:=url.Parse(value);if err!=n
 // request of the reserve takes a permit of the backend when the reserve is full, so the reserve adds capacity and
 // takes none.
 const ReservedRequests=8
+// MaxLoginExchanges is the most callbacks that exchange a code at the identity provider at one time: half of the places
+// of its client. Anyone can send a callback with a made-up code, and the renewals of the sessions need the other half
+// (ST-SUP-RC02-OC65).
+const MaxLoginExchanges=client.MaxConcurrentRequests/2
+// providerAway holds back the renewals after one that waited for providerPause and got no answer about its token: for
+// providerPause nobody asks, and then one renewal at a time asks, until the provider answers one. The sessions stay, so
+// their pages ask again each second. Without this, a provider that takes connections and is silent would hold each
+// permit of the backend for as long as it is silent. A renewal that fails sooner holds no permit for long, and its cause
+// can be one person alone, such as a rate limit: it holds back no other person.
+// Each renewal with no answer also holds back the sessions of its own person, by the subject of the identity token, for
+// personPause. That is longer than the pause of all, so that the person who caused it does not take the next turn each
+// time, not with many sessions either.
+type providerAway struct{mu sync.Mutex;until time.Time;asking bool;people map[string]time.Time}
+type providerOutcome int
+const(
+ providerSilent providerOutcome=iota
+ providerFailed
+ providerAnswered
+ providerUnknown
+)
+const providerPause=time.Second
+const personPause=2*providerPause
+func(a *providerAway)held()bool{return !a.until.IsZero()&&(a.asking||time.Now().Before(a.until))}
+func(a *providerAway)waiting(subject string)bool{a.mu.Lock();defer a.mu.Unlock();return a.held()||time.Now().Before(a.people[subject])}
+// ask tells whether a renewal can ask, and whether it has the one turn after a pause. Only that one gives the turn back:
+// a renewal from before the pause can end while the turn is taken.
+func(a *providerAway)ask()(ok,turn bool){a.mu.Lock();defer a.mu.Unlock();if a.held(){return false,false};a.asking=!a.until.IsZero();return true,a.asking}
+func(a *providerAway)answer(subject string,turn bool,outcome providerOutcome){
+ a.mu.Lock();defer a.mu.Unlock();if turn{a.asking=false};now:=time.Now()
+ switch outcome{case providerAnswered:a.until=time.Time{};return;case providerUnknown:return;case providerSilent:a.until=now.Add(providerPause)}
+ for key,until:=range a.people{if !now.Before(until){delete(a.people,key)}}
+ if a.people==nil{a.people=map[string]time.Time{}};a.people[subject]=now.Add(personPause)
+}
 // ownRoute tells whether the path is one that the backend answers itself, with no request to an API: a route of
 // /auth/*, and{{if .EmbeddedAssets}} each other path under no API prefix and not under /telemetry/: the embedded assets, the
 // documents of the routes and the 404 of another path{{else}} no other path: an asset and a document go to the application{{end}}.
