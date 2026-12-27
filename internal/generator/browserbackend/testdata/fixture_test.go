@@ -530,3 +530,13 @@ func expireAccess(t *testing.T, f *fixture, c *http.Cookie) {
 func mutationHeaders(csrf string) http.Header {
 	return http.Header{"Origin": {origin}, CSRFHeader: {csrf}, "Content-Type": {"application/json"}}
 }
+
+// csrfOf gives the CSRF value of a session.
+func csrfOf(t *testing.T, f *fixture, active *http.Cookie) string {
+	t.Helper()
+	value, _, _, err := f.backend.store.read(context.Background(), active.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value.CSRF
+}

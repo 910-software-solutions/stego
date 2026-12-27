@@ -270,6 +270,33 @@ in. It does not include OAuth tokens. Mutations require the exact Origin and
 `X-CSRF-Token` headers. The API prefix forwards the user's server-held access
 token to the configured API. It does not accept bearer tokens from the browser.
 
+A start of a login writes nothing to the database (version 4.25.0). The
+backend keeps the pending login, for 5 minutes, only in the login cookie of
+the browser. AES-256-GCM seals it with a key that the backend derives from the
+session key for that one login. Thus no number of started logins stops the
+login of another person. Before 4.25.0 the backend kept at most 1,000 pending
+logins in the session table, and a program that started about 4 logins a
+second stopped each new login of the service. The callback uses a login one
+time: it writes a row to the session table before it sends the code to the
+identity provider, so each instance refuses the same login a second time. When
+the provider does not accept the code, the backend removes the row. Thus
+made-up codes do not fill the table. These rows do not count against the limit
+of 10,000 sessions.
+
+- The login cookie is at most about 4 KB. It holds the return path, so a long
+  `return_to` makes it long; with a short one it is less than 1 KB. A proxy
+  or an ingress in front of the service must accept response headers of 8 KB.
+  For NGINX, set `proxy_buffer_size 8k`: its default can be 4 KB, and it then
+  answers 502 to a login with a long `return_to`. A return path that does not
+  fit in the cookie becomes `/`.
+- A second login in the same browser, such as in another tab, replaces the
+  first one, as before. The callback of the first one gets 400.
+- A change of the session key keeps the pending logins while the old key stays
+  in the key file, as it keeps the sessions.
+- The backend does not limit how many logins one address starts. A program can
+  still send very many requests: limit the rate of `/auth/` for each client
+  address at the ingress, which sees the true address.
+
 The API prefix sends to the API only the browser request headers of this
 list. It sends each one only when the browser gives it one time, and refuses
 a request with two values of one with 400. It sends no other browser header,

@@ -24,22 +24,21 @@ import (
 func(b *Backend)login(w http.ResponseWriter,r *http.Request){
  if !b.sameOrigin(r)&&r.Header.Get("Sec-Fetch-Site")!="same-origin"&&r.Header.Get("Sec-Fetch-Site")!="none"{failure(w,403);return}
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil||len(query)>1||len(query["return_to"])>1{failure(w,400);return};for key:=range query{if key!="return_to"{failure(w,400);return}}
- id,err:=randomValue();if err!=nil{failure(w,503);return};state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
- value:=session{Kind:"login",Expires:time.Now().Add(5*time.Minute).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:cookieID(r,SessionCookie)}
- if old:=cookieID(r,LoginCookie);old!=""{if err:=b.store.remove(r.Context(),old);err!=nil{failure(w,503);return}}
- if err:=b.store.create(r.Context(),id,value);err!=nil{failure(w,503);return}
+ state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
+ value:=session{Kind:"login",Expires:time.Now().Add(loginLifetime).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:cookieID(r,SessionCookie)}
+ pending,err:=b.store.startLogin(value);if err!=nil{failure(w,503);return}
  target,err:=url.Parse(b.provider.metadata.Authorization);if err!=nil{failure(w,503);return};values:=target.Query();challenge:=sha256.Sum256([]byte(verifier))
  for key,value:=range map[string]string{"client_id":b.provider.options.ClientID,"redirect_uri":b.origin.String()+"/auth/callback","response_type":"code","scope":b.config.OAuthScope,"state":state,"nonce":nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
- target.RawQuery=values.Encode();setCookie(w,LoginCookie,id,300);http.Redirect(w,r,target.String(),302)
+ target.RawQuery=values.Encode();setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target.String(),302)
 }
 func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if len(values)!=1{failure(w,400);return};switch key{case "code","state","session_state","iss","error","error_description","error_uri":default:failure(w,400);return}}
  if query.Get("error")!=""||query.Get("code")==""||len(query.Get("code"))>4096||query.Get("state")==""||(query.Get("iss")!=""&&query.Get("iss")!=b.provider.options.Issuer){failure(w,400);return}
- id:=cookieID(r,LoginCookie);value,state,_,err:=b.store.read(r.Context(),id)
- if errors.Is(err,errStore){failure(w,503);return};if err!=nil||state!="login"||value.Kind!="login"||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
- value,err=b.store.consumeLogin(r.Context(),id);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return};clearCookie(w,LoginCookie)
+ pending:=cookieValue(r,LoginCookie);id,value,err:=b.store.pendingLogin(r.Context(),pending)
+ if errors.Is(err,errStore){failure(w,503);return};if err!=nil||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
+ err=b.store.claimLogin(r.Context(),pending,id,value);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return};clearCookie(w,LoginCookie)
  token,err:=b.provider.tokens(r.Context(),url.Values{"grant_type":{"authorization_code"},"code":{query.Get("code")},"code_verifier":{value.Verifier},"redirect_uri":{b.origin.String()+"/auth/callback"}})
- if err!=nil{failure(w,502);return}
+ if err!=nil{b.store.releaseLogin(r.Context(),id);failure(w,502);return}
  published:=false;defer func(){if !published{_ = b.provider.revoke(r.Context(),session{Access:token.Access,Refresh:token.Refresh})}}()
  active,err:=b.provider.accept(r.Context(),token,value.Nonce,b.config.RolesClaim,nil);if err!=nil{failure(w,502);return}
  sessionID,err:=randomValue();if err!=nil{failure(w,503);return};active.CSRF,err=randomValue();if err!=nil{failure(w,503);return}
