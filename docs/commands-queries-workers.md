@@ -636,6 +636,14 @@ makes no new row. The same key with another request is still
   gets the same answer.
 - A command that deletes a row with a `pii` field and answers with content
   gives that answer once. A retry of it gets the 410.
+- A create, an update or a patch of a collection keeps its own answer, also
+  when it empties a `pii` field, because that answer is the row after the
+  write. So a client that clears a phone number and loses the connection gets
+  the 200 on its retry. A command that empties such a field and answers with
+  content gives that answer once, because the content can hold the old value.
+- A command that read a row with no lock, and whose row another command
+  changed or deleted before the end, also gives its answer once. So a 410 does
+  not always mean that the row is gone: the row was deleted **or changed**.
 - An answer that an entity with a `pii` field is not in does not change.
 
 See [What a delete leaves](operations.md#what-a-delete-leaves) for the other

@@ -117,7 +117,9 @@ func holdsNothing(value any) bool {
 // settleAnswers keeps the stored answers true to an erasure (ST-SUP-RP07-LC14, ST-SUP-RP10-LC62). It runs after the
 // fill and its effects and before the audit record, so the chain lock stays the last lock. An attempt that deleted a
 // row of an entity with a pii field, or emptied such a field, takes the erase lock of the tenant alone and closes
-// each stored answer that can hold the row; its own answer is stored closed when it holds anything. Any other command
+// each stored answer that can hold the row; its own answer is stored closed when it holds anything. A write of a
+// collection that emptied a field and deleted no row keeps its own answer as any other write, because that answer is
+// the row after the write (CommandSpec.AnswerHolds), so a retry of it gets the answer. Any other command
 // with a key and an answer with content writes which rows the answer can hold. When it read one of them with no lock,
 // it then takes the erase lock shared and checks that each such row still has the version that it read: a delete that
 // committed before is seen here, and one that commits later finds the entries. A failed step fails the attempt.
@@ -125,8 +127,13 @@ func (s *state) settleAnswers(ctx context.Context, answer *idempotency.Response)
 	const step = "close the stored answers"
 	stores := answer != nil && s.keepsAnswer() && !transient(*answer) && holdsContent(answer.Body)
 	if len(s.erased) > 0 {
-		s.answerClosed = stores
-		return s.closeAnswers(ctx, step)
+		if err := s.closeAnswers(ctx, step); err != nil {
+			return err
+		}
+		if len(s.deleted) > 0 || s.answerHolds == "" {
+			s.answerClosed = stores
+			return nil
+		}
 	}
 	if !stores || len(s.held) == 0 {
 		return nil
@@ -238,8 +245,8 @@ func (s *state) closeAnswers(ctx context.Context, step string) error {
 }
 
 // emptyMessages empties the private messages, such as of after slots, of each row that the attempt deleted, in its
-// transaction: one that waits or is parked is discarded, and one that a worker has claimed goes when it is done
-// (ST-SUP-RP10-LC62, ST-SUP-RP01-LC41). A failure fails the attempt.
+// transaction: one that waits or is parked is discarded, and one whose attempt a worker runs goes when that attempt
+// ends (ST-SUP-RP10-LC62, ST-SUP-RP01-LC41). A failure fails the attempt.
 func (s *state) emptyMessages(ctx context.Context) error {
 	if len(s.deleted) == 0 {
 		return nil

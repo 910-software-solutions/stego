@@ -111,7 +111,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 		"kind", "text", "payload", "bytea", "outgoing_key", "text", "group_id", "text", "principal", "text", "origin", "text",
 		"state", "text", "created_at", "timestamp with time zone", "available_at", "timestamp with time zone",
 		"attempts", "bigint", "conflicts", "bigint", "lookups", "bigint", "must_land", "boolean", "idempotent", "boolean",
-		"private", "boolean", "failure_code", "text")
+		"private", "boolean", "row_deleted", "boolean", "failure_code", "text")
 	for _, c := range [][2]string{{"lease_token", "uuid"}, {"lease_until", "timestamp with time zone"}, {"last_token", "uuid"},
 		{"dispatched_at", "timestamp with time zone"}, {"parked_from", "text"}, {"parked_at", "timestamp with time zone"},
 		{"done_at", "timestamp with time zone"}, {"resolved_by", "text"}, {"resolved_at", "timestamp with time zone"}, {"resolution", "text"},
@@ -123,7 +123,7 @@ func Manifest(relayRole, runtimeRole, workerRole string) (manifest.Manifest, err
 	}
 	// The defaults of the migration; an enqueue leaves these columns out.
 	defaults := map[string]string{"group_id": "''::text", "principal": "''::text", "origin": "''::text", "state": "'pending'::text",
-		"attempts": "0", "conflicts": "0", "lookups": "0", "must_land": "false", "idempotent": "false", "private": "false", "failure_code": "''::text"}
+		"attempts": "0", "conflicts": "0", "lookups": "0", "must_land": "false", "idempotent": "false", "private": "false", "row_deleted": "false", "failure_code": "''::text"}
 	for i := range columns {
 		columns[i].Default = defaults[columns[i].Name]
 	}
@@ -340,6 +340,7 @@ CREATE TABLE IF NOT EXISTS stego_outbox.messages (
 	must_land boolean NOT NULL DEFAULT false,
 	idempotent boolean NOT NULL DEFAULT false,
 	private boolean NOT NULL DEFAULT false,
+	row_deleted boolean NOT NULL DEFAULT false,
 	dispatched_at timestamptz,
 	failure_code text NOT NULL DEFAULT '' CHECK (octet_length(failure_code) <= 128),
 	parked_from text CHECK (parked_from IN ('dispatching', 'outcome_unknown', 'reconciling')),
@@ -401,14 +402,16 @@ BEGIN
 END $do$;
 
 -- A queue of an earlier migration gets the column private, which marks a message whose payload goes when it has no
--- more use (ST-SUP-RP01-LC41): a constant default, which rewrites no row. Each message that is there keeps false. The
+-- more use, and the column row_deleted, which marks a private message whose row a delete removed while a worker ran its
+-- attempt (ST-SUP-RP01-LC41): constant defaults, which rewrite no row. Each message that is there keeps false. The
 -- catalog is read first, so a run that changes nothing takes no lock on the queue.
 DO $do$
 BEGIN
 	IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute AS a WHERE a.attrelid = 'stego_outbox.messages'::regclass
-		AND a.attname = 'private' AND NOT a.attisdropped) THEN
+		AND a.attname = 'row_deleted' AND NOT a.attisdropped) THEN
 		PERFORM pg_catalog.set_config('lock_timeout', '1s', true);
-		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS private boolean NOT NULL DEFAULT false;
+		ALTER TABLE stego_outbox.messages ADD COLUMN IF NOT EXISTS private boolean NOT NULL DEFAULT false,
+			ADD COLUMN IF NOT EXISTS row_deleted boolean NOT NULL DEFAULT false;
 	END IF;
 END $do$;
 
@@ -549,8 +552,14 @@ BEGIN
 	WITH now AS (SELECT COALESCE(p_now, pg_catalog.clock_timestamp()) AS t),
 	expired AS (
 		UPDATE stego_outbox.messages AS x
-		SET state = 'outcome_unknown', lease_token = NULL, lease_until = NULL, failure_code = 'lease-expired',
-			available_at = now.t, conflicts = 0
+		SET state = CASE WHEN x.row_deleted THEN 'discarded' ELSE 'outcome_unknown' END, lease_token = NULL,
+			lease_until = NULL, failure_code = CASE WHEN x.row_deleted THEN 'row-deleted' ELSE 'lease-expired' END,
+			available_at = now.t, conflicts = 0,
+			-- The row of a private message is deleted, so it does not run again (ST-SUP-RP01-LC41).
+			payload = CASE WHEN x.row_deleted THEN '{}'::bytea ELSE x.payload END,
+			resolution = CASE WHEN x.row_deleted THEN 'discarded' ELSE x.resolution END,
+			resolved_by = CASE WHEN x.row_deleted THEN NULL ELSE x.resolved_by END,
+			resolved_at = CASE WHEN x.row_deleted THEN now.t ELSE x.resolved_at END
 		FROM now
 		WHERE x.id IN (SELECT e.id FROM stego_outbox.messages AS e, now
 			WHERE e.state = 'dispatching' AND e.lease_until <= now.t
@@ -613,8 +622,14 @@ BEGIN
 	WITH now AS (SELECT COALESCE(p_now, pg_catalog.clock_timestamp()) AS t),
 	expired AS (
 		UPDATE stego_outbox.messages AS x
-		SET state = 'outcome_unknown', lease_token = NULL, lease_until = NULL, failure_code = 'lease-expired',
-			available_at = now.t, conflicts = 0
+		SET state = CASE WHEN x.row_deleted THEN 'discarded' ELSE 'outcome_unknown' END, lease_token = NULL,
+			lease_until = NULL, failure_code = CASE WHEN x.row_deleted THEN 'row-deleted' ELSE 'lease-expired' END,
+			available_at = now.t, conflicts = 0,
+			-- The row of a private message is deleted, so it does not run again (ST-SUP-RP01-LC41).
+			payload = CASE WHEN x.row_deleted THEN '{}'::bytea ELSE x.payload END,
+			resolution = CASE WHEN x.row_deleted THEN 'discarded' ELSE x.resolution END,
+			resolved_by = CASE WHEN x.row_deleted THEN NULL ELSE x.resolved_by END,
+			resolved_at = CASE WHEN x.row_deleted THEN now.t ELSE x.resolved_at END
 		FROM now
 		WHERE x.id IN (SELECT e.id FROM stego_outbox.messages AS e, now
 			WHERE e.state = 'dispatching' AND e.destination = p_destination AND e.lease_until <= now.t
@@ -674,6 +689,7 @@ AS $fn$
 DECLARE
 	v_now timestamptz := COALESCE(p_now, pg_catalog.clock_timestamp());
 	v_tenant text := NULLIF(pg_catalog.current_setting('app.tenant', true), '');
+	v_row_deleted boolean;
 BEGIN
 	IF p_attempts IS NULL OR p_attempts NOT IN (-1, 0, 1) THEN
 		RAISE EXCEPTION 'outbox: a move adds -1, 0 or 1 attempt';
@@ -716,14 +732,25 @@ BEGIN
 		park_cause = CASE WHEN p_to = 'parked' THEN NULLIF(p_cause, '') END,
 		done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END,
 		-- The payload of a private message has no more use once the message is done (ST-SUP-RP01-LC41). The sink holds
-		-- the entry of a delivered audit message, so its copy here goes too (part (a) of ST-SUP-Q188).
-		payload = CASE WHEN p_to = 'done' AND (m.private OR m.destination = 'audit-sink') THEN '{}'::bytea ELSE m.payload END
+		-- the entry of a delivered audit message, so its copy here goes too (part (a) of ST-SUP-Q188). The topic holds a
+		-- delivered change event, and nothing reads its payload here again. A subscription with the name kafka gives
+		-- its messages must land: such a message keeps its payload, which a redelivery is compared with.
+		payload = CASE WHEN p_to = 'done' AND (m.private OR m.destination = 'audit-sink' OR (m.destination = 'kafka' AND NOT m.must_land)) THEN '{}'::bytea ELSE m.payload END
 	WHERE m.id = p_id AND m.lease_token = p_token AND m.lease_until > v_now AND m.state = p_from
 		AND (v_tenant IS NULL OR m.tenant_id = v_tenant)
 	RETURNING 'moved', m.state, pg_catalog.date_part('epoch', v_now - m.created_at), m.attempts, m.conflicts,
-		m.lookups
-	INTO r_result, r_state, r_delay, r_attempts, r_conflicts, r_lookups;
+		m.lookups, m.row_deleted
+	INTO r_result, r_state, r_delay, r_attempts, r_conflicts, r_lookups, v_row_deleted;
 	IF FOUND THEN
+		-- An attempt that ended any other way than done, of a private message whose row a delete removed while it ran:
+		-- the message neither waits, runs again nor parks (ST-SUP-RP01-LC41).
+		IF v_row_deleted AND p_to <> 'done' THEN
+			UPDATE stego_outbox.messages AS m SET state = 'discarded', payload = '{}'::bytea, lease_token = NULL,
+				lease_until = NULL, parked_from = NULL, parked_at = NULL, park_cause = NULL, failure_code = 'row-deleted',
+				resolution = 'discarded', resolved_by = NULL, resolved_at = v_now
+			WHERE m.id = p_id;
+			r_state := 'discarded';
+		END IF;
 		RETURN NEXT;
 		RETURN;
 	END IF;
@@ -894,8 +921,14 @@ BEGIN
 	-- destination, also one that no worker registers any more, at most 32 in one call (security review of PR #411,
 	-- L1). The outcome of each is not known, as for a claim.
 	UPDATE stego_outbox.messages AS x
-	SET state = 'outcome_unknown', lease_token = NULL, lease_until = NULL, failure_code = 'lease-expired',
-		available_at = v_now, conflicts = 0
+	SET state = CASE WHEN x.row_deleted THEN 'discarded' ELSE 'outcome_unknown' END, lease_token = NULL,
+		lease_until = NULL, failure_code = CASE WHEN x.row_deleted THEN 'row-deleted' ELSE 'lease-expired' END,
+		available_at = v_now, conflicts = 0,
+		-- The row of a private message is deleted, so it does not run again (ST-SUP-RP01-LC41).
+		payload = CASE WHEN x.row_deleted THEN '{}'::bytea ELSE x.payload END,
+		resolution = CASE WHEN x.row_deleted THEN 'discarded' ELSE x.resolution END,
+		resolved_by = CASE WHEN x.row_deleted THEN NULL ELSE x.resolved_by END,
+		resolved_at = CASE WHEN x.row_deleted THEN v_now ELSE x.resolved_at END
 	WHERE x.id IN (SELECT e.id FROM stego_outbox.messages AS e
 		WHERE e.state = 'dispatching' AND e.lease_until <= v_now
 		ORDER BY e.sequence LIMIT 32 FOR UPDATE OF e SKIP LOCKED);
@@ -948,8 +981,11 @@ $fn$;
 
 -- empty_private empties the open private messages of one resource key of the transaction's tenant and marks them
 -- discarded, for the delete of the row that they are about (ST-SUP-RP01-LC41). It leaves a message that is not
--- private, and one that a worker holds a live lease of: that one goes when it is done. A message whose lease has
--- expired is held by no worker, so it is emptied too, and the late move of its last holder finds no lease.
+-- private. A message whose attempt a worker runs under a live lease keeps its payload and its lease and gets the mark
+-- row_deleted: it goes when it is done, and move, the claims and expire_leases discard it when the attempt ends in any
+-- other way. A message with an ended lease, or whose last attempt has failed, is discarded also when a worker holds it:
+-- the late move of that worker finds no lease, so the message does not run again. One statement does both, so a claim
+-- or a move at the same time leaves no message out. It gives how many messages it discarded.
 CREATE OR REPLACE FUNCTION stego_outbox.empty_private(p_resource_key text)
 RETURNS bigint
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
@@ -965,12 +1001,22 @@ BEGIN
 	IF p_resource_key IS NULL OR p_resource_key = '' THEN
 		RAISE EXCEPTION 'outbox: private messages are emptied for one resource key';
 	END IF;
-	UPDATE stego_outbox.messages AS m SET state = 'discarded', payload = '{}'::bytea, lease_token = NULL,
-		lease_until = NULL, parked_from = NULL, parked_at = NULL, park_cause = NULL, failure_code = 'row-deleted',
-		resolution = 'discarded', resolved_by = NULL, resolved_at = v_now
-	WHERE m.tenant_id = v_tenant AND m.resource_key = p_resource_key AND m.private
-		AND m.state NOT IN ('done', 'discarded') AND (m.lease_until IS NULL OR m.lease_until <= v_now);
-	GET DIAGNOSTICS v_count = ROW_COUNT;
+	WITH emptied AS (
+		UPDATE stego_outbox.messages AS m SET row_deleted = true,
+			state = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.state ELSE 'discarded' END,
+			payload = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.payload ELSE '{}'::bytea END,
+			lease_token = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.lease_token END,
+			lease_until = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.lease_until END,
+			failure_code = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.failure_code ELSE 'row-deleted' END,
+			resolution = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.resolution ELSE 'discarded' END,
+			resolved_by = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.resolved_by END,
+			resolved_at = CASE WHEN m.state = 'dispatching' AND m.lease_until > v_now THEN m.resolved_at ELSE v_now END,
+			parked_from = NULL, parked_at = NULL, park_cause = NULL
+		WHERE m.tenant_id = v_tenant AND m.resource_key = p_resource_key AND m.private
+			AND m.state NOT IN ('done', 'discarded')
+		RETURNING m.state
+	)
+	SELECT pg_catalog.count(*) INTO v_count FROM emptied AS e WHERE e.state = 'discarded';
 	RETURN v_count;
 END
 $fn$;
@@ -1174,8 +1220,8 @@ func PrivatePayloadLimit(limit int) int {
 
 // EmptyPrivate empties, in the caller's transaction tx, which tenant.Begin opened, the private messages of each
 // resource key that wait or are parked, and marks them discarded, through the function empty_private: a delete of a
-// row calls it for the key of the row (ST-SUP-RP01-LC41). A message that a worker has claimed goes when it is done. It
-// gives how many messages it emptied.
+// row calls it for the key of the row (ST-SUP-RP01-LC41). A message whose attempt a worker runs goes when it is done,
+// and is discarded when the attempt ends in any other way. It gives how many messages it emptied.
 func (q *Queue) EmptyPrivate(ctx context.Context, tx *sql.Tx, resourceKeys []string) (int64, error) {
 	if q == nil || tx == nil {
 		return 0, errors.New("outbox: EmptyPrivate needs the queue and the caller's transaction")
@@ -1523,6 +1569,9 @@ type moved struct {
 	attempts  int64
 	conflicts int64
 	lookups   int64
+	// discarded is true when the move ended a failed attempt of a private message whose row a delete removed: the
+	// message is discarded instead (ST-SUP-RP01-LC41).
+	discarded bool
 }
 
 // querier is the part of a *sql.DB or *sql.Tx that a move uses.
@@ -1587,6 +1636,7 @@ func (q *Queue) move(ctx context.Context, tx *sql.Tx, receipt *Receipt, to State
 	}
 	m.delay = time.Duration(seconds.Float64 * float64(time.Second))
 	receipt.State = to
+	m.discarded = State(state) == Discarded
 	return true, m, nil
 }
 

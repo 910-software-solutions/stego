@@ -3518,13 +3518,14 @@ func erasedType(base string) string {
 }
 
 // erasable adds the 410 of a closed answer to an operation that keeps the Idempotency-Key, when its answer can hold a
-// row of an entity with a pii field: a delete of the row closes the stored answer (ST-SUP-RP07-LC14, ST-SUP-RC30-OC02).
+// row of an entity with a pii field: a delete of the row, or an update that empties such a field, closes the stored
+// answer (ST-SUP-RP07-LC14, ST-SUP-RC30-OC02).
 func erasable(op openAPIOperation, entities []types.Entity, names []string, base string) openAPIOperation {
 	if !command.ReadsPII(entities, names) {
 		return op
 	}
 	gone := op.Responses["410"]
-	text := "Problem " + erasedType(base) + ": the first request with this key ran, and its answer is no longer kept, because the row was deleted; the request does not run again"
+	text := "Problem " + erasedType(base) + ": the first request with this key ran, and its answer is no longer kept, because the row was deleted or changed since; the request does not run again"
 	if gone.Description != "" {
 		text = gone.Description + "; " + text
 	}

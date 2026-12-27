@@ -1483,6 +1483,8 @@ events carry (runtime v0.176.0, rest-api 4.32.0):
 - A `pii` field needs a reason in `pii_reasons`, such as `{email: the ledger
   sends each customer a receipt}`. The audit rows of the service redact the
   field, but the event holds it in clear for each consumer of the topic.
+  The outbox of the service holds it in clear too, until the event is
+  delivered. A delete of the row does not empty an event that still waits.
 - `version` is a whole number from 1, and 1 when you leave it out. The event
   gives it as `data_version`.
 
