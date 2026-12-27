@@ -1154,8 +1154,9 @@ If one of them fails, the delete fails and changes nothing. This is what is left
 | The row | Gone for each query | - |
 | The stored answers of the idempotency keys | Replaced with a 410 with no value | - |
 | The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One whose attempt a worker runs is emptied when that attempt ends, and does not run again when it failed | Until that attempt ends |
-| The messages that a fill stages itself, for a worker or a destination | The delete does not change them. They hold what the fill put in them, in clear | 7 days after they are done, and with no fixed end while one waits or is parked |
-| The events of another service that a subscription consumed | The delete does not change them. They hold the fields that the other service sends | 7 days after they are done, and with no fixed end while one waits or is parked |
+| The messages that a fill stages itself, for a worker or a destination | The delete does not change them. They hold what the fill put in them, in clear | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
+| The events of another service that a subscription consumed | The delete does not change them. They hold the fields that the other service sends | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
+| The row of an emptied message in the outbox | The tenant, the type and the ID of the deleted row, the name of the slot, times, counts and a hash. It holds no value | No fixed end, so longer than the audit keeps the ID |
 | The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
 | The change event of the delete | The ID, and `null` for each `pii` field | - |
 | Earlier change events with a `pii` field that `events` lists, delivered | The payload in the outbox is emptied when the event is delivered. STEGO cannot reach the topic and its consumers | The retention of the topic, and as long as each consumer keeps its copy |
@@ -1174,8 +1175,22 @@ the worker writes no log line and no metric for it, because nothing is left to
 do. When the message was parked before, its alert `outbox.parked` has no line
 that ends it: look for the message in the list of the parked messages. When it
 is not there and a query of `stego_outbox.messages` gives `row-deleted` for its
-ID, close the alert. An emptied message holds no value, and its row in the
-outbox stays.
+ID, close the alert.
+
+**A message that a person discards keeps its content, with no end**, when it is
+not sealed: no purge removes a discarded message, and a delete of the row does
+not change it. That is so for the messages that a fill stages itself, for the
+events of a subscription, and for each slot message that a release from before
+these rules wrote. To discard one is not enough to say that the data is gone.
+Empty it too:
+
+```sql
+-- Connected to the database <service>, as a database administrator:
+UPDATE stego_outbox.messages SET payload = '{}'::bytea WHERE state = 'discarded' AND payload <> '{}'::bytea AND tenant_id = '<tenant ID>' AND resource_key = '<resource type>:<row ID>';
+```
+
+The statement changes the discarded messages of that one row and no other. The
+key of the event of a subscription is the row of the service that sent it.
 
 Keep the backups and the WAL archive for at most 30 days, and tell the people
 that. For example: "Data that you delete is gone from the service at once. It
@@ -1202,9 +1217,14 @@ pod runs closes nothing**, also not the answers and the slot messages of the new
 pods: those answers stay open for that time, and the slot still runs. So during
 the rollout of the upgrade, and after a rollback, run no delete that a person
 asked for. A second delete does not repair it, because the row is not there any
-more. When one ran in that time, discard the parked slot messages of the row,
-and wait for the retention of the keys, 24 hours by default, before you say that
-the data is gone.
+more. When one ran in that time, do these steps before you say that the data is
+gone:
+
+1. Discard the parked slot messages of the row, and empty them with the statement
+   above.
+2. Wait until no slot message of the row waits. One of the old release that ran
+   holds its content in clear for 7 days more.
+3. Wait for the retention of the keys, 24 hours by default.
 
 ## Provision or retire a tenant on more than one replica
 
