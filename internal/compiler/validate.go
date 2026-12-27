@@ -96,15 +96,16 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	warnings := append(declaration.ScopedAccessWarnings(service, schema), declaration.RootCreateWarnings(service, schema)...)
 	// A decision of a reference that creates_with_children cannot prove is decided at the provider (ST-DECL-INV108).
 	warnings = append(warnings, declaration.NewReferenceWarnings(service, schema)...)
-	if moveAccessPending(projectDir, MoveAccessRuntimeVersion) {
+	if moveAccessPending(projectDir, "v"+MoveAccessRuntimeVersion) {
 		warnings = append(warnings, declaration.MoveAccessWarnings(service, schema)...)
 	}
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
 }
 
 // MoveAccessRuntimeVersion is the first runtime library version that decides a move of a row on the row that it leaves
-// too (ST-SUP-RP10-LC05). The bump that releases it sets it to its own version.
-const MoveAccessRuntimeVersion = "v0.0.0-set-at-the-bump"
+// too (ST-SUP-RP10-LC05). The bump that releases it sets it to its own version, with no v before it: the next run of
+// scripts/runtime-bump.sh refuses a Go source that still names the version before as "vX.Y.Z".
+const MoveAccessRuntimeVersion = "0.0.0-set-at-the-bump"
 
 // moveAccessPending tells whether the last apply of the project took a runtime library before version first, so the
 // next apply changes who may move a row (ST-DECL-INV85). A record that names no runtime library, or a version that does

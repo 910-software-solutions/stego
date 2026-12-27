@@ -120,9 +120,9 @@ func TestMoveAccessPending(t *testing.T) {
 // never, with no sign.
 func TestMoveAccessVersion(t *testing.T) {
 	t.Run("ST-DECL-INV85-T The version that ends the warning move-access is the release that brought the check", func(t *testing.T) {
-		first := MoveAccessRuntimeVersion
+		first := "v" + MoveAccessRuntimeVersion
 		if !semver.IsValid(first) || semver.Prerelease(first) != "" || first == "v0.0.0" {
-			t.Fatalf("MoveAccessRuntimeVersion is %s, a placeholder: set it, in the bump that releases the check of a move, to the new version of the runtime library", first)
+			t.Fatalf("MoveAccessRuntimeVersion gives %s, a placeholder or no version: set it, in the bump that releases the check of a move, to the new version of the runtime library, with no v before it", first)
 		}
 		archetype, err := os.ReadFile(filepath.Join("..", "..", "registry", "archetypes", "rest-crud", "archetype.yaml"))
 		if err != nil {
@@ -130,7 +130,7 @@ func TestMoveAccessVersion(t *testing.T) {
 		}
 		pin := regexp.MustCompile(`(?m)^  version: (v\S+)$`).FindSubmatch(archetype)
 		if pin == nil || semver.Compare(first, string(pin[1])) > 0 {
-			t.Fatalf("MoveAccessRuntimeVersion is %s, after the runtime library %q that the archetype pins", first, pin)
+			t.Fatalf("MoveAccessRuntimeVersion gives %s, after the runtime library %q that the archetype pins", first, pin)
 		}
 		// The release note of that version, and of no other, tells of the check.
 		guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "upgrade.md"))
