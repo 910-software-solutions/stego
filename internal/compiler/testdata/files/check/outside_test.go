@@ -136,6 +136,24 @@ func TestFilesOutside(t *testing.T) {
 		s.get(t, stranger, clip+"/sound", "Range", "bytes=0-9").want(t, "a part for a stranger", http.StatusNotFound)
 	})
 
+	t.Run("ST-SUP-RP31-LC03-T18 In a generated service the file of a row that a release with no file field deleted goes from the bucket, with its record and its space", func(t *testing.T) {
+		const used = "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"
+		before := s.count(t, used)
+		path := create(t, album+"/clips", `{"name":"old.flac"}`)
+		s.put(t, owner, path+"/sound", "audio/flac", flac(1<<20)).want(t, "the upload", http.StatusCreated)
+		eventually(t, "the file is not ready", func() bool { return state(path) == "ready" })
+		s.restart(t)
+		eventually(t, "the file is not in the bucket", func() bool { return objects() == 2 })
+		// The statement of a pod that does not know the field: it deletes the row alone.
+		_, err := s.admin.Exec("DELETE FROM clips WHERE id = $1", path[strings.LastIndex(path, "/")+1:])
+		must(t, err)
+		s.restart(t)
+		eventually(t, "the bucket holds a file of a deleted row", func() bool { return objects() == 1 })
+		if n, now := s.count(t, "SELECT count(*) FROM stego_files.files"), s.count(t, used); n != 1 || now != before {
+			t.Errorf("%d files with %d bytes are left, want 1 with %d", n, now, before)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, up to 100 MiB, and only for a person who may upload", func(t *testing.T) {
 		big := flac(30<<20 + 5)
 		path := create(t, album+"/clips", `{"name":"big.flac"}`)

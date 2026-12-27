@@ -191,6 +191,17 @@ func (e *env) read(t *testing.T, of, id string) ([]byte, error) {
 	return out.Bytes(), err
 }
 
+// photos makes the table of the rows of the entity Photo, with the wall of its tenants.
+func (e *env) photos(t *testing.T) {
+	t.Helper()
+	if _, err := e.admin.ExecContext(context.Background(), `CREATE TABLE public.photos (tenant_id text NOT NULL, id uuid NOT NULL, PRIMARY KEY (tenant_id, id));
+		ALTER TABLE public.photos ENABLE ROW LEVEL SECURITY; ALTER TABLE public.photos FORCE ROW LEVEL SECURITY;
+		CREATE POLICY wall ON public.photos USING (tenant_id = current_setting('app.tenant', true));
+		GRANT SELECT ON public.photos TO `+e.role); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStore(t *testing.T) {
 	ctx := context.Background()
 
@@ -366,7 +377,7 @@ func TestStore(t *testing.T) {
 		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
 			t.Fatal(err)
 		}
-		n, err := Clean(ctx, e.db, "public")
+		n, err := Clean(ctx, e.db, "public", nil)
 		if err != nil || n != CleanBatch+3 {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, CleanBatch+3)
 		}
@@ -389,12 +400,7 @@ func TestStore(t *testing.T) {
 
 	t.Run("ST-SUP-RP31-LC02-T15 The cleaning removes the files whose row is gone with their pieces and their space, in steps, for each tenant, and no file whose row is there", func(t *testing.T) {
 		e := newEnv(t)
-		if _, err := e.admin.ExecContext(ctx, `CREATE TABLE public.photos (tenant_id text NOT NULL, id uuid NOT NULL, PRIMARY KEY (tenant_id, id));
-			ALTER TABLE public.photos ENABLE ROW LEVEL SECURITY; ALTER TABLE public.photos FORCE ROW LEVEL SECURITY;
-			CREATE POLICY wall ON public.photos USING (tenant_id = current_setting('app.tenant', true));
-			GRANT SELECT ON public.photos TO `+e.role); err != nil {
-			t.Fatal(err)
-		}
+		e.photos(t)
 		row := func(n int) string { return fmt.Sprintf("0190b6f0-0000-7000-8000-%012d", n) }
 		var kept []string
 		// put stores a small file of the row n of the tenant, and its row when it is not gone.
@@ -444,7 +450,7 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		const gone = 45 + 63 + 1 + 1
-		if n, err := Clean(ctx, e.db, "public", Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
+		if n, err := Clean(ctx, e.db, "public", nil, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, gone)
 		}
 		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id::text = ANY($1)`, kept); int(n) != len(kept) || e.count(t, `SELECT count(*) FROM stego_files.files`) != n {
@@ -456,7 +462,7 @@ func TestStore(t *testing.T) {
 		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 10*int64(len(kept)-1) || b != 10 {
 			t.Errorf("the space after the cleaning is %d and %d", a, b)
 		}
-		if n, err := Clean(ctx, e.db, "public", Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
+		if n, err := Clean(ctx, e.db, "public", nil, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
 			t.Errorf("a second Clean = %d, %v", n, err)
 		}
 	})

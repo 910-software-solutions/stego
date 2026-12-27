@@ -551,6 +551,44 @@ func TestRemoval(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP31-LC03-T17 The cleaning removes the record and the key of a file in a store outside whose row is gone, and queues each object of it in the same transaction", func(t *testing.T) {
+		ctx := context.Background()
+		b := newMemory("bucket")
+		e := newOutsideEnv(t, "bucket", b)
+		e.photos(t)
+		row := func(n int) string { return fmt.Sprintf("0190b6f0-0000-7000-8000-%012d", n) }
+		// The rows 1 to 3 are gone, as after the delete of a pod that does not know the field. The file of 3 is small, so
+		// it stays in the database.
+		for n, size := range []int{0: 2 * PieceBytes, 1: 2 * PieceBytes, 2: 2*PieceBytes + 1, 3: 100} {
+			e.upload(t, "a", row(n), bytesOf(size))
+		}
+		e.must(t, `INSERT INTO public.photos VALUES ('a', $1)`, row(0))
+		if why := e.run(t, e.mover); why != "" || len(b.names(ObjectPrefix)) != 3 {
+			t.Fatalf("the move says %q, and the store holds %v", why, b.names(ObjectPrefix))
+		}
+		// The file of the row 2 is on its way to a second object.
+		e.must(t, `UPDATE stego_files.files SET next_store = store, next_object = 'files/next' WHERE row_id = $1`, row(2))
+		entity := Entity{ID: owner("").EntityID, Table: "photos"}
+		if n, err := Clean(ctx, e.db, "public", nil, entity); err != nil || n != 1 || e.count(t, `SELECT count(*) FROM stego_files.files`) != 3 {
+			t.Errorf("with no way to remove an object the cleaning removed %d files, %v", n, err)
+		}
+		stop := errors.New("the queue does not answer")
+		if _, err := Clean(ctx, e.db, "public", func(context.Context, *sql.Tx, []Object) error { return stop }, entity); !errors.Is(err, stop) || e.count(t, `SELECT count(*) FROM stego_files.files`) != 3 {
+			t.Errorf("a removal that is not queued gives %v, and leaves %d records", err, e.count(t, `SELECT count(*) FROM stego_files.files`))
+		}
+		var left []Object
+		n, err := Clean(ctx, e.db, "public", func(_ context.Context, _ *sql.Tx, objects []Object) error {
+			left = append(left, objects...)
+			return nil
+		}, entity)
+		if err != nil || n != 2 || len(left) != 3 || e.count(t, `SELECT count(*) FROM stego_files.files WHERE row_id <> $1`, row(0)) != 0 {
+			t.Errorf("the cleaning removed %d files and queued %v, %v", n, left, err)
+		}
+		if used := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`); used != 2*PieceBytes {
+			t.Errorf("%d bytes are used, want those of the one row", used)
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC03-T12 A store that must not hold files gets none, and the health signal shows it and a late removal", func(t *testing.T) {
 		b := newMemory("bucket")
 		e := newOutsideEnv(t, "bucket", b)

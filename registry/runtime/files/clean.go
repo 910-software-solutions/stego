@@ -26,12 +26,17 @@ const (
 // the table of the schema public that holds its rows, by their tenant_id and id.
 type Entity struct{ ID, Table string }
 
+// Leave queues the removal of objects in the transaction that removes their records, as filesoutbox.Leave does.
+type Leave func(ctx context.Context, tx *sql.Tx, objects []Object) error
+
 // Clean removes files of each tenant of the tenant list of schema, a retired one too, in transactions of at most
 // CleanBatch files, and gives how many it removed: the uploads that got no new piece for StagedFor, or for ResumableFor
 // when the client can continue one, and the files of the entities whose row is gone. A row and its file commit together
 // and go together, but a pod of a release that does not know the file field, such as during the rollout that adds it,
-// deletes only the row. The controller runs Clean under its lease. db is a pool that pgconn.Open returned.
-func Clean(ctx context.Context, db *sql.DB, schema string, entities ...Entity) (int64, error) {
+// deletes only the row. Such a file can be in a store outside the database too: its record and its key go in the
+// transaction in which leave queues the removal of its object. With no leave, such as in a service with no object
+// storage, it stays. The controller runs Clean under its lease. db is a pool that pgconn.Open returned.
+func Clean(ctx context.Context, db *sql.DB, schema string, leave Leave, entities ...Entity) (int64, error) {
 	tenants, err := tenant.ListAll(ctx, db, schema)
 	if err != nil {
 		return 0, err
@@ -40,27 +45,27 @@ func Clean(ctx context.Context, db *sql.DB, schema string, entities ...Entity) (
 	var failed []error
 	for _, t := range tenants {
 		// steps runs step, which gives how many files it removed and whether more can be left, until none is left.
-		steps := func(step func(ctx context.Context, tx Tx) (n int64, more bool, err error)) {
+		steps := func(step func(tx *sql.Tx) (n int64, more bool, err error)) {
 			for more := true; more && ctx.Err() == nil; {
 				var n int64
-				if err := tenant.Each(ctx, db, []tenant.Tenant{t}, func(ctx context.Context, tx tenant.Querier, _ tenant.Tenant) (err error) {
-					n, more, err = step(ctx, tx)
+				if err := inTenant(ctx, db, t, func(tx *sql.Tx) (err error) {
+					n, more, err = step(tx)
 					return err
 				}); err != nil {
-					failed = append(failed, err)
+					failed = append(failed, &tenant.EachError{Failures: []tenant.Failure{{Tenant: t, Err: err}}})
 					return
 				}
 				total += n
 			}
 		}
-		steps(func(ctx context.Context, tx Tx) (int64, bool, error) {
+		steps(func(tx *sql.Tx) (int64, bool, error) {
 			n, err := clean(ctx, tx, t.ID())
 			return n, n == CleanBatch, err
 		})
 		for _, e := range entities {
 			after := ""
-			steps(func(ctx context.Context, tx Tx) (int64, bool, error) {
-				n, last, err := e.clean(ctx, tx, t.ID(), after)
+			steps(func(tx *sql.Tx) (int64, bool, error) {
+				n, last, err := e.clean(ctx, tx, t.ID(), after, leave)
 				if n < CleanBatch {
 					after = last
 				}
@@ -77,9 +82,9 @@ func Clean(ctx context.Context, db *sql.DB, schema string, entities ...Entity) (
 
 // clean removes at most CleanBatch files whose row is gone, of the next cleanRows rows of the entity with a file after
 // the row after, in the order of the row IDs, and gives the last of these rows, or none at the end. A file that another
-// transaction holds stays for the next run. So does one with bytes in a store outside the database: only the code that
-// knows the store can remove them.
-func (e Entity) clean(ctx context.Context, tx Tx, tenantID, after string) (n int64, last string, err error) {
+// transaction holds stays for the next run, and so does one with bytes in a store outside the database when leave is
+// nil.
+func (e Entity) clean(ctx context.Context, tx *sql.Tx, tenantID, after string, leave Leave) (n int64, last string, err error) {
 	var found []byte
 	err = tx.QueryRowContext(ctx, `WITH step AS (
 	SELECT DISTINCT row_id FROM stego_files.files
@@ -88,11 +93,11 @@ func (e Entity) clean(ctx context.Context, tx Tx, tenantID, after string) (n int
 	SELECT s.row_id FROM step AS s WHERE NOT EXISTS (SELECT 1 FROM public.`+pgx.Identifier{e.Table}.Sanitize()+` AS r WHERE r.tenant_id = $1 AND r.id = s.row_id::uuid)
 ), old AS (
 	SELECT f.id FROM stego_files.files AS f JOIN alone AS a ON a.row_id = f.row_id
-	WHERE f.tenant_id = $1 AND f.entity_id = $2 AND f.state <> 'staged' AND f.store = 'database' AND f.next_store IS NULL
+	WHERE f.tenant_id = $1 AND f.entity_id = $2 AND f.state <> 'staged' AND ($6 OR f.store = 'database' AND f.next_store IS NULL)
 	LIMIT $5 FOR UPDATE OF f SKIP LOCKED
 )
 SELECT coalesce((SELECT row_id FROM step ORDER BY row_id DESC LIMIT 1), ''), (SELECT coalesce(pg_catalog.jsonb_agg(id), '[]') FROM old)`,
-		tenantID, e.ID, after, cleanRows, CleanBatch).Scan(&last, &found)
+		tenantID, e.ID, after, cleanRows, CleanBatch, leave != nil).Scan(&last, &found)
 	if err != nil {
 		return 0, "", err
 	}
@@ -104,7 +109,25 @@ SELECT coalesce((SELECT row_id FROM step ORDER BY row_id DESC LIMIT 1), ''), (SE
 	if err != nil {
 		return 0, "", err
 	}
+	if len(gone.Outside) > 0 {
+		if err := leave(ctx, tx, gone.Outside); err != nil {
+			return 0, "", err
+		}
+	}
 	return int64(len(ids)), last, Release(ctx, tx, tenantID, gone.Bytes)
+}
+
+// inTenant runs do in a transaction of the tenant, which it commits when do gives no error.
+func inTenant(ctx context.Context, db *sql.DB, t tenant.Tenant, do func(tx *sql.Tx) error) error {
+	tx, err := tenant.Begin(ctx, db, t, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := do(tx); err != nil {
+		return err
+	}
+	return tenant.Commit(ctx, tx, t)
 }
 
 // clean removes at most CleanBatch old uploads of one tenant in its transaction. It passes over an upload whose record

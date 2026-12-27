@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 )
@@ -184,8 +186,15 @@ func (svc *Service) fileCleanJob() (*lease.Job, error) {
 	if schema == "" {
 		return nil, errors.New("service: the cleaning of the files needs the schema of the tenant list")
 	}
+	// The objects of a file whose row is gone go with its record, through the outbox (ST-SUP-RP31-LC03).
+	var leave files.Leave
+	if svc.parts.Files.ObjectStorage {
+		leave = func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
+			return filesoutbox.Leave(ctx, svc.queue, tx, objects)
+		}
+	}
 	return &lease.Job{Name: FileCleanJobName, Interval: FileCleanInterval, Run: func(ctx context.Context, _ *lease.Held) error {
-		_, err := files.Clean(ctx, svc.pool, schema, svc.parts.Files.Entities...)
+		_, err := files.Clean(ctx, svc.pool, schema, leave, svc.parts.Files.Entities...)
 		return err
 	}}, nil
 }
