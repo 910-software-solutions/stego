@@ -161,15 +161,16 @@ func TestTenantHeaderSetting(t *testing.T) {
 			t.Error("tenant_header: false gives other files than no setting")
 		}
 		for name, text := range without {
-			if strings.Contains(text, "Stego-Tenant") {
-				t.Errorf("with no setting, %s names Stego-Tenant", name)
-			}
 			if name != "browser/handlers.go" && on[name] != text {
 				t.Errorf("tenant_header: true changes %s", name)
 			}
 		}
-		if !strings.Contains(on["browser/handlers.go"], `"Prefer", "Stego-Tenant"}`) {
-			t.Error("tenant_header: true does not put Stego-Tenant on the allow list")
+		const listed, refused = `"Prefer", "Stego-Tenant"}`, `tenant.not_forwarded`
+		if text := on["browser/handlers.go"]; !strings.Contains(text, listed) || strings.Contains(text, refused) {
+			t.Error("tenant_header: true does not put Stego-Tenant on the allow list, or refuses it")
+		}
+		if text := without["browser/handlers.go"]; strings.Contains(text, listed) || !strings.Contains(text, refused) {
+			t.Error("with no setting Stego-Tenant is on the allow list, or is not refused")
 		}
 		ctx := fixture()
 		ctx.ComponentConfig["tenant_header"] = "true"
