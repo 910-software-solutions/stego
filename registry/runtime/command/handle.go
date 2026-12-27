@@ -2932,6 +2932,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 		return nil, err
 	}
 	if treeFrom != treeTo {
+		if err := r.decideTop(ctx, from2.value, value, treeFrom, treeTo); err != nil {
+			return nil, err
+		}
 		if err := r.checkTreeMove(ctx, from2.meta.ID, treeFrom, treeTo); err != nil {
 			return nil, err
 		}

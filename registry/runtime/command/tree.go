@@ -363,6 +363,30 @@ func (r *Repository[T]) liveRows(ctx context.Context, rows []scanned[T]) ([]scan
 	return slices.DeleteFunc(rows, func(row scanned[T]) bool { return hidden(r.entity.treeParent(row.value)) }), nil
 }
 
+// decideTop decides a move of a row of a tree from the top level or to it. The row then has its container as its parent,
+// the row that the field names which holds the parent within it, such as a space. So the permission of this reference is
+// decided on the container, as a create on the top level decides it and as a move decides the parent that a row leaves
+// and gets (ST-SUP-RP10-LC05). A move that also changes the container decided both already, and a tree that no field
+// holds has no container.
+func (r *Repository[T]) decideTop(ctx context.Context, from, value T, treeFrom, treeTo string) error {
+	e := r.entity
+	if treeFrom != "" && treeTo != "" {
+		return nil
+	}
+	within := ""
+	for _, ref := range e.spec.Parent {
+		if ref.Field == e.spec.Tree.Field {
+			within = ref.Within
+		}
+	}
+	for _, ref := range e.spec.Parent {
+		if within != "" && ref.Field == within && ref.ID(value) != "" && ref.ID(value) == ref.ID(from) {
+			return r.st.decideLeft(ctx, reference{entity: ref.Entity, resourceType: ref.ResourceType, id: ref.ID(value), permission: ref.Permission})
+		}
+	}
+	return nil
+}
+
 // checkTreeMove checks, under the lock of the tree and after the decisions, the move of the row id from the parent from
 // to the parent to. A caller that may not use the new parent gets the answer of the decision and learns nothing of the
 // tree. A row below a marked root does not leave it: it is not there.

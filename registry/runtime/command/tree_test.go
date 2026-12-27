@@ -419,7 +419,7 @@ func TestTree(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.wantNames(t, "select", "decide:view node:m1", "select-for-update", "select", "decide:view node:n2", "above", "lock-tree",
-			"decide:add node:n2", "above", "height", "update")
+			"decide:add node:n2", "decide:add space:s1", "above", "height", "update")
 		// To the same level, up, and to the top level: no height.
 		e.statements.reset()
 		if err := e.do(e.move("m1", "n1")); err != nil {
@@ -750,6 +750,42 @@ func TestTree(t *testing.T) {
 		e.refused(t, e.do(e.create("x", "s1", "n5")), ErrNotFound, http.StatusNotFound, ErrorCodeNotFound, before)
 		e.refused(t, e.do(e.move("m1", "n5")), ErrNotFound, http.StatusNotFound, ErrorCodeNotFound, before)
 		e.refused(t, e.do(e.move("n1", "n2")), ErrNotFound, http.StatusNotFound, ErrorCodeNotFound, before)
+	})
+
+	t.Run("ST-SUP-RP10-LC66-T22 A move out of a row, to the top level or from it needs the right on the row or the container that the row leaves and gets", func(t *testing.T) {
+		e := newTreeEnv(t, nil)
+		e.seed("n1", "n2<n1", "m1", "m2<m1")
+		before := e.tree()
+		for _, c := range []struct{ denied, id, parent string }{
+			{"node:n1", "n2", "m1"},  // out of a row
+			{"node:n1", "n2", ""},    // out of a row to the top level
+			{"space:s1", "n2", ""},   // to the top level of the space
+			{"space:s1", "m1", "n1"}, // from the top level of the space
+		} {
+			e.decision.setAllow(func(_, action, resource string) bool { return action != "add" || resource != c.denied })
+			e.refused(t, e.do(e.move(c.id, c.parent)), ErrNotFound, http.StatusNotFound, ErrorCodeNotFound, before)
+		}
+		// A move from a row to a row needs no right on the space.
+		e.decision.setAllow(func(_, action, resource string) bool { return action != "add" || resource != "space:s1" })
+		if err := e.do(e.move("n2", "m1")); err != nil {
+			t.Fatal(err)
+		}
+		e.decision.setAllow(func(string, string, string) bool { return true })
+		for _, parent := range []string{"", "n1"} {
+			if err := e.do(e.move("n2", parent)); err != nil {
+				t.Fatalf("the move to %q by a caller with each right: %v", parent, err)
+			}
+		}
+		// A tree that no field holds has no container, so its top level needs the right on the row alone.
+		loose := treeStatements()
+		spec := treeNodeSpec(&loose)
+		spec.Parent[1].Within, spec.Parent[1].Key = "", ""
+		e = newTreeEnvOf(t, spec)
+		e.seed("n1", "n2<n1")
+		e.decision.setAllow(func(_, action, resource string) bool { return action != "add" || resource != "space:s1" })
+		if err := e.do(e.move("n2", "")); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("ST-SUP-RP10-LC66-T13 The refusals of a tree are FailedPrecondition over gRPC with their fixed codes", func(t *testing.T) {
