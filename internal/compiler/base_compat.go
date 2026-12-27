@@ -112,13 +112,17 @@ func renamedField(field storedField) string {
 	return fmt.Sprintf("If you only gave the field a new name, declare no drop: declare a schema change of kind rename with from: %s and change nothing else of the field, or keep the name %s for now when stego validate or stego plan refuses that rename", field.Name, field.Name)
 }
 
-// RecordsRelease tells whether the bytes of a record name a release of its service: an apply that wrote it.
-func RecordsRelease(data []byte, name string) (bool, error) {
+// RecordedRelease tells whether the bytes of a record name a release of its service, an apply that wrote it, and gives
+// the service name that the record holds, which is empty in a record before format version 2.
+func RecordedRelease(data []byte, name string) (service string, released bool, err error) {
 	state, err := decodeState(data, name)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	return state.LastApplied != nil, nil
+	if state.LastApplied == nil {
+		return "", false, nil
+	}
+	return state.LastApplied.ServiceName, true, nil
 }
 
 // HasFaults tells whether the check refused the head.

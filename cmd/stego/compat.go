@@ -24,6 +24,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
 	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/types"
+	"gopkg.in/yaml.v3"
 )
 
 // exitStatus is an error that ends stego with its own exit status, after the command printed what it found.
@@ -287,24 +288,35 @@ func readBaseFile(commit, name string) ([]byte, bool, error) {
 	if !ok || path != name || len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
 		return nil, false, fmt.Errorf("the commit holds %s as %q, which is no regular file", name, entry)
 	}
-	size, err := compatGit("cat-file", "-s", fields[2])
+	data, err := readBlob(fields[2])
 	if err != nil {
 		return nil, false, err
+	}
+	return data, true, nil
+}
+
+// readBlob reads one blob, which must not be larger than a declaration may be.
+func readBlob(blob string) ([]byte, error) {
+	size, err := compatGit("cat-file", "-s", blob)
+	if err != nil {
+		return nil, err
 	}
 	if n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); err != nil || n > parser.MaxDocumentBytes {
-		return nil, false, fmt.Errorf("the file has %s bytes; at most %d are read", strings.TrimSpace(string(size)), parser.MaxDocumentBytes)
+		return nil, fmt.Errorf("the file has %s bytes; at most %d are read", strings.TrimSpace(string(size)), parser.MaxDocumentBytes)
 	}
-	data, err := compatGit("cat-file", "blob", fields[2])
+	data, err := compatGit("cat-file", "blob", blob)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return append([]byte{}, data...), true, nil
+	return append([]byte{}, data...), nil
 }
 
 // refuseMovedService refuses a base that holds no service.yaml at the path of the service folder while a release of
-// the service may have run: when the service in the working folder has a record, or when the base tree holds a
-// record of a release at another path. The folder moved, or the base is not a version of this service, and the check
-// cannot take an absent declaration as a first release.
+// the service may have run, because the check cannot take an absent declaration as a first release then. The folder can
+// have moved, or the base can be from before the release. A repository can hold more than one service, so a record of
+// a release at another path is no sign of a move by itself. When the service has a record, or the base tree holds a
+// record of a release, movedService tells whether the service is new. A new service that has a record already gets a
+// warning, because a release from another branch than the default one leaves no sign that the check can read.
 func refuseMovedService(base compiler.BaseSource) error {
 	if base.Declaration != nil {
 		return nil
@@ -313,32 +325,327 @@ func refuseMovedService(base compiler.BaseSource) error {
 	if err != nil {
 		return err
 	}
-	if state.LastApplied != nil {
-		return fmt.Errorf("the base ref %s (commit %s) holds no service.yaml at the path of this service folder, and the service has a record, so a release of it has run: if the folder moved, run the check from the folder at the path that the base holds, or name a base that holds this folder", base.Ref, base.Commit)
-	}
-	released, err := releasedFolders(base.Commit)
+	released, err := releasedServices(base.Commit)
 	if err != nil {
 		return fmt.Errorf("read the records of the base ref %s (commit %s): %w", base.Ref, base.Commit, err)
 	}
-	if len(released) > 0 {
-		return fmt.Errorf("the base ref %s (commit %s) holds no service.yaml at the path of this service folder, and it holds the record of a release in %s: if the service folder moved, run the check from the folder at the path that the base holds", base.Ref, base.Commit, strings.Join(released, ", "))
+	if state.LastApplied == nil && len(released) == 0 {
+		return nil
+	}
+	reason, err := movedService(base.Commit, state, released)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return fmt.Errorf("the base ref %s (commit %s) holds no service.yaml at the path of this service folder, and %s", base.Ref, base.Commit, reason)
+	}
+	if state.LastApplied != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: the base ref %s (commit %s) holds no release of the service %q, so this is taken as its first release. If a release of it runs already, name the commit of that release with --base.\n", base.Ref, base.Commit, state.LastApplied.ServiceName)
 	}
 	return nil
 }
 
-// maxBaseRecords bounds the records that releasedFolders reads in one base tree.
+// movedService gives why the service in the working folder can be a released one, with what to do, or an empty text
+// when it is a new service. The state is the record of the service folder, and released holds the releases of the
+// base tree. The service is new only when all of these hold:
+//
+//   - the record of the service folder, if any, is of this service and not of a copied folder;
+//   - no release in the trees of the base, of the common commits of the base and HEAD, and of the default branch is
+//     of this service, by its folder or its name;
+//   - no released folder moved away (movedAway);
+//   - no commit in the history of the base and of the default branch removed a release of this service, which can
+//     run on after its folder is gone.
+//
+// With a history that is cut, with no common commit, or with no default branch, it is not new.
+func movedService(baseCommit string, state *compiler.State, released []releasedService) (string, error) {
+	data, err := parser.ReadDocument("service.yaml")
+	if err != nil {
+		return "", err
+	}
+	declared, err := parser.ParseServiceDeclarationFromBytes(data, "service.yaml")
+	if err != nil {
+		return "", err
+	}
+	prefix, err := compatGit("rev-parse", "--show-prefix")
+	if err != nil {
+		return "", err
+	}
+	folder := strings.TrimSuffix(strings.TrimSuffix(string(prefix), "\n"), "/")
+	// own gives the first release that can be of this service.
+	own := func(services []releasedService) (releasedService, bool) {
+		for _, service := range services {
+			if service.folder == folder || service.name == "" || service.name == declared.Name {
+				return service, true
+			}
+		}
+		return releasedService{}, false
+	}
+	const moved = "if the service folder moved, run the check from the folder at the path that the base holds"
+	if service, ok := own(released); ok {
+		return fmt.Sprintf("it holds %s: %s; if this is another service, give it a name of its own", service, moved), nil
+	}
+	if state.LastApplied != nil && state.LastApplied.ServiceName != declared.Name {
+		return fmt.Sprintf("the record of the service folder names the service %q and service.yaml names %q: if the folder is a copy of another service, remove .stego/state.yaml from it", state.LastApplied.ServiceName, declared.Name), nil
+	}
+	// In a cut history git can find no common commit, or an older one than the right one, in which a service that the
+	// change moved is not released yet, so that the base seems to have gained it later. An ordinary check, of a service
+	// that the base holds at its path, does not come here and needs no history.
+	shallow, err := compatGit("rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(shallow)) != "false" {
+		return "the history of this clone is cut, so the check cannot tell a new service from one that moved: fetch the whole history with git fetch --unshallow, or in a GitHub workflow with fetch-depth: 0 of actions/checkout, and run the check again", nil
+	}
+	common, err := compatGit("merge-base", "--all", baseCommit, "HEAD")
+	if err != nil {
+		return "the base and HEAD have no common commit, so the check cannot tell a new service from one that moved: name a base that holds this folder, or one that HEAD began from", nil
+	}
+	for _, commit := range strings.Fields(string(common)) {
+		before, err := releasedServices(commit)
+		if err != nil {
+			return "", fmt.Errorf("read the records of the common commit %s of the base and HEAD: %w", commit, err)
+		}
+		if service, ok := own(before); ok {
+			return fmt.Sprintf("the common commit %s of the base and HEAD holds %s, so a release of this service can run: name a base that holds this folder", commit, service), nil
+		}
+		service, away, err := movedAway(commit, before, released)
+		if err != nil {
+			return "", err
+		}
+		if away {
+			return fmt.Sprintf("it, or the common commit %s of the base and HEAD, holds %s, and that folder no longer holds this service with its record: %s; if that service was removed or got another name, merge that change first", commit, service, moved), nil
+		}
+	}
+	refs, unnamed, err := defaultBranches()
+	if err != nil {
+		return "", err
+	}
+	if unnamed {
+		return "origin has branches here, and none of them is known as its default branch, so the check cannot tell whether a release of this service has run: run git remote set-head origin --auto, or name a base that holds this folder", nil
+	}
+	if len(refs) == 0 {
+		return "the repository has no default branch that tells whether a release of this service has run: fetch the default branch of origin, or name a base that holds this folder", nil
+	}
+	for _, ref := range refs {
+		services, err := releasedServices(ref)
+		if err != nil {
+			return "", fmt.Errorf("read the records of %s: %w", ref, err)
+		}
+		if service, ok := own(services); ok {
+			return fmt.Sprintf("%s holds %s, so a release of this service can run: name a base that holds this folder", ref, service), nil
+		}
+	}
+	removed, err := removedServices(append([]string{baseCommit}, refs...))
+	if err != nil {
+		return "", fmt.Errorf("read the records of releases that the history of the base and of the default branch removed: %w", err)
+	}
+	if service, ok := own(removed); ok {
+		return fmt.Sprintf("its history, or that of the default branch, removed %s in the commit %s, so a release of this service can run on: name the last commit that held the service with --base; if this is another service, give it a name and a folder of its own", service, service.removedBy), nil
+	}
+	return "", nil
+}
+
+// maxRemovedRecords bounds the records that removedServices reads in one history.
+const maxRemovedRecords = 1024
+
+// removedServices gives each release whose record a commit in the history of the commits removed, such as a service
+// that was taken out, or whose first change was reverted, while its release runs on. It reads each parent of a merge.
+// A record that gives no name takes the name in the service.yaml beside it.
+func removedServices(commits []string) ([]releasedService, error) {
+	// The options undo the settings of the caller that change what git log prints.
+	args := []string{"-c", "log.diffMerges=separate", "-c", "diff.relative=false", "log", "--format=%x01%H %P", "--raw", "--no-abbrev", "-z", "-m",
+		"--diff-filter=D", "--no-renames", "--no-color", "--no-show-signature", "--end-of-options"}
+	args = append(append(args, commits...), "--", ":(top,glob).stego/state.yaml", ":(top,glob)**/.stego/state.yaml")
+	listing, err := compatGit(args...)
+	if err != nil {
+		return nil, err
+	}
+	var services []releasedService
+	var commit string
+	var parents []string
+	seen := map[string]bool{}
+	parts := strings.Split(string(listing), "\x00")
+	for i := 0; i < len(parts); i++ {
+		part := strings.TrimPrefix(parts[i], "\n")
+		if header, ok := strings.CutPrefix(part, "\x01"); ok {
+			names := strings.Fields(header)
+			if len(names) == 0 {
+				return nil, fmt.Errorf("git log gave the commit %q", header)
+			}
+			commit, parents = names[0], names[1:]
+			continue
+		}
+		if part == "" {
+			continue
+		}
+		// An entry is ":<mode> <mode> <blob> <blob> D", and the path is the next part.
+		fields := strings.Fields(part)
+		if len(fields) != 5 || !strings.HasPrefix(part, ":") || commit == "" || i+1 == len(parts) {
+			return nil, fmt.Errorf("git log gave the entry %q", part)
+		}
+		i++
+		name, blob := parts[i], fields[2]
+		if seen[name+"\x00"+blob] {
+			continue
+		}
+		seen[name+"\x00"+blob] = true
+		if len(seen) > maxRemovedRecords {
+			return nil, fmt.Errorf("the history removed more than %d records", maxRemovedRecords)
+		}
+		data, err := readBlob(blob)
+		if err != nil {
+			return nil, fmt.Errorf("the record %s that the commit %s removed: %w", name, commit, err)
+		}
+		service, released, err := compiler.RecordedRelease(data, name)
+		if err == nil && !released {
+			continue
+		}
+		folder := strings.TrimSuffix(strings.TrimSuffix(name, ".stego/state.yaml"), "/")
+		if err != nil {
+			service = ""
+		}
+		for _, parent := range parents {
+			if service != "" {
+				break
+			}
+			if service, _, err = serviceNameAt(parent, folder); err != nil {
+				return nil, err
+			}
+		}
+		services = append(services, releasedService{folder: folder, name: service, removedBy: commit})
+	}
+	return services, nil
+}
+
+// movedAway gives a released service whose folder the change moved or removed: one with a release in the common
+// commit of the base and HEAD, or with a release in the base and a service.yaml in the common commit, that the folder
+// in the working tree no longer holds under a name that it had. Where the common commit records the release, the
+// working tree must hold a record too. A service that the base gained after the common commit is not in the working
+// tree, and it did not move.
+func movedAway(commit string, before, released []releasedService) (releasedService, bool, error) {
+	root, err := compatGit("rev-parse", "--show-toplevel")
+	if err != nil {
+		return releasedService{}, false, err
+	}
+	recorded := map[string]bool{}
+	for _, service := range before {
+		recorded[service.folder] = true
+	}
+	for _, service := range append(append([]releasedService{}, before...), released...) {
+		name, found, err := serviceNameAt(commit, service.folder)
+		if err != nil {
+			return releasedService{}, false, err
+		}
+		if !found && !recorded[service.folder] {
+			continue
+		}
+		folder := filepath.Join(strings.TrimSuffix(string(root), "\n"), filepath.FromSlash(service.folder))
+		if !holdsService(folder, recorded[service.folder], service.name, name) {
+			return service, true, nil
+		}
+	}
+	return releasedService{}, false, nil
+}
+
+// serviceNameAt gives the name in the service.yaml of a folder at a commit, which is empty when the file gives none,
+// and tells whether the commit holds the file.
+func serviceNameAt(commit, folder string) (string, bool, error) {
+	data, found, err := readBaseFile(commit, path.Join(folder, "service.yaml"))
+	if err != nil || !found {
+		return "", false, err
+	}
+	return declaredName(data), true, nil
+}
+
+// declaredName gives the name of the service in the bytes of a service.yaml, or an empty name when they give none. It
+// reads only the name, because another service can need another version of STEGO.
+func declaredName(data []byte) string {
+	var declared struct {
+		Name string `yaml:"name"`
+	}
+	if err := yaml.Unmarshal(data, &declared); err != nil {
+		return ""
+	}
+	return declared.Name
+}
+
+// holdsService tells whether a folder of the working tree holds a service.yaml with one of the names, and, when it
+// must, a record of a release. A file that is absent or cannot be read gives false, so the check refuses.
+func holdsService(folder string, withRecord bool, names ...string) bool {
+	data, err := parser.ReadDocument(filepath.Join(folder, "service.yaml"))
+	if err != nil {
+		return false
+	}
+	if name := declaredName(data); name == "" || !slices.Contains(names, name) {
+		return false
+	}
+	if !withRecord {
+		return true
+	}
+	state, err := compiler.LoadState(filepath.Join(folder, ".stego", "state.yaml"))
+	return err == nil && state.LastApplied != nil
+}
+
+// defaultBranches gives each ref that can hold the default branch: the branches of origin, else the local ones. A
+// local main can be older than the main of origin, so it counts only in a repository that holds no branch of origin.
+// unnamed tells that origin has branches and none of them is known as the default one, such as a trunk with no
+// refs/remotes/origin/HEAD.
+func defaultBranches() (refs []string, unnamed bool, err error) {
+	for _, names := range [][]string{
+		{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"},
+		{"refs/remotes/origin/"},
+		{"refs/heads/main", "refs/heads/master"},
+	} {
+		listing, err := compatGit(append([]string{"for-each-ref", "--format=%(refname)"}, names...)...)
+		if err != nil {
+			return nil, false, err
+		}
+		if refs := strings.Fields(string(listing)); len(refs) > 0 {
+			if names[0] == "refs/remotes/origin/" {
+				return nil, true, nil
+			}
+			return refs, false, nil
+		}
+	}
+	return nil, false, nil
+}
+
+// releasedService is one release that the tree of a commit records: the folder from the root of the repository, which
+// is empty for the root, and the name of the service. The name is empty when the record cannot be read or holds none.
+// removedBy is the commit that removed the record, for a release of removedServices.
+type releasedService struct{ folder, name, removedBy string }
+
+// String gives the release as a part of a message.
+func (s releasedService) String() string {
+	folder := s.folder
+	if folder == "" {
+		folder = "the root"
+	}
+	if s.name == "" {
+		return fmt.Sprintf("the record of a release in %s, which cannot be read or names no service", folder)
+	}
+	return fmt.Sprintf("the record of a release in %s, of the service %q", folder, s.name)
+}
+
+// maxBaseRecords bounds the records that releasedServices reads in one tree.
 const maxBaseRecords = 64
 
-// releasedFolders gives each folder of the commit whose .stego/state.yaml records a release. A record that cannot
-// be read counts as one.
-func releasedFolders(commit string) ([]string, error) {
+// releasedServices gives the service of each folder of the commit whose .stego/state.yaml records a release. A record
+// before format version 2 holds no name, so the service.yaml beside it gives the name. A record that cannot be read
+// counts as one, with no name, and so does a .stego that is no folder, such as a symbolic link to one.
+func releasedServices(commit string) ([]releasedService, error) {
 	listing, err := compatGit("ls-tree", "-r", "-z", "--name-only", "--full-tree", commit)
 	if err != nil {
 		return nil, err
 	}
-	var folders []string
+	var services []releasedService
 	read := 0
 	for _, name := range strings.Split(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
+		if name == ".stego" || strings.HasSuffix(name, "/.stego") {
+			services = append(services, releasedService{folder: strings.TrimSuffix(strings.TrimSuffix(name, ".stego"), "/")})
+			continue
+		}
 		if name != ".stego/state.yaml" && !strings.HasSuffix(name, "/.stego/state.yaml") {
 			continue
 		}
@@ -352,15 +659,19 @@ func releasedFolders(commit string) ([]string, error) {
 		if !found {
 			continue
 		}
-		if released, err := compiler.RecordsRelease(data, name); err != nil || released {
-			folder := strings.TrimSuffix(strings.TrimSuffix(name, ".stego/state.yaml"), "/")
-			if folder == "" {
-				folder = "the root"
-			}
-			folders = append(folders, folder)
+		service, released, err := compiler.RecordedRelease(data, name)
+		if err == nil && !released {
+			continue
 		}
+		folder := strings.TrimSuffix(strings.TrimSuffix(name, ".stego/state.yaml"), "/")
+		if err == nil && service == "" {
+			if service, _, err = serviceNameAt(commit, folder); err != nil {
+				return nil, err
+			}
+		}
+		services = append(services, releasedService{folder: folder, name: service})
 	}
-	return folders, nil
+	return services, nil
 }
 
 // compatGit runs one git command in the working folder with a time limit and gives its standard output. Git gets
