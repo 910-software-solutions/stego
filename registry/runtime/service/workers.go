@@ -21,6 +21,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -257,7 +258,8 @@ type Workers struct {
 // the maintenance loop at MaintainInterval under it, so two replicas never run the same job. The api mode starts no
 // component: the generated code serves its HTTP server on Readiness().Listener. A selection that runs the worker
 // mode without the worker role's connection string is refused, naming the setting. A failed step stops what Start
-// started and closes what it opened.
+// started and closes what it opened. While the worker database, the relay database or SpiceDB is away, Start waits and
+// tries that step again (health.Await); the end of ctx then gives health.ErrStopped.
 func (svc *Service) Start(ctx context.Context, c StartConfig) (_ *Workers, err error) {
 	if len(c.Selection) == 0 {
 		return nil, errors.New("service: Start needs the selected modes")
@@ -385,6 +387,37 @@ func workerIdleLimit(open, adapterIdle, slots int) int {
 	return idle
 }
 
+// poolConfig gives the configuration of a pool of the worker mode for the connection string dsn of login. claims marks
+// the worker role, the one role that runs the outbox relay functions (ST-SUP-RP01-LC19).
+func (svc *Service) poolConfig(dsn string, login databaseLogin, claims bool) (pgconn.Config, error) {
+	cfg, err := svc.parts.TenantConfig(dsn)
+	if err != nil {
+		return cfg, &databaseError{err: err, settings: true, login: login}
+	}
+	cfg.Claims = claims
+	return cfg, nil
+}
+
+// openPool opens a pool of the worker mode, and waits while its database is away.
+func (svc *Service) openPool(ctx context.Context, dsn string, login databaseLogin, claims bool) (*sql.DB, error) {
+	cfg, err := svc.poolConfig(dsn, login, claims)
+	if err != nil {
+		return nil, err
+	}
+	return openWaiting(ctx, cfg, login)
+}
+
+// openWaiting opens the pool of cfg, and waits while its database is away. Its error names the login.
+func openWaiting(ctx context.Context, cfg pgconn.Config, login databaseLogin) (*sql.DB, error) {
+	return health.Await(ctx, StartStage, func(db *sql.DB) { _ = db.Close() }, func(ctx context.Context) (*sql.DB, error) {
+		db, err := openDatabase(ctx, cfg)
+		if err != nil {
+			return nil, &databaseError{err: err, login: login}
+		}
+		return db, nil
+	})
+}
+
 // startWorker opens the worker role's pool and builds the outbox worker, the relay and its watch.
 func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) ([]modes.Component, error) {
 	p := svc.parts.Workers
@@ -414,13 +447,11 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		// not active (ST-SUP-RC27-OC12).
 		config.Tenants = svc.tenants.gate
 	}
-	cfg, err := svc.parts.TenantConfig(c.Workers.WorkerDatabaseURL)
+	cfg, err := svc.poolConfig(c.Workers.WorkerDatabaseURL, workerLogin, true)
 	if err != nil {
 		return nil, err
 	}
-	// The worker role is the one role that runs the outbox relay functions (ST-SUP-RP01-LC19).
-	cfg.Claims = true
-	if w.workerDB, err = pgconn.Open(ctx, cfg); err != nil {
+	if w.workerDB, err = openWaiting(ctx, cfg, workerLogin); err != nil {
 		return nil, err
 	}
 	// Each step in flight holds one connection, and the claims and the purge timer one more each.
@@ -522,14 +553,12 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		if p.WatchInterval <= 0 {
 			return nil, errors.New("service: the relay's watch needs a positive interval")
 		}
-		relayCfg, err := svc.parts.TenantConfig(c.Workers.RelayDatabaseURL)
-		if err != nil {
+		if w.relayDB, err = svc.openPool(ctx, c.Workers.RelayDatabaseURL, relayLogin, false); err != nil {
 			return nil, err
 		}
-		if w.relayDB, err = pgconn.Open(ctx, relayCfg); err != nil {
-			return nil, err
-		}
-		if w.relay, err = p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider()); err != nil {
+		if w.relay, err = checkRelay(ctx, func(ctx context.Context) (*authz.Relay, error) {
+			return p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider())
+		}); err != nil {
 			return nil, err
 		}
 		worker, relay, interval := w.worker, w.relay, p.WatchInterval

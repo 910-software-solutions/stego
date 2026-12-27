@@ -2,11 +2,22 @@ package service
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"net"
+	"net/http"
+	"net/url"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
+	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
+	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
 )
 
 // startFault is the part of a refused start that the failure record of the process reads.
@@ -100,3 +111,142 @@ INSERT INTO stego_schema.migrations (version, digest) VALUES ('001_initial', 'd1
 		}
 	})
 }
+
+// TestStartRefusals walks each refusal of the start of the service runtime.
+func TestStartRefusals(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T21 Each refusal of the start names its fault class, its object and a remedy that tells whether the service waits, with no value", func(t *testing.T) {
+		ctx := context.Background()
+		endpoint, key := startSpiceDB(t)
+		f := newFixture(t)
+		spice := SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}
+		signing := authntest.NewKey(t, "k1")
+		settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
+			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
+			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
+		if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
+			t.Fatal(err)
+		}
+		provider := authntest.NewServer(t)
+		failing := authntest.NewServer(t)
+		failing.Fail(http.StatusBadGateway)
+		missing := authntest.NewServer(t)
+		missing.Fail(http.StatusNotFound)
+		closed, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		away := closed.Addr().String()
+		_ = closed.Close()
+		// start gives the error of New with a change of the settings or of the parts.
+		start := func(change func(*Settings, *Parts)) error {
+			s, p := settings, parts(nil, nil)
+			change(&s, &p)
+			svc, err := New(ctx, s, p)
+			if err == nil {
+				_ = svc.Close()
+			}
+			return err
+		}
+		database := func(change func(*url.URL)) error {
+			return start(func(s *Settings, _ *Parts) {
+				u := mustURL(t, s.DatabaseURL)
+				change(u)
+				s.DatabaseURL = u.String()
+			})
+		}
+		keys := func(source authn.KeySource) error {
+			_, err := authn.NewKeySet(ctx, source)
+			return err
+		}
+		role := func(attribute string) error {
+			if _, err := f.admin.ExecContext(ctx, "ALTER ROLE "+f.runtime+" "+attribute); err != nil {
+				t.Fatal(err)
+			}
+			return start(func(*Settings, *Parts) {})
+		}
+		private := serveTLS(t, newPrivateCA(t), make(chan string, 1))
+		_, tlsRefused := dialAndReach(ctx, SpiceDB{Endpoint: private, Key: key})
+		server := &heldHealth{arrived: make(chan struct{}, 1), wait: time.Millisecond}
+		_, notServing := dialAndReach(ctx, SpiceDB{Endpoint: startHeldHealth(t, server), Key: key, InsecureLoopback: true})
+		_, refusedKey := dialAndReach(ctx, SpiceDB{Endpoint: endpoint, Key: "CANARY-key", InsecureLoopback: true})
+
+		refusals := []struct {
+			name                 string
+			err                  error
+			stage, class, object string
+			waits                bool
+		}{
+			{"the database is down", database(func(u *url.URL) { u.Host = away }), "service.start.database", DatabaseConnectionFault, "database", true},
+			{"the server starts", &databaseError{err: serverState("57P03")}, "service.start.database", DatabaseConnectionFault, "database", true},
+			{"the server has no free connection", role("CONNECTION LIMIT 0"), "service.start.database", DatabaseConnectionFault, "database", true},
+			{"the host name does not resolve", &databaseError{err: &net.DNSError{IsNotFound: true}}, "service.start.database", DatabaseHostFault, "database", true},
+			{"a protocol violation", &databaseError{err: serverState("08P01")}, "service.start.database", DatabaseConnectionFault, "database", false},
+			{"a role that may not log in", role("CONNECTION LIMIT -1 NOLOGIN"), "service.start.database", DatabaseAuthenticationFault, "database", false},
+			{"a role that is a superuser", role("LOGIN SUPERUSER"), "service.start.database", DatabaseRuntimeRoleFault, "database", false},
+			{"a wrong password", func() error {
+				_ = role("NOSUPERUSER")
+				return database(func(u *url.URL) { u.User = url.UserPassword(f.runtime, "CANARY") })
+			}(), "service.start.database", DatabaseAuthenticationFault, "database", false},
+			{"a database that is not there", database(func(u *url.URL) { u.Path = "/CANARY" }), "service.start.database", DatabaseNotFoundFault, "database", false},
+			{"the certificate of the database", &databaseError{err: x509.UnknownAuthorityError{}}, "service.start.database", DatabaseCertificateFault, "database", false},
+			{"refused settings of the database", start(func(_ *Settings, p *Parts) {
+				p.TenantConfig = func(string) (pgconn.Config, error) { return pgconn.Config{}, errors.New("CANARY") }
+			}), "service.start.database", DatabaseSettingsFault, "database", false},
+			{"the worker database is down", &databaseError{err: syscall.ECONNREFUSED, login: workerLogin}, "service.start.database", DatabaseConnectionFault, "worker_database", true},
+			{"the login of the relay database", &databaseError{err: serverState("28P01"), login: relayLogin}, "service.start.database", DatabaseAuthenticationFault, "relay_database", false},
+			{"no migration ran", start(func(_ *Settings, p *Parts) { p.Release = "CANARY" }), "service.start.migration", MigrationPendingFault, "migration_ledger", true},
+			{"another body of a migration", &migrationError{err: ErrMigrationChanged, cause: MigrationCauseDigest}, "service.start.migration", MigrationChangedFault, "migration_ledger", false},
+			{"a migration of a later release", &migrationError{err: ErrMigrationLedger, cause: MigrationCauseLater}, "service.start.migration", MigrationLaterFault, "migration_ledger", false},
+			{"SpiceDB is down", start(func(s *Settings, _ *Parts) { s.SpiceDB.Endpoint = away }), "service.start.spicedb", SpiceDBConnectionFault, "spicedb", true},
+			{"SpiceDB does not serve", notServing, "service.start.spicedb", SpiceDBConnectionFault, "spicedb", true},
+			{"a wrong key of SpiceDB", refusedKey, "service.start.spicedb", SpiceDBKeyFault, "spicedb", false},
+			{"the certificate of SpiceDB", tlsRefused, "service.start.spicedb", SpiceDBCertificateFault, "spicedb", false},
+			{"no settings of SpiceDB", start(func(s *Settings, _ *Parts) { s.SpiceDB = SpiceDB{} }), "service.start.spicedb", SpiceDBSettingsFault, "spicedb", false},
+			{"the provider is down", keys(authn.KeySource{URL: "https://" + away + "/keys"}), "service.start.authn.keys", authn.KeysLoadFault, "key_document_url", true},
+			{"the provider answers 502", keys(authn.KeySource{URL: failing.URL(), CAFile: failing.CAFile(t)}), "service.start.authn.keys", authn.KeysLoadFault, "key_document_url", true},
+			{"the provider has no key document", keys(authn.KeySource{URL: missing.URL(), CAFile: missing.CAFile(t)}), "service.start.authn.keys", authn.KeysLoadFault, "key_document_url", false},
+			{"the certificate of the provider", keys(authn.KeySource{URL: provider.URL()}), "service.start.authn.keys", authn.KeysLoadFault, "key_document_url", false},
+			{"the discovery document is away", keys(authn.KeySource{Issuer: "https://" + away}), "service.start.authn.discovery", authn.KeysDiscoveryFault, "discovery_document", true},
+			{"no discovery document", keys(authn.KeySource{Issuer: missing.Issuer(""), CAFile: missing.CAFile(t)}), "service.start.authn.discovery", authn.KeysDiscoveryFault, "discovery_document", false},
+			{"no key file", start(func(s *Settings, _ *Parts) { s.KeysFile = "/CANARY" }), "service.start.authn.keys", authn.KeysFileFault, "key_document_file", false},
+			{"no key ring", start(func(_ *Settings, p *Parts) { p.KeyRing = true }), "service.start.setting.command.STEGO_SECRET_KEY_RING_FILE", SettingFault, "stego_secret_key_ring_file", false},
+			{"no Kafka topic", RefusedSetting("kafka-producer", "STEGO_KAFKA_TOPIC", "must be set"), "service.start.setting.kafka-producer.STEGO_KAFKA_TOPIC", SettingFault, "stego_kafka_topic", false},
+		}
+		for _, r := range refusals {
+			var fault interface {
+				FaultClass() string
+				FaultObject() string
+			}
+			if !errors.As(r.err, &fault) {
+				t.Errorf("%s gives %v, with no fault", r.name, r.err)
+				continue
+			}
+			var remedied interface{ FaultRemedy() string }
+			_ = errors.As(r.err, &remedied)
+			remedy := remedied.FaultRemedy()
+			if StartStage(r.err) != r.stage || fault.FaultClass() != r.class || fault.FaultObject() != r.object {
+				t.Errorf("%s gives the stage %q, the fault %q and the object %q, want %q, %q and %q", r.name, StartStage(r.err), fault.FaultClass(), fault.FaultObject(), r.stage, r.class, r.object)
+			}
+			if health.Transient(r.err) != r.waits || strings.Contains(remedy, "waits") != r.waits {
+				t.Errorf("%s: a start waits %v, and the remedy is %q; want a wait %v and a remedy that says so", r.name, health.Transient(r.err), remedy, r.waits)
+			}
+			// The line of a wait holds a text of at most otel.SlogValueLimit characters, and the failure record 512.
+			if limit := map[bool]int{true: otel.SlogValueLimit, false: 512}[r.waits]; remedy == "" || len(remedy) > limit {
+				t.Errorf("%s: the remedy has %d characters, want 1 to %d: %q", r.name, len(remedy), limit, remedy)
+			}
+			for _, text := range []string{fault.FaultClass(), fault.FaultObject(), remedy} {
+				for _, value := range []string{"CANARY", rolePassword, key, away, f.runtime} {
+					if strings.Contains(text, value) {
+						t.Errorf("%s: the record shows the value %q: %q", r.name, value, text)
+					}
+				}
+			}
+		}
+	})
+}
+
+// serverState is an error of the database server with a SQLSTATE.
+type serverState string
+
+func (s serverState) Error() string    { return "CANARY" }
+func (s serverState) SQLState() string { return string(s) }

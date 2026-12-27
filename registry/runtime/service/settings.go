@@ -153,6 +153,13 @@ type SettingError struct {
 
 func (e *SettingError) Error() string { return "service: the setting " + e.names + " " + e.problem }
 
+// RefusedSetting gives the refusal of a setting that the generated code reads itself, such as the Kafka topic of the
+// worker mode: variable is the setting, component the registry component that reads it, and problem a fixed text of
+// what is wrong with it, with no value.
+func RefusedSetting(component, variable, problem string) error {
+	return &SettingError{Component: component, Variable: variable, names: variable, problem: problem}
+}
+
 // SettingFault is the fault class of the failure record of a refused setting (walkthrough 29, CA-CAUSE).
 const SettingFault = "setting"
 
