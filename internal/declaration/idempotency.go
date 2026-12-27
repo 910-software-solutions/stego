@@ -25,17 +25,26 @@ var operationMethods = map[types.Operation]string{
 	types.OpPath:     "GET",
 	types.OpSize:     "GET",
 	types.OpShared:   "GET",
+
+	// Each change of a mark is a POST on the row, which takes the key as a create does (ST-DECL-INV128).
+	types.OpTrash:       "POST",
+	types.OpRestore:     "POST",
+	types.OpArchive:     "POST",
+	types.OpUnarchive:   "POST",
+	types.OpListTrash:   "GET",
+	types.OpListArchive: "GET",
 }
 
 // keyMethods are the HTTP methods whose requests carry the Idempotency-Key.
 var keyMethods = []string{"POST", "PATCH"}
 
 // keyOperations gives the operations that may require the key, which are the operations served by POST or
-// PATCH, in name order.
-func keyOperations() []string {
+// PATCH, in name order, without the operations of the trash and the archive when no entity has one.
+func keyOperations(entities []types.Entity) []string {
 	var names []string
+	marked := slices.ContainsFunc(entities, types.Entity.Marked)
 	for operation, method := range operationMethods {
-		if slices.Contains(keyMethods, method) {
+		if (marked || !operation.OfMarks()) && slices.Contains(keyMethods, method) {
 			names = append(names, string(operation))
 		}
 	}
@@ -72,7 +81,7 @@ func validateIdempotency(service *types.ServiceDeclaration) []ValidationError {
 			Rule:     "idempotency-required-on",
 			Path:     path,
 			Found:    operationList(service.Idempotency.RequiredOn),
-			Allowed:  keyOperations(),
+			Allowed:  keyOperations(service.Entities),
 			Message:  "idempotency Required on does not name create: create is required, so that a retried create replays the stored response and does not create twice",
 		})
 	}
@@ -86,7 +95,7 @@ func validateIdempotency(service *types.ServiceDeclaration) []ValidationError {
 			Rule:     "idempotency-required-on",
 			Path:     fmt.Sprintf("%s[%d]", path, i),
 			Found:    string(operation),
-			Allowed:  keyOperations(),
+			Allowed:  keyOperations(service.Entities),
 		}
 		if known {
 			fault.Message = fmt.Sprintf("idempotency Required on names %q, which %s serves, and %s ignores the key: name only operations served by POST or PATCH", operation, method, method)

@@ -1007,6 +1007,12 @@
             "path",
             "size",
             "shared",
+            "trash",
+            "restore",
+            "list_trash",
+            "archive",
+            "unarchive",
+            "list_archive",
             "post",
             "void",
             "reverse"

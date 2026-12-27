@@ -21,10 +21,14 @@ import (
 const outboxPort = "durable-outbox"
 
 // writeOperations are the operations that write a row.
-var writeOperations = []string{"create", "update", "delete", "upsert", "patch"}
+var writeOperations = []string{"create", "update", "delete", "upsert", "patch", "trash", "restore", "archive", "unarchive"}
+
+// parentOperations are the operations that name no row of the collection, so that the parent is the deepest resource
+// that the request names: a list, also of the trash and of the archive, the children of a tree, a create and an upsert.
+var parentOperations = []string{"list", "list_trash", "list_archive", "children", "create", "upsert"}
 
 // bodyOperations are the operations whose request has a body that the handler checks.
-var bodyOperations = []string{"create", "update", "upsert", "patch"}
+var bodyOperations = []string{"create", "update", "upsert", "patch", "restore"}
 
 // provider gives the component bound to the port of the consumer, or nil.
 func (d *deriver) provider(consumer, port string) (*registry.Component, ArchBinding) {
@@ -335,17 +339,17 @@ func (d *deriver) access() error {
 		chain := types.ParentChain(c, first)
 		for _, op := range c.Operations {
 			subject := "operation:" + c.Name + "." + string(op)
-			// The permission of read decides an operation of a tree (ST-DECL-INV118).
+			// The permission of read decides an operation of a tree (ST-DECL-INV118), the one of restore the list of the
+			// trash, and the one of list the list of the archive (ST-DECL-INV128).
 			by := op.DecidedBy()
 			add(subject, e.ResourceType, e.Permissions[by], fmt.Sprintf("entities[%d].permissions.%s", i, by))
 			check := d.checks[subject]
 			if check.Public {
 				check.Reason = e.PublicReasons[by]
 			}
-			// The parent of a list, the children of a tree, a create or an upsert is the deepest resource that the
-			// request names, and is decided; every other ancestor is checked for existence and its link only
-			// (ST-SUP-RC20-OC24).
-			decideParent := op == types.OpList || op == types.OpChildren || op == types.OpCreate || op == types.OpUpsert
+			// The parent of parentOperations is the deepest resource that the request names, and is decided; every other
+			// ancestor is checked for existence and its link only (ST-SUP-RC20-OC24).
+			decideParent := slices.Contains(parentOperations, string(op))
 			path := chain
 			if op == types.OpShared {
 				path = nil // It gives only rows that the caller holds itself, and reads no ancestor (ST-DECL-INV118).

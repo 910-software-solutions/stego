@@ -176,13 +176,15 @@ func validateChildEntities(service *types.ServiceDeclaration) []ValidationError 
 	return faults
 }
 
-// writesRows tells whether the operation of a collection writes a row from the body of a request.
+// writesRows tells whether the operation of a collection writes a row from the body of a request, so that the body can
+// name another row. The body of a restore holds only new values of unique fields, and none of them is a reference
+// (ST-SUP-RP10-LC72).
 func writesRows(op types.Operation) bool {
 	switch op {
 	case types.OpRead, types.OpList, types.OpDelete:
 		return false
 	}
-	return !op.OfTree()
+	return !op.OfTree() && !op.OfMarks()
 }
 
 // reachesResourceType tells whether a reference of the entity names an entity with a resource type, or an entity

@@ -45,11 +45,12 @@ var architectureViews = []viewSpec{
 // collectionVerbs are the operations of a collection in the order of the matrix of the data model.
 var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert"}
 
-// offeredVerbs gives collectionVerbs and then each operation of a tree that a collection of the model offers, so the
-// view of a service with no tree has no column for them (ST-DECL-INV118).
+// offeredVerbs gives collectionVerbs and then each operation of a tree, of the trash and of the archive that a collection
+// of the model offers, so the view of a service with none of them has no column for them (ST-DECL-INV118,
+// ST-DECL-INV128).
 func offeredVerbs(m *ArchitectureModel) []string {
 	verbs := slices.Clone(collectionVerbs)
-	for _, op := range types.TreeOperations {
+	for _, op := range slices.Concat(types.TreeOperations, types.MarkOperations) {
 		if slices.ContainsFunc(m.Operations, func(o ArchOperation) bool { return o.Verb == string(op) }) {
 			verbs = append(verbs, string(op))
 		}
