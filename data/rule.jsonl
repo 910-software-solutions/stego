@@ -131,7 +131,7 @@
 {"id":"ST-DECL-INV97-RL","title":"declaration.validateSubscriptionEvents","invariant_id":"ST-DECL-INV97","file":"internal/declaration/subscription.go"}
 {"id":"ST-DECL-INV98-RL","title":"declaration.validateSubscriptionConsumer","invariant_id":"ST-DECL-INV98","file":"internal/declaration/subscription.go"}
 {"id":"ST-DECL-INV99-RL","title":"declaration.validateCollectionReferences","invariant_id":"ST-DECL-INV99","file":"internal/declaration/validate.go"}
-{"id":"ST-DECL-INV126-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV126","file":"internal/declaration/references.go"}
+{"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
 {"id":"ST-DIS-INV06-RL","title":"lifecycle.oneSuccessor","invariant_id":"ST-DIS-INV06","file":"internal/lifecycle/rules.go"}
 {"id":"ST-DIS-INV07-RL","title":"install","invariant_id":"ST-DIS-INV07","file":"scripts/install-compiler.py"}
 {"id":"ST-DIS-INV08-RL","title":"install","invariant_id":"ST-DIS-INV08","file":"scripts/install-compiler.py"}

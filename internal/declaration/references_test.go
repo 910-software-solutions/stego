@@ -485,7 +485,7 @@ func TestAtMost(t *testing.T) {
 		t.Helper()
 		return readTD03(t, withinService("{relation: sprint, permission: edit, within: project_id, "+sprint+"}"))
 	}
-	t.Run("ST-DECL-INV126-T An at_most from 1 to 10,000 is accepted, and each other one is refused with its place", func(t *testing.T) {
+	t.Run("ST-DECL-INV127-T An at_most from 1 to 10,000 is accepted, and each other one is refused with its place", func(t *testing.T) {
 		for _, most := range []string{"1", "10000"} {
 			expectAccepted(t, validateAtMost(of(t, "at_most: "+most).Entities))
 		}
@@ -504,7 +504,7 @@ func TestAtMost(t *testing.T) {
 			t.Error("the whole check does not hold the rule")
 		}
 	})
-	t.Run("ST-DECL-INV126-T An at_most that counts with no index is warned about, and a list that is scoped by the reference brings the index", func(t *testing.T) {
+	t.Run("ST-DECL-INV127-T An at_most that counts with no index is warned about, and a list that is scoped by the reference brings the index", func(t *testing.T) {
 		service := of(t, "at_most: 5")
 		if w := AtMostWarnings(service); len(w) != 1 || w[0].Path != at || !strings.Contains(w[0].Message, "scope sprint_id") {
 			t.Errorf("no index gives %+v", w)

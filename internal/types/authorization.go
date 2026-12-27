@@ -75,7 +75,7 @@ type Reference struct {
 	Within string `yaml:"within,omitempty" json:",omitempty"`
 	// AtMost is the most rows of the entity that name one row through this reference, a whole number from 1 to
 	// MaxAtMost, or nil for no limit. A write that would make more is refused with 409 and the code reference.full; rows
-	// that are there stay (ST-DECL-EN02, ST-DECL-INV126).
+	// that are there stay (ST-DECL-EN02, ST-DECL-INV127).
 	AtMost *int `yaml:"at_most,omitempty" json:",omitempty"`
 }
 

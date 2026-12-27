@@ -165,7 +165,7 @@ type reference struct {
 	relation, permission string
 	// within is the field that the row and the referenced row must have equal, or empty (ST-DECL-INV93).
 	within string
-	// atMost is the most rows that name one referenced row, or 0 for no limit (ST-DECL-INV126).
+	// atMost is the most rows that name one referenced row, or 0 for no limit (ST-DECL-INV127).
 	atMost int
 	// required is true for a reference that the declaration requires (ST-DECL-INV108).
 	required bool

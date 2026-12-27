@@ -307,7 +307,7 @@ func WithinWarnings(service *types.ServiceDeclaration) []ValidationError {
 	return warnings
 }
 
-// validateAtMost checks the at_most of each reference (ST-DECL-INV126): a whole number from 1 to types.MaxAtMost, on a
+// validateAtMost checks the at_most of each reference (ST-DECL-INV127): a whole number from 1 to types.MaxAtMost, on a
 // field that refers to an entity.
 func validateAtMost(entities []types.Entity) []ValidationError {
 	var faults []ValidationError

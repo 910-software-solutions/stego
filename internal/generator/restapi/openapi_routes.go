@@ -584,7 +584,7 @@ func validationParameters(value any) []any {
 const referenceFullCode = "reference.full"
 
 // limitReferences tells, in the 409 response of the named writes of an entity with a limited reference, the code of a
-// row that the referenced row has no place for (ST-DECL-INV126).
+// row that the referenced row has no place for (ST-DECL-INV127).
 func limitReferences(ops map[string]openAPIOperation, entity types.Entity, methods ...string) {
 	var limits []string
 	for _, f := range entity.Fields {

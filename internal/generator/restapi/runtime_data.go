@@ -845,7 +845,7 @@ func selectFields(v any, selected map[string]bool) any {
 `
 
 // conflictCase is the case of a 409 in runtimeHelpers, and fullCase what a service with an at_most adds to it
-// (ST-DECL-INV126).
+// (ST-DECL-INV127).
 const (
 	conflictCase = "	case http.StatusConflict:\n"
 	fullCase     = `		if o.Code == command.CodeReferenceFull {

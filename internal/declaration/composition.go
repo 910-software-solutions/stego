@@ -47,7 +47,7 @@ const mixinEventPublisher = "event-publisher"
 // Warnings gives the notices that checking gives about the accepted parts of the declaration (decision on
 // ST-DECL-Q15): the mixin event-publisher is a deprecated alias of durable-events and kafka-events (ST-DECL-INV28),
 // a reference with no within between two entities that refer to the same entity (WithinWarnings, ST-DECL-INV93), a limit
-// of a reference that counts with no index (AtMostWarnings, ST-DECL-INV126), and a
+// of a reference that counts with no index (AtMostWarnings, ST-DECL-INV127), and a
 // short secret with a short window of the decay of its wrong checks (AttemptsWarnings, ST-DECL-INV104).
 // The warnings that need the schema, such as RootCreateWarnings, come from the compiler, which reads the schema.
 // A warning names only what the declaration holds and fixed text, so it holds no secret.
