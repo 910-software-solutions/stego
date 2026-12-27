@@ -137,7 +137,7 @@ func HeadAPI(projectDir string, head *types.ServiceDeclaration, documents map[st
 // that the base always gave. What the head adds is no fault. The rules are those of AIP-180. The check reads what a
 // client depends on, not the bytes of the documents, so a new text of a description is no fault.
 //
-// An entry of the api_breaks of the head lets the change of the one field or operation that it names pass, and it is
+// An entry of the api_breaks of the head lets the change of the one field, operation or parameter that it names pass, and it is
 // given back as a note with its reason. It counts once: an entry that the base holds already lets nothing pass, and one
 // that names no change is a fault, so no entry can cover a change that nobody meant.
 func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err error) {
@@ -157,6 +157,10 @@ func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err 
 			faults = append(faults, BaseFault{Rule: BaseAPIRule, Message: fmt.Sprintf("the entry of api_breaks for %s names no change of the API in this release; take it out", entry.Subject())})
 			continue
 		}
+		if entry.Parameter != "" {
+			notes = append(notes, fmt.Sprintf("api_breaks changes %s of the API at once, and an app that does not follow stops working. Reason: %s", entry.Subject(), entry.Reason))
+			continue
+		}
 		notes = append(notes, fmt.Sprintf("api_breaks takes %s out of the API at once, and an app that uses it stops working. Reason: %s", entry.Subject(), entry.Reason))
 	}
 	return append(faults, found.faults()...), notes, nil
@@ -165,10 +169,16 @@ func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err 
 // apiRemedy ends the text of each fault of BaseAPIRule.
 const apiRemedy = "An app that uses it stops working. Keep it in this major version of the API"
 
-// apiChange is one change that breaks a client: the field that it is about, when it is about one, and its text.
+// parameterRemedy follows apiRemedy for a change of a parameter, and gives the entry that lets it pass. A header that each
+// request must have, such as Stego-Tenant, is on every operation, so no entry of one field or one operation covers it.
+const parameterRemedy = ". When each app follows with this release, let it pass once with this entry in service.yaml: api_breaks: [{parameter: %q, reason: \"<why the change cannot wait>\"}]"
+
+// apiChange is one change that breaks a client: the field that it is about, when it is about one, the name of the
+// parameter that is new, gone or required now, when it is about one, and its text.
 type apiChange struct {
-	field apiField
-	text  string
+	field     apiField
+	parameter string
+	text      string
 }
 
 // apiField is a field of an entity, or of a protobuf message by its full name.
@@ -182,7 +192,10 @@ type apiChanges struct {
 
 // add notes that the operation has the change.
 func (c *apiChanges) add(operation string, field apiField, text string) {
-	change := apiChange{field, text}
+	c.note(operation, apiChange{field: field, text: text})
+}
+
+func (c *apiChanges) note(operation string, change apiChange) {
 	if !slices.Contains(c.changes[change], operation) {
 		c.changes[change] = append(c.changes[change], operation)
 	}
@@ -194,6 +207,13 @@ func (c *apiChanges) accept(entry types.APIBreak) bool {
 	for change, operations := range c.changes {
 		if entry.Field != "" {
 			if change.field.entity+"."+change.field.name == entry.Field {
+				delete(c.changes, change)
+				accepted = true
+			}
+			continue
+		}
+		if entry.Parameter != "" {
+			if change.parameter == entry.Parameter {
 				delete(c.changes, change)
 				accepted = true
 			}
@@ -227,7 +247,11 @@ func (c *apiChanges) faults() []BaseFault {
 		if more := len(operations) - apiNamedOperations; more > 0 {
 			where += fmt.Sprintf(" and %d more", more)
 		}
-		faults = append(faults, BaseFault{Rule: BaseAPIRule, Entity: change.field.entity, Field: change.field.name, Message: fmt.Sprintf("%s: %s. %s", change.text, where, apiRemedy)})
+		remedy := apiRemedy
+		if change.parameter != "" {
+			remedy += fmt.Sprintf(parameterRemedy, change.parameter)
+		}
+		faults = append(faults, BaseFault{Rule: BaseAPIRule, Entity: change.field.entity, Field: change.field.name, Message: fmt.Sprintf("%s: %s. %s", change.text, where, remedy)})
 	}
 	return faults
 }
@@ -342,6 +366,11 @@ func (c *apiComparison) change(format string, args ...any) {
 	c.found.add(c.title, c.field, fmt.Sprintf(format, args...))
 }
 
+// parameter notes that the parameter is new, gone or required now, in a way that breaks a client of the operation.
+func (c *apiComparison) parameter(name, format string) {
+	c.found.note(c.title, apiChange{field: c.field, parameter: name, text: fmt.Sprintf(format, name)})
+}
+
 // direction is the way that a value goes: a request holds what the client sends, and an answer what it reads.
 type direction string
 
@@ -382,11 +411,11 @@ func (c *apiComparison) parameters(old, now apiOperation) {
 		name := "the parameter " + jsonText(before[key]["name"])
 		parameter, there := after[key]
 		if !there {
-			c.change("%s is gone", name)
+			c.parameter(jsonText(before[key]["name"]), "the parameter %s is gone")
 			continue
 		}
 		if parameter["required"] == true && before[key]["required"] != true {
-			c.change("%s is now required", name)
+			c.parameter(jsonText(before[key]["name"]), "the parameter %s is now required")
 		}
 		// The names of the fields that a list takes in fields, orderBy and search.
 		for _, set := range []string{fieldNamesKey, prefixNamesKey} {
@@ -401,7 +430,7 @@ func (c *apiComparison) parameters(old, now apiOperation) {
 	}
 	for _, key := range slices.Sorted(maps.Keys(after)) {
 		if _, there := before[key]; !there && after[key]["required"] == true {
-			c.change("the new parameter %s is required", jsonText(after[key]["name"]))
+			c.parameter(jsonText(after[key]["name"]), "the new parameter %s is required")
 		}
 	}
 }
