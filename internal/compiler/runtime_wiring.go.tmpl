@@ -669,6 +669,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		case "mine":
 			// The own tenants of the caller (ST-SUP-RC27-OC20).
 			rt.routes.Handle(o.Route, svc.MyTenants())
+{{- if .Members}}
+		case "members":
+			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
+			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
+{{- end}}
 		case "account":
 			// The own account of the caller and the changes of its sign-ins (ST-SUP-RC27-OC34).
 			rt.routes.Handle(o.Route, account)
@@ -676,11 +681,6 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			rt.routes.Handle(o.Route, addSignIn)
 		case "detach-sign-in":
 			rt.routes.Handle(o.Route, detachSignIn)
-{{- if .Members}}
-		case "members":
-			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
-			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
-{{- end}}
 		}
 	}
 	// The failed messages of a job that retires, all at once, for the operator.

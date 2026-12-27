@@ -135,10 +135,10 @@ type tenantProvisioning struct {
 	// mine is the list of the caller's own tenants, and admins the change of the administrators of a tenant
 	// (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	mine, admins http.Handler
-	// account serves the caller's own account (ST-SUP-RC27-OC34).
-	account *myAccount
 	// people are the routes of the members of a tenant, or nil for a service with no declared roles (ST-SUP-RC27-OC22).
 	people *command.MemberRoutes
+	// account serves the caller's own account (ST-SUP-RC27-OC34).
+	account *myAccount
 	// rt is the command runtime of Provision and Retire, on which the controller mode reconciles the worker tuples
 	// (ST-SUP-RC35-OC13).
 	rt *command.Runtime

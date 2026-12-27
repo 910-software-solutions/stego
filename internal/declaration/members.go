@@ -208,6 +208,10 @@ func checkMembersSchema(service *types.ServiceDeclaration, schema *AuthzSchema, 
 			continue
 		}
 		for _, g := range givers {
+			if relation := schema.limitedGrant(resourceType, g); relation != "" {
+				fault(givenPath, givenBy, nil, "%s of the schema %s reaches %s, so it gives the role %s, and a grant of %s can have a condition or an end time, which a role has not: a person could then give for good what they have for a time. Take %s out of %s, and give the temporary right on the things themselves, not on giving roles", g, schema.Path, givenBy, role, relation, g, givenBy)
+				break
+			}
 			if lacks := schema.uncovered(resourceType, g, role); len(lacks) > 0 {
 				fault(givenPath, givenBy, nil, "%s of the schema %s reaches %s, so it gives the role %s, and STEGO cannot prove that it holds %s, which the role reaches: a person could then give more than they have. Add %s there with +, or name another permission in %s", g, schema.Path, givenBy, role, strings.Join(lacks, " and "), g, givenPath)
 				break
@@ -246,8 +250,10 @@ func MemberGivers(service *types.ServiceDeclaration, schema *AuthzSchema, role s
 }
 
 // FormerRoles gives, in order, each relation of the resource type of the provisioning that can have been a role of an
-// earlier release: one that still admits a person, that is no declared role, and that the provisioning does not write. The
-// runtime takes such a role from a person at the provider too, when the list of members takes it.
+// earlier release: one that still admits a person and is no declared role. The operator and the opener relation are among
+// them: a role is a grant in one tenant, and the grants of these two are on the service as a whole, so taking an old role
+// takes no operator away. The runtime takes such a role from a person at the provider too, when the list of members takes
+// it.
 func FormerRoles(service *types.ServiceDeclaration, schema *AuthzSchema) []string {
 	members := declaredMembers(service)
 	if members == nil || schema == nil || service.Tenancy.Provisioning == nil {
@@ -256,7 +262,7 @@ func FormerRoles(service *types.ServiceDeclaration, schema *AuthzSchema) []strin
 	p := service.Tenancy.Provisioning
 	var former []string
 	for _, name := range sortedKeys(schema.definitions[p.ResourceType].relations) {
-		if _, declared := members.Roles[name]; declared || name == p.Admin || name == p.Operator || name == p.Opener || name == tenantRelationName ||
+		if _, declared := members.Roles[name]; declared || name == p.Admin || name == tenantRelationName ||
 			strings.HasPrefix(name, "worker_") || !schema.admitsPerson(p.ResourceType, name, service.Authorization.SubjectFromIdentity) {
 			continue
 		}
@@ -265,11 +271,9 @@ func FormerRoles(service *types.ServiceDeclaration, schema *AuthzSchema) []strin
 	return former
 }
 
-// admitsPerson tells whether the relation of the type admits one plain subject of subjectType, and not everyone.
+// admitsPerson tells whether the relation of the type admits one plain subject of subjectType, whatever else it admits.
 func (s *AuthzSchema) admitsPerson(typeName, relation, subjectType string) bool {
-	subjects := s.definitions[typeName].subjects[relation]
-	return !slices.ContainsFunc(subjects, func(subject schemaSubject) bool { return subject.wildcard }) &&
-		slices.ContainsFunc(subjects, func(subject schemaSubject) bool {
-			return subject.namespace == subjectType && (subject.relation == "" || subject.relation == "...")
-		})
+	return slices.ContainsFunc(s.definitions[typeName].subjects[relation], func(subject schemaSubject) bool {
+		return subject.namespace == subjectType && !subject.wildcard && (subject.relation == "" || subject.relation == "...")
+	})
 }

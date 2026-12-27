@@ -400,13 +400,13 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	// The caller's own tenants and the change of the administrators (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
-	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).
-	readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(svc.BasePath)
-	tenantRoutes = append(tenantRoutes, readAccount, addSignIn, detachSignIn)
 	// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 	for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
 		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
 	}
+	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).
+	readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(svc.BasePath)
+	tenantRoutes = append(tenantRoutes, readAccount, addSignIn, detachSignIn)
 	for _, route := range tenantRoutes {
 		wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
 	}

@@ -272,6 +272,11 @@ it: `admin + manager + (editor - suspended)`. A person whom `suspended` holds
 back could otherwise invite a second account of their own, which it does not.
 A role with such a permission cannot give itself.
 
+A relation whose grants can have a condition or an end time, as in
+`user with expiration`, may not reach a permission that gives a role: a role has
+neither, so a person could give for good what they have for a time. Give a
+temporary right on the things themselves, not on giving roles.
+
 The service must use the runtime data path. The provider must tell the time of
 the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 
@@ -468,8 +473,9 @@ Each answer gives the account as it is then:
 ## What the service keeps
 
 Five tables, `stego_accounts`, `stego_sign_ins`, `stego_sign_in_changes`,
-`stego_members` and `stego_openings`, hold the accounts, their sign-ins, each
-change of a sign-in, who belongs to which tenant and who opened it. They hold no name and no email address. With `members`, four
+`stego_members` and `stego_openings`, hold the accounts, their sign-ins and the
+changes of these, who belongs to which tenant and who opened it. They hold no name
+and no email address. With `members`, four
 more tables, `stego_member_roles`, `stego_invitations`, `stego_joins` and
 `stego_join_blocks`, hold the roles of each member, the invitations, how each
 person came in and who was removed. An invitation has the digest of its secret,
@@ -478,9 +484,9 @@ runtime role cannot read these tables: it calls functions that each answer for
 one person or one tenant. A service does not start on a database without them, and
 says so: run the migration job first.
 
-Each change of a sign-in writes one row of `stego_sign_in_changes` in the same step,
-and the log line `account.sign_in.changed`. Both hold IDs only. A person has no
-tenant of their own, so this is in no audit record of a tenant.
+Each change of a sign-in writes one row of `stego_sign_in_changes` in the same
+step, and the log line `account.sign_in.changed`. Both hold IDs only. A person has
+no tenant of their own, so this is in no audit record of a tenant.
 
 Each change writes one audit row in the record of that tenant,
 `provision-tenant`, `open-tenant`, `set-admins` or `retire-tenant`, with the
