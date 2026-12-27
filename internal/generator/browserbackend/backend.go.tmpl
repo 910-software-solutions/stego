@@ -288,8 +288,8 @@ func(b *Backend)ServeHTTP(w http.ResponseWriter,r *http.Request){
  if route:=b.apiPrefix(r.URL.Path);route!=nil{r.Pattern=route.prefix+"/{resource}";b.proxy(w,r{{if .Files}},file,free{{end}});return}
  {{if not .EmbeddedAssets}}
  if r.Method!="GET"&&r.Method!="HEAD"{failure(w,405);return}
- if b.browserPath(r.URL.Path) {for i,route:=range b.routes{if route.MatchString(r.URL.Path){r.Pattern=b.config.Routes[i];break}};b.proxy(w,r);return}
- if strings.HasPrefix(r.URL.Path,"/assets/"){r.Pattern="/assets/{asset}";b.proxy(w,r);return}
+ if b.browserPath(r.URL.Path) {for i,route:=range b.routes{if route.MatchString(r.URL.Path){r.Pattern=b.config.Routes[i];break}};b.proxy(w,r{{if .Files}},nil,free{{end}});return}
+ if strings.HasPrefix(r.URL.Path,"/assets/"){r.Pattern="/assets/{asset}";b.proxy(w,r{{if .Files}},nil,free{{end}});return}
  {{else}}if r.Method!="GET"&&r.Method!="HEAD"{failure(w,405);return}
  target:=r.URL.Path;for i,route:=range b.routes{if route.MatchString(target){r.Pattern=b.config.Routes[i];target="/index.html";break}}
  for _,a:=range b.config.Assets{if a.Path==target{
