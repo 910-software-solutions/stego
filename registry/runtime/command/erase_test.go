@@ -533,6 +533,51 @@ func TestEraseAnswers(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP07-LC14-T14 A write of a collection that empties a pii field closes the answers before it and keeps its own, which a delete closes", func(t *testing.T) {
+		id := e.seedCustomers(t, 1, "cleared")[0]
+		patch := e.command("patch", func(s *CommandSpec[testProbe]) { s.AnswerHolds = e.customerE }, e.customerE)
+		change := func(email string) func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			return func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+				r := repo(t, h, e.customerE)
+				c, err := r.GetForUpdate(ctx, id)
+				if err != nil {
+					return idempotency.Response{}, err
+				}
+				v := c.Value()
+				v.Email = email
+				after, err := r.Update(ctx, c, v)
+				if err != nil {
+					return idempotency.Response{}, err
+				}
+				return jsonAnswer(`{"name":%q,"email":%q}`, after.Value().Name, after.Value().Email), nil
+			}
+		}
+		e.must(patch, "k-cleared-1", change("set@mark.example"))
+		first := e.must(patch, "k-cleared-2", change(""))
+		res, err := e.send(patch, "k-cleared-1", never(t))
+		closed(t, "k-cleared-1", res, err)
+		res, err = e.send(patch, "k-cleared-2", never(t))
+		if err != nil || !res.Replayed || res.Response.Status != 200 || !bytes.Equal(res.Response.Body, first.Response.Body) {
+			t.Errorf("the retry of the write that emptied the field gave %d %s (%v), want its own answer", res.Response.Status, res.Response.Body, err)
+		}
+		if n := e.entries("k-cleared-2"); n != 1 {
+			t.Errorf("%d entries for the answer, want 1", n)
+		}
+		e.must(remove, "k-cleared-delete", erase(id))
+		res, err = e.send(patch, "k-cleared-2", never(t))
+		closed(t, "k-cleared-2", res, err)
+		// A write of a collection that deletes a row keeps no answer with the value of the row.
+		id = e.seedCustomers(t, 1, "gone")[0]
+		e.must(patch, "k-gone", func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
+			if _, err := erase(id)(ctx, h); err != nil {
+				return idempotency.Response{}, err
+			}
+			return jsonAnswer(`{"email":%q}`, "gone1@mark.example"), nil
+		})
+		res, err = e.send(patch, "k-gone", never(t))
+		closed(t, "k-gone", res, err)
+	})
+
 	t.Run("ST-SUP-RP07-LC14-T10 NewEntity refuses an entity with a pii field and no statement Unchanged", func(t *testing.T) {
 		s := e.customerE.spec
 		s.Unchanged = ""
