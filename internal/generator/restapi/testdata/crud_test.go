@@ -57,6 +57,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"example.com/crud/out/api"
+	"example.com/crud/out/api/data"
 	"example.com/crud/out/slots"
 )
 
@@ -195,6 +196,15 @@ definition invoice {
 
 var tables = []string{"orders", "customers", "todos", "folders", "books", "settings", "events", "quotas", "meetings", "labels", "racks", "cards", "marks", "tickets", "memos", "invoices"}
 
+// forgetCustomer is a command of a service that deletes a customer. Its audit row holds its own name as the action.
+var forgetCustomer = command.Must(command.NewCommand(command.CommandSpec[struct{}]{Name: "forget-customer",
+	Writes: []command.Declared{data.CustomerEntity}, Probe: func(*probe.Probe) struct{} { return struct{}{} }}))
+
+// writeMemo is a command that writes a memo and stages its change events, as a service with kafka-events does.
+var writeMemo = command.Must(command.NewCommand(command.CommandSpec[struct{}]{Name: "write-memo",
+	Writes: []command.Declared{data.MemoEntity}, Probe: func(*probe.Probe) struct{} { return struct{}{} },
+	ChangeEvents: []command.ChangeEvents{{Entity: "Memo", Created: "crud.memo.created", Updated: "crud.memo.updated", Deleted: "crud.memo.deleted"}}}))
+
 // env is the running service: its database with the runtime role, its runtimes and its HTTP server.
 type env struct {
 	// ring is the key ring of the sealed secrets, which a check opens a stored secret with.
@@ -203,7 +213,9 @@ type env struct {
 	ctx   context.Context
 	admin *sql.DB
 	// runtime is the pool of the runtime role, which row-level security holds (security review sec-73, M2).
-	runtime  *sql.DB
+	runtime *sql.DB
+	// commands is the command runtime of the service, for a command that a test declares itself.
+	commands *command.Runtime
 	server   *httptest.Server
 	verifier *authn.Verifier
 	key      *authntest.Key
@@ -225,6 +237,10 @@ type env struct {
 	// orderAfter is the fill of orders.after_create: it records each call, and fails the first call for the sku
 	// after-fails and the first two for the sku after-flaky.
 	afterCalls []string
+	// customerAfter is the fill of customers.after_create: it records the name of each request, and fails for each name
+	// that starts with customerHeld while that is set.
+	customerCalls []string
+	customerHeld  string
 	// metrics reads the metrics of the after slots, and logs holds the log lines of the service.
 	metrics *sdkmetric.ManualReader
 	logs    *lockedBuffer
@@ -487,7 +503,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	auditDB, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: runtimeDSN})
 	must(t, err)
 	maintainAudit(t, e.ctx, pool)
-	queue, err := outbox.New(pool, outbox.Options{})
+	queue, err := outbox.New(pool, outbox.Options{PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}})
 	must(t, err)
 	writer, err := audit.NewWriter(auditOutbox{q: queue}, nil)
 	must(t, err)
@@ -514,7 +530,9 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	az, err := authz.New(authz.Config{Provider: e.decision, DB: pool, Schema: "authz", Outbox: queue})
 	must(t, err)
 
-	settings := audit.Settings{Level: audit.LevelChange}
+	// audit.pii is keep, the setting that could let a personal value through: an audit row redacts it with keep too
+	// (ST-SUP-RC28-OC01).
+	settings := audit.Settings{Level: audit.LevelChange, PII: audit.PIIKeep}
 	probes := probe.NewRecorder(nil)
 	e.probes = probes
 	// A throwaway key ring of the secret fields of Customer, in memory only (ST-SUP-RP16-LC02).
@@ -525,7 +543,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	e.ring = ring
 	commands, err := command.New(e.ctx, command.Config{DB: pool, AuditDB: auditDB, Outbox: queue, Authz: az, Audit: writer,
 		AuditSettings: settings, Service: "crud", ServiceVersion: "1.0.0", DeclarationVersion: "d1",
-		Entities: api.Entities(), Probes: probes, Ring: ring})
+		Entities: api.Entities(), Probes: probes, Ring: ring, ProblemBase: "https://errors.example.com/crud/"})
 	must(t, err)
 	cursorKey := make([]byte, query.MinCursorKey)
 	_, _ = rand.Read(cursorKey)
@@ -542,7 +560,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	u.User = url.UserPassword(roles[1], password)
 	workerPool, err := pgconn.Open(e.ctx, pgconn.Config{InsecureLoopback: true, DSN: u.String(), Claims: true})
 	must(t, err)
-	workerQueue, err := outbox.New(workerPool, outbox.Options{})
+	workerQueue, err := outbox.New(workerPool, outbox.Options{PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}})
 	must(t, err)
 	config := outbox.DefaultWorkerConfig()
 	config.PollInterval, config.RetryMin, config.RetryMax = 20*time.Millisecond, 50*time.Millisecond, 200*time.Millisecond
@@ -551,6 +569,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	must(t, worker.Register(outbox.Destination{Name: api.AfterSlotsDestination, Idempotent: true, MustLand: true,
 		Handler: func(ctx context.Context, _ *sql.Tx, d outbox.Delivery) error { return after.Deliver(ctx, d) }}))
 	go func() { _ = worker.Run(context.Background()) }()
+	e.commands = commands
 	rt := &api.Runtime{Commands: commands, Queries: queries, Probes: probes, AfterSlots: after}
 
 	e.key = authntest.NewKey(t, "k1")
@@ -560,7 +579,7 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	must(t, err)
 
 	orders := api.NewOrdersHandler(rt, slots.NewBeforeCreateChain(true, orderGate{e}), slots.NewAfterCreateGate(orderAfter{e}))
-	customers := api.NewCustomersHandler(rt, slots.NewValidateGate(customerGate{e}))
+	customers := api.NewCustomersHandler(rt, slots.NewValidateGate(customerGate{e}), slots.NewAfterCreateGate(customerAfter{e}))
 	todos := api.NewTodosHandler(rt, slots.NewBeforePatchGate(todoPatchGate{e}), slots.NewAfterPatchGate(todoAfterPatch{e}))
 	meetings := api.NewMeetingsHandler(rt)
 	folders, books, allBooks := api.NewFoldersHandler(rt), api.NewFolderBooksHandler(rt), api.NewBooksHandler(rt)
@@ -687,6 +706,94 @@ func (g orderAfter) Evaluate(_ context.Context, req *slots.AfterCreateRequest) (
 		return nil, errors.New("after slot failed: secret internal text")
 	}
 	return &slots.SlotResult{Ok: true}, nil
+}
+
+// customerAfter is the fill of customers.after_create.
+type customerAfter struct{ e *env }
+
+func (g customerAfter) Evaluate(_ context.Context, req *slots.AfterCreateRequest) (*slots.SlotResult, error) {
+	g.e.mu.Lock()
+	defer g.e.mu.Unlock()
+	name := req.PersistedFields["name"]
+	g.e.customerCalls = append(g.e.customerCalls, name)
+	if g.e.customerHeld != "" && strings.HasPrefix(name, g.e.customerHeld) {
+		return nil, errors.New("the after slot is held")
+	}
+	return &slots.SlotResult{Ok: true}, nil
+}
+
+// holdCustomers sets the start of the names whose after slot fails; an empty text lets each run.
+func (e *env) holdCustomers(prefix string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.customerHeld = prefix
+}
+
+// customerRuns counts the calls of the fill of customers.after_create with the name.
+func (e *env) customerRuns(name string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for _, call := range e.customerCalls {
+		if call == name {
+			n++
+		}
+	}
+	return n
+}
+
+// slotMessage reads the message of customers.after_create of the customer id: its state, its payload and whether the
+// text mark is in a column of it, also in the bytes of its payload.
+func (e *env) slotMessage(id, mark string) (state, payload string, found bool) {
+	e.t.Helper()
+	must(e.t, e.admin.QueryRowContext(e.ctx, `SELECT m.state, convert_from(m.payload, 'UTF8'), m::text || convert_from(m.payload, 'UTF8') LIKE '%' || $2 || '%'
+		FROM stego_outbox.messages AS m WHERE m.kind = 'customers.after_create' AND m.resource_key = 'customer:' || $1`, id, mark).Scan(&state, &payload, &found))
+	return state, payload, found
+}
+
+// setWaiting puts the message of customers.after_create of the customer id, once no worker holds it, into the state,
+// where no claim takes it: parked, or waiting for a time that is an hour ahead.
+func (e *env) setWaiting(id, state string) {
+	e.t.Helper()
+	change := `available_at = now() + interval '1 hour'`
+	if state == "parked" {
+		change = `state = 'parked', parked_from = 'dispatching', parked_at = now(), park_cause = 'tenant_not_active'`
+	}
+	e.eventually("the message of the slot is "+state, func() bool {
+		result, err := e.admin.ExecContext(e.ctx, `UPDATE stego_outbox.messages SET `+change+` WHERE kind = 'customers.after_create' AND resource_key = 'customer:' || $1 AND state IN ('pending', 'outcome_unknown') AND lease_until IS NULL`, id)
+		must(e.t, err)
+		n, err := result.RowsAffected()
+		must(e.t, err)
+		return n == 1
+	})
+}
+
+// holders gives each table of the database, of every schema that is not PostgreSQL's own, with a row that holds the
+// text in a column: as text, in a JSON value or in the bytes of a bytea column.
+func (e *env) holders(text string) []string {
+	e.t.Helper()
+	rows, err := e.admin.QueryContext(e.ctx, `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class AS c
+		JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'm') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema' ORDER BY 1`)
+	must(e.t, err)
+	defer rows.Close()
+	var names, found []string
+	for rows.Next() {
+		var name string
+		must(e.t, rows.Scan(&name))
+		names = append(names, name)
+	}
+	must(e.t, rows.Err())
+	if len(names) < len(tables) {
+		e.t.Fatalf("the catalog gives %d tables only: %v", len(names), names)
+	}
+	for _, name := range names {
+		// The text form of a row gives a bytea column in hex.
+		if e.count(`SELECT count(*) FROM `+name+` AS r WHERE position($1 in r::text) > 0 OR position(encode(convert_to($1, 'UTF8'), 'hex') in r::text) > 0`, text) > 0 {
+			found = append(found, name)
+		}
+	}
+	return found
 }
 
 // todoPatchGate is the gate fill of todos.before_patch.
@@ -1050,14 +1157,24 @@ END $$`)
 // own writes the owner relation of the caller on a resource of the caller's tenant in SpiceDB.
 func (e *env) own(c caller, resourceType, id string) { e.relate(c, "owner", resourceType, id) }
 
+// disown removes the relation owner of the caller, as the relay does after a delete of the row.
+func (e *env) disown(c caller, resourceType, id string) {
+	e.changeRelation(v1.RelationshipUpdate_OPERATION_DELETE, c, "owner", resourceType, id)
+}
+
 // relate writes the relation of the caller on a resource of the caller's tenant in SpiceDB.
 func (e *env) relate(c caller, relation, resourceType, id string) {
+	e.changeRelation(v1.RelationshipUpdate_OPERATION_TOUCH, c, relation, resourceType, id)
+}
+
+// changeRelation writes or removes the relation of the caller on a resource of the caller's tenant in SpiceDB.
+func (e *env) changeRelation(operation v1.RelationshipUpdate_Operation, c caller, relation, resourceType, id string) {
 	t := e.t
 	t.Helper()
 	resourceID, err := authz.ResourceID(c.tenant, id)
 	must(t, err)
 	_, err = v1.NewPermissionsServiceClient(e.spice).WriteRelationships(e.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
-		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
+		Operation: operation,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: resourceID}, Relation: relation,
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.principal.Subject().ID}}}}}})
 	must(t, err)
@@ -1422,6 +1539,267 @@ func TestCrud(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC34-T09 The request of an after slot of an entity with a pii field is sealed in the queue, opens for the fill only, and goes when the slot ran or the row is deleted", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const mark = "held-mark-slot"
+		e.holdCustomers(mark)
+		defer e.holdCustomers("")
+		body := func(name string) string { return `{"name":"` + name + `","api_token":"tok","plan":"free"}` }
+		ran, waits, parks := e.create(a, "customers", "customer", body(mark+"-a")), e.create(a, "customers", "customer", body(mark+"-b")),
+			e.create(a, "customers", "customer", body(mark+"-c"))
+		for _, name := range []string{mark + "-a", mark + "-b", mark + "-c"} {
+			e.eventually("the fill gets the request with the name", func() bool { return e.customerRuns(name) > 0 })
+		}
+		e.setWaiting(waits, "waiting")
+		e.setWaiting(parks, "parked")
+		for _, id := range []string{ran, waits, parks} {
+			state, payload, found := e.slotMessage(id, mark)
+			if found || payload == "{}" || !json.Valid([]byte(payload)) {
+				t.Errorf("before the slot passed the message is %s with %s and holds the value: %t", state, payload, found)
+			}
+		}
+		// A delete of the row empties what waits or is parked, and the fill never gets it again.
+		for _, id := range []string{waits, parks} {
+			if r := e.send(a, http.MethodDelete, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNoContent {
+				t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
+			}
+			if state, payload, _ := e.slotMessage(id, mark); state != "discarded" || payload != "{}" {
+				t.Errorf("after the delete the message is %s with %s, want discarded with {}", state, payload)
+			}
+		}
+		e.holdCustomers("")
+		e.eventually("the message of the slot that passed is done and empty", func() bool {
+			state, payload, found := e.slotMessage(ran, mark)
+			return state == "done" && payload == "{}" && !found
+		})
+		// An order has no pii field: its message stays readable, as before.
+		order := e.create(a, "orders", "order", `{"sku":"plain-sku","qty":1}`)
+		e.eventually("the message of the order is done", func() bool {
+			return e.count(`SELECT count(*) FROM stego_outbox.messages WHERE resource_key = 'order:' || $1 AND kind = 'orders.after_create' AND state = 'done' AND NOT private AND convert_from(payload, 'UTF8') LIKE '%plain-sku%'`, order) == 1
+		})
+	})
+
+	t.Run("ST-SUP-RP10-LC62-T07 After a delete of a row no column of any table holds a personal value of it, and a retry of its create gives 410 and makes no row", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const name, renamed, mail = "whole-mark-ann", "whole-mark-anna", "whole-mark@mail.example"
+		// The key and the read of a kept answer: the answer holds the value while the row is there.
+		key := "k-" + uuid.NewString()
+		create := func() reply {
+			return e.send(a, http.MethodPost, "/api/v1/customers", key, `{"name":"`+name+`","api_token":"tok","plan":"free","contact":{"email":"`+mail+`"}}`)
+		}
+		e.holdCustomers(name)
+		defer e.holdCustomers("")
+		first := create()
+		if first.status != http.StatusCreated {
+			t.Fatalf("the create answered %d %s, want 201", first.status, first.body)
+		}
+		id := first.member(t, "id")
+		e.own(a, "customer", id)
+		if r := create(); r.status != http.StatusCreated || !strings.Contains(string(r.body), name) {
+			t.Fatalf("a retry before the delete answered %d %s, want the first answer", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodGet, "/api/v1/customers/"+id, "", ""); r.status != http.StatusOK {
+			t.Fatalf("the read answered %d %s, want 200", r.status, r.body)
+		}
+		if r := e.send(a, http.MethodPut, "/api/v1/customers/"+id, "", `{"name":"`+renamed+`","api_token":"tok-2","plan":"pro","contact":{"email":"`+mail+`"}}`); r.status != http.StatusOK {
+			t.Fatalf("the update answered %d %s, want 200", r.status, r.body)
+		}
+		e.setWaiting(id, "parked")
+		// Before the delete the row alone holds the value in clear: the answer and the message are sealed.
+		for _, value := range []string{renamed, mail} {
+			if found := e.holders(value); !slices.Equal(found, []string{"public.customers"}) {
+				t.Errorf("before the delete %q is in %v, want the table of the entity alone", value, found)
+			}
+		}
+		if r := e.send(a, http.MethodDelete, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNoContent {
+			t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
+		}
+		for _, value := range []string{name, renamed, mail} {
+			if found := e.holders(value); len(found) != 0 {
+				t.Errorf("after the delete %q is in %v, want no table", value, found)
+			}
+		}
+		// Nor does a sealed copy hold it: the answers and the messages open to no value.
+		answers, err := e.admin.QueryContext(e.ctx, `SELECT principal_id, key, response_body FROM idempotency_keys WHERE tenant_id = $1 AND status = 'completed'`, a.tenant.ID())
+		must(t, err)
+		defer answers.Close()
+		opened := 0
+		for answers.Next() {
+			var principal, key string
+			var stored []byte
+			must(t, answers.Scan(&principal, &key, &stored))
+			plain, err := e.ring.Open(stored, sealed.Place{Tenant: a.tenant.ID(), Table: idempotency.AnswerTable, Column: idempotency.BodyColumn, Row: idempotency.AnswerRow(principal, key)})
+			must(t, err)
+			opened++
+			if strings.Contains(string(plain), "whole-mark") {
+				t.Errorf("a stored answer still holds the value: %s", plain)
+			}
+		}
+		must(t, answers.Err())
+		if opened == 0 {
+			t.Error("the tenant holds no stored answer, so the check of the answers proves nothing")
+		}
+		if n := e.count(`SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND private AND payload <> '{}'::bytea`, a.tenant.ID()); n != 0 {
+			t.Errorf("%d private messages of the tenant are not empty", n)
+		}
+		r := create()
+		if r.status != http.StatusGone || !strings.Contains(string(r.body), idempotency.ProblemErased) || strings.Contains(string(r.body), "whole-mark") {
+			t.Errorf("a retry of the create after the delete answered %d %s, want 410 of an erased answer with no value", r.status, r.body)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE tenant_id = $1`, a.tenant.ID()); n != 0 {
+			t.Errorf("%d customers after the retry, want none", n)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC55-T03 The change event of a delete holds no value of a pii field whose type changed, so that its column has another name", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		const mark = "retyped-mark"
+		value, id := mark, ""
+		run := func(fill func(ctx context.Context, memos *data.MemoRepo) error) {
+			_, err := command.Run(e.ctx, e.commands, writeMemo, command.Request{Tenant: a.tenant, Principal: a.principal},
+				func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, h *command.Handle[struct{}]) (idempotency.Response, error) {
+					memos, err := data.MemoRepository(h)
+					if err != nil {
+						return idempotency.Response{}, err
+					}
+					return idempotency.Response{Status: http.StatusNoContent}, fill(ctx, memos)
+				})
+			must(t, err)
+		}
+		run(func(ctx context.Context, memos *data.MemoRepo) error {
+			row, err := memos.Create(ctx, data.Memo{ID: command.NewID(), Title: "shown", Aside: &value})
+			if err == nil {
+				id = row.ID()
+			}
+			return err
+		})
+		e.own(a, "memo", id)
+		run(func(ctx context.Context, memos *data.MemoRepo) error {
+			row, err := memos.GetForDelete(ctx, id)
+			if err != nil {
+				return err
+			}
+			return memos.Delete(ctx, row)
+		})
+		for kind, want := range map[string]string{
+			"crud.memo.created": `{"aside": "` + mark + `", "title": "shown"}`,
+			"crud.memo.deleted": `{"aside": null, "title": "shown"}`,
+		} {
+			var got string
+			must(t, e.admin.QueryRowContext(e.ctx, `SELECT convert_from(payload, 'UTF8')::jsonb ->> 'data' FROM stego_outbox.messages WHERE destination = 'kafka' AND kind = $1 AND resource_key = 'memo:' || $2`, kind, id).Scan(&got))
+			if got != want {
+				t.Errorf("the event %s holds %s, want %s", kind, got, want)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: the audit names it, also for a delete by a command, and a grant and the delete of the service remove it", func(t *testing.T) {
+		e := service(t)
+		tenantID := newTenant()
+		a, operator := e.as("u-1", tenantID), e.as("u-operator", tenantID)
+		const mark = "restore-mark"
+		e.holdCustomers(mark)
+		defer e.holdCustomers("")
+		key := "k-" + uuid.NewString()
+		create := func() reply {
+			return e.send(a, http.MethodPost, "/api/v1/customers", key, `{"name":"`+mark+`","api_token":"tok","plan":"free"}`)
+		}
+		first := create()
+		if first.status != http.StatusCreated {
+			t.Fatalf("the create answered %d %s", first.status, first.body)
+		}
+		id := first.member(t, "id")
+		e.own(a, "customer", id)
+		e.setWaiting(id, "parked")
+		// A second customer goes by a command of the service, and a third one stays with a change.
+		byCommand := e.create(a, "customers", "customer", `{"name":"`+mark+`","api_token":"tok","plan":"free"}`)
+		stays := e.create(a, "customers", "customer", `{"name":"C","api_token":"tok","plan":"free"}`)
+		// The backup of T0: the row with each table that holds a copy of it.
+		dump := []string{"customers", "idempotency_keys", "idempotency_rows", "stego_outbox.messages"}
+		for i, table := range dump {
+			_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DROP TABLE IF EXISTS dump_%d; CREATE TABLE dump_%d AS SELECT * FROM %s WHERE tenant_id = '%s'", i, i, table, a.tenant.ID()))
+			must(t, err)
+		}
+		defer func() {
+			for i := range dump {
+				_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DROP TABLE dump_%d", i))
+				must(t, err)
+			}
+		}()
+		remove := func(c caller) int { return e.send(c, http.MethodDelete, "/api/v1/customers/"+id, "", "").status }
+		if code := remove(a); code != http.StatusNoContent {
+			t.Fatalf("the delete answered %d", code)
+		}
+		e.disown(a, "customer", id)
+		_, err := command.Run(e.ctx, e.commands, forgetCustomer, command.Request{Tenant: a.tenant, Principal: a.principal, Key: "k-" + uuid.NewString(), Fingerprint: "f-" + byCommand},
+			func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, h *command.Handle[struct{}]) (idempotency.Response, error) {
+				repo, err := data.CustomerRepository(h)
+				if err != nil {
+					return idempotency.Response{}, err
+				}
+				row, err := repo.GetForDelete(ctx, byCommand)
+				if err != nil {
+					return idempotency.Response{}, err
+				}
+				return idempotency.Response{Status: http.StatusNoContent}, repo.Delete(ctx, row)
+			})
+		must(t, err)
+		e.disown(a, "customer", byCommand)
+		if r := e.send(a, http.MethodPut, "/api/v1/customers/"+stays, "k-"+uuid.NewString(), `{"name":"D","api_token":"tok","plan":"pro"}`); r.status != http.StatusOK {
+			t.Fatalf("the change of the customer that stays answered %d %s", r.status, r.body)
+		}
+		// The restore brings the state of T0 back, but SpiceDB keeps no relationship of the row.
+		for i, table := range dump {
+			_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DELETE FROM %s WHERE tenant_id = '%s'; INSERT INTO %s OVERRIDING SYSTEM VALUE SELECT * FROM dump_%d", table, a.tenant.ID(), table, i))
+			must(t, err)
+		}
+		// The entries that the docs name: the outcome ok, a state before and none after, whatever the action. The audit
+		// is not a part of the dump, as with the HTTPS sink.
+		removed := map[string]string{}
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT resource_id, action FROM audit_event WHERE tenant_id = $1 AND resource_type = 'customer' AND outcome = 'ok' AND before IS NOT NULL AND after IS NULL`, a.tenant.ID())
+		must(t, err)
+		for rows.Next() {
+			var row, action string
+			must(t, rows.Scan(&row, &action))
+			removed[row] = action
+		}
+		must(t, rows.Err())
+		if want := map[string]string{id: "delete", byCommand: "forget-customer"}; !maps.Equal(removed, want) {
+			t.Fatalf("the audit names the deleted rows %v, want %v", removed, want)
+		}
+		if r := create(); r.status != http.StatusCreated || !strings.Contains(string(r.body), mark) {
+			t.Fatalf("after the restore a retry of the create answered %d %s, want the answer of the dump", r.status, r.body)
+		}
+		if code := remove(operator); code != http.StatusNotFound {
+			t.Fatalf("the delete with no grant answered %d, want 404", code)
+		}
+		for row := range removed {
+			e.own(operator, "customer", row)
+			if r := e.send(operator, http.MethodDelete, "/api/v1/customers/"+row, "", ""); r.status != http.StatusNoContent {
+				t.Fatalf("the delete with the grant answered %d %s, want 204", r.status, r.body)
+			}
+			if r := e.send(operator, http.MethodGet, "/api/v1/customers/"+row, "", ""); r.status != http.StatusNotFound {
+				t.Errorf("a read of the row answered %d, want 404", r.status)
+			}
+		}
+		if r := create(); r.status != http.StatusGone {
+			t.Errorf("a retry of the create answered %d %s, want 410", r.status, r.body)
+		}
+		if state, payload, _ := e.slotMessage(id, mark); state != "discarded" || payload != "{}" {
+			t.Errorf("the message of the slot is %s with %s, want discarded with {}", state, payload)
+		}
+		found := e.holders(mark)
+		if !slices.Equal(found, []string{"public.dump_0"}) {
+			t.Errorf("the value is in %v, want in the backup alone", found)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
+			t.Errorf("%d customers are left, want the one that nobody deleted", n)
+		}
+	})
+
 	// tenantRoutes sends every route as the caller of tenant t1 with tenant t2 in the header, query or body.
 	tenantRoutes := func(e *env, a caller, decorate func(*http.Request)) {
 		t := e.t
@@ -1711,6 +2089,41 @@ func TestCrud(t *testing.T) {
 			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = $3`, a.tenant.ID(), id, action); n != 1 {
 				t.Errorf("%d audit rows with the action %s, want 1", n, action)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RP05-LC14-T05 A create, an update and a patch that the audit record cannot hold answer 413 with the limit and the field, and store nothing", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		meta := func(n int) string { return `{"text":"` + strings.Repeat("a", n) + `"}` }
+		created := e.send(a, http.MethodPost, "/api/v1/todos", "k-"+uuid.NewString(), `{"title":"fits","meta":`+meta(340_000)+`}`)
+		if created.status != http.StatusCreated {
+			t.Fatalf("the create that fits answered %d %.200s, want 201", created.status, created.body)
+		}
+		id := created.member(t, "id")
+		e.own(a, "todo", id)
+		key := "k-" + uuid.NewString()
+		for name, r := range map[string]reply{
+			"the create": e.send(a, http.MethodPost, "/api/v1/todos", key, `{"title":"large","meta":`+meta(530_000)+`}`),
+			"the update": e.send(a, http.MethodPut, "/api/v1/todos/"+id, "", `{"title":"large","meta":`+meta(400_000)+`}`),
+			"the patch":  e.send(a, http.MethodPatch, "/api/v1/todos/"+id, "k-"+uuid.NewString(), `{"meta":`+meta(400_000)+`}`),
+		} {
+			if r.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(r.body), "at most 1048576 bytes; the largest field is meta") || len(r.body) > 1000 {
+				t.Errorf("%s answered %d %.300s, want 413 with the limit and the field", name, r.status, r.body)
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
+			t.Errorf("%d rows, want the one that fits", n)
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'fits' AND length(meta->>'text') = 340000`, id); n != 1 {
+			t.Errorf("%d rows as created, want 1", n)
+		}
+		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'failed' AND error_code = 'too_large'`, a.tenant.ID()); n != 3 {
+			t.Errorf("%d failed audit rows with the code too_large, want 3", n)
+		}
+		// The key is not used up: a smaller body with the same key makes the row.
+		if r := e.send(a, http.MethodPost, "/api/v1/todos", key, `{"title":"smaller"}`); r.status != http.StatusCreated {
+			t.Errorf("the create with the key and a smaller value answered %d %.200s, want 201", r.status, r.body)
 		}
 	})
 
@@ -2425,6 +2838,57 @@ func TestCrud(t *testing.T) {
 			}
 		}
 		answered("the read after the refused patches", e.send(a, http.MethodGet, "/api/v1/meetings/"+id, "", ""), map[string]string{"starts_at": "2026-12-02T14:00:00Z", "ends_at": "2026-12-02T15:00:00Z"})
+	})
+
+	t.Run("ST-SUP-RC28-OC01-T05 An erasure changes the source row only, and leaves every audit row and the chain as they were", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		name := "Eve-" + uuid.NewString()
+		id := e.create(a, "customers", "customer", `{"name":"`+name+`","api_token":"tok","plan":"free"}`)
+		put := func(name, plan string) {
+			t.Helper()
+			if r := e.send(a, http.MethodPut, "/api/v1/customers/"+id, "", `{"name":"`+name+`","api_token":"tok","plan":"`+plan+`"}`); r.status != http.StatusOK {
+				t.Fatalf("the update answered %d %s, want 200", r.status, r.body)
+			}
+		}
+		put(name+"-b", "free")
+		put(name+"-c", "pro")
+		// The copy holds the system column xmin too, which each UPDATE of a row changes.
+		rows := func(last int) string {
+			t.Helper()
+			var all string
+			must(t, e.admin.QueryRowContext(e.ctx, `SELECT coalesce(string_agg(xmin::text || ' ' || row_to_json(a)::text, E'\n' ORDER BY seq), '') FROM audit_event a WHERE tenant_id = $1 AND seq <= $2`, a.tenant.ID(), last).Scan(&all))
+			return all
+		}
+		last := e.count(`SELECT max(seq) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		copied := rows(last)
+		if n := strings.Count(copied, `"action":"update"`) + strings.Count(copied, `"action":"create"`); n != 3 || strings.Contains(copied, name) {
+			t.Fatalf("%d audit rows of the three changes, or one that holds the name:\n%s", n, copied)
+		}
+		put("", "pro")
+		if n := e.count(`SELECT count(*) FROM customers WHERE id = $1::uuid AND name = ''`, id); n != 1 {
+			t.Errorf("%d rows with an empty name, want 1", n)
+		}
+		put(name+"-d", "pro")
+		if r := e.send(a, http.MethodDelete, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNoContent {
+			t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
+		}
+		if n := e.count(`SELECT count(*) FROM customers WHERE id = $1::uuid`, id); n != 0 {
+			t.Errorf("%d source rows after the delete, want 0", n)
+		}
+		if after := rows(last); after != copied {
+			t.Errorf("the erasure changed an audit row:\n%s\nwant\n%s", after, copied)
+		}
+		now := e.count(`SELECT max(seq) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		if all := rows(now); now < last+3 || strings.Contains(all, name) {
+			t.Errorf("%d audit rows, want at least %d and none that holds the name:\n%s", now, last+3, all)
+		}
+		tx, err := tenant.Begin(e.ctx, e.runtime, a.tenant, &sql.TxOptions{ReadOnly: true})
+		must(t, err)
+		defer func() { _ = tx.Rollback() }()
+		if broken, err := audit.Verify(e.ctx, tx, a.tenant, nil); err != nil || len(broken) != 0 {
+			t.Errorf("the verifier gave %v and %v, want no broken row", broken, err)
+		}
 	})
 
 	t.Run("ST-SUP-RC28-OC01-T06 A secret jsonb field reaches neither the audit rows, the answer nor the stored response", func(t *testing.T) {

@@ -170,8 +170,23 @@ func validateCause(err error) string {
 	return "declaration"
 }
 
-// formatBaseCheck gives the check as text: the base it took, then each fault with its entity, field, rule and the
-// schema changes to declare.
+// formatWarnings gives each warning of the check as text: the entity and the field, what the author must know, and one
+// line for each store of an old value (ST-GEN-UC14-R06).
+func formatWarnings(warnings []compiler.BaseWarning) string {
+	var out strings.Builder
+	for _, w := range warnings {
+		// The message names the stores in one sentence for the JSON output; the text gives each on a line of its own.
+		message, _, _ := strings.Cut(w.Message, " for this long: ")
+		fmt.Fprintf(&out, "warning %s %s.%s: %s for this long:\n", w.Rule, w.Entity, w.Field, message)
+		for _, s := range w.Stores {
+			fmt.Fprintf(&out, "  %s: %s\n", s.Store, s.Retention)
+		}
+	}
+	return out.String()
+}
+
+// formatBaseCheck gives the check as text: the base it took, each warning, then each fault with its entity, field, rule
+// and the schema changes to declare.
 func formatBaseCheck(check compiler.BaseCheck) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "Base: %s at commit %s, taken as the version that runs now.\n", check.BaseRef, check.BaseCommit)
@@ -180,6 +195,7 @@ func formatBaseCheck(check compiler.BaseCheck) string {
 		out.WriteString("No fault: the base holds no record, so no release of the service has run, and any stored shape is accepted.\n")
 		return out.String()
 	}
+	out.WriteString(formatWarnings(check.Warnings))
 	if !check.HasFaults() {
 		out.WriteString("No fault: the head can run beside the base on a database with rows.\n")
 		return out.String()
@@ -930,6 +946,7 @@ func checkBaseBeforePlan(named string, stdout io.Writer) (baseGate, error) {
 	}
 	if check.Released {
 		fmt.Fprintf(stdout, "Base: %s at commit %s; the declaration can run beside it.\n", gate.ref, base.Commit)
+		fmt.Fprint(stdout, formatWarnings(check.Warnings))
 	} else {
 		fmt.Fprintf(stdout, "Base: %s at commit %s holds no record, so no release has run, and any stored shape is accepted.\n", gate.ref, base.Commit)
 		if err := refuseUncheckedSeal(); err != nil {

@@ -1025,12 +1025,28 @@ release wrote while the field was not secret stays where it is:
 
 Treat these copies as data of the class that the field had before the seal,
 such as `public` or `pii`, until their retention ends. To limit them, declare a
-field `sensitivity: secret` in its first release. How STEGO removes the copies
-in the audit, the audit sink and the outbox is decided, and not built yet
-(ST-SUP-Q188): the deletion of the delivered outbox messages and audit sink
-entries of the entity, and later a redaction of the audit rows that keeps the
-chain valid. Both cover the copies that a release before wrote up to the
-contract step (ST-SUP-Q197).
+field `sensitivity: secret` in its first release. The entries of the default
+audit sink go when the retention of the audit rows ends, and the outbox keeps no
+copy of an audit message that the sink took. A redaction of the audit rows
+that keeps the chain valid is decided, and not built yet (ST-SUP-Q188, option
+(c)).
+
+### Make a public field personal
+
+You can change `sensitivity: public` to `pii` with no schema step when no list
+searches the field. The new release then protects each value that it writes.
+Each old value stays in the copies that a release before wrote. `stego compat`
+and `stego plan` warn of this, and name the field and each store with its
+retention:
+
+- the audit rows and the audit sink,
+- the outbox, also a parked message, which stays until a person resolves it,
+- the stored answers of the idempotency keys,
+- the change events, when they carry the field,
+- the WAL and the backups.
+
+The warning does not refuse the change, because the change makes the field
+safer. Tell the people who asked for a deletion the longest of these times.
 
 ### Restore a database with an open or finished seal
 

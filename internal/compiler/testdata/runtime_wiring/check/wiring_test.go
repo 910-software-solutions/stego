@@ -1250,15 +1250,21 @@ func TestWiring(t *testing.T) {
 		var last string
 		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 			pending := count(t, s.admin, `SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink' AND state <> 'done'`, owner.tenant.ID())
-			// The anchor job publishes an anchor at each period, also of a chain with no new event; the anchors of one
-			// chain head are one message body and one entry of the table, so the done messages count once for each
-			// body (ST-SUP-RP05-LC09).
-			done := count(t, s.admin, `SELECT count(DISTINCT payload) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink' AND state = 'done'`, owner.tenant.ID())
+			// A delivered message holds no copy of its entry (part (a) of ST-SUP-Q188), so it is compared with the table by
+			// its ID, which is the ID of the event. The anchor job publishes an anchor at each period, also of a chain with
+			// no new event; the anchors of one chain head are one entry of the table (ST-SUP-RP05-LC09), so the table holds
+			// at most one entry for each done anchor message, and each names the hash of a row of the chain.
+			const done = `SELECT count(*) FROM stego_outbox.messages m WHERE m.tenant_id = $1 AND m.destination = 'audit-sink' AND m.state = 'done' AND `
+			full := count(t, s.admin, done+`m.payload <> convert_to('{}', 'UTF8')`, owner.tenant.ID())
+			doneEvents := count(t, s.admin, done+`EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
+			doneAnchors := count(t, s.admin, done+`NOT EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
 			events := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e JOIN audit_event a ON a.id::text = e.entry_id WHERE e.tenant_id = $1 AND e.kind = 'event'`, owner.tenant.ID())
-			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1 AND kind = 'anchor'`, owner.tenant.ID())
+			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e WHERE e.tenant_id = $1 AND e.kind = 'anchor' AND EXISTS (SELECT 1 FROM audit_event a WHERE a.tenant_id = e.tenant_id AND a.hash = e.hash)`, owner.tenant.ID())
+			entries := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1`, owner.tenant.ID())
 			audited := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1`, owner.tenant.ID())
-			last = fmt.Sprintf("%d pending, %d done, %d events of %d and %d anchors in the table", pending, done, events, audited, anchors)
-			if pending == 0 && done > 0 && audited > 0 && events == audited && anchors >= 1 && done == events+anchors {
+			last = fmt.Sprintf("%d pending, %d events and %d anchors done, %d with their payload, %d events of %d and %d anchors of %d entries in the table",
+				pending, doneEvents, doneAnchors, full, events, audited, anchors, entries)
+			if pending == 0 && full == 0 && audited > 0 && doneEvents == audited && events == audited && anchors >= 1 && anchors <= doneAnchors && entries == events+anchors {
 				return
 			}
 		}

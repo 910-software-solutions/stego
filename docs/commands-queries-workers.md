@@ -629,6 +629,33 @@ release before: the retry gets `idempotency-key-reused`, and the client sends
 it again with a new key. The runtime never answers the sealed bytes as a
 body.
 
+A delete of a row closes the answers that can hold it. When a command or a
+worker deletes a row of an entity with a `pii` field, or an update empties
+such a field, the runtime replaces each stored answer that can hold the value
+with status 410 and the problem type `idempotency-answer-erased`, in the
+same transaction. A retry with the key of that answer gets the 410: the first
+request ran, and its answer is no longer kept. It gives no value back and
+makes no new row. The same key with another request is still
+`idempotency-key-reused`.
+
+- A command that answers with an empty body, or with `{}`, keeps its answer.
+  Give a command that deletes a row an empty answer, so that a retry of it
+  gets the same answer.
+- A command that deletes a row with a `pii` field and answers with content
+  gives that answer once. A retry of it gets the 410.
+- A create, an update or a patch of a collection keeps its own answer, also
+  when it empties a `pii` field, because that answer is the row after the
+  write. So a client that clears a phone number and loses the connection gets
+  the 200 on its retry. A command that empties such a field and answers with
+  content gives that answer once, because the content can hold the old value.
+- A command that read a row with no lock, and whose row another command
+  changed or deleted before the end, also gives its answer once. So a 410 does
+  not always mean that the row is gone: the row was deleted **or changed**.
+- An answer that an entity with a `pii` field is not in does not change.
+
+See [What a delete leaves](operations.md#what-a-delete-leaves) for the other
+copies of a deleted row.
+
 ### Refusals
 
 A refusal is an answer that the fill gives when a business rule stops the
@@ -669,10 +696,12 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A key that is not one structured string of 1 to 255 characters | 400 | `InvalidArgument` | `idempotency-key-invalid` |
 | The same key with another request | 422 | `FailedPrecondition` | `idempotency-key-reused` |
 | The same key while the first request runs | 409 | `Aborted` | `idempotency-key-in-progress` |
+| The same request again, after a delete closed its answer | 410 | `FailedPrecondition` | `idempotency-answer-erased` |
 | A message that cannot be read | 400 | `InvalidArgument` | `bad_request` |
 | An `authz-revocation-after` value that is not a revocation, or more than one `authz-revocation-after` value | 400 | `InvalidArgument` | `bad_request` |
 | A call that its client cancelled, or whose deadline passed, during the wait for a revocation | none | `Canceled` or `DeadlineExceeded`, the status of the context | the text of the context error |
 | A value that the checks of the command refuse | 400 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the field | `invalid` |
+| A change that its audit record cannot hold (see [How large a value can be](#how-large-a-value-can-be)) | 413 | `InvalidArgument`, with a `google.rpc.BadRequest` detail that names the largest field and the limit | `too_large` |
 | The caller does not have the permission on the row, or the row is not there | 404 | `NotFound` | `denied` |
 | The fill returns `command.ErrNotFound` | 404 | `NotFound` | `not_found` |
 | A declared refusal of status 400 or 422 | 400, 422 | `InvalidArgument` | the code of the refusal |
@@ -1805,6 +1834,26 @@ runs: the prepared statement of a connection is then stale. The runtime makes
 each connection of the pool prepare its statements again, and runs the
 command once more with no wait. A query answers 500 one time, and the next
 call passes (ST-SUP-RP04-LC11).
+
+### How large a value can be
+
+Two limits hold for a value, and each is 1 MiB (1,048,576 bytes):
+
+- **The body of a request.** A collection write over it is answered 413, and
+  a command 400. JSON makes some values longer: a line break takes 2 bytes,
+  and a control character 6.
+- **The audit record of a change.** It holds each `public` value: the new one
+  two times, in the state and in the patch, and the old one one time. Thus a
+  create can hold about 520,000 bytes of public values, and a replacement of
+  one value by another of the same length about 345,000 bytes. A write over
+  the limit is answered 413 `too_large`, or `InvalidArgument` over gRPC, before
+  the statement of the row. The answer names the limit and the field that takes
+  the most, and no value. The fill does not run again, and the idempotency key
+  can be used again.
+
+The audit record does not hold a `pii` or `secret` value, so only the first
+limit holds for it. Give a field that can be large a `max_length` under these
+limits, so that the caller sees the bound in the OpenAPI contract.
 
 ### A value that breaks a declared constraint
 

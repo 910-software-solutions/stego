@@ -1002,7 +1002,7 @@ Wait until both rollouts complete before you start the next phase.
    the number of those values that do not open, for example of a key that the
    ring no longer holds. The run logs the first three such rows with their
    column and row, and then one count for the column and the tenant.
-3. Remove the old key only when both of these are true:
+3. Remove the old key only when all three of these are true:
    - each column logged `left=0` in one complete run of runtime v0.207.0 or
      later that started after both rollouts of phase 2 completed. A run that
      started earlier can miss values that an old pod wrote. A run of a runtime
@@ -1013,7 +1013,22 @@ Wait until both rollouts complete before you start the next phase.
    - the idempotency retention of the service (24 hours when the declaration
      gives none) has passed since phase 2. An idempotency key of that time
      holds a fingerprint of the old key, and a retry with that key needs the
-     old key to match it.
+     old key to match it;
+   - for a service with a `pii` field, no message of an after slot from before
+     the end of phase 2 is open. Such a message is sealed with the key of its
+     time, and the re-seal job does not change it. It can wait or be parked for
+     longer than the retention above. Without its key it never opens, so its
+     slot never runs, and it holds back each later slot message of its row.
+     This query gives no row then:
+
+     ```sql
+     -- Connected to the database <service>, as a database administrator. Give the time when the rollout of phase 2 was complete:
+     SELECT id, tenant_id, resource_key, state, created_at FROM stego_outbox.messages WHERE private AND state NOT IN ('done', 'discarded') AND created_at < '<time>' ORDER BY created_at;
+     ```
+
+     A message in the state `parked` waits for a person: send it again or
+     discard it (see [See and resolve the parked
+     messages](commands-queries-workers.md#see-and-resolve-the-parked-messages)).
 
    **Never remove a key while a run logs `left` above 0 for a column.** Each
    such value needs a key of the ring to open. Find why it stays: a value with
@@ -1187,7 +1202,9 @@ Do these steps in this order:
 8. Deny each request to the worker pods, then start the worker Deployment
    only. Its relay sends the messages of step 6. When none of them is pending,
    remove each relationship that you wrote down in step 6 (see [The
-   outbox](#the-outbox)), and then remove the policy. The worker pods serve the
+   outbox](#the-outbox)). For a service with a `pii` field, delete again each
+   row that a person deleted after `T0` (see [Delete again what was
+   deleted](#delete-again-what-was-deleted)). Then remove the policy. The worker pods serve the
    same routes as the API pods, and no Service selects them, but a client on
    the pod network can reach them. The kubelet probes are not blocked by this
    policy on most network plugins; check yours:
@@ -1207,6 +1224,49 @@ Do these steps in this order:
 
 9. Start the api Deployment: scale it back, or start the sync of Argo CD again.
 10. Do the checks below for the outbox, SpiceDB and the audit sink.
+
+### Delete again what was deleted
+
+A backup from before a delete brings the row back. Delete each such row again
+before a client reaches the service:
+
+1. Read in the audit sink each entry after `T0` with the outcome `ok`, a
+   `before` and no `after`, **whatever its action**. Each one is a delete. The
+   action of a delete through a collection is `delete`, and the action of a
+   delete by a command is the name of that command, for example
+   `forget-person`. So a search for the action `delete` misses people. Each
+   entry names the tenant, the resource type and the ID of the row. The default
+   sink is in the same database, so it lost these entries with it. **A service
+   that promises erasure needs the HTTPS sink** (`STEGO_AUDIT_SINK_URL`).
+2. Read also each entry after `T0` with the outcome `ok`, a `before` and an
+   `after` whose `patch` names a `pii` field. The person may have removed that
+   value and kept the row. The audit holds `[redacted]` for an empty value and
+   for a new one, so it cannot tell the two apart. Check each such row at its
+   source, for example with the person or in the system that sent the change,
+   and send the change to the service again.
+3. The delete removed the relationships of the row from SpiceDB, and SpiceDB
+   did not go back to `T0`. So give yourself the relation that may delete it,
+   such as `owner`, for each row:
+
+   ```sh
+   zed relationship touch '<resource type>:<base64url of the tenant ID>/<base64url of the row ID>' owner 'user:<your subject ID>'
+   ```
+
+   Your subject ID is the one that the relationships of your own rows hold.
+   Wait 5 seconds (see [Write a grant in SpiceDB
+   yourself](#write-a-grant-in-spicedb-yourself)).
+4. The policy of step 8 denies each request, and `kubectl port-forward` still
+   reaches a worker pod, which serves the same routes as the API. Send the
+   delete of each row to it, with the API or the CLI of the service:
+
+   ```sh
+   kubectl port-forward -n <namespace> deployment/<service>-worker 8080:8080
+   ```
+
+   Use the delete of the service and no SQL. It removes the row, closes the
+   stored answers of the dump that can hold it, empties its slot messages and
+   writes its audit row.
+5. Read each row again. The answer is 404.
 
 ### Drill a restore beside the live database
 
@@ -1332,6 +1392,89 @@ the lost rows.
 
 The audit rows after `T0` are lost in the database. The audit sink holds the
 copies that it got. Keep them as the record of that time.
+
+## What a delete leaves
+
+A delete of a row of an entity with a `pii` field removes in one transaction the
+row, the stored answers that can hold it, and the messages of its after slots.
+If one of them fails, the delete fails and changes nothing. This is what is left:
+
+| Copy | After the delete | Stays for |
+|---|---|---|
+| The row | Gone for each query | - |
+| The stored answers of the idempotency keys | Replaced with a 410 with no value | - |
+| The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One whose attempt a worker runs is emptied when that attempt ends, and does not run again when it failed | Until that attempt ends |
+| The messages that a fill stages itself, for a worker or a destination | The delete does not change them. They hold what the fill put in them, in clear | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
+| The events of another service that a subscription consumed | The delete does not change them. They hold the fields that the other service sends | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
+| The row of an emptied message in the outbox | The tenant, the type and the ID of the deleted row, the name of the slot, times, counts and a hash. It holds no value | No fixed end, so longer than the audit keeps the ID |
+| The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
+| The change event of the delete | The ID, and `null` for each `pii` field | - |
+| Earlier change events with a `pii` field that `events` lists, delivered | The payload in the outbox is emptied when the event is delivered. STEGO cannot reach the topic and its consumers | The retention of the topic, and as long as each consumer keeps its copy |
+| Such change events that wait or are parked | The delete does not change them. They hold the value in clear in the outbox, and it goes to the topic | No fixed end: until the broker takes the event. A parked one waits for a person (see [The outbox](#the-outbox)) |
+| The bytes of the row in the files of the database | No query reads them | Until a vacuum of the table |
+| The WAL and its archive | They cannot be removed for one row | Until the server uses the file again, and the retention of the archive |
+| Backups and snapshots of the disk | They cannot be removed for one row | Their retention, counted from the vacuum after the delete |
+| Devices, exports, screenshots and mails | STEGO cannot reach them | No limit that STEGO can set |
+
+So let a fill put the ID of the row in a message, and no personal value. The
+worker reads the row then, and finds none after a delete.
+
+A message that a delete emptied has the state `discarded` and the failure code
+`row-deleted`. When the delete discards a message whose attempt a worker runs,
+the worker writes no log line and no metric for it, because nothing is left to
+do. When the message was parked before, its alert `outbox.parked` has no line
+that ends it: look for the message in the list of the parked messages. When it
+is not there and a query of `stego_outbox.messages` gives `row-deleted` for its
+ID, close the alert.
+
+**A message that a person discards keeps its content, with no end**, when it is
+not sealed: no purge removes a discarded message, and a delete of the row does
+not change it. That is so for the messages that a fill stages itself, for the
+events of a subscription, and for each slot message that a release from before
+these rules wrote. To discard one is not enough to say that the data is gone.
+Empty it too:
+
+```sql
+-- Connected to the database <service>, as a database administrator:
+UPDATE stego_outbox.messages SET payload = '{}'::bytea WHERE state = 'discarded' AND payload <> '{}'::bytea AND tenant_id = '<tenant ID>' AND resource_key = '<resource type>:<row ID>';
+```
+
+The statement changes the discarded messages of that one row and no other. The
+key of the event of a subscription is the row of the service that sent it.
+
+Keep the backups and the WAL archive for at most 30 days, and tell the people
+that. For example: "Data that you delete is gone from the service at once. It
+can stay in our backups for up to 30 days." After a restore, delete again what
+was deleted: see [Delete again what was
+deleted](#delete-again-what-was-deleted).
+
+These rules hold for a delete through a collection, a command or a worker. A
+delete in SQL by a person closes no copy.
+
+An entry of the default audit sink goes when the retention of the audit rows
+ends. The table `stego_audit_sink.entries` has one partition for each month, and
+the controller drops a month as a whole. The worker role cannot delete an entry.
+An anchor has no time in its ID, so the anchors are in one partition,
+`entries_anchors`, and go one by one. The first migration of a release with
+these partitions makes the former table one of them. Each role that could read
+the former table reads the new one. A view or a publication of your own on the
+table stays with the former one: make it again after the upgrade.
+
+A pod of a release from before these rules does not take part in this. An answer
+that it stored stays open until the retention of its key ends, 24 hours by
+default, and a slot message that it wrote is not sealed. **A delete that such a
+pod runs closes nothing**, also not the answers and the slot messages of the new
+pods: those answers stay open for that time, and the slot still runs. So during
+the rollout of the upgrade, and after a rollback, run no delete that a person
+asked for. A second delete does not repair it, because the row is not there any
+more. When one ran in that time, do these steps before you say that the data is
+gone:
+
+1. Discard the parked slot messages of the row, and empty them with the statement
+   above.
+2. Wait until no slot message of the row waits. One of the old release that ran
+   holds its content in clear for 7 days more.
+3. Wait for the retention of the keys, 24 hours by default.
 
 ## Provision or retire a tenant on more than one replica
 

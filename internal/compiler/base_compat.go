@@ -50,6 +50,8 @@ type BaseCheck struct {
 	// Renamed is the service, each entity and each field of the head whose name is not its ID, so that the author sees whose stored
 	// values each new name shows (ST-GEN-INV44).
 	Renamed []RenamedThing `json:"renamed,omitempty"`
+	// Warnings are what the author must know about a head that the check does not refuse for it (ST-GEN-UC14-R06).
+	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
 // RenamedThing is the service, an entity, or a field of one, whose name is not its ID, by the names that the author wrote.
@@ -175,6 +177,7 @@ func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, erro
 		return check, err
 	}
 	declared := declaration
+	check.Warnings = oldCopyWarnings(declared, head)
 	if LongTextIndexed(state.LastApplied) {
 		// The generator of the base gave a search index to each public string field of a listed entity, also to one
 		// whose max_length is over 500 (decision ST-DECL-Q50): its stored shape keeps that index, which a relax with

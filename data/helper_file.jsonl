@@ -65,6 +65,7 @@
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/grpc_methods.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/namespace.go"}
 {"record_id":"ST-GEN-QRY03-H","file":"internal/compiler/source.go"}
+{"record_id":"ST-GEN-QRY04-H","file":"internal/compiler/old_copies.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
