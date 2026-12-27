@@ -254,6 +254,11 @@ func tree(t *testing.T, folder string) map[string]string {
 			}
 			return nil
 		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(name)
+			files[filepath.ToSlash(relative)] = "link to " + target
+			return err
+		}
 		data, err := os.ReadFile(name)
 		sum := sha256.Sum256(data)
 		files[filepath.ToSlash(relative)] = hex.EncodeToString(sum[:])

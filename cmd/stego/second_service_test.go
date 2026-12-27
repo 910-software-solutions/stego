@@ -207,7 +207,13 @@ func TestSecondService(t *testing.T) {
 				r.move(t, "notes", "moved")
 				r.remove(t, "moved/.stego/state.yaml")
 				r.at("moved").write(t, "service.yaml", named("moved"))
-				r.declare(t, "notes", "fresh").must(t, "apply", "--base", emptyBase(t, r))
+				// The new service gets its record in a repository of its own, because its apply is refused here.
+				fresh := &serviceRepository{root: t.TempDir(), notes: r.notes}
+				git(t, fresh.root, "init", "-q")
+				fresh.declare(t, "notes", "fresh").must(t, "apply")
+				if err := os.CopyFS(filepath.Join(r.root, "notes"), os.DirFS(filepath.Join(fresh.root, "notes"))); err != nil {
+					t.Fatal(err)
+				}
 				return "moved"
 			}, released, []string{"record of a release in notes", "no longer holds"}},
 			{"a released folder that lost its record", func(t *testing.T, r *serviceRepository) string {
@@ -328,6 +334,19 @@ func TestSecondService(t *testing.T) {
 				r.declare(t, "notes", "fresh")
 				return "notes"
 			}, "main", []string{"removed the record of a release in notes"}},
+			{"a service that main removed, whose .stego was a symbolic link", func(t *testing.T, r *serviceRepository) string {
+				r.move(t, "notes/.stego", "records")
+				if err := os.Symlink("../records", filepath.Join(r.root, "notes/.stego")); err != nil {
+					t.Fatal(err)
+				}
+				git(t, r.root, "checkout", "-q", "--orphan", "linked")
+				r.commit(t, "a link from the first release on")
+				git(t, r.root, "checkout", "-q", "-B", "main")
+				r.remove(t, "notes")
+				r.commit(t, "notes goes away")
+				r.declare(t, "again", "notes")
+				return "again"
+			}, "main", []string{`removed the record of a release in notes, of the service "notes"`}},
 			{"a service that main gained and removed after the base", func(t *testing.T, r *serviceRepository) string {
 				r.remove(t, "orders")
 				r.commit(t, "orders goes away")
@@ -416,34 +435,230 @@ func TestSecondService(t *testing.T) {
 			}, old, []string{"no default branch"}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				folder := filepath.Join(t.TempDir(), "repository")
-				copied := *r.notes
-				copied.parent = filepath.Dir(folder)
-				if err := os.CopyFS(folder, os.DirFS(r.root)); err != nil {
-					t.Fatal(err)
-				}
-				repository := &serviceRepository{root: folder, notes: &copied}
-				s := repository.at(c.change(t, repository))
-				before := tree(t, repository.root)
-				output, code := s.compat(t, "--base", c.base)
-				if code != 2 || !strings.Contains(output, "holds no service.yaml at the path") {
-					t.Errorf("exit %d, want 2 and the refusal of the base:\n%s", code, output)
-				}
-				for _, want := range c.wants {
-					if !strings.Contains(output, want) {
-						t.Errorf("the refusal does not name %q:\n%s", want, output)
-					}
-				}
-				if stdout, stderr, err := s.stego(t, "apply", "--base", c.base); err == nil || !strings.Contains(stderr, "holds no service.yaml at the path") {
-					t.Errorf("apply gave exit %d, want the same refusal:\n%s%s", exitCode(t, err), stdout, stderr)
-				}
-				if stdout, stderr, err := s.stego(t, "plan", "--base", c.base); err == nil || !strings.Contains(stderr, "holds no service.yaml at the path") {
-					t.Errorf("plan gave exit %d, want the same refusal:\n%s%s", exitCode(t, err), stdout, stderr)
-				}
-				if !maps.Equal(before, tree(t, repository.root)) {
-					t.Error("a refused command changed a file of the repository")
-				}
+				repository := r.copied(t)
+				folder := c.change(t, repository)
+				repository.refused(t, folder, c.base, append([]string{"holds no service.yaml at the path"}, c.wants...)...)
 			})
 		}
+	})
+}
+
+// copied gives a copy of the repository, which a case can change.
+func (r *serviceRepository) copied(t *testing.T) *serviceRepository {
+	t.Helper()
+	notes := *r.notes
+	notes.parent = t.TempDir()
+	copied := &serviceRepository{root: filepath.Join(notes.parent, "repository"), notes: &notes}
+	if err := os.CopyFS(copied.root, os.DirFS(r.root)); err != nil {
+		t.Fatal(err)
+	}
+	return copied
+}
+
+// refused expects compat, plan and apply to refuse the base for the service in the folder, with each text, and to
+// change no file.
+func (r *serviceRepository) refused(t *testing.T, folder, base string, wants ...string) {
+	t.Helper()
+	s := r.at(folder)
+	before := tree(t, r.root)
+	output, code := s.compat(t, "--base", base)
+	if code != 2 {
+		t.Errorf("compat: exit %d, want 2 and the refusal of the base:\n%s", code, output)
+	}
+	outputs := map[string]string{"compat": output}
+	for _, command := range []string{"plan", "apply"} {
+		stdout, stderr, err := s.stego(t, command, "--base", base)
+		if err == nil {
+			t.Errorf("%s: exit 0, want the refusal of the base:\n%s%s", command, stdout, stderr)
+		}
+		outputs[command] = stderr
+	}
+	for command, output := range outputs {
+		for _, want := range wants {
+			if !strings.Contains(output, want) {
+				t.Errorf("the refusal of %s does not name %q:\n%s", command, want, output)
+			}
+		}
+	}
+	if !maps.Equal(before, tree(t, r.root)) {
+		t.Error("a refused command changed a file of the repository")
+	}
+}
+
+// titleRenamed gives a declaration with the stored field title renamed to heading and no schema change, which only a
+// service with no release may do.
+func titleRenamed(declaration string) string {
+	return strings.Replace(declaration, "{name: title, type: string}", "{name: heading, type: string}", 1)
+}
+
+func TestReleaseOutOfTheBase(t *testing.T) {
+	t.Parallel()
+	const undeclared = "with no record of a release"
+	t.Run("ST-GEN-UC14-R02-T06 A base with no record of the service is refused when a release of it is in sight", func(t *testing.T) {
+		t.Parallel()
+		r := newServiceRepository(t)
+		for _, c := range []struct {
+			name string
+			// change changes the working folder and gives the folder that the check runs in and the base.
+			change func(t *testing.T, r *serviceRepository) (folder, base string)
+			wants  []string
+		}{
+			{"the .stego of the service is a symbolic link in the base", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.move(t, "notes/.stego", "records")
+				if err := os.Symlink("../records", filepath.Join(r.root, "notes/.stego")); err != nil {
+					t.Fatal(err)
+				}
+				r.commit(t, "a link")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", "main"
+			}, []string{undeclared, "record of a release in notes, which cannot be read"}},
+			{"a base with no release at all, while main holds one and the folder lost its record", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				r.remove(t, "notes/.stego/state.yaml")
+				return "notes", emptyBase(t, r)
+			}, []string{"holds no service.yaml at the path", "refs/heads/main holds the record of a release in notes"}},
+			{"a base with the declaration from before the release that main holds", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.remove(t, "notes/.stego/state.yaml")
+				git(t, r.root, "checkout", "-q", "--orphan", "early")
+				base := r.commit(t, "notes before its first release")
+				git(t, r.root, "checkout", "-q", "-B", "work", "main")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", base
+			}, []string{undeclared, "refs/heads/main holds the record of a release in notes"}},
+			{"a base with a record that names no release, from before the release that main holds", func(t *testing.T, r *serviceRepository) (string, string) {
+				record := r.at("notes").read(t, ".stego/state.yaml")
+				format, _, _ := strings.Cut(record, "last_applied:")
+				r.at("notes").write(t, ".stego/state.yaml", sealRecord(format))
+				git(t, r.root, "checkout", "-q", "--orphan", "early")
+				base := r.commit(t, "notes before its first release")
+				git(t, r.root, "checkout", "-q", "-B", "work", "main")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", base
+			}, []string{undeclared, "refs/heads/main holds the record of a release in notes"}},
+			{"a service that moved onto a declaration that the base holds", func(t *testing.T, r *serviceRepository) (string, string) {
+				if err := os.Mkdir(filepath.Join(r.root, "moved"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				r.at("moved").write(t, "service.yaml", named("moved"))
+				r.commit(t, "a declaration with no release")
+				r.remove(t, "moved")
+				r.move(t, "notes", "moved")
+				r.remove(t, "moved/.stego/state.yaml")
+				r.at("moved").write(t, "service.yaml", titleRenamed(named("moved")))
+				return "moved", "main"
+			}, []string{undeclared, "record of a release in notes", "no longer holds"}},
+			{"a service copied with its record onto a declaration that the base holds", func(t *testing.T, r *serviceRepository) (string, string) {
+				if err := os.Mkdir(filepath.Join(r.root, "copied"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				r.at("copied").write(t, "service.yaml", named("copied"))
+				r.commit(t, "a declaration with no release")
+				r.remove(t, "copied")
+				r.at("notes").copyService(t, "repository/copied").write(t, "service.yaml", titleRenamed(named("copied")))
+				return "copied", "main"
+			}, []string{undeclared, `record of a release in notes, of the service "notes"`}},
+			{"a service whose record main removed", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.remove(t, "notes/.stego/state.yaml")
+				r.commit(t, "the record goes away")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", "main"
+			}, []string{undeclared, "removed the record of a release in notes"}},
+			{"a first release that main holds, beside another service of the same name", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.remove(t, "notes/.stego/state.yaml")
+				git(t, r.root, "checkout", "-q", "--orphan", "early")
+				base := r.commit(t, "notes before its first release")
+				git(t, r.root, "checkout", "-q", "main")
+				r.at("notes").copyService(t, "repository/other")
+				r.commit(t, "two services of one name")
+				return "notes", base
+			}, []string{undeclared, "refs/heads/main holds the record of a release in other"}},
+			{"a service that main removed, back with its record in a clone with a cut history", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.move(t, "notes", "../removed")
+				if err := os.WriteFile(filepath.Join(r.root, "README"), []byte("no service\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				r.commit(t, "main removes notes")
+				removed := filepath.Join(filepath.Dir(r.root), "removed")
+				r.root = r.clone(t, "--depth", "1").root
+				r.move(t, removed, "notes")
+				r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+				return "notes", "origin/main"
+			}, []string{"holds no service.yaml at the path", "the history of this clone is cut", "git fetch --unshallow"}},
+			{"a clone with a cut history, where the base holds another release", func(t *testing.T, r *serviceRepository) (string, string) {
+				r.declare(t, "orders", "orders")
+				r.commit(t, "orders with no release")
+				r.root = r.clone(t, "--depth", "1").root
+				r.at("orders").write(t, "service.yaml", titleRenamed(named("orders")))
+				return "orders", "origin/main"
+			}, []string{undeclared, "the history of this clone is cut", "git fetch --unshallow"}},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				repository := r.copied(t)
+				folder, base := c.change(t, repository)
+				repository.refused(t, folder, base, c.wants...)
+			})
+		}
+	})
+
+	t.Run("ST-GEN-UC14-R02-T07 A service with no release in sight is free, also in a clone with a cut history or no default branch, and after its first release came to main", func(t *testing.T) {
+		t.Parallel()
+		// main holds the declaration of notes with no record, and the branch work changes a stored field and applies it.
+		r := newServiceRepository(t)
+		record := r.at("notes").read(t, ".stego/state.yaml")
+		r.remove(t, "notes/.stego/state.yaml")
+		git(t, r.root, "checkout", "-q", "--orphan", "early")
+		early := r.commit(t, "notes before its first release")
+		git(t, r.root, "branch", "-f", "main")
+		git(t, r.root, "checkout", "-q", "-b", "work")
+		r.at("notes").write(t, "service.yaml", titleRenamed(named("notes")))
+		r.at("notes").must(t, "apply", "--replace-hand-edits")
+		r.commit(t, "the first release of notes")
+		free := func(t *testing.T, s *smallService, base string) {
+			t.Helper()
+			if output, code := s.compat(t, "--base", base); code != 0 || !strings.Contains(output, "No fault: the base holds no record") {
+				t.Errorf("compat: exit %d, want 0 and no record at the base:\n%s", code, output)
+			}
+			s.must(t, "plan", "--base", base)
+		}
+		t.Run("a branch with the first release", func(t *testing.T) { free(t, r.at("notes"), "main") })
+		t.Run("a new name before the first release", func(t *testing.T) {
+			renamed := r.copied(t).at("notes")
+			// The record of the author's own apply still names notes.
+			renamed.write(t, "service.yaml", titleRenamed(named("journal")))
+			free(t, renamed, "main")
+		})
+		t.Run("a clone with a cut history", func(t *testing.T) {
+			clone := r.clone(t, "--depth", "1", "--no-single-branch")
+			free(t, clone.at("notes"), "origin/main")
+		})
+		t.Run("a checkout with no default branch", func(t *testing.T) {
+			detached := r.copied(t)
+			git(t, detached.root, "checkout", "-q", "--detach")
+			for _, branch := range []string{"main", "work"} {
+				git(t, detached.root, "update-ref", "-d", "refs/heads/"+branch)
+			}
+			free(t, detached.at("notes"), early)
+		})
+		t.Run("a base with no commit in common", func(t *testing.T) {
+			free(t, r.at("notes"), git(t, r.root, "commit-tree", early+"^{tree}", "-m", "the same files in another history"))
+		})
+		t.Run("the push of the first release to main", func(t *testing.T) {
+			pushed := r.copied(t)
+			git(t, pushed.root, "checkout", "-q", "-B", "main")
+			free(t, pushed.at("notes"), early)
+			// A change after it is no first release.
+			pushed.at("notes").write(t, "service.yaml", named("notes"))
+			pushed.refused(t, "notes", early, undeclared, "refs/heads/main holds the record of a release in notes")
+		})
+		t.Run("beside a released service, with its declaration on main first", func(t *testing.T) {
+			beside := r.copied(t)
+			beside.at("notes").write(t, ".stego/state.yaml", record)
+			beside.at("notes").write(t, "service.yaml", named("notes"))
+			beside.declare(t, "orders", "orders")
+			beside.commit(t, "a release of notes and a declaration of orders")
+			git(t, beside.root, "branch", "-f", "main")
+			beside.at("orders").write(t, "service.yaml", titleRenamed(named("orders")))
+			free(t, beside.at("orders"), "main")
+		})
 	})
 }
