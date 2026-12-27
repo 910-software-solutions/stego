@@ -24,7 +24,7 @@ entities:
     fields:
       - {name: client_id, type: ref, to: Client}
 collections:
-  clients: {entity: Client, operations: [create, read, update], patchable: [surname]}
+  clients: {entity: Client, operations: [create, read, patch], patchable: [surname]}
 `
 
 func TestPermanentIDFaults(t *testing.T) {
@@ -69,6 +69,38 @@ func TestPermanentIDFaults(t *testing.T) {
 			if !found {
 				t.Errorf("%s: want a fault at %q that says %q, got %+v", c.name, c.path, c.says, got)
 			}
+		}
+	})
+	t.Run("ST-DECL-INV126-T A schema change and a component setting that use a name where the ID goes are refused with the ID", func(t *testing.T) {
+		t.Parallel()
+		read := func(text string) *types.ServiceDeclaration {
+			var service types.ServiceDeclaration
+			if err := yaml.Unmarshal([]byte(text), &service); err != nil {
+				t.Fatal(err)
+			}
+			return &service
+		}
+		for _, c := range []struct{ change, says string }{
+			{"{id: a, kind: require, entity: Client, field: city}", "so write entity: Customer"},
+			{"{id: a, kind: require, entity: Customer, field: surname}", "so write field: last_name"},
+		} {
+			got := validateSchemaChangeEntity(read(identityDeclaration + "schema_changes:\n  - " + c.change + "\nschema_history:\n  - {change: a, phase: expand}\n"))
+			found := false
+			for _, f := range got {
+				found = found || strings.Contains(f.Message, c.says)
+			}
+			if !found {
+				t.Errorf("the schema change %s: want a fault that says %q, got %+v", c.change, c.says, got)
+			}
+		}
+		schema := map[string]types.ConfigField{"entity": {Type: "entity-ref"}, "scope": {Type: "field-ref"}}
+		service := read(identityDeclaration)
+		if got := ValidateSettingIdentities(service, "overrides.x", map[string]any{"entity": "Customer", "scope": "last_name"}, schema); len(got) != 0 {
+			t.Errorf("a setting with the ids: want no fault, got %+v", got)
+		}
+		got := ValidateSettingIdentities(service, "overrides.x", map[string]any{"entity": "Client", "scope": "surname"}, schema)
+		if len(got) != 2 || got[0].Path != "overrides.x.entity" || !strings.Contains(got[0].Message, "so write Customer") || got[1].Path != "overrides.x.scope" || !strings.Contains(got[1].Message, "so write last_name") {
+			t.Errorf("a setting with the names: want a fault for each that gives the id, got %+v", got)
 		}
 	})
 }
