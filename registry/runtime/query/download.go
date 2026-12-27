@@ -94,7 +94,7 @@ type found struct {
 }
 
 func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request) {
-	b, at, refuse, ok := readRowOf(rt, s, w, r, "GET, HEAD", s.Personal, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
+	b, at, refuse, ok := readRowOf(rt, s, w, r, "GET, HEAD", true, func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (found, error) {
 		at := found{file: s.File(row.Value()), id: row.ID(), entity: s.Entity.info()}
 		if s.Number != nil {
 			of := s.Of
@@ -231,9 +231,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 
 // readRowOf answers the parts of a request on the file of a row that come before its answer: the methods in methods, the
 // identity, the wait for the caller's own writes, and the read of the row, which it decides at the floor and checks
-// against the path. personal tells that the call gives the bytes of a personal file. read then gives the result from the
+// against the path. bytes tells that the call gives the bytes of the file; a call that gives none is a read of the row in the audit. read then gives the result from the
 // decided row in the same transaction. ok is false when the request has its answer, and refuse answers a later error.
-func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string, personal bool,
+func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, r *http.Request, methods string, bytes bool,
 	read func(ctx context.Context, tx *sql.Tx, tenantID string, row Loaded[T]) (R, error)) (b Bound[struct{}], result R, refuse func(error), ok bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && (r.Method != http.MethodHead || !strings.Contains(methods, http.MethodHead)) {
@@ -275,7 +275,9 @@ func readRowOf[T, R any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter, 
 		if err != nil {
 			return none, err
 		}
-		repo.core.download, repo.core.personalFile = repo.entity.info(), personal
+		if bytes {
+			repo.core.download, repo.core.personalFile = repo.entity.info(), s.Personal
+		}
 		row, err := repo.Get(ctx, id)
 		if err != nil {
 			return none, err
