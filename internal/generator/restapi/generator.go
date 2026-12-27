@@ -2587,7 +2587,7 @@ type openAPIOperation struct {
 	Command bool `json:"x-stego-command,omitempty"`
 	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
 	Upload bool `json:"x-stego-upload,omitempty"`
-	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC76).
+	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC77).
 	OldAddress  bool   `json:"x-stego-old-address,omitempty"`
 	Deprecated  bool   `json:"deprecated,omitempty"`
 	Description string `json:"description,omitempty"`
