@@ -46,7 +46,7 @@ func TenantlessPath(service *types.ServiceDeclaration) bool {
 
 // validateTenancyClaim enforces ST-DECL-INV19: the tenancy claim must be a token claim path, and its first name
 // must not be a request part. A pooled tenancy needs a claim and a key; tenancy kind single checks a claim only
-// when it gives one.
+// when it gives one. A tenancy whose source is membership has no claim, which validateTenancySource checks.
 func validateTenancyClaim(service *types.ServiceDeclaration) []ValidationError {
 	tenancy := service.Tenancy
 	if tenancy == nil {
@@ -60,7 +60,7 @@ func validateTenancyClaim(service *types.ServiceDeclaration) []ValidationError {
 			Message: "pooled tenancy must name the key, the field that holds the tenant identifier",
 		})
 	}
-	if !pooled && tenancy.Claim == "" {
+	if (!pooled || tenancy.FromMembership()) && tenancy.Claim == "" {
 		return faults
 	}
 	claim := tenancy.Claim

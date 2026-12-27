@@ -44,6 +44,8 @@ func tenancySettings(service *types.ServiceDeclaration) []Setting {
 	settings := []Setting{resolved("tenancy.kind", tenancy.Kind, tenancyPooled)}
 	settings = append(settings, stated("tenancy.key", tenancy.Key)...)
 	settings = append(settings, stated("tenancy.claim", tenancy.Claim)...)
+	settings = append(settings, stated("tenancy.source", tenancy.Source)...)
+	settings = append(settings, stated("tenancy.members_from", tenancy.MembersFrom)...)
 	return append(settings, stated("tenancy.reason", tenancy.Reason)...)
 }
 

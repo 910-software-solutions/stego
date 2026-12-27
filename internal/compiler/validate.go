@@ -755,6 +755,9 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	slices.Sort(names)
 	for _, name := range authProviders(names, components) {
 		facts.AuthProvider, facts.SubjectClaim = name, subjectClaim(resolveComponentConfig(components[name], svcDecl))
+		if fixed, ok := input.Generators[name].(gen.FixedTenantClaim); ok {
+			facts.TenantClaim = fixed.FixedTenantClaim()
+		}
 	}
 	for name := range components {
 		config, _ := svcDecl.Overrides[name].(map[string]any)

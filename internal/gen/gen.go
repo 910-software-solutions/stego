@@ -97,6 +97,13 @@ type RuntimeAuthProvider interface {
 	RuntimeAuth(ctx Context) (RuntimeAuth, error)
 }
 
+// FixedTenantClaim is an auth provider that takes the tenant of the caller
+// from one claim of its own, such as rh-sso-auth, and serves no other claim
+// and no other source of the tenant (ST-DECL-INV120).
+type FixedTenantClaim interface {
+	FixedTenantClaim() string
+}
+
 // DeclaredVariable is one environment variable that a declaration gives a
 // component, such as one configuration field of runtime-configuration
 // (ST-SUP-RC22-OC09). Its name and its default are fixed text.

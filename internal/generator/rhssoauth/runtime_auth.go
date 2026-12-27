@@ -78,3 +78,7 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	auth.TenantClaim = TenantClaim
 	return auth, nil
 }
+
+// FixedTenantClaim is the claim of Red Hat SSO that names the caller's organization, the one tenant claim that the
+// verifier of this component takes (ST-DECL-INV120).
+func (*Generator) FixedTenantClaim() string { return TenantClaim }

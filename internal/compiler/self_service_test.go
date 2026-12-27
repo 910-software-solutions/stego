@@ -3,6 +3,10 @@ package compiler
 import (
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
+	"github.com/910-software-solutions/stego/internal/generator/oidcauth"
+	"github.com/910-software-solutions/stego/internal/generator/rhssoauth"
 	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/registry"
 )
@@ -37,6 +41,35 @@ func TestSelfServiceFacts(t *testing.T) {
 			}
 			if facts.AuthProvider != c.provider || facts.SubjectClaim != c.claim {
 				t.Errorf("want the provider %q with the claim %q, got %q with %q", c.provider, c.claim, facts.AuthProvider, facts.SubjectClaim)
+			}
+		})
+	}
+}
+
+// TestTenancySourceFacts shows that the check of the tenancy source gets the tenant claim that the active auth provider
+// takes for itself (ST-DECL-INV120): org_id for rh-sso-auth, and none for a provider that takes the claim of the
+// declaration.
+func TestTenancySourceFacts(t *testing.T) {
+	for _, c := range []struct {
+		provider, claim string
+		generator       gen.Generator
+	}{
+		{"rh-sso-auth", "org_id", &rhssoauth.Generator{}},
+		{"oidc-auth", "", &oidcauth.Generator{}},
+		{"jwt-auth", "", &jwtauth.Generator{}},
+	} {
+		t.Run("ST-DECL-INV120-T The tenant claim that the active auth provider takes for itself: "+c.provider, func(t *testing.T) {
+			service, _, err := parser.ReadServiceDeclaration([]byte("kind: service\nname: shop\n"), "service.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			components := map[string]*registry.Component{c.provider: {Name: c.provider, Provides: []registry.Port{{Name: "auth-provider"}}}}
+			facts, err := compositionFacts(ReconcilerInput{ProjectDir: t.TempDir(), Generators: map[string]gen.Generator{c.provider: c.generator}}, service, components)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if facts.AuthProvider != c.provider || facts.TenantClaim != c.claim {
+				t.Errorf("want the provider %q with the tenant claim %q, got %q with %q", c.provider, c.claim, facts.AuthProvider, facts.TenantClaim)
 			}
 		})
 	}
