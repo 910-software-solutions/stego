@@ -1474,8 +1474,9 @@ events carry (runtime v0.176.0, rest-api 4.32.0):
 
 - `fields` names one to 64 fields of the entity, each once. The event of a
   create and of an update holds the fields of the row after the write, and the
-  event of a delete the row before the delete. A field with no value is
-  `null`. A timestamp is an RFC 3339 text in UTC, bytes are base64, and a
+  event of a delete the row before the delete, with `null` for each `pii`
+  field: a consumer finds its copy by the ID and removes it. A field with no
+  value is `null`. A timestamp is an RFC 3339 text in UTC, bytes are base64, and a
   `jsonb` field is its JSON value.
 - A `secret` field cannot be in `fields`.
 - A `pii` field needs a reason in `pii_reasons`, such as `{email: the ledger

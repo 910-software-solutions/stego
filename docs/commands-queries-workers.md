@@ -622,6 +622,25 @@ release before: the retry gets `idempotency-key-reused`, and the client sends
 it again with a new key. The runtime never answers the sealed bytes as a
 body.
 
+A delete of a row closes the answers that can hold it. When a command or a
+worker deletes a row of an entity with a `pii` field, or an update empties
+such a field, the runtime replaces each stored answer that can hold the value
+with status 410 and the problem type `idempotency-answer-erased`, in the
+same transaction. A retry with the key of that answer gets the 410: the first
+request ran, and its answer is no longer kept. It gives no value back and
+makes no new row. The same key with another request is still
+`idempotency-key-reused`.
+
+- A command that answers with an empty body, or with `{}`, keeps its answer.
+  Give a command that deletes a row an empty answer, so that a retry of it
+  gets the same answer.
+- A command that deletes a row with a `pii` field and answers with content
+  gives that answer once. A retry of it gets the 410.
+- An answer that an entity with a `pii` field is not in does not change.
+
+See [What a delete leaves](operations.md#what-a-delete-leaves) for the other
+copies of a deleted row.
+
 ### Refusals
 
 A refusal is an answer that the fill gives when a business rule stops the
@@ -662,6 +681,7 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A key that is not one structured string of 1 to 255 characters | 400 | `InvalidArgument` | `idempotency-key-invalid` |
 | The same key with another request | 422 | `FailedPrecondition` | `idempotency-key-reused` |
 | The same key while the first request runs | 409 | `Aborted` | `idempotency-key-in-progress` |
+| The same request again, after a delete closed its answer | 410 | `FailedPrecondition` | `idempotency-answer-erased` |
 | A message that cannot be read | 400 | `InvalidArgument` | `bad_request` |
 | An `authz-revocation-after` value that is not a revocation, or more than one `authz-revocation-after` value | 400 | `InvalidArgument` | `bad_request` |
 | A call that its client cancelled, or whose deadline passed, during the wait for a revocation | none | `Canceled` or `DeadlineExceeded`, the status of the context | the text of the context error |

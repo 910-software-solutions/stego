@@ -1142,14 +1142,24 @@ END $$`)
 // own writes the owner relation of the caller on a resource of the caller's tenant in SpiceDB.
 func (e *env) own(c caller, resourceType, id string) { e.relate(c, "owner", resourceType, id) }
 
+// disown removes the relation owner of the caller, as the relay does after a delete of the row.
+func (e *env) disown(c caller, resourceType, id string) {
+	e.changeRelation(v1.RelationshipUpdate_OPERATION_DELETE, c, "owner", resourceType, id)
+}
+
 // relate writes the relation of the caller on a resource of the caller's tenant in SpiceDB.
 func (e *env) relate(c caller, relation, resourceType, id string) {
+	e.changeRelation(v1.RelationshipUpdate_OPERATION_TOUCH, c, relation, resourceType, id)
+}
+
+// changeRelation writes or removes the relation of the caller on a resource of the caller's tenant in SpiceDB.
+func (e *env) changeRelation(operation v1.RelationshipUpdate_Operation, c caller, relation, resourceType, id string) {
 	t := e.t
 	t.Helper()
 	resourceID, err := authz.ResourceID(c.tenant, id)
 	must(t, err)
 	_, err = v1.NewPermissionsServiceClient(e.spice).WriteRelationships(e.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
-		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
+		Operation: operation,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: resourceID}, Relation: relation,
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.principal.Subject().ID}}}}}})
 	must(t, err)
@@ -1625,6 +1635,71 @@ func TestCrud(t *testing.T) {
 		}
 		if n := e.count(`SELECT count(*) FROM customers WHERE tenant_id = $1`, a.tenant.ID()); n != 0 {
 			t.Errorf("%d customers after the retry, want none", n)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: a grant and the delete of the service", func(t *testing.T) {
+		e := service(t)
+		tenantID := newTenant()
+		a, operator := e.as("u-1", tenantID), e.as("u-operator", tenantID)
+		const mark = "restore-mark"
+		e.holdCustomers(mark)
+		defer e.holdCustomers("")
+		key := "k-" + uuid.NewString()
+		create := func() reply {
+			return e.send(a, http.MethodPost, "/api/v1/customers", key, `{"name":"`+mark+`","api_token":"tok","plan":"free"}`)
+		}
+		first := create()
+		if first.status != http.StatusCreated {
+			t.Fatalf("the create answered %d %s", first.status, first.body)
+		}
+		id := first.member(t, "id")
+		e.own(a, "customer", id)
+		e.setWaiting(id, "parked")
+		// The backup of T0: the row with each table that holds a copy of it.
+		dump := []string{"customers", "idempotency_keys", "idempotency_rows", "stego_outbox.messages"}
+		for i, table := range dump {
+			_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DROP TABLE IF EXISTS dump_%d; CREATE TABLE dump_%d AS SELECT * FROM %s WHERE tenant_id = '%s'", i, i, table, a.tenant.ID()))
+			must(t, err)
+		}
+		defer func() {
+			for i := range dump {
+				_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DROP TABLE dump_%d", i))
+				must(t, err)
+			}
+		}()
+		remove := func(c caller) int { return e.send(c, http.MethodDelete, "/api/v1/customers/"+id, "", "").status }
+		if code := remove(a); code != http.StatusNoContent {
+			t.Fatalf("the delete answered %d", code)
+		}
+		e.disown(a, "customer", id)
+		// The restore brings the state of T0 back, but SpiceDB keeps no relationship of the row.
+		for i, table := range dump {
+			_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DELETE FROM %s WHERE tenant_id = '%s'; INSERT INTO %s OVERRIDING SYSTEM VALUE SELECT * FROM dump_%d", table, a.tenant.ID(), table, i))
+			must(t, err)
+		}
+		if r := create(); r.status != http.StatusCreated || !strings.Contains(string(r.body), mark) {
+			t.Fatalf("after the restore a retry of the create answered %d %s, want the answer of the dump", r.status, r.body)
+		}
+		if code := remove(operator); code != http.StatusNotFound {
+			t.Fatalf("the delete with no grant answered %d, want 404", code)
+		}
+		e.own(operator, "customer", id)
+		if code := remove(operator); code != http.StatusNoContent {
+			t.Fatalf("the delete with the grant answered %d, want 204", code)
+		}
+		if r := e.send(operator, http.MethodGet, "/api/v1/customers/"+id, "", ""); r.status != http.StatusNotFound {
+			t.Errorf("a read of the row answered %d, want 404", r.status)
+		}
+		if r := create(); r.status != http.StatusGone {
+			t.Errorf("a retry of the create answered %d %s, want 410", r.status, r.body)
+		}
+		if state, payload, _ := e.slotMessage(id, mark); state != "discarded" || payload != "{}" {
+			t.Errorf("the message of the slot is %s with %s, want discarded with {}", state, payload)
+		}
+		found := e.holders(mark)
+		if !slices.Equal(found, []string{"public.dump_0"}) {
+			t.Errorf("the value is in %v, want in the backup alone", found)
 		}
 	})
 

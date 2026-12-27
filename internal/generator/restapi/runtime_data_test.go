@@ -879,6 +879,7 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC34-T03 A failed after slot is retried through the outbox, never reaches the answer, and each failure and retry is visible",
 	"ST-SUP-RC20-OC34-T09 The request of an after slot of an entity with a pii field is sealed in the queue, opens for the fill only, and goes when the slot ran or the row is deleted",
 	"ST-SUP-RP10-LC62-T07 After a delete of a row no column of any table holds a personal value of it, and a retry of its create gives 410 and makes no row",
+	"ST-SUP-RP10-LC62-T08 A row that a restore brings back with its copies goes again by the delete of the docs: a grant and the delete of the service",
 	"ST-SUP-RC20-OC35-T01 Every route takes the tenant from the verified identity",
 	"ST-SUP-RC20-OC35-T02 A tenant in a header is not accepted",
 	"ST-SUP-RC20-OC35-T03 A tenant in a query parameter is not accepted",
