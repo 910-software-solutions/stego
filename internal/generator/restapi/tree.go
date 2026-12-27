@@ -77,6 +77,9 @@ func treeCount(c query.Count) map[string]any {
 	if c.By != nil {
 		count["by"] = c.By
 	}
+	if c.Bytes != nil {
+		count["bytes"] = *c.Bytes
+	}
 	return count
 }
 
@@ -102,6 +105,19 @@ func answerTree(w http.ResponseWriter, r *http.Request, kind, id string, err err
 		handleError(w, r, problem)
 	default:
 		answerRead(w, r, kind, id, err)
+	}
+}
+`
+
+// treeFileHelper reads the order of a level of a tree by a file.
+const treeFileHelper = `
+// fileOrder makes each name.bytes and name.media_type of the order, which the list allows only for a file field, the
+// order by the size or the type of the file of the row (ST-SUP-RC20-OC68).
+func fileOrder(order []query.OrderBy) {
+	for i := range order {
+		if name, part, ok := strings.Cut(order[i].Field, "."); ok {
+			order[i].Field, order[i].Part = name, query.FilePart(part)
+		}
 	}
 }
 `
@@ -191,6 +207,9 @@ func (w *runtimeHandlerWriter) treeRequest(op types.Operation, parent string) {
 	}
 	if len(lowered) > 0 {
 		w.f("\t// A text with a lower-case copy is ordered with no regard to case.\n\tlowered := map[string]bool{%s}\n\tfor i := range order {\n\t\torder[i].NoCase = lowered[order[i].Field]\n\t}\n", strings.Join(lowered, ", "))
+	}
+	if len(e.FileFields()) > 0 {
+		w.f("\tfileOrder(order)\n")
 	}
 	if op == types.OpShared {
 		w.f("\tif parameters.Get(\"orderBy\") == \"\" {\n\t\t// The row that changed last comes first.\n\t\torder = nil\n\t}\n")
@@ -346,8 +365,9 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 		}
 		extra["can"] = can
 	}
+	files := len(e.FileFields()) > 0
 	if counts {
-		count := treeCountSchema(fmt.Sprintf("The number of the rows directly below the row, at most %d; more tells that there are more", treeChildrenMost))
+		count := treeCountSchema(files, fmt.Sprintf("The number of the rows directly below the row, at most %d; more tells that there are more", treeChildrenMost))
 		if e.Tree.CountBy != "" {
 			by := openAPISchema{Type: "object", Description: "The number of them for each " + e.Tree.CountBy + "; a value that is not there has none", Properties: map[string]openAPISchema{}}
 			for _, f := range e.Fields {
@@ -374,6 +394,9 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 	for i, p := range ordered {
 		if p.Name == "orderBy" {
 			ordered[i].Description += ", also created_time and updated_time; a text field that a search takes by its start is ordered with no regard to case"
+			for _, f := range e.FileFields() {
+				ordered[i].Description += fmt.Sprintf("; %[1]s.bytes and %[1]s.media_type order by the size and the type of the file, a row with none last", f.Name)
+			}
 		}
 	}
 	for _, op := range c.Operations {
@@ -389,7 +412,7 @@ func treeOperations(c types.Collection, e types.Entity, base, response string, p
 			out[base+"/{id}/path"] = operation("List the "+e.Name+" rows above a row via "+c.Name, "readPath"+name, params(id), "The rows from the highest one that the caller may read down to the row, with no gap", pageOf(row, false))
 		case types.OpSize:
 			out[base+"/{id}/size"] = operation("Count the "+e.Name+" rows below a row via "+c.Name, "readSize"+name, params(id), "The number of the rows on all levels below the row",
-				treeCountSchema(fmt.Sprintf("At most %d rows are counted; more tells that there are more", e.Tree.Rows())))
+				treeCountSchema(files, fmt.Sprintf("At most %d rows are counted; more tells that there are more", e.Tree.Rows())))
 		case types.OpShared:
 			shared := operation("List the "+e.Name+" rows that are shared with the caller via "+c.Name, "listShared"+name, params(ordered...),
 				"One page of the rows on which the caller itself holds "+strings.Join(c.Shared, " or "), pageOf(item, true))
@@ -419,9 +442,14 @@ func rowParts(row openAPISchema) []openAPISchema {
 }
 
 // treeCountSchema is the schema of a count of rows.
-func treeCountSchema(description string) openAPISchema {
-	return openAPISchema{Type: "object", Description: description, Required: []string{"count", "more"},
+func treeCountSchema(files bool, description string) openAPISchema {
+	s := openAPISchema{Type: "object", Description: description, Required: []string{"count", "more"},
 		Properties: map[string]openAPISchema{"count": {Type: "integer"}, "more": {Type: "boolean"}}}
+	if files {
+		s.Required = []string{"bytes", "count", "more"}
+		s.Properties["bytes"] = openAPISchema{Type: "integer", Format: "int64", Description: "The size of the files of the counted rows, of their last versions alone"}
+	}
+	return s
 }
 
 // treeConflictResponse gives the operation op of an entity with a tree its 409 (ST-SUP-RC20-OC69). A patch gives no

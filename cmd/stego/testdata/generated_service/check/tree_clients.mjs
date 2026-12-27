@@ -38,7 +38,7 @@ assert.deepEqual(requests.map(r => r.replace(/cursor=[^&]+/, 'cursor=C')), [
 
 // The path, the size and the shared rows.
 assert.equal(names(await client.readPathNodes({space_id: space, id: c})), 'a c');
-assert.equal(JSON.stringify((await client.readSizeNodes({space_id: space, id: a})).body), '{"count":2,"more":false}');
+assert.equal(JSON.stringify((await client.readSizeNodes({space_id: space, id: a})).body), '{"bytes":0,"count":2,"more":false}');
 token = friend;
 const shared = await client.listSharedNodes({space_id: space});
 assert.equal(names(shared), 'a');

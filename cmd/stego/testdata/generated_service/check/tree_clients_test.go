@@ -128,6 +128,51 @@ func TestTreeClients(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC74-T11 The Go client of a built service uploads the next version of a file, gets the code of a refused one, and reads the list and an old version", func(t *testing.T) {
+		n := newBranch(t, trees, friend)
+		base, ca := s.secured(t)
+		mine, err := sdk.NewClient(sdk.Options{BaseURL: base, CAFile: ca, Token: owner.token})
+		must(t, err)
+		t.Cleanup(mine.Close)
+		ctx := context.Background()
+		put := func(text string, match *string) *sdk.UploadNodesContentResponse {
+			t.Helper()
+			r, err := mine.UploadNodesContentWithResponse(ctx, n.space, n.c, &sdk.UploadNodesContentParams{IfMatch: match, AuthzRevocationAfter: n.after},
+				sdk.FileUpload{Body: strings.NewReader(text), Bytes: int64(len(text)), MediaType: "text/plain"})
+			must(t, err)
+			return r
+		}
+		first := put("one", nil)
+		if first.JSON201 == nil || first.JSON201.Version == nil || *first.JSON201.Version != 1 {
+			t.Fatalf("the first upload is %d %s", first.StatusCode(), first.Body)
+		}
+		tag := first.HTTPResponse.Header.Get("Etag")
+		if second := put("two", &tag); second.JSON201 == nil || *second.JSON201.Version != 2 {
+			t.Fatalf("the second upload is %d %s", second.StatusCode(), second.Body)
+		}
+		for _, c := range []struct {
+			match  *string
+			status int
+			code   string
+		}{{nil, http.StatusPreconditionRequired, "file.version_required"}, {&tag, http.StatusPreconditionFailed, "file.version_changed"}} {
+			var problem struct{ Code string }
+			if r := put("three", c.match); json.Unmarshal(r.Body, &problem) != nil || r.StatusCode() != c.status || problem.Code != c.code {
+				t.Errorf("an upload is %d %s, want %d %s", r.StatusCode(), r.Body, c.status, c.code)
+			}
+		}
+		list, err := mine.ListNodesContentVersionsWithResponse(ctx, n.space, n.c, nil)
+		must(t, err)
+		if list.JSON200 == nil || len(*list.JSON200.Items) != 2 || (*list.JSON200.Items)[0].Version != 2 || (*list.JSON200.Items)[1].CreatedTime.IsZero() {
+			t.Errorf("the versions are %d %s", list.StatusCode(), list.Body)
+		}
+		var old bytes.Buffer
+		got, err := mine.DownloadNodesContentVersionWithResponse(ctx, n.space, n.c, 1, nil, &old)
+		must(t, err)
+		if name, _ := sdk.DownloadName(got.HTTPResponse.Header); got.StatusCode() != http.StatusOK || old.String() != "one" || name != "c" {
+			t.Errorf("the version 1 is %d %q with the name %q", got.StatusCode(), old.String(), name)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC68-T21 The TypeScript client of a built service takes the answers of a tree, sends the parameters of each request, and gives the listed codes of its refusals", func(t *testing.T) {
 		node, err := exec.LookPath("node")
 		if err != nil {
@@ -143,6 +188,26 @@ func TestTreeClients(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		check := exec.CommandContext(ctx, node, "tree_clients.mjs")
+		check.Env = append(os.Environ(), "STEGO_CHECK_INPUT="+string(input), "NODE_OPTIONS=--max-old-space-size=256")
+		if output, err := check.CombinedOutput(); err != nil || !strings.Contains(string(output), "all checks of the client passed") {
+			t.Fatalf("the check of the TypeScript client: %v\n%s", err, output)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC74-T12 The TypeScript client of a built service uploads the next version of a file, gives the codes of the refused ones with no list of them, and reads the list and an old version", func(t *testing.T) {
+		node, err := exec.LookPath("node")
+		if err != nil {
+			if os.Getenv("STEGO_REQUIRE_NODE") == "1" {
+				t.Fatal("Node.js is required")
+			}
+			t.Skip("Node.js is unavailable")
+		}
+		n := newBranch(t, trees, friend)
+		input, err := json.Marshal(map[string]string{"base": s.base, "owner": owner.token, "after": *n.after, "space": n.space, "c": n.c})
+		must(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		check := exec.CommandContext(ctx, node, "tree_files.mjs")
 		check.Env = append(os.Environ(), "STEGO_CHECK_INPUT="+string(input), "NODE_OPTIONS=--max-old-space-size=256")
 		if output, err := check.CombinedOutput(); err != nil || !strings.Contains(string(output), "all checks of the client passed") {
 			t.Fatalf("the check of the TypeScript client: %v\n%s", err, output)
@@ -174,7 +239,7 @@ func TestTreeClients(t *testing.T) {
 		}
 		as(owner)
 		first := read("list-top-nodes", "--space-id", n.space, "--order-by", "name", "--page-size", "1")
-		if names(first) != "a" || first.Next == "" || text(first.Items[0]["can"]) != `{"edit":true,"remove":true}` || text(first.Items[0]["children"]) != `{"by":{"folder":1,"leaf":1},"count":2,"more":false}` {
+		if names(first) != "a" || first.Next == "" || text(first.Items[0]["can"]) != `{"edit":true,"remove":true}` || text(first.Items[0]["children"]) != `{"by":{"folder":1,"leaf":1},"bytes":0,"count":2,"more":false}` {
 			t.Errorf("the first page of the top level is %s", text(first))
 		}
 		if got := names(read("list-top-nodes", "--space-id", n.space, "--order-by", "name", "--page-size", "1", "--cursor", first.Next)); got != "z" {
@@ -186,7 +251,7 @@ func TestTreeClients(t *testing.T) {
 		if got := names(read("read-path-nodes", n.c, "--space-id", n.space)); got != "a c" {
 			t.Errorf("the path of c is %q, want a c", got)
 		}
-		if out, err := run("read-size-nodes", n.a, "--space-id", n.space); err != nil || strings.Join(strings.Fields(out), "") != `{"count":2,"more":false}` {
+		if out, err := run("read-size-nodes", n.a, "--space-id", n.space); err != nil || strings.Join(strings.Fields(out), "") != `{"bytes":0,"count":2,"more":false}` {
 			t.Errorf("the size of a is %s (%v)", out, err)
 		}
 		if _, err := run("update-nodes", n.a, "--space-id", n.space, "--name", "a", "--variant", "folder", "--parent-id", n.b); err == nil || !strings.Contains(err.Error(), "HTTP 409") {

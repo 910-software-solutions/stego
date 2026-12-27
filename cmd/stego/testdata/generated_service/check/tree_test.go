@@ -188,7 +188,7 @@ func TestTree(t *testing.T) {
 
 		// An item holds the row, its times, what the caller may do and how many rows are below it.
 		item := n.page("/children?orderBy=name").Items[1]
-		if text(item["can"]) != `{"edit":true,"remove":true}` || text(item["children"]) != `{"by":{"folder":1,"leaf":1},"count":2,"more":false}` {
+		if text(item["can"]) != `{"edit":true,"remove":true}` || text(item["children"]) != `{"by":{"folder":1,"leaf":1},"bytes":0,"count":2,"more":false}` {
 			t.Errorf("the item of b is %s", text(item))
 		}
 		for _, name := range []string{"created_time", "updated_time"} {
@@ -244,16 +244,16 @@ func TestTree(t *testing.T) {
 		size := func(id string) string {
 			return strings.TrimSpace(string(n.call(http.MethodGet, "/"+id+"/size", "").body))
 		}
-		if got := size(top); got != `{"count":3,"more":false}` {
+		if got := size(top); got != `{"bytes":0,"count":3,"more":false}` {
 			t.Errorf("the size of the top folder is %s, want 3 rows", got)
 		}
-		if got := size(leaf); got != `{"count":0,"more":false}` {
+		if got := size(leaf); got != `{"bytes":0,"count":0,"more":false}` {
 			t.Errorf("the size of a leaf is %s", got)
 		}
 		for i := range 4 {
 			n.add(low, "leaf", fmt.Sprint("more ", i))
 		}
-		if got := size(top); got != `{"count":5,"more":true}` {
+		if got := size(top); got != `{"bytes":0,"count":5,"more":true}` {
 			t.Errorf("the size of a tree of 7 rows with a limit of 5 is %s", got)
 		}
 	})
@@ -283,7 +283,7 @@ func TestTree(t *testing.T) {
 		if len(p.Items) != 2 {
 			t.FailNow()
 		}
-		if p.Items[1]["parent_id"] != top || text(p.Items[1]["can"]) != `{"edit":true,"remove":false}` || text(p.Items[1]["children"]) != `{"by":{"folder":0,"leaf":1},"count":1,"more":false}` && text(p.Items[1]["children"]) != `{"by":{"leaf":1},"count":1,"more":false}` {
+		if p.Items[1]["parent_id"] != top || text(p.Items[1]["can"]) != `{"edit":true,"remove":false}` || text(p.Items[1]["children"]) != `{"by":{"folder":0,"leaf":1},"bytes":0,"count":1,"more":false}` && text(p.Items[1]["children"]) != `{"by":{"leaf":1},"bytes":0,"count":1,"more":false}` {
 			t.Errorf("the item of the shared folder is %s", text(p.Items[1]))
 		}
 		g.wants("the parent of the shared folder", g.call(http.MethodGet, "/"+top, ""), http.StatusNotFound, "")

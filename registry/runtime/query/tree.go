@@ -14,6 +14,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 )
 
 // Tree declares that the rows of an entity form a tree: a row names its parent, a row of the same table and tenant,
@@ -28,6 +29,8 @@ type Tree struct {
 	MaxDepth, MaxRows int
 	// CountBy is the column of the enum field by which a count of children is told apart, or empty.
 	CountBy string
+	// Files are the file columns whose sizes a count adds up, or none for a tree with no file (ST-SUP-RP11-LC30).
+	Files []string
 	// Counts tells that the schema proves the read permission of a row for each row below it. Only then do Children
 	// and Shared count rows, and Size too: a count of rows that no decision covers could tell of hidden ones.
 	Counts bool
@@ -53,7 +56,7 @@ func (t *Tree) clone() *Tree {
 		return nil
 	}
 	c := *t
-	c.Permissions, c.Relations = slices.Clone(t.Permissions), slices.Clone(t.Relations)
+	c.Files, c.Permissions, c.Relations = slices.Clone(t.Files), slices.Clone(t.Permissions), slices.Clone(t.Relations)
 	return &c
 }
 
@@ -82,6 +85,8 @@ func (s *Spec) checkTree() error {
 		return refuse(fmt.Sprintf("counts at most a number of rows that is not from 1 to %d", MaxTreeRows))
 	case t.CountBy != "" && (!t.Counts || t.CountBy == t.Parent || !column(t.CountBy, ColumnText)):
 		return refuse("counts by a column that is not one of its enum columns, or counts by one with no counts")
+	case slices.ContainsFunc(t.Files, func(name string) bool { return !slices.Contains(s.Columns, name) || s.Types[name] != ColumnFile }):
+		return refuse("counts the bytes of a column that is not one of its file columns")
 	case len(t.Relations) > 0 && !column(updatedColumn, ColumnTime):
 		return refuse("lists shared rows and has no " + updatedColumn)
 	}
@@ -112,11 +117,13 @@ type TreeItem[T any] struct {
 
 // Count is a number of rows that stops at its limit: More tells that there are more than Rows. By holds the number of
 // the rows for each value of the field that the tree counts by, only for the values that are there; a row with no
-// value is in Rows alone. By is nil when the tree counts by no field, and for Size.
+// value is in Rows alone. By is nil when the tree counts by no field, and for Size. Bytes is the size of the files of the
+// counted rows, of their last versions alone, and nil when the tree has no files.
 type Count struct {
-	Rows int64
-	More bool
-	By   map[string]int64
+	Rows  int64
+	More  bool
+	By    map[string]int64
+	Bytes *int64
 }
 
 // TreePage is one page of Children or Shared, with the cursor of the next one when More is true, as in ListResult.
@@ -324,11 +331,15 @@ func (r *Repository[T]) Size(ctx context.Context, id string) (Count, error) {
 		return Count{}, err
 	}
 	var count Count
-	if err := c.tx.QueryRowContext(ctx, e.sizeStatement(), c.tenant.ID(), key, e.spec.Tree.MaxRows+1).Scan(&count.Rows); err != nil {
+	var bytes int64
+	if err := c.tx.QueryRowContext(ctx, e.sizeStatement(), c.tenant.ID(), key, e.spec.Tree.MaxRows+1).Scan(&count.Rows, &bytes); err != nil {
 		return Count{}, fmt.Errorf("query: count the rows below a row of %s: %w", e.spec.Name, err)
 	}
 	if most := int64(e.spec.Tree.MaxRows); count.Rows > most {
 		count.Rows, count.More = most, true
+	}
+	if len(e.spec.Tree.Files) > 0 {
+		count.Bytes = &bytes
 	}
 	return count, nil
 }
@@ -429,6 +440,9 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[
 		if e.spec.Tree.CountBy != "" {
 			counts[id].By = map[string]int64{}
 		}
+		if len(e.spec.Tree.Files) > 0 {
+			counts[id].Bytes = new(int64)
+		}
 	}
 	fail := func(err error) (map[string]*Count, error) {
 		return nil, fmt.Errorf("query: count the children of %s: %w", e.spec.Name, err)
@@ -442,8 +456,8 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[
 		var id string
 		var value sql.NullString
 		var over bool
-		var n int64
-		if err := rows.Scan(&id, &value, &over, &n); err != nil {
+		var n, bytes int64
+		if err := rows.Scan(&id, &value, &over, &n, &bytes); err != nil {
 			return fail(err)
 		}
 		count := counts[id]
@@ -455,6 +469,9 @@ func (c *core) countChildren(ctx context.Context, e *entity, ids []string) (map[
 			continue
 		}
 		count.Rows += n
+		if count.Bytes != nil {
+			*count.Bytes += bytes
+		}
 		if count.By != nil && value.Valid {
 			count.By[value.String] = n
 		}
@@ -604,14 +621,24 @@ func (e *entity) below(parent string) string {
 // PostgreSQL makes the rows of a recursive query only as they are read, so the LIMIT also ends the walk. UNION takes
 // each row once, so the walk ends, and counts right, also when old data holds a circle. OFFSET 0 keeps the read of
 // the children of one row a subquery of its own, so the planner always reads them through the index of the parent
-// and never the whole table for each level.
+// and never the whole table for each level. With the number comes the size of the files of the first $3 less one rows.
 func (e *entity) sizeStatement() string {
 	key := "t." + e.spec.Key
 	children := func(parent string) string {
-		return "SELECT " + key + " FROM " + e.table + " AS t" + e.below(parent) + " AND " + key + " <> $2"
+		return "SELECT " + key + ", " + e.fileBytes("t.") + " FROM " + e.table + " AS t" + e.below(parent) + " AND " + key + " <> $2"
 	}
-	return "WITH RECURSIVE below (id) AS (" + children("$2") + " UNION SELECT c.id FROM below AS b CROSS JOIN LATERAL (" +
-		children("b.id") + " OFFSET 0) AS c (id)) SELECT pg_catalog.count(*) FROM (SELECT 1 FROM below LIMIT $3) AS s"
+	return "WITH RECURSIVE below (id, bytes) AS (" + children("$2") + " UNION SELECT c.id, c.bytes FROM below AS b CROSS JOIN LATERAL (" +
+		children("b.id") + " OFFSET 0) AS c (id, bytes)) SELECT pg_catalog.count(*), coalesce(pg_catalog.sum(s.bytes) FILTER (WHERE s.place < $3), 0)::pg_catalog.int8 " +
+		"FROM (SELECT b.bytes, pg_catalog.row_number() OVER () AS place FROM (SELECT bytes FROM below LIMIT $3) AS b) AS s"
+}
+
+// fileBytes gives the size of the files of a row under the alias, or zero for a tree with no files.
+func (e *entity) fileBytes(alias string) string {
+	sizes := []string{"0::pg_catalog.int8"}
+	for _, column := range e.spec.Tree.Files {
+		sizes = append(sizes, "coalesce("+files.SizeSQL(alias+column)+", 0)")
+	}
+	return strings.Join(sizes, " + ")
 }
 
 // countStatement gives the statement of the counts of a page: for each row of the keys $2 the number of the rows
@@ -623,9 +650,9 @@ func (e *entity) countStatement() string {
 		value = "t." + by + "::pg_catalog.text"
 	}
 	most := strconv.Itoa(MaxChildren)
-	return "SELECT p." + e.spec.Key + ", c.value, c.over, c.n FROM " + e.table + " AS p CROSS JOIN LATERAL (" +
-		"SELECT r.value, r.place > " + most + " AS over, pg_catalog.count(*) AS n FROM (" +
-		"SELECT b.value, pg_catalog.row_number() OVER () AS place FROM (" +
-		"SELECT " + value + " AS value FROM " + e.table + " AS t" + e.below("p."+e.spec.Key) + " LIMIT " + strconv.Itoa(MaxChildren+1) +
+	return "SELECT p." + e.spec.Key + ", c.value, c.over, c.n, c.bytes FROM " + e.table + " AS p CROSS JOIN LATERAL (" +
+		"SELECT r.value, r.place > " + most + " AS over, pg_catalog.count(*) AS n, coalesce(pg_catalog.sum(r.bytes), 0)::pg_catalog.int8 AS bytes FROM (" +
+		"SELECT b.value, b.bytes, pg_catalog.row_number() OVER () AS place FROM (" +
+		"SELECT " + value + " AS value, " + e.fileBytes("t.") + " AS bytes FROM " + e.table + " AS t" + e.below("p."+e.spec.Key) + " LIMIT " + strconv.Itoa(MaxChildren+1) +
 		") AS b) AS r GROUP BY 1, 2) AS c" + e.tenantOf("p.") + " AND p." + e.spec.Key + " = ANY($2)"
 }

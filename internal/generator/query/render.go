@@ -335,6 +335,9 @@ func readExpr(f capability.Field) string {
 	case capability.ReadBytes:
 		return "r.Bytes(" + c + ")"
 	case capability.ReadFile:
+		if f.Kept {
+			return "r.KeptFile(" + c + ")"
+		}
 		return "r.File(" + c + ")"
 	}
 	return "r.JSON(" + c + ")"

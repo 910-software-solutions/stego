@@ -675,7 +675,7 @@ func renderScanValues(w *writer, e *entity, indent string) {
 		case f.compared:
 			targets = append(targets, fmt.Sprintf("command.ComparedAt(&v.%s)", f.goName))
 		case f.decl.IsFile():
-			targets = append(targets, fmt.Sprintf("files.Into(&v.%s)", f.goName))
+			targets = append(targets, fileTarget(f))
 		default:
 			targets = append(targets, "&v."+f.goName)
 		}
@@ -1018,7 +1018,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 	targets := []string{"&v.ID"}
 	for _, f := range e.fields {
 		if f.decl.IsFile() {
-			targets = append(targets, fmt.Sprintf("files.Into(&v.%s)", f.goName))
+			targets = append(targets, fileTarget(f))
 			continue
 		}
 		targets = append(targets, "&v."+f.goName)
@@ -1136,6 +1136,14 @@ func (e *entity) hasFiles() bool {
 	return slices.ContainsFunc(e.fields, func(f *entityField) bool { return f.decl.IsFile() })
 }
 
+// fileTarget gives the scan target of the file field f.
+func fileTarget(f *entityField) string {
+	if f.decl.KeepsVersions() {
+		return fmt.Sprintf("files.IntoKept(&v.%s)", f.goName)
+	}
+	return fmt.Sprintf("files.Into(&v.%s)", f.goName)
+}
+
 // renderFiles writes Files, the declaration of each file field of the entity (ST-SUP-RC20-OC63): its media types, its
 // most bytes, and the reader and the writer of its value.
 func renderFiles(w *writer, e *entity) {
@@ -1145,8 +1153,12 @@ func renderFiles(w *writer, e *entity) {
 	w.f("\tFiles: []command.FileField[%s]{\n", e.goName)
 	for _, f := range e.fields {
 		if f.decl.IsFile() {
-			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d, Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
-				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), e.goName, f.goName, e.goName, f.goName)
+			keep := ""
+			if f.decl.KeepsVersions() {
+				keep = "Keep: true, "
+			}
+			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d, %sGet: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
+				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), keep, e.goName, f.goName, e.goName, f.goName)
 		}
 	}
 	w.f("\t},\n")

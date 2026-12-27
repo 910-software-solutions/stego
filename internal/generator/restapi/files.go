@@ -2,6 +2,7 @@ package restapi
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -39,7 +40,8 @@ func uploads(collections []types.Collection, entities []types.Entity) bool {
 }
 
 // fileHTTPRoutes gives the download and the upload route of each file field of the entity of the collection c, whose
-// path is base (ST-SUP-RC20-OC63, ST-SUP-RC20-OC64). The pattern of a download takes HEAD too.
+// path is base (ST-SUP-RC20-OC63, ST-SUP-RC20-OC64), and for a field that keeps its versions the list of them and the
+// download of one (ST-SUP-RC20-OC74). The pattern of a download takes HEAD too.
 func fileHTTPRoutes(c types.Collection, e types.Entity, base string) []httpRoute {
 	if !servesFiles(c) {
 		return nil
@@ -48,6 +50,10 @@ func fileHTTPRoutes(c types.Collection, e types.Entity, base string) []httpRoute
 	for _, f := range e.FileFields() {
 		out = append(out, httpRoute{"GET", base + "/{id}/" + f.Name, "Download" + toPascalCase(f.Name)},
 			httpRoute{"PUT", base + "/{id}/" + f.Name, "Upload" + toPascalCase(f.Name)})
+		if f.KeepsVersions() {
+			out = append(out, httpRoute{"GET", base + "/{id}/" + f.Name + "/versions", "List" + toPascalCase(f.Name) + "Versions"},
+				httpRoute{"GET", base + "/{id}/" + f.Name + "/versions/{version}", "Download" + toPascalCase(f.Name) + "Version"})
+		}
 	}
 	return out
 }
@@ -60,6 +66,11 @@ func (c *runtimeCollection) files() []types.Field {
 	return c.entity.FileFields()
 }
 
+// keepsVersions tells whether the collection has a file field with routes that keeps its versions.
+func (c *runtimeCollection) keepsVersions() bool {
+	return slices.ContainsFunc(c.files(), types.Field.KeepsVersions)
+}
+
 // fileDeclarations writes the query of the downloads and the command of the uploads of the collection. The download is
 // decided on the read permission of the entity, and the upload on its permission upload, each on the row at the floor.
 func (w *runtimeHandlerWriter) fileDeclarations() {
@@ -69,6 +80,11 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 	}
 	w.f("// %sDownloadQuery is the query of a download of a file of %s (ST-SUP-RC20-OC64).\n", c.camel, c.decl.Name)
 	w.f("var %sDownloadQuery = mustQuery(query.NewQuery(\"download\", data.Entity%sView()%s))\n\n", c.camel, e.Name, w.ancestorViews(false))
+	if c.keepsVersions() {
+		w.f("// %sVersionQuery is the query of a download of a version of a file of %s, and %sVersionsQuery the one of the list of its\n// versions (ST-SUP-RC20-OC74).\n", c.camel, c.decl.Name, c.camel)
+		w.f("var (\n\t%sVersionQuery = mustQuery(query.NewQuery(\"download-version\", data.Entity%sView()%s))\n", c.camel, e.Name, w.ancestorViews(false))
+		w.f("\t%sVersionsQuery = mustQuery(query.NewQuery(\"list-versions\", data.Entity%sView()%s))\n)\n\n", c.camel, e.Name, w.ancestorViews(false))
+	}
 	writes := []string{"data." + e.Name + "Entity"}
 	for _, level := range c.chain {
 		if name := "data." + level.linkType + "Entity"; !slices.Contains(writes, name) {
@@ -86,6 +102,9 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 		w.f("\tAnswerHolds: %s,\n", writes[0])
 	}
 	token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", commandTableName(e.Name))
+	if c.keepsVersions() {
+		w.f("\tRetryOnConflict: command.UploadReruns,\n")
+	}
 	w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token)
 }
 
@@ -93,6 +112,9 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 func (w *runtimeHandlerWriter) fileHandlerFields() {
 	for _, f := range w.c.files() {
 		w.f("\tdownload%[1]s, upload%[1]s http.Handler\n", toPascalCase(f.Name))
+		if f.KeepsVersions() {
+			w.f("\tdownload%[1]sVersion, list%[1]sVersions http.Handler\n", toPascalCase(f.Name))
+		}
 	}
 }
 
@@ -102,7 +124,15 @@ func (w *runtimeHandlerWriter) fileHandlers() {
 	c, e := w.c, w.c.entity
 	for _, f := range c.files() {
 		name := toPascalCase(f.Name)
-		w.f("\th.download%s = command.Must(query.ServeDownload(rt.Queries, query.DownloadSpec[data.%sView]{\n", name, e.Name)
+		// A field that keeps its versions has one declaration for its three reads, which differ in their query.
+		spec, end := "command.Must(query.ServeDownload(rt.Queries, ", "))"
+		if f.KeepsVersions() {
+			spec, end = "", ""
+			w.f("\tread%s := ", name)
+		} else {
+			w.f("\th.download%s = %s", name, spec)
+		}
+		w.f("query.DownloadSpec[data.%sView]{\n", e.Name)
 		w.f("\t\tQuery: %sDownloadQuery,\n\t\tEntity: data.Entity%sView(),\n\t\tFile: func(v data.%sView) files.File { return v.%s },\n", c.camel, e.Name, e.Name, name)
 		if f.NameFrom != "" {
 			w.f("\t\tName: func(v data.%sView) string { return %s },\n", e.Name, w.viewText(f.NameFrom))
@@ -112,7 +142,20 @@ func (w *runtimeHandlerWriter) fileHandlers() {
 		if w.checksPath() {
 			w.f("\t\tCheck: %sDownloadPath,\n", c.camel)
 		}
-		w.f("\t}))\n")
+		if f.KeepsVersions() {
+			w.f("\t\tOf: files.Owner{EntityID: %q, FieldID: %q},\n", e.Name, f.Name)
+		}
+		w.f("\t}%s\n", end)
+		if f.KeepsVersions() {
+			w.f("\th.download%[1]s = command.Must(query.ServeDownload(rt.Queries, read%[1]s))\n", name)
+			w.f("\tread%[1]s.Query, read%[1]s.Number = %[2]sVersionQuery, func(r *http.Request) string { return r.PathValue(\"version\") }\n", name, c.camel)
+			w.f("\th.download%[1]sVersion = command.Must(query.ServeDownload(rt.Queries, read%[1]s))\n", name)
+			kind := ""
+			if w.envelope {
+				kind = versionList
+			}
+			w.f("\tread%[1]s.Query = %[2]sVersionsQuery\n\th.list%[1]sVersions = command.Must(query.ServeVersions(rt.Queries, read%[1]s, %[3]q))\n", name, c.camel, kind)
+		}
 		w.f("\th.upload%s = command.Must(command.ServeUpload(rt.Commands, command.UploadSpec[data.%s]{\n", name, e.Name)
 		w.f("\t\tCommand: %sUploadCommand,\n\t\tEntity: data.%sEntity,\n\t\tField: %q,\n\t\tSubjectType: subjectType,\n\t\tID: rowID,\n", c.camel, e.Name, f.Name)
 		if w.checksPath() {
@@ -148,6 +191,11 @@ func (w *runtimeHandlerWriter) fileMethods() {
 		w.f("func (h *%sHandler) Download%s(w http.ResponseWriter, r *http.Request) { h.download%s.ServeHTTP(w, r) }\n\n", c.pascal, name, name)
 		w.f("// Upload%s takes the file %s of one row of %s (ST-SUP-RC20-OC63).\n", name, f.Name, c.decl.Name)
 		w.f("func (h *%sHandler) Upload%s(w http.ResponseWriter, r *http.Request) { h.upload%s.ServeHTTP(w, r) }\n\n", c.pascal, name, name)
+		if f.KeepsVersions() {
+			w.f("// List%sVersions lists the versions of the file %s of one row of %s, and Download%sVersion gives one of them\n// (ST-SUP-RC20-OC74).\n", name, f.Name, c.decl.Name, name)
+			w.f("func (h *%sHandler) List%sVersions(w http.ResponseWriter, r *http.Request) { h.list%sVersions.ServeHTTP(w, r) }\n\n", c.pascal, name, name)
+			w.f("func (h *%sHandler) Download%sVersion(w http.ResponseWriter, r *http.Request) { h.download%sVersion.ServeHTTP(w, r) }\n\n", c.pascal, name, name)
+		}
 	}
 	if !w.checksPath() {
 		return
@@ -202,8 +250,20 @@ func textOf(v *string) string {
 }
 `
 
+// versionList is the kind of a page of the versions of a file.
+const versionList = "FileVersionList"
+
 // fileSchema is the schema of a file member: what a read gives of the file of a row.
-func fileSchema() openAPISchema {
+func fileSchema(f types.Field) openAPISchema {
+	schema := fileMember()
+	if f.KeepsVersions() {
+		schema.Description = "The file of the row, the last one of its versions. An upload, a command or a worker gives the row the next version, and each version before it stays readable by its number; they go with the row."
+		schema.Properties["version"] = openAPISchema{Type: "integer", Format: "int32", Description: "The number of the version, from 1; absent when the row has none"}
+	}
+	return schema
+}
+
+func fileMember() openAPISchema {
 	return openAPISchema{Type: "object", ReadOnly: true, Required: []string{"state"},
 		Description: "The file of the row. An upload or a command sets it, and a download gives its bytes; a file goes with its row.",
 		Properties: map[string]openAPISchema{
@@ -246,8 +306,8 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 	if f.MediaTypes.Any() {
 		types = "any type; the service stores the type that the first bytes show, else application/octet-stream"
 	}
-	file := jsonContent(fileSchema())
-	return map[string]openAPIOperation{
+	file := jsonContent(fileSchema(f))
+	out := map[string]openAPIOperation{
 		"get": revocationHeaders("get", openAPIOperation{
 			Summary:     "Download the " + f.Name + " of one " + e.Name + " via " + c.Name,
 			OperationID: "download" + pascal,
@@ -282,6 +342,56 @@ func fileOperations(c types.Collection, e types.Entity, f types.Field, parents [
 			},
 		}),
 	}
+	if f.KeepsVersions() {
+		put := out["put"]
+		put.Parameters = append(put.Parameters, openAPIParam{Name: "If-Match", In: "header", Schema: openAPISchema{Type: "string"},
+			Description: "The ETag of the version that the upload replaces, as the upload or a download of it gave it: the SHA-256 of its bytes in double quotes. Required when the row has a file with other bytes"})
+		put.Responses["200"] = openAPIResponse{Description: "The last version has the same bytes already; nothing changed", Headers: etag, Content: file}
+		put.Responses["201"] = openAPIResponse{Description: "The file is the last version now", Headers: etag, Content: file}
+		delete(put.Responses, "409")
+		put.Responses["412"] = openAPIResponse{Description: "Precondition failed. With the problem code file.version_changed: the last version is not the one that If-Match names; read the row again"}
+		put.Responses["428"] = openAPIResponse{Description: "Precondition required. With the problem code file.version_required: the row has a file with other bytes, and the request names no version in If-Match"}
+		out["put"] = put
+	}
+	return out
+}
+
+// versionOperations gives the operations below the path of the file field f that keeps its versions, by the rest of their
+// path: the list of the versions and the download of one (ST-SUP-RC20-OC74). file are the operations of the field.
+func versionOperations(c types.Collection, e types.Entity, f types.Field, file map[string]openAPIOperation, parents []openAPIParam, envelope bool) map[string]openAPIOperation {
+	pascal := collectionToPascalCase(c.Name) + toPascalCase(f.Name)
+	id := append(append([]openAPIParam{}, parents...), openAPIParam{Name: "id", In: "path", Required: true, Schema: openAPISchema{Type: "string"}})
+	one := file["get"]
+	one.Summary = "Download one version of the " + f.Name + " of one " + e.Name + " via " + c.Name
+	one.OperationID = "download" + pascal + "Version"
+	one.Parameters = append(append([]openAPIParam{}, id...), openAPIParam{Name: "version", In: "path", Required: true, Schema: openAPISchema{Type: "integer", Format: "int32"}, Description: "The number of the version"})
+	one.Parameters = append(one.Parameters, file["get"].Parameters[len(id):]...)
+	one.Responses = maps.Clone(one.Responses)
+	one.Responses["404"] = openAPIResponse{Description: "Not found: the row is not there, the caller may not read it, or it has no such version to read"}
+	item := fileMember()
+	item.ReadOnly = false
+	item.Description = "One version of the file, which never changes"
+	item.Properties["version"] = openAPISchema{Type: "integer", Format: "int32", Description: "The number of the version, from 1"}
+	item.Properties["created_time"] = openAPISchema{Type: "string", Format: "date-time", Description: "The time at which the version came"}
+	item.Required = []string{"created_time", "state", "version"}
+	page := openAPISchema{Type: "array", Items: &item}
+	if envelope {
+		page = openAPISchema{Type: "object", Properties: map[string]openAPISchema{"kind": {Type: "string"}, "size": {Type: "integer"}, "items": {Type: "array", Items: &item},
+			"next": {Type: "string", Description: "The cursor of the next page; absent at the end"}}}
+	}
+	list := revocationHeaders("get", openAPIOperation{
+		Summary:     "List the versions of the " + f.Name + " of one " + e.Name + " via " + c.Name,
+		OperationID: "list" + pascal + "Versions",
+		Tags:        []string{c.Name},
+		Parameters: append(append([]openAPIParam{}, id...),
+			openAPIParam{Name: "pageSize", In: "query", Schema: openAPISchema{Type: "integer"}, Description: "The most versions of the page: 100 when absent, and at most 1000"},
+			openAPIParam{Name: "cursor", In: "query", Schema: openAPISchema{Type: "string"}, Description: "The number of the version that the page comes after, such as the next of the page before"}),
+		Responses: map[string]openAPIResponse{
+			"200": {Description: "The versions, the last one first, with no byte of them", Content: jsonContent(page)},
+			"404": {Description: "Not found: the row is not there, or the caller may not read it"},
+		},
+	})
+	return map[string]openAPIOperation{"/versions": list, "/versions/{version}": one}
 }
 
 // commandBody gives the request body of the command c with the JSON schema body: a command that takes files takes only

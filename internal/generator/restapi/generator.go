@@ -1743,7 +1743,13 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		}
 		for _, f := range entityMap[eb.Entity].FileFields() {
 			if servesFiles(eb) {
-				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: fileOperations(eb, entityMap[eb.Entity], f, parentParams)}
+				file := fileOperations(eb, entityMap[eb.Entity], f, parentParams)
+				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: file}
+				if f.KeepsVersions() {
+					for rest, op := range versionOperations(eb, entityMap[eb.Entity], f, file, parentParams, responseFormat == "envelope") {
+						spec.Paths[itemPath+"/"+f.Name+rest] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": op}}
+					}
+				}
 			}
 		}
 	}
@@ -1877,7 +1883,7 @@ func fieldToOpenAPISchema(f types.Field) openAPISchema {
 	case types.FieldTypeJsonb:
 		s.Description = "Arbitrary JSON value"
 	case types.FieldTypeFile:
-		s = fileSchema()
+		s = fileSchema(f)
 	}
 	if f.Computed {
 		s.ReadOnly = true

@@ -626,6 +626,9 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	if hasSlots {
 		b.WriteString(slotCallerHelper)
 	}
+	if tree && slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool { return e.Tree != nil && len(e.FileFields()) > 0 }) {
+		b.WriteString(treeFileHelper)
+	}
 	if uploads(ctx.Collections, ctx.Entities) {
 		b.WriteString(fileHelper)
 	}
@@ -3056,6 +3059,9 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 	if times {
 		for _, name := range treeTimes {
 			fields = append(fields, fmt.Sprintf("%q: true", name))
+		}
+		for _, f := range e.FileFields() {
+			fields = append(fields, fmt.Sprintf("%q: true, %q: true", f.Name+".bytes", f.Name+".media_type"))
 		}
 	}
 	w.f("\torder, err := listOrder(parameters.Get(\"orderBy\"), map[string]bool{%s})\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(fields, ", "), named)

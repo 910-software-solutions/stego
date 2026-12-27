@@ -85,6 +85,13 @@ func renderTree(w *writer, e *entity) {
 			w.p("CountBy: %q,", columns[t.CountBy])
 		}
 		w.p("Counts: true,")
+		var files []string
+		for _, f := range e.value.Entity.FileFields() {
+			files = append(files, f.ColumnName())
+		}
+		if len(files) > 0 {
+			w.p("Files: []string{%s},", quoted(files))
+		}
 	}
 	if len(e.tree.Permissions) > 0 {
 		w.p("Permissions: []string{%s},", quoted(e.tree.Permissions))

@@ -20,7 +20,7 @@ base_path: /api/todo/v1
       - {name: title, type: string, min_length: 1, max_length: 255}
   - name: Node
     resource_type: node
-    permissions: {create: public, read: view, list: view, update: edit, patch: edit, delete: remove}
+    permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove}
     public_reasons: {create: a new node is decided on add of its space and of its parent through the references}
     tree: {parent: parent_id, max_depth: 4, max_rows: 5, count_by: variant}
     references:
@@ -32,6 +32,7 @@ base_path: /api/todo/v1
       - {name: variant, type: enum, values: [folder, leaf]}
       - {name: name, type: string, min_length: 1, max_length: 255}
       - {name: made_by, type: string, value_from: caller_id}
+      - {name: content, type: file, media_types: any, max_bytes: 4MiB, versions: keep, name_from: name, sensitivity: public}
 schema_changes:
   - {id: node-name-index, kind: index, entity: Node, field: name}
 schema_history:
@@ -84,7 +85,7 @@ definition node {
 }
 `
 
-// The checks of testdata/generated_service/check, of tree_test.go and then of tree_clients_test.go.
+// The checks of testdata/generated_service/check, of tree_test.go, of tree_files_test.go and then of tree_clients_test.go.
 const (
 	treeLevels           = "ST-SUP-RC20-OC68-T01 A built service lists the rows with no parent of a space and the rows below a row, sorted and page by page, with no answer for a space or a row that the caller may not read"
 	treePathAndSize      = "ST-SUP-RC20-OC68-T02 A built service gives the path of a row down from the highest one that the caller may read, and the number of the rows below it"
@@ -92,7 +93,11 @@ const (
 	treeMoves            = "ST-SUP-RC20-OC69-T02 A built service refuses a move that makes a circle, a level too many or a row in another space, and changes nothing"
 	treeDeletes          = "ST-SUP-RC20-OC69-T03 A built service answers each request on a row below a deleted folder with 404 from the delete on, leaves it out of each list, and then removes the rows"
 	treeMaker            = "ST-SUP-RC20-OC69-T04 A built service stores the caller as the maker of a row, and no request changes it"
+	treeFiles            = "ST-SUP-RC20-OC74-T10 A built service keeps each version of a file in a folder, refuses an upload that names another version or none, and serves an old version to who may read the row alone"
+	treeFileSizes        = "ST-SUP-RC20-OC68-T27 A built service gives the size of the files below each folder and orders a level by the size and the type of a file, and a delete of a folder takes the files with it"
 	treeGoClient         = "ST-SUP-RC20-OC68-T20 The Go client of a built service lists the levels of a tree page by page, reads the path and the size of a row and the shared rows, and gets the code of a refused move"
+	treeGoFiles          = "ST-SUP-RC20-OC74-T11 The Go client of a built service uploads the next version of a file, gets the code of a refused one, and reads the list and an old version"
+	treeTypeScriptFiles  = "ST-SUP-RC20-OC74-T12 The TypeScript client of a built service uploads the next version of a file, gives the codes of the refused ones with no list of them, and reads the list and an old version"
 	treeTypeScriptClient = "ST-SUP-RC20-OC68-T21 The TypeScript client of a built service takes the answers of a tree, sends the parameters of each request, and gives the listed codes of its refusals"
 	treeCLI              = "ST-SUP-RC20-OC68-T22 The CLI of a built service has a command for each request of a tree, and none of its writes takes the maker of a row"
 )
@@ -111,15 +116,22 @@ func TestTree(t *testing.T) {
 		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
 	}
 	// The helpers of the checks are in fingerprint_test.go, which the check of a tree takes too.
-	output, runErr := runServiceCheck(t, project, "(TestTree|TestTreeClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_clients_test.go", "tree_clients.mjs")
+	output, runErr := runServiceCheck(t, project, "(TestTree|TestTreeFiles|TestTreeClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_files_test.go", "tree_clients_test.go", "tree_clients.mjs", "tree_files.mjs")
 	t.Run(treeLevels, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeLevels) })
 	t.Run(treePathAndSize, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treePathAndSize) })
 	t.Run(treeShared, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeShared) })
 	t.Run(treeMoves, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeMoves) })
 	t.Run(treeDeletes, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeDeletes) })
 	t.Run(treeMaker, func(t *testing.T) { checkPassed(t, output, runErr, "TestTree", treeMaker) })
+	t.Run(treeFiles, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeFiles) })
+	t.Run(treeFileSizes, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeFiles", treeFileSizes) })
 	t.Run(treeGoClient, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoClient) })
 	t.Run(treeCLI, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeCLI) })
+	t.Run(treeGoFiles, func(t *testing.T) { checkPassed(t, output, runErr, "TestTreeClients", treeGoFiles) })
+	t.Run(treeTypeScriptFiles, func(t *testing.T) {
+		skipWithoutNode(t)
+		checkPassed(t, output, runErr, "TestTreeClients", treeTypeScriptFiles)
+	})
 	t.Run(treeTypeScriptClient, func(t *testing.T) {
 		skipWithoutNode(t)
 		checkPassed(t, output, runErr, "TestTreeClients", treeTypeScriptClient)

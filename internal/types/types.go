@@ -145,6 +145,9 @@ type Field struct {
 	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
 	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
 	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// Versions is, for a file field only, VersionsKeep for a field that keeps each version of its file, or empty for one
+	// whose file is written once (ST-DECL-EN03).
+	Versions string `yaml:"versions,omitempty" json:"Versions,omitempty"`
 	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
 	// (ST-DECL-EN03).
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`

@@ -42,7 +42,7 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				}
 			}
 			if !field.IsFile() {
-				for _, member := range []set{{"max_bytes", field.MaxBytes != nil}, {"media_types", field.MediaTypes != nil}, {"name_from", field.NameFrom != ""}} {
+				for _, member := range []set{{"max_bytes", field.MaxBytes != nil}, {"media_types", field.MediaTypes != nil}, {"name_from", field.NameFrom != ""}, {"versions", field.Versions != ""}} {
 					if member.stated {
 						add(path+"."+member.name, string(field.Type), []string{string(types.FieldTypeFile)}, "%s states %s, which is only for a file field", where, member.name)
 					}
@@ -95,6 +95,9 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				if at < 0 || entity.Fields[at].Type != types.FieldTypeString || entity.Fields[at].Secret() {
 					fault(".name_from", field.NameFrom, "takes its name from %q, which is not a string field of the entity that is not secret", field.NameFrom)
 				}
+			}
+			if field.Versions != "" && field.Versions != types.VersionsKeep {
+				add(path+".versions", field.Versions, []string{types.VersionsKeep}, "%s has a versions that is not keep, the one value; a file with no versions is written once", where)
 			}
 			// The places where a file cannot be.
 			for _, member := range []set{{"unique", field.Unique || field.UniqueWhenLive}, {"unique_composite", len(field.UniqueComposite) > 0},

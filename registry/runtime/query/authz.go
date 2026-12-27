@@ -18,6 +18,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
@@ -400,12 +401,29 @@ type OrderBy struct {
 	// of Spec.Prefixed (ST-SUP-RP11-LC27). Values that differ by case alone are equal, and the next field or the key
 	// orders them.
 	NoCase bool
+	// Part orders by what a row holds of the file in Field, and a file column takes no order with no part: the size, or
+	// the media type in the order of the code points. A row with no file has none, so it comes last (ST-SUP-RP11-LC30).
+	Part FilePart
 }
+
+// FilePart is a part of what a row holds of its file, by which a list can be ordered.
+type FilePart string
+
+// The parts of a file.
+const (
+	FileBytes FilePart = "bytes"
+	FileType  FilePart = "media_type"
+)
 
 // column gives the column that the order compares: the lower-case copy with NoCase, and the field otherwise.
 func (o OrderBy) column() string {
-	if o.NoCase {
+	switch {
+	case o.NoCase:
 		return LowerColumn(o.Field)
+	case o.Part == FileBytes:
+		return files.SizeSQL(o.Field)
+	case o.Part == FileType:
+		return "(" + files.TypeSQL(o.Field) + collateC + ")"
 	}
 	return o.Field
 }
@@ -426,6 +444,9 @@ func orderText(order []OrderBy) string {
 		b.WriteString(o.Field)
 		if o.NoCase {
 			b.WriteString(" nocase")
+		}
+		if o.Part != "" {
+			b.WriteString("." + string(o.Part))
 		}
 		if o.Descending {
 			b.WriteString(" desc,")
@@ -567,6 +588,15 @@ func (e *entity) checkOrder(order []OrderBy) error {
 	}
 	seen := map[string]bool{}
 	for _, o := range order {
+		if o.Part != "" || e.spec.Types[o.Field] == ColumnFile {
+			// The size and the type of a file are no personal data, also of a personal file.
+			name := o.Field + "." + string(o.Part)
+			if e.spec.Types[o.Field] != ColumnFile || o.NoCase || o.Part != FileBytes && o.Part != FileType || seen[name] {
+				return fmt.Errorf("%w: the entity %s orders a file by its size or its media type, once each", ErrBadRequest, e.spec.Name)
+			}
+			seen[name] = true
+			continue
+		}
 		if !slices.Contains(e.spec.Columns, o.Field) || seen[o.Field] || e.spec.Fields[o.Field] != "" {
 			return fmt.Errorf("%w: the entity %s declares no order field %q, or the order names it twice", ErrBadRequest, e.spec.Name, o.Field)
 		}
@@ -653,6 +683,19 @@ func position(row Row, order []OrderBy) (string, error) {
 	var b []byte
 	for _, o := range order {
 		v, _ := row.Value(o.Field)
+		if o.Part != "" {
+			file, err := row.File(o.Field)
+			switch {
+			case err != nil:
+				return "", err
+			case file.IsZero():
+				v = nil
+			case o.Part == FileBytes:
+				v = file.Bytes()
+			default:
+				v = file.MediaType()
+			}
+		}
 		switch x := v.(type) {
 		case nil:
 			b = append(b, 'n')
