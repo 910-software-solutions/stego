@@ -33,6 +33,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // deliveredPort is a relationships port of the relay that records the resources of the tuples it wrote, and a
@@ -161,7 +162,7 @@ func newRevocationEnvClock(t *testing.T, waitCap time.Duration, waiters, tenantW
 		t.Fatal(err)
 	}
 	verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-		Keys: set, TenantClaim: "tenant"})
+		Keys: set})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,12 +170,11 @@ func newRevocationEnvClock(t *testing.T, waitCap time.Duration, waiters, tenantW
 	for _, who := range []string{"u-7@t1", "u-8@t1", "u-7@t2"} {
 		subject, tenantID, _ := strings.Cut(who, "@")
 		claims := authntest.Claims("https://issuer.example", "orders", subject, time.Now())
-		claims["tenant"] = tenantID
 		ctx, err := verifier.Authenticate(context.Background(), "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, key))
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.identity[who] = ctx
+		r.identity[who] = tenanttest.Verified(t, ctx, "user", tenantID)
 	}
 	return r
 }

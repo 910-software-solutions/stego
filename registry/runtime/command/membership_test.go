@@ -128,7 +128,7 @@ func (l *landed) land(t *testing.T) {
 	}
 }
 
-// memberFixture is a command runtime of a service whose tenancy source is membership, with each provisioning route.
+// memberFixture is a command runtime with each route of the tenant provisioning.
 type memberFixture struct {
 	*env
 	rt       *Runtime
@@ -138,6 +138,8 @@ type memberFixture struct {
 	handler  http.Handler
 	signing  *authntest.Key
 	specs    map[tenant.RequestAction]TenantSpec
+	// list is the handler of the tenant list, which a test can replace.
+	list http.Handler
 }
 
 func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
@@ -147,7 +149,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	members, err := tenant.MembersMigration("public", e.roles[0], false)
+	members, err := tenant.MembersMigration("public", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +159,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 	f.rt = e.runtime(func(c *Config) {
 		c.Entities, c.Service, c.Logger = nil, memberService, sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(f.logs)))
 	})
-	if f.members, err = tenant.NewMembers(e.pool, "public", tenant.MaxMembersAge, nil); err != nil {
+	if f.members, err = tenant.NewMembers(e.pool, "public", tenant.MaxMembersAge); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -191,14 +193,14 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err = ServeTenantList(f.rt, TenantListSpec{ResourceType: "service", Schema: "public", SubjectType: "user", ServiceCursors: cursors})
-	handle("GET /stego/tenants", h, err)
+	h, err = ServeTenantList(f.rt, TenantListSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Cursors: cursors})
+	f.list = h
+	handle("GET /stego/tenants", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.list.ServeHTTP(w, r) }), err)
 	f.signing = authntest.NewKey(t, "k1")
 	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The verifier names no tenant claim, as the generated one of a service with memberships.
 	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +218,13 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 // send makes a request as the person sub, and gives the status and the body.
 func (f *memberFixture) send(t *testing.T, sub, route, key, body string, headers ...string) (int, string) {
 	t.Helper()
+	w := f.request(t, sub, route, key, body, headers...)
+	return w.Code, w.Body.String()
+}
+
+// request makes a request as the person sub, and gives the whole answer.
+func (f *memberFixture) request(t *testing.T, sub, route, key, body string, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
 	method, path, _ := strings.Cut(route, " ")
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "orders", sub, time.Now()), f.signing))
@@ -227,7 +236,7 @@ func (f *memberFixture) send(t *testing.T, sub, route, key, body string, headers
 	}
 	w := httptest.NewRecorder()
 	f.handler.ServeHTTP(w, r)
-	return w.Code, w.Body.String()
+	return w
 }
 
 // want makes a request as send does, and requires its status and that its body holds text.
@@ -551,7 +560,7 @@ func TestMembershipProvisioning(t *testing.T) {
 		}
 		open.PerPerson, open.Members = 1, nil
 		if _, err := ServeOpenTenant(f.rt, open); err == nil {
-			t.Error("an opening of a service with a claim took a limit for each person")
+			t.Error("an opening was served with no list of members")
 		}
 		if _, err := ServeMyTenants(f.rt, MyTenantsSpec{SubjectType: "user"}); err == nil {
 			t.Error("the list of the caller's tenants was served with no list of members")

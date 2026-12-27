@@ -12,9 +12,11 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -43,6 +45,28 @@ func Context(tb testing.TB, ctx context.Context, principal authz.Principal, tena
 		tb.Fatalf("tenanttest: the membership in the tenant %q was not set: %v", tenantID, err)
 	}
 	return with
+}
+
+// Verified is Context for the person whom an authentication runtime verified for ctx, as a subject of subjectType.
+func Verified(tb testing.TB, ctx context.Context, subjectType, tenantID string) context.Context {
+	tb.Helper()
+	identity, ok := authn.FromContext(ctx)
+	if !ok {
+		tb.Fatal("tenanttest: the context holds no verified identity")
+	}
+	principal, err := authz.Person(subjectType, identity)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return Context(tb, ctx, principal, tenantID)
+}
+
+// Handler gives next as the tenant check of a service that admits each verified person to the tenant tenantID only: it
+// stands behind the middleware of the verifier.
+func Handler(tb testing.TB, subjectType, tenantID string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(Verified(tb, r.Context(), subjectType, tenantID)))
+	})
 }
 
 type member struct{ seal.PrincipalMark }

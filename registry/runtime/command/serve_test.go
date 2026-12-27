@@ -38,6 +38,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant/tenanttest"
 )
 
 // serveCase is one fill outcome of the Serve test: what the fill does, and the answer and audit row it gives.
@@ -89,13 +90,12 @@ func TestServe(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
 		identity, err := verifier.Verify(context.Background(), token)
 		if err != nil {
@@ -191,6 +191,7 @@ func TestServe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			ctx = tenanttest.Verified(t, ctx, "user", "t1")
 			ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(RPCKeyMetadata, `"k-serve-rpc-`+string(rune('a'+i))+`"`))
 			request, _ := structpb.NewStruct(map[string]any{"order_id": c.resource})
 			before = e.auditRows("t1", "reserve")
@@ -230,7 +231,7 @@ func TestServe(t *testing.T) {
 		r = httptest.NewRequest(http.MethodPost, "/commands/reserve", strings.NewReader(`{"order_id":"o5"}`))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w = httptest.NewRecorder()
-		verifier.Middleware(h).ServeHTTP(w, r)
+		verifier.Middleware(tenanttest.Handler(t, "user", "t1", h)).ServeHTTP(w, r)
 		if w.Code != http.StatusBadRequest || calls != 0 {
 			t.Fatalf("a request with no key gave %d, want 400 with no fill call", w.Code)
 		}
@@ -239,7 +240,7 @@ func TestServe(t *testing.T) {
 		r = httptest.NewRequest(http.MethodPost, "/commands/reserve", strings.NewReader(`{"order_id":"o5"}`))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w = httptest.NewRecorder()
-		verifier.Middleware(h).ServeHTTP(w, r)
+		verifier.Middleware(tenanttest.Handler(t, "user", "t1", h)).ServeHTTP(w, r)
 		if !strings.Contains(w.Body.String(), `"type":"https://errors.example.com/orders/idempotency-key-missing"`) {
 			t.Fatalf("a request with no key gave the problem %s, want the type under the problem base", w.Body.String())
 		}
@@ -249,7 +250,7 @@ func TestServe(t *testing.T) {
 				r.Header.Set("Authorization", "Bearer "+token)
 				r.Header.Set(idempotency.KeyHeader, value)
 				w := httptest.NewRecorder()
-				verifier.Middleware(h).ServeHTTP(w, r)
+				verifier.Middleware(tenanttest.Handler(t, "user", "t1", h)).ServeHTTP(w, r)
 				if w.Code != http.StatusBadRequest || calls != 0 || !strings.Contains(w.Body.String(), `"type":"https://errors.example.com/orders/idempotency-key-invalid"`) {
 					t.Fatalf("the key %.20s gave %d %s, want 400 idempotency-key-invalid with no fill call", value, w.Code, w.Body.String())
 				}
@@ -257,6 +258,7 @@ func TestServe(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				ctx = tenanttest.Verified(t, ctx, "user", "t1")
 				ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(RPCKeyMetadata, value))
 				request, _ := structpb.NewStruct(map[string]any{"order_id": "o5"})
 				if _, err := rpc(ctx, request); status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != idempotency.ProblemInvalid || calls != 0 {
@@ -267,6 +269,7 @@ func TestServe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			ctx = tenanttest.Verified(t, ctx, "user", "t1")
 			request, _ := structpb.NewStruct(map[string]any{"order_id": "o5"})
 			if _, err := rpc(ctx, request); status.Convert(err).Message() != idempotency.ProblemMissing {
 				t.Fatalf("a call with no key over gRPC gave %v, want %s", err, idempotency.ProblemMissing)
@@ -326,25 +329,21 @@ func TestServeHelpers(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "orders", ProblemCode: "ORDERS",
-			Keys: set, TenantClaim: "tenant"})
+			Keys: set})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
-		mint := func(tenantID string) string {
-			claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
-			if tenantID != "" {
-				claims["tenant"] = tenantID
-			}
-			return "Bearer " + authntest.Mint(t, authntest.Header("k1"), claims, key)
-		}
+		claims := authntest.Claims("https://issuer.example", "orders", "u-7", time.Now())
+		claims["tenant"] = "t1"
 
-		// The bind gives the tenant of the verified claim and the principal of the subject type, and refuses a
-		// context with no verified identity and an identity with no tenant claim.
-		ctx, err := verifier.Authenticate(context.Background(), mint("t1"))
+		// The bind gives the principal of the subject type and the tenant that the tenant check proved for it, and refuses
+		// a context with no verified identity and one that passed no tenant check, also when its token names a tenant.
+		unchecked, err := verifier.Authenticate(context.Background(), "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, key))
 		if err != nil {
 			t.Fatal(err)
 		}
+		ctx := tenanttest.Verified(t, unchecked, "user", "t1")
 		identity, _ := authn.FromContext(ctx)
 		caller, err := authz.Person("user", identity)
 		if err != nil {
@@ -357,11 +356,8 @@ func TestServeHelpers(t *testing.T) {
 		if _, err := BindIdentity(context.Background(), "user"); err == nil {
 			t.Fatal("BindIdentity bound a context with no verified identity")
 		}
-		noTenant, err := verifier.Authenticate(context.Background(), mint(""))
-		if err == nil {
-			if _, err := BindIdentity(noTenant, "user"); err == nil {
-				t.Fatal("BindIdentity bound an identity with no tenant claim")
-			}
+		if b, err := BindIdentity(unchecked, "user"); err == nil {
+			t.Fatalf("BindIdentity bound a request that passed no tenant check to %+v", b)
 		}
 
 		// The outcome map gives the status, the fixed code and the audit outcome of each error of Run, and no error
@@ -837,13 +833,12 @@ func TestServeUnknownMember(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "ship", ProblemCode: "SHIP", Keys: set, TenantClaim: "tenant"})
+		verifier, err := authn.New(authn.Settings{Issuer: "https://issuer.example", Audience: "ship", ProblemCode: "SHIP", Keys: set})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(verifier.Stop)
 		claims := authntest.Claims("https://issuer.example", "ship", "u-7", time.Now())
-		claims["tenant"] = "t1"
 		token := authntest.Mint(t, authntest.Header("k1"), claims, key)
 		long := strings.Repeat("é", 100)
 		for _, c := range []struct{ body, member string }{
@@ -862,7 +857,7 @@ func TestServeUnknownMember(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/commands/ship", strings.NewReader(c.body))
 			r.Header.Set("Authorization", "Bearer "+token)
 			w := httptest.NewRecorder()
-			verifier.Middleware(h).ServeHTTP(w, r)
+			verifier.Middleware(tenanttest.Handler(t, "user", "t1", h)).ServeHTTP(w, r)
 			var problem map[string]any
 			if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || w.Code != http.StatusBadRequest || calls != 0 {
 				t.Fatalf("the body %.40s gave %d %s, want 400 with no fill call", c.body, w.Code, w.Body.String())
