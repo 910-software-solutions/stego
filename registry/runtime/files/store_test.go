@@ -377,7 +377,7 @@ func TestStore(t *testing.T) {
 		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
 			t.Fatal(err)
 		}
-		n, err := Clean(ctx, e.db, "public", nil)
+		n, err := Clean(ctx, e.db, "public", Cleaning{})
 		if err != nil || n != CleanBatch+3 {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, CleanBatch+3)
 		}
@@ -450,7 +450,7 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		const gone = 45 + 63 + 1 + 1
-		if n, err := Clean(ctx, e.db, "public", nil, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
+		if n, err := Clean(ctx, e.db, "public", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, gone)
 		}
 		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id::text = ANY($1)`, kept); int(n) != len(kept) || e.count(t, `SELECT count(*) FROM stego_files.files`) != n {
@@ -462,8 +462,68 @@ func TestStore(t *testing.T) {
 		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 10*int64(len(kept)-1) || b != 10 {
 			t.Errorf("the space after the cleaning is %d and %d", a, b)
 		}
-		if n, err := Clean(ctx, e.db, "public", nil, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
+		if n, err := Clean(ctx, e.db, "public", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
 			t.Errorf("a second Clean = %d, %v", n, err)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC02-T17 A file whose row is gone stays for the set time from the first run that saw it so, and for good when the row is back, such as after a policy that was dropped by mistake", func(t *testing.T) {
+		e := newEnv(t)
+		e.photos(t)
+		const first, second = "0190b6f0-0000-7000-8000-000000000001", "0190b6f0-0000-7000-8000-000000000002"
+		for _, row := range []string{first, second} {
+			f, err := e.store.Prepare("a", "image/png", bytesOf(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := owner("")
+			o.Row = row
+			if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+				if _, err := e.store.Put(ctx, tx, "a", []New{{Owner: o, File: f}}); err != nil {
+					return err
+				}
+				return Reserve(ctx, tx, "a", 10, DefaultTenantBytes)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		do := func(statement string) {
+			t.Helper()
+			if _, err := e.admin.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run := func(when string, removed int64, waiting int64) {
+			t.Helper()
+			n, err := Clean(ctx, e.db, "public", Cleaning{RowGone: 24 * time.Hour}, Entity{ID: "Photo", Table: "photos"})
+			if left := e.count(t, `SELECT count(*) FROM stego_files.files WHERE row_gone_at IS NOT NULL`); err != nil || n != removed || left != waiting {
+				t.Errorf("%s: %d files went and %d wait, %v; want %d and %d", when, n, left, err, removed, waiting)
+			}
+		}
+		do(`INSERT INTO public.photos VALUES ('a', '` + first + `'), ('a', '` + second + `')`)
+		run("with both rows", 0, 0)
+		do(`DROP POLICY wall ON public.photos`)
+		run("with no policy", 0, 2)
+		do(`UPDATE stego_files.files SET row_gone_at = row_gone_at - interval '23 hours'`)
+		run("after 23 hours", 0, 2)
+		do(`CREATE POLICY wall ON public.photos USING (tenant_id = current_setting('app.tenant', true))`)
+		run("with the policy again", 0, 0)
+		do(`DELETE FROM public.photos WHERE id = '` + first + `'`)
+		run("with one row deleted by hand", 0, 1)
+		do(`UPDATE stego_files.files SET row_gone_at = row_gone_at - interval '24 hours'`)
+		run("after 24 hours", 1, 0)
+		if id := e.scalar(t, `SELECT row_id FROM stego_files.files`); id != second {
+			t.Errorf("the file of %s is left", id)
+		}
+		// A delete that names the row does not wait.
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+			gone, err := DeleteOf(ctx, tx, "a", "Photo", []string{second})
+			if gone.Bytes != 10 {
+				t.Errorf("the delete freed %d bytes", gone.Bytes)
+			}
+			return err
+		}); err != nil || e.count(t, `SELECT count(*) FROM stego_files.files`) != 0 {
+			t.Errorf("a delete of the row left its file: %v", err)
 		}
 	})
 
@@ -536,7 +596,7 @@ func TestStore(t *testing.T) {
 	t.Run("ST-SUP-RP31-LC02-T05 A file in a store that this release does not know is there, and is not a missing file", func(t *testing.T) {
 		e := newEnv(t)
 		f := e.upload(t, "a", "r", bytesOf(10))
-		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET store = 'bucket-1'`); err != nil {
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET store = 'bucket-1', object = 'x'`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.read(t, "a", f.id); !errors.Is(err, ErrOtherStore) {
@@ -544,7 +604,7 @@ func TestStore(t *testing.T) {
 		}
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
 			gone, err := Delete(ctx, tx, "a", []string{f.id})
-			if len(gone.Outside) != 1 || gone.Outside[0].Store != "bucket-1" {
+			if len(gone.Outside) != 1 || gone.Outside[0] != (Object{Store: "bucket-1", Name: "x"}) {
 				t.Errorf("the delete names %+v, want the object in the other store", gone)
 			}
 			return err
@@ -657,7 +717,7 @@ func TestStore(t *testing.T) {
 		}
 		for range 2 {
 			for _, u := range uploads {
-				if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Abandon(ctx, tx) }); err != nil {
+				if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Abandon(ctx, tx, nil) }); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -768,7 +828,7 @@ func TestSpace(t *testing.T) {
 func TestTypesAndNames(t *testing.T) {
 	heads := map[string]string{
 		"image/jpeg": "\xff\xd8\xff\xe0", "image/png": "\x89PNG\r\n\x1a\n", "image/webp": "RIFF\x00\x00\x00\x00WEBP", "image/heic": "\x00\x00\x00\x18ftypheic",
-		"application/pdf": "%PDF-1.7", "audio/flac": "fLaC\x00", "audio/wav": "RIFF\x00\x00\x00\x00WAVE",
+		"video/mp4": "\x00\x00\x00\x20ftypisom", "video/quicktime": "\x00\x00\x00\x14ftypqt  ", "application/pdf": "%PDF-1.7", "audio/flac": "fLaC\x00", "audio/wav": "RIFF\x00\x00\x00\x00WAVE",
 	}
 
 	t.Run("ST-SUP-RC20-OC63-T01 Each type that a declaration may name is known by its first bytes, and a file that its bytes do not fit is refused", func(t *testing.T) {
@@ -827,6 +887,19 @@ func TestTypesAndNames(t *testing.T) {
 			if got := Disposition(name); got != want {
 				t.Errorf("%q gave %q, want %q", name, got, want)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T16 A file that no provider checked has a name with the ending of its type and no other one, and each other file keeps its name", func(t *testing.T) {
+		film := File{mediaType: "video/mp4", scan: ScanTooLarge, scans: true}
+		for name, want := range map[string]string{"holiday.mp4": "holiday.mp4", "Holiday.MP4": "Holiday.MP4", "holiday.mp4.exe": "holiday.mp4", "plan.zip": "plan.mp4",
+			"holiday": "holiday.mp4", "12.05.2026": "12.05.2026.mp4", "": "video.mp4", ".exe": "video.mp4", ".mp4": "video.mp4", "a. ": "a.mp4"} {
+			if got := DownloadName(film, name); got != want {
+				t.Errorf("%q gave %q, want %q", name, got, want)
+			}
+		}
+		if got := DownloadName(File{mediaType: "video/mp4", scan: ScanPassed, scans: true}, "plan.zip"); got != "plan.zip" {
+			t.Errorf("the name of a scanned file became %q", got)
 		}
 	})
 }
@@ -959,6 +1032,10 @@ func TestFileColumn(t *testing.T) {
 		}
 		if err := json.Unmarshal([]byte(`{"state":"ready","bytes":10,"id":"x"}`), &given); err != nil || !given.IsZero() || given.State() != Ready || none.State() != Empty || given.bytes != 10 {
 			t.Errorf("a file from JSON gave %+v, %v", given, err)
+		}
+		var scanned, bare File
+		if err := errors.Join(IntoScanned(&scanned).Scan(value), IntoScanned(&bare).Scan(nil)); err != nil || scanned.Scan() != ScanNone || back.Scan() != "" || bare.View() != (View{State: Empty, Scan: ScanNone}) || !bare.IsZero() {
+			t.Errorf("a file of a field with a scan has the mark %q, %+v, %v", scanned.Scan(), bare, err)
 		}
 		if !f.Accepted([]string{Any}) || f.Accepted([]string{"image/png"}) {
 			t.Error("a file whose bytes show no type is taken by a list, or refused by any")

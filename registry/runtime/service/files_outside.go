@@ -164,7 +164,7 @@ func ReadFileScanners(open func(address string, most int64) (files.Scanner, erro
 	if address == "" {
 		address = DefaultClamAVAddress
 	}
-	scanner, err := open(address, files.MaxOutsideBytes)
+	scanner, err := open(address, files.ScanBytes)
 	if err != nil {
 		return nil, settingError(FileScanClamAVSetting, "does not name a clamd of the pod: "+strings.TrimPrefix(err.Error(), "clamav: "))
 	}

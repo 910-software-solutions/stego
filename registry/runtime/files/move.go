@@ -149,6 +149,14 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 			failed = append(failed, err)
 		}
 	}
+	if m.cfg.To == InDatabase {
+		n, err := m.countLarge(ctx, tenants)
+		if err != nil {
+			failed = append(failed, err)
+		} else if n > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d files of more than %d MiB stay in the object storage, because such a file does not go into the database: keep the bucket", n, LargeBytes>>20))
+		}
+	}
 	for _, p := range m.cfg.Store.outside {
 		if id := p.known(); ready[id] && id != "" {
 			if err := m.clear(ctx, held, p); err != nil {
@@ -210,6 +218,9 @@ var errNoSource = errors.New("files: the bytes of the file are not in its store"
 type moving struct {
 	id, from, object, to, next string
 	bytes                      int64
+	// parts are the objects of a large file, which moves object by object, and moved how many of them have their copy.
+	parts []string
+	moved int
 }
 
 // moveAll moves the files of one tenant that are not where they must be. fault takes the error of a file that did not
@@ -261,12 +272,12 @@ func (m *Mover) moveAll(ctx context.Context, held *lease.Held, t tenant.Tenant, 
 }
 
 // candidatesSQL gives the files of a tenant that are in another store than $2, by their size: those of the database only
-// above $6 bytes.
+// above $6 bytes, and never a large file into the database (ST-SUP-RP31-LC07).
 const candidatesSQL = `SELECT id::text, store, bytes FROM (
 	(SELECT id, store, bytes FROM stego_files.files WHERE tenant_id = $1 AND store = 'database' AND state <> 'staged' AND state <> 'refused' AND $2 <> 'database'
 		AND bytes > $6 AND (bytes, id) > ($3, $4::uuid) ORDER BY bytes, id LIMIT $5)
 	UNION ALL
-	(SELECT id, store, bytes FROM stego_files.files WHERE tenant_id = $1 AND store <> 'database' AND store <> $2 AND state <> 'refused'
+	(SELECT id, store, bytes FROM stego_files.files WHERE tenant_id = $1 AND store <> 'database' AND store <> $2 AND state <> 'refused' AND state <> 'staged' AND ($2 <> 'database' OR parts IS NULL)
 		AND (bytes, id) > ($3, $4::uuid) ORDER BY bytes, id LIMIT $5)) AS f
 ORDER BY bytes, id LIMIT $5`
 
@@ -279,32 +290,17 @@ func (m *Mover) move(ctx context.Context, held *lease.Held, t tenant.Tenant, id 
 	if err != nil || f == nil {
 		return err
 	}
+	if f.parts != nil {
+		return m.moveLarge(ctx, held, t, f)
+	}
 	if f.to != InDatabase {
 		if err := m.keepers[m.at(f.to)].Hold(ctx, held); err != nil {
 			return err
 		}
 	}
-	sum := sha256.New()
-	source, err := m.sealed(ctx, t, f.id, f.from, f.object, f.bytes)
-	if errors.Is(err, ErrNoObject) || errors.Is(err, ErrObject) {
-		err = fmt.Errorf("%w: %w", errNoSource, err)
-	}
-	if err == nil {
-		err = m.put(ctx, t, f, io.TeeReader(source, sum))
-		_ = source.Close()
-	}
-	if err == nil {
-		var back io.ReadCloser
-		if back, err = m.sealed(ctx, t, f.id, f.to, f.next, f.bytes); err == nil {
-			again := sha256.New()
-			var n int64
-			n, err = io.Copy(again, back)
-			_ = back.Close()
-			if err == nil && (n != sealedSize(f.bytes) || string(again.Sum(nil)) != string(sum.Sum(nil))) {
-				err = ErrObject
-			}
-		}
-	}
+	err = copied(sealedSize(f.bytes), func() (io.ReadCloser, error) { return m.sealed(ctx, t, f.id, f.from, f.object, f.bytes) },
+		func(from io.Reader) error { return m.put(ctx, t, f, from) },
+		func() (io.ReadCloser, error) { return m.sealed(ctx, t, f.id, f.to, f.next, f.bytes) })
 	moved := false
 	if err == nil {
 		moved, err = m.settle(ctx, t, f)
@@ -319,15 +315,43 @@ func (m *Mover) move(ctx context.Context, held *lease.Held, t tenant.Tenant, id 
 	return nil
 }
 
+// copied copies the size sealed bytes of source with put, reads them back, and compares the hash of both.
+func copied(size int64, source func() (io.ReadCloser, error), put func(from io.Reader) error, back func() (io.ReadCloser, error)) error {
+	from, err := source()
+	if errors.Is(err, ErrNoObject) || errors.Is(err, ErrObject) {
+		return fmt.Errorf("%w: %w", errNoSource, err)
+	}
+	if err != nil {
+		return err
+	}
+	sum, again := sha256.New(), sha256.New()
+	err = put(io.TeeReader(from, sum))
+	_ = from.Close()
+	if err != nil {
+		return err
+	}
+	to, err := back()
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(again, to)
+	_ = to.Close()
+	if err == nil && (n != size || string(again.Sum(nil)) != string(sum.Sum(nil))) {
+		err = ErrObject
+	}
+	return err
+}
+
 // name writes the name of the new object in the record before the object is there, or gives the name that a run before
 // wrote. It gives nil for a file that went or that is where it must be.
 func (m *Mover) name(ctx context.Context, t tenant.Tenant, id string) (*moving, error) {
 	f := &moving{id: id, to: m.to}
 	var object, nextStore, next sql.NullString
+	var parts, copies []byte
 	found := false
 	err := m.write(ctx, t, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT store, object, next_store, next_object, bytes FROM stego_files.files
-WHERE tenant_id = $1 AND id = $2::uuid AND state IN ('ready', 'checking') AND store <> $3 FOR UPDATE`, t.ID(), id, f.to).Scan(&f.from, &object, &nextStore, &next, &f.bytes)
+		err := tx.QueryRowContext(ctx, `SELECT store, object, next_store, next_object, bytes, pg_catalog.to_jsonb(parts), pg_catalog.to_jsonb(next_parts) FROM stego_files.files
+WHERE tenant_id = $1 AND id = $2::uuid AND state IN ('ready', 'checking') AND store <> $3 FOR UPDATE`, t.ID(), id, f.to).Scan(&f.from, &object, &nextStore, &next, &f.bytes, &parts, &copies)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -335,6 +359,9 @@ WHERE tenant_id = $1 AND id = $2::uuid AND state IN ('ready', 'checking') AND st
 			return err
 		}
 		found, f.object = true, object.String
+		if parts != nil {
+			return m.nameLarge(ctx, tx, t, f, nextStore.String, next, parts, copies)
+		}
 		if nextStore.String == f.to && (next.Valid || f.to == InDatabase) {
 			f.next = next.String
 			return nil
@@ -418,11 +445,124 @@ func (m *Mover) drop(ctx context.Context, t tenant.Tenant, f *moving) error {
 	}
 	named := true
 	if err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND (object = $3 OR next_object = $3))`, t.ID(), f.id, f.next).Scan(&named)
+		return tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND (object = $3 OR next_object = $3 OR $3 = ANY (parts) OR $3 = ANY (next_parts)))`, t.ID(), f.id, f.next).Scan(&named)
 	}); err != nil || named {
 		return err
 	}
 	return m.at(f.to).Remove(ctx, f.next)
+}
+
+// nameLarge is name for a large file: it writes the name of the copy of the next object that has none.
+func (m *Mover) nameLarge(ctx context.Context, tx *sql.Tx, t tenant.Tenant, f *moving, nextStore string, next sql.NullString, parts, copies []byte) error {
+	var there []string
+	if err := json.Unmarshal(parts, &f.parts); err != nil {
+		return err
+	}
+	if copies != nil {
+		if err := json.Unmarshal(copies, &there); err != nil {
+			return err
+		}
+	}
+	if len(f.parts) != groups(f.bytes) || f.to == InDatabase {
+		return fmt.Errorf("files: the record of the large file %s does not name each object of it", f.id)
+	}
+	if nextStore != "" && nextStore != f.to {
+		// Copies in another store, which an earlier setting began.
+		var left []Object
+		for _, name := range there {
+			left = append(left, Object{Store: nextStore, Name: name})
+		}
+		if next.Valid {
+			left = append(left, Object{Store: nextStore, Name: next.String})
+		}
+		if err := m.cfg.Leave(ctx, tx, left); err != nil {
+			return err
+		}
+		there, next = nil, sql.NullString{}
+	}
+	f.moved, f.next = len(there), next.String
+	if f.moved == len(f.parts) || next.Valid {
+		return nil
+	}
+	f.next = newObject()
+	if _, err := tx.ExecContext(ctx, `SELECT stego_files.object_add($1, $2)`, f.next, f.to); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET next_store = $3, next_object = $4, next_parts = CASE WHEN $5 = 0 THEN '{}'::text[] ELSE next_parts END WHERE tenant_id = $1 AND id = $2::uuid`,
+		t.ID(), f.id, f.to, f.next, f.moved)
+	return err
+}
+
+// moveLarge moves a large file to another store outside the database, object by object, each as move does with a whole
+// file. The record names the copies that are there, so a move that stops goes on behind them. Only the last step changes
+// the store of the record, and queues the removal of the old objects.
+func (m *Mover) moveLarge(ctx context.Context, held *lease.Held, t tenant.Tenant, f *moving) error {
+	for f != nil && f.moved < len(f.parts) {
+		if err := m.keepers[m.at(f.to)].Hold(ctx, held); err != nil {
+			return err
+		}
+		_, size := group(f.bytes, f.moved)
+		get := func(where, name string) func() (io.ReadCloser, error) {
+			return func() (io.ReadCloser, error) { return m.at(where).Get(ctx, name, 0, size) }
+		}
+		if err := copied(size, get(f.from, f.parts[f.moved]), func(from io.Reader) error { return m.at(f.to).Put(ctx, f.next, size, from) }, get(f.to, f.next)); err != nil {
+			return errors.Join(err, m.drop(ctx, t, f))
+		}
+		added := false
+		if err := m.write(ctx, t, func(tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET next_parts = pg_catalog.array_append(next_parts, next_object), next_object = NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND state IN ('ready', 'checking') AND store = $3 AND next_store = $4 AND next_object = $5 AND pg_catalog.cardinality(next_parts) = $6`, t.ID(), f.id, f.from, f.to, f.next, f.moved)
+			if err == nil {
+				var n int64
+				n, err = result.RowsAffected()
+				added = n == 1
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		if !added {
+			// The row went meanwhile.
+			return m.drop(ctx, t, f)
+		}
+		var err error
+		if f, err = m.name(ctx, t, f.id); err != nil {
+			return err
+		}
+	}
+	if f == nil {
+		return nil
+	}
+	return m.write(ctx, t, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET store = next_store, parts = next_parts, next_store = NULL, next_parts = NULL
+WHERE tenant_id = $1 AND id = $2::uuid AND state IN ('ready', 'checking') AND store = $3 AND next_store = $4 AND pg_catalog.cardinality(next_parts) = pg_catalog.cardinality(parts)`, t.ID(), f.id, f.from, f.to)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		var old []Object
+		for _, name := range f.parts {
+			old = append(old, Object{Store: f.from, Name: name})
+		}
+		return m.cfg.Leave(ctx, tx, old)
+	})
+}
+
+// countLarge counts the large files, which stay in the store outside also when the other files go back into the database.
+func (m *Mover) countLarge(ctx context.Context, tenants []tenant.Tenant) (n int64, err error) {
+	for _, t := range tenants {
+		if err := m.in(t)(ctx, func(ctx context.Context, tx Tx) error {
+			var some int64
+			err := tx.QueryRowContext(ctx, `SELECT pg_catalog.count(*) FROM stego_files.files WHERE tenant_id = $1 AND store <> 'database' AND parts IS NOT NULL`, t.ID()).Scan(&some)
+			n += some
+			return err
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
 }
 
 // sealed gives the sealed pieces of a file one after the other, as they are in the store where.

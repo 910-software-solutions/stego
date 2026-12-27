@@ -109,7 +109,10 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  defer release()
  size:=max(r.ContentLength,0);limit:=size
  if file.Method==http.MethodGet{limit=file.Bytes}
- files.Extend(w,limit)
+ files.Extend(w,limit){{if .Uploads}}
+ // A file of more than 100 MiB can take hours, so its time counts for each 8 MiB.
+ long:=limit>files.LargeBytes
+ if long&&body!=nil{body=files.Steady(w,body)}{{end}}
  // With Expect the API answers a request that it refuses before a byte of the body, and does not wait for the rest of a
  // small one, so a refused transfer keeps no place. The client sends the body at once.
  if body!=nil{headers.Set("Expect","100-continue")}
@@ -147,7 +150,8 @@ func(b *Backend)transfer(w http.ResponseWriter,r *http.Request,body io.Reader,ro
  w.WriteHeader({{if .Uploads}}answer.StatusCode{{else}}http.StatusOK{{end}})
  // A copy that ends early leaves the answer shorter than its Content-Length, so the server ends the connection and the
  // browser does not take a part for the file.
- _,_=io.CopyN(w,answer.Body,answer.Length)
+ {{if .Uploads}}if long{_,_=io.CopyN(w,files.Steady(w,answer.Body),answer.Length);return}
+ {{end}}_,_=io.CopyN(w,answer.Body,answer.Length)
 }{{if .Uploads}}
 
 // uploadLocation is the only form of the address of an upload that the backend gives to the browser: a path relative to

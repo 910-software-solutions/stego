@@ -87,7 +87,7 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set(UploadCompleteHeader, "?0")
-	u.handle(w, r, true, func() error {
+	u.handle(w, r, func(context.Context, Request) (int64, error) { return size, nil }, func() error {
 		var sized bool
 		if size, sized = uploadNumber(r.Header, UploadLengthHeader); !ok || !sized || r.ContentLength > size {
 			return u.named(errUploadHeaders)
@@ -95,21 +95,17 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 		if size > u.field.MaxBytes {
 			return fileTooLarge(u.field.Name, u.field.MaxBytes)
 		}
-		_, err := u.checkHeaders(r)
-		return err
+		if _, err := u.checkHeaders(r); err != nil {
+			return err
+		}
+		return u.checkScan(r, size)
 	}, func(ctx context.Context, req Request, there files.File) (Result, error) {
 		if !there.IsZero() {
 			return Result{}, fileExists(u.field.Name)
 		}
-		if err := u.rt.filesWait(ctx); err != nil {
+		c, err := u.stage(ctx, r, req, size)
+		if err != nil {
 			return Result{}, err
-		}
-		var c *files.Continued
-		if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
-			c, err = u.rt.files.StageContinued(ctx, tx, req.Tenant.ID(), u.owner(req), r.Header.Get("Content-Type"), size, u.rt.fileSpace())
-			return err
-		}); err != nil {
-			return Result{}, u.stored(ctx, err)
 		}
 		// The address is relative to the one of the request, so it is right behind a gateway that adds a prefix too.
 		header := http.Header{"Location": {path.Base(r.URL.Path) + "/uploads/" + c.ID()}, UploadLimitHeader: {u.limits()}}
@@ -119,6 +115,37 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 		header.Set(UploadOffsetHeader, strconv.FormatInt(c.Received(), 10))
 		return Result{Response: idempotency.Response{Status: http.StatusCreated, Header: header}}, nil
 	})
+}
+
+// stage writes the record of an upload of size bytes that its client can continue.
+func (u *upload[T]) stage(ctx context.Context, r *http.Request, req Request, size int64) (c *files.Continued, err error) {
+	if size > largeBytes {
+		return u.stageLarge(ctx, r, req, size, true)
+	}
+	if err := u.rt.filesWait(ctx); err != nil {
+		return nil, err
+	}
+	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
+		c, err = u.rt.files.StageContinued(ctx, tx, req.Tenant.ID(), u.owner(req), r.Header.Get("Content-Type"), size, u.rt.fileSpace(), u.rt.leaveObjects)
+		return err
+	}); err != nil {
+		return nil, u.stored(ctx, err)
+	}
+	return c, nil
+}
+
+// ofUpload gives the size of the file of the upload id.
+func (u *upload[T]) ofUpload(id string) transferOf {
+	return func(ctx context.Context, req Request) (size int64, err error) {
+		err = u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
+			size, err = files.UploadBytes(ctx, tx, req.Tenant.ID(), u.owner(req), id)
+			return err
+		})
+		if err != nil {
+			return 0, u.stored(ctx, err)
+		}
+		return size, nil
+	}
 }
 
 // completing adds to a good answer that the upload is complete.
@@ -140,18 +167,18 @@ func (u *upload[T]) onUpload(w http.ResponseWriter, r *http.Request, id string) 
 	none := func() error { return nil }
 	switch r.Method {
 	case http.MethodHead:
-		u.handle(w, r, false, none, func(ctx context.Context, req Request, there files.File) (Result, error) {
+		u.handle(w, r, nil, none, func(ctx context.Context, req Request, there files.File) (Result, error) {
 			return u.place(ctx, req, there, id)
 		})
 	case http.MethodDelete:
-		u.handle(w, r, false, none, func(ctx context.Context, req Request, there files.File) (Result, error) {
+		u.handle(w, r, nil, none, func(ctx context.Context, req Request, there files.File) (Result, error) {
 			return u.cancel(ctx, req, there, id)
 		})
 	case http.MethodPatch:
 		var offset int64
 		var complete bool
 		var digest []byte
-		u.handle(w, r, true, func() error {
+		u.handle(w, r, u.ofUpload(id), func() error {
 			var sized, stated, hashed bool
 			offset, sized = uploadNumber(r.Header, UploadOffsetHeader)
 			complete, stated = uploadComplete(r.Header)
@@ -228,7 +255,7 @@ func (u *upload[T]) cancel(ctx context.Context, req Request, there files.File, i
 	if c.Ended() {
 		return Result{}, fileExists(u.field.Name)
 	}
-	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) error { return c.Abandon(ctx, tx) }); err != nil {
+	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) error { return c.Abandon(ctx, tx, u.rt.leaveObjects) }); err != nil {
 		return Result{}, u.stored(ctx, err)
 	}
 	return Result{Response: idempotency.Response{Status: http.StatusNoContent}}, nil
@@ -305,12 +332,23 @@ func (u *upload[T]) elsewhere(w http.ResponseWriter, received int64) error {
 // receive stores the bytes of the request, piece by piece, each in a short transaction of its own. When the client goes
 // away, it stores what came, so the client goes on from there.
 func (u *upload[T]) receive(ctx context.Context, w http.ResponseWriter, r *http.Request, req Request, c *files.Continued) error {
+	if c.Large() {
+		err := u.receiveLarge(ctx, w, r, req, c, true)
+		var refused *FileError
+		if errors.As(err, &refused) && refused.Code == CodeFileType {
+			u.abandon(ctx, req.Tenant, c)
+		}
+		return err
+	}
 	buffer := make([]byte, min(files.PieceBytes, r.ContentLength))
 	for left := r.ContentLength; left > 0; {
 		n, cut := io.ReadFull(r.Body, buffer[:min(int64(len(buffer)), left, c.Room())])
 		left -= int64(n)
 		keep, cancel := ctx, context.CancelFunc(func() {})
 		if cut != nil {
+			if refusedAgain(ctx) != nil {
+				return u.cut()
+			}
 			keep, cancel = context.WithTimeout(context.WithoutCancel(ctx), keepTime)
 		}
 		err := u.rt.inTenant(keep, req.Tenant, func(tx files.Tx) error { return c.Append(keep, tx, u.field.MediaTypes, buffer[:n]) })

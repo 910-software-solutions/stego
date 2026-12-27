@@ -40,8 +40,8 @@ collections:
 
 | Setting | Value |
 |---|---|
-| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 100 MiB with [object storage](object-storage.md). With no value, 10 MiB |
-| `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
+| `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 5 GiB with [object storage](object-storage.md). With no value, 10 MiB |
+| `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `video/mp4`, `video/quicktime`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
 | `counts_as_view` | `false` for a preview, such as a small picture that a list shows: its download is no view of the row (see [Download](#download)). With no value, `true` |
 | `sensitivity` | `pii` with no value, because a file can show a person. `public` says that the file is no personal data. It does not open the file to all: the permission decides each download in both cases |
@@ -219,6 +219,7 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 | `STEGO_FILES_TENANT_BYTES` | The most bytes that the files of one tenant take. It wins over `files: {tenant_bytes: 5GiB}` of the declaration. With neither, 1 GiB |
 | `STEGO_FILES_TRANSFERS` | The most uploads and downloads of a pod at one time: 1 to 256, and 16 with no value |
 | `STEGO_FILES_TRANSFERS_PER_PRINCIPAL` | The most of them for one principal: 4 with no value |
+| `STEGO_FILES_ROW_GONE_WAIT` | How long a file stays whose row is gone while no delete named it: `0s` to `720h`, and `24h` with no value. A delete of a row never waits |
 
 - **Places:** each upload and download takes one place of the pod, and a command
   takes one for each 4 MiB of its request. The service decides the permission
@@ -248,8 +249,12 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 - **Space of a tenant:** the service counts the bytes of each tenant. An upload
   over the limit gets 413 `file.space`. To give one tenant another limit, set
   `limit_bytes` of its row in `stego_files.usage`.
-- **Cleaning:** the controller removes an upload that did not end after 1 hour, and
-  a file whose row is gone. It runs each 10 minutes.
+- **Cleaning:** the controller removes an upload that did not end after 1 hour. It
+  runs each 10 minutes. It also removes a file whose row is gone while no delete
+  named the file, but only 24 hours after it first saw this. So a policy that was
+  dropped or rows that were deleted by hand cost no file when you put them back in
+  this time. The log then has `files.row.gone` with the number of files. Set
+  another time with `STEGO_FILES_ROW_GONE_WAIT`.
 - **Keys:** each file has a key of its own, sealed with the first key of the key
   ring. A rotation of the ring seals the keys of the files again, and does not
   write the bytes again.
@@ -270,7 +275,7 @@ Two things go later than the row:
 - **A delete by a pod of the release before the file field:** that pod deletes the
   row and does not know the file. This can occur during the rollout that adds the
   first file field of an entity. The cleaning of the new release removes the file
-  within about 10 minutes. After a rollback no cleaning runs, so the file stays
+  after `STEGO_FILES_ROW_GONE_WAIT`, 24 hours with no value. After a rollback no cleaning runs, so the file stays
   until the release with the field runs again.
 
 ## Change a file field

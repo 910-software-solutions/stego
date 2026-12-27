@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/files"
+	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -38,6 +40,8 @@ const UploadReruns = 5
 var (
 	errFileBusy = &FileError{Status: http.StatusServiceUnavailable, Code: CodeFileBusy,
 		Reason: "too many files are on their way now; try again after Retry-After"}
+	errFileStore = &FileError{Status: http.StatusServiceUnavailable, Code: CodeFileStore,
+		Reason: "the object storage does not take the file now; try again after Retry-After"}
 	errFileLength = &FileError{Status: http.StatusLengthRequired, Code: CodeFileLength,
 		Reason: "the request states no Content-Length"}
 	errFileCut = &FileError{Status: http.StatusBadRequest, Code: CodeFileCut,
@@ -141,12 +145,15 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var digest []byte
-	u.handle(w, r, true, func() (err error) {
+	u.handle(w, r, u.ofRequest(r), func() (err error) {
 		digest, err = u.checkHeaders(r)
 		return err
 	}, func(ctx context.Context, req Request, there files.File) (Result, error) {
 		if !there.IsZero() {
-			return u.compare(r, there, digest)
+			return u.compare(w, r, there, digest)
+		}
+		if r.ContentLength > largeBytes {
+			return u.straight(ctx, w, r, req, digest)
 		}
 		if err := u.rt.filesWait(ctx); err != nil {
 			return Result{}, err
@@ -158,12 +165,26 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// largeBytes is files.LargeBytes, and decideEvery files.DecideEvery; a test sets other ones.
+var (
+	largeBytes  int64 = files.LargeBytes
+	decideEvery       = files.DecideEvery
+)
+
+// transferOf gives the size of the file of a request that brings bytes of it, once the permission is decided.
+type transferOf func(ctx context.Context, req Request) (size int64, err error)
+
+func (u *upload[T]) ofRequest(r *http.Request) transferOf {
+	return func(context.Context, Request) (int64, error) { return r.ContentLength, nil }
+}
+
 // handle is the frame of each request for a file: it proves the identity, checks the headers, waits for the caller's
 // own pending writes, and decides the permission on the row in a transaction of its own. Only then it takes a place and
 // the time of a transfer, for a request that brings bytes, so a caller with no permission takes no place from the
 // others. It runs receive with the file that the row has already, and writes the answer and the audit row of a refused
-// request.
-func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool, check func() error, receive func(context.Context, Request, files.File) (Result, error)) {
+// request. transfer is nil for a request that brings no bytes. A request that lasts for long decides the permission again
+// (files.Watch).
+func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer transferOf, check func() error, receive func(context.Context, Request, files.File) (Result, error)) {
 	rt := u.rt
 	b, err := BindIdentity(r.Context(), u.spec.SubjectType)
 	if err != nil {
@@ -190,20 +211,7 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool
 	there, err := u.decide(r.Context(), r, req)
 	var result Result
 	if err == nil {
-		ctx := r.Context()
-		if transfer {
-			release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
-			if release == nil {
-				refuseUnread(w)
-				rt.writeOutcome(w, errFileBusy.outcome())
-				return
-			}
-			defer release()
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, files.Extend(w, r.ContentLength))
-			defer cancel()
-		}
-		result, err = receive(ctx, req, there)
+		result, err = u.transfer(w, r, req, transfer, func(ctx context.Context) (Result, error) { return receive(ctx, req, there) })
 	} else {
 		refuseUnread(w)
 	}
@@ -225,6 +233,49 @@ func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool
 	}
 	w.WriteHeader(result.Response.Status)
 	_, _ = w.Write(result.Response.Body)
+}
+
+// transfer runs receive with the place and the time of a transfer, for a request that brings bytes of a file. A large file
+// has places of its own. Its time counts for each object and not for the whole file, so a client that stands still keeps
+// no place for hours.
+func (u *upload[T]) transfer(w http.ResponseWriter, r *http.Request, req Request, size transferOf, receive func(ctx context.Context) (Result, error)) (Result, error) {
+	ctx := r.Context()
+	if size == nil {
+		return receive(ctx)
+	}
+	bytes, err := size(ctx, req)
+	if err != nil {
+		refuseUnread(w)
+		return Result{}, err
+	}
+	tenant, principal := req.Tenant.ID(), req.Principal.Subject().String()
+	var release func()
+	if bytes > largeBytes {
+		release = u.rt.transfers.TakeLarge(ctx, tenant, principal)
+	} else {
+		release = u.rt.transfers.Take(ctx, tenant, principal, min(r.ContentLength, files.SmallBytes))
+	}
+	if release == nil {
+		refuseUnread(w)
+		return Result{}, errFileBusy
+	}
+	defer release()
+	if bytes <= largeBytes {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, r.ContentLength))
+		defer cancel()
+	}
+	watched, stop := files.Watch(ctx, w, decideEvery, func(ctx context.Context) error {
+		_, err := u.decide(ctx, r, req)
+		return err
+	})
+	defer stop()
+	result, err := receive(watched)
+	if cause := refusedAgain(watched); err != nil && cause != nil {
+		// The permission went, or was not decided, in the middle of the transfer.
+		return Result{}, cause
+	}
+	return result, err
 }
 
 // refuseUnread makes the answer to a request whose body is not read end the connection. The server otherwise waits for
@@ -249,7 +300,21 @@ func (u *upload[T]) checkHeaders(r *http.Request) ([]byte, error) {
 	if !ok {
 		return nil, u.named(errFileDigest)
 	}
-	return digest, nil
+	return digest, u.checkScan(r, r.ContentLength)
+}
+
+// checkScan refuses a file of size bytes that is larger than the scanner of the field takes and no video that the field
+// permits (ST-SUP-RC20-OC63).
+func (u *upload[T]) checkScan(r *http.Request, size int64) error {
+	if u.field.Scan && size > scanBytes && !(u.field.LargeVideo && files.Stated(files.Videos(), r.Header.Get("Content-Type"))) {
+		return fileNotScannable(u.field.Name, u.videos())
+	}
+	return nil
+}
+
+// videos are the types of the field whose files may be larger than its scanner takes.
+func (u *upload[T]) videos() []string {
+	return slices.DeleteFunc(files.Videos(), func(name string) bool { return !u.field.LargeVideo || !files.Stated(u.field.MediaTypes, name) })
 }
 
 // named gives the refusal e with the name of the field.
@@ -381,6 +446,105 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 	return result, err
 }
 
+// straight receives a large file in one request: its bytes go to the store outside while they come (ST-SUP-RP31-LC07).
+func (u *upload[T]) straight(ctx context.Context, w http.ResponseWriter, r *http.Request, req Request, digest []byte) (Result, error) {
+	c, err := u.stageLarge(ctx, r, req, r.ContentLength, false)
+	if err != nil {
+		return Result{}, err
+	}
+	shown := false
+	defer func() {
+		if !shown {
+			u.abandon(ctx, req.Tenant, c)
+		}
+	}()
+	if err := u.receiveLarge(ctx, w, r, req, c, false); err != nil {
+		return Result{}, err
+	}
+	f, err := c.Done(u.field.MediaTypes)
+	if err != nil {
+		return Result{}, u.stored(ctx, err)
+	}
+	if err := u.fits(f, digest); err != nil {
+		return Result{}, err
+	}
+	result, err := u.show(ctx, r, req, f)
+	shown = err == nil && result.Response.Status == http.StatusCreated
+	return result, err
+}
+
+// stageLarge writes the record of a large file, which names the store that takes it.
+func (u *upload[T]) stageLarge(ctx context.Context, r *http.Request, req Request, size int64, resumable bool) (c *files.Continued, err error) {
+	home, err := u.rt.files.Home(ctx)
+	if err == nil {
+		err = u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
+			c, err = u.rt.files.StageLarge(ctx, tx, req.Tenant.ID(), u.owner(req), r.Header.Get("Content-Type"), size, u.rt.fileSpace(), home, resumable, u.rt.leaveObjects)
+			return err
+		})
+	}
+	if err != nil {
+		return nil, u.stored(ctx, err)
+	}
+	return c, nil
+}
+
+// receiveLarge stores the bytes of the request, object by object, and gives each one the time of a transfer of its size.
+// keep tells that the client can go on later: then the bytes that fill no object stay, also when the client goes away.
+func (u *upload[T]) receiveLarge(ctx context.Context, w http.ResponseWriter, r *http.Request, req Request, c *files.Continued, keep bool) error {
+	in := func(ctx context.Context, do func(ctx context.Context, tx files.Tx) error) error {
+		return u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) error { return do(ctx, tx) })
+	}
+	rules := files.Rules{Declared: u.field.MediaTypes, Form: u.field.Scan && c.Bytes() > scanBytes, Leave: u.rt.leaveObjects}
+	for left := r.ContentLength; left > 0; {
+		place, err := c.Next(ctx, in)
+		if err != nil {
+			return u.stored(ctx, err)
+		}
+		files.Extend(w, files.GroupBytes)
+		n, cut := io.ReadFull(r.Body, place[:min(int64(len(place)), left)])
+		left -= int64(n)
+		base := ctx
+		if cut != nil {
+			if !keep || refusedAgain(ctx) != nil {
+				return u.cut()
+			}
+			// What came before the client went away stays, and can still fill the object.
+			base = context.WithoutCancel(ctx)
+		}
+		step, cancel := context.WithTimeout(base, files.TransferTime(files.GroupBytes))
+		if err = c.Store(step, in, n, rules); err == nil && keep && (cut != nil || left == 0) {
+			err = in(step, c.Keep)
+		}
+		var offset *files.OffsetError
+		switch {
+		case errors.As(err, &offset) && keep:
+			err = u.elsewhere(w, offset.Received)
+		case err != nil:
+			err = u.stored(step, err)
+		case cut != nil:
+			err = u.cut()
+		}
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
+	files.Extend(w, files.SmallBytes)
+	return nil
+}
+
+// refusedAgain gives the error of a decision of files.Watch that ended the context, or nil.
+func refusedAgain(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded || errors.Is(cause, context.Canceled) {
+		return nil
+	}
+	return cause
+}
+
+// scanBytes is files.ScanBytes; a test sets another one.
+var scanBytes int64 = files.ScanBytes
+
 // owner is the place of the file of the request.
 func (u *upload[T]) owner(req Request) files.Owner {
 	return files.Owner{EntityID: u.field.EntityID, Row: req.Resource, FieldID: u.field.ID, Version: 1}
@@ -388,12 +552,15 @@ func (u *upload[T]) owner(req Request) files.Owner {
 
 // compare reads the bytes for a row that has its file already: the same ones are no change, so a client that lost the
 // answer sends the file again with no key.
-func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (Result, error) {
+func (u *upload[T]) compare(w http.ResponseWriter, r *http.Request, there files.File, digest []byte) (Result, error) {
 	if there.Bytes() != r.ContentLength {
 		return Result{}, fileExists(u.field.Name)
 	}
 	sum, buffer := sha256.New(), make([]byte, files.PieceBytes)
 	for left := r.ContentLength; left > 0; {
+		if r.ContentLength > largeBytes && (r.ContentLength-left)%files.GroupBytes == 0 {
+			files.Extend(w, files.GroupBytes)
+		}
 		piece, err := files.ReadPiece(r.Body, buffer, left)
 		if err != nil {
 			return Result{}, u.cut()
@@ -461,9 +628,17 @@ func (u *upload[T]) stored(ctx context.Context, err error) error {
 	if refused := spaceRefusal(err); refused != nil {
 		return refused
 	}
+	var held *files.NotHeldError
 	switch {
+	case errors.Is(err, files.ErrType), errors.Is(err, files.ErrForm):
+		return fileType(u.field.Name)
+	case errors.Is(err, files.ErrNotFound):
+		return ErrDenied
 	case errors.Is(err, files.ErrGone), errors.Is(err, files.ErrIncomplete), ctx.Err() != nil:
 		return u.cut()
+	case errors.As(err, &held), errors.Is(err, files.ErrUnreachable), errors.Is(err, files.ErrOtherStore):
+		slog.WarnContext(ctx, "the store outside the database did not take a large file", "entity", u.spec.Entity.spec.Name, "error", err.Error())
+		return u.named(errFileStore)
 	case isConflict(ctx, err):
 		return &conflictError{text: "a piece of a file was not stored"}
 	case statementUnavailable(ctx, err):
@@ -476,14 +651,23 @@ func (u *upload[T]) stored(ctx context.Context, err error) error {
 
 // abandon removes an upload that did not become a file. When it fails, the cleaning removes the upload later.
 func (u *upload[T]) abandon(ctx context.Context, t tenant.Tenant, staged interface {
-	Abandon(ctx context.Context, tx files.Tx) error
+	Abandon(ctx context.Context, tx files.Tx, leave files.LeaveTx) error
 }) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTime)
 	defer cancel()
-	if err := u.rt.inTenant(ctx, t, func(tx files.Tx) error { return staged.Abandon(ctx, tx) }); err != nil {
+	if err := u.rt.inTenant(ctx, t, func(tx files.Tx) error { return staged.Abandon(ctx, tx, u.rt.leaveObjects) }); err != nil {
 		slog.WarnContext(ctx, "an upload that ended early was not removed; the cleaning removes it", "entity", u.spec.Entity.spec.Name,
 			"sqlstate_class", sqlStateClass(err))
 	}
+}
+
+// leaveObjects queues the removal of objects of the store outside in the transaction tx of inTenant.
+func (rt *Runtime) leaveObjects(ctx context.Context, tx files.Tx, objects []files.Object) error {
+	open, ok := tx.(*sql.Tx)
+	if !ok {
+		return errors.New("command: the removal of an object needs the transaction of the database")
+	}
+	return filesoutbox.Leave(ctx, rt.cfg.Outbox, open, objects)
 }
 
 // inTenant runs do in a short transaction of its own in the tenant t.

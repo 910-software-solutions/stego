@@ -84,6 +84,11 @@ func newScans(t *testing.T) *scans {
 	t.Helper()
 	s := &scans{outsides: newOutsides(t), scanner: &scanner{most: files.MaxOutsideBytes}, now: time.Now()}
 	s.pictures.spec.Files[1].Scan = true
+	s.pictures.spec.Scan = func(row Scanner) (v picture, m Meta, err error) {
+		err = row.Scan(&v.ID, &v.OrderID, files.Into(&v.Content), files.IntoScanned(&v.Extra), &m.Version, &m.Token)
+		m.ID = v.ID
+		return v, m, err
+	}
 	s.exec(files.ScanMigration(), files.ScanMigration())
 	var err error
 	if s.checks, err = NewFileChecks(s.rt, FileChecksConfig{Schema: "public", Scanners: []files.Scanner{s.scanner},
@@ -296,6 +301,41 @@ func TestFileScan(t *testing.T) {
 		}
 		if a := s.put("p3", "extra", "image/png", bad, nil); a.status != http.StatusOK || a.body["state"] != files.Refused {
 			t.Errorf("the refused bytes again gave %d %v", a.status, a.body)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC06-T14 The answer, the row, the audit record and the change event of a file say whether its scan passed, and a file from before the scan says none", func(t *testing.T) {
+		s := newScans(t)
+		for id, data := range map[string][]byte{"p1": clean, "p2": bad, "p3": pictureOf(60, "old")} {
+			if a := s.put(id, "extra", "image/png", data, nil); a.status != http.StatusCreated || a.body["scan"] != files.ScanNone {
+				t.Errorf("the upload of %s gave %d %v", id, a.status, a.body)
+			}
+		}
+		if a := s.put("p5", "content", "image/png", pictureOf(60, ""), nil); a.status != http.StatusCreated || a.body["scan"] != nil {
+			t.Errorf("a file of a field with no scan gave %d %v", a.status, a.body)
+		}
+		if why := s.check(); why != "" {
+			t.Fatal(why)
+		}
+		s.exec(`UPDATE pictures SET extra = extra - 'scan' WHERE id = 'p3'`)
+		for id, c := range map[string]struct {
+			data []byte
+			want string
+		}{"p1": {clean, files.ScanPassed}, "p2": {bad, files.ScanNone}, "p3": {pictureOf(60, "old"), files.ScanNone}} {
+			if a := s.put(id, "extra", "image/png", c.data, nil); a.status != http.StatusOK || a.body["scan"] != c.want {
+				t.Errorf("the file of %s is %v, want the mark %s", id, a.body, c.want)
+			}
+		}
+		for id, want := range map[string]string{"p1": files.ScanPassed, "p2": files.ScanNone} {
+			if n := s.count(`SELECT count(*) FROM audit_event WHERE action = 'file-checks' AND resource_id = $1 AND before->'extra'->>'scan' = 'none' AND after->'extra'->>'scan' = $2`, id, want); n != 1 {
+				t.Errorf("%d audit records of %s say %s", n, id, want)
+			}
+			if n := s.count(`SELECT count(*) FROM stego_outbox.messages WHERE kind = 'picture-updated' AND convert_from(payload, 'UTF8')::jsonb->>'id' = $1 AND convert_from(payload, 'UTF8')::jsonb->'scan' = jsonb_build_object('extra', $2::text)`, id, want); n != 1 {
+				t.Errorf("%d change events of %s say %s", n, id, want)
+			}
+		}
+		if text, err := changeEventPayload("Picture", ActionUpdated, "p1", s.pictures.eventData(picture{ID: "p1"})); err != nil || string(text) != `{"entity":"Picture","action":"updated","id":"p1"}` {
+			t.Errorf("the event of a row with no file is %s, %v", text, err)
 		}
 	})
 

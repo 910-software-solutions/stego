@@ -15,7 +15,7 @@ import (
 )
 
 // newFilesOutsideProject gives the example service with file fields that keeps them in object storage and scans the
-// sounds. It has a name of its own, because the database roles of a service carry its name and belong to the server,
+// sounds, which may be large, and a video too. It has a name of its own, because the database roles of a service carry its name and belong to the server,
 // which the check of the example service without object storage uses at the same time.
 func newFilesOutsideProject(t *testing.T) *wiringProject {
 	t.Helper()
@@ -24,7 +24,8 @@ func newFilesOutsideProject(t *testing.T) *wiringProject {
 	for old, new := range map[string]string{
 		"name: files-example\n":       "name: files-outside\n",
 		"files: {tenant_bytes: 2GiB}": "files: {tenant_bytes: 2GiB, object_storage: true}",
-		"        max_bytes: 25MiB\n":  "        max_bytes: 100MiB\n        scan: {provider: clamav, keep_refused: 72h}\n",
+		"        max_bytes: 25MiB\n":  "        max_bytes: 5GiB\n        scan: {provider: clamav, keep_refused: 72h, too_large: accept_video_not_scanned}\n",
+		"[audio/flac, audio/wav]":     "[audio/flac, audio/wav, video/mp4]",
 		"      album_id: {relation: album, permission: edit}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n": "      album_id: {relation: album, permission: edit, at_most: 5}\n    fields:\n      - { name: album_id, type: ref, to: Album }\n      - { name: name, type: string, max_length: 200, format: file_name }\n",
 	} {
 		if strings.Count(text, old) != 1 {
@@ -40,7 +41,8 @@ func newFilesOutsideProject(t *testing.T) *wiringProject {
 var filesOutsideChecks = []string{
 	"ST-SUP-RP31-LC06-T10 In a generated service nobody reads a file before its scan is clean, and nobody reads a refused one",
 	"ST-SUP-RP31-LC04-T19 In a generated service a file goes to the bucket, a download reads it and a part of it there, and it goes with its row",
-	"ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, up to 100 MiB, and only for a person who may upload",
+	"ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, and only for a person who may upload",
+	"ST-SUP-RP31-LC07-T07 In a generated service a file of more than 100 MiB goes straight to the bucket, is scanned and read there, and goes with its row",
 	"ST-SUP-RP31-LC04-T20 In a generated service the operator brings the files back to the database",
 	"ST-SUP-RC32-OC33-T01 In a generated service 20 creates at one time give an album its 5 clips and no more, and each other one is a 409 that names the field",
 	"ST-SUP-RP14-LC01-T05 A generated service with object storage does not start with a missing or a wrong setting of it, and names the setting",
@@ -171,7 +173,7 @@ func TestNoFilesOutside(t *testing.T) {
 	t.Run("ST-SUP-RP31-LC04-T21 A service with files that declares no object storage and no scan gets no setting, need, route, job or client of them", func(t *testing.T) {
 		// The words of the generated code, the API document and the deployment that only the two switches bring.
 		words := []string{"files/objectstore", "files/clamav", "STEGO_FILES_STORE_", "STEGO_FILES_FORMER_", "STEGO_FILES_HOME", "STEGO_FILES_CLAMAV_ADDRESS", "files-store",
-			"ObjectStorage", "ReadFileStoreSettings", "ReadFileScanners", "CheckedField", "Scan: true", "ServeResumableUpload", "Ranges:",
+			"ObjectStorage", "ReadFileStoreSettings", "ReadFileScanners", "CheckedField", "Scan: true", "ReadLargeFileSettings", "LargeVideo", "file.not_scannable", "ServeResumableUpload", "Ranges:",
 			"uploads/{upload}", "Upload-Complete", "partial-upload", "Content-Range", "file.waiting", "uploadID"}
 		if found := filesHeld(t, newFilesProject(t), words); len(found) != 0 {
 			t.Errorf("a service with neither holds %v", found)

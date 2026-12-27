@@ -108,7 +108,7 @@ var fileInputs = map[string]bool{"file": true, "mediaType": true, "files": true}
 var fileCodes = []string{"file.busy", "file.digest", "file.exists", "file.incomplete", "file.length_required", "file.parts", "file.space", "file.too_large", "file.type"}
 
 // resumeCodes are those of an upload that can continue.
-var resumeCodes = []string{"file.offset", "file.upload", "file.waiting"}
+var resumeCodes = []string{"file.not_scannable", "file.offset", "file.unavailable", "file.upload", "file.waiting"}
 
 // resumeText is a part of runtime.js that only a client with an upload that can continue holds.
 var resumeText = regexp.MustCompile(`(?s)\s*/\* resume \*/(.*?)/\* end \*/`)

@@ -15,7 +15,7 @@ func TestContinuedUpload(t *testing.T) {
 		t.Helper()
 		var c *Continued
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) (err error) {
-			c, err = e.store.StageContinued(ctx, tx, "a", owner(row), "image/png; q=1", int64(size), DefaultTenantBytes)
+			c, err = e.store.StageContinued(ctx, tx, "a", owner(row), "image/png; q=1", int64(size), DefaultTenantBytes, nil)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -179,7 +179,7 @@ func TestContinuedUpload(t *testing.T) {
 		if _, err := again(t, e, "r", second.ID()); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := Clean(context.Background(), e.db, "public", nil); err != nil || n != 1 {
+		if n, err := Clean(context.Background(), e.db, "public", Cleaning{}); err != nil || n != 1 {
 			t.Errorf("the cleaning removed %d, %v", n, err)
 		}
 		if used := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`); used != 0 {

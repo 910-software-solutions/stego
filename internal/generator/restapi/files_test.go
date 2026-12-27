@@ -105,6 +105,55 @@ func TestFileDocument(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RP31-LC06-T15 Each answer with a file of a field with a scan holds the mark of the scan as a required member, and one of a field with no scan has no such member", func(t *testing.T) {
+		scanned := photo
+		scanned.Name, scanned.Scan = "scanned", &types.FileScan{Provider: types.ScanClamAV}
+		_, document := fileDocument(t, photo, scanned)
+		row := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		upload := func(name string) *openapi3.Schema {
+			return document.Paths.Value("/api/todo/v1/todos/{id}/" + name).Put.Responses.Status(201).Value.Content["application/json"].Schema.Value
+		}
+		for where, s := range map[string]*openapi3.Schema{"the row": row.Properties["scanned"].Value, "the upload": upload("scanned")} {
+			if !slices.Contains(s.Required, "scan") || s.Properties["scan"] == nil || !slices.Equal(s.Properties["scan"].Value.Enum, []any{"none", "passed", "too_large"}) {
+				t.Errorf("%s has the members %v and requires %v", where, s.Properties, s.Required)
+			}
+		}
+		for where, s := range map[string]*openapi3.Schema{"the row": row.Properties["photo"].Value, "the upload": upload("photo")} {
+			if s.Properties["scan"] != nil {
+				t.Errorf("%s of a field with no scan has a mark", where)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC20-OC63-T21 The API document gives the most bytes that the scanner checks and the types that may be larger, and the refusals of the object storage for a field with large files only", func(t *testing.T) {
+		large, small := photo, photo
+		large.Name, large.Outside, large.MaxBytes, large.Scan = "large", true, &types.ByteSize{Text: "5GiB", Bytes: 5 << 30, Whole: true}, &types.FileScan{Provider: types.ScanClamAV, TooLarge: types.TooLargeVideo}
+		large.MediaTypes = types.MediaTypes{"image/png", "video/mp4", "video/quicktime"}
+		small.Name, small.Outside = "small", true
+		_, document := fileDocument(t, large, small)
+		text := func(field, address string, status int) string {
+			operation := document.Paths.Value("/api/todo/v1/todos/{id}/" + field + address)
+			if address != "" {
+				return *operation.Patch.Responses.Status(status).Value.Description
+			}
+			return *operation.Put.Responses.Status(status).Value.Description
+		}
+		for _, word := range []string{"file.not_scannable", "2097152000 bytes", "video/mp4 or video/quicktime", "5368709120 bytes"} {
+			if !strings.Contains(text("large", "", 413), word) {
+				t.Errorf("the refusal of a large file does not say %s: %s", word, text("large", "", 413))
+			}
+		}
+		if most := *document.Paths.Value("/api/todo/v1/todos/{id}/large").Put.RequestBody.Value.Content["video/mp4"].Schema.Value.MaxLength; most != 5<<30 {
+			t.Errorf("an upload states %d bytes", most)
+		}
+		for _, address := range []string{"", uploadAddress} {
+			if !strings.Contains(text("large", address, 503), "file.unavailable") || strings.Contains(text("small", address, 503), "file.unavailable") {
+				t.Errorf("the answers 503 at %q are %q and %q", address, text("large", address, 503), text("small", address, 503))
+			}
+		}
+		if strings.Contains(text("small", "", 413), "file.not_scannable") {
+			t.Error("a field with no scan states a limit of a scanner")
+		}
+	})
 	t.Run("ST-SUP-RC20-OC63-T17 The handler decides an upload on the permission upload and a download on the permission read, and a personal file or a personal name makes the download personal", func(t *testing.T) {
 		public := photo
 		public.Sensitivity = "public"

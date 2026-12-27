@@ -80,9 +80,9 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 			switch size := field.MaxBytes; {
 			case size == nil:
 			case field.Outside && (!size.Whole || size.Bytes < 1 || size.Bytes > types.MaxOutsideFileBytes):
-				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 100MiB, the most of the file store in object storage")
+				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 5GiB, the most of the file store in object storage")
 			case !field.Outside && (!size.Whole || size.Bytes < 1 || size.Bytes > types.MaxFileBytes):
-				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 25MiB, the most of the file store in the database; with files.object_storage it is up to 100MiB")
+				fault(".max_bytes", size.Text, "has a max_bytes that is not from 1 byte to 25MiB, the most of the file store in the database; with files.object_storage it is up to 5GiB")
 			}
 			if scan := field.Scan; scan != nil {
 				if !slices.Contains(types.ScanProviders, scan.Provider) {
@@ -91,6 +91,23 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 				if keep, err := scan.Keep(); err != nil || keep < 0 || keep == 0 && scan.KeepRefused != "" || keep > types.MaxKeepRefused {
 					fault(".scan.keep_refused", scan.KeepRefused, "keeps the bytes of a refused file for a time that is not a duration above zero of at most 720h, such as 72h")
 				}
+				switch large := field.FileBytes() > types.ScanFileBytes; scan.TooLarge {
+				case "", types.TooLargeRefuse:
+					if large {
+						fault(".max_bytes", field.MaxBytes.Text, "takes files of more than 2000MiB, the most that %s checks as a whole: set max_bytes to at most 2000MiB, or, for videos only, state scan.too_large: %s, and each such video says that nobody scanned it", scan.Provider, types.TooLargeVideo)
+					}
+				case types.TooLargeVideo:
+					if len(field.LargeTypes()) == 0 {
+						fault(".scan.too_large", scan.TooLarge, "accepts videos that are not scanned, and none of its media_types is a video: video/mp4 or video/quicktime")
+					}
+					if !large {
+						fault(".scan.too_large", scan.TooLarge, "accepts videos that are not scanned, and its max_bytes is not above 2000MiB, so each file is scanned: raise max_bytes, or take too_large away")
+					}
+				default:
+					add(path+".scan.too_large", scan.TooLarge, []string{types.TooLargeRefuse, types.TooLargeVideo}, "%s has a scan.too_large that is not known", where)
+				}
+			} else if field.FileBytes() > types.ScanFileBytes && (field.MediaTypes.Any() || len(field.LargeTypes()) != len(field.MediaTypes)) {
+				fault(".max_bytes", field.MaxBytes.Text, "takes files of more than 2000MiB of a type that is no video and has no scan: set max_bytes to at most 2000MiB, or take only video/mp4 and video/quicktime")
 			}
 			switch {
 			case len(field.MediaTypes) == 0:

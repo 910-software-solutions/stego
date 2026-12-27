@@ -137,19 +137,29 @@ func (r *Reader) Read(ctx context.Context, in InTx, number int) ([]byte, error) 
 		if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNoObject) {
 			return piece, err
 		}
-		was, object := r.where, r.object
+		was, object, parts := r.where, r.object, r.parts
 		if err := in(ctx, func(ctx context.Context, tx Tx) error { return r.locate(ctx, tx) }); err != nil {
 			return nil, err
 		}
-		if r.where == was && r.object == object {
+		if r.where == was && r.object == object && slices.Equal(r.parts, parts) {
 			return nil, ErrLost
 		}
 	}
 	return nil, ErrLost
 }
 
-// fetch reads the piece number from the object of the file. It goes on in the open answer when the piece is the next
-// one, and asks for the object from the piece on when it is not.
+// objectOf gives the name and the size of the object that holds the piece number, and the place of the piece in it.
+func (r *Reader) objectOf(number int) (name string, size, offset int64) {
+	if len(r.parts) == 0 {
+		return r.object, sealedSize(r.file.bytes), int64(number) * sealedPiece
+	}
+	_, size = group(r.file.bytes, number/groupPieces)
+	return r.parts[number/groupPieces], size, int64(number%groupPieces) * sealedPiece
+}
+
+// fetch reads the piece number from the object of the file that holds it. It goes on in the open answer when the piece is
+// the next one, and asks for the object from the piece on when it is not. An open answer can end before its time, such as
+// when the client of a long download is slow. Then fetch asks one time again, from the piece on.
 func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 	if number < 0 || number >= r.Pieces() {
 		return nil, fmt.Errorf("files: the file has no piece %d", number)
@@ -160,24 +170,31 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if r.body == nil || r.next != number {
-		_ = r.drop()
-		body, err := r.outside.Get(ctx, r.object, int64(number)*sealedPiece, sealedSize(r.file.bytes))
-		if lost(r.outside, err) {
-			return nil, err
+	name, size, offset := r.objectOf(number)
+	stored := make([]byte, min(sealedPiece, size-offset))
+	for {
+		again := r.body != nil && r.next == number && offset > 0
+		if !again {
+			_ = r.drop()
+			body, err := r.outside.Get(ctx, name, offset, size)
+			if lost(r.outside, err) {
+				return nil, err
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+			}
+			r.body, r.next = body, number
 		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		_, err := io.ReadFull(r.body, stored)
+		if err == nil {
+			r.next++
+			return r.open(stored, number)
 		}
-		r.body, r.next = body, number
-	}
-	stored := make([]byte, min(sealedPiece, sealedSize(r.file.bytes)-int64(number)*sealedPiece))
-	if _, err := io.ReadFull(r.body, stored); err != nil {
 		_ = r.drop()
-		return nil, fmt.Errorf("%w: the read of an object stopped: %w", ErrUnreachable, err)
+		if !again || ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: the read of an object stopped: %w", ErrUnreachable, err)
+		}
 	}
-	r.next++
-	return r.open(stored, number)
 }
 
 // tables of a service with a store outside the database.

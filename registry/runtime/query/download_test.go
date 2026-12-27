@@ -723,3 +723,76 @@ func TestHangingStore(t *testing.T) {
 		d.closed(t, "after the client went away")
 	})
 }
+
+func TestLargeDownload(t *testing.T) {
+	large, every := largeBytes, decideEvery
+	largeBytes, decideEvery = files.PieceBytes, 50*time.Millisecond
+	t.Cleanup(func() { largeBytes, decideEvery = large, every })
+	d := newDownloads(t, 4)
+	outside := &bucket{objects: map[string][]byte{}}
+	store, err := d.store.WithOutside(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.rt.files = store
+	data := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 40*files.PieceBytes)...)
+	_, _ = rand.Read(data[8:])
+	d.move(t, outside, d.put(t, "p1", "holiday.mp4.exe", data))
+	d.put(t, "p2", "b", []byte("small"))
+
+	t.Run("ST-SUP-RC20-OC65-T23 A large download takes a place of the large files alone, and a service with none answers 503", func(t *testing.T) {
+		if r, body, err := d.ask(t, http.MethodGet, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(body, []byte(ErrorCodeFileBusy)) {
+			t.Fatalf("a service with no place for a large file gave %v %s, %v", r, body, err)
+		}
+		if err := d.rt.transfers.AddLarge(1, 1); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; d.rt.transfers.Take(fmt.Sprint("other-", i), "a", 0) != nil; i++ {
+		}
+		if r, body, err := d.ask(t, http.MethodGet, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
+			t.Errorf("a large download beside the others gave %v, %d bytes, %v", r, len(body), err)
+		}
+		if r, _, err := d.ask(t, http.MethodGet, "t1", "p2", "open"); err != nil || r.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("a small one with no free place gave %v, %v", r, err)
+		}
+		d.closed(t, "the large download")
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T15 The name of a file that no provider checked ends in the ending of its type", func(t *testing.T) {
+		d.insert(t, `UPDATE app.photos SET content = content || '{"media_type": "video/mp4", "scan": "too_large"}' WHERE id = 'p1'`)
+		if r, _, err := d.ask(t, http.MethodHead, "t1", "p1", "content"); err != nil || r.Header.Get("Content-Disposition") != "attachment; filename=holiday.mp4" || r.Header.Get("Content-Type") != "video/mp4" {
+			t.Errorf("the name of the download is wrong: %v, %v", r, err)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC67-T12 A download that lasts decides its permission again, and its connection ends when it is gone", func(t *testing.T) {
+		conn, err := net.Dial("tcp", d.server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		// The file must not fit in the buffers of the connection.
+		_ = conn.(*net.TCPConn).SetReadBuffer(files.PieceBytes)
+		fmt.Fprintf(conn, "GET /photos/p1/open HTTP/1.1\r\nHost: files\r\nAuthorization: Bearer %s\r\n\r\n", d.tokens["t1"])
+		if _, err := io.ReadFull(conn, make([]byte, 1000)); err != nil {
+			t.Fatal(err)
+		}
+		// The client stands still while its permission holds: the download stays.
+		time.Sleep(4 * decideEvery)
+		if d.store.Readers()+store.Readers() == 0 {
+			t.Fatal("the download ended while its permission holds")
+		}
+		id := "p1"
+		d.denied.Store(&id)
+		time.Sleep(4 * decideEvery)
+		if n, _ := io.Copy(io.Discard, conn); n >= int64(len(data))-1000 {
+			t.Errorf("a client with no permission any more got %d bytes more", n)
+		}
+		d.denied.Store(nil)
+		d.closed(t, "the download that was stopped")
+		if release := d.rt.transfers.TakeLarge(t.Context(), "t1", "a"); release == nil {
+			t.Error("the stopped download keeps its place")
+		}
+	})
+}

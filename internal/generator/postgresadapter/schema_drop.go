@@ -254,7 +254,10 @@ func filesLeftSQL(ctx gen.Context, change types.SchemaChange, last bool) (string
 		loop = gone(where+" AND f.store = 'database' AND (f.next_store IS NULL OR f.next_store = 'database')", "")
 		if files {
 			loop = "IF pg_catalog.to_regclass('stego_files.objects') IS NULL THEN " + loop + "ELSE " +
-				gone(where, ", objects AS (UPDATE stego_files.objects o SET dropped = true FROM gone WHERE (o.store = gone.store AND o.name = gone.object) OR (o.store = gone.next_store AND o.name = gone.next_object))") +
+				gone(where, ", names AS (SELECT gone.object AS name FROM gone UNION ALL SELECT gone.next_object FROM gone UNION ALL "+
+					// A large file has an object for each 8 MiB. Before the first release with such files the record has no list.
+					"SELECT pg_catalog.jsonb_array_elements_text(l.list) FROM gone, LATERAL (VALUES (pg_catalog.to_jsonb(gone) -> 'parts'), (pg_catalog.to_jsonb(gone) -> 'next_parts')) AS l(list) WHERE pg_catalog.jsonb_typeof(l.list) = 'array')"+
+					", objects AS (UPDATE stego_files.objects o SET dropped = true FROM names n WHERE o.name = n.name)") +
 				"END IF; "
 		}
 	}

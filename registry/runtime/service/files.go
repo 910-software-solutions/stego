@@ -27,6 +27,13 @@ const (
 	// principal.
 	FileTransfersSetting     = "STEGO_FILES_TRANSFERS"
 	FileTransfersEachSetting = "STEGO_FILES_TRANSFERS_PER_PRINCIPAL"
+	// FileLargeTransfersSetting and FileLargeTransfersEachSetting are the same for the files of more than 100 MiB, in a
+	// service that takes them.
+	FileLargeTransfersSetting     = "STEGO_FILES_LARGE_TRANSFERS"
+	FileLargeTransfersEachSetting = "STEGO_FILES_LARGE_TRANSFERS_PER_PRINCIPAL"
+	// FileRowGoneSetting is how long a file stays whose row is gone while no delete named it, such as 24h, which holds when
+	// it is not set: from 0s to 720h (ST-SUP-RP31-LC02).
+	FileRowGoneSetting = "STEGO_FILES_ROW_GONE_WAIT"
 )
 
 // FileCleanJobName is the name of the job that removes the uploads that did not end and the files whose row is gone, and FileCleanInterval its
@@ -61,6 +68,8 @@ type FileSettings struct {
 	TenantBytes int64
 	// Transfers holds the places for the transfers of the pod.
 	Transfers *files.Transfers
+	// RowGone is how long a file stays whose row is gone.
+	RowGone time.Duration
 	// Outside are the settings of the object storage, which ReadFileStoreSettings reads for a service that declares it,
 	// and Scanners the providers of ReadFileScanners for a service with a scan.
 	Outside  *FileStoreSettings
@@ -94,7 +103,36 @@ func ReadFileSettings(oneTenant bool) (*FileSettings, error) {
 	if err != nil {
 		return nil, settingError(FileTransfersSetting, "does not fit: "+strings.TrimPrefix(err.Error(), "files: "))
 	}
-	return &FileSettings{TenantBytes: bytes, Transfers: transfers}, nil
+	gone := files.RowGoneFor
+	if text := os.Getenv(FileRowGoneSetting); text != "" {
+		if gone, err = time.ParseDuration(text); err != nil || gone < 0 || gone > files.MaxRowGoneFor {
+			return nil, settingError(FileRowGoneSetting, "is not a time from 0s to 720h, such as 24h")
+		}
+	}
+	return &FileSettings{TenantBytes: bytes, Transfers: transfers, RowGone: gone}, nil
+}
+
+// ReadLargeFileSettings adds the places for the files of more than 100 MiB to s. The generated code of a service with a
+// file field that takes them calls it after ReadFileSettings (ST-SUP-RC20-OC65).
+func ReadLargeFileSettings(s *FileSettings) error {
+	all, err := number(FileLargeTransfersSetting)
+	if err != nil {
+		return err
+	}
+	each, err := number(FileLargeTransfersEachSetting)
+	if err != nil {
+		return err
+	}
+	if all > files.MaxTransfers {
+		return settingError(FileLargeTransfersSetting, fmt.Sprintf("is more than %d", files.MaxTransfers))
+	}
+	if each > files.MaxTransfers {
+		return settingError(FileLargeTransfersEachSetting, fmt.Sprintf("is more than %d", files.MaxTransfers))
+	}
+	if err := s.Transfers.AddLarge(int(all), int(each)); err != nil {
+		return settingError(FileLargeTransfersSetting, "does not fit: "+strings.TrimPrefix(err.Error(), "files: "))
+	}
+	return nil
 }
 
 // number reads an optional setting that is a whole number above zero, and gives zero for one that is not set.
@@ -187,14 +225,14 @@ func (svc *Service) fileCleanJob() (*lease.Job, error) {
 		return nil, errors.New("service: the cleaning of the files needs the schema of the tenant list")
 	}
 	// The objects of a file whose row is gone go with its record, through the outbox (ST-SUP-RP31-LC03).
-	var leave files.Leave
+	cleaning := files.Cleaning{RowGone: svc.fileRowGone}
 	if svc.parts.Files.ObjectStorage {
-		leave = func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
+		cleaning.Leave = func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
 			return filesoutbox.Leave(ctx, svc.queue, tx, objects)
 		}
 	}
 	return &lease.Job{Name: FileCleanJobName, Interval: FileCleanInterval, Run: func(ctx context.Context, _ *lease.Held) error {
-		_, err := files.Clean(ctx, svc.pool, schema, leave, svc.parts.Files.Entities...)
+		_, err := files.Clean(ctx, svc.pool, schema, cleaning, svc.parts.Files.Entities...)
 		return err
 	}}, nil
 }

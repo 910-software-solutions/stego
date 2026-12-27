@@ -97,6 +97,8 @@ type content struct {
 	// continued is the upload in more than one request that the file comes from, and last its last piece.
 	continued *Continued
 	last      []byte
+	// formed tells of a large file that is a video in its form, and that no provider checks.
+	formed bool
 }
 
 // ErrLarge is the error of a file in memory of more than SmallBytes.
@@ -358,18 +360,8 @@ func (u *Upload) Done() (File, error) {
 
 // Abandon removes the upload that no row took, with its pieces, and gives its space back. A file that a row took in the
 // meantime stays: the caller calls it also after a commit whose outcome it does not know.
-func (u *Upload) Abandon(ctx context.Context, tx Tx) error {
-	var bytes int64
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = 'staged' RETURNING id, bytes),
-pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id IN (SELECT id FROM gone))
-SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return Release(ctx, tx, u.tenant, bytes)
+func (u *Upload) Abandon(ctx context.Context, tx Tx, leave LeaveTx) error {
+	return abandon(ctx, tx, leave, `id = $2::uuid AND state = 'staged'`, u.tenant, u.id)
 }
 
 // finish gives the staged file the state of its File, ready or checking, in the transaction that sets it on its row. It fails with ErrGone when the
@@ -383,7 +375,8 @@ func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, touched_at = pg_catalog.clock_timestamp()
 WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_id = $5 AND f.row_id = $6 AND f.field_id = $7 AND f.version = $8
-	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state)
+	AND CASE WHEN f.parts IS NULL THEN $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)
+		ELSE $10 = pg_catalog.cardinality(f.parts) AND f.next_object IS NULL END`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state, groups(f.bytes))
 	if err != nil {
 		return err
 	}
@@ -404,6 +397,8 @@ type Reader struct {
 	// piece was read from it.
 	where, object string
 	outside       Outside
+	// parts are the names of the objects of a large file, in the place of object.
+	parts []string
 	// body is the open answer of the store outside, and next the piece that it gives next.
 	body io.ReadCloser
 	next int
@@ -431,16 +426,23 @@ func (r *Reader) locate(ctx context.Context, tx Tx) error {
 	var stored []byte
 	var where string
 	var object sql.NullString
+	var parts []byte
 	var size int
-	err := tx.QueryRowContext(ctx, `SELECT store, object, bytes, media_type, sha256, file_key, piece_bytes, entity_id, row_id, field_id, version FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = $3`, r.key.tenant, r.key.id, r.file.state).
-		Scan(&where, &object, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size, &r.of.EntityID, &r.of.Row, &r.of.FieldID, &r.of.Version)
+	err := tx.QueryRowContext(ctx, `SELECT store, object, pg_catalog.to_jsonb(parts), bytes, media_type, sha256, file_key, piece_bytes, entity_id, row_id, field_id, version FROM stego_files.files WHERE tenant_id = $1 AND id = $2::uuid AND state = $3`, r.key.tenant, r.key.id, r.file.state).
+		Scan(&where, &object, &parts, &r.file.bytes, &r.file.mediaType, &r.file.sha256, &stored, &size, &r.of.EntityID, &r.of.Row, &r.of.FieldID, &r.of.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if where != InDatabase && (!r.store.Outsides() || !object.Valid) || size != PieceBytes {
+	r.parts = nil
+	if parts != nil {
+		if err := json.Unmarshal(parts, &r.parts); err != nil {
+			return err
+		}
+	}
+	if where != InDatabase && (!r.store.Outsides() || !object.Valid && len(r.parts) != groups(r.file.bytes)) || size != PieceBytes {
 		return ErrOtherStore
 	}
 	// The store outside is found when a piece of it is read, because it can tell its ID only over the network.
@@ -543,14 +545,22 @@ func DeleteOf(ctx context.Context, tx Tx, tenant, entityID string, rows []string
 	return remove(ctx, tx, `entity_id = $3 AND row_id = ANY($2::text[]) AND state <> 'staged'`, tenant, rows, entityID)
 }
 
+// objectsOf gives the SQL expression of the objects that the records of the relation name, those of a move or an upload
+// that did not end too, as a JSON list of Object, or NULL.
+func objectsOf(relation string) string {
+	return `(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', o.object)) FROM (
+		SELECT store, object FROM ` + relation + ` UNION SELECT next_store, next_object FROM ` + relation + `
+		UNION SELECT store, pg_catalog.unnest(parts) FROM ` + relation + ` UNION SELECT next_store, pg_catalog.unnest(next_parts) FROM ` + relation + `) AS o
+	WHERE o.store <> 'database' AND o.object IS NOT NULL)`
+}
+
 func remove(ctx context.Context, tx Tx, which string, args ...any) (Removed, error) {
 	var out Removed
 	var outside []byte
-	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object),
+	err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files WHERE tenant_id = $1 AND `+which+` RETURNING id, bytes, emptied, store, object, next_store, next_object, parts, next_parts),
 pieces AS (DELETE FROM stego_files.chunks AS c USING gone WHERE c.tenant_id = $1 AND c.file_id = gone.id)
 SELECT (SELECT coalesce(pg_catalog.sum(bytes) FILTER (WHERE NOT emptied), 0)::bigint FROM gone),
-	(SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('Store', o.store, 'Name', coalesce(o.object, ''))) FROM (
-		SELECT store, object FROM gone WHERE store <> 'database' UNION SELECT next_store, next_object FROM gone WHERE next_store <> 'database') AS o)`, args...).Scan(&out.Bytes, &outside)
+	`+objectsOf("gone"), args...).Scan(&out.Bytes, &outside)
 	if err == nil && outside != nil {
 		err = json.Unmarshal(outside, &out.Outside)
 	}

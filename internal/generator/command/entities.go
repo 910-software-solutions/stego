@@ -619,7 +619,7 @@ func renderScanValues(w *writer, e *entity, indent string) {
 		case f.compared:
 			targets = append(targets, fmt.Sprintf("command.ComparedAt(&v.%s)", f.goName))
 		case f.decl.IsFile():
-			targets = append(targets, fmt.Sprintf("files.Into(&v.%s)", f.goName))
+			targets = append(targets, fileTarget(f))
 		default:
 			targets = append(targets, "&v."+f.goName)
 		}
@@ -958,7 +958,7 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 	targets := []string{"&v.ID"}
 	for _, f := range e.fields {
 		if f.decl.IsFile() {
-			targets = append(targets, fmt.Sprintf("files.Into(&v.%s)", f.goName))
+			targets = append(targets, fileTarget(f))
 			continue
 		}
 		targets = append(targets, "&v."+f.goName)
@@ -1067,6 +1067,14 @@ func renderEventData(w *writer, e *entity) {
 	}
 }
 
+// fileTarget is the scan target of the column of a file field. A field with a scan shows the mark of it.
+func fileTarget(f *entityField) string {
+	if f.decl.Scan != nil {
+		return fmt.Sprintf("files.IntoScanned(&v.%s)", f.goName)
+	}
+	return fmt.Sprintf("files.Into(&v.%s)", f.goName)
+}
+
 // hasFiles tells whether the entity has a file field.
 func (e *entity) hasFiles() bool {
 	return slices.ContainsFunc(e.fields, func(f *entityField) bool { return f.decl.IsFile() })
@@ -1084,6 +1092,9 @@ func renderFiles(w *writer, e *entity) {
 			scan := ""
 			if f.decl.Scan != nil {
 				scan = " Scan: true,"
+			}
+			if f.decl.LargeVideo() {
+				scan += " LargeVideo: true,"
 			}
 			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
 				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), scan, e.goName, f.goName, e.goName, f.goName)

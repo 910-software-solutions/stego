@@ -22,7 +22,14 @@ type resumes struct{ *uploads }
 
 func newResumes(t *testing.T, change func(*Config)) *resumes {
 	t.Helper()
-	u := newUploads(t, change)
+	u := &resumes{newUploads(t, change)}
+	u.routes(t)
+	return u
+}
+
+// routes makes the server with the upload routes of the two fields as the entity declares them now.
+func (u *resumes) routes(t *testing.T) {
+	t.Helper()
 	cmd, err := NewCommand(CommandSpec[struct{}]{Name: "upload", Writes: []Declared{u.pictures}, Probe: noProbe, Permission: "upload",
 		Resource: &Resource{Type: "picture", Token: "SELECT authz_token FROM pictures WHERE tenant_id = $1 AND id = $2 FOR SHARE", ValidID: func(id string) bool { return id != "" }}})
 	if err != nil {
@@ -42,7 +49,6 @@ func newResumes(t *testing.T, change func(*Config)) *resumes {
 		}
 	}
 	u.server = u.serve(mux)
-	return &resumes{u}
 }
 
 // call sends one request with the headers, given as name and value in turn, and a body of the stated length.
