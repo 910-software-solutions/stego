@@ -260,10 +260,14 @@ func validateJSON(t *testing.T, project string) (declaration.FaultsDocument, ste
 	return document, run
 }
 
-// proseFaults gives the fault lines of the prose that stego validate prints for a person.
+// proseFaults gives the fault lines of the prose that stego validate prints for a person, and not those of its warnings,
+// which stand after the line of their count.
 func proseFaults(output string) []string {
 	var faults []string
 	for _, line := range strings.Split(output, "\n") {
+		if strings.HasSuffix(line, " warning(s):") {
+			break
+		}
 		if strings.HasPrefix(line, "  [") {
 			faults = append(faults, strings.TrimSpace(line))
 		}

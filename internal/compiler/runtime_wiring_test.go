@@ -805,6 +805,7 @@ var wiringCheckIDs = []string{
 	"ST-SUP-RC27-OC12-T05 A retired tenant gets no worker run from the next tick, and its rows stay",
 	"ST-SUP-RC27-OC11-T01 A request for an unknown or retired tenant is refused before any handler",
 	"ST-SUP-RC20-OC37-T07 A collection create and read reach the generated handlers through the generated main.go",
+	"ST-SUP-RP14-LC19-T13 A route of the generated service refuses the caller that is over its limit, and no other caller or route",
 	"ST-SUP-RC32-OC02-T03 A declared command reaches its fill through the generated main.go",
 	"ST-SUP-RC33-OC02-T04 A declared query reaches its fill through the generated main.go",
 	"ST-SUP-RP14-LC04-T02 The generated service runs its workers through the service runtime",
