@@ -64,6 +64,11 @@ config:
     optional: true
     items:
       type: string
+  # The name of the entry of apis whose accounts take a second sign-in, and the API of api_prefix when it is omitted
+  # (ST-SUP-RC02-OC70).
+  accounts_api:
+    type: string
+    optional: true
   logout_scope:
     type: string
     optional: true
@@ -199,6 +204,12 @@ environment:
     secret: false
     secret_source: {name: "{service}-browser", key: client-secret}
     example: "/etc/stego/browser/client-secret"
+  - name: STEGO_SIGN_IN_PROVIDERS_FILE
+    type: path
+    required: false
+    description: "The YAML list of the sign-in providers of the API. A person can add a sign-in of each entry with browser to their account. When it has no value, nobody can add a sign-in in the browser."
+    secret: false
+    example: "/etc/stego/sign-in/providers.yaml"
   - name: STEGO_BROWSER_SESSION_KEY_FILE
     type: path
     required: true

@@ -58,11 +58,17 @@ func (id Identity) AuthTime() (time.Time, bool) { return id.authTime, id.hasAuth
 // tells no for a token without that claim, for an age that is not positive and for a proof that is not one of the two,
 // so a caller gets the weaker proof only when it names SignInByIssueTime.
 func signedInWithin(id Identity, age time.Duration, proof SignInProof, now time.Time) bool {
+	return !recentUntil(id, age, proof, now).IsZero()
+}
+
+// recentUntil gives the time until which the sign-in of the identity is at most age old, or the zero time when it is
+// not now (signedInWithin).
+func recentUntil(id Identity, age time.Duration, proof SignInProof, now time.Time) time.Time {
 	var at time.Time
 	switch proof {
 	case SignInByAuthTime, "":
 		if !id.hasAuthTime {
-			return false
+			return time.Time{}
 		}
 		at = id.authTime
 	case SignInByIssueTime:
@@ -70,10 +76,10 @@ func signedInWithin(id Identity, age time.Duration, proof SignInProof, now time.
 	}
 	// A time that is later than the clock by more than the largest skew is no proof: the clock went back after Verify.
 	// The zero Identity holds the year 1, which no age reaches.
-	if age <= 0 || at.After(now.Add(MaxSkew)) {
-		return false
+	if age <= 0 || at.After(now.Add(MaxSkew)) || now.After(at.Add(age)) {
+		return time.Time{}
 	}
-	return !now.After(at.Add(age))
+	return at.Add(age)
 }
 
 // RecentSignIn is the demand of an operation that the person signed in lately: the most age of the sign-in and its
@@ -106,6 +112,23 @@ func NewRecentSignIn(within time.Duration, proof SignInProof, problemBase string
 // the claim of the proof never meets the demand.
 func (s *RecentSignIn) Holds(id Identity) bool {
 	return s != nil && signedInWithin(id, s.within, s.proof, s.now())
+}
+
+// Until gives the time until which the sign-in of the identity meets the demand, or the zero time when it does not now.
+// An app reads it before it sends the person on a way that ends with the operation.
+func (s *RecentSignIn) Until(id Identity) time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	return recentUntil(id, s.within, s.proof, s.now())
+}
+
+// MaxAge gives the most age of the sign-in, for the max_age of a request to the sign-in provider.
+func (s *RecentSignIn) MaxAge() time.Duration {
+	if s == nil {
+		return 0
+	}
+	return s.within
 }
 
 // Refuse answers a request whose sign-in does not meet the demand (ST-SUP-RP13-LC27): 401 with the challenge of

@@ -3,6 +3,7 @@ package {{.Package}}
 import (
  "bytes"
  "context"
+ "crypto/sha256"
  "crypto/subtle"
  "encoding/base64"
  "encoding/json"
@@ -21,7 +22,7 @@ import (
  client {{printf "%q" .Client}}
 )
 
-type oauthMetadata struct{EndSession string `json:"end_session_endpoint"`;Authorization string `json:"authorization_endpoint"`;Token string `json:"token_endpoint"`;Keys string `json:"jwks_uri"`;Revoke string `json:"revocation_endpoint"`;PKCE []string `json:"code_challenge_methods_supported"`}
+type oauthMetadata struct{EndSession string `json:"end_session_endpoint"`;Authorization string `json:"authorization_endpoint"`;Token string `json:"token_endpoint"`;Keys string `json:"jwks_uri"`;Revoke string `json:"revocation_endpoint"`;PKCE []string `json:"code_challenge_methods_supported"`;IssuerInAnswer bool `json:"authorization_response_iss_parameter_supported"`}
 type oauthProvider struct{provider *oidc.Provider;metadata oauthMetadata;transport *oauthTransport;options options}
 type oauthTransport struct{mu sync.Mutex;ca string;clients map[string]*client.Client;closed bool}
 type oauthTokens struct{Access string `json:"access_token"`;Refresh string `json:"refresh_token"`;ID string `json:"id_token"`;Type string `json:"token_type"`;Expires int64 `json:"expires_in"`}
@@ -66,6 +67,13 @@ func(p *oauthProvider)logoutTarget(origin *url.URL)(string,string,error){
  for _,r:=range target.Host{if !((r>='a'&&r<='z')||(r>='A'&&r<='Z')||(r>='0'&&r<='9')||strings.ContainsRune(".-:[]",r)){return "","",errors.New("invalid provider logout host")}}
  target.RawQuery=url.Values{"client_id":{p.options.ClientID},"post_logout_redirect_uri":{origin.String()+"/auth/logout"}}.Encode()
  return target.String(),target.Scheme+"://"+target.Host,nil
+}
+// authorization gives the address at the provider for a pending sign-in. With a maxAge it asks for an active sign-in.
+func(p *oauthProvider)authorization(pending session,redirect,scope,maxAge string)(string,error){
+ target,err:=url.Parse(p.metadata.Authorization);if err!=nil{return "",err};values:=target.Query();challenge:=sha256.Sum256([]byte(pending.Verifier))
+ for key,value:=range map[string]string{"client_id":p.options.ClientID,"redirect_uri":redirect,"response_type":"code","scope":scope,"state":pending.State,"nonce":pending.Nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
+ if maxAge!=""{values.Set("prompt","login");values.Set("max_age",maxAge)}
+ target.RawQuery=values.Encode();return target.String(),nil
 }
 func(p *oauthProvider)close(){p.transport.close()}
 func plainText(value string,limit int)bool{if len(value)>limit{return false};for _,r:=range value{if r<32||r>126{return false}};return true}

@@ -58,7 +58,7 @@ func TestProviderList(t *testing.T) {
 		if got := s.issuers(); len(got) != 2 || got[0] != "https://first.example/realms/a" || got[1] != "https://second.example" || s.Issuer != "" {
 			t.Fatalf("the issuers are %q beside %q", got, s.Issuer)
 		}
-		a, b := s.Providers[0].keySource(), s.Providers[1].keySource()
+		a, b := s.Providers[0].KeySource(), s.Providers[1].KeySource()
 		if a.Issuer != "https://first.example/realms/a" || a.CAFile != "/etc/stego/ca.pem" || !a.Late || b.Issuer != "" || b.URL != "https://second.example/keys" {
 			t.Errorf("the key sources are %+v and %+v", a, b)
 		}
@@ -139,6 +139,40 @@ func TestProviderList(t *testing.T) {
 		providerSettings(t, "- {name: one, issuer: 'https://one.example', audience: a}")
 		if issuer, err := soleIssuer(list); err != nil || issuer != "https://one.example" {
 			t.Errorf("one provider gave %q, %v", issuer, err)
+		}
+	})
+}
+
+func TestProviderListBrowser(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T07 The API takes a list with browser clients, and refuses a client that cannot work", func(t *testing.T) {
+		list := Auth{Discovery: true, ProviderList: true, Component: "oidc-auth"}
+		read := func(more, client string) error {
+			providerSettings(t, "- name: one\n  issuer: https://one.example\n  audience: "+secretValue+"\n"+more+"  browser: "+client+"\n")
+			_, err := ReadSettings(list)
+			return err
+		}
+		const good = "{client_id: web, client_secret_file: /none, scopes: [email, 'api://todo/.default']}"
+		if err := read("", good); err != nil {
+			t.Errorf("a good client, whose secret the API cannot read, gave %v", err)
+		}
+		if err := read("  accept_id_token: true\n", "{client_id: "+secretValue+", client_secret_file: /none}"); err != nil {
+			t.Errorf("a client whose identity token the API takes gave %v", err)
+		}
+		for name, c := range map[string]struct{ more, client, want string }{
+			"no client ID":           {"", "{client_secret_file: /none}", "client_id"},
+			"a client ID of two":     {"", "{client_id: a " + secretValue + ", client_secret_file: /none}", "client_id"},
+			"no secret":              {"", "{client_id: web}", "client_secret_file"},
+			"a secret in the file":   {"", "{client_id: web, client_secret: " + secretValue + "}", "no provider has"},
+			"no discovery document":  {"  keys_url: https://one.example/keys\n", good, "no discovery document"},
+			"another client's token": {"  accept_id_token: true\n", good, "not the audience"},
+			"openid twice":           {"", "{client_id: web, client_secret_file: /none, scopes: [openid]}", "scope"},
+			"two scopes in one":      {"", "{client_id: web, client_secret_file: /none, scopes: ['a b']}", "scope"},
+			"a scope twice":          {"", "{client_id: web, client_secret_file: /none, scopes: [a, a]}", "scope"},
+			"too many scopes":        {"", "{client_id: web, client_secret_file: /none, scopes: [a, b, c, d, e, f, g, h]}", "scopes"},
+		} {
+			if err := read(c.more, c.client); err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), secretValue) {
+				t.Errorf("%s gave %v, want a refusal with %q and no value", name, err, c.want)
+			}
 		}
 	})
 }

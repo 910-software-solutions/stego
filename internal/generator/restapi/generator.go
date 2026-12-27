@@ -1947,9 +1947,11 @@ func ownAccountOperations(base string, tenants map[string]openAPIOperation) map[
 		"works":       {Type: "boolean", Description: "False for a provider that the service does not trust now"},
 		"this_one":    {Type: "boolean", Description: "True for the sign-in of the request"},
 	}}
-	account := jsonContent(openAPISchema{Type: "object", Required: []string{"account", "sign_ins"}, Properties: map[string]openAPISchema{
-		"account":  {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
-		"sign_ins": {Type: "array", Items: &signIn}}})
+	account := jsonContent(openAPISchema{Type: "object", Required: []string{"account", "sign_ins", "change_until", "sign_in_max_age"}, Properties: map[string]openAPISchema{
+		"account":         {Type: "string", Format: "uuid", Nullable: true, Description: "The account of the caller, or null for a person who has none yet"},
+		"sign_ins":        {Type: "array", Items: &signIn},
+		"change_until":    {Type: "string", Format: "date-time", Nullable: true, Description: "The time until which the sign-in of the request may change the account, or null when the person must sign in again first"},
+		"sign_in_max_age": {Type: "integer", Description: "The most seconds since the sign-in of a request that changes the account, for the max_age of a request to the provider"}}})
 	const recent = "Unauthorized. With the problem code auth.sign_in_not_recent, the sign-in of the request is too old for the change: send the person to a new sign-in, as the challenge says"
 	unavailable := openAPIResponse{Description: "Service unavailable: send the request again after Retry-After",
 		Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}

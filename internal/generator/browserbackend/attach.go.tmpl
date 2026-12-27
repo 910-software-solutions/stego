@@ -1,0 +1,174 @@
+package {{.Package}}
+
+import (
+ "context"
+ "encoding/json"
+ "errors"
+ "log/slog"
+ "net/http"
+ "net/url"
+ "os"
+ "slices"
+ "strconv"
+ "strings"
+ "sync/atomic"
+ "time"
+
+ "{{.Runtime}}/authn"
+ client {{printf "%q" .Client}}
+)
+
+// AttachCookie holds the addition of a sign-in that waits for the return from its provider, sealed as a login is. It is
+// not the login cookie, so neither can stand for the other (ST-SUP-RC02-OC70).
+const AttachCookie="__Host-Http-stego_attach"
+// providersSetting is the list of the sign-in providers that the API reads too. This backend uses the entries with a
+// browser client.
+const providersSetting="STEGO_SIGN_IN_PROVIDERS_FILE"
+const providersRemedy="set STEGO_SIGN_IN_PROVIDERS_FILE to a readable file that no other user can read or write, with the YAML list of the sign-in providers of the API: each entry with browser has an issuer on a cookie host other than that of STEGO_BROWSER_ORIGIN, a client_id and a readable client_secret_file; or leave it empty; then start the service again"
+// The routes of the accounts of an API, under its base path (ST-SUP-RC27-OC34).
+const accountPath="/stego/my-account"
+const signInsPath=accountPath+"/sign-ins"
+// attachPrefix is the address to which a provider sends the browser back, before its name.
+const attachPrefix="/auth/callback/"
+
+// signInProvider is a provider whose sign-in a person can add to their account. The backend reads its document at the
+// first use, so a provider that is away stops neither the start nor the other providers.
+type signInProvider struct{entry authn.ProviderEntry;scope string;opening chan struct{};opened atomic.Pointer[oauthProvider];told time.Time}
+func signInProviders(file string,origin *url.URL)([]*signInProvider,error){
+ if file==""{return nil,nil}
+ refuse:=func(text string)error{return settingFaultOf(providersSetting,providersSetting+" "+text,providersRemedy)}
+ data,err:=client.ReadPrivateFile(file);if err!=nil{return nil,refuse("names a file that cannot be read")}
+ entries,err:=authn.ParseProviders(data);if err!=nil{return nil,refuse(err.Error())}
+ var providers []*signInProvider
+ for _,entry:=range entries{
+  if entry.Browser==nil{continue}
+  at:=" at the provider "+entry.Name
+  issuer,err:=httpsURL(entry.Issuer);if err!=nil||cookieHost(issuer)==cookieHost(origin){return nil,refuse("has an issuer on the host of the console"+at)}
+  if _,err:=clientSecret(entry.Browser.ClientSecretFile);err!=nil{return nil,refuse("has no readable client secret of browser"+at)}
+  providers=append(providers,&signInProvider{entry:entry,scope:strings.Join(append([]string{"openid"},entry.Browser.Scopes...)," "),opening:make(chan struct{},1)})
+ }
+ return providers,nil
+}
+// open gives the provider, and reads its document when nobody did yet. One request at a time does that; the others get
+// errBusy, as when the provider is away.
+func(p *signInProvider)open(ctx context.Context,origin *url.URL)(*oauthProvider,error){
+ if found:=p.opened.Load();found!=nil{return found,nil}
+ select{case p.opening<-struct{}{}:defer func(){<-p.opening}();default:return nil,errBusy}
+ if found:=p.opened.Load();found!=nil{return found,nil}
+ found,err:=discover(ctx,options{Issuer:p.entry.Issuer,IssuerCA:p.entry.CAFile,ClientID:p.entry.Browser.ClientID,SecretFile:p.entry.Browser.ClientSecretFile})
+ if err==nil{if target,_:=httpsURL(found.metadata.Authorization);cookieHost(target)==cookieHost(origin){found.close();err=errors.New("browser authorization requires a separate HTTPS cookie host")}}
+ if err!=nil{
+  if now:=time.Now();now.Sub(p.told)>time.Minute{p.told=now;slog.WarnContext(ctx,"browser: a sign-in provider cannot be used, so nobody can add a sign-in of it","event","browser.sign_in_provider.away","provider",p.entry.Name,"error",err.Error())}
+  return nil,errBusy
+ }
+ p.opened.Store(found);return found,nil
+}
+// close ends the use of the provider. It keeps the turn to open it, so that no request opens it again.
+func(p *signInProvider)close(){p.opening<-struct{}{};if found:=p.opened.Load();found!=nil{found.close()}}
+func(b *Backend)signInProvider(name string)*signInProvider{for _,p:=range b.providers{if p.entry.Name==name{return p}};return nil}
+// signInNames answers with the names of the providers whose sign-in the person can add.
+func(b *Backend)signInNames(w http.ResponseWriter,r *http.Request){
+ if r.URL.RawQuery!=""{failure(w,400);return}
+ if _,err:=b.active(r.Context(),cookieID(r,SessionCookie));err!=nil{sessionError(w,err);return}
+ names:=[]string{};for _,p:=range b.providers{names=append(names,p.entry.Name)}
+ response(w,200,map[string]any{"providers":names})
+}
+// attach starts the addition of a sign-in to the account of the session, and answers with the address of the provider.
+// Only a page of the app can start it: the request needs the session cookie, the origin and the CSRF value of the
+// session, and it is a POST, so no link in a text of another person starts it (ST-SUP-RC02-OC70).
+func(b *Backend)attach(w http.ResponseWriter,r *http.Request){
+ query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil||r.ContentLength!=0||len(query["provider"])!=1{failure(w,400);return}
+ for key,values:=range query{if (key!="provider"&&key!="return_to")||len(values)!=1{failure(w,400);return}}
+ id:=cookieID(r,SessionCookie);value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return}
+ if value.Kind!="active"||!b.csrf(r,value){failure(w,403);return}
+ provider:=b.signInProvider(query.Get("provider"));if provider==nil{failure(w,404);return}
+ value,err=b.active(r.Context(),id);if err!=nil{sessionError(w,err);return}
+ // The API says whether the sign-in of the session may change the account, for long enough to come back. So the person
+ // signs in again first, and not after the way to the other provider.
+ answer,err:=b.accounts(r.Context(),"GET",accountPath,value,nil);if err!=nil{w.Header().Set("Retry-After","1");failure(w,503);return}
+ if answer.StatusCode==401{b.answer(w,r,b.account,id,answer.StatusCode,answer.Header,answer.Body);return}
+ var own struct{Account *string `json:"account"`;Until *time.Time `json:"change_until"`;MaxAge int `json:"sign_in_max_age"`}
+ if answer.StatusCode!=200||json.Unmarshal(answer.Body,&own)!=nil{failure(w,502);return}
+ if own.Account==nil{response(w,409,map[string]string{"error":"no_account"});return}
+ age:=min(max(own.MaxAge,0),maxSignInAge)
+ if own.Until==nil||time.Until(*own.Until)<min(loginLifetime,time.Duration(age)*time.Second/2){signInAgain(w,strconv.Itoa(age));return}
+ oauth,err:=provider.open(r.Context(),b.origin);if err!=nil{w.Header().Set("Retry-After","1");failure(w,503);return}
+ state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
+ pending:=session{Kind:"attach",Provider:provider.entry.Name,Expires:time.Now().Add(loginLifetime).Unix(),SignInAfter:time.Now().Add(-signInSkew).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:id,Subject:value.Subject}
+ sealed,err:=b.store.startLogin(pending);if err!=nil{failure(w,503);return}
+ // The sign-in is an active one, so that the person sees which account of the provider they add.
+ target,err:=oauth.authorization(pending,b.origin.String()+attachPrefix+provider.entry.Name,provider.scope,strconv.Itoa(age));if err!=nil{failure(w,503);return}
+ setCookie(w,AttachCookie,sealed,int(loginLifetime/time.Second));response(w,200,map[string]string{"sign_in_url":target})
+}
+// attached is the return from the provider name. It takes only the return of an addition that this browser started, for
+// the session that started it, and leaves that session as it is. The second token goes to the API of the accounts and
+// then back to its provider: no answer and no row holds it (ST-SUP-RC02-OC70).
+func(b *Backend)attached(w http.ResponseWriter,r *http.Request,name string){
+ provider:=b.signInProvider(name);if provider==nil{failure(w,404);return}
+ query,ok:=callbackQuery(r);if !ok||query.Get("state")==""||len(query.Get("code"))>4096||(query.Has("iss")&&query.Get("iss")!=provider.entry.Issuer){failure(w,400);return}
+ id,value,err:=b.store.pendingLogin(r.Context(),cookieValue(r,AttachCookie),"attach")
+ if err!=nil||value.Provider!=name||subtleDiffers(value.State,query.Get("state")){failure(w,400);return}
+ end:=func(result string){clearCookie(w,AttachCookie);b.finishAttach(w,r,value.ReturnTo,result)}
+ if query.Get("error")!=""{if query.Get("error")=="access_denied"{end("cancelled")}else{end("unavailable")};return}
+ if query.Get("code")==""{failure(w,400);return}
+ busy:=func(){w.Header().Set("Retry-After","1");failure(w,503)}
+ select{case b.exchanges<-struct{}{}:defer func(){<-b.exchanges}();default:busy();return}
+ // The session that started must still be there, for the same person. The strict session cookie is absent after the way
+ // through the provider; when it is there, it must be that session.
+ if now:=cookieValue(r,SessionCookie);now!=""&&now!=value.Previous{end("signed_out");return}
+ active,err:=b.active(r.Context(),value.Previous);if errors.Is(err,errBusy)||errors.Is(err,errStore){busy();return}
+ if err!=nil||active.Subject!=value.Subject{end("signed_out");return}
+ oauth,err:=provider.open(r.Context(),b.origin);if err!=nil{busy();return}
+ if oauth.metadata.IssuerInAnswer&&!query.Has("iss"){failure(w,400);return}
+ if err:=b.store.claimLogin(r.Context(),cookieValue(r,AttachCookie),id,value);errors.Is(err,errStore){busy();return}else if err!=nil{failure(w,400);return}
+ token,err:=oauth.tokens(r.Context(),url.Values{"grant_type":{"authorization_code"},"code":{query.Get("code")},"code_verifier":{value.Verifier},"redirect_uri":{b.origin.String()+attachPrefix+name}})
+ if err!=nil{b.store.releaseLogin(r.Context(),id)}
+ if errors.Is(err,errNotAsked){busy();return}
+ if errors.Is(err,errLost){end("unavailable");return}
+ if err!=nil{end("sign_in_refused");return}
+ defer func(){work,cancel:=context.WithTimeout(context.WithoutCancel(r.Context()),5*time.Second);defer cancel();_ = oauth.revoke(work,session{Access:token.Access,Refresh:token.Refresh})}()
+ if _,err:=oauth.accept(r.Context(),token,value.Nonce,"",nil,value.SignInAfter);errors.Is(err,errSignInOld){end("second_sign_in_not_recent");return}else if err!=nil{end("sign_in_refused");return}
+ credential:=token.Access;if provider.entry.AcceptIDToken{credential=token.ID}
+ end(b.addSignIn(r.Context(),active,credential))
+}
+// addSignIn gives the token of the second sign-in to the API with the token of the session, and gives the fixed code of
+// what came out. A text of the API never reaches the browser here.
+func(b *Backend)addSignIn(ctx context.Context,active session,credential string)string{
+ body,err:=json.Marshal(map[string]string{"token":credential});if err!=nil{return "unavailable"}
+ answer,err:=b.accounts(ctx,"POST",signInsPath,active,body);if err!=nil{return "unavailable"}
+ switch answer.StatusCode{
+ case 201:return "attached"
+ case 200:return "already_attached"
+ case 401:if _,ok:=signInTooOld(answer.Header);ok{return "sign_in_not_recent"};return "signed_out"
+ }
+ var problem struct{Code string `json:"code"`};if json.Unmarshal(answer.Body,&problem)!=nil{return "unavailable"}
+ switch problem.Code{
+ case "account.none":return "no_account"
+ case "account.sign_in_taken":return "sign_in_taken"
+ case "account.sign_in_limit":return "sign_in_limit"
+ case "account.sign_in_refused":return "sign_in_refused"
+ case "account.sign_in_not_recent":return "second_sign_in_not_recent"
+ }
+ return "unavailable"
+}
+// accounts sends a request of the session to the API of the accounts.
+func(b *Backend)accounts(ctx context.Context,method,path string,active session,body []byte)(client.Response,error){
+ headers:=http.Header{"Authorization":{"Bearer "+active.Access},"Accept":{"application/json"}};if body!=nil{headers.Set("Content-Type","application/json")}
+ return b.account.upstream.Do(ctx,method,b.account.prefix+path,headers,body)
+}
+// finishAttach sends the browser to the page of the app with the code of the result. The code is a message for the
+// person and no proof: anybody can write such a link, and the API gives the sign-ins of the account.
+func(b *Backend)finishAttach(w http.ResponseWriter,r *http.Request,to,result string){
+ target,err:=url.Parse(b.returnPath(to));if err!=nil{target=&url.URL{Path:"/"}}
+ query:=target.Query();query.Set("sign_in",result);target.RawQuery=query.Encode()
+ {{if .LocalApplication}}b.completeApplicationLogin(w,target.String()){{else}}http.Redirect(w,r,target.String(),303){{end}}
+}
+// addsSignIn tells whether a request of a page is the addition of a sign-in with a token that the page brings. A page
+// has no token, so only a script of an attacker sends one: the proxy refuses it.
+func addsSignIn(r *http.Request)bool{return r.Method=="POST"&&strings.HasSuffix(strings.TrimRight(r.URL.Path,"/"),signInsPath)}
+// accountRoute gives the API of the setting accounts_api, or that of api_prefix.
+func(b *Backend)accountRoute()*apiRoute{
+ if i:=slices.IndexFunc(b.apis,func(a apiRoute)bool{return a.name==b.config.AccountsAPI});b.config.AccountsAPI!=""&&i>=0{return &b.apis[i]}
+ return &b.main
+}
+func signInProvidersFile()string{return os.Getenv(providersSetting)}

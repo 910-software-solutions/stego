@@ -129,12 +129,17 @@ func (m *myAccount) read(w http.ResponseWriter, r *http.Request) {
 	m.answer(w, r, id, http.StatusOK)
 }
 
-// answer writes the account of id with its sign-ins, or an account of null for a sign-in that opens none.
+// answer writes the account of id with its sign-ins and the time until which this sign-in may change it, or an account of
+// null for a sign-in that opens none.
 func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Identity, status int) {
 	body := struct {
 		Account *string     `json:"account"`
 		SignIns []ownSignIn `json:"sign_ins"`
-	}{SignIns: []ownSignIn{}}
+		// ChangeUntil and SignInMaxAge tell an app whether the person must sign in again before a change, so that it asks
+		// before it sends them to a second provider.
+		ChangeUntil  *time.Time `json:"change_until"`
+		SignInMaxAge int        `json:"sign_in_max_age"`
+	}{SignIns: []ownSignIn{}, SignInMaxAge: int(m.recent.MaxAge() / time.Second)}
 	if own, ok := id.Account(); ok {
 		held, err := m.accounts.SignIns(r.Context(), id)
 		if err != nil {
@@ -142,6 +147,9 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 			return
 		}
 		body.Account = &own
+		if until := m.recent.Until(id).UTC(); !until.IsZero() {
+			body.ChangeUntil = &until
+		}
 		used, _ := id.SignIn()
 		for _, h := range held {
 			body.SignIns = append(body.SignIns, ownSignIn{ID: h.ID, Issuer: h.Issuer, Name: m.names[h.Issuer],

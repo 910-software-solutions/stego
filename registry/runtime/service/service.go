@@ -287,7 +287,7 @@ func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings 
 	if len(s.Providers) > 0 {
 		trusted := authn.Settings{Header: s.Header, ProblemType: p.ProblemType, ProblemCode: p.ProblemCode}
 		for i, provider := range s.Providers {
-			trusted.Providers = append(trusted.Providers, provider.trust(keys[i]))
+			trusted.Providers = append(trusted.Providers, provider.Provider(keys[i]))
 		}
 		return trusted
 	}

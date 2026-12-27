@@ -2,9 +2,7 @@ package {{.Package}}
 
 import (
  "context"
- "crypto/sha256"
  "crypto/subtle"
- "encoding/base64"
  "encoding/json"
  "errors"
  "io"
@@ -34,10 +32,8 @@ func(b *Backend)login(w http.ResponseWriter,r *http.Request){
   if err==nil&&previous.Kind=="active"{value.Subject=previous.Subject}
  }
  pending,err:=b.store.startLogin(value);if err!=nil{failure(w,503);return}
- target,err:=url.Parse(b.provider.metadata.Authorization);if err!=nil{failure(w,503);return};values:=target.Query();challenge:=sha256.Sum256([]byte(verifier))
- for key,value:=range map[string]string{"client_id":b.provider.options.ClientID,"redirect_uri":b.origin.String()+"/auth/callback","response_type":"code","scope":b.config.OAuthScope,"state":state,"nonce":nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
- if query.Has("max_age"){values.Set("prompt","login");values.Set("max_age",query.Get("max_age"))}
- target.RawQuery=values.Encode();setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target.String(),302)
+ target,err:=b.provider.authorization(value,b.origin.String()+"/auth/callback",b.config.OAuthScope,query.Get("max_age"));if err!=nil{failure(w,503);return}
+ setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target,302)
 }
 // MaxEndedRevocations is the most sign-ins whose ended sessions are revoked at one time after their answer.
 const MaxEndedRevocations=8
@@ -52,11 +48,18 @@ func(b *Backend)revokeEnded(ctx context.Context,ended []session){
  }
  select{case b.ended<-struct{}{}:b.revocations.Go(func(){defer func(){<-b.ended}();revoke()});default:revoke()}
 }
+// callbackQuery reads the parameters of a return from a provider, each at most one time.
+func callbackQuery(r *http.Request)(url.Values,bool){
+ query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{return nil,false}
+ for key,values:=range query{if len(values)!=1{return nil,false};switch key{case "code","state","session_state","iss","error","error_description","error_uri","scope","authuser","prompt","hd":default:return nil,false}}
+ return query,true
+}
+func subtleDiffers(a,b string)bool{return subtle.ConstantTimeCompare([]byte(a),[]byte(b))!=1}
 func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
- query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if len(values)!=1{failure(w,400);return};switch key{case "code","state","session_state","iss","error","error_description","error_uri":default:failure(w,400);return}}
+ query,ok:=callbackQuery(r);if !ok{failure(w,400);return}
  if query.Get("error")!=""||query.Get("code")==""||len(query.Get("code"))>4096||query.Get("state")==""||(query.Get("iss")!=""&&query.Get("iss")!=b.provider.options.Issuer){failure(w,400);return}
- pending:=cookieValue(r,LoginCookie);id,value,err:=b.store.pendingLogin(r.Context(),pending)
- if errors.Is(err,errStore){failure(w,503);return};if err!=nil||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
+ pending:=cookieValue(r,LoginCookie);id,value,err:=b.store.pendingLogin(r.Context(),pending,"login")
+ if errors.Is(err,errStore){failure(w,503);return};if err!=nil||subtleDiffers(value.State,query.Get("state")){failure(w,400);return}
  // A stranger can send made-up codes. They take at most MaxLoginExchanges places at the provider, so that they cannot
  // stop the renewals of the sessions. The login is not used yet, so the browser can send the callback again.
  select{case b.exchanges<-struct{}{}:defer func(){<-b.exchanges}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
@@ -314,6 +317,7 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *f
  // (%C0%AE), is refused too (security review of PR #433, I4).
  if strings.ContainsAny(r.URL.Path,";%")||!utf8.ValidString(r.URL.Path){failure(w,400);return}
  if len(r.Header.Values("Authorization"))!=0{failure(w,400);return}
+ if addsSignIn(r){failure(w,403);return}
  id:=cookieID(r,SessionCookie)
  if r.Method!="GET"&&r.Method!="HEAD"{value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return};if value.Kind!="active"||{{if .LocalApplication}}!b.applicationCSRF(r){{else}}!b.csrf(r,value){{end}}{failure(w,403);return}}
  {{if .LocalApplication}}value,ok:=b.applicationSession(w,r);if !ok{return}{{else}}value,err:=b.active(r.Context(),id);if err!=nil{sessionError(w,err);return}{{end}}
