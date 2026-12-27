@@ -492,8 +492,8 @@ remove it, drop it by hand, outside a transaction:
 
 ### An invariant that an earlier release left out
 
-The archetypes rest-crud 3.306.0 to 3.361.0 (rpc-service and browser-service
-1.306.0 to 1.361.0) left each declared invariant out of the generated service
+The archetypes rest-crud 3.306.0 to 3.362.0 (rpc-service and browser-service
+1.306.0 to 1.362.0) left each declared invariant out of the generated service
 and gave no message. The database of such a release has no index and no trigger
 for the invariant, no write was checked against it, and the table can hold rows
 that break it. `stego plan --base` reads the schema manifest of the base to

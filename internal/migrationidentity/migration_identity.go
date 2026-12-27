@@ -248,6 +248,12 @@ var partsClassifiedFor = map[string]string{
 	// and that answers a row under another parent as a missing one. Only the source of the package command changes,
 	// with no new exported name. Parts and WorkerParts are those of v0.266.1.
 	"v0.267.0": "h1:e+3+NBLwTxyE0Ib2l6PuMou1nPHpoJ55FMtxdm6TjZM=",
+	// v0.268.0 is v0.267.0 with the erasure of stored answers, slot messages and sink entries, the activity and the
+	// viewers of a row, a delete of a row in use as an answer of its own, and the page limit of a resource search. The
+	// source of the packages audit, authz, command, idempotency, lease, manifest, outbox, query and service changes.
+	// Parts has the new fields Activity and ViewersKept, which the migration job reads, so they are in no list below.
+	// WorkerParts are those of v0.267.0.
+	"v0.268.0": "h1:h651lE/XWsoHpvuGBYqGSSNzB2XJD3OExOUPjnuMBKA=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
