@@ -822,3 +822,6 @@
 {"source_id":"ST-SUP-Q308","target_id":"ST-SUP-RP13-LC12"}
 {"source_id":"ST-SUP-Q308","target_id":"ST-SUP-RP13-LC20"}
 {"source_id":"ST-SUP-Q308","target_id":"ST-SUP-RP13-LC24"}
+{"source_id":"ST-SUP-Q337","target_id":"ST-DECL-INV125"}
+{"source_id":"ST-SUP-Q337","target_id":"ST-DECL-INV126"}
+{"source_id":"ST-SUP-Q337","target_id":"ST-GEN-INV44"}
