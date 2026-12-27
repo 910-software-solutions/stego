@@ -28,7 +28,7 @@ func withWorker(workers ...string) string {
 }
 
 func TestMigrateRemovesJob(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC03-T31 A job goes in two releases: the job of the second one stops while messages are open, changes nothing, and goes on when they are worked off", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC03-T36 A job goes in two releases: the job of the second one stops while messages are open, changes nothing, and goes on when they are worked off", func(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)
 		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}

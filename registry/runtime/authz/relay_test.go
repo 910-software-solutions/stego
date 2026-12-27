@@ -300,7 +300,7 @@ func TestRelay(t *testing.T) {
 		env.waitState(t, id, outbox.Parked)
 	})
 
-	t.Run("ST-SUP-RP06-LC06-T10 The relay leaves out a tuple of a worker relation that the served schema does not have, and holds one of a relation that a newer release added", func(t *testing.T) {
+	t.Run("ST-SUP-RP06-LC06-T12 The relay leaves out a tuple of a worker relation that the served schema does not have, and holds one of a relation that a newer release added", func(t *testing.T) {
 		env := newPG(t)
 		fake := &relationSchema{served: []string{"worker_kept", "worker_newer"}}
 		worker := env.newWorker(t, env.relay(t, fake), nil)

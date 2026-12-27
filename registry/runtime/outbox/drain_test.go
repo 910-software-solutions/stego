@@ -104,7 +104,7 @@ func TestDrain(t *testing.T) {
 	sending := Declared{Destination: "send-emails.placed", Worker: "send-emails", Senders: map[string]string{"place-order": "order_place"}}
 	retiring := Declared{Destination: "send-emails.placed", Worker: "send-emails"}
 
-	t.Run("ST-SUP-RP01-LC41-T01 A job goes in two releases, and a release that takes it out while messages are open is stopped", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC42-T01 A job goes in two releases, and a release that takes it out while messages are open is stopped", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, nil)
 		mustRelease(t, db, authz, sending)
@@ -144,7 +144,7 @@ func TestDrain(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP01-LC41-T02 A database of an earlier runtime has no record, and its open messages still stop the release", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC42-T02 A database of an earlier runtime has no record, and its open messages still stop the release", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		if _, err := admin(t, db).Exec("DROP SCHEMA stego_outbox CASCADE"); err != nil {
 			t.Fatal(err)
@@ -179,7 +179,7 @@ func TestDrain(t *testing.T) {
 		checkManifest(t, db)
 	})
 
-	t.Run("ST-SUP-RP01-LC41-T03 The messages of a retired tenant stay, are counted apart and hold nothing back", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC42-T03 The messages of a retired tenant stay, are counted apart and hold nothing back", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, nil)
 		mustRelease(t, db, sending)
@@ -200,7 +200,7 @@ func TestDrain(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP01-LC41-T04 The record keeps the former senders with their permissions until the job goes", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC42-T04 The record keeps the former senders with their permissions until the job goes", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, nil)
 		want := func(senders map[string]string) {
@@ -224,7 +224,7 @@ func TestDrain(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP01-LC41-T05 The worker logs when a job can go, and the gauge outbox.open gives its counts", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC42-T05 The worker logs when a job can go, and the gauge outbox.open gives its counts", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, nil)
 		later := Declared{Destination: "archive", Worker: "archive"}
