@@ -29,8 +29,8 @@ of the operation is a field too, in lower camel case: `idempotencyKey`,
 These are the headers that the API proxy of the browser backend forwards; a
 document with another header parameter is refused. Each value is at most 1024
 visible ASCII characters. Each operation of a service with
-`tenancy.source: membership` requires `stegoTenant`, except `listMyTenants` and
-`openMyTenant`, and the browser backend forwards it with `tenant_header: true`. A command requires `idempotencyKey`, such as
+`tenancy.source: membership` requires `stegoTenant`, except `listMyTenants`,
+`openMyTenant` and `acceptTenantInvitation`, and the browser backend forwards it with `tenant_header: true`. A command requires `idempotencyKey`, such as
 `{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. The client never makes
 a key and never sends a request again: to send a write again after an unknown
 outcome, send it with the same key. The optional second
@@ -97,7 +97,19 @@ overrides:
 `SDKError.apiCode` contains only a declared code. The client reads the member
 `code` of an error answer of the media type `application/json` or
 `application/problem+json`, as a command refusal gives it. Error bodies and
-private diagnostic fields stay hidden.
+private diagnostic fields stay hidden. A service with several people in one
+tenant gives codes of its own, such as `tenant.required`, `member.last_admin` and
+`invitation.not_valid`; the client names them with no setting.
+
+A `401` has two causes, and `SDKError.code` tells them apart:
+
+- `reauth_required`: the session ended. Call `client.login()`.
+- `sign_in_not_recent`: the session is good, but the operation asks for a recent
+  sign-in, such as an invitation. Tell the person, keep what they typed, and call
+  `client.login(error.loginUrl)`: the person signs in again and comes back to the
+  same page. Then compare `user.sub` of `client.session()` with the one of before,
+  and send the request again only for the same person. When the service refuses
+  again, show it and do not sign in again by itself.
 
 See the contract and test record (a retired record, in git history) for limits
 and open work. Browser telemetry and the full Hypershell UI migration remain
