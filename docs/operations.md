@@ -943,8 +943,9 @@ before you remove its key. If you remove a key too early, a read of a value of
 that key fails with 500, and the job logs the column and the row that do not
 open. Put the old key back to repair it.
 
-A secret field cannot be renamed or retyped, because each sealed value is
-bound to its column. Checking refuses such a schema change (ST-DECL-INV101).
+A secret field cannot be retyped, because each sealed value is bound to its
+column. Checking refuses such a schema change (ST-DECL-INV101). A new name that
+keeps the `id` of the field keeps the column, so each sealed value still opens.
 
 ### When the key ring leaked
 

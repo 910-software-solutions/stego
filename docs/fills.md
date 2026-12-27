@@ -365,7 +365,7 @@ See [The fields of a change event](#the-fields-of-a-change-event).
 A `secret` field cannot be `unique`, in a `unique_composite`, in an upsert key,
 `computed`, the subject of a relationship, or the field that a reference is
 held `within`. It cannot have a `default` or an implicit value. A schema change
-cannot rename it, retype it or give it a fill value. `stego validate` refuses
+cannot retype it or give it a fill value. `stego validate` refuses
 each of these: a key on a secret tells which rows hold the same value, and a
 default puts the secret in clear in the declaration.
 

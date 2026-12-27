@@ -383,8 +383,8 @@ type Context struct {
 // history: each schema change whose first step is at the position steps or after it is undone, the change whose
 // step is last first. AtSchemaStep(0) is the baseline, the shape of the first release, and AtSchemaStep with the
 // length of the schema history is the context itself. An add of an entity is undone with the entity and each
-// collection over it, an add of a field with the field, a rename by giving the field the column From, with its
-// API name kept (StoredNames), and a relax by giving the field what it was before the change
+// collection over it, an add of a field with the field, a retype by giving the field its type, its constraints and its
+// column before the change (RetypedNames), and a relax by giving the field what it was before the change
 // (types.SchemaChange.RelaxedFrom), a within by taking the within off its reference, a unique of a field by taking
 // its unique off the field (types.WithoutUnique), a drop of a field by giving the
 // entity back the field of its Definition in its place (DropDefinition), and a drop of an entity by giving back the
@@ -414,7 +414,7 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
-		if change.Kind != "add" && change.Kind != "rename" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) && !invariant {
+		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
 		if invariant {
@@ -509,7 +509,7 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			dropped.Field.Name = change.Field
 			place := 0
 			if !dropped.First {
-				after := slices.IndexFunc(fields, func(f types.Field) bool { return f.ColumnName() == dropped.After || f.Name == dropped.After })
+				after := slices.IndexFunc(fields, func(f types.Field) bool { return f.Name == dropped.After })
 				if after < 0 {
 					return Context{}, fmt.Errorf("schema change %q puts the field %s.%s after %s, which the entity does not have at its step", change.ID, change.Entity, change.Field, dropped.After)
 				}
@@ -547,22 +547,9 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			fields[found].Column, fields[found].SealedFrom = "", ""
 			continue
 		}
-		if change.Kind == "rename" {
-			// A rename is undone by giving the field its column before the change; its API name stays.
-			fields := shaped.Entities[at].Fields
-			found := slices.IndexFunc(fields, func(f types.Field) bool { return f.ColumnName() == change.Field })
-			if found < 0 {
-				return Context{}, fmt.Errorf("schema change %q renames the column %s.%s, which the declaration does not have", change.ID, change.Entity, change.Field)
-			}
-			fields[found].Column = change.From
-			if fields[found].Column == fields[found].Name {
-				fields[found].Column = ""
-			}
-			continue
-		}
 		if change.Kind == "retype" {
 			// A retype is undone by giving the field its type and constraints before the change, in the column before
-			// it: the column of the retype before it on the field, or the field's name (StoredNames).
+			// it: the column of the retype before it on the field, or the field's name (RetypedNames).
 			fields := shaped.Entities[at].Fields
 			found := slices.IndexFunc(fields, func(f types.Field) bool { return f.Name == change.Field })
 			if found < 0 {
@@ -645,113 +632,43 @@ func insertInOrder[T any](list []T, item T, order []string, name func(T) string)
 	return slices.Insert(slices.Clone(list), at, item)
 }
 
-// StoredNames gives a copy of the entities in which each field that a schema change of kind rename names has the
-// API name of the field before its first rename and the column of its declared name (ST-GEN-UC12-R04): a rename
-// does not rename the field in the API, so every generator of an API, a client or a fill reads Name, and the
-// generators of the tables and the statements read ColumnName. A chain of renames on one entity, From of one being
-// Field of an earlier one, gives the first From. The patchable fields of a collection name a renamed field by its
-// declared name too, and StoredCollections gives them its API name. It refuses a rename of a field that something
-// else names, by the declared name, because those names are not mapped yet: a reference field, a unique_composite,
-// an invariant, the scope, implicit fields or upsert key of a collection, the context fields or the generation fields
-// of the entity.
-func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, collections []types.Collection, changes []types.SchemaChange) ([]types.Entity, error) {
-	renamed := renames(changes)
+// RetypedNames gives a copy of the entities in which each field that a schema change of kind retype names is stored in
+// the column <field>_<type> of its type after its last retype (RetypeColumn; decision on ST-GEN-Q23 (a), orchestrator
+// under the owner's delegation, 2026-11-14): the field keeps its name in the API (ST-GEN-UC12-R04), so every generator
+// of an API, a client or a fill reads Name, and the generators of the tables and the statements read ColumnName. It
+// refuses a retype of a field that something else names, because those names are not mapped to the column yet: a
+// reference field, a unique_composite, an invariant, the scope, implicit fields or upsert key of a collection, the
+// context fields or the generation fields of the entity. The patchable fields of a collection may name it, as the patch
+// writes its column (walkthrough 26, P3-RT).
+func RetypedNames(entities []types.Entity, invariants []types.DeclaredInvariant, collections []types.Collection, changes []types.SchemaChange) ([]types.Entity, error) {
 	retyped := map[[2]string]bool{}
 	for _, change := range changes {
 		if change.Kind == "retype" {
 			retyped[[2]string{change.Entity, change.Field}] = true
 		}
 	}
-	if len(renamed) == 0 && len(retyped) == 0 {
+	if len(retyped) == 0 {
 		return entities, nil
 	}
 	out := make([]types.Entity, len(entities))
 	for i, entity := range entities {
 		entity.Fields = append([]types.Field(nil), entity.Fields...)
 		for j, field := range entity.Fields {
-			from, ok := renamed[[2]string{entity.Name, field.Name}]
-			if retyped[[2]string{entity.Name, field.Name}] {
-				// A retyped field keeps its API name and is stored in the column <field>_<type> of its type after its
-				// last retype (decision on ST-GEN-Q23 (a), orchestrator under the owner's delegation, 2026-11-14).
-				if ok {
-					return nil, fmt.Errorf("the entity %s: generation does not rename and retype the field %s both yet", entity.Name, field.Name)
-				}
-				// The patchable list names the field by its name, which a retype keeps in the API, and the patch writes
-				// its Column, so a patchable field can be retyped (walkthrough 26, P3-RT).
-				if reason := namedElsewhere(entity, field.Name, invariants, collections, false); reason != "" {
-					return nil, fmt.Errorf("the entity %s: generation does not retype the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet", entity.Name, field.Name, reason)
-				}
-				column := RetypeColumn(field.Name, field.Type)
-				if slices.ContainsFunc(entities[i].Fields, func(f types.Field) bool { return f.Name == column || f.Column == column }) {
-					return nil, fmt.Errorf("the entity %s declares a field %s, which is the column of the retyped field %s; give the field another name", entity.Name, column, field.Name)
-				}
-				entity.Fields[j].Column = column
+			if !retyped[[2]string{entity.Name, field.Name}] {
 				continue
 			}
-			if !ok {
-				continue
+			if reason := namedElsewhere(entity, field.Name, invariants, collections); reason != "" {
+				return nil, fmt.Errorf("the entity %s: generation does not retype the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet", entity.Name, field.Name, reason)
 			}
-			if reason := namedElsewhere(entity, field.Name, invariants, collections, false); reason != "" {
-				return nil, fmt.Errorf("the entity %s: generation does not rename the field %s yet, because %s names it by its declared name; STEGO does not map that name to the column yet. If no release has this rename yet, keep the name %s for now. Do not drop the field instead: a drop deletes its values for good", entity.Name, field.Name, reason, from)
+			column := RetypeColumn(field.Name, field.Type)
+			if slices.ContainsFunc(entities[i].Fields, func(f types.Field) bool { return f.Name == column || f.Column == column }) {
+				return nil, fmt.Errorf("the entity %s declares a field %s, which is the column of the retyped field %s; give the field another name", entity.Name, column, field.Name)
 			}
-			from = firstName(renamed, entity.Name, from)
-			if slices.ContainsFunc(entities[i].Fields, func(f types.Field) bool { return f.Name == from }) {
-				return nil, fmt.Errorf("the entity %s declares a field %s, which is the API name of the renamed field %s; give the new field another name", entity.Name, from, field.Name)
-			}
-			entity.Fields[j].Name, entity.Fields[j].Column = from, field.Name
+			entity.Fields[j].Column = column
 		}
 		out[i] = entity
 	}
 	return out, nil
-}
-
-// StoredCollections gives a copy of the collections in which each patchable field that a schema change of kind
-// rename names has its API name, the From of its first rename, as StoredNames gives the field (ST-GEN-UC12-R04): the
-// declaration names the field by its declared name, and every generator reads the API name, so the patch request
-// keeps the name of the release before.
-func StoredCollections(collections []types.Collection, changes []types.SchemaChange) []types.Collection {
-	renamed := renames(changes)
-	if len(renamed) == 0 || len(collections) == 0 {
-		return collections
-	}
-	out := slices.Clone(collections)
-	for i, collection := range out {
-		if len(collection.Patchable) == 0 {
-			continue
-		}
-		patchable := slices.Clone(collection.Patchable)
-		for j, field := range patchable {
-			if from, ok := renamed[[2]string{collection.Entity, field}]; ok {
-				patchable[j] = firstName(renamed, collection.Entity, from)
-			}
-		}
-		out[i].Patchable = patchable
-	}
-	return out
-}
-
-// renames gives the From of each schema change of kind rename, by its entity and its Field.
-func renames(changes []types.SchemaChange) map[[2]string]string {
-	renamed := map[[2]string]string{}
-	for _, change := range changes {
-		if change.Kind == "rename" {
-			renamed[[2]string{change.Entity, change.Field}] = change.From
-		}
-	}
-	return renamed
-}
-
-// firstName follows a chain of renames on the entity back from the name from, the From of a rename, to the From of
-// the first rename: the API name of the field. The number of steps is limited, so a cycle cannot loop.
-func firstName(renamed map[[2]string]string, entity, from string) string {
-	for steps := 0; steps <= len(renamed); steps++ {
-		earlier, again := renamed[[2]string{entity, from}]
-		if !again {
-			break
-		}
-		from = earlier
-	}
-	return from
 }
 
 // PrefixIndexed tells whether the field field of the entity entity has a prefix index, the lower-case copy of its
@@ -1092,9 +1009,9 @@ func HeldBounds(entities []types.Entity, changes []types.SchemaChange, history [
 	return out
 }
 
-// namedElsewhere tells what, other than the field itself, names the field of the entity, or empty. patchable tells
-// whether the patchable fields of a collection count: StoredCollections maps them for a rename.
-func namedElsewhere(entity types.Entity, field string, invariants []types.DeclaredInvariant, collections []types.Collection, patchable bool) string {
+// namedElsewhere tells what, other than the field itself, names the field of the entity, or empty. The
+// patchable fields of a collection do not count (RetypedNames).
+func namedElsewhere(entity types.Entity, field string, invariants []types.DeclaredInvariant, collections []types.Collection) string {
 	if _, ok := entity.References[field]; ok {
 		return "a reference"
 	}
@@ -1120,7 +1037,7 @@ func namedElsewhere(entity types.Entity, field string, invariants []types.Declar
 		}
 		_, scope := collection.Scope[field]
 		_, implicit := collection.Implicit[field]
-		if scope || implicit || slices.Contains(collection.UpsertKey, field) || (patchable && slices.Contains(collection.Patchable, field)) {
+		if scope || implicit || slices.Contains(collection.UpsertKey, field) {
 			return "the collection " + collection.Name
 		}
 	}

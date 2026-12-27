@@ -30,7 +30,7 @@ When the base ref has a record, the check refuses:
 - A declaration at the base ref that is not the declaration that its record
   names. Run `stego apply` on the base and commit the record.
 - A change to the stored shape of an entity of the base that no schema step
-  declares: a new, removed, renamed or retyped field, a new required field, a
+  declares: a new, removed or retyped field, a new required field, a
   new entity, a removed entity, or a new invariant of kind `unique`.
 - A schema history that does not start with the steps of the base, in the
   same order and unchanged.
@@ -49,15 +49,14 @@ When the base ref has a record, the check refuses:
   No kind of schema change builds such an index yet. A collection change
   that gives no index, and a change of permissions, are accepted. When
   generation does not carry out a kind of schema change of the declaration
-  yet, such as a rename, the check compares the indexes that the
-  collections describe.
+  yet, the check compares the indexes that the collections describe.
 - A new schema step when the base runs postgres-adapter before 6.1.0. Deploy
   a release with postgres-adapter 6.1.0 or later first.
 
-A new name of a field or an entity looks like a removal. So a fault that names
-a `drop` first says how to keep the values under a new name: a schema change of
-kind `rename`, or the old name for now. Declare the `drop` only when the values
-can go, because its contract step deletes them for good. See
+A new name of a field or an entity with no `id` looks like a removal. So a fault
+that names a `drop` first says how to keep the values under a new name: the line
+`id: <the first name>` beside the new name. Declare the `drop` only when the
+values can go, because its contract step deletes them for good. See
 [Give a field or an entity a new name](schema-changes.md#give-a-field-or-an-entity-a-new-name).
 
 Each fault names the entity, the field, the rule and the schema change and

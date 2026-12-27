@@ -81,18 +81,25 @@ func withoutDescriptionRelax(t *testing.T, td01 string) string {
 }
 
 const (
-	emailRename       = "  - {id: user-email-rename, kind: rename, entity: User, field: contact_email, from: email}\n"
+	nameRetype        = "  - {id: user-display-name-retype, kind: retype, entity: User, field: display_name, from: string, conversion: text_to_int64, inverse_conversion: int64_to_text, definition: \"string, min_length 1, max_length 100\"}\n"
 	teamAdd           = "  - {id: add-team, kind: add, entity: Team}\n"
 	nicknameAdd       = "  - {id: add-user-nickname, kind: add, entity: User, field: nickname}\n"
-	emailRenameExpand = "  - {change: user-email-rename, phase: expand}\n"
+	nameRetypeExpand  = "  - {change: user-display-name-retype, phase: expand}\n"
 	teamAddExpand     = "  - {change: add-team, phase: expand}\n"
 	nicknameAddExpand = "  - {change: add-user-nickname, phase: expand}\n"
 	team              = "  - name: Team\n    resource_type: team\n    permissions: {read: view, list: view}\n    fields:\n      - { name: label, type: string }\n\n"
 	nickname          = "      - { name: nickname, type: string, optional: true }\n"
 )
 
-func renameEmail(declaration string) string {
-	return strings.Replace(declaration, "{ name: email, type: string", "{ name: contact_email, type: string", 1)
+// newEmailName gives the field User.email another name in the declaration, with the id line that keeps its values, or
+// with none when id is empty.
+func newEmailName(declaration, id string) string {
+	return strings.Replace(declaration, "{ name: email, type: string", "{ name: contact_email,"+id+" type: string", 1)
+}
+
+// retypeName gives the field User.display_name the type int64 in the declaration.
+func retypeName(declaration string) string {
+	return strings.Replace(declaration, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: int64 }", 1)
 }
 
 func addTeam(declaration string) string {
@@ -116,13 +123,15 @@ func TestBaseCompat(t *testing.T) {
 			refused          bool
 			entity, says     string
 		}{
-			{"undeclared new name", td01, renameEmail(td01), true, "User", "write id: email on the line of its new name"},
-			{"declared rename at expand", td01, withChanges(renameEmail(td01), emailRename, emailRenameExpand), false, "", ""},
+			{"undeclared new name", td01, newEmailName(td01, ""), true, "User", "write id: email on the line of its new name"},
+			{"new name with its id", td01, newEmailName(td01, " id: email,"), false, "", ""},
+			{"undeclared retype", td01, retypeName(td01), true, "User", "changes the stored shape of User.display_name"},
+			{"declared retype at expand", td01, withChanges(retypeName(td01), nameRetype, nameRetypeExpand), false, "", ""},
 			{"undeclared new entity", td01, addTeam(td01), true, "Team", "adds the entity Team"},
 			{"declared add of the new entity", td01, withChanges(addTeam(td01), teamAdd, teamAddExpand), false, "", ""},
 			{"base steps in another order", stepped, withChanges(addNickname(addTeam(td01)), teamAdd+nicknameAdd, nicknameAddExpand+teamAddExpand), true, "Team", "must start with the base's steps in the same order"},
 			{"base schema change removed", stepped, withChanges(addNickname(addTeam(td01)), teamAdd, teamAddExpand), true, "User", "removes the schema change add-user-nickname"},
-			{"expand and contract in one release", td01, withChanges(renameEmail(td01), emailRename, emailRenameExpand+"  - {change: user-email-rename, phase: contract}\n"), true, "User", "its expand and its contract step in one release"},
+			{"expand and contract in one release", td01, withChanges(retypeName(td01), nameRetype, nameRetypeExpand+"  - {change: user-display-name-retype, phase: contract}\n"), true, "User", "its expand and its contract step in one release"},
 		}
 		for _, c := range cases {
 			base := []byte(c.base)
@@ -391,7 +400,7 @@ func TestBaseCompat(t *testing.T) {
 			{"list taken from the only collection that lists an entity", strings.Replace(td01, "    operations: [create, read, delete, list]\n", "    operations: [create, read, delete]\n", 1)},
 			{"an upsert key changed", strings.Replace(td01, "    upsert_key: [org_id, key]\n", "    upsert_key: [org_id, key, value]\n", 1)},
 			{"a searched field of a listed entity marked pii", strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, min_length: 1, max_length: 100, sensitivity: pii }", 1)},
-			{"a list taken away under a rename, which generation does not carry out yet", strings.Replace(withChanges(renameEmail(td01), emailRename, emailRenameExpand), "    operations: [create, read, delete, list]\n", "    operations: [create, read, delete]\n", 1)},
+			{"a list taken away beside a retype of the same release", strings.Replace(withChanges(retypeName(td01), nameRetype, nameRetypeExpand), "    operations: [create, read, delete, list]\n", "    operations: [create, read, delete]\n", 1)},
 		} {
 			if c.head == td01 {
 				t.Fatalf("%s: the head is the base", c.name)
@@ -409,16 +418,14 @@ func TestBaseCompat(t *testing.T) {
 				t.Errorf("%s: no fault says that the collections change the indexes: %+v", c.name, check.Faults)
 			}
 		}
-		renamed := withChanges(strings.ReplaceAll(strings.Replace(td01, "{ name: source_type, type: string, max_length: 50 }", "{ name: origin_type, type: string, max_length: 50 }", 1), "implicit: { source_type:", "implicit: { origin_type:"),
-			"  - {id: activityentry-source-type-rename, kind: rename, entity: ActivityEntry, field: origin_type, from: source_type}\n",
-			"  - {change: activityentry-source-type-rename, phase: expand}\n")
+		renamed := strings.ReplaceAll(strings.Replace(td01, "{ name: source_type, type: string, max_length: 50 }", "{ name: origin_type, id: source_type, type: string, max_length: 50 }", 1), "implicit: { source_type:", "implicit: { origin_type:")
 		for _, c := range []struct{ name, base, head string }{
 			{"a permission changed", td01, strings.Replace(td01, "permissions: {create: public, read: view, list: view, delete: edit}", "permissions: {create: public, read: view, list: view, delete: view}", 1)},
 			{"a new list with a scope field that a search index has already", td01, strings.Replace(td01, "    operations: [create, read, delete, list]\n", "    operations: [create, read, delete, list]\n\n  all-teams:\n    entity: Organization\n    scope: { name: Organization }\n    operations: [list]\n", 1)},
 			{"a new implicit field of a list that a search index has already", td01, strings.Replace(td01, "    implicit: { source_type: \"User\" }\n", "    implicit: { source_type: \"User\", action: \"login\" }\n", 1)},
 			{"a field that is not searched marked pii", td01, strings.Replace(td01, "{ name: metadata, type: jsonb, optional: true }", "{ name: metadata, type: jsonb, optional: true, sensitivity: pii }", 1)},
 			{"a collection with no list and no upsert key", td01, strings.Replace(td01, "\nslots:", "\n  one-org:\n    entity: Organization\n    path_prefix: /one-org\n    operations: [read]\n\nslots:", 1)},
-			{"a rename of an implicit field of a list", td01, renamed},
+			{"a new name, with its id, of an implicit field of a list", td01, renamed},
 			// A field written public is a field with no sensitivity: its search index stays (decision ST-DECL-Q46 (a)).
 			{"a searched field written public", td01, strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, min_length: 1, max_length: 100, sensitivity: public }", 1)},
 		} {
@@ -467,32 +474,30 @@ func TestBaseCompat(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-INV33-T The index check of the collections, where generation cannot compare the indexes, traces renames in history order and counts the fields that a list indexes anyway", func(t *testing.T) {
+	t.Run("ST-GEN-INV33-T The index check of the collections, where generation cannot compare the indexes, counts the fields that a list indexes anyway", func(t *testing.T) {
 		t.Parallel()
-		// Review of PR #263, L11: two renames of one field whose schema changes are listed in the other order than
-		// their steps, and a new implicit field that the search of the list indexes already, were refused.
+		// Review of PR #263, L11: a new implicit field that the search of the list indexes already was refused.
 		td01 := string(userManagementBase(t))
 		base := parseHead(t, td01)
 		sealed := strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, min_length: 1, max_length: 100, sensitivity: secret }", 1)
 		const displayNameSeal = "  - {id: user-display-name-seal, kind: seal, entity: User, field: display_name, from: public}\n"
 		const displayNameSealExpand = "  - {change: user-display-name-seal, phase: expand}\n"
-		chained := withChanges(strings.ReplaceAll(strings.Replace(td01, "{ name: source_type, type: string, max_length: 50 }", "{ name: kind_type, type: string, max_length: 50 }", 1), "implicit: { source_type:", "implicit: { kind_type:"),
-			"  - {id: activityentry-origin-type-rename, kind: rename, entity: ActivityEntry, field: kind_type, from: origin_type}\n"+
-				"  - {id: activityentry-source-type-rename, kind: rename, entity: ActivityEntry, field: origin_type, from: source_type}\n",
-			"  - {change: activityentry-source-type-rename, phase: expand}\n  - {change: activityentry-origin-type-rename, phase: expand}\n")
+		beside := func(declaration, changes, history string) string {
+			return withChanges(strings.Replace(declaration, "{ name: email, type: string", "{ name: email, type: int64", 1),
+				changes+"  - {id: user-email-retype, kind: retype, entity: User, field: email, from: string}\n", history+"  - {change: user-email-retype, phase: expand}\n")
+		}
 		for _, c := range []struct {
 			name, head string
 			fault      bool
 		}{
-			{"two renames of an implicit field, listed in the other order than their steps", chained, false},
 			{"a searchable field that an add step adds, whose step migration builds its index", withChanges(addNickname(td01), nicknameAdd, nicknameAddExpand), false},
 			{"a new implicit field of a list that the search of the list indexes already", strings.Replace(td01, "    implicit: { source_type: \"User\" }\n", "    implicit: { source_type: \"User\", action: \"login\" }\n", 1), false},
 			{"a searched field of a listed entity marked pii", strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: string, min_length: 1, max_length: 100, sensitivity: pii }", 1), true},
 			{"list taken from the only collection that lists an entity", strings.Replace(td01, "    operations: [create, read, delete, list]\n", "    operations: [create, read, delete]\n", 1), true},
 			// Walkthrough 17, W17-B2: a seal from public keeps the search index of the clear column, also beside a
-			// rename in the same release; the seal and the rename are each checked on their own.
-			{"a seal from public of a searched field, with a rename in the same release", withChanges(renameEmail(sealed), displayNameSeal+emailRename, displayNameSealExpand+emailRenameExpand), false},
-			{"a seal with no from of a searched field, with a rename in the same release", withChanges(renameEmail(sealed), strings.Replace(displayNameSeal, ", from: public", "", 1)+emailRename, displayNameSealExpand+emailRenameExpand), false},
+			// retype in the same release; the seal and the retype are each checked on their own.
+			{"a seal from public of a searched field, with a retype in the same release", beside(sealed, displayNameSeal, displayNameSealExpand), false},
+			{"a seal with no from of a searched field, with a retype in the same release", beside(sealed, strings.Replace(displayNameSeal, ", from: public", "", 1), displayNameSealExpand), false},
 			{"a seal from pii of a field that the base searched", withChanges(sealed, strings.Replace(displayNameSeal, "from: public", "from: pii", 1), displayNameSealExpand), true},
 		} {
 			faults := collectionIndexFaults(base, parseHead(t, c.head))
@@ -501,7 +506,7 @@ func TestBaseCompat(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-GEN-INV33-T The index check of the collections reads a retyped field with its type before the change, and follows a rename chain back and forth only in history order", func(t *testing.T) {
+	t.Run("ST-GEN-INV33-T The index check of the collections reads a retyped field with its type before the change", func(t *testing.T) {
 		t.Parallel()
 		// Review of PR #314, L14, and the reviewer's red-team cases: the baseline has a retyped field of its type
 		// From, so its search index follows that field, with the sensitivity of the head.
@@ -509,9 +514,6 @@ func TestBaseCompat(t *testing.T) {
 		pii := func(s, field string) string {
 			return strings.Replace(s, "{ name: "+field+", type: string", "{ name: "+field+", type: string, sensitivity: pii", 1)
 		}
-		there := "  - {id: act-r1, kind: rename, entity: ActivityEntry, field: verb, from: action}\n"
-		back := "  - {id: act-r2, kind: rename, entity: ActivityEntry, field: action, from: verb}\n"
-		thereStep, backStep := "  - {change: act-r1, phase: expand}\n", "  - {change: act-r2, phase: expand}\n"
 		retype := "  - {id: dn-retype, kind: retype, entity: User, field: display_name, from: string}\n"
 		retypeStep := "  - {change: dn-retype, phase: expand}\n"
 		basePii := pii(td01, "display_name")
@@ -519,10 +521,6 @@ func TestBaseCompat(t *testing.T) {
 			name, base, head string
 			fault            bool
 		}{
-			{"a rename there and back, with no other change", td01, withChanges(td01, there+back, thereStep+backStep), false},
-			{"a rename there and back, the field marked pii at the end", td01, withChanges(pii(td01, "action"), there+back, thereStep+backStep), true},
-			{"a rename there and back listed in the other order, the field marked pii", td01, withChanges(pii(td01, "action"), back+there, thereStep+backStep), true},
-			{"a rename there and back whose steps are in the other order", td01, withChanges(td01, there+back, backStep+thereStep), true},
 			{"a retype of a pii field to a type that is not searched, with pii taken away", basePii,
 				withChanges(strings.Replace(td01, "{ name: display_name, type: string, min_length: 1, max_length: 100 }", "{ name: display_name, type: jsonb }", 1), retype, retypeStep), true},
 			{"a retype of a pii field to a type that is not searched, still pii", basePii,
@@ -1283,15 +1281,14 @@ func TestBaseRelateFaults(t *testing.T) {
 				t.Errorf("owner from action in the base and from source_id in the head: want one fault of source_id, got %+v", faults)
 			}
 		})
-		t.Run("ST-GEN-INV33-T A new relation on a field that the head renames needs a relate step", func(t *testing.T) {
+		t.Run("ST-GEN-INV33-T A new relation on a field to which the head gives a new name needs a relate step", func(t *testing.T) {
 			t.Parallel()
 			memberSchema := edit(string(schema), "definition member {\n\trelation organization: organization\n\trelation owner: user\n", "definition member {\n\trelation organization: organization\n\trelation owner: user\n\trelation contact: user\n")
 			relationship := "    relationships:\n      - {relation: contact, subject_source: field, subject_field: contact_email, subject_type: user}\n"
-			head := withChanges(edit(edit(declared, "{ name: email, type: string", "{ name: contact_email, type: string"), "      org_id: {relation: organization, permission: edit}\n    fields:\n      - { name: contact_email", "      org_id: {relation: organization, permission: edit}\n"+relationship+"    fields:\n      - { name: contact_email"),
-				emailRename, emailRenameExpand)
+			head := edit(newEmailName(declared, " id: email,"), "      org_id: {relation: organization, permission: edit}\n    fields:\n      - { name: contact_email", "      org_id: {relation: organization, permission: edit}\n"+relationship+"    fields:\n      - { name: contact_email")
 			faults := faultsOf(t, declared, []byte(memberSchema), head, compile(memberSchema))
-			if len(faults) != 1 || faults[0].Entity != "User" || faults[0].Field != "contact_email" || len(faults[0].Declare) != 1 || faults[0].Declare[0].Kind != "relate" {
-				t.Fatalf("a new relation on the renamed field contact_email: want one fault with a relate step, got %+v", faults)
+			if len(faults) != 1 || faults[0].Entity != "User" || faults[0].Field != "email" || len(faults[0].Declare) != 1 || faults[0].Declare[0].Kind != "relate" {
+				t.Fatalf("a new relation on contact_email, whose id is email: want one fault with a relate step, got %+v", faults)
 			}
 		})
 		t.Run("ST-GEN-INV33-T A head that binds an authorization schema that the base did not bind needs a relate step for each relation of the rows of the base", func(t *testing.T) {
@@ -1318,14 +1315,13 @@ func TestBaseRelateFaults(t *testing.T) {
 }
 
 // TestStepWaitsForRunningRelease proves ST-GEN-INV36 on its rules alone, with no registry and no CLI: a new schema
-// step on a base whose postgres-adapter predates StepLedgerVersion, or a new expand step of a rename, a retype or a
+// step on a base whose postgres-adapter predates StepLedgerVersion, or a new expand step of a retype or a
 // require on a base whose runtime library predates SyncRuntimeVersion, is refused with the release to deploy first.
 func TestStepWaitsForRunningRelease(t *testing.T) {
 	note := func(steps ...types.SchemaStep) *types.ServiceDeclaration {
 		return &types.ServiceDeclaration{
 			SchemaChanges: []types.SchemaChange{
 				{ID: "add-note-body", Kind: "add", Entity: "Note"},
-				{ID: "rename-note-title", Kind: "rename", Entity: "Note"},
 				{ID: "retype-note-size", Kind: "retype", Entity: "Note"},
 				{ID: "require-note-owner", Kind: "require", Entity: "Note"},
 			},
@@ -1364,9 +1360,9 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 			}
 		}
 		// The fault names the first new step, after the steps of the base.
-		later := note(add, types.SchemaStep{Change: "rename-note-title", Phase: "expand"})
-		if faults := ledgerVersionFaults(applied("6.0.1", ""), head, later); len(faults) != 1 || !strings.Contains(faults[0].Message, "rename-note-title at expand") {
-			t.Errorf("a second step on a base with one: %+v, want one fault that names rename-note-title", faults)
+		later := note(add, types.SchemaStep{Change: "retype-note-size", Phase: "expand"})
+		if faults := ledgerVersionFaults(applied("6.0.1", ""), head, later); len(faults) != 1 || !strings.Contains(faults[0].Message, "retype-note-size at expand") {
+			t.Errorf("a second step on a base with one: %+v, want one fault that names retype-note-size", faults)
 		}
 	})
 
@@ -1384,8 +1380,8 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-GEN-INV36-T a new expand step of a rename, a retype or a require on a runtime library before v0.95.0 is refused and names v0.95.0", func(t *testing.T) {
-		for _, change := range []string{"rename-note-title", "retype-note-size", "require-note-owner"} {
+	t.Run("ST-GEN-INV36-T a new expand step of a retype or a require on a runtime library before v0.95.0 is refused and names v0.95.0", func(t *testing.T) {
+		for _, change := range []string{"retype-note-size", "require-note-owner"} {
 			step := note(types.SchemaStep{Change: change, Phase: "expand"})
 			for runtime, pinned := range map[string]string{"v0.94.0": "v0.94.0", "": "no runtime library"} {
 				faults := syncRuntimeFaults(applied("6.1.0", runtime), base, step)
@@ -1402,18 +1398,18 @@ func TestStepWaitsForRunningRelease(t *testing.T) {
 	})
 
 	t.Run("ST-GEN-INV36-T an add step, a later phase, a runtime library at v0.95.0 or later, or no postgres-adapter passes the sync rule", func(t *testing.T) {
-		rename := note(types.SchemaStep{Change: "rename-note-title", Phase: "expand"})
+		retype := note(types.SchemaStep{Change: "retype-note-size", Phase: "expand"})
 		cases := map[string]struct {
 			state *AppliedState
 			base  *types.ServiceDeclaration
 			head  *types.ServiceDeclaration
 		}{
 			"an add step":                {applied("6.1.0", "v0.94.0"), base, head},
-			"a migrate step of a rename": {applied("6.1.0", "v0.94.0"), rename, note(types.SchemaStep{Change: "rename-note-title", Phase: "expand"}, types.SchemaStep{Change: "rename-note-title", Phase: "migrate"})},
-			"runtime v0.95.0":            {applied("6.1.0", "v0.95.0"), base, rename},
-			"runtime v1.2.0":             {applied("6.1.0", "v1.2.0"), base, rename},
-			"no postgres-adapter":        {applied("", "v0.94.0"), base, rename},
-			"the step is the base's":     {applied("6.1.0", "v0.94.0"), rename, rename},
+			"a migrate step of a retype": {applied("6.1.0", "v0.94.0"), retype, note(types.SchemaStep{Change: "retype-note-size", Phase: "expand"}, types.SchemaStep{Change: "retype-note-size", Phase: "migrate"})},
+			"runtime v0.95.0":            {applied("6.1.0", "v0.95.0"), base, retype},
+			"runtime v1.2.0":             {applied("6.1.0", "v1.2.0"), base, retype},
+			"no postgres-adapter":        {applied("", "v0.94.0"), base, retype},
+			"the step is the base's":     {applied("6.1.0", "v0.94.0"), retype, retype},
 		}
 		for name, c := range cases {
 			if faults := syncRuntimeFaults(c.state, c.base, c.head); len(faults) != 0 {
