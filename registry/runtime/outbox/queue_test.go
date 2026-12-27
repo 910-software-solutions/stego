@@ -1113,7 +1113,7 @@ func TestQueueTenancy(t *testing.T) {
 		rows.Close()
 		// move has two overloads: the move with the park cause and the move of twelve arguments of the releases before
 		// it (ST-SUP-RP01-LC16-T05); each is checked above.
-		if strings.Join(names, ",") != "blocked,claim,claim_destination,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
+		if strings.Join(names, ",") != "backlog,blocked,claim,claim_destination,expire_leases,free_successors,move,move,oldest,purge_done,purge_parked,release,resolve" {
 			t.Fatalf("the relay functions are %v", names)
 		}
 		var relayCommands []string
@@ -1447,8 +1447,9 @@ func TestQueueRelayRoles(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := runtimeUser(t, dsn)
-			if name == "resolve" {
-				// Resolve runs on the request path too, in a transaction of the message's tenant.
+			if name == "resolve" || name == "backlog" {
+				// Resolve runs on the request path too, in a transaction of the message's tenant. backlog gives counts for
+				// each destination only, and nothing of a tenant or a message.
 				want = strings.Join(sortedRoles(request0, want), ",")
 			}
 			if grantees != want {
