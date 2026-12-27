@@ -96,6 +96,8 @@ type fixture struct {
 	key    *authntest.Key
 	issuer string
 	a, b   string
+	// claims changes the claims of the token of each request, when it is not nil.
+	claims func(sub string, claims map[string]any)
 	// migrate runs the migration job with more settings, and restart starts one more replica.
 	migrate func(settings ...string) (string, error)
 	restart func() string
@@ -227,6 +229,9 @@ type answer struct {
 func (f *fixture) token(sub string) string {
 	claims := authntest.Claims(f.issuer, audience, sub, time.Now())
 	claims["auth_time"] = time.Now().Unix()
+	if f.claims != nil {
+		f.claims(sub, claims)
+	}
 	return authntest.Mint(f.t, authntest.Header("k1"), claims, f.key)
 }
 

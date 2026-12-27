@@ -6,6 +6,7 @@
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
 {"record_id":"ST-DECL-INV22-RL","file":"internal/declaration/granted.go"}
+{"record_id":"ST-DECL-INV121-RL","file":"internal/declaration/role_cover.go"}
 {"record_id":"ST-DECL-INV37-RL","file":"internal/declaration/operation.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/runtime_data.go"}
 {"record_id":"ST-DECL-RM01-PJ","file":"internal/declaration/settings_report.go"}
@@ -76,6 +77,7 @@
 {"record_id":"ST-GL04","file":"internal/openapicontract/resume.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/member_wiring.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
 {"record_id":"ST-GL26","file":"internal/generator/httpclient/socket.go"}
 {"record_id":"ST-SUP-CMD01-H","file":"cmd/stego/registry_fixture_hook.go"}
@@ -108,6 +110,7 @@
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/old_names.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
+{"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/members_openapi.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/resume.test.mjs"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/runtime.test.mjs"}

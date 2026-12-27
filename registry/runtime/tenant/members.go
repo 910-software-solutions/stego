@@ -230,6 +230,11 @@ func MembersMigration(schema, runtimeRole string) (string, error) {
 // MembersReady reports whether schema holds the list of members that this release reads: each function of it, which the
 // role of db may call. A service does not start before it does.
 func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) {
+	return functionsReady(ctx, db, schema, memberFunctions)
+}
+
+// functionsReady reports whether schema holds each of functions, which the role of db may call.
+func functionsReady(ctx context.Context, db *sql.DB, schema string, functions []string) (bool, error) {
 	if db == nil {
 		return false, errors.New("tenant: no database")
 	}
@@ -237,7 +242,7 @@ func MembersReady(ctx context.Context, db *sql.DB, schema string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	for _, function := range memberFunctions {
+	for _, function := range functions {
 		var ready bool
 		if err := db.QueryRowContext(ctx, "SELECT coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure($1), 'EXECUTE'), false)",
 			quotedSchema+"."+function).Scan(&ready); err != nil {
