@@ -25,6 +25,14 @@ import (
 {{- if or .API .Commands}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
+{{- if .Files}}
+{{- if .Files.Scans}}
+	"github.com/910-software-solutions/stego/registry/runtime/files/clamav"
+{{- end}}
+{{- if .Files.ObjectStorage}}
+	"github.com/910-software-solutions/stego/registry/runtime/files/objectstore"
+{{- end}}
+{{- end}}
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -303,7 +311,13 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 {{- if .Files}}
 		// The files of the service: the declared most bytes of a tenant, or zero, and the tables with a file field.
-		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Tables: []string{ {{- range $i, $t := .Files.Tables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} }},
+		Files: &service.FileParts{TenantBytes: {{.Files.TenantBytes}}, Tables: []string{ {{- range $i, $t := .Files.Tables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} }{{if .Files.ObjectStorage}},
+			// The files go to a bucket of object storage after their upload (ST-SUP-RP31-LC04).
+			ObjectStorage: true{{end}}{{if .Files.Scans}},
+			// Each file of these fields waits for the answer of its scan before anyone reads it (ST-SUP-RP31-LC06).
+			Scans: []command.CheckedField{ {{- range $i, $s := .Files.Scans}}{{if $i}}, {{end}}{{$s}}{{end -}} },
+			{{.Files.ScanEvents}}{{else}}{{if .Files.ObjectStorage}},
+			{{end}}{{end}}},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).
@@ -448,6 +462,16 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 	if settings.Files, err = service.ReadFileSettings(); err != nil {
 		return nil, err
 	}
+{{- if .Files.ObjectStorage}}
+	if settings.Files.Outside, err = service.ReadFileStoreSettings(objectstore.Open); err != nil {
+		return nil, err
+	}
+{{- end}}
+{{- if .Files.Scans}}
+	if settings.Files.Scanners, err = service.ReadFileScanners(clamav.Open); err != nil {
+		return nil, err
+	}
+{{- end}}
 {{- end}}
 	var workerSettings service.WorkerSettings
 	if selection.Has(modes.Worker) {

@@ -1,0 +1,195 @@
+package filescheck
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"example.com/shop/out/filescheck/objecttest"
+)
+
+// marked is what the stand-in of clamd finds.
+const marked = "a harmless mark of this check"
+
+// clamd is a stand-in of clamd: it answers INSTREAM and VERSION as clamd does.
+func clamd(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				var command []byte
+				for b := make([]byte, 1); ; command = append(command, b[0]) {
+					if _, err := io.ReadFull(conn, b); err != nil {
+						return
+					}
+					if b[0] == 0 {
+						break
+					}
+				}
+				if string(command) == "zVERSION" {
+					fmt.Fprint(conn, "ClamAV 1.5.0\x00")
+					return
+				}
+				var data bytes.Buffer
+				for size := make([]byte, 4); ; {
+					if _, err := io.ReadFull(conn, size); err != nil {
+						return
+					}
+					n := int64(binary.BigEndian.Uint32(size))
+					if n == 0 {
+						break
+					}
+					if _, err := io.CopyN(&data, conn, n); err != nil {
+						return
+					}
+				}
+				answer := "stream: OK\x00"
+				if bytes.Contains(data.Bytes(), []byte(marked)) {
+					answer = "stream: Check.Mark FOUND\x00"
+				}
+				fmt.Fprint(conn, answer)
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+func TestFilesOutside(t *testing.T) {
+	bucket := objecttest.Start(t)
+	store := []string{"STEGO_FILES_STORE_URL=" + bucket.URL, "STEGO_FILES_STORE_REGION=" + objecttest.Region, "STEGO_FILES_STORE_CREDENTIAL_FILE=" + bucket.CredentialFile,
+		"STEGO_FILES_STORE_CA_FILE=" + bucket.CAFile, "STEGO_FILES_CLAMAV_ADDRESS=" + clamd(t), "STEGO_FILES_TENANT_BYTES=" + fmt.Sprint(200<<20)}
+	s := start(t, store...)
+	owner, stranger := s.as(t, "anna", "t1"), s.as(t, "ben", "t1")
+	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"t1"}`).want(t, "the provisioning", http.StatusCreated)
+	create := func(t *testing.T, path, body string) string {
+		t.Helper()
+		id := s.post(t, owner, path, body).want(t, "a create at "+path, http.StatusCreated).text(t, "id")
+		eventually(t, "the owner cannot read the new row", func() bool { return s.get(t, owner, path+"/"+id).status == http.StatusOK })
+		return path + "/" + id
+	}
+	album := create(t, "/albums", `{"title":"First"}`)
+	state := func(path string) string {
+		file, _ := s.get(t, owner, path).want(t, "the read of the clip", http.StatusOK).json(t)["sound"].(map[string]any)
+		return fmt.Sprint(file["state"])
+	}
+	objects := func() (n int) {
+		for _, name := range bucket.Names() {
+			if strings.HasPrefix(name, "files/") {
+				n++
+			}
+		}
+		return n
+	}
+	clip := create(t, album+"/clips", `{"name":"one.flac"}`)
+	sound := flac(3<<20 + 17)
+
+	t.Run("ST-SUP-RP31-LC06-T10 In a generated service nobody reads a file before its scan is clean, and nobody reads a refused one", func(t *testing.T) {
+		if got := s.put(t, owner, clip+"/sound", "audio/flac", sound).want(t, "the upload", http.StatusCreated).json(t); got["state"] != "checking" {
+			t.Errorf("the upload answered the file %v, want one that is checked first", got)
+		}
+		if state(clip) == "checking" {
+			if status := s.get(t, owner, clip+"/sound").status; status != http.StatusNotFound && state(clip) != "ready" {
+				t.Errorf("the download before the scan answered %d", status)
+			}
+		}
+		eventually(t, "the clean file is not ready", func() bool { return state(clip) == "ready" })
+		if got := s.get(t, owner, clip+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, sound) {
+			t.Error("the download gave other bytes")
+		}
+		bad := create(t, album+"/clips", `{"name":"bad.flac"}`)
+		s.put(t, owner, bad+"/sound", "audio/flac", append(flac(300<<10), marked...)).want(t, "the upload of a marked file", http.StatusCreated)
+		eventually(t, "the marked file is not refused", func() bool { return state(bad) == "refused" })
+		s.get(t, owner, bad+"/sound").want(t, "the download of a refused file", http.StatusNotFound)
+		s.send(t, owner, http.MethodDelete, bad, nil).want(t, "the delete of the clip", http.StatusNoContent)
+	})
+
+	t.Run("ST-SUP-RP31-LC04-T19 In a generated service a file goes to the bucket, a download reads it and a part of it there, and it goes with its row", func(t *testing.T) {
+		// The controller moves files each minute, and once when it starts.
+		s.restart(t)
+		eventually(t, "the file is not in the bucket", func() bool {
+			return objects() == 1 && s.count(t, "SELECT count(*) FROM stego_files.chunks") == 0
+		})
+		if got := s.get(t, owner, clip+"/sound").want(t, "the download from the bucket", http.StatusOK); !bytes.Equal(got.body, sound) || got.header.Get("Accept-Ranges") != "bytes" {
+			t.Errorf("the download from the bucket gave other bytes, or states no ranges: %v", got.header)
+		}
+		part := s.get(t, owner, clip+"/sound", "Range", "bytes=1000000-1000099").want(t, "the download of a part", http.StatusPartialContent)
+		if !bytes.Equal(part.body, sound[1000000:1000100]) || part.header.Get("Content-Range") != fmt.Sprintf("bytes 1000000-1000099/%d", len(sound)) {
+			t.Errorf("the part came with %v", part.header)
+		}
+		s.get(t, stranger, clip+"/sound", "Range", "bytes=0-9").want(t, "a part for a stranger", http.StatusNotFound)
+	})
+
+	t.Run("ST-SUP-RC20-OC67-T09 In a generated service an upload goes on after a break, up to 100 MiB, and only for a person who may upload", func(t *testing.T) {
+		big := flac(30<<20 + 5)
+		path := create(t, album+"/clips", `{"name":"big.flac"}`)
+		began := s.send(t, owner, http.MethodPut, path+"/sound", bytes.NewReader(big[:7<<20]), "Content-Type", "audio/flac", "Upload-Complete", "?0",
+			"Upload-Length", fmt.Sprint(len(big))).want(t, "the start of the upload", http.StatusCreated)
+		at := path + "/" + began.header.Get("Location")
+		if !strings.HasPrefix(at, path+"/sound/uploads/") {
+			t.Fatalf("the upload is at %q", at)
+		}
+		s.send(t, stranger, http.MethodHead, at, nil).want(t, "a look of a stranger", http.StatusNotFound)
+		// The service stops and starts again: the client asks how much is there, and goes on.
+		s.restart(t)
+		if got := s.send(t, owner, http.MethodHead, at, nil).want(t, "the look at the upload", http.StatusNoContent).header; got.Get("Upload-Offset") != fmt.Sprint(7<<20) || got.Get("Upload-Complete") != "?0" {
+			t.Fatalf("the upload has %v", got)
+		}
+		next := func(from, to int, complete string, more ...string) reply {
+			return s.send(t, owner, http.MethodPatch, at, bytes.NewReader(big[from:to]), append([]string{"Content-Type", "application/partial-upload", "Upload-Offset", fmt.Sprint(from), "Upload-Complete", complete}, more...)...)
+		}
+		next(8<<20, 9<<20, "?0").want(t, "bytes after a hole", http.StatusConflict)
+		next(7<<20, 20<<20, "?0").want(t, "the next bytes", http.StatusNoContent)
+		hash := sha256.Sum256(big)
+		next(20<<20, len(big), "?1", "Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(hash[:])+":").want(t, "the last bytes", http.StatusCreated)
+		eventually(t, "the file is not ready", func() bool { return state(path) == "ready" })
+		if got := s.get(t, owner, path+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, big) {
+			t.Error("the download gave other bytes than the parts of the upload")
+		}
+		tooBig := create(t, album+"/clips", `{"name":"huge.flac"}`)
+		s.send(t, owner, http.MethodPut, tooBig+"/sound", http.NoBody, "Content-Type", "audio/flac", "Upload-Complete", "?0", "Upload-Length", fmt.Sprint(100<<20+1)).
+			want(t, "an upload over the most", http.StatusRequestEntityTooLarge)
+		s.send(t, owner, http.MethodDelete, path, nil).want(t, "the delete of the clip", http.StatusNoContent)
+	})
+
+	t.Run("ST-SUP-RP31-LC04-T20 In a generated service the operator brings the files back to the database", func(t *testing.T) {
+		eventually(t, "the bucket holds a file of a deleted row", func() bool { return objects() == 1 })
+		s.restart(t, "STEGO_FILES_HOME=database")
+		eventually(t, "the file is not back", func() bool {
+			return objects() == 0 && s.count(t, "SELECT count(*) FROM stego_files.objects") == 0 && s.count(t, "SELECT count(*) FROM stego_files.files WHERE store <> 'database'") == 0
+		})
+		if got := s.get(t, owner, clip+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, sound) {
+			t.Error("the file came back with other bytes")
+		}
+	})
+
+	t.Run("ST-SUP-RP14-LC01-T05 A generated service with object storage does not start with a missing or a wrong setting of it, and names the setting", func(t *testing.T) {
+		for _, setting := range []string{"STEGO_FILES_STORE_URL=", "STEGO_FILES_STORE_REGION=", "STEGO_FILES_STORE_CREDENTIAL_FILE=", "STEGO_FILES_HOME=cloud", "STEGO_FILES_CLAMAV_ADDRESS=10.0.0.1:3310"} {
+			name, _, _ := strings.Cut(setting, "=")
+			if output := s.refused(t, setting); !strings.Contains(output, "service.start.setting.command."+name) {
+				t.Errorf("the start with %s does not name its stage:\n%s", setting, output)
+			}
+		}
+	})
+	if t.Failed() {
+		if dir := os.Getenv("STEGO_KEEP"); dir != "" {
+			_ = os.WriteFile(filepath.Join(dir, "service.log"), []byte(s.log.String()), 0o600)
+		}
+	}
+}

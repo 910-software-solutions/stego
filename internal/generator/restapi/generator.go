@@ -1757,6 +1757,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		for _, f := range entityMap[eb.Entity].FileFields() {
 			if servesFiles(eb) {
 				spec.Paths[itemPath+"/"+f.Name] = openAPIPathItem{Operations: fileOperations(eb, entityMap[eb.Entity], f, parentParams)}
+				if f.Outside {
+					spec.Paths[itemPath+"/"+f.Name+uploadAddress] = openAPIPathItem{Operations: resumeOperations(eb, entityMap[eb.Entity], f, parentParams)}
+				}
 			}
 		}
 	}

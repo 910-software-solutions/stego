@@ -614,6 +614,9 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	if uploads(ctx.Collections, ctx.Entities) {
 		b.WriteString(fileHelper)
 	}
+	if resumes(ctx.Collections, ctx.Entities) {
+		b.WriteString(resumeHelper)
+	}
 	formatted, err := format.Source(b.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("rest-api: formatting runtime.go: %w\n%s", err, b.Bytes())

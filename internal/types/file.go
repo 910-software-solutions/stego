@@ -6,14 +6,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
 // The bounds of the files of a service (ST-DECL-INV116, ST-SUP-RC20-OC65, ST-SUP-RC20-OC66), which the file runtime and
-// the command runtime hold too. MaxFileBytes is the most of the file store in the database of the service.
+// the command runtime hold too. MaxFileBytes is the most of the file store in the database of the service, and
+// MaxOutsideFileBytes the most of one that keeps its files in object storage.
 const (
 	MaxFileBytes            = 25 << 20
+	MaxOutsideFileBytes     = 100 << 20
 	DefaultFileBytes        = 10 << 20
 	DefaultTenantBytes      = 1 << 30
 	MaxCommandFiles         = 1000
@@ -26,7 +29,29 @@ const (
 	MaxMediaTypes = 20
 	// FormatFileName is the format of a string field that holds the name of a file.
 	FormatFileName = "file_name"
+	// ScanClamAV is the scan provider of ClamAV, which runs in the pod of the controller mode. MaxKeepRefused is the
+	// longest time that a refused file keeps its bytes (ST-SUP-RP31-LC06).
+	ScanClamAV     = "clamav"
+	MaxKeepRefused = 30 * 24 * time.Hour
 )
+
+// ScanProviders are the providers that a file field may name in its scan.
+var ScanProviders = []string{ScanClamAV}
+
+// FileScan is the scan of a file field.
+type FileScan struct {
+	Provider string `yaml:"provider"`
+	// KeepRefused is how long the bytes of a refused file stay, such as 72h: 24 hours when it is omitted.
+	KeepRefused string `yaml:"keep_refused,omitempty" json:"KeepRefused,omitempty"`
+}
+
+// Keep gives how long the bytes of a refused file stay, and zero for the time of the runtime.
+func (s *FileScan) Keep() (time.Duration, error) {
+	if s.KeepRefused == "" {
+		return 0, nil
+	}
+	return time.ParseDuration(s.KeepRefused)
+}
 
 // FileMediaTypes are the media types that a file field may name: those that the file runtime checks by the first bytes
 // of a file. The order is the one of the file runtime.
@@ -106,6 +131,10 @@ type ServiceFiles struct {
 	// TenantBytes is the most bytes of all files of one tenant, 1 GiB when it is omitted. The deployment can set
 	// another number (ST-SUP-RC20-OC65).
 	TenantBytes *ByteSize `yaml:"tenant_bytes,omitempty"`
+	// ObjectStorage keeps the files in a bucket of S3-compatible object storage, which the deployment names, in place of
+	// the database (ST-SUP-RP31-LC04). A file may then have up to 100 MiB, an upload can continue and a download can
+	// take a range (ST-SUP-RC20-OC67).
+	ObjectStorage bool `yaml:"object_storage,omitempty"`
 }
 
 // CommandFiles states that a command takes files with its request (ST-SUP-RC20-OC66).
@@ -174,7 +203,7 @@ func (sd *ServiceDeclaration) settleFiles() {
 	for i := range sd.Entities {
 		for j := range sd.Entities[i].Fields {
 			if f := &sd.Entities[i].Fields[j]; f.IsFile() {
-				f.Optional = true
+				f.Optional, f.Outside = true, sd.Files != nil && sd.Files.ObjectStorage
 				if f.Sensitivity == "" {
 					f.Sensitivity, f.SensitivityOmitted = "pii", true
 				}

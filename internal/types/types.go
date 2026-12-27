@@ -132,6 +132,12 @@ type Field struct {
 	MaxBytes   *ByteSize  `yaml:"max_bytes,omitempty" json:"MaxBytes,omitempty"`
 	MediaTypes MediaTypes `yaml:"media_types,omitempty" json:"MediaTypes,omitempty"`
 	NameFrom   string     `yaml:"name_from,omitempty" json:"NameFrom,omitempty"`
+	// Scan is, for a file field only, the provider that checks each file before anyone reads it, or nil for none
+	// (ST-DECL-EN03, ST-SUP-RP31-LC06).
+	Scan *FileScan `yaml:"scan,omitempty" json:"Scan,omitempty"`
+	// Outside tells that the service keeps its files in object storage (files.object_storage), so an upload of the file
+	// can continue and a download can take a range (ST-SUP-RC20-OC67). The declaration states it for the service.
+	Outside bool `yaml:"-" json:"-"`
 	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
 	// (ST-DECL-EN03).
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`

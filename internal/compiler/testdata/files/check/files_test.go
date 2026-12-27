@@ -110,7 +110,8 @@ func ringKey(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(key)
 }
 
-func start(t *testing.T) *service {
+// start migrates a database of its own and starts the service with the settings of the check and the ones given.
+func start(t *testing.T, extra ...string) *service {
 	dsn, endpoint, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_FILES_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
 		t.Fatal("the check needs STEGO_TEST_POSTGRES_DSN, STEGO_TEST_SPICEDB and STEGO_FILES_BINARY: a missing result is not a pass")
@@ -173,6 +174,7 @@ func start(t *testing.T) *service {
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_FILE="+file("keys.json", string(authntest.Document(s.key.JWK()))),
 		"STEGO_QUERY_CURSOR_KEY_FILE="+file("cursor.key", string(cursor)), "STEGO_SECRET_KEY_RING_FILE="+s.ring,
 		"STEGO_FILES_TENANT_BYTES="+fmt.Sprint(space))
+	serving = append(serving, extra...)
 	runBinary := func(binary string, env []string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()

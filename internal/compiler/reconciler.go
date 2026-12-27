@@ -1054,7 +1054,7 @@ func requirementsFiles(write RequirementsWriter, svcDecl *types.ServiceDeclarati
 			return nil, err
 		}
 		variables := readVariables(declaredModeVariables(component.Variables(), svcDecl.Modes), imported)
-		componentNeeds := readNeeds(component.Needs, component.Variables(), variables)
+		componentNeeds := readNeeds(component.Needs, component.Variables(), variables, imported)
 		variables, componentNeeds = perSubscription(variables, componentNeeds, svcDecl.Subscriptions)
 		stated := ComponentNeeds{Component: name, Needs: componentNeeds, Variables: variables, Settings: settings}
 		if declarer, ok := generators[name].(gen.VariableDeclarer); ok {
@@ -1141,15 +1141,16 @@ func readVariables(variables []registry.EnvironmentVariable, imported map[string
 
 // readNeeds gives the needs of a component that the generated service has: each need, but a secret need that only
 // variables that the service does not read name as their secret source, such as the key ring of the secret fields of a
-// service with none (ST-SUP-RC32-OC21).
-func readNeeds(needs []registry.Need, all, read []registry.EnvironmentVariable) []registry.Need {
+// service with none (ST-SUP-RC32-OC21), and a need whose Read with names a package of the runtime library that the
+// generated code does not import.
+func readNeeds(needs []registry.Need, all, read []registry.EnvironmentVariable, imported map[string]bool) []registry.Need {
 	named := func(list []registry.EnvironmentVariable, need string) bool {
 		return slices.ContainsFunc(list, func(v registry.EnvironmentVariable) bool {
 			return v.SecretSource != nil && v.SecretSource.Name == need
 		})
 	}
 	return slices.DeleteFunc(slices.Clone(needs), func(n registry.Need) bool {
-		return named(all, n.Name) && !named(read, n.Name)
+		return n.ReadWith != "" && !imported[n.ReadWith] || named(all, n.Name) && !named(read, n.Name)
 	})
 }
 
