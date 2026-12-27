@@ -58,6 +58,23 @@ type roundPort struct {
 	onDelete func(ctx context.Context, name string) error
 }
 
+// stoppingPort is a real port whose write fails before it, after its filtered deletes, or after it.
+type stoppingPort struct {
+	Relationships
+	before, after func() error
+}
+
+func (p *stoppingPort) Write(ctx context.Context, touches []Tuple, deletes []Filter, preconditions []Precondition) (Token, error) {
+	if p.before != nil {
+		return Token{}, p.before()
+	}
+	token, err := p.Relationships.Write(ctx, touches, deletes, preconditions)
+	if err == nil && p.after != nil {
+		return Token{}, p.after()
+	}
+	return token, err
+}
+
 func (p *roundPort) Delete(ctx context.Context, filters []Filter, _ []Precondition) (Token, error) {
 	if len(filters) != 1 || filters[0].Exact() {
 		return Token{}, errors.New("a filtered delete names one relation of one resource")
@@ -570,6 +587,70 @@ func TestRounds(t *testing.T) {
 		}
 		if got := floorText(t, env); got != "r-3" {
 			t.Errorf("the floor is %s after a panic", got)
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC13-T19 A grant after the filtered delete of its resource and relation stays, also when the relay stops between the two", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		for _, stage := range []string{"no stop", "after the filtered delete", "after the marker write", "after the floor commit"} {
+			env := newPG(t)
+			key := "d-" + uuid.NewString()[:8]
+			viewer := func(who string) Tuple { return Tuple{Resource: doc(key), Relation: "viewer", Subject: user(who)} }
+			if _, err := db.provider.Touch(ctx, []Tuple{viewer("alice"), viewer("bob")}, nil); err != nil {
+				t.Fatal(err)
+			}
+			env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: doc(key), Relation: "viewer"})
+			env.enqueue(t, "t1", OperationTouch, viewer("bob"))
+			// Work on other resources goes in the same rounds.
+			for i := range 4 {
+				env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: doc(fmt.Sprint(key, "-", i)), Relation: "viewer"})
+			}
+			stopCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			port := &stoppingPort{Relationships: db.provider}
+			relay := env.relay(t, port)
+			stopping := func() error { stop(); return context.Canceled }
+			switch stage {
+			case "after the filtered delete":
+				port.before = stopping
+			case "after the marker write":
+				port.after = stopping
+			case "after the floor commit":
+				relay.afterFloor = stopping
+			}
+			if stage != "no stop" {
+				if err := env.newWorker(t, relay, nil).Run(stopCtx); err != nil && !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				if n := env.scalar(t, "SELECT count(*) FROM stego_outbox.messages WHERE state = 'done' AND kind = 'authz.touch'"); n != "0" {
+					t.Fatalf("%s: the grant is done before the relay stopped", stage)
+				}
+			}
+			env.startWorker(t, env.relay(t, db.provider))
+			env.waitAll(t, outbox.Done)
+			got := slices.DeleteFunc(db.relationships(t, "document"), func(tuple string) bool { return !strings.HasPrefix(tuple, doc(key).String()+"#") })
+			if !slices.Equal(got, []string{name(viewer("bob"))}) {
+				t.Errorf("%s: the relationships of the document are %v, want the later grant alone", stage, got)
+			}
+		}
+		// Both wait in one line, as after a lease that expired: the grant goes in the round after the delete.
+		env := newPG(t)
+		key := "d-" + uuid.NewString()[:8]
+		grant := Tuple{Resource: doc(key), Relation: "viewer", Subject: user("bob")}
+		if _, err := db.provider.Touch(ctx, []Tuple{grant}, nil); err != nil {
+			t.Fatal(err)
+		}
+		relay, release := env.relay(t, db.provider), env.holdFloor(t)
+		first := env.goDeliver(ctx, t, relay, env.enqueue(t, "t1", OperationDeleteRelation, Tuple{Resource: doc(key), Relation: "viewer"}))
+		waitFor(t, func() bool { return line(relay) == 1 })
+		second := env.goDeliver(ctx, t, relay, env.enqueue(t, "t1", OperationTouch, grant))
+		waitFor(t, func() bool { return line(relay) == 2 })
+		release()
+		if err := errors.Join(<-first, <-second); err != nil {
+			t.Fatal(err)
+		}
+		if got := db.relationships(t, "document"); !slices.Contains(got, name(grant)) {
+			t.Errorf("with both in one line the relationships are %v, want the grant", got)
 		}
 	})
 
