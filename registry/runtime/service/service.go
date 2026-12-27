@@ -28,6 +28,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -71,6 +72,9 @@ type Parts struct {
 	// SubjectType is the subject type of the schema that a verified identity maps to, and TenantClaim the dotted path
 	// of the claim that names the caller's tenant.
 	SubjectType, TenantClaim string
+	// SingleTenant tells that the tenancy kind of the service is single: one tenant holds the whole service, so there is
+	// no connection to share and no limit of a tenant (ST-SUP-RP10-LC68).
+	SingleTenant bool
 	// ProblemType and ProblemCode are the problem base and the problem code prefix of a refused credential.
 	ProblemType, ProblemCode string
 	// TenantConfig gives the connection configuration of the PostgreSQL adapter for a connection string, with its
@@ -386,6 +390,15 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
 		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
 		Logger: svc.telemetry.LoggerProvider()}
+	// The requests of the tenants share the main pool, so that one tenant cannot hold each connection of it. Each
+	// command and query runtime of the requests takes from this one share (ST-SUP-RP10-LC68, ST-SUP-RP11-LC29).
+	var share limit.Places
+	if !p.SingleTenant {
+		if share, err = sharedPool(svc.pool.Stats().MaxOpenConnections, s.TenantConnections); err != nil {
+			return nil, err
+		}
+	}
+	config.Share = share
 	// The counter of the charges of counted checks that cannot commit (ST-SUP-RP10-LC54; security review of PR #482, I4).
 	config.Meter = svc.telemetry.MeterProvider()
 	// The pod computes the canonical digest of the schema of its own release once, at start, and a reference to a
@@ -429,6 +442,9 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		config.Entities = p.WorkerEntities
 		// A consumer attempt that does not commit writes one warn log line through the log provider (ST-SUP-RC35-OC06).
 		workers := config
+		// The runs of the workers and the consumers have a fixed number of slots already, and take no place of the
+		// share of the requests (ST-SUP-RP10-LC68).
+		workers.Share = nil
 		if p.Provisioning != nil && p.declaresTenant() && svc.provider != nil {
 			// A consumer runs no fill before the tuple of its worker is in SpiceDB, which Provision and the reconcile
 			// of the controller write (ST-SUP-RC35-OC18).
@@ -454,7 +470,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		AuditSettings: p.AuditSettings, Authz: svc.authz, Service: p.Service, ServiceVersion: s.ServiceVersion,
 		DeclarationVersion: p.DeclarationVersion, CursorKey: s.CursorKey,
 		ExtraCursorKeys: extraKeys(s.ExtraCursorKey), ProblemBase: p.ProblemType,
-		Meter: svc.telemetry.MeterProvider()}); err != nil {
+		Meter: svc.telemetry.MeterProvider(), Share: share}); err != nil {
 		return nil, err
 	}
 	// The tenant list of the operator, when the schema declares list_tenants (ST-SUP-RC27-OC16); its cursor is sealed

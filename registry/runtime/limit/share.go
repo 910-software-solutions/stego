@@ -2,7 +2,6 @@ package limit
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -17,7 +16,20 @@ const (
 )
 
 // ErrBusy is the error of Take when the tenant holds its share and its line is full, or the wait of the call ended.
-var ErrBusy = errors.New("limit: the tenant holds its share of the places")
+// It reports Unavailable, so tenant.Unavailable reports it too, and a call that gets it is answered 503 with Retry-After
+// as for a database that cannot serve now.
+var ErrBusy error = &busyError{}
+
+type busyError struct{}
+
+func (*busyError) Error() string     { return "limit: the tenant holds its share of the places" }
+func (*busyError) Unavailable() bool { return true }
+
+// Places are places that the calls of tenants take: a *Share, or a value that reports the calls that a Share refuses.
+type Places interface {
+	// Take is Share.Take.
+	Take(ctx context.Context, tenant string) (func(), error)
+}
 
 // Share shares the places of a pool among tenants (ST-SUP-RP32-LC03): one tenant holds at most a given number of them,
 // and the last free place goes only to a tenant that holds none, so a tenant that is not busy finds a place. The calls

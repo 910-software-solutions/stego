@@ -125,6 +125,9 @@ type Settings struct {
 	CursorKey []byte
 	// ExtraCursorKey is the key that opens a list cursor and seals none, or nil (ST-SUP-RP11-LC23).
 	ExtraCursorKey []byte
+	// TenantConnections is the most connections of the main pool that the requests of one tenant hold at one time, or
+	// 0 for the default (TenantConnectionsSetting, ST-SUP-RP10-LC68).
+	TenantConnections int
 	// ServiceVersion is the version of the release, or empty.
 	ServiceVersion string
 	// Ring is the key ring of the secret fields, which ReadKeyRing reads for a service with a readable secret field,
@@ -177,12 +180,13 @@ func settingError(names, problem string) error {
 }
 
 // settingComponent is the registry component that reads the setting variable (ST-SUP-RP14-LC05): postgres-adapter
-// for the connection strings, the auth provider for the verifier settings, spicedb-authz for SpiceDB and query for
+// for the connection strings and the share of a tenant, the auth provider for the verifier settings, spicedb-authz for SpiceDB and query for
 // the key of the list cursors. auth is the auth provider that the declaration states, or empty.
 func settingComponent(variable, auth string) string {
 	switch variable {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
-		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
+		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting,
+		TenantConnectionsSetting:
 		return "postgres-adapter"
 	case IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
@@ -286,6 +290,9 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 	} else if s.CursorKey, err = cursorKey(); err != nil {
 		return Settings{}, err
 	} else if s.ExtraCursorKey, err = extraCursorKey(s.CursorKey); err != nil {
+		return Settings{}, err
+	}
+	if s.TenantConnections, err = tenantConnections(); err != nil {
 		return Settings{}, err
 	}
 	s.ServiceVersion = os.Getenv(VersionSetting)
