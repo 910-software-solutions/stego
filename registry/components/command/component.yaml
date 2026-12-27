@@ -205,7 +205,7 @@ environment:
   - name: STEGO_FILES_LARGE_TRANSFERS
     type: integer
     required: false
-    description: "The most uploads and downloads of files of more than 100 MiB of a pod at one time, or 4 with no value. They take no place of the other files. Each can take 16 MiB, and with the others at most half of GOMEMLIMIT."
+    description: "The most uploads and downloads of files of more than 100 MiB of a pod at one time, or 4 with no value. Each can take 16 MiB, and with the other transfers at most half of GOMEMLIMIT."
     secret: false
     read_with: files/objectstore
     example: "4"
