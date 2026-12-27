@@ -965,13 +965,20 @@ Do these steps in this order:
 A backup from before a delete brings the row back. Delete each such row again
 before a client reaches the service:
 
-1. Read in the audit sink each entry after `T0` with the action `delete` and the
-   outcome `ok`. Each entry names the tenant, the resource type and the ID of
-   the row. The default sink is in the same database, so it lost these
-   entries with it. **A service that promises erasure needs the HTTPS sink**
-   (`STEGO_AUDIT_SINK_URL`).
-2. Read also each update after `T0` that emptied a `pii` field: its entry names
-   the field in `patch`.
+1. Read in the audit sink each entry after `T0` with the outcome `ok`, a
+   `before` and no `after`, **whatever its action**. Each one is a delete. The
+   action of a delete through a collection is `delete`, and the action of a
+   delete by a command is the name of that command, for example
+   `forget-person`. So a search for the action `delete` misses people. Each
+   entry names the tenant, the resource type and the ID of the row. The default
+   sink is in the same database, so it lost these entries with it. **A service
+   that promises erasure needs the HTTPS sink** (`STEGO_AUDIT_SINK_URL`).
+2. Read also each entry after `T0` with the outcome `ok`, a `before` and an
+   `after` whose `patch` names a `pii` field. The person may have removed that
+   value and kept the row. The audit holds `[redacted]` for an empty value and
+   for a new one, so it cannot tell the two apart. Check each such row at its
+   source, for example with the person or in the system that sent the change,
+   and send the change to the service again.
 3. The delete removed the relationships of the row from SpiceDB, and SpiceDB
    did not go back to `T0`. So give yourself the relation that may delete it,
    such as `owner`, for each row:
