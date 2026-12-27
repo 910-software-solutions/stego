@@ -92,6 +92,19 @@ func TestFileDocument(t *testing.T) {
 			t.Errorf("an upload of any type states %v", content)
 		}
 	})
+	t.Run("ST-SUP-RC20-OC64-T14 The download of a field with counts_as_view: false is the one of a preview, and no other one is", func(t *testing.T) {
+		no, yes := false, true
+		for _, counts := range []*bool{nil, &yes, &no} {
+			field := photo
+			field.CountsAsView = counts
+			ctx := todoIdempotencyContext()
+			ctx.Entities[0].Fields = append(slices.Clone(ctx.Entities[0].Fields), field)
+			ctx.Entities[0].Permissions = map[types.Operation]string{types.OpUpload: "attach"}
+			if got := strings.Contains(handlerSource(t, ctx), "Preview: true,"); got != (counts == &no) {
+				t.Errorf("counts_as_view %v makes a preview: %v", counts, got)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC20-OC63-T17 The handler decides an upload on the permission upload and a download on the permission read, and a personal file or a personal name makes the download personal", func(t *testing.T) {
 		public := photo
 		public.Sensitivity = "public"

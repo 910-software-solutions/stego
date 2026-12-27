@@ -149,6 +149,9 @@ type Field struct {
 	// Outside tells that the service keeps its files in object storage (files.object_storage), so an upload of the file
 	// can continue and a download can take a range (ST-SUP-RC20-OC67). The declaration states it for the service.
 	Outside bool `yaml:"-" json:"-"`
+	// CountsAsView is false for a file field that holds a preview, for a file field only: a download of it is no view of
+	// the row, and is recorded only when the file is personal data. Nil means true (ST-DECL-INV116).
+	CountsAsView *bool `yaml:"counts_as_view,omitempty" json:"CountsAsView,omitempty"`
 	// Format is, for a string field only, file_name: the runtime refuses a value that is not a safe name of a file
 	// (ST-DECL-EN03).
 	Format string `yaml:"format,omitempty" json:"Format,omitempty"`

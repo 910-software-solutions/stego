@@ -26,12 +26,14 @@ files: {tenant_bytes: 2GiB}
 entities:
   - name: Album
     resource_type: album
-    permissions: {create: public, read: view, list: view, delete: edit}
+    permissions: {create: public, read: view, list: view, upload: edit, delete: edit}
     public_reasons: {create: a new album has no resource to decide on before it exists}
     relationships:
       - {relation: owner, subject_source: caller, subject_type: user}
     fields:
       - { name: title, type: string, min_length: 1, max_length: 200 }
+      # A list of albums shows the preview of each one, and nobody opened the album.
+      - { name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false }
 
   - name: Clip
     resource_type: clip

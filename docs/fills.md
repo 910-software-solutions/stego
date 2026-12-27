@@ -343,7 +343,7 @@ Each field of an entity is one item of `fields`:
 | `compare_only` | `true` for a `secret` that the service only checks and never reads back, such as a PIN. See below. |
 | `writable` | `always`, `create` or `never`: which collection writes can set the field. The default is `always`. See below. |
 | `searchable` | For a `string`, and for a `ref` (equality only): `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
-| `max_bytes`, `media_types`, `name_from` | For a `file`: its largest size, the types that an upload may have, and the field that gives its name at a download. See [Files](files.md). |
+| `max_bytes`, `media_types`, `name_from`, `counts_as_view` | For a `file`: its largest size, the types that an upload may have, the field that gives its name at a download, and `false` for a preview, whose download is no view. See [Files](files.md). |
 | `format` | For a string: `file_name` refuses a value that is no safe name of a file, such as a path or `..`. |
 | `attempts` | For a compare-only secret only: `{limit: <1 to 100>, unlock_after: <1m to 24h>}`, the limit of wrong checks and, when you give it, the time after which a locked row opens again. See [Limit the wrong attempts](#limit-the-wrong-attempts). |
 

@@ -594,6 +594,19 @@ func TestFiles(t *testing.T) {
 		if after := reads(); after != before+1 {
 			t.Errorf("the download wrote %d audit rows of a download, want 1", after-before)
 		}
+		// The preview of an album counts as no view, and is no personal data.
+		shown := album(t, "An album with a preview")
+		picture := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
+		s.put(t, owner, "/albums/"+shown+"/preview", "image/png", picture).want(t, "the upload of the preview", http.StatusCreated)
+		all := func() int64 { return s.count(t, "SELECT count(*) FROM audit_event") }
+		before = all()
+		if got := s.get(t, owner, "/albums/"+shown+"/preview").want(t, "the download of the preview", http.StatusOK); !bytes.Equal(got.body, picture) {
+			t.Error("the preview came with other bytes")
+		}
+		if after := all(); after != before {
+			t.Errorf("the download of the preview wrote %d audit rows, want none", after-before)
+		}
+		s.send(t, owner, http.MethodDelete, "/albums/"+shown, nil, "Idempotency-Key", `"`+uuid.NewString()+`"`).want(t, "the delete of the album with the preview", http.StatusNoContent)
 	})
 
 	t.Run("ST-SUP-RP31-LC03-T03 A parent with 4,000 files goes in steps of 1,000, and no file stays", func(t *testing.T) {
