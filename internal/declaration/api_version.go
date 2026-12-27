@@ -9,8 +9,8 @@ import (
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
-// validateAPIBreaks checks each entry of api_breaks (ST-GEN-INV46): it names one field as <Entity>.<field>, or one
-// operation, and gives a reason, and no two entries name the same. The check against the base tells whether the entry
+// validateAPIBreaks checks each entry of api_breaks (ST-GEN-INV46): it names one field as <Entity>.<field>, one
+// operation or one parameter, and gives a reason, and no two entries name the same. The check against the base tells whether the entry
 // names a change of the release.
 func validateAPIBreaks(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
@@ -21,14 +21,14 @@ func validateAPIBreaks(service *types.ServiceDeclaration) []ValidationError {
 		}
 		entity, name, dotted := strings.Cut(entry.Field, ".")
 		switch {
-		case (entry.Field == "") == (entry.Operation == ""):
-			fault("an entry of api_breaks names one field or one operation")
+		case len(slices.DeleteFunc([]string{entry.Field, entry.Operation, entry.Parameter}, func(name string) bool { return name == "" })) != 1:
+			fault("an entry of api_breaks names one field, one operation or one parameter")
 		case entry.Field != "" && (!dotted || entity == "" || name == ""):
 			fault("the field of an entry of api_breaks is <Entity>.<field>, or <message>.<field> with the full name of a protobuf message")
 		case strings.TrimSpace(entry.Reason) == "":
 			fault("an entry of api_breaks gives the reason why the change cannot wait for the end of the API version")
 		case seen[entry.Subject()]:
-			fault("two entries of api_breaks name the same field or operation")
+			fault("two entries of api_breaks name the same field, operation or parameter")
 		}
 		seen[entry.Subject()] = true
 	}
@@ -86,7 +86,11 @@ func (v *apiVersions) current() {
 	if len(v.service.Collections) == 0 && !routes {
 		return
 	}
-	v.fault("base_path", v.service.BasePath, "the base_path of a service with HTTP routes ends in /v and the number of its API version, such as /api/orders/v1; with no number, a later version that breaks a client would have no address beside this one")
+	path := strings.TrimSuffix(v.service.BasePath, "/")
+	if path == "" {
+		path = "/api/" + v.service.WrittenName()
+	}
+	v.fault("base_path", v.service.BasePath, "the base_path of a service with HTTP routes ends in /v and the number of its API version; with no number, a later version that breaks a client would have no address beside this one. Write base_path: %s/v1. When clients use the present address, move them first as docs/upgrade.md says (Give the base path a version)", path)
 }
 
 // earlier checks the list of the earlier versions.

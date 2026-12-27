@@ -325,7 +325,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := limits.forIssuers(s.issuers()); err != nil {
+	if err := limits.nameCallers(p.SubjectType, s.issuers()); err != nil {
 		return nil, err
 	}
 	svc := &Service{parts: p}
@@ -462,13 +462,13 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	limits.log(ctx, declaredLimits)
-	svc.door, svc.single = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType), p.SingleTenant
-	svc.issuers = s.issuers()
+	svc.issuers, svc.single = s.issuers(), p.SingleTenant
 	// The accounts are beside the tenant list. The verifier gives each identity the account of its sign-in, so each
 	// transport and each handler that verifies has it (ST-SUP-RP33-LC03).
 	if svc.accounts, err = account.New(svc.pool, p.Workers.TenantSchema, svc.issuers); err != nil {
 		return nil, err
 	}
+	svc.door = newDoor(limits, svc.probes, p.SubjectType, p.ProblemType, svc.accounts)
 	trust := verifierSettings(s, p, svc.keys.of)
 	trust.Accounts = svc.accounts
 	if svc.verifier, err = authn.New(trust); err != nil {
@@ -1345,8 +1345,8 @@ func (svc *Service) Middleware(next http.Handler) http.Handler {
 // RoutedMiddleware is Middleware for the main router of the service, router, which next ends in. The tenant check
 // lets a request that names no tenant through only when router matches it to the pattern of a route of the provisioning,
 // so a route of another handler under <base path>/stego/ is never exempt (ST-SUP-RC27-OC11). With no router, no request
-// is exempt. A request over a rate limit is answered 429: the caller counts after the verification and before the tenant
-// check, and the tenant after the tenant check (ST-SUP-RP14-LC19). Only router tells the limit of a route, so with no
+// is exempt. A request over a rate limit is answered 429: the sign-in counts after the verification and before the read
+// of its account, the account before the tenant check, and the tenant after it (ST-SUP-RP14-LC19, ST-SUP-RP14-LC25). Only router tells the limit of a route, so with no
 // router each request takes from the service budget.
 func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) http.Handler {
 	if svc.door != nil {
@@ -1354,7 +1354,7 @@ func (svc *Service) RoutedMiddleware(router *http.ServeMux, next http.Handler) h
 	}
 	next = svc.tenants.gated(router, next)
 	if svc.door != nil {
-		next = svc.door.callerLimited(router, svc.tenants.exempted, next)
+		return svc.verifier.GatedMiddleware(svc.door.callerGate(router, svc.tenants.exempted), svc.door.personLimited(next))
 	}
 	return svc.verifier.Middleware(next)
 }

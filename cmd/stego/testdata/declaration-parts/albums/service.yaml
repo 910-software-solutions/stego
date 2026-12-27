@@ -37,6 +37,7 @@ entities:
       - {name: preview, type: file, max_bytes: 100KiB, media_types: [image/jpeg, image/png], sensitivity: public, counts_as_view: false}
   - name: Clip
     id: Sound
+    old_names: [{name: Track, last_version: 3}]
     resource_type: clip
     permissions: {create: public, read: view, list: view, upload: edit, viewers: edit}
     public_reasons: {create: a new clip is decided on edit of its album through the reference album_id}

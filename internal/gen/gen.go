@@ -277,9 +277,9 @@ type Context struct {
 	// (ST-DECL-INV129). Generators must not change them.
 	EarlierVersions []types.EarlierVersion
 
-	// ServiceName is the service declaration's name (e.g. "hyperfleet-api").
-	// Generators use this to derive error code prefixes and other
-	// service-scoped identifiers.
+	// ServiceName is the permanent ID of the service, its first name (e.g.
+	// "hyperfleet-api", ST-DECL-INV125). Generators use this to derive error
+	// code prefixes and other service-scoped identifiers.
 	ServiceName string
 
 	// ErrorTypeBase is an optional URI prefix for RFC 9457 error type URIs

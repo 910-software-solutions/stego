@@ -111,7 +111,7 @@ can use version 1 only.
 later day at any time, and never to an earlier one, because apps count on the day
 that the service told them.
 
-## Take a field out at once
+## Take something out at once
 
 A field that must not be seen any longer, such as one that shows a private value,
 can go in one release. Write the reason:
@@ -120,10 +120,12 @@ can go in one release. Write the reason:
 api_breaks:
   - {field: Customer.fax, reason: it shows a private number}
   - {operation: "GET /api/shop/v1/customers/{id}", reason: it shows the rows of others}
+  - {parameter: Stego-Region, reason: each request now names its region}
 ```
 
 Each check prints a warning with the reason. The entry lets this one change pass,
-in this one release. An app that uses the field stops working.
+in this one release. An entry for a parameter counts for each operation that has it.
+An app that uses the thing stops working.
 
 ## Limits
 

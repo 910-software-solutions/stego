@@ -354,6 +354,60 @@ message Line { string name = 1; Code code = 2; }
 enum Code { CODE_UNSPECIFIED = 0; CODE_LATE = 1; }
 `
 
+func TestAPIBreaksOfAParameter(t *testing.T) {
+	// Each operation of the head asks for the header, as each one of a service with tenants does, and one asks for more.
+	head := func(d map[string]any) {
+		for _, path := range d["paths"].(map[string]any) {
+			for method, operation := range path.(map[string]any) {
+				if operation, ok := operation.(map[string]any); ok && method != "parameters" {
+					given, _ := operation["parameters"].([]any)
+					operation["parameters"] = append(slices.Clone(given), map[string]any{"name": "Stego-Tenant", "in": "header", "required": true, "schema": map[string]any{"type": "string"}})
+				}
+			}
+		}
+		list := d["paths"].(map[string]any)["/api/user-mgmt/v1/organizations"].(map[string]any)["get"].(map[string]any)
+		list["parameters"] = append(list["parameters"].([]any), map[string]any{"name": "sort", "in": "query", "required": true, "schema": map[string]any{"type": "string"}})
+	}
+	api := func(t *testing.T, breaks []types.APIBreak, edit func(d map[string]any)) *ServiceAPI {
+		return newServiceAPI(&types.ServiceDeclaration{APIBreaks: breaks}, userManagementDocument(t, edit), nil)
+	}
+	entry := types.APIBreak{Parameter: "Stego-Tenant", Reason: "each request names its tenant from this release on"}
+	for _, c := range []struct {
+		name       string
+		base, head []types.APIBreak
+		faults     []string
+		notes      int
+	}{
+		{"with no entry, each new parameter is one fault that gives the entry to write", nil, nil, []string{"the new parameter Stego-Tenant is required", "the new parameter sort is required"}, 0},
+		{"an entry lets its parameter pass on each operation, and no other one", nil, []types.APIBreak{entry}, []string{"the new parameter sort is required"}, 1},
+		{"an entry that the base holds already lets no parameter pass", []types.APIBreak{entry}, []types.APIBreak{entry}, []string{"the new parameter Stego-Tenant is required", "the new parameter sort is required"}, 0},
+		{"an entry for a parameter that does not change is a fault", nil, []types.APIBreak{entry, {Parameter: "size", Reason: "a slip"}}, []string{"the entry of api_breaks for the parameter size names no change", "the new parameter sort is required"}, 1},
+	} {
+		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
+			faults, notes, err := APIFaults(api(t, c.base, nil), api(t, c.head, head), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(faults) != len(c.faults) || len(notes) != c.notes {
+				t.Fatalf("got the faults %+v and the notes %q, want %q and %d notes", faults, notes, c.faults, c.notes)
+			}
+			for i, want := range c.faults {
+				if !strings.HasPrefix(faults[i].Message, want) {
+					t.Errorf("fault %d is %q, want %q", i, faults[i].Message, want)
+				}
+				if name, ok := strings.CutPrefix(want, "the new parameter "); ok && !strings.Contains(faults[i].Message, `api_breaks: [{parameter: "`+strings.TrimSuffix(name, " is required")+`", reason: `) {
+					t.Errorf("fault %d gives no entry to write: %q", i, faults[i].Message)
+				}
+			}
+			for _, note := range notes {
+				if !strings.Contains(note, "the parameter Stego-Tenant") || !strings.Contains(note, entry.Reason) {
+					t.Errorf("the note is %q", note)
+				}
+			}
+		})
+	}
+}
+
 func TestAPIFaultsGRPC(t *testing.T) {
 	served := func(t *testing.T, component, source string, methods ...string) *ServiceAPI {
 		t.Helper()
@@ -409,6 +463,16 @@ func TestAPIFaultsGRPC(t *testing.T) {
 		faults, _, err := APIFaults(base, served(t, grpcComponent, shopProto, "shop.v1.Orders/Watch"), time.Now())
 		if err != nil || len(faults) != 1 || !strings.HasPrefix(faults[0].Message, "the API no longer serves a gRPC method: shop.v1.Orders/Close") {
 			t.Fatalf("a command that is no longer served gave %+v, %v", faults, err)
+		}
+	})
+}
+
+func TestBaseReleaseOfAnEarlierStego(t *testing.T) {
+	t.Run("ST-GEN-INV46-T The release at the base is read also with a setting that this STEGO no longer has", func(t *testing.T) {
+		base := []byte("kind: service\nname: notes\narchetype: rest-crud\ntenancy:\n  claim: org_id\n  provisioning: {resource_type: service, provision: provision, retire: retire}\n")
+		state, declared, err := baseRelease(BaseSource{Ref: "main", Commit: "c0ffee", Declaration: base, Record: recordFor(base)})
+		if err != nil || state == nil || declared == nil || declared.Name != "notes" {
+			t.Fatalf("the release gave %v, %v and %v", state, declared, err)
 		}
 	})
 }

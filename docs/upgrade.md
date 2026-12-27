@@ -422,6 +422,8 @@ archetype does not have the change.
 | the next stego release | the next stego release | the next stego release | A service can tell apps where to sign in (decision ST-SUP-Q312): with the new setting `STEGO_PUBLIC_URL`, it answers the protected resource metadata of RFC 9728 at `/.well-known/oauth-protected-resource`, with the public URL and the issuer. With the runtime library, jwt-auth, oidc-auth and rh-sso-auth (their versions follow in the bump). Without the setting nothing new is public: the path answers 404, where a request with no token got 401 before. | None. To use it, see [Tell apps where to sign in](operations.md#tell-apps-where-to-sign-in), and let the ingress pass the path on. |
 | the next stego release | the next stego release | the next stego release | One service can trust 1 to 10 sign-in providers. With `provider_list: true` of oidc-auth, the deployment gives the list in the file of `STEGO_SIGN_IN_PROVIDERS_FILE`, and the service checks each token with the settings and the keys of the one provider that its issuer names. A provider that is away stops nobody else. In each service, a token that the service cannot check because the keys of its provider are away gets 503 with `Retry-After` (`UNAVAILABLE` over gRPC) and not 401, so an outage of the provider signs nobody out. `slots.Identity.UserID`, and `created_by` and `updated_by` of a caller with no e-mail address, hold the ID of the account of the caller and not the `sub` of the token, because two providers can give one `sub` to two people. | A fill that reads `UserID` of a slot request as the `sub` of the provider must take the account ID. To trust more than one provider, see [Let one service trust several sign-in providers](operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth). |
 | the next stego release | the next stego release | the next stego release | A person can add a second sign-in to their account, or take one off, with three new routes under `<base path>/stego/my-account`. The migration job makes one more table and three functions, so run it before the new service starts. | No action, unless your app shall offer it: see [Let a person change how they sign in](tenant-members.md#let-a-person-change-how-they-sign-in). |
+| the next stego release | the next stego release | the next stego release | The limit of a caller counts a person by their account, so two sign-ins of one person have one limit; before, each had its own. A sign-in with no account still counts by its issuer and subject. With the runtime library. | A deployment with `callers` in `STEGO_RATE_LIMITS` must name each caller again: `user:<account>`, as the event `request.over_limit` shows it, or `<issuer> <subject>` for a program with no account. The process does not start with a subject alone. See [Change the rate limits of a deployment](operations.md#change-the-rate-limits-of-a-deployment). |
+| the next stego release | the next stego release | the next stego release | **Breaking.** There is one way to a tenant, and several people can share one (ST-SUP-Q326). The service keeps a list of who belongs to which tenant, and no claim of a token gives a tenant: `tenancy.claim` is refused, and a token needs no such claim. Each request names its tenant with the header `Stego-Tenant`, or the metadata `stego-tenant` over gRPC, and the service serves it only when the verified person belongs to that tenant: 400 `tenant.required`, 403 `tenant.not_provisioned`. A person is an account, a random UUID that the service makes, with one sign-in or more: the grants, the memberships and the audit rows hold the account, and not the issuer and the `sub`. `tenancy.provisioning.admin` is required, and a declaration that states no tenancy or no provisioning gets a default one, in which the people that `STEGO_PROVISIONING_OPENERS` names open a tenant with a random ID. `STEGO_PROVISIONING_OPERATORS` names the operators in the deployment: the list is exact, and the first run removes each other holder. New routes: `GET <base path>/stego/my-tenants` and `POST <base path>/stego/tenants/{tenantId}/admins`. The migration job adds the tables `stego_accounts`, `stego_sign_ins`, `stego_members` and `stego_openings`. The CLI takes `--tenant`, the clients take the tenant as a parameter, and the browser backend forwards the header. | Take `claim` out of the declaration, name `admin` in the provisioning, and send `Stego-Tenant` from each client. The first release with this change needs one entry in `service.yaml`, because `stego compat`, `plan` and `apply` refuse a new parameter that each request must have: `api_breaks: [{parameter: Stego-Tenant, reason: each request names its tenant from this release on}]`. Take it out after that release. See [Let several people share one tenant](tenant-members.md). |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -725,6 +727,35 @@ membership of the administrator is accepted.
 When the Job still stops, its failure record names the fault class. See the
 list of what the check needs in the README of the component
 [browser-backend](../registry/components/browser-backend/README.md).
+
+## Give the base path a version
+
+Why: the base path of a service with HTTP routes now ends in `/v` and the number
+of the major version of its API, such as `/api/orders/v1` (ST-DECL-INV129). With
+the number, a later version has an address beside this one, and one program can
+serve both. See [Versions of an API](api-versions.md). `stego validate` refuses
+a `base_path` with no number, and gives the line to write.
+
+The address of each route changes with it: `/api/orders/invoices` becomes
+`/api/orders/v1/invoices`. The service does not serve the address with no number
+any more. So keep it for your clients in the gateway:
+
+1. In the gateway or the proxy before the service, rewrite the prefix
+   `/api/orders/` to `/api/orders/v1/` for each path that does not start with
+   `/api/orders/v1/`. In the Gateway API of Kubernetes, this is the filter
+   `URLRewrite` with `ReplacePrefixMatch` in an HTTPRoute. Put the rule in at the
+   same time as the new release.
+2. Write the new `base_path`, run `stego apply`, and deploy the release.
+3. Build each generated client, SDK and CLI again, and give each other client the
+   new address. The links in the answers (`href`) have the new address already.
+4. Give a browser service an `api_prefix` that its API has: `/api/orders` stays
+   right for each version, and `/api/orders/v1` lets only version 1 through.
+5. When no client uses the old address, take the rule out of the gateway.
+
+Do the deploy at a quiet time. A client that sends a request again over the
+deploy with the same `Idempotency-Key` gets a refusal, because the stored request
+has another path. It then sends the request with a new key, after a read shows
+that the first one had no effect.
 
 ## Remove STEGO_MODULE
 

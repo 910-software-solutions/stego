@@ -17,9 +17,12 @@ func TestValidateAPIBreaks(t *testing.T) {
 		breaks []types.APIBreak
 		says   string
 	}{
-		{"a field, a field of a message and an operation", []types.APIBreak{good, {Field: "shop.v1.Line.name", Reason: "r"}, {Operation: "DELETE /api/shop/v1/orders/{id}", Reason: "r"}}, ""},
-		{"neither a field nor an operation", []types.APIBreak{{Reason: "r"}}, "names one field or one operation"},
-		{"a field and an operation", []types.APIBreak{{Field: "Customer.fax", Operation: "GET /x", Reason: "r"}}, "names one field or one operation"},
+		{"a field, a field of a message, an operation and a parameter", []types.APIBreak{good, {Parameter: "Stego-Tenant", Reason: "r"}, {Field: "shop.v1.Line.name", Reason: "r"}, {Operation: "DELETE /api/shop/v1/orders/{id}", Reason: "r"}}, ""},
+		{"neither a field nor an operation", []types.APIBreak{{Reason: "r"}}, "names one field, one operation or one parameter"},
+		{"a field and an operation", []types.APIBreak{{Field: "Customer.fax", Operation: "GET /x", Reason: "r"}}, "names one field, one operation or one parameter"},
+		{"a field and a parameter", []types.APIBreak{{Field: "Customer.fax", Parameter: "Stego-Tenant", Reason: "r"}}, "names one field, one operation or one parameter"},
+		{"an operation and a parameter", []types.APIBreak{{Operation: "GET /x", Parameter: "Stego-Tenant", Reason: "r"}}, "names one field, one operation or one parameter"},
+		{"the same parameter twice", []types.APIBreak{{Parameter: "Stego-Tenant", Reason: "r"}, {Parameter: "Stego-Tenant", Reason: "s"}}, "name the same"},
 		{"a field with no entity", []types.APIBreak{{Field: "fax", Reason: "r"}}, "<Entity>.<field>"},
 		{"no reason", []types.APIBreak{{Field: "Customer.fax", Reason: " "}}, "gives the reason"},
 		{"the same field twice", []types.APIBreak{good, {Field: "Customer.fax", Reason: "another"}}, "name the same"},
