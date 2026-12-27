@@ -377,16 +377,15 @@ func (b *Beat) beat(parent context.Context) error {
 	})
 	b.made = made
 	if err == nil && !made {
-		// No step has made the function yet: the database has had no rename at expand, and no contract step reads
-		// the reports. The report is a quiet no-op until a step makes it.
+		// No step has made the function yet, so no contract step reads the reports. The report is a quiet no-op until a
+		// step makes it.
 		slog.Debug("lease: the release report has no function yet", otel.SlogEventKey, "lease.release_report.pending", "release", b.release)
 		return nil
 	}
 	var state interface{ SQLState() string }
 	switch {
 	case err != nil && errors.As(err, &state) && (state.SQLState() == "42883" || state.SQLState() == "3F000"):
-		// No step has made the function yet: the database has had no rename at expand, and no contract step reads
-		// the reports.
+		// No step has made the function yet, so no contract step reads the reports.
 		slog.Debug("lease: the release report has no function yet", otel.SlogEventKey, "lease.release_report.pending", "release", b.release)
 	case err != nil && !b.failing:
 		b.failing = true

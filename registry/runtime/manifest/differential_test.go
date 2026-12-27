@@ -1575,11 +1575,10 @@ func legacyCheckTable(ctx context.Context, tx *sql.Tx, t Table, wantOwner string
 		accepted := map[string]uint32{}
 		matches := map[string]syncMatch{}
 		if t.Entity && plainTable {
-			var keys []stepKey
-			for n, i := range indexes {
+			var keys [][]string
+			for _, i := range indexes {
 				if i.unique || i.primary {
-					keys = append(keys, stepKey{name: n, columns: i.columns, primary: i.primary,
-						exact: i.valid && i.ready && i.immediate && i.distinct && !i.expressions && i.predicate == "" && i.plainKeys})
+					keys = append(keys, i.columns)
 				}
 			}
 			for _, n := range extra {

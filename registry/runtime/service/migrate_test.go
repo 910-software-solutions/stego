@@ -220,55 +220,55 @@ func TestMigrate(t *testing.T) {
 	})
 }
 
-// boardsComplete is the completeness CHECK of the rename of title to heading, NOT VALID as the step adds it.
-const boardsComplete = "ALTER TABLE public.boards ADD CONSTRAINT boards_heading_complete CHECK ((heading IS NOT NULL) OR (title IS NULL)) NOT VALID"
+// boardsComplete is the completeness CHECK of the retype of code to code_string, NOT VALID as the step adds it.
+const boardsComplete = "ALTER TABLE public.boards ADD CONSTRAINT boards_code_string_complete CHECK ((code_string IS NOT NULL) OR (code IS NULL)) NOT VALID"
 
 // unmove clears the new column of the rows of boards that where selects, with the sync trigger off, as for rows that
 // the release before wrote before the step, and adds the completeness CHECK again NOT VALID, as the step adds it.
 func unmove(t *testing.T, f *fixture, where string) {
 	t.Helper()
-	if _, err := f.admin.ExecContext(context.Background(), `ALTER TABLE public.boards DROP CONSTRAINT IF EXISTS boards_heading_complete;
-ALTER TABLE public.boards DISABLE TRIGGER boards_heading_sync; UPDATE public.boards SET heading = NULL WHERE `+where+`;
-ALTER TABLE public.boards ENABLE TRIGGER boards_heading_sync; `+boardsComplete); err != nil {
+	if _, err := f.admin.ExecContext(context.Background(), `ALTER TABLE public.boards DROP CONSTRAINT IF EXISTS boards_code_string_complete;
+ALTER TABLE public.boards DISABLE TRIGGER boards_code_sync; UPDATE public.boards SET code_string = NULL WHERE `+where+`;
+ALTER TABLE public.boards ENABLE TRIGGER boards_code_sync; `+boardsComplete); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// boardsDDL is the table of a rename at expand of title to heading, owned by tenants and under forced row-level
-// security, with the sync trigger of the change, the table of the backfill checkpoints, its functions and the row of
-// the change, as the migration of the step makes them as the owner role.
+// boardsDDL is the table of a retype at expand of the integer code to the text code_string, owned by tenants and under
+// forced row-level security, with the sync trigger of the change, the table of the backfill checkpoints, its functions
+// and the row of the change, as the migration of the step makes them as the owner role.
 func boardsDDL(t *testing.T, owner string) string {
 	t.Helper()
-	function, err := manifest.SyncFunction("stego_steps", "boards_heading_sync", manifest.SyncVersion, manifest.Sync{Change: "board-title-rename", Owner: owner, K: "title", U: "heading",
-		Conversion: manifest.Conversion{Name: "identity"}})
+	function, err := manifest.SyncFunction("stego_steps", "boards_code_sync", manifest.SyncVersion, manifest.Sync{Change: "board-code-retype", Owner: owner, K: "code", U: "code_string",
+		Conversion: manifest.Conversion{Name: "int4-text"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return `CREATE TABLE public.boards (tenant_id text NOT NULL DEFAULT pg_catalog.current_setting('app.tenant'), id uuid NOT NULL, title text NOT NULL, heading text,
+	return `CREATE TABLE public.boards (tenant_id text NOT NULL DEFAULT pg_catalog.current_setting('app.tenant'), id uuid NOT NULL, code integer NOT NULL, code_string text,
   PRIMARY KEY (tenant_id, id));
 ALTER TABLE public.boards ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.boards FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON public.boards USING (tenant_id = pg_catalog.current_setting('app.tenant', true)) WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true));
 CREATE SCHEMA stego_steps;
 ` + function + `;
-CREATE TRIGGER boards_heading_sync BEFORE INSERT OR UPDATE ON public.boards FOR EACH ROW EXECUTE FUNCTION stego_steps.boards_heading_sync();
+CREATE TRIGGER boards_code_sync BEFORE INSERT OR UPDATE ON public.boards FOR EACH ROW EXECUTE FUNCTION stego_steps.boards_code_sync();
 CREATE SCHEMA IF NOT EXISTS stego_schema;
 ` + lease.BackfillsTable + ";\n" + lease.BackfillFunctions + `
-INSERT INTO stego_schema.backfills (change_id) VALUES ('board-title-rename');
+INSERT INTO stego_schema.backfills (change_id) VALUES ('board-code-retype');
 `
 }
 
-// renameJob gives a fixture with the table boards of a rename board-title-rename at expand, 25 rows in three tenants
+// retypeJob gives a fixture with the table boards of a retype board-code-retype at expand, 25 rows in three tenants
 // of which 24 have no new value, and the migration of a job that backfills it in batches of 4, whose declared parts
 // also have the manifest of boards.
-func renameJob(t *testing.T) (*fixture, Migration, []Backfill) {
+func retypeJob(t *testing.T) (*fixture, Migration, []Backfill) {
 	t.Helper()
-	return renameJobWith(t, nil)
+	return retypeJobWith(t, nil)
 }
 
-// renameJobWith is renameJob with the tenants added by provision, or by the owner role straight into the tenant list
+// retypeJobWith is retypeJob with the tenants added by provision, or by the owner role straight into the tenant list
 // when provision is nil.
-func renameJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixture, Migration, []Backfill) {
+func retypeJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixture, Migration, []Backfill) {
 	t.Helper()
 	f := newFixture(t)
 	ctx := context.Background()
@@ -297,6 +297,8 @@ func renameJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 	owner(lease.LeasesTable)
 	owner(boardsDDL(t, f.owner))
 	counts := map[string]int{"tenant-a": 10, "tenant-b": 0, "tenant-c": 15}
+	// The codes of a tenant start at its own thousand, so a code names one row of the table.
+	firstCode := map[string]int{"tenant-a": 1000, "tenant-c": 3000}
 	for _, id := range []string{"tenant-c", "tenant-a", "tenant-b"} {
 		if provision != nil {
 			provision(f, id)
@@ -313,7 +315,7 @@ func renameJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 					t.Fatal(err)
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO public.boards (id, title) VALUES (gen_random_uuid(), $1)`, fmt.Sprintf("%s-%02d", id, i)); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO public.boards (id, code) VALUES (gen_random_uuid(), $1)`, firstCode[id]+i); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(); err != nil {
@@ -324,8 +326,9 @@ func renameJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 	// The sync trigger of the release before copied each insert, so the backfill has rows to move only after the
 	// new column is cleared, as for rows that the release before wrote before the step.
 	// One row keeps the new value that the trigger gave it, so the backfill leaves it and moves the 24 others.
-	unmove(t, f, "title <> 'tenant-c-03'")
-	backfills, err := CopyBackfills([]lease.Copy{{Change: "board-title-rename", Table: "boards", TenantColumn: "tenant_id", From: "title", To: "heading", Check: "boards_heading_complete"}}, "public")
+	unmove(t, f, "code <> 3003")
+	backfills, err := CopyBackfills([]lease.Copy{{Change: "board-code-retype", Table: "boards", TenantColumn: "tenant_id", From: "code", To: "code_string", Check: "boards_code_string_complete",
+		Convert: "CAST({K} AS pg_catalog.text)"}}, "public")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,8 +388,8 @@ func takeBackfillLease(ctx context.Context, conn *sql.Conn, name string) (int64,
 }
 
 func TestMigrateBackfill(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC03-T05 The job backfills each open rename last, as the owner role, under its lease, tenant by tenant, and resumes from its checkpoint", func(t *testing.T) {
-		f, m, backfills := renameJob(t)
+	t.Run("ST-SUP-RP14-LC03-T05 The job backfills each open retype last, as the owner role, under its lease, tenant by tenant, and resumes from its checkpoint", func(t *testing.T) {
+		f, m, backfills := retypeJob(t)
 		ctx := context.Background()
 		// Two jobs at once: each takes the lease in turn, and the rows move once.
 		var wg sync.WaitGroup
@@ -409,17 +412,17 @@ func TestMigrateBackfill(t *testing.T) {
 		var moved int64
 		var completed bool
 		var stored string
-		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL, last_key_type FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed, &stored); err != nil ||
+		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL, last_key_type FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &completed, &stored); err != nil ||
 			moved != 24 || !completed || stored != string(lease.KeyComposite) {
 			t.Fatalf("the checkpoint has %d moved, complete %v, the key type %q (error %v); want 24, complete and composite", moved, completed, stored, err)
 		}
 		var unmoved int
-		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.boards WHERE heading IS DISTINCT FROM title`).Scan(&unmoved); err != nil || unmoved != 0 {
+		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.boards WHERE code_string IS DISTINCT FROM code::text`).Scan(&unmoved); err != nil || unmoved != 0 {
 			t.Fatalf("%d rows have no new value equal to the old one (error %v)", unmoved, err)
 		}
 		var leases int
-		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.leases WHERE name = 'stego.backfill.board-title-rename'`).Scan(&leases); err != nil || leases != 1 {
-			t.Fatalf("there are %d leases stego.backfill.board-title-rename (error %v), want 1", leases, err)
+		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.leases WHERE name = 'stego.backfill.board-code-retype'`).Scan(&leases); err != nil || leases != 1 {
+			t.Fatalf("there are %d leases stego.backfill.board-code-retype (error %v), want 1", leases, err)
 		}
 		// A job that stops after its first batches resumes from the checkpoint in the next run, and moves each row once.
 		unmove(t, f, "true")
@@ -434,7 +437,7 @@ func TestMigrateBackfill(t *testing.T) {
 			t.Fatal("the stopped job ended with no error")
 		}
 		var after int64
-		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&after); err != nil || after < 8 || after >= 25 {
+		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&after); err != nil || after < 8 || after >= 25 {
 			t.Fatalf("the stopped job moved %d rows (error %v), want at least 8 and fewer than 25", after, err)
 		}
 		// The resumed job loses its lease to another holder after its first batch: its next batch is fenced, and it
@@ -464,7 +467,7 @@ func TestMigrateBackfill(t *testing.T) {
 				defer close(done)
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				token, takeErr = takeBackfillLease(ctx, peer, "stego.backfill.board-title-rename")
+				token, takeErr = takeBackfillLease(ctx, peer, "stego.backfill.board-code-retype")
 			}()
 			// Return the first batch only after the peer waits on this
 			// transaction. The job must then lose the lease and resume.
@@ -495,13 +498,13 @@ func TestMigrateBackfill(t *testing.T) {
 		if token == 0 || takeErr != nil {
 			t.Fatalf("the other holder did not take the lease: token %d, error %v", token, takeErr)
 		}
-		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed); err != nil || moved != 25 || !completed {
+		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &completed); err != nil || moved != 25 || !completed {
 			t.Fatalf("after the resumed job the checkpoint has %d moved, complete %v (error %v); want 25 and complete", moved, completed, err)
 		}
 	})
 }
 
-// runtimeGrants gives the runtime role of f what the migration job gives it next to a rename at expand: USAGE on
+// runtimeGrants gives the runtime role of f what the migration job gives it next to a retype at expand: USAGE on
 // stego_schema, where the schema generation marker is (the database access of the adapter), and SELECT and UPDATE on
 // the lease table, the role of the lease client (controllerLease).
 func runtimeGrants(t *testing.T, f *fixture) {
@@ -525,21 +528,21 @@ func sqlState(err error) string {
 	return err.Error()
 }
 
-// unmoved counts the rows of the boards table of renameJob whose new value is not the old one.
+// unmoved counts the rows of the boards table of retypeJob whose new value is not the old one.
 func unmoved(t *testing.T, f *fixture) int {
 	t.Helper()
 	var n int
-	if err := f.admin.QueryRow(`SELECT count(*) FROM public.boards WHERE heading IS DISTINCT FROM title`).Scan(&n); err != nil {
+	if err := f.admin.QueryRow(`SELECT count(*) FROM public.boards WHERE code_string IS DISTINCT FROM code::text`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
 func TestMigrateBackfillComplete(t *testing.T) {
-	t.Run("ST-SUP-RC27-OC12-T02 A rename backfill over the tenants that Provision added, one of them retired, completes and keeps every row", func(t *testing.T) {
+	t.Run("ST-SUP-RC27-OC12-T02 A retype backfill over the tenants that Provision added, one of them retired, completes and keeps every row", func(t *testing.T) {
 		ctx := context.Background()
 		var pool *sql.DB
-		f, m, _ := renameJobWith(t, func(f *fixture, id string) {
+		f, m, _ := retypeJobWith(t, func(f *fixture, id string) {
 			t.Helper()
 			if pool == nil {
 				u, err := url.Parse(f.database)
@@ -565,7 +568,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 		}
 		var moved int64
 		var completed bool
-		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed); err != nil ||
+		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &completed); err != nil ||
 			moved != 24 || !completed {
 			t.Fatalf("the checkpoint has %d moved and complete %v (error %v); want 24 and complete", moved, completed, err)
 		}
@@ -574,18 +577,18 @@ func TestMigrateBackfillComplete(t *testing.T) {
 		}
 		// The retired tenant keeps its 15 rows, each moved, and its row in the list with a retire time.
 		var kept, retired int
-		if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.boards WHERE tenant_id = 'tenant-c' AND heading = title),
+		if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.boards WHERE tenant_id = 'tenant-c' AND code_string = code::text),
  (SELECT count(*) FROM public.stego_tenants WHERE tenant_id = 'tenant-c' AND retired_at IS NOT NULL)`).Scan(&kept, &retired); err != nil || kept != 15 || retired != 1 {
 			t.Fatalf("the retired tenant keeps %d moved rows and %d retired list rows (error %v); want 15 and 1", kept, retired, err)
 		}
 	})
 
 	t.Run("ST-SUP-RP14-LC03-T11 A row of a tenant that the tenant list does not hold blocks completion, the job fails and names the change, and the next run completes once the row is fixed", func(t *testing.T) {
-		f, m, _ := renameJob(t)
+		f, m, _ := retypeJob(t)
 		ctx := context.Background()
 		// Two rows of tenant-d, which stego_tenants does not hold, as the release before wrote them before the step.
 		for i := range 2 {
-			if _, err := f.admin.ExecContext(ctx, `INSERT INTO public.boards (tenant_id, id, title) VALUES ('tenant-d', gen_random_uuid(), $1)`, fmt.Sprintf("tenant-d-%02d", i)); err != nil {
+			if _, err := f.admin.ExecContext(ctx, `INSERT INTO public.boards (tenant_id, id, code) VALUES ('tenant-d', gen_random_uuid(), $1)`, 4000+i); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -596,19 +599,19 @@ func TestMigrateBackfillComplete(t *testing.T) {
 		if !errors.Is(err, lease.ErrIncomplete) {
 			t.Fatalf("the job with unmoved rows of an unlisted tenant gave %v, want ErrIncomplete", err)
 		}
-		for _, want := range []string{"board-title-rename", "boards_heading_complete"} {
+		for _, want := range []string{"board-code-retype", "boards_code_string_complete"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("the failure %q does not name %s", err, want)
 			}
 		}
-		if strings.Contains(err.Error(), "tenant-d") {
+		if strings.Contains(err.Error(), "tenant-d") || strings.Contains(err.Error(), "4000") || strings.Contains(err.Error(), "4001") {
 			t.Errorf("the failure %q holds a row value", err)
 		}
 		var completed, validated bool
 		read := func() {
 			t.Helper()
-			if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'),
-  (SELECT convalidated FROM pg_constraint WHERE conname = 'boards_heading_complete')`).Scan(&completed, &validated); err != nil {
+			if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'),
+  (SELECT convalidated FROM pg_constraint WHERE conname = 'boards_code_string_complete')`).Scan(&completed, &validated); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -618,7 +621,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 		}
 		// The rows of the listed tenants moved; those of tenant-d did not.
 		var unmoved int
-		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.boards WHERE heading IS NULL`).Scan(&unmoved); err != nil || unmoved != 2 {
+		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.boards WHERE code_string IS NULL`).Scan(&unmoved); err != nil || unmoved != 2 {
 			t.Fatalf("%d rows have no new value (error %v), want the 2 of tenant-d", unmoved, err)
 		}
 		// The fix: tenant-d is provisioned. The next run passes over the rows again and completes.
@@ -633,12 +636,12 @@ func TestMigrateBackfillComplete(t *testing.T) {
 		if !completed || !validated {
 			t.Fatalf("after the next run the change is complete %v and its CHECK validated %v, want both", completed, validated)
 		}
-		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.boards WHERE heading IS DISTINCT FROM title`).Scan(&unmoved); err != nil || unmoved != 0 {
+		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.boards WHERE code_string IS DISTINCT FROM code::text`).Scan(&unmoved); err != nil || unmoved != 0 {
 			t.Fatalf("%d rows have no new value equal to the old one (error %v)", unmoved, err)
 		}
 	})
 	t.Run("ST-SUP-RP14-LC03-T18 A backfill whose validation backend an administrator ends holds the lease again with new sessions and completes the change", func(t *testing.T) {
-		f, m, backfills := renameJob(t)
+		f, m, backfills := retypeJob(t)
 		ctx := context.Background()
 		// A session holds SHARE UPDATE EXCLUSIVE on the table, so the validation waits; its backend is ended with
 		// pg_terminate_backend while it waits (SQLSTATE 57P01), which breaks the batch session of the hold (review
@@ -662,7 +665,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 			for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 				var n int
 				_ = f.admin.QueryRowContext(ctx, `SELECT count(pg_catalog.pg_terminate_backend(pid)) FROM pg_catalog.pg_stat_activity
-  WHERE query LIKE '%VALIDATE CONSTRAINT%boards_heading_complete%' AND wait_event_type = 'Lock' AND pid <> pg_catalog.pg_backend_pid()`).Scan(&n)
+  WHERE query LIKE '%VALIDATE CONSTRAINT%boards_code_string_complete%' AND wait_event_type = 'Lock' AND pid <> pg_catalog.pg_backend_pid()`).Scan(&n)
 				if n > 0 {
 					_ = hold.Rollback()
 					ended <- n
@@ -689,7 +692,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 
 func TestBackfillFunctions(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC25-T02 The runtime role cannot forge, poison or lock the backfill checkpoint", func(t *testing.T) {
-		f, m, _ := renameJob(t)
+		f, m, _ := retypeJob(t)
 		ctx := context.Background()
 		runtimeGrants(t, f)
 		// The functions as the migration text makes them: SECURITY DEFINER of the owner, with the fixed search path,
@@ -727,7 +730,7 @@ func TestBackfillFunctions(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rt.Close()
-		leaseName := BackfillLeaseName("board-title-rename")
+		leaseName := BackfillLeaseName("board-code-retype")
 		// The runtime role can change a lease row (UPDATE on public.leases), so the forged calls name a lease row
 		// that they match: only the missing grant refuses them.
 		if _, err := f.admin.Exec(`INSERT INTO public.leases (name) VALUES ($1)`, leaseName); err != nil {
@@ -737,9 +740,9 @@ func TestBackfillFunctions(t *testing.T) {
 			t.Fatal(err)
 		}
 		forged := []struct{ name, statement string }{
-			{"a forged completion", `SELECT stego_schema.backfill_checkpoint('board-title-rename', NULL, 0, 0, 0, '', true, 1, NULL, '` + leaseName + `', 'forger')`},
-			{"a token of the maximum value", `SELECT stego_schema.backfill_checkpoint('board-title-rename', NULL, 0, 0, 0, '', false, 9223372036854775807, NULL, '` + leaseName + `', 'forger')`},
-			{"a FOR UPDATE lock of the row", `SELECT count(*) FROM stego_schema.backfill_read('board-title-rename')`},
+			{"a forged completion", `SELECT stego_schema.backfill_checkpoint('board-code-retype', NULL, 0, 0, 0, '', true, 1, NULL, '` + leaseName + `', 'forger')`},
+			{"a token of the maximum value", `SELECT stego_schema.backfill_checkpoint('board-code-retype', NULL, 0, 0, 0, '', false, 9223372036854775807, NULL, '` + leaseName + `', 'forger')`},
+			{"a FOR UPDATE lock of the row", `SELECT count(*) FROM stego_schema.backfill_read('board-code-retype')`},
 			{"a direct read of the row", `SELECT count(*) FROM stego_schema.backfills`},
 			{"a direct change of the row", `UPDATE stego_schema.backfills SET completed_at = now()`},
 		}
@@ -751,7 +754,7 @@ func TestBackfillFunctions(t *testing.T) {
 		}
 		var token int64
 		var completed bool
-		if err := f.admin.QueryRow(`SELECT token, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&token, &completed); err != nil || token != 0 || completed {
+		if err := f.admin.QueryRow(`SELECT token, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&token, &completed); err != nil || token != 0 || completed {
 			t.Fatalf("after the forged calls the checkpoint has the token %d, complete %v (error %v); want 0 and not complete", token, completed, err)
 		}
 		// The job then moves every row: nothing that the runtime role did stops it or makes it skip the change.
@@ -769,9 +772,9 @@ func TestBackfillFunctions(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP09-LC07-T02 The checkpoint function refuses the owner when the lease row does not hold its holder and token unexpired", func(t *testing.T) {
-		f, _, _ := renameJob(t)
+		f, _, _ := retypeJob(t)
 		ctx := context.Background()
-		leaseName := BackfillLeaseName("board-title-rename")
+		leaseName := BackfillLeaseName("board-code-retype")
 		if _, err := f.admin.Exec(`INSERT INTO public.leases (name, holder, expires_at, token) VALUES ($1, 'job-a', now() + interval '1 hour', 3)`, leaseName); err != nil {
 			t.Fatal(err)
 		}
@@ -791,7 +794,7 @@ func TestBackfillFunctions(t *testing.T) {
 				t.Fatal(err)
 			}
 			var n int64
-			if err := tx.QueryRow(`SELECT stego_schema.backfill_checkpoint('board-title-rename', '\x01'::bytea, 5, 0, 0, '', false, $1, 'uuid', $2, $3)`, token, name, holder).Scan(&n); err != nil {
+			if err := tx.QueryRow(`SELECT stego_schema.backfill_checkpoint('board-code-retype', '\x01'::bytea, 5, 0, 0, '', false, $1, 'uuid', $2, $3)`, token, name, holder).Scan(&n); err != nil {
 				t.Fatalf("the checkpoint as the owner role: %v", err)
 			}
 			if err := tx.Commit(); err != nil {
@@ -823,7 +826,7 @@ func TestBackfillFunctions(t *testing.T) {
 			t.Errorf("the checkpoint under an expired lease changed %d rows, want 0", n)
 		}
 		var moved, token int64
-		if err := f.admin.QueryRow(`SELECT rows_moved, token FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &token); err != nil || moved != 5 || token != 3 {
+		if err := f.admin.QueryRow(`SELECT rows_moved, token FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &token); err != nil || moved != 5 || token != 3 {
 			t.Fatalf("the checkpoint row has %d moved and the token %d (error %v), want 5 and 3 from the one write of the holder", moved, token, err)
 		}
 	})
@@ -857,20 +860,20 @@ func poolSessions(t *testing.T, db *sql.DB, n int) [][3]string {
 }
 
 func TestMigrateBackfillInherited(t *testing.T) {
-	t.Run("ST-SUP-RP09-LC09-T07 The copy batch of a rename updates only its table, so a table that inherits from it has no row changed and no trigger fired", func(t *testing.T) {
-		f, m, _ := renameJob(t)
+	t.Run("ST-SUP-RP09-LC09-T07 The copy batch of a retype updates only its table, so a table that inherits from it has no row changed and no trigger fired", func(t *testing.T) {
+		f, m, _ := retypeJob(t)
 		ctx := context.Background()
 		// Review of PR #311 (info): a child that inherits from boards, whose row has the key of an unmoved row of
 		// boards, and whose own row trigger the trigger check of boards does not read.
 		for _, statement := range []string{
 			"SET ROLE " + f.owner,
 			"CREATE TABLE public.lc09t07_log (n int)",
-			"CREATE TABLE public.boards_child (tenant_id text NOT NULL, id uuid NOT NULL, title text NOT NULL, heading text)",
+			"CREATE TABLE public.boards_child (tenant_id text NOT NULL, id uuid NOT NULL, code integer NOT NULL, code_string text)",
 			"SELECT pg_catalog.set_config('app.tenant', 'tenant-a', false)",
-			"INSERT INTO public.boards_child (tenant_id, id, title) SELECT tenant_id, id, title FROM ONLY public.boards WHERE heading IS NULL AND tenant_id = 'tenant-a' LIMIT 1",
+			"INSERT INTO public.boards_child (tenant_id, id, code) SELECT tenant_id, id, code FROM ONLY public.boards WHERE code_string IS NULL AND tenant_id = 'tenant-a' LIMIT 1",
 			"RESET app.tenant",
 			// The child needs the CHECK of boards to inherit from it; NOT VALID keeps its unmoved row.
-			"ALTER TABLE public.boards_child ADD CONSTRAINT boards_heading_complete CHECK ((heading IS NOT NULL) OR (title IS NULL)) NOT VALID",
+			"ALTER TABLE public.boards_child ADD CONSTRAINT boards_code_string_complete CHECK ((code_string IS NOT NULL) OR (code IS NULL)) NOT VALID",
 			"ALTER TABLE public.boards_child INHERIT public.boards",
 			`CREATE FUNCTION public.lc09t07_f() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.lc09t07_log VALUES (1); RETURN NEW; END$$`,
 			"CREATE TRIGGER lc09t07_child BEFORE UPDATE ON public.boards_child FOR EACH ROW EXECUTE FUNCTION public.lc09t07_f()",
@@ -882,8 +885,8 @@ func TestMigrateBackfillInherited(t *testing.T) {
 		}
 		err := runBackfills(ctx, f.admin, m)
 		var fired, childMoved, parentUnmoved int
-		if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.lc09t07_log), (SELECT count(*) FROM ONLY public.boards_child WHERE heading IS NOT NULL),
-  (SELECT count(*) FROM ONLY public.boards WHERE heading IS NULL)`).Scan(&fired, &childMoved, &parentUnmoved); err != nil {
+		if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.lc09t07_log), (SELECT count(*) FROM ONLY public.boards_child WHERE code_string IS NOT NULL),
+  (SELECT count(*) FROM ONLY public.boards WHERE code_string IS NULL)`).Scan(&fired, &childMoved, &parentUnmoved); err != nil {
 			t.Fatal(err)
 		}
 		if fired != 0 || childMoved != 0 || parentUnmoved != 0 {
@@ -909,7 +912,7 @@ func TestMigrateBackfillSessions(t *testing.T) {
 			}, 1500 * time.Millisecond},
 		}
 		for _, c := range cases {
-			f, m, backfills := renameJob(t)
+			f, m, backfills := retypeJob(t)
 			pool, err := sql.Open("pgx", f.database)
 			if err != nil {
 				t.Fatal(err)
@@ -1122,7 +1125,7 @@ func (c resetConn) ExecContext(ctx context.Context, query string, _ []driver.Nam
 
 func TestMigrateBackfillStall(t *testing.T) {
 	t.Run("ST-SUP-RP09-LC12-T02 The migration job emits a stall, runs on until its backfill time limit, and its next run resumes", func(t *testing.T) {
-		f, m, backfills := renameJob(t)
+		f, m, backfills := retypeJob(t)
 		ctx := context.Background()
 		// A session holds a row of tenant-c, so the batches of tenant-a move and the first batch of tenant-c waits.
 		lock, err := f.admin.BeginTx(ctx, nil)
@@ -1130,7 +1133,7 @@ func TestMigrateBackfillStall(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = lock.Rollback() }()
-		if _, err := lock.ExecContext(ctx, `SELECT id FROM public.boards WHERE title = 'tenant-c-07' FOR UPDATE`); err != nil {
+		if _, err := lock.ExecContext(ctx, `SELECT id FROM public.boards WHERE code = 3007 FOR UPDATE`); err != nil {
 			t.Fatal(err)
 		}
 		// The lease, its renew, the retry of the batch, the stall watch and the time limit run on a hand clock. The
@@ -1186,7 +1189,7 @@ func TestMigrateBackfillStall(t *testing.T) {
 		}
 		var moved int64
 		var completed bool
-		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed); err != nil ||
+		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &completed); err != nil ||
 			moved < 10 || moved >= 24 || completed {
 			t.Fatalf("after the stalled job the checkpoint has %d moved, complete %v (error %v); want the 10 rows of tenant-a at least, fewer than 24, and not complete", moved, completed, err)
 		}
@@ -1194,7 +1197,7 @@ func TestMigrateBackfillStall(t *testing.T) {
 		// holder's token and expires at once, so the next run does not wait one lease duration for it (review of PR
 		// #387, L2).
 		var released bool
-		if err := f.admin.QueryRowContext(ctx, `SELECT expires_at = '-infinity' FROM public.leases WHERE name = $1`, BackfillLeaseName("board-title-rename")).Scan(&released); err != nil || !released {
+		if err := f.admin.QueryRowContext(ctx, `SELECT expires_at = '-infinity' FROM public.leases WHERE name = $1`, BackfillLeaseName("board-code-retype")).Scan(&released); err != nil || !released {
 			t.Fatalf("after the time limit the lease of the stalled job is released %v (error %v), want released", released, err)
 		}
 		// The next run, after the lock is released, resumes from the checkpoint and moves each other row once.
@@ -1209,7 +1212,7 @@ func TestMigrateBackfillStall(t *testing.T) {
 		if got := resumed.moved(); got != 24-moved {
 			t.Fatalf("the next run moved %d rows, want the %d that the stalled job left", got, 24-moved)
 		}
-		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed); err != nil || moved != 24 || !completed {
+		if err := f.admin.QueryRowContext(ctx, `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &completed); err != nil || moved != 24 || !completed {
 			t.Fatalf("after the next run the checkpoint has %d moved, complete %v (error %v); want 24 and complete", moved, completed, err)
 		}
 		if stalls, _ := resumed.state(); len(stalls) != 0 {
@@ -1957,7 +1960,7 @@ func TestMigrateLocks(t *testing.T) {
 func TestMigrateLockAndLease(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC03-T09 Two jobs started at once run their schema steps one after the other and their backfills under the lease", func(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
-		f, m, _ := renameJob(t)
+		f, m, _ := retypeJob(t)
 		runtimeGrants(t, f)
 		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
 		var (
@@ -2029,11 +2032,11 @@ func TestMigrateLockAndLease(t *testing.T) {
 		}
 		var moved int64
 		var completed bool
-		if err := f.admin.QueryRowContext(context.Background(), `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'`).Scan(&moved, &completed); err != nil || moved != 24 || !completed {
+		if err := f.admin.QueryRowContext(context.Background(), `SELECT rows_moved, completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'`).Scan(&moved, &completed); err != nil || moved != 24 || !completed {
 			t.Fatalf("the checkpoint has %d moved, complete %v (error %v); want each of the 24 rows moved once, and complete", moved, completed, err)
 		}
 		var unmoved int
-		if err := f.admin.QueryRowContext(context.Background(), `SELECT count(*) FROM public.boards WHERE heading IS DISTINCT FROM title`).Scan(&unmoved); err != nil || unmoved != 0 {
+		if err := f.admin.QueryRowContext(context.Background(), `SELECT count(*) FROM public.boards WHERE code_string IS DISTINCT FROM code::text`).Scan(&unmoved); err != nil || unmoved != 0 {
 			t.Fatalf("%d rows have no new value equal to the old one (error %v)", unmoved, err)
 		}
 	})
@@ -2430,13 +2433,13 @@ func stopSpiceDB() {
 	}
 }
 
-// boardsManifest is the manifest of the table boards of renameJob as the release of the rename states it: the table
-// of a declared entity under row-level security, with the sync trigger of the open rename, whose function is in the
+// boardsManifest is the manifest of the table boards of retypeJob as the release of the retype states it: the table
+// of a declared entity under row-level security, with the sync trigger of the open retype, whose function is in the
 // held schema stego_steps, and its completeness CHECK as optional objects.
 func boardsManifest(t *testing.T, owner string) manifest.Manifest {
 	t.Helper()
-	source, err := manifest.SyncSource(manifest.SyncVersion, manifest.Sync{Change: "board-title-rename", Owner: owner, K: "title", U: "heading",
-		Conversion: manifest.Conversion{Name: "identity"}})
+	source, err := manifest.SyncSource(manifest.SyncVersion, manifest.Sync{Change: "board-code-retype", Owner: owner, K: "code", U: "code_string",
+		Conversion: manifest.Conversion{Name: "int4-text"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2444,29 +2447,29 @@ func boardsManifest(t *testing.T, owner string) manifest.Manifest {
 		Tables: []manifest.Table{{Schema: "public", Name: "boards", RowSecurity: true, Entity: true,
 			Indexes: []manifest.Index{{Name: "boards_pkey", Columns: []string{"tenant_id", "id"}}},
 			Columns: []manifest.Column{{Name: "tenant_id", Type: "text", NotNull: true, Default: "current_setting('app.tenant'::text)"},
-				{Name: "id", Type: "uuid", NotNull: true}, {Name: "title", Type: "text", NotNull: true}, {Name: "heading", Type: "text"}},
+				{Name: "id", Type: "uuid", NotNull: true}, {Name: "code", Type: "integer", NotNull: true}, {Name: "code_string", Type: "text"}},
 			Policies: []manifest.Policy{{Name: "tenant_isolation", Command: "*", Using: "(tenant_id = current_setting('app.tenant'::text, true))",
 				WithCheck: "(tenant_id = current_setting('app.tenant'::text, true))"}},
-			OptionalTriggers: []manifest.Trigger{{Name: "boards_heading_sync", Timing: "BEFORE", Row: true, Events: []string{"INSERT", "UPDATE"},
-				Function: manifest.Function{Name: "stego_steps.boards_heading_sync", Language: "plpgsql", Source: source, Config: []string{manifest.SyncConfig}}}},
-			OptionalConstraints: []manifest.Constraint{{Name: "boards_heading_complete", Kind: manifest.KindCheck, Definition: "CHECK (((heading IS NOT NULL) OR (title IS NULL)))"}}}}}
+			OptionalTriggers: []manifest.Trigger{{Name: "boards_code_sync", Timing: "BEFORE", Row: true, Events: []string{"INSERT", "UPDATE"},
+				Function: manifest.Function{Name: "stego_steps.boards_code_sync", Language: "plpgsql", Source: source, Config: []string{manifest.SyncConfig}}}},
+			OptionalConstraints: []manifest.Constraint{{Name: "boards_code_string_complete", Kind: manifest.KindCheck, Definition: "CHECK (((code_string IS NOT NULL) OR (code IS NULL)))"}}}}}
 }
 
-// boardsJob is the job of renameJob, whose declared parts also have the manifest of boards, with the grants of the
+// boardsJob is the job of retypeJob, whose declared parts also have the manifest of boards, with the grants of the
 // runtime role and the settings of a job against the SpiceDB of the tests.
 func boardsJob(t *testing.T) (*fixture, Migration, MigrationSettings) {
 	t.Helper()
 	endpoint, key := startSpiceDB(t)
-	f, m, _ := renameJob(t)
+	f, m, _ := retypeJob(t)
 	runtimeGrants(t, f)
 	return f, m, MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
 }
 
-// boardsCompleted tells that the change board-title-rename is marked complete.
+// boardsCompleted tells that the change board-code-retype is marked complete.
 func boardsCompleted(t *testing.T, f *fixture) bool {
 	t.Helper()
 	var done bool
-	if err := f.admin.QueryRow("SELECT completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-title-rename'").Scan(&done); err != nil {
+	if err := f.admin.QueryRow("SELECT completed_at IS NOT NULL FROM stego_schema.backfills WHERE change_id = 'board-code-retype'").Scan(&done); err != nil {
 		t.Fatal(err)
 	}
 	return done
@@ -2589,25 +2592,25 @@ func TestMigrateManifestBefore(t *testing.T) {
 		open := m.Backfills
 		m.Backfills = nil
 		err := Migrate(ctx, settings, m)
-		if Stage(err) != "migrate."+StepManifestBefore || !strings.Contains(err.Error(), "table public.boards: constraint boards_heading_complete is not validated") {
+		if Stage(err) != "migrate."+StepManifestBefore || !strings.Contains(err.Error(), "table public.boards: constraint boards_code_string_complete is not validated") {
 			t.Fatalf("the job that does not backfill the change gave %v at the stage %q, want the refusal of the NOT VALID completeness CHECK at %s", err, Stage(err), StepManifestBefore)
 		}
 		// Review of PR #305, M1 (TestSec304Validate): a CHECK (true) NOT VALID of the same name let the change be
 		// marked complete with rows unmoved.
 		m.Backfills = open
-		if _, err := f.admin.ExecContext(ctx, "ALTER TABLE public.boards DROP CONSTRAINT boards_heading_complete; ALTER TABLE public.boards ADD CONSTRAINT boards_heading_complete CHECK (true) NOT VALID"); err != nil {
+		if _, err := f.admin.ExecContext(ctx, "ALTER TABLE public.boards DROP CONSTRAINT boards_code_string_complete; ALTER TABLE public.boards ADD CONSTRAINT boards_code_string_complete CHECK (true) NOT VALID"); err != nil {
 			t.Fatal(err)
 		}
 		steps = nil
 		err = Migrate(ctx, settings, m)
-		if Stage(err) != "migrate."+StepManifestBefore || !strings.Contains(err.Error(), "table public.boards: constraint boards_heading_complete is not the constraint of the manifest") ||
+		if Stage(err) != "migrate."+StepManifestBefore || !strings.Contains(err.Error(), "table public.boards: constraint boards_code_string_complete is not the constraint of the manifest") ||
 			slices.Contains(steps, StepBackfill) || boardsCompleted(t, f) {
 			t.Fatalf("the job with the CHECK (true) gave %v at the stage %q after the steps %v, complete %v, want the refusal at %s before any backfill",
 				err, Stage(err), steps, boardsCompleted(t, f), StepManifestBefore)
 		}
 		// The CHECK in its exact form: the job completes the change, and a job that backfills no change then accepts
 		// the validated CHECK before its backfills.
-		if _, err := f.admin.ExecContext(ctx, "ALTER TABLE public.boards DROP CONSTRAINT boards_heading_complete; "+boardsComplete); err != nil {
+		if _, err := f.admin.ExecContext(ctx, "ALTER TABLE public.boards DROP CONSTRAINT boards_code_string_complete; "+boardsComplete); err != nil {
 			t.Fatal(err)
 		}
 		if err := Migrate(ctx, settings, m); err != nil || !boardsCompleted(t, f) {
