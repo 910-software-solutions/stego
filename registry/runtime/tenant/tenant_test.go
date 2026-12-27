@@ -553,7 +553,16 @@ func TestTenantIdentity(t *testing.T) {
 			"SetBackups":            func() error { return SetBackups(ctx, db, "public", zero, nil) },
 			"StandingOf":            func() error { _, err := StandingOf(ctx, db, "public", zero); return err },
 			"OnlyByDirectory":       func() error { _, err := OnlyByDirectory(ctx, db, "public", zero); return err },
-			"RaiseBackup":           func() error { _, err := RaiseBackup(ctx, db, "public", zero); return err },
+			"AnySignIn":             func() error { _, err := AnySignIn(ctx, db, "public", zero); return err },
+			"SetAnySignIn":          func() error { return SetAnySignIn(ctx, db, "public", zero, true) },
+			"AskProof":              func() error { _, err := AskProof(ctx, db, "public", zero, CompanyProof{}, time.Hour); return err },
+			"SeenProof": func() error {
+				_, _, err := SeenProof(ctx, db, "public", zero, "x", "user:a", companydomain.Domain{}, time.Hour, 0)
+				return err
+			},
+			"Claims":       func() error { _, err := Claims(ctx, db, "public", zero); return err },
+			"RefuseClaims": func() error { return RefuseClaims(ctx, db, "public", zero, "x", "user:a") },
+			"RaiseBackup":  func() error { _, err := RaiseBackup(ctx, db, "public", zero); return err },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {

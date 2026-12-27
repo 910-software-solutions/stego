@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
@@ -197,6 +198,8 @@ type MyTenantsSpec struct {
 // myTenant is one tenant of the answer of the list of the caller's own tenants.
 type myTenant struct {
 	TenantID string `json:"tenant_id"`
+	// Open is false, and else not there, for a tenant that opens with the sign-in of the company only and not with this one.
+	Open *bool `json:"open,omitempty"`
 }
 
 // ServeMyTenants gives the HTTP handler of GET <base path>/stego/my-tenants, which lists the active tenants that the
@@ -220,12 +223,14 @@ func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 			rt.writeProblem(w, http.StatusUnauthorized, "", "")
 			return
 		}
-		var tenants []tenant.Tenant
+		var places []tenant.Place
 		var own *string
 		if !b.NoAccount {
 			id := b.Principal.Subject().ID
 			own = &id
-			tenants, err = spec.Members.Of(r.Context(), b.Principal)
+			identity, _ := authn.FromContext(r.Context())
+			signIn, _ := identity.SignIn()
+			places, err = spec.Members.Places(r.Context(), b.Principal, signIn)
 		}
 		if err != nil {
 			o := tenantOutcome(internalf("the tenants of the person were not read"))
@@ -237,9 +242,11 @@ func ServeMyTenants(rt *Runtime, spec MyTenantsSpec) (http.Handler, error) {
 			rt.writeProblem(w, o.Status, "", o.AnswerCode())
 			return
 		}
-		items := make([]myTenant, len(tenants))
-		for i, t := range tenants {
-			items[i] = myTenant{TenantID: t.ID()}
+		items := make([]myTenant, len(places))
+		for i, p := range places {
+			if items[i].TenantID = p.Tenant.ID(); !p.Open {
+				items[i].Open = &p.Open
+			}
 		}
 		body, err := json.Marshal(struct {
 			Account *string    `json:"account"`

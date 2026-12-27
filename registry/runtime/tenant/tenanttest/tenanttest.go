@@ -36,7 +36,7 @@ func Tenant(tb testing.TB, id string) tenant.Tenant {
 // tenant tenantID, to which principal belongs. A request of another principal gets no tenant from it.
 func Context(tb testing.TB, ctx context.Context, principal authz.Principal, tenantID string) context.Context {
 	tb.Helper()
-	membership, err := members(tb, tenantID).Select(ctx, principal, tenantID)
+	membership, err := members(tb, tenantID).Select(ctx, principal, "", tenantID)
 	if err != nil {
 		tb.Fatalf("tenanttest: the membership in the tenant %q was not made: %v", tenantID, err)
 	}

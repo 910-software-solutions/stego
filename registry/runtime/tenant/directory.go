@@ -131,10 +131,15 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_backup_persons (
 	UNIQUE (tenant_id, place),
 	FOREIGN KEY (person, tenant_id) REFERENCES {{schema}}.stego_members (person, tenant_id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS {{schema}}.stego_admin_losses (
+	tenant_id text PRIMARY KEY REFERENCES {{schema}}.stego_tenants (tenant_id),
+	lost_at timestamptz NOT NULL DEFAULT now(),
+	closed boolean NOT NULL DEFAULT false
+);
 CREATE INDEX IF NOT EXISTS stego_directory_users_sign_in ON {{schema}}.stego_directory_users (sign_in);
 CREATE INDEX IF NOT EXISTS stego_directory_group_members_user ON {{schema}}.stego_directory_group_members (user_id);
 REVOKE ALL ON {{schema}}.stego_directories, {{schema}}.stego_directory_secrets, {{schema}}.stego_directory_users, {{schema}}.stego_directory_groups,
-	{{schema}}.stego_directory_group_members, {{schema}}.stego_directory_grants, {{schema}}.stego_backup_persons FROM PUBLIC, {{runtime_role}};
+	{{schema}}.stego_directory_group_members, {{schema}}.stego_directory_grants, {{schema}}.stego_backup_persons, {{schema}}.stego_admin_losses FROM PUBLIC, {{runtime_role}};
 DELETE FROM {{schema}}.stego_directories AS d USING {{schema}}.stego_tenants AS t WHERE t.tenant_id = d.tenant_id AND t.retired_at IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_directory_gives_admin(p_tenant text) RETURNS boolean
@@ -149,6 +154,7 @@ BEGIN
 		RAISE EXCEPTION 'stego_end_members: the tenant % is not retired', p_tenant;
 	END IF;
 	DELETE FROM {{schema}}.stego_directories WHERE tenant_id = p_tenant;
+	DELETE FROM {{schema}}.stego_admin_losses WHERE tenant_id = p_tenant;
 	{{end_domains}}
 	DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant;
 	DELETE FROM {{schema}}.stego_invitations WHERE tenant_id = p_tenant;
@@ -605,19 +611,25 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	WHERE p_tenant = pg_catalog.current_setting('app.tenant', true)
 $$;
 
+-- It also keeps since when a tenant has no administrator, which a claim by the DNS of the company compares with.
 CREATE OR REPLACE FUNCTION {{schema}}.stego_raise_backup(p_tenant text) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
 	v_person text;
 BEGIN
-	IF NOT {{schema}}.stego_lock_members(p_tenant) OR EXISTS (SELECT 1 FROM {{schema}}.stego_member_roles WHERE tenant_id = p_tenant AND role = {{admin_role}}) THEN
+	IF NOT {{schema}}.stego_lock_members(p_tenant) THEN
 		RETURN NULL;
 	END IF;
-	DELETE FROM {{schema}}.stego_backup_persons WHERE tenant_id = p_tenant AND place = (SELECT min(place) FROM {{schema}}.stego_backup_persons WHERE tenant_id = p_tenant)
-		RETURNING person INTO v_person;
-	IF v_person IS NOT NULL THEN
+	IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_member_roles WHERE tenant_id = p_tenant AND role = {{admin_role}}) THEN
+		DELETE FROM {{schema}}.stego_backup_persons WHERE tenant_id = p_tenant AND place = (SELECT min(place) FROM {{schema}}.stego_backup_persons WHERE tenant_id = p_tenant)
+			RETURNING person INTO v_person;
+		IF v_person IS NULL THEN
+			INSERT INTO {{schema}}.stego_admin_losses (tenant_id) VALUES (p_tenant) ON CONFLICT DO NOTHING;
+			RETURN NULL;
+		END IF;
 		INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) VALUES (p_tenant, v_person, {{admin_role}});
 	END IF;
+	DELETE FROM {{schema}}.stego_admin_losses WHERE tenant_id = p_tenant;
 	RETURN v_person;
 END
 $$;

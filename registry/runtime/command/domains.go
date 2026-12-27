@@ -79,6 +79,9 @@ type DomainJoin struct {
 	Roles []string
 	// Times are the two times of a record; a zero one is its default.
 	Times tenant.DomainTimes
+	// AdminClaimWait is how long a claim of the admin role by the DNS of the company waits after its record was seen, 0 to
+	// tenant.MaxAdminClaimWait. Each member sees the claim at once, whatever the wait is.
+	AdminClaimWait time.Duration
 	// Resolver looks the records up. Nil: the resolver of the host.
 	Resolver companydomain.Resolver
 }
@@ -90,6 +93,9 @@ func (j *DomainJoin) check(m *members) error {
 	var err error
 	if j.Times, err = j.Times.Check(); err != nil {
 		return err
+	}
+	if j.AdminClaimWait < 0 || j.AdminClaimWait > tenant.MaxAdminClaimWait {
+		return errors.New("command: the wait of a claim of the admin role is out of its range")
 	}
 	for _, role := range j.Roles {
 		if !slices.Contains(m.declared, role) {

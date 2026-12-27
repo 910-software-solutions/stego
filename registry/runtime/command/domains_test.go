@@ -43,6 +43,18 @@ func (z *zone) set(down bool, records ...domainRecord) {
 	}
 }
 
+// records gives the records that are set, for a set of these and more.
+func (z *zone) records() (records []domainRecord) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	for name, values := range z.txt {
+		for _, value := range values {
+			records = append(records, domainRecord{Name: name, Value: value})
+		}
+	}
+	return records
+}
+
 func (z *zone) count() int {
 	z.mu.Lock()
 	defer z.mu.Unlock()

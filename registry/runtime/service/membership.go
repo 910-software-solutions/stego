@@ -73,12 +73,13 @@ func (tp *tenantProvisioning) admitMember(ctx context.Context, selected []string
 		// A subject that no list can hold belongs to no tenant.
 		return nil, errNotProvisioned
 	}
-	membership, err := tp.members.Select(ctx, person, id)
+	signIn, _ := identity.SignIn()
+	membership, err := tp.members.Select(ctx, person, signIn, id)
 	switch {
 	case errors.Is(err, tenant.ErrNotMember):
 		return nil, errNotProvisioned
 	case err != nil:
-		return nil, err
+		return nil, err // tenant.ErrCompanySignIn among them.
 	}
 	return tenant.WithMembership(ctx, membership)
 }

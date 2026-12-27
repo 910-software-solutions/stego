@@ -91,7 +91,7 @@ func TestMembership(t *testing.T) {
 		}
 		members := env.members(t)
 		alice := personOf("user:a")
-		membership, err := members.Select(ctx, alice, "t1")
+		membership, err := members.Select(ctx, alice, "", "t1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestMembership(t *testing.T) {
 		}
 		// The tenant of another person, one that does not exist, a retired one, and near misses of the own one.
 		for _, id := range []string{"t2", "absent", "retired", "", "T1", "t1 ", "t1,t2", "%", "t1' OR '1'='1"} {
-			if membership, err := members.Select(ctx, alice, id); !errors.Is(err, ErrNotMember) || !membership.IsZero() {
+			if membership, err := members.Select(ctx, alice, "", id); !errors.Is(err, ErrNotMember) || !membership.IsZero() {
 				t.Errorf("the selection of %q gave %v, %v, want ErrNotMember", id, membership, err)
 			}
 		}
@@ -120,7 +120,7 @@ func TestMembership(t *testing.T) {
 		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		alice := personOf("user:a")
-		membership, err := env.members(t).Select(ctx, alice, "t1")
+		membership, err := env.members(t).Select(ctx, alice, "", "t1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestMembership(t *testing.T) {
 		if own, err := members.Of(ctx, personOf("user:a")); err != nil || ids(own) != "t2" {
 			t.Fatalf("after the retirement the person has %q, %v, want t2", ids(own), err)
 		}
-		if _, err := members.Select(ctx, personOf("user:a"), "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := members.Select(ctx, personOf("user:a"), "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Fatalf("the selection of the retired tenant gave %v, want ErrNotMember", err)
 		}
 		end := func(ctx context.Context, q Querier, tenant Tenant) error { return EndMembers(ctx, q, "public", tenant) }
@@ -223,23 +223,23 @@ func TestMembership(t *testing.T) {
 		reads := map[string]int{}
 		members.read = func(person string) { reads[person]++ }
 		alice, mallory := personOf("user:a"), personOf("user:m")
-		if _, err := members.Select(ctx, alice, "t1"); err != nil {
+		if _, err := members.Select(ctx, alice, "", "t1"); err != nil {
 			t.Fatal(err)
 		}
 		for i := range 1000 {
-			if _, err := members.Select(ctx, mallory, fmt.Sprintf("forged-%d", i)); !errors.Is(err, ErrNotMember) {
+			if _, err := members.Select(ctx, mallory, "", fmt.Sprintf("forged-%d", i)); !errors.Is(err, ErrNotMember) {
 				t.Fatalf("a forged ID gave %v", err)
 			}
 		}
 		if reads["user:m"] != 1+MaxMemberReads {
 			t.Errorf("the flood read the list %d times, want the first read and %d more", reads["user:m"], MaxMemberReads)
 		}
-		if _, err := members.Select(ctx, alice, "t1"); err != nil || reads["user:a"] != 1 {
+		if _, err := members.Select(ctx, alice, "", "t1"); err != nil || reads["user:a"] != 1 {
 			t.Errorf("the flood changed the answer of another person: %v, %d reads", err, reads["user:a"])
 		}
 		// The cached answer ends with its age.
 		now = now.Add(MaxMembersAge)
-		if _, err := members.Select(ctx, alice, "t1"); err != nil || reads["user:a"] != 2 {
+		if _, err := members.Select(ctx, alice, "", "t1"); err != nil || reads["user:a"] != 2 {
 			t.Errorf("after its age the answer was not read again: %v, %d reads", err, reads["user:a"])
 		}
 	})
@@ -250,12 +250,12 @@ func TestMembership(t *testing.T) {
 		now := time.Unix(1_800_000_000, 0)
 		replica.now = func() time.Time { return now }
 		bob := personOf("user:b")
-		if _, err := replica.Select(ctx, bob, "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := replica.Select(ctx, bob, "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Fatalf("a stranger got %v", err)
 		}
 		env.admins(t, "t1", "user:a", "user:b")
 		for _, members := range []*Members{replica, serving} {
-			if _, err := members.Select(ctx, bob, "t1"); err != nil {
+			if _, err := members.Select(ctx, bob, "", "t1"); err != nil {
 				t.Fatalf("the new member got %v", err)
 			}
 		}
@@ -264,22 +264,22 @@ func TestMembership(t *testing.T) {
 			t.Fatalf("the change took out %v, want b", removed)
 		}
 		serving.Forget(removed...)
-		if _, err := serving.Select(ctx, bob, "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := serving.Select(ctx, bob, "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Errorf("after Forget the removed person got %v", err)
 		}
 		now = now.Add(MaxMembersAge)
-		if _, err := replica.Select(ctx, bob, "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := replica.Select(ctx, bob, "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Errorf("after the age the removed person got %v on the other replica", err)
 		}
 		env.admins(t, "t1", "user:a", "user:b")
-		if _, err := serving.Select(ctx, bob, "t1"); err != nil {
+		if _, err := serving.Select(ctx, bob, "", "t1"); err != nil {
 			t.Fatal(err)
 		}
 		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		serving.ForgetTenant("t1")
-		if _, err := serving.Select(ctx, bob, "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := serving.Select(ctx, bob, "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Errorf("after ForgetTenant a member of the retired tenant got %v", err)
 		}
 	})
@@ -294,10 +294,10 @@ func TestMembership(t *testing.T) {
 				members.Forget(env.admins(t, "t1", "user:a")...)
 			})
 		}
-		if _, err := members.Select(ctx, bob, "t1"); err != nil {
+		if _, err := members.Select(ctx, bob, "", "t1"); err != nil {
 			t.Fatalf("the request that came before the change got %v", err)
 		}
-		if _, err := members.Select(ctx, bob, "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := members.Select(ctx, bob, "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Errorf("a request after the change got %v from the read before it", err)
 		}
 	})
@@ -310,7 +310,7 @@ func TestMembership(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 50 {
 			wg.Go(func() {
-				if _, err := members.Select(ctx, personOf("user:a"), "t1"); err != nil {
+				if _, err := members.Select(ctx, personOf("user:a"), "", "t1"); err != nil {
 					t.Error(err)
 				}
 			})
@@ -323,7 +323,7 @@ func TestMembership(t *testing.T) {
 		for i := range MaxCachedPeople {
 			members.people[fmt.Sprint(i)] = &personEntry{}
 		}
-		if _, err := members.Select(ctx, personOf("user:z"), "t1"); !errors.Is(err, ErrNotMember) {
+		if _, err := members.Select(ctx, personOf("user:z"), "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Fatal(err)
 		}
 		if n := len(members.people); n != 1 || members.held != 0 {
@@ -335,14 +335,14 @@ func TestMembership(t *testing.T) {
 		env.admins(t, "t1", "user:a")
 		members := env.members(t)
 		adminExec(t, env.ownerDB, "ALTER FUNCTION stego_tenants_of(text) RENAME TO moved")
-		if membership, err := members.Select(ctx, personOf("user:a"), "t1"); err == nil || errors.Is(err, ErrNotMember) || !membership.IsZero() {
+		if membership, err := members.Select(ctx, personOf("user:a"), "", "t1"); err == nil || errors.Is(err, ErrNotMember) || !membership.IsZero() {
 			t.Fatalf("a failed read gave %v, %v, want its error", membership, err)
 		}
 		if ready, err := MembersReady(ctx, env.runtimeDB, "public"); err != nil || ready {
 			t.Errorf("a database with no function of the list is ready: %v, %v", ready, err)
 		}
 		adminExec(t, env.ownerDB, "ALTER FUNCTION moved(text) RENAME TO stego_tenants_of")
-		if _, err := members.Select(ctx, personOf("user:a"), "t1"); err != nil {
+		if _, err := members.Select(ctx, personOf("user:a"), "", "t1"); err != nil {
 			t.Errorf("after the failed read the member got %v", err)
 		}
 		if ready, err := MembersReady(ctx, env.runtimeDB, "public"); err != nil || !ready {
@@ -350,7 +350,7 @@ func TestMembership(t *testing.T) {
 		}
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
-		if _, err := env.members(t).Select(canceled, personOf("user:a"), "t1"); !errors.Is(err, context.Canceled) {
+		if _, err := env.members(t).Select(canceled, personOf("user:a"), "", "t1"); !errors.Is(err, context.Canceled) {
 			t.Errorf("a canceled request got %v", err)
 		}
 	})

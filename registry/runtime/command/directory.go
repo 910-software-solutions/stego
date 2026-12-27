@@ -651,6 +651,8 @@ type standing struct {
 	Administrators int      `json:"administrators"`
 	Backups        []string `json:"backups"`
 	Warnings       []string `json:"warnings"`
+	// Claims are the open claims of the admin role by the DNS of the company, for each member to see.
+	Claims []claimItem `json:"claims,omitempty"`
 }
 
 func standingItem(s tenant.Standing) standing {
@@ -672,7 +674,13 @@ func (m *members) getBackups(ctx context.Context, q tenant.Querier, _ *http.Requ
 	if err != nil {
 		return nil, m.failed(err, "the administrators were not read")
 	}
-	return json.Marshal(standingItem(s))
+	item := standingItem(s)
+	if s.Administrators == 0 {
+		if item.Claims, err = m.claimItems(ctx, q, b.Tenant); err != nil {
+			return nil, m.failed(err, "the claims of the admin role were not read")
+		}
+	}
+	return json.Marshal(item)
 }
 
 func (m *members) getDirectory(ctx context.Context, q tenant.Querier, _ *http.Request, b Bound) ([]byte, error) {

@@ -344,6 +344,9 @@ func (tp *tenantProvisioning) gated(router *http.ServeMux, next http.Handler) ht
 			writeTenantProblemWith(w, http.StatusBadRequest, tp.problemType, tenant.ErrRequiredCode, tenantRequiredDetail)
 		case errors.Is(err, errNotProvisioned):
 			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrNotProvisionedCode)
+		case errors.Is(err, tenant.ErrCompanySignIn):
+			// Only a member gets this answer, so it tells nobody else that the tenant is there.
+			refuseTenant(w, r, http.StatusForbidden, tp.problemType, tenant.ErrCompanySignInCode)
 		case tenant.Unavailable(err):
 			// A tenant list that the database cannot serve now is 503 with Retry-After, never a bare 500
 			// (walkthrough 10, B7; ST-SUP-RP10-LC43), with the warn line of its SQLSTATE class (walkthrough 29,
@@ -433,6 +436,8 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 		return nil, command.Outcome{Status: http.StatusBadRequest, Code: tenant.ErrRequiredCode, Field: tenant.MetadataKey, Reason: "required"}.RPCStatus()
 	case errors.Is(err, errNotProvisioned):
 		return nil, notProvisionedRPC()
+	case errors.Is(err, tenant.ErrCompanySignIn):
+		return nil, status.Error(codes.PermissionDenied, tenant.ErrCompanySignInCode)
 	case tenant.Unavailable(err):
 		command.LogUnavailable(ctx, gateUnavailableLog, TenantGateAction, "grpc", err)
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/scim"
 )
@@ -19,6 +20,7 @@ const scimPath = "/stego/scim/v2"
 type directoryFixture struct {
 	*rolesFixture
 	zone   *zone
+	domain *DomainJoin
 	secret string
 	client string
 }
@@ -28,8 +30,10 @@ type directoryFixture struct {
 func unconnected(t *testing.T) *directoryFixture {
 	t.Helper()
 	z := &zone{}
+	var domains *DomainJoin
 	f := newRolesFixture(t, func(s *MembersSpec) {
-		s.Domains = &DomainJoin{Roles: []string{"editor"}, Resolver: z}
+		domains = &DomainJoin{Roles: []string{"editor"}, Resolver: z}
+		s.Domains = domains
 		s.Directory = &DirectoryJoin{Roles: []string{"editor", "manager"}, Path: scimPath, PublicURL: "https://todo.example"}
 		s.MaxMembers = 20
 	})
@@ -42,7 +46,7 @@ func unconnected(t *testing.T) *directoryFixture {
 			delete(claims, "tid")
 		}
 	}
-	return &directoryFixture{rolesFixture: f, zone: z}
+	return &directoryFixture{rolesFixture: f, zone: z, domain: domains}
 }
 
 func connected(t *testing.T) *directoryFixture {
@@ -418,4 +422,21 @@ func TestSCIM(t *testing.T) {
 		d.exec("UPDATE stego_directory_secrets SET expires_at = now() - interval '1 second' WHERE of_secret IS NOT NULL")
 		d.scim(t, http.StatusUnauthorized, "", "GET /Users", "", "Authorization", "Bearer "+token.Token)
 	})
+}
+
+// wait sets how long a claim of the admin role waits.
+func (d *directoryFixture) wait(wait time.Duration) { d.domain.AdminClaimWait = wait }
+
+// userID gives the ID of the record of sub.
+func (d *directoryFixture) userID(t *testing.T, sub string) string {
+	t.Helper()
+	var list struct {
+		Resources []struct {
+			ID string `json:"id"`
+		}
+	}
+	if err := json.Unmarshal([]byte(d.scim(t, http.StatusOK, "", "GET /Users?filter="+url.QueryEscape(`externalId eq "`+sub+`"`), "")), &list); err != nil || len(list.Resources) != 1 {
+		t.Fatalf("the records of %s are %v, %v", sub, list, err)
+	}
+	return list.Resources[0].ID
 }
