@@ -140,6 +140,21 @@ func (a *Accounts) With(ctx context.Context, identity authn.Identity) (authn.Ide
 	return identity.WithAccount(seal.NewAccount(in.Issuer, in.Subject, account, signIn))
 }
 
+// Cached gives identity with the account of its sign-in when the cache can answer, and false when With would read the
+// database. It reads nothing itself, so it is for a step that must stay cheap, such as a limit in front of With.
+func (a *Accounts) Cached(identity authn.Identity) (authn.Identity, bool) {
+	in := SignIn{Issuer: identity.Issuer(), Subject: identity.UserID()}
+	now := a.now()
+	a.mu.Lock()
+	held, ok := a.entries[in]
+	a.mu.Unlock()
+	if age := now.Sub(held.at); !ok || age < 0 || age >= MaxAge {
+		return identity, false
+	}
+	known, err := identity.WithAccount(seal.NewAccount(in.Issuer, in.Subject, held.account, held.signIn))
+	return known, err == nil
+}
+
 // Forget drops the cached answer of in, so the next request of the sign-in on this replica reads the database, and a read
 // that began before Forget does not store its answer. The act that takes a sign-in from an account calls it after its
 // commit. Another replica may answer from its cache for at most MaxAge.

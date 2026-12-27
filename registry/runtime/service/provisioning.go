@@ -444,7 +444,11 @@ func (svc *Service) CallTenant() func(context.Context) string {
 // RESOURCE_EXHAUSTED: the caller before the tenant check, and the tenant after it (ST-SUP-RP14-LC19). The transport
 // answers any other error as UNAUTHENTICATED.
 func (svc *Service) Authenticate(ctx context.Context, credential string) (context.Context, error) {
-	verified, err := svc.verifier.Authenticate(ctx, credential)
+	var gate func(context.Context, authn.Identity) (context.Context, error)
+	if svc.door != nil {
+		gate = svc.door.callGate
+	}
+	verified, err := svc.verifier.GatedAuthenticate(ctx, credential, gate)
 	switch {
 	case errors.Is(err, authn.ErrKeysAway), errors.Is(err, authn.ErrAccounts) && tenant.Unavailable(err):
 		return nil, status.Error(codes.Unavailable, command.ErrorCodeUnavailable)
@@ -456,10 +460,10 @@ func (svc *Service) Authenticate(ctx context.Context, credential string) (contex
 	p := passage{}
 	if svc.door != nil {
 		var ok bool
-		if p, ok = callPassage(verified); !ok {
+		if p, ok = passageOf(verified); !ok {
 			return nil, errors.New("service: the call has no verified identity")
 		}
-		if refused := svc.door.caller(ctx, p); refused != nil {
+		if refused := svc.door.person(verified, p); refused != nil {
 			return nil, refused.rpcError()
 		}
 	}
