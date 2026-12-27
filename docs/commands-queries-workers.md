@@ -679,6 +679,7 @@ their own (walkthrough 29, GRPC-UNAUTH):
 | A declared refusal of status 403 | 403 | `PermissionDenied` | the code of the refusal |
 | A declared refusal of status 404 | 404 | `NotFound` | the code of the refusal |
 | A declared refusal of status 409, or a write conflict | 409 | `Aborted` | the code of the refusal, or `conflict` |
+| A delete of a row that other rows refer to | 409 | `FailedPrecondition` | `reference.in_use` |
 | A declared refusal of status 412 | 412 | `FailedPrecondition` | the code of the refusal |
 | A decision that the authorization provider cannot make now, a database that cannot serve now, or a statement that ran past its statement timeout (SQLSTATE 57014) while the caller still waits | 503 | `Unavailable` | `undecided` or `unavailable` |
 | Any other error | 500 | `Internal` | `internal` |
@@ -1835,6 +1836,23 @@ unique in the whole tenant. Make it unique under its parent with
 such as `{ name: name, type: string, unique_composite: [team_id, name] }`. Then
 the conflict tells only of the rows under the parent of the write. A get query of a key that is not a UUID is a missing
 row: 404, or `NotFound` over gRPC, with no statement.
+
+### A delete of a row in use
+
+A row that another row refers to cannot be deleted. The foreign key of the
+table refuses the delete, also when another request adds the other row at the
+same moment. The answer is 409 with the problem code `reference.in_use`, from
+a collection and from a command, or `FailedPrecondition` over gRPC. Nothing
+changes, and the fill does not run again. The same request works when the
+other rows are gone.
+
+The answer does not say which rows refer to the row, because the caller may not
+be allowed to see them. It does tell a caller who may delete the row that
+something refers to it.
+
+The browser client gives the error `apiCode: "reference.in_use"`. The Go SDK
+gives `ReferenceInUse(status, body)`. The CLI prints the last part of the
+problem type, `reference-in-use`, when the service sets `error_type_base`.
 
 ### A declared invariant
 

@@ -665,6 +665,20 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 	fmt.Fprintf(&buf, "\t}\n")
 	fmt.Fprintf(&buf, "}\n\n")
 
+	// InUse: a delete of a row that other rows refer to (ST-SUP-RC20-OC72). The code is the one of the command runtime,
+	// so a client reads one code for a collection and for a command.
+	fmt.Fprintf(&buf, "// InUse returns the 409 ServiceError of a delete of a row that other rows refer to. It names only the entity of\n")
+	fmt.Fprintf(&buf, "// the row, since the caller may not see the other rows.\n")
+	fmt.Fprintf(&buf, "func InUse(entityKind string) *ServiceError {\n")
+	fmt.Fprintf(&buf, "\treturn &ServiceError{\n")
+	emitErrorTypeField(&buf, errorTypeBase, "reference-in-use")
+	fmt.Fprintf(&buf, "\t\tTitle:  \"Conflict\",\n")
+	fmt.Fprintf(&buf, "\t\tStatus: http.StatusConflict,\n")
+	fmt.Fprintf(&buf, "\t\tDetail: \"the \" + entityKind + \" was not deleted: something still refers to it\",\n")
+	fmt.Fprintf(&buf, "\t\tCode:   %q,\n", inUseCode)
+	fmt.Fprintf(&buf, "\t}\n")
+	fmt.Fprintf(&buf, "}\n\n")
+
 	// Validation
 	fmt.Fprintf(&buf, "// Validation returns a 400 ServiceError with per-field validation details.\n")
 	fmt.Fprintf(&buf, "func Validation(errors []ValidationError) *ServiceError {\n")
@@ -829,6 +843,26 @@ func generateErrors(ns string, serviceName string, errorTypeBase string) (gen.Fi
 		Path:    path.Join(ns, "errors.go"),
 		Content: formatted,
 	}, nil
+}
+
+// inUseCode is the problem code of a delete of a row that other rows refer to, which the command runtime gives
+// (command.ErrorCodeInUse).
+const inUseCode = "reference.in_use"
+
+// inUseDescription is the part of the description of a 409 that tells of inUseCode.
+const inUseDescription = "With the problem code " + inUseCode + ": something still refers to the row, so nothing was deleted; remove what refers to it first"
+
+// referredEntities gives the entities that a reference of an entity names, whose rows a delete may find in use.
+func referredEntities(entities []types.Entity) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range entities {
+		for _, f := range e.Fields {
+			if f.Type == types.FieldTypeRef {
+				out[f.To] = true
+			}
+		}
+	}
+	return out
 }
 
 // emitErrorTypeField writes the Type field for a ServiceError constructor.
@@ -1262,6 +1296,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	for _, e := range entities {
 		entityMap[e.Name] = e
 	}
+	referred := referredEntities(entities)
 
 	spec := openAPISpec{
 		OpenAPI: "3.0.3",
@@ -1620,6 +1655,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 					Responses: map[string]openAPIResponse{
 						"204": {Description: "Deleted"},
 					},
+				}
+				if referred[eb.Entity] {
+					itemOps["delete"].Responses["409"] = openAPIResponse{Description: "Conflict. " + inUseDescription +
+						". With another code, the row changed during the request"}
 				}
 			case types.OpUpsert:
 				responseSchema := openAPISchema{Ref: ref}

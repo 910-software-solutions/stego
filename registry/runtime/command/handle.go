@@ -45,6 +45,11 @@ var (
 	// hold (ST-SUP-RP10-LC05, ST-SUP-Q118). Once a handle meets one, every later method returns it, Run commits
 	// nothing and runs the fill no more, and OutcomeOf answers it with 400 and the code invalid, naming the field.
 	ErrInvalid = errors.New("command: invalid value")
+	// ErrInUse is the error of a delete of a row that other rows refer to, which a foreign key of the database refuses
+	// (ST-SUP-RP10-LC69). Once a handle meets it, every later method returns it, Run commits nothing and runs the fill
+	// no more, and OutcomeOf answers it with 409 and the code ErrorCodeInUse. It names no row and no entity that
+	// refers to the row, since the caller may not see them.
+	ErrInUse = errors.New("command: other rows refer to the row")
 	// ErrNoParent is the error of a worker's create of a row whose value sets a reference to an entity with a
 	// resource type while the call gives no loaded parent to decide on (ST-SUP-RP10-LC17): the run log names its
 	// cause create_without_parent and the entity. A create that sets no such reference is decided on the tenant
@@ -2994,6 +2999,12 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		return s.fail(ctx, step, err)
 	}
 	result, err := s.exec(ctx, e.spec.Delete, s.tenant.ID(), from2.meta.ID, from2.meta.Version)
+	if state := sqlState(err); state == "23503" || state == "23001" {
+		// A foreign key of another row, or of a row of the same table, holds the row (foreign_key_violation, or
+		// restrict_violation for a key with ON DELETE RESTRICT): also one that another transaction wrote while the
+		// delete waited for its lock (ST-SUP-RP10-LC69).
+		return s.breakWith(fmt.Errorf("%w: %s", ErrInUse, e.spec.Name))
+	}
 	if err != nil {
 		return s.fail(ctx, step, err)
 	}

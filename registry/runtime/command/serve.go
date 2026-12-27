@@ -174,6 +174,9 @@ const ErrorCodeInvalid = "invalid"
 // ErrorCodeUnavailable is the fixed code of a command that ErrUnavailable ended: the database could not serve now.
 const ErrorCodeUnavailable = "unavailable"
 
+// ErrorCodeInUse is the fixed code of a command that deletes a row that other rows refer to (ErrInUse).
+const ErrorCodeInUse = "reference.in_use"
+
 // ErrorCodeNotFound is the fixed code of a command whose fill returned ErrNotFound, the error of its handle for a row
 // that is not there or that the caller may not read (ST-SUP-RP10-LC51).
 const ErrorCodeNotFound = "not_found"
@@ -233,7 +236,8 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// field it names (ST-SUP-Q118); a conflict after the last attempt is 409 conflict; ErrInUse, a delete of a row that
+// other rows refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -274,6 +278,9 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		}
 		return o
 	}
+	if code == ErrorCodeInUse {
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
+	}
 	if code == ErrorCodeInternal && (errors.Is(err, ErrUndecided) || authz.Transient(err)) {
 		// A decision that the provider could not make now, such as for some seconds after a schema write, is 503
 		// with Retry-After, never a bare 500 (walkthrough 3, G4; ST-SUP-Q140).
@@ -301,9 +308,14 @@ func unavailableNow(err error) bool {
 
 // RPCStatus is the gRPC status of the outcome: the code of its HTTP status, and its fixed code as the message. An
 // invalid value also names its declared field and fixed reason in a google.rpc.BadRequest detail, as the field of
-// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request.
+// the HTTP problem does (walkthrough 10, B4); the detail holds no value of the request. A row that is in use is
+// FailedPrecondition and not Aborted, since the same call gives the same answer until the other rows are gone
+// (ST-SUP-RP10-LC69).
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
+	if o.Code == ErrorCodeInUse {
+		st.Code = int32(codes.FailedPrecondition)
+	}
 	if o.Field != "" {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
 	}

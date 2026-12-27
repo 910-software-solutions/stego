@@ -949,10 +949,11 @@ Other errors of the handle:
 |---|---|
 | `command.ErrConflict` | The row changed since the fill read it, or a lock or a unique key failed. The runtime runs the fill again when the command sets `retry_on_conflict`, else the answer is 409. |
 | `command.ErrInvalid` | A value breaks a declared constraint. The answer is 400 `invalid` with the field. |
+| `command.ErrInUse` | A delete of a row that other rows refer to. The answer is 409 `reference.in_use`, and the fill does not run again. |
 | `command.ErrClosed` | The fill uses the handle after it returned, or with no handle. |
 | `command.ErrInternal` | A fault of the fill or of the generated code, such as a loaded value of another transaction. |
 
-After `ErrConflict`, `ErrInvalid` or `ErrInternal`, each later method of the
+After `ErrConflict`, `ErrInvalid`, `ErrInUse` or `ErrInternal`, each later method of the
 handle gives the same error, and the runtime commits nothing.
 
 In one case the runtime runs a fill again also when the command sets no
