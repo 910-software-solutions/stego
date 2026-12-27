@@ -180,6 +180,18 @@ func TestRecentSignIn(t *testing.T) {
 		if got := lines(); len(got) != 1 || !strings.Contains(got[0], `"stego.held_back":2`) {
 			t.Errorf("after the window the refusal wrote %q, want one line that counts 2", got)
 		}
+		// By the issue time the provider lacks nothing, so an old token writes no line.
+		byIssue, err := NewRecentSignIn(time.Minute, SignInByIssueTime, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		absent := expectAccepted(t, v, token(t, ""))
+		byIssue.now = func() time.Time { return start.Add(time.Hour) }
+		w = httptest.NewRecorder()
+		byIssue.Refuse(w, httptest.NewRequest(http.MethodPost, "/orders", nil), absent)
+		if got := lines(); byIssue.Holds(absent) || len(got) != 0 {
+			t.Errorf("the refusal of an old token by the issue time wrote %q, want no line", got)
+		}
 		// A demand that is missing refuses, and a demand that no challenge can state is not made.
 		var none *RecentSignIn
 		if none.Holds(expectAccepted(t, v, token(t, at(0)))) {
