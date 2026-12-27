@@ -57,6 +57,11 @@ const (
 	OpList   Operation = "list"
 	OpUpsert Operation = "upsert"
 	OpPatch  Operation = "patch"
+	// The reads of a collection over an entity that declares a tree (TreeOperations, ST-DECL-INV118).
+	OpChildren Operation = "children"
+	OpPath     Operation = "path"
+	OpSize     Operation = "size"
+	OpShared   Operation = "shared"
 )
 
 // ValidOperations is the set of all valid Operation values.
@@ -68,6 +73,11 @@ var ValidOperations = map[Operation]bool{
 	OpList:   true,
 	OpUpsert: true,
 	OpPatch:  true,
+
+	OpChildren: true,
+	OpPath:     true,
+	OpSize:     true,
+	OpShared:   true,
 }
 
 // Field represents a single field within an entity definition.
@@ -304,6 +314,9 @@ type Entity struct {
 	// Events are the fields that each change event of the entity carries, or nil for an event with no field value
 	// (ST-DECL-EN02, ST-DECL-INV105, decision ST-SUP-Q184 (c)).
 	Events *EntityEvents `yaml:"events,omitempty" json:"Events,omitempty"`
+	// Tree makes the rows of the entity a tree by an optional reference of the entity to itself, or nil for an
+	// entity that is no tree (ST-DECL-EN02, ST-DECL-INV118).
+	Tree *Tree `yaml:"tree,omitempty" json:"Tree,omitempty"`
 }
 
 // Convention captures the archetype's conventions.
@@ -416,6 +429,11 @@ type Collection struct {
 	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
 	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
 	Patchable   []string          `yaml:"patchable,omitempty"`
+	// Can are the permissions that each item of children and shared answers for the caller, and Shared the relations
+	// whose direct grants to the caller the operation shared reads (ST-DECL-INV118). Their JSON leaves them out when
+	// they are empty, so a digest of a collection with neither stays as it was.
+	Can    []string `yaml:"can,omitempty" json:"Can,omitempty"`
+	Shared []string `yaml:"shared,omitempty" json:"Shared,omitempty"`
 }
 
 // ScopeField returns the scope field name (key) from the Scope map. For

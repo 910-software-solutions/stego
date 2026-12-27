@@ -370,6 +370,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, checkOutboxDestination(schema)...)
 	faults = append(faults, droppedSchemaNames(service, schema)...)
 	faults = append(faults, relateSchema(service, schema)...)
+	faults = append(faults, validateTreeSchema(service, schema)...)
 	return faults
 }
 
@@ -1206,6 +1207,11 @@ func (g *reachGraph) run() map[string]bool {
 	return reach
 }
 
+// scopedOperations are the operations of a scoped collection that decide a permission on the row and only check that
+// its ancestors exist. The operation shared is not among them: it lists the rows that the caller holds itself, whatever
+// the caller may read above them (ST-DECL-INV118).
+var scopedOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpChildren, types.OpPath, types.OpSize}
+
 // ScopedAccessWarnings gives one warning for each permission that a read, an update, a patch or a delete of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the
 // relation of the scope reference: an arrow such as organization->view, or an intersection with one. The handler of
@@ -1238,8 +1244,8 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 		if e.ResourceType == "" || p.ResourceType == "" || relation == "" || read == "" || read == types.PermissionPublic {
 			continue
 		}
-		for _, op := range []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete} {
-			permission := e.Permissions[op]
+		for _, op := range scopedOperations {
+			permission := e.Permissions[op.DecidedBy()]
 			// A permission is checked once for each scope: another scoped collection of the entity may reach it
 			// through another relation, from another parent.
 			key := strings.Join([]string{e.Name, permission, relation, p.ResourceType, read}, "#")
@@ -1256,7 +1262,7 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			if isPermission {
 				expression = rewriteText(rewrite)
 			}
-			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op), Found: e.ResourceType + "#" + permission,
+			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op.DecidedBy()), Found: e.ResourceType + "#" + permission,
 				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s; an earlier STEGO also decided the read of the %s. Write it as an intersection, which keeps the access of an earlier STEGO: permission %s = (%s) & %s->%s",
 					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, p.Name, permission, expression, relation, read)})
 		}
@@ -1275,8 +1281,8 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 	first map[string]types.Collection, seen map[string]bool) []ValidationError {
 	decides := false
 	if ei, ok := index[c.Entity]; ok && service.Entities[ei].ResourceType != "" {
-		for _, op := range []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete} {
-			permission := service.Entities[ei].Permissions[op]
+		for _, op := range scopedOperations {
+			permission := service.Entities[ei].Permissions[op.DecidedBy()]
 			decides = decides || (slices.Contains(c.Operations, op) && permission != "" && permission != types.PermissionPublic)
 		}
 	}
