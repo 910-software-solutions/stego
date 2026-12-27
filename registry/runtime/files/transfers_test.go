@@ -128,6 +128,34 @@ func TestTransfers(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC65-T19 The large files have places of their own, two for one principal, and the memory limit must hold both kinds", func(t *testing.T) {
+		p, err := newTransfers(0, 0, math.MaxInt64, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.TakeLarge("t1", "a") != nil {
+			t.Error("a service with no large files gave a place for one")
+		}
+		if err := p.AddLarge(0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if p.TakeLarge("t1", "a") == nil || p.TakeLarge("t1", "a") == nil || p.TakeLarge("t1", "a") != nil || p.TakeLarge("t2", "b") == nil {
+			t.Error("one principal does not get two places, or takes the one of another tenant")
+		}
+		if p.Take("t1", "a", 0) == nil {
+			t.Error("the large files took a place of the others")
+		}
+		for _, c := range []struct {
+			all, each int
+			memory    int64
+			ok        bool
+		}{{0, 0, 384 << 20, true}, {5, 0, 384 << 20, false}, {257, 1, math.MaxInt64, false}, {2, 3, math.MaxInt64, false}, {-1, 0, math.MaxInt64, false}} {
+			if err := p.addLarge(c.all, c.each, c.memory); (err == nil) != c.ok {
+				t.Errorf("%d large places, %d for each, in %d bytes gave %v", c.all, c.each, c.memory, err)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T06 A start with a number of transfers that is out of range, or that the memory limit cannot hold, is refused", func(t *testing.T) {
 		const pod = 384 << 20
 		for _, c := range []struct {

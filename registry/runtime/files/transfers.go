@@ -1,6 +1,7 @@
 package files
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,12 @@ const (
 	// files may hold.
 	TransferMemory = 8 << 20
 	PlaceBytes     = 4 << 20
+	// DefaultLargeTransfers is the most transfers of files of more than LargeBytes of a pod at one time, and
+	// DefaultLargeTransfersEach those of one principal. Each one can take LargeTransferMemory: one object of the file, its
+	// sealed piece, and the same buffers.
+	DefaultLargeTransfers     = 4
+	DefaultLargeTransfersEach = 2
+	LargeTransferMemory       = 2 * TransferMemory
 	// transferBase, transferStep and answerTime make the deadline of a transfer: 30 seconds and 1 second for each 64
 	// KiB, and a little more to write the answer.
 	transferBase = 30 * time.Second
@@ -44,13 +51,15 @@ const (
 type Transfers struct {
 	// one tells that the service has one tenant.
 	one bool
-	// each is the most places of a principal, and per those of a tenant. tenants is nil for one tenant.
-	each, per int
-	tenants   *limit.Share
+	// all are the places. each is the most places of a principal, and per those of a tenant. tenants is nil for one tenant.
+	all, each, per int
+	tenants        *limit.Share
 	// outside are the places for the reads of a store outside the database.
 	outside *Transfers
-	mu      sync.Mutex
-	by      map[string]*sharers
+	// large are the places for the files of more than LargeBytes, in a service that takes them.
+	large *Transfers
+	mu    sync.Mutex
+	by    map[string]*sharers
 }
 
 // sharers are the places of one tenant with a transfer.
@@ -87,7 +96,7 @@ func newTransfers(all, each int, memory int64, oneTenant bool) (*Transfers, erro
 
 // shared gives all places, which the tenants and the principals share.
 func shared(all, each int, oneTenant bool) *Transfers {
-	t := &Transfers{one: oneTenant, per: all, by: map[string]*sharers{}}
+	t := &Transfers{one: oneTenant, all: all, per: all, by: map[string]*sharers{}}
 	if !oneTenant {
 		t.per = max(all-(all+3)/4, 1)
 		// A pod with one place has a share too, so that it never serves two.
@@ -152,6 +161,37 @@ func (t *Transfers) TakeOutside(tenant, principal string) (release func()) {
 	return t.outside.Take(tenant, principal, PlaceBytes)
 }
 
+// AddLarge adds all places for the transfers of files of more than LargeBytes, at most each of them for one principal
+// (ST-SUP-RC20-OC65). They are places of their own, so a long transfer keeps no place from the other files. Zero is the
+// default number. It refuses numbers that do not fit as NewTransfers does, for the memory of both kinds of transfers.
+func (t *Transfers) AddLarge(all, each int) error { return t.addLarge(all, each, memoryLimit()) }
+
+func (t *Transfers) addLarge(all, each int, memory int64) error {
+	if all == 0 {
+		all = DefaultLargeTransfers
+	}
+	if each == 0 {
+		each = min(all, DefaultLargeTransfersEach)
+	}
+	if all < 1 || all > MaxTransfers || each < 1 || each > all {
+		return fmt.Errorf("files: a pod takes 1 to %d large transfers at one time, and one principal at most as many as the pod", MaxTransfers)
+	}
+	if need := int64(all)*LargeTransferMemory + int64(t.all)*TransferMemory; need > memory/2 {
+		return fmt.Errorf("files: %d large transfers and %d others at one time can take %d MiB, and half of the memory limit of the process is %d MiB", all, t.all, need>>20, memory/2>>20)
+	}
+	t.large = shared(all, each, t.one)
+	return nil
+}
+
+// TakeLarge is Take for a file of more than LargeBytes, whose transfer takes one place of its own kind and no other one. It
+// gives nil too in a service with no such places.
+func (t *Transfers) TakeLarge(tenant, principal string) (release func()) {
+	if t.large == nil {
+		return nil
+	}
+	return t.large.Take(tenant, principal, PlaceBytes)
+}
+
 // TransferTime is the most time of a transfer of bytes.
 func TransferTime(bytes int64) time.Duration {
 	return transferBase + time.Duration((bytes+transferStep-1)/transferStep)*time.Second
@@ -180,3 +220,40 @@ func ReadPiece(body io.Reader, buffer []byte, left int64) ([]byte, error) {
 	}
 	return piece, nil
 }
+
+// DecideEvery is the time after which a request that still sends or takes a file decides its permission again. The
+// decision ends before 10 minutes after the one before (ST-SUP-RC20-OC67).
+const DecideEvery = 9 * time.Minute
+
+// Watch decides the permission of a long request again, each time after every, while the request runs. When decide gives an
+// error, the context that Watch gives ends with it (context.Cause), and so does the connection of the request. The caller
+// calls stop at the end, which waits for a decision that runs.
+func Watch(ctx context.Context, w http.ResponseWriter, every time.Duration, decide func(ctx context.Context) error) (watched context.Context, stop func()) {
+	watched, end := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		next := time.NewTicker(every)
+		defer next.Stop()
+		for {
+			select {
+			case <-watched.Done():
+				return
+			case <-next.C:
+			}
+			once, cancel := context.WithTimeout(watched, decideTime)
+			err := decide(once)
+			cancel()
+			if err != nil && watched.Err() == nil {
+				end(err)
+				// A read of the body that waits for the client ends now.
+				_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+				return
+			}
+		}
+	}()
+	return watched, func() { end(nil); <-done }
+}
+
+// decideTime is the most time of a decision of Watch.
+const decideTime = 45 * time.Second

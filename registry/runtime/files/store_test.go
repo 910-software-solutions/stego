@@ -596,7 +596,7 @@ func TestStore(t *testing.T) {
 	t.Run("ST-SUP-RP31-LC02-T05 A file in a store that this release does not know is there, and is not a missing file", func(t *testing.T) {
 		e := newEnv(t)
 		f := e.upload(t, "a", "r", bytesOf(10))
-		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET store = 'bucket-1'`); err != nil {
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET store = 'bucket-1', object = 'x'`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.read(t, "a", f.id); !errors.Is(err, ErrOtherStore) {
@@ -604,7 +604,7 @@ func TestStore(t *testing.T) {
 		}
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
 			gone, err := Delete(ctx, tx, "a", []string{f.id})
-			if len(gone.Outside) != 1 || gone.Outside[0].Store != "bucket-1" {
+			if len(gone.Outside) != 1 || gone.Outside[0] != (Object{Store: "bucket-1", Name: "x"}) {
 				t.Errorf("the delete names %+v, want the object in the other store", gone)
 			}
 			return err
@@ -717,7 +717,7 @@ func TestStore(t *testing.T) {
 		}
 		for range 2 {
 			for _, u := range uploads {
-				if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Abandon(ctx, tx) }); err != nil {
+				if err := e.in(t, "a", func(ctx context.Context, tx Tx) error { return u.Abandon(ctx, tx, nil) }); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -887,6 +887,19 @@ func TestTypesAndNames(t *testing.T) {
 			if got := Disposition(name); got != want {
 				t.Errorf("%q gave %q, want %q", name, got, want)
 			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T16 A file that no provider checked has a name with the ending of its type and no other one, and each other file keeps its name", func(t *testing.T) {
+		film := File{mediaType: "video/mp4", scan: ScanTooLarge, scans: true}
+		for name, want := range map[string]string{"holiday.mp4": "holiday.mp4", "Holiday.MP4": "Holiday.MP4", "holiday.mp4.exe": "holiday.mp4", "plan.zip": "plan.mp4",
+			"holiday": "holiday.mp4", "12.05.2026": "12.05.2026.mp4", "": "video.mp4", ".exe": "video.mp4", ".mp4": "video.mp4", "a. ": "a.mp4"} {
+			if got := DownloadName(film, name); got != want {
+				t.Errorf("%q gave %q, want %q", name, got, want)
+			}
+		}
+		if got := DownloadName(File{mediaType: "video/mp4", scan: ScanPassed, scans: true}, "plan.zip"); got != "plan.zip" {
+			t.Errorf("the name of a scanned file became %q", got)
 		}
 	})
 }

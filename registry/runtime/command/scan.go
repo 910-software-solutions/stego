@@ -465,7 +465,7 @@ func (c *FileChecks) settle(ctx context.Context, t tenant.Tenant, w files.Waitin
 func (e *Entity[T]) scanned(field string) ([2]string, int64, bool) {
 	for _, f := range e.spec.Files {
 		if f.Name == field && f.Scan {
-			return [2]string{f.EntityID, f.ID}, f.MaxBytes, true
+			return [2]string{f.EntityID, f.ID}, min(f.MaxBytes, files.ScanBytes), true
 		}
 	}
 	return [2]string{}, 0, false

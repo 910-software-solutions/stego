@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
@@ -36,6 +37,9 @@ type FileField[T any] struct {
 	// Scan is true for a field that declares a scan: each new file of it waits for the answer before anyone reads it
 	// (ST-SUP-RP31-LC06).
 	Scan bool
+	// LargeVideo is true for a field with a scan that declares too_large: accept_video_not_scanned. A file of more than
+	// files.ScanBytes is then taken when it is a video in its form, and carries the mark files.ScanTooLarge.
+	LargeVideo bool
 	// Get and Set read and write the field of a value.
 	Get func(value T) files.File
 	Set func(value *T, file files.File)
@@ -66,6 +70,10 @@ const (
 	CodeFileParts    = "file.parts"
 	CodeFileBusy     = "file.busy"
 	CodeFileWaiting  = "file.waiting"
+	// CodeFileNotScannable refuses a file that is larger than the scanner takes and no video that the field permits, and
+	// CodeFileStore answers while the object storage does not take a large file.
+	CodeFileNotScannable = "file.not_scannable"
+	CodeFileStore        = "file.unavailable"
 )
 
 func fileExists(field string) *FileError {
@@ -76,6 +84,14 @@ func fileExists(field string) *FileError {
 func fileTooLarge(field string, most int64) *FileError {
 	return &FileError{Status: http.StatusRequestEntityTooLarge, Code: CodeFileTooLarge, Field: field,
 		Reason: fmt.Sprintf("the file holds more than %d bytes", most)}
+}
+
+func fileNotScannable(field string, videos []string) *FileError {
+	reason := fmt.Sprintf("the scanner takes files of at most %d bytes", int64(files.ScanBytes))
+	if len(videos) > 0 {
+		reason += ", and only a video can be larger: " + strings.Join(videos, " or ")
+	}
+	return &FileError{Status: http.StatusRequestEntityTooLarge, Code: CodeFileNotScannable, Field: field, Reason: reason}
 }
 
 func fileType(field string) *FileError {
@@ -187,8 +203,9 @@ func (s *state) fileFailed(ctx context.Context, step string, err error) error {
 // checkFileFields refuses a file field that lacks a part or gives no limits.
 func checkFileFields[T any](entity string, fields []FileField[T]) error {
 	for i, f := range fields {
-		if f.EntityID == "" || f.ID == "" || f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxOutsideBytes {
-			return fmt.Errorf("command: a file field of %s needs the IDs of its entity and of itself, its name, its reader and writer, its media types and its most bytes, from 1 to %d", entity, files.MaxOutsideBytes)
+		if f.EntityID == "" || f.ID == "" || f.Name == "" || f.Get == nil || f.Set == nil || len(f.MediaTypes) == 0 || f.MaxBytes < 1 || f.MaxBytes > files.MaxLargeBytes ||
+			f.LargeVideo != (f.Scan && f.MaxBytes > files.ScanBytes) {
+			return fmt.Errorf("command: a file field of %s needs the IDs of its entity and of itself, its name, its reader and writer, its media types and its most bytes, from 1 to %d, with LargeVideo for one that takes more than its scanner", entity, int64(files.MaxLargeBytes))
 		}
 		if slices.ContainsFunc(fields[:i], func(o FileField[T]) bool { return o.Name == f.Name || o.ID == f.ID }) {
 			return fmt.Errorf("command: %s has the file field %s two times", entity, f.Name)

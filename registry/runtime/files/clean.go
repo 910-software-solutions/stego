@@ -75,7 +75,7 @@ func Clean(ctx context.Context, db *sql.DB, schema string, c Cleaning, entities 
 			}
 		}
 		steps(func(tx *sql.Tx) (int64, bool, error) {
-			n, err := clean(ctx, tx, t.ID())
+			n, err := clean(ctx, tx, t.ID(), c.Leave)
 			return n, n == CleanBatch, err
 		})
 		for _, e := range entities {
@@ -168,21 +168,33 @@ func inTenant(ctx context.Context, db *sql.DB, t tenant.Tenant, do func(tx *sql.
 }
 
 // clean removes at most CleanBatch old uploads of one tenant in its transaction. It passes over an upload whose record
-// another transaction holds, such as one that gets a piece or ends now.
-func clean(ctx context.Context, tx Tx, tenantID string) (int64, error) {
+// another transaction holds, such as one that gets a piece or ends now, and with no leave over one with objects in a store
+// outside the database.
+func clean(ctx context.Context, tx *sql.Tx, tenantID string, leave Leave) (int64, error) {
 	var n, freed int64
+	var found []byte
 	err := tx.QueryRowContext(ctx, `WITH old AS (
 	SELECT id FROM stego_files.files
 	WHERE tenant_id = $1 AND state = 'staged' AND touched_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(secs => CASE WHEN resumable THEN $4::double precision ELSE $2::double precision END)
+		AND ($5 OR store = 'database')
 	ORDER BY touched_at LIMIT $3 FOR UPDATE SKIP LOCKED
 ), gone AS (
-	DELETE FROM stego_files.files AS f USING old WHERE f.tenant_id = $1 AND f.id = old.id RETURNING f.bytes
+	DELETE FROM stego_files.files AS f USING old WHERE f.tenant_id = $1 AND f.id = old.id RETURNING f.bytes, f.store, f.object, f.next_store, f.next_object, f.parts, f.next_parts
 ), pieces AS (
 	DELETE FROM stego_files.chunks AS c USING old WHERE c.tenant_id = $1 AND c.file_id = old.id
 )
-SELECT pg_catalog.count(*), coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenantID, StagedFor.Seconds(), CleanBatch, ResumableFor.Seconds()).Scan(&n, &freed)
+SELECT pg_catalog.count(*), coalesce(pg_catalog.sum(bytes), 0)::bigint, `+objectsOf("gone")+` FROM gone`, tenantID, StagedFor.Seconds(), CleanBatch, ResumableFor.Seconds(), leave != nil).Scan(&n, &freed, &found)
 	if err != nil {
 		return 0, err
+	}
+	if found != nil {
+		var objects []Object
+		if err := json.Unmarshal(found, &objects); err != nil {
+			return 0, err
+		}
+		if err := leave(ctx, tx, objects); err != nil {
+			return 0, err
+		}
 	}
 	return n, Release(ctx, tx, tenantID, freed)
 }

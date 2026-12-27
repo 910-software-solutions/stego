@@ -122,9 +122,14 @@ func (f File) Audited() map[string]any {
 func (f File) IsNew() bool { return f.content != nil }
 
 // ToCheck gives the new file in the state Checking, for a field whose files a provider checks before anyone reads them.
-// Put stores it in this state, and no reader opens it.
+// Put stores it in this state, and no reader opens it. A large video, which the provider does not take, stays ready with
+// the mark ScanTooLarge (ST-SUP-RP31-LC06).
 func (f File) ToCheck() File {
-	if f.IsNew() {
+	switch {
+	case !f.IsNew():
+	case f.content.formed:
+		f.scan = ScanTooLarge
+	default:
 		f.state = Checking
 	}
 	return f

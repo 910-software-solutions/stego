@@ -46,6 +46,8 @@ type Continued struct {
 	mediaType, sha256 string
 	known             bool
 	state             string
+	// large is set for a file of more than LargeBytes.
+	large *large
 }
 
 // ID gives the ID of the file of the upload, Bytes its size, and Received how many of its bytes are stored.
@@ -65,7 +67,10 @@ func (c *Continued) Room() int64 {
 // takes its space. An upload that the client could still continue for the same version of the same field ends with it: a
 // client whose first answer was lost begins again, and the space is taken once. stated is the media type that the
 // client states.
-func (s *Store) StageContinued(ctx context.Context, tx Tx, tenant string, at Owner, stated string, size, limit int64) (*Continued, error) {
+//
+// leave queues the removal of the objects of an upload of before that was a large one. It is nil in a service with no
+// store outside the database.
+func (s *Store) StageContinued(ctx context.Context, tx Tx, tenant string, at Owner, stated string, size, limit int64, leave LeaveTx) (*Continued, error) {
 	if err := at.check(); err != nil {
 		return nil, err
 	}
@@ -75,11 +80,7 @@ func (s *Store) StageContinued(ctx context.Context, tx Tx, tenant string, at Own
 	if size < 0 || tenant == "" {
 		return nil, errors.New("files: an upload needs its tenant and its size")
 	}
-	var freed int64
-	if err := tx.QueryRowContext(ctx, `WITH gone AS (DELETE FROM stego_files.files
-	WHERE tenant_id = $1 AND entity_id = $2 AND row_id = $3 AND field_id = $4 AND version = $5 AND state = 'staged' AND resumable RETURNING id, bytes),
-pieces AS (DELETE FROM stego_files.chunks WHERE tenant_id = $1 AND file_id IN (SELECT id FROM gone))
-SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenant, at.EntityID, at.Row, at.FieldID, at.Version).Scan(&freed); err != nil {
+	if err := replace(ctx, tx, tenant, at, leave); err != nil {
 		return nil, err
 	}
 	c := &Continued{id: uuid.NewString(), tenant: tenant, at: at, size: size, sum: sha256.New(), mediaType: stated, state: stagedState}
@@ -91,9 +92,6 @@ SELECT coalesce(pg_catalog.sum(bytes), 0)::bigint FROM gone`, tenant, at.EntityI
 	if err := tx.QueryRowContext(ctx, `INSERT INTO stego_files.files (tenant_id, id, entity_id, row_id, field_id, version, state, store, bytes, media_type, file_key, piece_bytes, resumable)
 VALUES ($1, $2::uuid, $3, $4, $5, $6, 'staged', 'database', $7, $8, $9, $10, true) RETURNING touched_at`,
 		tenant, c.id, at.EntityID, at.Row, at.FieldID, at.Version, size, stated, stored, PieceBytes).Scan(&c.turn); err != nil {
-		return nil, err
-	}
-	if err := Release(ctx, tx, tenant, freed); err != nil {
 		return nil, err
 	}
 	return c, Reserve(ctx, tx, tenant, size, limit)
@@ -109,12 +107,15 @@ func (s *Store) Continue(ctx context.Context, tx Tx, tenant string, at Owner, id
 	c := &Continued{id: id, tenant: tenant, at: at, sum: sha256.New()}
 	var stored, sum []byte
 	var hashed sql.NullString
+	var where string
+	var parts sql.NullInt64
+	var numbers []byte
 	var pieceBytes int64
 	// The turn moves the time of the last piece by the smallest step, so a client that only asks does not keep the upload.
 	err := tx.QueryRowContext(ctx, `UPDATE stego_files.files SET touched_at = CASE WHEN state = 'staged' THEN touched_at + interval '1 microsecond' ELSE touched_at END
 WHERE tenant_id = $1 AND id = $2::uuid AND entity_id = $3 AND row_id = $4 AND field_id = $5 AND version = $6 AND resumable
-RETURNING state, bytes, received, touched_at, media_type, sha256, file_key, sum_state, piece_bytes`, tenant, id, at.EntityID, at.Row, at.FieldID, at.Version).
-		Scan(&c.state, &c.size, &c.received, &c.turn, &c.mediaType, &hashed, &stored, &sum, &pieceBytes)
+RETURNING state, bytes, received, touched_at, media_type, sha256, file_key, sum_state, piece_bytes, store, pg_catalog.cardinality(parts), form_state`, tenant, id, at.EntityID, at.Row, at.FieldID, at.Version).
+		Scan(&c.state, &c.size, &c.received, &c.turn, &c.mediaType, &hashed, &stored, &sum, &pieceBytes, &where, &parts, &numbers)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -131,6 +132,20 @@ RETURNING state, bytes, received, touched_at, media_type, sha256, file_key, sum_
 	}
 	if c.key, err = openKey(s.ring, tenant, id, stored); err != nil {
 		return nil, err
+	}
+	if parts.Valid {
+		c.large = &large{home: where, owner: s, parts: int(parts.Int64), numbers: numbers, kept: c.received - min(parts.Int64*GroupBytes, c.size)}
+		switch {
+		case c.large.parts == groups(c.size):
+			c.known, c.large.final = true, sum
+		case c.large.parts > 0:
+			c.known = true
+			err = c.sum.(encoding.BinaryUnmarshaler).UnmarshalBinary(sum)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: the hash of the upload %s does not go on: %w", ErrOpen, id, err)
+		}
+		return c, nil
 	}
 	full := c.full()
 	if full > 0 {
@@ -252,6 +267,13 @@ func (c *Continued) Done(declared []string) (File, error) {
 	if c.Ended() || c.received != c.size {
 		return File{}, ErrIncomplete
 	}
+	if l := c.large; l != nil {
+		if len(l.final) != sha256.Size {
+			return File{}, ErrIncomplete
+		}
+		return File{id: c.id, state: Ready, bytes: c.size, mediaType: c.mediaType, sha256: hex.EncodeToString(l.final),
+			content: &content{tenant: c.tenant, stated: c.mediaType, staged: true, continued: c, formed: l.numbers != nil}}, nil
+	}
 	if err := c.check(declared); err != nil {
 		return File{}, err
 	}
@@ -266,12 +288,15 @@ func (c *Continued) Done(declared []string) (File, error) {
 
 // end puts the last piece in the place of the tail, in the transaction that sets the file on its row.
 func (c *Continued) end(ctx context.Context, tx Tx, last []byte) error {
-	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET sum_state = NULL, media_type = $3 WHERE tenant_id = $1 AND id = $2::uuid AND state = 'staged' AND received = bytes`, c.tenant, c.id, c.mediaType)
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files SET sum_state = NULL, form_state = NULL, media_type = $3 WHERE tenant_id = $1 AND id = $2::uuid AND state = 'staged' AND received = bytes`, c.tenant, c.id, c.mediaType)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return errors.Join(ErrGone, err)
+	}
+	if c.large != nil {
+		return nil
 	}
 	number := int64(pieces(c.size) - 1)
 	if err := c.dropTail(ctx, tx, number); err != nil {
@@ -280,7 +305,8 @@ func (c *Continued) end(ctx context.Context, tx Tx, last []byte) error {
 	return c.put(ctx, tx, number, last)
 }
 
-// Abandon removes the upload that no row took, with its pieces, and gives its space back.
-func (c *Continued) Abandon(ctx context.Context, tx Tx) error {
-	return (&Upload{id: c.id, tenant: c.tenant}).Abandon(ctx, tx)
+// Abandon removes the upload that no row took, with its pieces, and gives its space back. leave queues the removal of the
+// objects of a large one.
+func (c *Continued) Abandon(ctx context.Context, tx Tx, leave LeaveTx) error {
+	return (&Upload{id: c.id, tenant: c.tenant}).Abandon(ctx, tx, leave)
 }

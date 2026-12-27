@@ -15,7 +15,7 @@ func TestContinuedUpload(t *testing.T) {
 		t.Helper()
 		var c *Continued
 		if err := e.in(t, "a", func(ctx context.Context, tx Tx) (err error) {
-			c, err = e.store.StageContinued(ctx, tx, "a", owner(row), "image/png; q=1", int64(size), DefaultTenantBytes)
+			c, err = e.store.StageContinued(ctx, tx, "a", owner(row), "image/png; q=1", int64(size), DefaultTenantBytes, nil)
 			return err
 		}); err != nil {
 			t.Fatal(err)

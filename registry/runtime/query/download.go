@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
@@ -120,7 +121,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	if b.RequestID == "" {
 		b.RequestID = NewRequestID()
 	}
-	at, err := Run(r.Context(), rt, s.Query, b, s.ID(r), func(ctx context.Context, id string, h *Handle[struct{}]) (found, error) {
+	look := func(ctx context.Context, id string, h *Handle[struct{}]) (found, error) {
 		repo, err := Repo(h, s.Entity)
 		if err != nil {
 			return found{}, err
@@ -143,7 +144,8 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 			at.name = s.Name(row.Value())
 		}
 		return at, nil
-	})
+	}
+	at, err := Run(r.Context(), rt, s.Query, b, s.ID(r), look)
 	if err != nil {
 		refuse(err)
 		return
@@ -210,14 +212,45 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
 		rt.writeCodedProblem(w, http.StatusServiceUnavailable, ErrorCodeFileBusy)
 	}
-	release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
+	// A large file takes one place of its own kind, and its time counts for each 8 MiB, so that a client that stands still
+	// keeps no place for hours.
+	large := at.file.Bytes() > largeBytes
+	tenantID, principal := b.Tenant.ID(), b.Principal.Subject().String()
+	var release func()
+	if large {
+		release = rt.transfers.TakeLarge(tenantID, principal)
+	} else {
+		release = rt.transfers.Take(tenantID, principal, files.PieceBytes)
+	}
 	if release == nil {
 		busy()
 		return
 	}
 	defer release()
-	ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, part.end-part.start))
-	defer cancel()
+	ctx := r.Context()
+	if large {
+		files.Extend(w, files.GroupBytes)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, part.end-part.start))
+		defer cancel()
+	}
+	ctx, stop := files.Watch(ctx, w, decideEvery, func(ctx context.Context) error {
+		again, err := BindContext(ctx, s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
+		if err != nil {
+			return err
+		}
+		now, err := Run(ctx, rt, s.Query, again, s.ID(r), look)
+		if err == nil && now.file.ID() != at.file.ID() {
+			err = ErrNotFound
+		}
+		if err != nil && ctx.Err() == nil {
+			// A write that waits for a client that stands still ends too.
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+		}
+		return err
+	})
+	defer stop()
 	in := func(ctx context.Context, read func(ctx context.Context, tx files.Tx) error) error {
 		return rt.readFile(ctx, b.Tenant, func(tx *sql.Tx) error { return read(ctx, tx) })
 	}
@@ -235,14 +268,16 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		defer reader.Close()
 	}
 	if err == nil && r.Method == http.MethodGet && !reader.InDatabase() {
-		// The store outside can take long, or give no answer: such reads have places of their own, so that they leave
-		// places for the uploads and the files in the database.
-		release := rt.transfers.TakeOutside(b.Tenant.ID(), b.Principal.Subject().String())
-		if release == nil {
-			busy()
-			return
+		if !large {
+			// The store outside can take long, or give no answer: such reads have places of their own, so that they leave
+			// places for the uploads and the files in the database.
+			release := rt.transfers.TakeOutside(tenantID, principal)
+			if release == nil {
+				busy()
+				return
+			}
+			defer release()
 		}
-		defer release()
 		first, err = reader.Read(ctx, in, number)
 	}
 	if err != nil {
@@ -283,7 +318,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	}
 	header.Set("Content-Type", at.file.MediaType())
 	header.Set("Content-Length", strconv.FormatInt(part.end-part.start, 10))
-	header.Set("Content-Disposition", files.Disposition(at.name))
+	header.Set("Content-Disposition", files.Disposition(files.DownloadName(at.file, at.name)))
 	header.Set("Content-Security-Policy", "sandbox")
 	status := http.StatusOK
 	if partial {
@@ -296,6 +331,9 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 	}
 	for piece := first; ; {
 		begin := int64(number) * files.PieceBytes
+		if large && begin%files.GroupBytes == 0 {
+			files.Extend(w, files.GroupBytes)
+		}
 		if _, err := w.Write(piece[max(0, part.start-begin):min(int64(len(piece)), part.end-begin)]); err != nil {
 			// The client went away, or took longer than a transfer of this size may take.
 			return
@@ -303,7 +341,10 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		if number++; int64(number)*files.PieceBytes >= part.end {
 			return
 		}
-		if piece, err = reader.Read(ctx, in, number); err != nil {
+		if err = ctx.Err(); err == nil {
+			piece, err = reader.Read(ctx, in, number)
+		}
+		if err != nil {
 			if ctx.Err() == nil {
 				logFile(ctx, s.Query.name, err)
 			}
@@ -311,6 +352,12 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		}
 	}
 }
+
+// largeBytes is files.LargeBytes, and decideEvery files.DecideEvery; a test sets other ones.
+var (
+	largeBytes  int64 = files.LargeBytes
+	decideEvery       = files.DecideEvery
+)
 
 // span is a part of a file, from start to before end.
 type span struct{ start, end int64 }

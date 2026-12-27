@@ -59,6 +59,38 @@ func TestFileSettings(t *testing.T) {
 			t.Errorf("128 transfers with no memory limit give %v", err)
 		}
 	})
+
+	t.Run("ST-SUP-RC20-OC65-T20 A service that takes large files reads the numbers of their places, and a wrong one is refused with its name", func(t *testing.T) {
+		for _, name := range []string{FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting, FileRowGoneSetting, FileLargeTransfersSetting, FileLargeTransfersEachSetting} {
+			t.Setenv(name, "")
+		}
+		read := func() error {
+			s, err := ReadFileSettings(true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Transfers.TakeLarge("", "a") != nil {
+				t.Error("a service that takes no large file has a place for one")
+			}
+			if err := ReadLargeFileSettings(s); err != nil {
+				return err
+			}
+			if s.Transfers.TakeLarge("", "a") == nil {
+				t.Error("a service that takes large files has no place for one")
+			}
+			return nil
+		}
+		if err := read(); err != nil {
+			t.Error(err)
+		}
+		for _, c := range []struct{ name, value string }{{FileLargeTransfersSetting, "0"}, {FileLargeTransfersSetting, "257"}, {FileLargeTransfersEachSetting, "many"}, {FileLargeTransfersEachSetting, "257"}} {
+			t.Setenv(c.name, c.value)
+			if err := read(); StartStage(err) != "service.start.setting.command."+c.name {
+				t.Errorf("%s=%s gives %v", c.name, c.value, err)
+			}
+			t.Setenv(c.name, "")
+		}
+	})
 }
 
 func TestFileTables(t *testing.T) {

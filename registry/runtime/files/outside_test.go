@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
@@ -31,6 +32,8 @@ type memory struct {
 	// change, when set, changes the bytes that the store keeps.
 	change func([]byte) []byte
 	gets   int
+	// cut, when set, is the number of bytes after which each answer breaks.
+	cut int
 }
 
 func newMemory(name string) *memory {
@@ -87,6 +90,9 @@ func (m *memory) Get(_ context.Context, name string, offset, size int64) (io.Rea
 	}
 	if int64(len(data)) != size {
 		return nil, ErrObject
+	}
+	if m.cut > 0 && len(data)-int(offset) > m.cut {
+		return io.NopCloser(io.MultiReader(bytes.NewReader(data[offset:int(offset)+m.cut]), iotest.ErrReader(errors.New("the connection broke")))), nil
 	}
 	return io.NopCloser(bytes.NewReader(data[offset:])), nil
 }
