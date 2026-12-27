@@ -16,7 +16,9 @@ func TestDropFilesBody(t *testing.T) {
 		drop := func(entity string) types.SchemaChange {
 			return types.SchemaChange{ID: "drop-" + entity, Kind: "drop", Entity: entity, Field: "photo", Definition: "file, after name"}
 		}
-		step := func(entity, phase string) types.SchemaStep { return types.SchemaStep{Change: "drop-" + entity, Phase: phase} }
+		step := func(entity, phase string) types.SchemaStep {
+			return types.SchemaStep{Change: "drop-" + entity, Phase: phase}
+		}
 		// A service with a file field on Note and one on Plan drops the first one, turns the object storage off, and then
 		// drops the other one.
 		release := func(plan []types.Field, changes []types.SchemaChange, history ...types.SchemaStep) gen.Context {
