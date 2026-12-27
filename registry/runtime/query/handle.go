@@ -110,6 +110,10 @@ type Spec struct {
 	// Tree declares that the rows of the entity form a tree. Nil is an entity that is no tree: each of its statements
 	// is as it was before trees, and Children, Path, Size and Shared refuse it.
 	Tree *Tree
+	// Marks declares that the rows can go to the trash or the archive, or is nil: then each statement is as it was before
+	// marks. ParentMarks name the marked entities of which this one is a child.
+	Marks       *Marks
+	ParentMarks []ParentMark
 }
 
 // ColumnType is the declared type of a column, by which the read audit converts its value (Spec.Types).

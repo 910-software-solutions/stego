@@ -210,6 +210,8 @@ type Meta struct {
 	ID      string
 	Version int64
 	Token   string
+	// Marks are the marks of the row, for an entity that declares Marks.
+	Marks RowMarks
 }
 
 // EntitySpec is what the generated code declares of one entity that a command or a worker writes: its names, its
@@ -338,6 +340,11 @@ type EntitySpec[T any] struct {
 	Tree *Tree
 	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
+	// Marks declares that the rows can go to the trash or the archive (ST-SUP-RP10-LC71), or is nil. OnlyUnique reports
+	// whether an update from before to after changes no other field than one of a unique rule: a restore takes no other
+	// change. It is set exactly when Marks.Trash is.
+	Marks      *Marks
+	OnlyUnique func(before, after T) bool
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject

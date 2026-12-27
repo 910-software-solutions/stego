@@ -66,6 +66,14 @@ const (
 	OpPath     Operation = "path"
 	OpSize     Operation = "size"
 	OpShared   Operation = "shared"
+	// The operations of a collection over an entity whose rows can go to the trash or the archive (MarkOperations,
+	// ST-DECL-INV128).
+	OpTrash       Operation = "trash"
+	OpRestore     Operation = "restore"
+	OpListTrash   Operation = "list_trash"
+	OpArchive     Operation = "archive"
+	OpUnarchive   Operation = "unarchive"
+	OpListArchive Operation = "list_archive"
 	// OpUpload is the operation of the upload routes of the file fields of an entity. It has a permission as each other
 	// operation, and no collection lists it: a file field has its upload route by itself (ST-DECL-EN02).
 	OpUpload Operation = "upload"
@@ -85,6 +93,13 @@ var ValidOperations = map[Operation]bool{
 	OpPath:     true,
 	OpSize:     true,
 	OpShared:   true,
+
+	OpTrash:       true,
+	OpRestore:     true,
+	OpListTrash:   true,
+	OpArchive:     true,
+	OpUnarchive:   true,
+	OpListArchive: true,
 }
 
 // Field represents a single field within an entity definition.
@@ -353,6 +368,10 @@ type Entity struct {
 	// Tree makes the rows of the entity a tree by an optional reference of the entity to itself, or nil for an
 	// entity that is no tree (ST-DECL-EN02, ST-DECL-INV118).
 	Tree *Tree `yaml:"tree,omitempty" json:"Tree,omitempty"`
+	// Trash lets a row go to the trash and come back, or is nil, and Archive lets a row be archived: out of the lists
+	// and read-only until it is unarchived (ST-DECL-EN02, ST-DECL-INV128). An entity may have both.
+	Trash   *Trash `yaml:"trash,omitempty" json:"Trash,omitempty"`
+	Archive bool   `yaml:"archive,omitempty" json:"Archive,omitempty"`
 }
 
 // Convention captures the archetype's conventions.

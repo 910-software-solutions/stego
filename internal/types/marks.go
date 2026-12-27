@@ -1,0 +1,113 @@
+package types
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Trash lets the rows of an entity go to the trash and come back (ST-DECL-EN02, ST-DECL-INV128): a row in the trash
+// is not there for anybody, and its unique values are free.
+type Trash struct {
+	// KeepFor is the time after which a row in the trash is deleted for good, in whole days, such as 30d, or empty for
+	// a row that stays until a person or a command deletes it.
+	KeepFor string `yaml:"keep_for,omitempty" json:"KeepFor,omitempty"`
+}
+
+// The limits of Trash.KeepFor in days (ST-DECL-INV128).
+const (
+	MinKeepDays = 1
+	MaxKeepDays = 365
+)
+
+// Keep gives the time of KeepFor, zero when it is omitted, and false for a text that is not a whole number of days in
+// the limits.
+func (t *Trash) Keep() (time.Duration, bool) {
+	if t == nil || t.KeepFor == "" {
+		return 0, true
+	}
+	text, days := strings.CutSuffix(t.KeepFor, "d")
+	n, err := strconv.Atoi(text)
+	if !days || err != nil || strconv.Itoa(n) != text || n < MinKeepDays || n > MaxKeepDays {
+		return 0, false
+	}
+	return time.Duration(n) * 24 * time.Hour, true
+}
+
+// The columns that STEGO adds to the table of an entity whose rows can be marked: the time of each mark, or NULL for a
+// row without it, and the subject ID of who set it. TrashedUnderColumn is only in a table with TrashReachesBelow: the
+// ID of the row in the trash above the row.
+const (
+	TrashedAtColumn    = "trashed_at"
+	TrashedByColumn    = "trashed_by"
+	TrashedUnderColumn = "trashed_under"
+	ArchivedAtColumn   = "archived_at"
+	ArchivedByColumn   = "archived_by"
+)
+
+// MarkOperations are the operations of a collection that only an entity with trash or archive has (ST-DECL-INV128).
+var MarkOperations = []Operation{OpTrash, OpRestore, OpListTrash, OpArchive, OpUnarchive, OpListArchive}
+
+// OfTrash and OfArchive tell whether the operation is one of the trash or one of the archive.
+func (o Operation) OfTrash() bool { return o == OpTrash || o == OpRestore || o == OpListTrash }
+
+// OfArchive is as OfTrash, for the archive.
+func (o Operation) OfArchive() bool { return o == OpArchive || o == OpUnarchive || o == OpListArchive }
+
+// OfMarks tells whether the operation is one of MarkOperations.
+func (o Operation) OfMarks() bool { return o.OfTrash() || o.OfArchive() }
+
+// ChangesMark tells whether the operation sets or clears a mark: each one is a POST on a row, which names the version
+// of the row.
+func (o Operation) ChangesMark() bool { return o.OfMarks() && o != OpListTrash && o != OpListArchive }
+
+// Marked tells whether the rows of the entity can go to the trash or the archive.
+func (e Entity) Marked() bool { return e.Trash != nil || e.Archive }
+
+// MarkColumns gives the columns that the marks of the entity add to its table, in their order, without
+// TrashedUnderColumn.
+func (e Entity) MarkColumns() []string {
+	var out []string
+	if e.Trash != nil {
+		out = append(out, TrashedAtColumn, TrashedByColumn)
+	}
+	if e.Archive {
+		out = append(out, ArchivedAtColumn, ArchivedByColumn)
+	}
+	return out
+}
+
+// TrashReachesBelow tells whether the trash of a row of a tree also writes its ID in each row below it (ST-SUP-RP10-LC74):
+// the entity has a unique rule or a sum rule that is wider than one parent, so a value of a row below a row in the
+// trash could be taken by a row that is not below it. The reason names the rule. A rule that holds the parent of the
+// tree needs no such write, because no row goes below a row in the trash.
+func (e Entity) TrashReachesBelow(invariants []DeclaredInvariant) (string, bool) {
+	if e.Trash == nil || e.Tree == nil {
+		return "", false
+	}
+	for _, f := range e.Fields {
+		if f.Unique && f.Name != e.Tree.Parent {
+			return "the unique field " + f.Name, true
+		}
+		if len(f.UniqueComposite) > 0 && f.Name != e.Tree.Parent && !slices.Contains(f.UniqueComposite, e.Tree.Parent) {
+			return "the unique fields " + strings.Join(uniqueKeyOf(f), ", "), true
+		}
+	}
+	for _, i := range invariants {
+		// A sum_limit is on a field, and its parent is always another entity. The key of a unique invariant holds only
+		// required fields, and the parent of a tree is optional, so each rule of the store is wider than one parent.
+		if on, _, _ := strings.Cut(i.On, "."); on == e.Name {
+			return "the invariant " + i.Name, true
+		}
+	}
+	return "", false
+}
+
+// uniqueKeyOf gives the fields of the composite unique key of a field, each once.
+func uniqueKeyOf(f Field) []string {
+	if slices.Contains(f.UniqueComposite, f.Name) {
+		return f.UniqueComposite
+	}
+	return append([]string{f.Name}, f.UniqueComposite...)
+}

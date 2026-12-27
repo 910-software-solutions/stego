@@ -10,6 +10,7 @@ package loaded
 import (
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // Ref is what a handle keeps of a loaded value besides its field values: the handle state and the entity that made
@@ -25,6 +26,46 @@ type Ref struct {
 	Token        string
 	Lock         uint8
 	Write        uint64
+	Marks        Marks
+}
+
+// Marks are the marks of a row of an entity whose rows can go to the trash or the archive (ST-SUP-RP10-LC71): the time
+// of each mark that the row has itself, zero for none, and the time of the nearest one of a row above it in its tree,
+// or of the parent of a child row, which holds for the row too (ST-SUP-RP10-LC74).
+type Marks struct {
+	Trashed, Archived           time.Time
+	TrashedAbove, ArchivedAbove time.Time
+}
+
+// InTrash tells whether the row is in the trash, by its own mark or by one above it.
+func (m Marks) InTrash() bool { return !m.Trashed.IsZero() || !m.TrashedAbove.IsZero() }
+
+// InArchive tells whether the row is in the archive, by its own mark or by one above it.
+func (m Marks) InArchive() bool { return !m.Archived.IsZero() || !m.ArchivedAbove.IsZero() }
+
+// ArchiveTime gives the time from which the row is in the archive, its own first, and whether only a row above it has
+// the mark.
+func (m Marks) ArchiveTime() (at time.Time, inherited bool) {
+	if !m.Archived.IsZero() {
+		return m.Archived, false
+	}
+	return m.ArchivedAbove, !m.ArchivedAbove.IsZero()
+}
+
+// Marks gives the marks of the row as its read gave them; a nil value has none.
+func (v *Value[T]) Marks() Marks {
+	if v == nil {
+		return Marks{}
+	}
+	return v.ref.Marks
+}
+
+// Version gives the version of the row as its read or its write gave it, or 0 for a handle that reads none.
+func (v *Value[T]) Version() int64 {
+	if v == nil {
+		return 0
+	}
+	return v.ref.Version
 }
 
 // Value is the loaded value of one row of the entity type T.
