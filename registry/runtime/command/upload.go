@@ -52,6 +52,9 @@ type UploadSpec[T any] struct {
 	Field, SubjectType string
 	// ID gives the ID of the row that the path names.
 	ID func(r *http.Request) string
+	// Check refuses, with ErrNotFound, a decided row that is not one of the collection that the path names, or is nil
+	// for a path that names no more than the row (ST-SUP-RC20-OC24).
+	Check func(ctx context.Context, r *http.Request, h *Handle[struct{}], value T) error
 }
 
 // upload is one upload route.
@@ -221,15 +224,26 @@ func (u *upload[T]) small(ctx context.Context, r *http.Request, req Request, dig
 	if err := u.fits(f, digest); err != nil {
 		return Result{}, err
 	}
-	return u.show(ctx, req, f)
+	return u.show(ctx, r, req, f)
+}
+
+// check runs the check of the spec on the decided row.
+func (u *upload[T]) check(ctx context.Context, r *http.Request, h *Handle[struct{}], value T) error {
+	if u.spec.Check == nil {
+		return nil
+	}
+	return u.spec.Check(ctx, r, h, value)
 }
 
 // large receives a file piece by piece.
 func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, digest []byte) (Result, error) {
 	var there files.File
-	if _, err := u.run(ctx, req, func(ctx context.Context, repo *Repository[T], id string) (idempotency.Response, error) {
-		row, err := repo.Get(ctx, id)
+	if _, err := u.run(ctx, req, func(ctx context.Context, h *Handle[struct{}], repo *Repository[T]) (idempotency.Response, error) {
+		row, err := repo.Get(ctx, req.Resource)
 		if err != nil {
+			return idempotency.Response{}, err
+		}
+		if err := u.check(ctx, r, h, row.Value()); err != nil {
 			return idempotency.Response{}, err
 		}
 		there = u.field.Get(row.Value())
@@ -281,7 +295,7 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 	if err := u.fits(f, digest); err != nil {
 		return Result{}, err
 	}
-	result, err := u.show(ctx, req, f)
+	result, err := u.show(ctx, r, req, f)
 	shown = err == nil && result.Response.Status == http.StatusCreated
 	return result, err
 }
@@ -316,10 +330,13 @@ func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (R
 
 // show sets the file on its row in one command, which locks the row, decides the permission again, and writes the
 // audit record and the change event.
-func (u *upload[T]) show(ctx context.Context, req Request, f files.File) (Result, error) {
-	return u.run(ctx, req, func(ctx context.Context, repo *Repository[T], id string) (idempotency.Response, error) {
-		row, err := repo.GetForUpdate(ctx, id)
+func (u *upload[T]) show(ctx context.Context, r *http.Request, req Request, f files.File) (Result, error) {
+	return u.run(ctx, req, func(ctx context.Context, h *Handle[struct{}], repo *Repository[T]) (idempotency.Response, error) {
+		row, err := repo.GetForUpdate(ctx, req.Resource)
 		if err != nil {
+			return idempotency.Response{}, err
+		}
+		if err := u.check(ctx, r, h, row.Value()); err != nil {
 			return idempotency.Response{}, err
 		}
 		value := row.Value()
@@ -339,14 +356,14 @@ func (u *upload[T]) show(ctx context.Context, req Request, f files.File) (Result
 }
 
 // run runs fill in the command of the upload, which decides its permission on the row first.
-func (u *upload[T]) run(ctx context.Context, req Request, fill func(context.Context, *Repository[T], string) (idempotency.Response, error)) (Result, error) {
+func (u *upload[T]) run(ctx context.Context, req Request, fill func(context.Context, *Handle[struct{}], *Repository[T]) (idempotency.Response, error)) (Result, error) {
 	return Run(ctx, u.rt, u.spec.Command, req, func([]byte) (struct{}, error) { return struct{}{}, nil },
 		func(ctx context.Context, _ struct{}, h *Handle[struct{}]) (idempotency.Response, error) {
 			repo, err := Repo(h, u.spec.Entity)
 			if err != nil {
 				return idempotency.Response{}, err
 			}
-			return fill(ctx, repo, req.Resource)
+			return fill(ctx, h, repo)
 		})
 }
 

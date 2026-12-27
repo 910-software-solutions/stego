@@ -1042,6 +1042,9 @@ func Finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value
 // OneOf reports whether value is one of the declared values of an enum field.
 func OneOf(value string, values ...string) bool { return slices.Contains(values, value) }
 
+// FileName reports whether value is a safe name of a file, for a field with the format file_name (files.SafeName).
+func FileName(value string) bool { _, ok := files.SafeName(value); return ok }
+
 // MustPattern compiles the declared pattern of a field, an RE2 expression that matches anywhere in the value as a
 // JSON Schema pattern does, and panics when it does not compile. The generated code calls it once for each pattern,
 // in a package-level variable; the generator compiled the pattern first.
