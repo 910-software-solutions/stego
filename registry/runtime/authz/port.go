@@ -400,10 +400,12 @@ type SearchRequest struct {
 // SearchResult is one page of a resource search: the allowed resources, the token of the next page, which is zero
 // at the end, and the token the provider searched at. A page of Handle.Search also holds in Keys the row key of each
 // resource, in the same order, and holds only the resources of the handle's tenant (ST-SUP-RP06-LC22); Port and a
-// provider leave Keys empty.
+// provider leave Keys empty. Dropped is the count of results that Handle.Search dropped for this page, those of
+// other tenants; a provider leaves it zero.
 type SearchResult struct {
 	Resources []Resource
 	Keys      []string
+	Dropped   int
 	Next      PageToken
 	Token     Token
 }

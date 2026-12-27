@@ -60,7 +60,8 @@ type Config struct {
 	ProblemBase string
 	// Meter, when it is not nil, records the metric query.list.over_bound: the count of ordered lists of an entity of
 	// small expected cardinality whose resource search gave more than MaxSearchKeys keys, by entity
-	// (ST-SUP-RP11-LC20). Nil records no metric.
+	// (ST-SUP-RP11-LC20). It also records query.list.search_abandoned: the count of such lists that paged the table,
+	// because their search gave MaxForeignResults results of other tenants, by entity. Nil records no metric.
 	Meter metric.MeterProvider
 }
 
@@ -77,6 +78,8 @@ type Runtime struct {
 	dropped              atomic.Uint64
 	// overBound counts the lists over MaxSearchKeys by entity; nil without a Meter.
 	overBound metric.Int64Counter
+	// searchAbandoned counts the lists over MaxForeignResults by entity; nil without a Meter.
+	searchAbandoned metric.Int64Counter
 
 	cursorAEAD cipher.AEAD
 	// problemBase is Config.ProblemBase.
@@ -139,6 +142,11 @@ func New(cfg Config) (*Runtime, error) {
 			return nil, err
 		}
 		rt.overBound = counter
+		rt.searchAbandoned, err = cfg.Meter.Meter(instrumentation).Int64Counter("query.list.search_abandoned",
+			metric.WithDescription("The lists of an entity of small expected cardinality that paged the table, because their resource search mostly gave results of other tenants, by entity."))
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(cfg.CursorKey) > 0 {
 		aead, err := newCursorAEAD(cfg.CursorKey)
