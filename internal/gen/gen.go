@@ -359,6 +359,10 @@ type Context struct {
 	// of ST-DECL-INV73 (ST-SUP-RC33-OC08). Generators must not change it.
 	QueryStreams map[string]bool
 
+	// NoRateLimits is true for a service whose rate limits have the mode none (ST-DECL-EN30): no request is refused for
+	// its rate, but on a route of the runtime itself that fixes one.
+	NoRateLimits bool
+
 	// ServiceOpenAPI is the OpenAPI document that the rest-api component emits for the service, or with no rest-api
 	// the document of the command and query routes that the command component writes (ST-SUP-RC32-OC29). The
 	// compiler gives it to the client components go-sdk, cli-application and typescript-sdk when their declaration
@@ -1266,6 +1270,11 @@ type Wiring struct {
 	// Routes lists route registration expressions for main.go assembly.
 	// Each entry is a code fragment like "mux.Handle(\"/users\", userHandler)".
 	Routes []string
+
+	// OperationPatterns gives the router pattern of each operation of a collection that Routes registers, by
+	// <collection>.<operation>, for the parts of the service that need the pattern of one operation, such as its rate
+	// limit (ST-SUP-RP14-LC19).
+	OperationPatterns map[string]string
 
 	// MiddlewareConstructor, if non-nil, indicates which constructor index
 	// produces an auth middleware. The assembler uses this to wrap the mux

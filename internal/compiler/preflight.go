@@ -211,6 +211,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			Subscriptions:  svcDecl.Subscriptions,
 			Destinations:   declaredDestinations(svcDecl, componentNames),
 			QueryStreams:   declaration.QueryStreams(svcDecl, facts),
+			NoRateLimits:   svcDecl.ResolvedRateLimits().Mode == types.RateLimitsNone,
 			// The entities with dropped_by and their collections only give back the stored shape of the steps
 			// before their drop (ST-GEN-Q47).
 			DroppedEntities:    dropped,

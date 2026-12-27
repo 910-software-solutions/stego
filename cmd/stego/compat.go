@@ -88,6 +88,9 @@ func runCompat(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := warnRateLimits(check, base, head, os.Stderr); err != nil {
+		return err
+	}
 	// compat generates nothing, so it takes the generated files of the head from the record of the head, which
 	// stego apply writes and the drift check holds to the generated files (ST-GEN-INV38).
 	headState, err := compiler.LoadState(".stego/state.yaml")
@@ -122,6 +125,23 @@ func runCompat(args []string, stdout io.Writer) error {
 	}
 	if check.HasFaults() {
 		return exitStatus{1, fmt.Sprintf("the head declaration has %d fault(s) against the base ref %s", len(check.Faults), check.BaseRef)}
+	}
+	return nil
+}
+
+// warnRateLimits warns on stderr of each change of the head that can refuse a request which the version that runs now
+// serves (declaration.RateLimitChanges). It changes no fault and no exit status: a lower limit is the choice of the
+// author, who tells the clients. With no release at the base there is no client.
+func warnRateLimits(check compiler.BaseCheck, base compiler.BaseSource, head *types.ServiceDeclaration, stderr io.Writer) error {
+	if !check.Released || base.Declaration == nil {
+		return nil
+	}
+	declared, err := parser.ParseServiceDeclarationFromBytes(base.Declaration, "service.yaml at "+base.Ref)
+	if err != nil {
+		return err
+	}
+	for _, change := range declaration.RateLimitChanges(declared, head) {
+		fmt.Fprintf(stderr, "warning: %s; clients that the base serves can now get a 429, so tell them before you deploy (ST-DECL-INV124)\n", change)
 	}
 	return nil
 }

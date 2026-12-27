@@ -29,7 +29,7 @@ func TestShareTry(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP32-LC05-T02 Calls that wait and calls that do not wait never pass the bounds together", func(t *testing.T) {
-		s := NewShare(16, 12)
+		s := NewShare(16, 12).Lend(0)
 		var held [4]atomic.Int64
 		var all, waited, tried atomic.Int64
 		var wg sync.WaitGroup
@@ -40,7 +40,8 @@ func TestShareTry(t *testing.T) {
 					places, give := 1, func() {}
 					if rand.IntN(3) == 0 {
 						var err error
-						if give, err = s.Take(context.Background(), fmt.Sprint(tenant)); err != nil {
+						places = 1 + rand.IntN(5)
+						if give, err = s.TakeSome(context.Background(), fmt.Sprint(tenant), places); err != nil {
 							t.Error(err)
 							return
 						}
@@ -52,7 +53,7 @@ func TestShareTry(t *testing.T) {
 						}
 						tried.Add(1)
 					}
-					if own, sum := held[tenant].Add(int64(places)), all.Add(int64(places)); own > 12 || sum > 16 {
+					if own, sum := held[tenant].Add(int64(places)), all.Add(int64(places)); own > 16 || sum > 16 {
 						t.Errorf("a tenant holds %d places and all of them %d", own, sum)
 					}
 					held[tenant].Add(int64(-places))

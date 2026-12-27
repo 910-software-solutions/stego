@@ -282,3 +282,20 @@ test('ST-SUP-RC24-OC18-T03 A command of the emitted client sends its JSON first 
   }
   assert.equal(requests.length, before);
 });
+test('ST-SUP-RC24-OC17-T01 The error of a limited request names its code and its retry time', async () => {
+  for (const [code, after, wantCode, wantAfter] of [
+    ['rate.caller_limited', '3', 'rate.caller_limited', 3],
+    ['rate.tenant_limited', '40', 'rate.tenant_limited', 40],
+    ['rate.other_limited', '3', undefined, 3],
+  ]) {
+    let calls = 0;
+    const sdk = client(async () => { calls++; return new Response(JSON.stringify({type: 'about:blank', title: 'Too many requests', status: 429, code, detail: 'private'}), {status: 429, headers: {'Content-Type': 'application/problem+json', 'Retry-After': after}}); });
+    await assert.rejects(sdk.getRecord({id: 'r1'}), e => {
+      assert.ok(error('http_error', 429)(e));
+      assert.equal(e.apiCode, wantCode, code);
+      assert.equal(e.retryAfter, wantAfter, code);
+      return true;
+    });
+    assert.equal(calls, 1, 'the client does not send a limited request again itself');
+  }
+});

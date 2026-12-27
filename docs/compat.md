@@ -103,6 +103,13 @@ class `fill` or `declaration`, and never says `No fault`. The error text
 stays out of its output; run `stego validate` to see the cause.
 The exit code is 0 with no fault, 1 with a fault, and 2 for a usage error, a ref that it cannot read, or a check of validate that it cannot run for a cause other than the registry.
 
+compat also warns on standard error when the head can refuse a request that
+the base serves: the mode of `rate_limits` changes from `report` or `none` to
+`enforce`, or a limit of the service or of a route is lower than at the base.
+It is no fault and does not change the exit code. Tell the clients before you
+deploy it; see [limit requests](commands-queries-workers.md#limit-requests).
+compat does not read `STEGO_RATE_LIMITS`, which a deployment can set.
+
 The check reads the record of the base, not the out folder. `stego apply`
 writes a missing generated file again with no flag, and refuses only a
 generated file that was edited by hand.

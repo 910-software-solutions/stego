@@ -17,6 +17,11 @@ authorization:
   subject_from_identity: user
 audit:
   level: change
+# A request over the limit of its caller or its tenant is refused. Give a route that needs another number a rate_limit.
+rate_limits:
+  mode: enforce
+  caller: {rate: 20/s, burst: 200}
+  tenant: {rate: 200/s, burst: 1000}
 overrides:
   postgres-adapter:
     schema_generation: tables-v1

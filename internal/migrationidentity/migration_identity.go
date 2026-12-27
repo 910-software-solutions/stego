@@ -268,6 +268,7 @@ var partsNotRead = []string{
 	"SubjectType", "TenantClaim", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
+	"Limits", "SingleTenant",
 }
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only

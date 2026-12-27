@@ -48,6 +48,7 @@
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
 {"id":"ST-DECL-INV116-RL","title":"declaration.validateFileFields","invariant_id":"ST-DECL-INV116","file":"internal/declaration/file.go"}
 {"id":"ST-DECL-INV123-RL","title":"declaration.validateActivity","invariant_id":"ST-DECL-INV123","file":"internal/declaration/activity.go"}
+{"id":"ST-DECL-INV124-RL","title":"declaration.validateRateLimits","invariant_id":"ST-DECL-INV124","file":"internal/declaration/rate_limits.go"}
 {"id":"ST-DECL-INV125-RL","title":"types.identify","invariant_id":"ST-DECL-INV125","file":"internal/types/identity.go"}
 {"id":"ST-DECL-INV126-RL","title":"declaration.validateIdentities","invariant_id":"ST-DECL-INV126","file":"internal/declaration/identity.go"}
 {"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
