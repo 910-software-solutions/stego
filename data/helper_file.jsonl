@@ -35,6 +35,9 @@
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/lifecycle.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/module.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/resources.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/add-clips/clips.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/add-cover-sheet/cover.go"}
+{"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/files/project/fills/empty-album/empty.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/document-card/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/share-document/fill.go"}
 {"record_id":"ST-GEN-DS03-SV","file":"internal/compiler/testdata/revocation_wiring/project/fills/unshare-document/fill.go"}
@@ -90,6 +93,7 @@
 {"record_id":"ST-SUP-RC18-G01","file":"internal/generator/outbox/runtime.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/runtime_data.go"}
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
+{"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/files.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/runtime.test.mjs"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session-usage.mts"}
@@ -101,6 +105,7 @@
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/names.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/render.go"}
 {"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/witnesses.go"}
+{"record_id":"ST-SUP-RC32-G01","file":"internal/generator/command/files.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/render.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/testdata/fills/get-order-total/fill.go"}
 {"record_id":"ST-SUP-RC33-G01","file":"internal/generator/query/testdata/fills/get-order/fill.go"}
