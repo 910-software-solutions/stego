@@ -210,7 +210,7 @@ environment:
   - name: STEGO_SIGN_IN_PROVIDERS_FILE
     type: path
     required: false
-    description: "The YAML list of the sign-in providers of the API. A person can add a sign-in of each entry with browser to their account. When it has no value, nobody can add a sign-in in the browser."
+    description: "The YAML list of the sign-in providers of the API, from which a person can add a sign-in to their account. When it has no value, nobody can add a sign-in in the browser."
     secret: false
     example: "/etc/stego/sign-in/providers.yaml"
   - name: STEGO_BROWSER_SESSION_KEY_FILE
