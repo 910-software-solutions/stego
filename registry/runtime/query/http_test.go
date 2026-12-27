@@ -241,30 +241,13 @@ func TestCursor(t *testing.T) {
 			t.Fatalf("ParseCursor for another tenant gave %v, want ErrBadCursor", err)
 		}
 
-		// A search cursor keeps the provider's page token and the first page's consistency.
-		token, _ := authz.NewToken("zed-7")
-		search := Cursor{page: authz.NewPageToken("spicedb", "page-2", authz.AtLeast(token))}
-		text, err := rt.CursorText(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), search)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The search position holds the provider spicedb, its cursor page-2 and the token zed-7; the text holds
-		// only their seal.
-		searchPosition := appendText([]byte{cursorVersion, cursorSearch}, "spicedb")
-		searchPosition = appendText(searchPosition, "page-2")
-		searchPosition = appendText(append(searchPosition, consistencyAtLeast), token.Text())
-		wantSealedOnly(t, rt, q, "t1", "user:u-7", text, searchPosition)
 		// The same key in another service opens no cursor of this one.
 		otherService, err := New(Config{DB: e.db, Service: "billing", CursorKey: testCursorKey})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := otherService.ParseCursor(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), text); !errors.Is(err, ErrBadCursor) {
+		if _, err := otherService.ParseCursor(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), first.Next); !errors.Is(err, ErrBadCursor) {
 			t.Fatalf("another service opened the cursor: %v", err)
-		}
-		back, err := rt.ParseCursor(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), text)
-		if err != nil || back != search {
-			t.Fatalf("the search cursor came back as %+v, %v", back, err)
 		}
 		if _, err := New(Config{DB: e.db, Service: "shop", CursorKey: []byte("short")}); err == nil {
 			t.Fatal("a cursor key of 5 bytes was accepted")
@@ -274,7 +257,7 @@ func TestCursor(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP11-LC15-T02 A search cursor of the runtime before the fixed provider limit is refused", func(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC15-T02 A search cursor of an earlier runtime is refused", func(t *testing.T) {
 		e := newEnv(t)
 		decision := &fakeDecision{decide: allowAll}
 		rt := e.servedRuntime(t, decision)
@@ -282,22 +265,23 @@ func TestCursor(t *testing.T) {
 		q := mustListQuery(t, "list-orders", orders, "view")
 		var fills atomic.Int64
 		h := listOrders(t, rt, q, orders, &fills)
-		// position is the sealed text of a search cursor of the kind given: the provider, its cursor and the fresh
-		// consistency of the first page.
-		position := func(kind byte) string {
-			payload := appendText(appendText([]byte{cursorVersion, kind}, "spicedb"), "page-2")
-			payload = append(payload, consistencyFresh)
+		sealed := func(payload []byte) string {
 			nonce := make([]byte, rt.cursorAEAD.NonceSize())
-			sealed := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")))
-			return base64.RawURLEncoding.EncodeToString(append([]byte{cursorVersion}, sealed...))
+			text := rt.cursorAEAD.Seal(nonce, nonce, payload, rt.cursorData(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7")))
+			return base64.RawURLEncoding.EncodeToString(append([]byte{cursorVersion}, text...))
 		}
-		if back, err := rt.ParseCursor(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), position(cursorSearch)); err != nil ||
-			back != (Cursor{page: authz.NewPageToken("spicedb", "page-2", authz.Fresh())}) {
-			t.Fatalf("the search cursor of this runtime came back as %+v, %v", back, err)
+		// The seal itself is good: a position of a kind that this runtime writes opens.
+		table := appendText(appendText([]byte{cursorVersion, cursorTable}, "o2"), "")
+		if back, err := rt.ParseCursor(q, mustTenant(t, "t1"), mustPrincipal(t, "user:u-7"), sealed(table)); err != nil || back != KeyCursor("o2") {
+			t.Fatalf("the cursor of a key came back as %+v, %v", back, err)
 		}
-		wantProblem(t, get(t, h, cursorPath(position(1)), "t1", "user:u-7"), http.StatusBadRequest)
+		// The kinds 1 and 3 held the provider, its cursor and the consistency of the first page, here fresh.
+		for _, kind := range []byte{1, 3} {
+			old := append(appendText(appendText([]byte{cursorVersion, kind}, "spicedb"), "page-2"), 1)
+			wantProblem(t, get(t, h, cursorPath(sealed(old)), "t1", "user:u-7"), http.StatusBadRequest)
+		}
 		if fills.Load() != 0 || len(decision.recorded()) != 0 {
-			t.Fatal("the old search cursor reached the fill or the decision port")
+			t.Fatal("an old search cursor reached the fill or the decision port")
 		}
 	})
 }
