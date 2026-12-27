@@ -831,3 +831,16 @@
 {"source_id":"ST-SUP-Q310","target_id":"ST-DECL-EN27"}
 {"source_id":"ST-SUP-Q310","target_id":"ST-SUP-RP06-LC22"}
 {"source_id":"ST-SUP-Q310","target_id":"ST-SUP-RP14-LC15"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-DECL-EN09"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-DECL-EN27"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-DECL-INV113"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-DECL-INV120"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-STD-TXN-R01"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-STD-TXN-R04"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RC27-OC11"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RC27-OC20"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RC27-OC21"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RP04-LC01"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RP04-LC12"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RP04-LC13"}
+{"source_id":"ST-SUP-Q326","target_id":"ST-SUP-RP06-LC17"}
