@@ -13,8 +13,9 @@ name: sdlc nightly
 # check fails for it. Conveyor sees the failed run in its GitHub feed and tells John; this workflow uses no secret.
 # End-to-end suites keep their own workflows.
 #
-# The check job sets STEGO_TEST_RACE=-race, which sdlc.yaml's compiler, generator and rest checks put in their go test:
-# those checks run without -race per change (John, 18 Dec 2026), and the nightly is their race run.
+# The checks of sdlc.yaml are those of a batch, so the comparison is of the same checks. The long suites are not among
+# them: proof-run.yml runs each test of each Go module on each push to main, all but cmd/stego and internal/assure
+# with -race, and release.yml publishes nothing when one fails.
 #
 # The compiler-builds and vulnerabilities jobs run what left the per-change checks (John, 18 Dec 2026): the
 # reproducibility proof of the compiler (ST-DIS-INV09-T, two isolated builds with the pinned Go SDK that must agree)
@@ -23,8 +24,8 @@ name: sdlc nightly
 # nightly run as the other jobs do; they are not drift jobs (sdlc.yaml nightly.job is compare).
 #
 # The race-stego job runs go test -race over ./cmd/stego/... once a night on main, with the setup of sdlc.yaml. The
-# cmd/stego checks of sdlc.yaml and the cmd/stego parts of proof-run.yml run without -race (John, 16 Dec 2026): races
-# on the CLI's own code move from per-change to nightly. Every other package keeps -race per change. When the run
+# cmd/stego check of sdlc.yaml and the cmd/stego parts of proof-run.yml run without -race (John, 16 Dec 2026): races
+# on the CLI's own code are found here. proof-run.yml runs every other package with -race, but internal/assure. When the run
 # fails, the job opens an issue labelled race and nightly, assigned to latheasaurus, or comments on the open one with
 # both labels, with the workflow's own token (issues: write in that job only); nothing else posts.
 
@@ -108,9 +109,6 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
           DATABASE_URL: postgres://postgres:stego_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
-          # The compiler, generator and rest checks of sdlc.yaml run without -race per change and put this in their go
-          # test, so the nightly full run is their race run, and a race there fails the run as drift.
-          STEGO_TEST_RACE: -race
         run: /usr/bin/python3 -I scripts/sdlc-nightly.py run --settings sdlc.yaml --setup --check "$CHECK" --output "$RUNNER_TEMP/result/$CHECK.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -268,7 +266,7 @@ jobs:
             exit 1
           fi
 
-  # go test -race over cmd/stego, the race run that the per-change cmd/stego checks no longer do. The setup is
+  # go test -race over cmd/stego, the race run that no check of a batch and no part of proof-run.yml does. The setup is
   # sdlc.yaml's, as for each check above; the environment is that of sdlc.yaml's go test checks (&go-test), with the
   # PostgreSQL service and the runner's docker. A failed run opens an issue (labels race and nightly, assignee
   # latheasaurus), or comments on the open issue that has both labels, so a race found at night is not lost.
