@@ -166,7 +166,7 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 	there, err := u.decide(r.Context(), r, req)
 	var result Result
 	if err == nil {
-		release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
+		release := rt.transfers.Take(r.Context(), b.Tenant.ID(), b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
 		if release == nil {
 			refuseUnread(w)
 			rt.writeOutcome(w, errFileBusy.outcome())

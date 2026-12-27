@@ -334,7 +334,7 @@ func TestDownload(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC64-T06 A download with no free place gives 503 with Retry-After, one whose audit row is not written gives no byte, and one with no token 401", func(t *testing.T) {
 		d := newDownloads(t, 1)
 		d.put(t, "p1", "a.jpg", jpeg(100))
-		release := d.rt.transfers.Take("t1", "someone", 1)
+		release := d.rt.transfers.Take(t.Context(), "t1", "someone", 1)
 		response, body, err := d.ask(t, http.MethodGet, "t1", "p1", "content")
 		if err != nil || response.StatusCode != http.StatusServiceUnavailable || response.Header.Get("Retry-After") == "" || !strings.Contains(string(body), ErrorCodeFileBusy) {
 			t.Errorf("no free place gave %v, %v, %s", response, err, body)
@@ -360,7 +360,7 @@ func TestDownload(t *testing.T) {
 		d.put(t, "p2", "b.jpg", jpeg(100))
 		denied := "p2"
 		d.denied.Store(&denied)
-		release := d.rt.transfers.Take("t1", "someone", 1)
+		release := d.rt.transfers.Take(t.Context(), "t1", "someone", 1)
 		defer release()
 		for id, want := range map[string]int{"p1": http.StatusNotModified, "p2": http.StatusNotFound, "nowhere": http.StatusNotFound} {
 			if response, body, err := d.ask(t, http.MethodGet, "t1", id, "content", "If-None-Match", tag); err != nil || response.StatusCode != want {
@@ -402,7 +402,7 @@ func TestDownload(t *testing.T) {
 		ask(http.MethodHead, "p1", "open", http.StatusOK)
 		ask(http.MethodGet, "p1", "content", http.StatusNotModified, "If-None-Match", tag)
 		ask(http.MethodGet, "p1", "open", http.StatusNotModified, "If-None-Match", tag)
-		release := d.rt.transfers.Take("t1", "someone", 1)
+		release := d.rt.transfers.Take(t.Context(), "t1", "someone", 1)
 		ask(http.MethodGet, "p1", "content", http.StatusServiceUnavailable)
 		ask(http.MethodGet, "p1", "open", http.StatusServiceUnavailable)
 		release()
