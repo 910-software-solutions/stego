@@ -207,7 +207,7 @@ func TestDownload(t *testing.T) {
 		return append([]byte("\xff\xd8\xff"), bytes.Repeat([]byte{1, 2, 3, 4, 5, 6, 7}, n/7)...)
 	}
 
-	t.Run("ST-SUP-RC20-OC64-T03 A download gives the bytes with the headers of a file that is no page, HEAD gives them with no body, and a personal one writes one read audit row", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC64-T03 A download gives the bytes with the headers of a file that is no page, and HEAD gives them with no body", func(t *testing.T) {
 		d := newDownloads(t, 4)
 		large, small := jpeg(3*files.PieceBytes), []byte("<html><script>alert(1)</script>")
 		f := d.put(t, "p1", `Plan "Süd"; a=b.jpg`, large)
@@ -238,20 +238,20 @@ func TestDownload(t *testing.T) {
 		if err != nil || !bytes.Equal(body, small) || response.Header.Get("Content-Type") != files.Binary || response.Header.Get("Content-Disposition") != "attachment" {
 			t.Errorf("the page gave %v, %v, %q", response, err, body)
 		}
-		if n := d.reads(t, "download-content"); n != 3 {
-			t.Errorf("%d read audit rows of three downloads", n)
+		if n, checks := d.reads(t, OperationDownload), d.reads(t, OperationDownloadCheck); n != 2 || checks != 1 {
+			t.Errorf("%d and %d read audit rows of two downloads and a HEAD", n, checks)
 		}
 		var state string
-		if err := d.admin.QueryRow(`SELECT after::text FROM audit_event WHERE operation = 'download-content' AND resource_id = 'p1' LIMIT 1`).Scan(&state); err != nil {
+		if err := d.admin.QueryRow(`SELECT after::text FROM audit_event WHERE operation = 'download' AND resource_id = 'p1' LIMIT 1`).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(state, f.ID()) || strings.Contains(state, f.SHA256()) {
 			t.Errorf("the audit row holds %s", state)
 		}
-		// The same file as one that is not personal: a client may keep it, and no audit row is written.
+		// The same file as one that is not personal: a client may keep it.
 		response, _, err = d.ask(t, http.MethodGet, "t1", "p1", "open")
-		if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "private, no-cache" || d.reads(t, "download-open") != 0 {
-			t.Errorf("the open file gave %v, %v and %d audit rows", response, err, d.reads(t, "download-open"))
+		if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "private, no-cache" || d.reads(t, OperationDownload) != 3 {
+			t.Errorf("the open file gave %v, %v and %d audit rows", response, err, d.reads(t, OperationDownload))
 		}
 		d.closed(t, "after the downloads")
 	})
@@ -269,7 +269,7 @@ func TestDownload(t *testing.T) {
 		if response, _, err := d.ask(t, http.MethodGet, "t1", "p1", "content", "If-None-Match", `W/"x", `+tag); err != nil || response.StatusCode != http.StatusNotModified || response.Header.Get("Etag") != tag {
 			t.Fatalf("the hash of the file gave %v, %v, want 304", response, err)
 		}
-		if n := d.reads(t, "download-content"); n != 1 {
+		if n := d.reads(t, OperationDownloadCheck); n != 1 {
 			t.Errorf("%d read audit rows of a 304, want 1", n)
 		}
 		denied := "p1"
@@ -366,6 +366,56 @@ func TestDownload(t *testing.T) {
 				t.Errorf("%s gave %v, %v, %s, want %d", id, response, err, body, want)
 			}
 		}
+	})
+
+	t.Run("ST-SUP-RC20-OC64-T12 Each request that sends a file, personal or not, writes one audit row with the operation download that names the field and the version, and no other request does", func(t *testing.T) {
+		d := newDownloads(t, 1)
+		tag := `"` + d.put(t, "p1", "a.jpg", jpeg(100)).SHA256() + `"`
+		d.insert(t, `UPDATE stego_files.files SET version = 3`)
+		rows := func(want map[string]int) {
+			t.Helper()
+			for operation, n := range want {
+				if got := d.reads(t, operation); got != n {
+					t.Errorf("%d audit rows with the operation %s, want %d", got, operation, n)
+				}
+			}
+			if all := d.count(t, `SELECT count(*) FROM audit_event`); all != want[OperationDownload]+want[OperationDownloadCheck] {
+				t.Errorf("%d audit rows in all, want %d", all, want[OperationDownload]+want[OperationDownloadCheck])
+			}
+		}
+		ask := func(method, id, path string, status int, header ...string) {
+			t.Helper()
+			if response, body, err := d.ask(t, method, "t1", id, path, header...); err != nil || response.StatusCode != status {
+				t.Errorf("%s of %s of %s gave %v, %v, %s", method, path, id, response, err, body)
+			}
+		}
+		ask(http.MethodGet, "p1", "content", http.StatusOK)
+		ask(http.MethodGet, "p1", "open", http.StatusOK)
+		rows(map[string]int{OperationDownload: 2, OperationDownloadCheck: 0})
+		if n := d.count(t, `SELECT count(*) FROM audit_event WHERE resource_type = 'photo' AND resource_id = 'p1' AND actor_id LIKE 'user:%' AND outcome = 'ok'
+			AND after::text::jsonb = '{"field_id": "content", "version": 3}'`); n != 2 {
+			t.Errorf("%d of the 2 rows name the person, the field and the version", n)
+		}
+		// A request that gets no byte is a check of a personal file, and nothing for another one.
+		ask(http.MethodHead, "p1", "content", http.StatusOK)
+		ask(http.MethodHead, "p1", "open", http.StatusOK)
+		ask(http.MethodGet, "p1", "content", http.StatusNotModified, "If-None-Match", tag)
+		ask(http.MethodGet, "p1", "open", http.StatusNotModified, "If-None-Match", tag)
+		release := d.rt.transfers.Take("t1", "someone", 1)
+		ask(http.MethodGet, "p1", "content", http.StatusServiceUnavailable)
+		ask(http.MethodGet, "p1", "open", http.StatusServiceUnavailable)
+		release()
+		ask(http.MethodGet, "nowhere", "open", http.StatusNotFound)
+		rows(map[string]int{OperationDownload: 2, OperationDownloadCheck: 3})
+		// With no row there is no byte, also of a file that is not personal.
+		d.insert(t, "REVOKE INSERT ON "+audit.EventsTable+" FROM "+d.runtime)
+		for _, path := range []string{"content", "open"} {
+			response, body, err := d.ask(t, http.MethodGet, "t1", "p1", path)
+			if err != nil || response.StatusCode != http.StatusInternalServerError || bytes.Contains(body, []byte("\xff\xd8")) || response.Header.Get("Etag") != "" || response.Header.Get("Content-Disposition") != "" {
+				t.Errorf("%s with a refused audit row gave %v, %v, %q", path, response, err, body)
+			}
+		}
+		d.closed(t, "after the refusals")
 	})
 
 	t.Run("ST-SUP-RP11-LC08-T07 A read of rows whose only personal field is a file writes no read audit row, and gives what the row holds of the file", func(t *testing.T) {

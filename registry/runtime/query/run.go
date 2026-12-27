@@ -498,9 +498,14 @@ type readRow struct {
 	row Row
 }
 
-// personal tells whether a read of e is a read of personal data: e has a pii field that is no file, or the call gives
-// out the bytes of a file that is pii, as a download does. A file field alone is none (ST-SUP-RP11-LC08).
-func (c *core) personal(e *entity) bool { return e.pii || c.givesFile }
+// personal tells whether a read of e is a read of personal data: e has a pii field that is no file. A file field alone
+// is none (ST-SUP-RP11-LC08). A download gives nothing of its row but the file, so there the file counts.
+func (c *core) personal(e *entity) bool {
+	if c.download == e {
+		return c.personalFile
+	}
+	return e.pii
+}
 
 // auditedFailure writes the read audit rows of a read of the resources ids of e that failed with the fixed error code
 // code (ST-SUP-RP11-LC16), when the read is one of personal data: the action read, the outcome failed, the code and
@@ -521,7 +526,8 @@ func (c *core) auditedFailure(ctx context.Context, e *entity, code string, ids .
 // read, the principal as the actor, the query name as the operation and, at the change level, the redacted state. A
 // failed write is returned and makes Run give no result, also when the fill does not return the error.
 func (c *core) audited(ctx context.Context, e *entity, rows ...readRow) error {
-	if !c.personal(e) {
+	// The route of a download writes the row of its file, once it knows whether it sends the file.
+	if !c.personal(e) || c.download == e {
 		return nil
 	}
 	ids := make([]string, len(rows))
@@ -576,7 +582,17 @@ func (a *auditor) write(ctx context.Context, c *core, e *entity, ids []string, m
 // readEvent is the read audit event of the resource id of e: the principal as the actor and the query name as the
 // operation.
 func (c *core) readEvent(e *entity, id string) audit.Event {
-	subject := c.principal.Subject()
+	operation := c.query.name
+	if c.download != nil {
+		// Only a file that is sent is a download.
+		operation = OperationDownloadCheck
+	}
+	return c.audit.rt.readEvent(c.principal, c.requestID, operation, e, id)
+}
+
+// readEvent is the read audit event of the operation on the resource id of e by the principal.
+func (rt *Runtime) readEvent(principal authz.Principal, requestID, operation string, e *entity, id string) audit.Event {
+	subject := principal.Subject()
 	kind := audit.ActorUser
 	if subject.Type == authz.ServiceAccountType {
 		kind = audit.ActorService
@@ -585,7 +601,6 @@ func (c *core) readEvent(e *entity, id string) audit.Event {
 	if resourceType == "" {
 		resourceType = e.spec.Name
 	}
-	return audit.Event{ActorID: subject.String(), ActorKind: kind, Operation: c.query.name, ResourceType: resourceType,
-		ResourceID: id, Service: c.audit.rt.service, ServiceVersion: c.audit.rt.version, DeclarationVersion: c.audit.rt.declaration,
-		RequestID: c.requestID}
+	return audit.Event{ActorID: subject.String(), ActorKind: kind, Operation: operation, ResourceType: resourceType,
+		ResourceID: id, Service: rt.service, ServiceVersion: rt.version, DeclarationVersion: rt.declaration, RequestID: requestID}
 }

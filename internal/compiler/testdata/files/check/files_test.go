@@ -578,10 +578,10 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row when it is personal data", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row that names the field and the version", func(t *testing.T) {
 		id := s.post(t, owner, "/albums/"+first+"/documents:cover-sheet", `{}`).want(t, "add-cover-sheet", http.StatusOK).text(t, "documentId")
 		reads := func() int64 {
-			return s.count(t, "SELECT count(*) FROM audit_event WHERE resource_type = 'document' AND action LIKE '%read%'")
+			return s.count(t, "SELECT count(*) FROM audit_event WHERE resource_type = 'document' AND action = 'read' AND operation = 'download' AND after::text LIKE '%field_id%version%'")
 		}
 		eventually(t, "the owner cannot read the cover sheet", func() bool { return s.get(t, owner, "/documents/"+id).status == http.StatusOK })
 		before := reads()
@@ -590,7 +590,7 @@ func TestFiles(t *testing.T) {
 			t.Errorf("the cover sheet came with %v", got.header)
 		}
 		if after := reads(); after != before+1 {
-			t.Errorf("the download wrote %d audit rows of a read, want 1", after-before)
+			t.Errorf("the download wrote %d audit rows of a download, want 1", after-before)
 		}
 	})
 
