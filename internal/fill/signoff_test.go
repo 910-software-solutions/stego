@@ -324,20 +324,51 @@ func TestVerifySignOff(t *testing.T) {
 	})
 }
 
-// onPath makes a folder the whole PATH of the test, with a program ssh-keygen that holds content with the mode, or
-// with no program when content is empty.
-func onPath(t *testing.T, content string, mode os.FileMode) {
+// onPath makes a folder the whole PATH of the test, with the named program that holds content with the mode, or with
+// no program when content is empty.
+func onPath(t *testing.T, program, content string, mode os.FileMode) {
 	t.Helper()
 	dir := t.TempDir()
 	if content != "" {
-		if err := os.WriteFile(filepath.Join(dir, "ssh-keygen"), []byte(content), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, program), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(filepath.Join(dir, "ssh-keygen"), mode); err != nil {
+		if err := os.Chmod(filepath.Join(dir, program), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", dir)
+}
+
+// refusedWithNoVerdict expects no identity and a fault of the program with each text, never a verdict on the key or
+// the signature, for a signature over digest that the real program accepts.
+func refusedWithNoVerdict(t *testing.T, program string, listed Signature, digest string, signers Signers, texts ...string) {
+	t.Helper()
+	principal, err := VerifySignOff(&FillSignOff{EvidenceDigest: digest, Signature: listed}, digest, signers)
+	var verifier *VerifierError
+	if principal != "" || !errors.As(err, &verifier) || verifier.Program != program {
+		t.Fatalf("got %q, %v; want a refusal of the program %s", principal, err, program)
+	}
+	if errors.Is(err, ErrUnlistedKey) || errors.Is(err, ErrNotCovered) || errors.Is(err, ErrKeyNotValid) || strings.Contains(err.Error(), "SIGNERS") {
+		t.Fatalf("the fault blames the key or the signature: %v", err)
+	}
+	for _, text := range append(texts, program) {
+		if !strings.Contains(err.Error(), text) {
+			t.Errorf("the fault does not hold %q: %v", text, err)
+		}
+	}
+	if strings.Contains(err.Error(), "stego-verify-") {
+		t.Errorf("the fault names the temporary folder, so two runs give two texts: %v", err)
+	}
+	if principal, err := Principal(listed, digest, signers); principal != "" || !errors.As(err, &verifier) {
+		t.Errorf("Principal gives %q, %v; want the refusal of the program", principal, err)
+	}
+	f := unsignedFill()
+	f.SignOff = &FillSignOff{EvidenceDigest: digest, Signature: listed}
+	standing, reason := assess(f, Current{FillDigest: f.Evidence.FillDigest, ContractDigest: f.Evidence.ContractDigest, HasTests: true}, signers)
+	if standing != Unsigned || !strings.Contains(reason, err.Error()) || strings.Contains(nextSteps(f.Name, standing, []string{reason}), "fill sign") {
+		t.Errorf("the fill is %s: %s; %s", standing, reason, nextSteps(f.Name, standing, []string{reason}))
+	}
 }
 
 func TestVerifySignOffWithNoVerdict(t *testing.T) {
@@ -352,35 +383,9 @@ func TestVerifySignOffWithNoVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// refused expects no identity and a fault of the program with each text, never a verdict on the key or the
-	// signature, for a signature that the real ssh-keygen accepts.
 	refused := func(t *testing.T, texts ...string) {
 		t.Helper()
-		principal, err := VerifySignOff(&FillSignOff{EvidenceDigest: digest, Signature: listed}, digest, signers)
-		var verifier *VerifierError
-		if principal != "" || !errors.As(err, &verifier) || verifier.Program != "ssh-keygen" {
-			t.Fatalf("got %q, %v; want a refusal of the program ssh-keygen", principal, err)
-		}
-		if errors.Is(err, ErrUnlistedKey) || errors.Is(err, ErrNotCovered) || strings.Contains(err.Error(), "SIGNERS") {
-			t.Fatalf("the fault blames the key or the signature: %v", err)
-		}
-		for _, text := range append(texts, "ssh-keygen", "OpenSSH 8.2 or later") {
-			if !strings.Contains(err.Error(), text) {
-				t.Errorf("the fault does not hold %q: %v", text, err)
-			}
-		}
-		if strings.Contains(err.Error(), "stego-verify-") {
-			t.Errorf("the fault names the temporary folder, so two runs give two texts: %v", err)
-		}
-		if principal, err := Principal(listed, digest, signers); principal != "" || !errors.As(err, &verifier) {
-			t.Errorf("Principal gives %q, %v; want the refusal of the program", principal, err)
-		}
-		f := unsignedFill()
-		f.SignOff = &FillSignOff{EvidenceDigest: digest, Signature: listed}
-		standing, reason := assess(f, Current{FillDigest: f.Evidence.FillDigest, ContractDigest: f.Evidence.ContractDigest, HasTests: true}, signers)
-		if standing != Unsigned || !strings.Contains(reason, err.Error()) || strings.Contains(nextSteps(f.Name, standing, []string{reason}), "fill sign") {
-			t.Errorf("the fill is %s: %s; %s", standing, reason, nextSteps(f.Name, standing, []string{reason}))
-		}
+		refusedWithNoVerdict(t, "ssh-keygen", listed, digest, signers, append(texts, "OpenSSH 8.2 or later")...)
 	}
 
 	t.Run("ST-EXT-DS02-T08 With no ssh-keygen the sign-off is refused, and the fault names the missing program and what to install", func(t *testing.T) {
@@ -389,7 +394,7 @@ func TestVerifySignOffWithNoVerdict(t *testing.T) {
 			mode    os.FileMode
 		}{"no file": {}, "a file that is not executable": {"#!/bin/sh\nexit 0\n", 0600}} {
 			t.Run(name, func(t *testing.T) {
-				onPath(t, file.content, file.mode)
+				onPath(t, "ssh-keygen", file.content, file.mode)
 				refused(t, "is not installed, or no folder of the PATH holds it", "install OpenSSH 8.2 or later")
 			})
 		}
@@ -398,7 +403,7 @@ func TestVerifySignOffWithNoVerdict(t *testing.T) {
 	t.Run("ST-EXT-DS02-T09 With an ssh-keygen that cannot run the sign-off is refused, and the fault names the program and why it does not run", func(t *testing.T) {
 		for name, content := range map[string]string{"no program format": "\x00\x01not a program", "a missing interpreter": "#!/no/such/interpreter\n"} {
 			t.Run(name, func(t *testing.T) {
-				onPath(t, content, 0700)
+				onPath(t, "ssh-keygen", content, 0700)
 				refused(t, "cannot run", "repair the ssh-keygen")
 			})
 		}
@@ -416,14 +421,14 @@ func TestVerifySignOffWithNoVerdict(t *testing.T) {
 			"verify stops at a signal":           {found + "kill -9 $$", "failed with signal: killed"},
 		} {
 			t.Run(name, func(t *testing.T) {
-				onPath(t, "#!/bin/sh\n"+c.script+"\n", 0700)
+				onPath(t, "ssh-keygen", "#!/bin/sh\n"+c.script+"\n", 0700)
 				refused(t, c.text)
 			})
 		}
 	})
 
 	t.Run("ST-EXT-DS02-T11 The real ssh-keygen gives its verdicts: a key that SIGNERS does not list and a signature of other evidence keep their faults", func(t *testing.T) {
-		onPath(t, "#!/bin/sh\nexec "+real+" \"$@\"\n", 0700)
+		onPath(t, "ssh-keygen", "#!/bin/sh\nexec "+real+" \"$@\"\n", 0700)
 		if principal, err := Principal(listed, digest, signers); principal != "listed@example.com" || err != nil {
 			t.Fatalf("Principal of the listed key gives %q, %v", principal, err)
 		}
@@ -513,6 +518,93 @@ func TestSignatureForm(t *testing.T) {
 			err := refused.signature.check()
 			if err == nil || !strings.Contains(err.Error(), refused.field) {
 				t.Errorf("%s: got %v, want a fault that names %s", name, err, refused.field)
+			}
+		}
+	})
+}
+
+func TestVerifyGPGSignOffWithNoVerdict(t *testing.T) {
+	k := makeTestKeys(t)
+	signers := mustSigners(t, k.signers)
+	digest := mustEvidenceDigest(t, unsignedFill())
+	signature := func(key, message string) Signature {
+		return Signature{KeyType: KeyGPG, Signer: "listed-gpg@example.com", Armored: k.gpgSign(t, key, message)}
+	}
+	listed, unlisted, other := signature(k.listedGPG, digest), signature(k.keyringGPG, digest), signature(k.listedGPG, digest+"\n")
+	real, err := exec.LookPath("gpgv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(t *testing.T, texts ...string) {
+		t.Helper()
+		refusedWithNoVerdict(t, "gpgv", listed, digest, signers, append(texts, "a current release of GnuPG")...)
+	}
+
+	t.Run("ST-EXT-DS02-T12 With no gpgv the sign-off is refused, and the fault names the missing program and what to install", func(t *testing.T) {
+		for name, file := range map[string]struct {
+			content string
+			mode    os.FileMode
+		}{"no file": {}, "a file that is not executable": {"#!/bin/sh\nexit 0\n", 0600}} {
+			t.Run(name, func(t *testing.T) {
+				onPath(t, "gpgv", file.content, file.mode)
+				refused(t, "is not installed, or no folder of the PATH holds it", "install a current release of GnuPG, which holds gpgv")
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS02-T13 With a gpgv that cannot run the sign-off is refused, and the fault names the program and why it does not run", func(t *testing.T) {
+		for name, content := range map[string]string{"no program format": "\x00\x01not a program", "a missing interpreter": "#!/no/such/interpreter\n"} {
+			t.Run(name, func(t *testing.T) {
+				onPath(t, "gpgv", content, 0700)
+				refused(t, "cannot run", "repair the gpgv")
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS02-T14 With a gpgv that fails for a cause of its own the sign-off is refused, and the fault gives the failure and not a verdict on the key", func(t *testing.T) {
+		status := func(line string) string { return "echo '[GNUPG:] " + line + "'\n" }
+		valid := status("VALIDSIG " + k.listedGPG + " 2026-12-27 1 0 4 0 22 10 00 " + k.listedGPG)
+		for name, c := range map[string]struct{ script, text string }{
+			"no status line":               {"echo 'gpgv: no memory' >&2; exit 2", "failed with exit status 2 and wrote \"gpgv: no memory\""},
+			"a signal":                     {"kill -9 $$", "failed with signal: killed"},
+			"a signal after a good line":   {valid + "kill -9 $$", "failed with signal: killed"},
+			"a signal after a missing key": {status("NO_PUBKEY 1") + "kill -9 $$", "failed with signal: killed"},
+			"no result":                    {"exit 0", "ended with no result"},
+			"a failure after a good line":  {valid + "echo 'gpgv: no space' >&2; exit 2", "gpgv: no space"},
+			"a keyring that it cannot read": {status("ERROR add_keyblock_resource 33587281") + status("NO_PUBKEY 1") +
+				"echo \"gpgv: keyblock resource '$6': Permission denied\" >&2; exit 2", "keyblock resource 'signers.gpg': Permission denied"},
+			"an algorithm that it does not know": {status("ERRSIG 1 99 10 00 1 4 1") + "echo 'gpgv: Invalid public key algorithm' >&2; exit 2", "Invalid public key algorithm"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				onPath(t, "gpgv", "#!/bin/sh\n"+c.script+"\n", 0700)
+				refused(t, c.text)
+			})
+		}
+	})
+
+	t.Run("ST-EXT-DS02-T15 The real gpgv gives its verdicts: a key that SIGNERS does not list, a signature of other evidence and a damaged signature keep their faults", func(t *testing.T) {
+		onPath(t, "gpgv", "#!/bin/sh\nexec "+real+" \"$@\"\n", 0700)
+		if principal, err := Principal(listed, digest, signers); principal != "listed-gpg@example.com" || err != nil {
+			t.Fatalf("Principal of the listed key gives %q, %v", principal, err)
+		}
+		damaged := listed
+		damaged.Armored = "-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n"
+		for name, c := range map[string]struct {
+			signature Signature
+			signers   Signers
+			want      error
+		}{
+			"an unlisted key":     {unlisted, signers, ErrUnlistedKey},
+			"no GPG key listed":   {listed, Signers{}, ErrUnlistedKey},
+			"other evidence":      {other, signers, ErrNotCovered},
+			"a damaged signature": {damaged, signers, ErrNotCovered},
+		} {
+			principal, err := VerifySignOff(&FillSignOff{EvidenceDigest: digest, Signature: c.signature}, digest, c.signers)
+			if principal != "" || !errors.Is(err, c.want) {
+				t.Errorf("%s: got %q, %v; want %v", name, principal, err, c.want)
+			}
+			if principal, err := Principal(c.signature, digest, c.signers); principal != "" || err != nil {
+				t.Errorf("%s: Principal gives %q, %v; want no identity and no error", name, principal, err)
 			}
 		}
 	})

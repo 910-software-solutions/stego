@@ -439,7 +439,7 @@ func TestMiddlewareRefusalLog(t *testing.T) {
 		return serveWith(v, "/path-s3cr3t-4711", http.Header{"Authorization": {credential}})
 	}
 
-	t.Run("ST-SUP-RP13-LC12-T02 The line of a refused token names the fixed reason and holds no value of the request", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC24-T01 The line of a refused token names the fixed reason and holds no value of the request", func(t *testing.T) {
 		lines := refusedLines(t)
 		v := verifier(t, time.Now)
 		var answer string
@@ -503,7 +503,7 @@ func TestMiddlewareRefusalLog(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP13-LC12-T03 A flood of refused tokens writes one line for each reason in each window, and keeps no value of a token", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC24-T02 A flood of refused tokens writes one line for each reason in each window, and keeps no value of a token", func(t *testing.T) {
 		lines := refusedLines(t)
 		c := newClock()
 		v := verifier(t, c.now)
@@ -540,6 +540,189 @@ func TestMiddlewareRefusalLog(t *testing.T) {
 		got := lines()
 		if len(got) != 1 || read(t, got[0]).Attributes["stego.held_back"] != float64(400) {
 			t.Fatalf("after the window the refusals wrote %q, want one line with stego.held_back 400", got)
+		}
+	})
+}
+
+func TestAuthenticateRefusalLog(t *testing.T) {
+	type line struct {
+		Severity   string         `json:"severity"`
+		Event      string         `json:"event.name"`
+		Message    string         `json:"message"`
+		Attributes map[string]any `json:"attributes"`
+	}
+	read := func(t *testing.T, text string) line {
+		t.Helper()
+		var l line
+		if err := json.Unmarshal([]byte(text), &l); err != nil {
+			t.Fatalf("the line %q is not JSON: %v", text, err)
+		}
+		return l
+	}
+	// The marked text stands in each value that a caller chooses.
+	const marked = "s3cr3t-4711"
+	key := authntest.NewKey(t, "kid-"+marked)
+	set, err := ParseKeys(authntest.Document(key.JWK()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := func(t *testing.T, now func() time.Time) *Verifier {
+		t.Helper()
+		v, err := newVerifier(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC",
+			RoleClaim: "roles", TenantClaim: "tenant", Keys: set}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	mint := func(change func(header, claims map[string]any)) string {
+		header, claims := authntest.Header(key.ID), authntest.Claims(testIssuer, testAudience, "subject-"+marked, time.Now())
+		claims["tenant"] = "tenant-" + marked
+		if change != nil {
+			change(header, claims)
+		}
+		return authntest.Mint(t, header, claims, key)
+	}
+	header := func(member string, value any) string {
+		return mint(func(h, _ map[string]any) { h[member] = value })
+	}
+	claim := func(name string, value any) string {
+		return mint(func(_, c map[string]any) { c[name] = value })
+	}
+	raw := func(payload string) string { return authntest.Mint(t, authntest.Header(key.ID), []byte(payload), key) }
+
+	t.Run("ST-SUP-RP13-LC24-T03 The line of a token that Authenticate refused names each fixed reason and holds no value of the call", func(t *testing.T) {
+		lines := refusedLines(t)
+		pem := filepath.Join(t.TempDir(), "key.pem")
+		if err := os.WriteFile(pem, key.PublicPEM(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pemKeys, err := NewKeySet(context.Background(), KeySource{PEMFile: pem, KeyID: "declared-" + marked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pemKeys.Stop)
+		declared, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: pemKeys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stoppedKeys, err := ParseKeys(authntest.Document(key.JWK()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopped, err := New(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: stoppedKeys})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopped.Stop()
+		ended, cancel := context.WithCancel(context.Background())
+		cancel()
+		good := mint(nil)
+		parts := strings.Split(good, ".")
+		v := verifier(t, time.Now)
+		for _, c := range []struct {
+			reason refusal
+			token  string
+			// v and ctx, when given, replace the verifier and the context of the call.
+			v   *Verifier
+			ctx context.Context
+		}{
+			{reason: errFormat, token: marked},
+			{reason: errEncoding, token: parts[0] + "." + parts[1] + ".A"},
+			{reason: errJSON, token: raw(marked)},
+			{reason: errDuplicate, token: raw(`{"sub":"` + marked + `","sub":"admin"}`)},
+			{reason: errDepth, token: raw(`{"` + marked + `":` + strings.Repeat("[", MaxDepth) + strings.Repeat("]", MaxDepth) + `}`)},
+			{reason: errUnicode, token: raw(`{"sub":"` + marked + `\ud800"}`)},
+			{reason: errAlgorithm, token: authntest.Mint(t, authntest.HeaderOf("HS256", key.ID), map[string]any{"sub": marked}, key.PublicPEM())},
+			{reason: errType, token: header("typ", "typ-"+marked)},
+			{reason: errHeader, token: header("jku", "https://jku-"+marked+".test")},
+			{reason: errKeyID, token: header("kid", []string{marked})},
+			{reason: errDeclaredKeyID, token: good, v: declared},
+			{reason: errUnknownKey, token: header("kid", "other-"+marked)},
+			{reason: errSignature, token: authntest.Mint(t, authntest.Header(key.ID), map[string]any{"sub": marked}, authntest.NewKey(t, key.ID))},
+			{reason: errIDToken, token: claim("nonce", "nonce-"+marked)},
+			{reason: errIssuer, token: claim("iss", "https://iss-"+marked+".test")},
+			{reason: errAudience, token: claim("aud", "aud-"+marked)},
+			{reason: errSubject, token: claim("sub", []string{marked})},
+			{reason: errIssuedAt, token: claim("iat", time.Now().Add(time.Hour).Unix())},
+			{reason: errExpiry, token: mint(func(_, c map[string]any) {
+				c["iat"], c["exp"] = time.Now().Add(-time.Hour).Unix(), time.Now().Add(-time.Minute).Unix()
+			})},
+			{reason: errNotBefore, token: claim("nbf", time.Now().Add(time.Hour).Unix())},
+			{reason: errRoles, token: claim("roles", "role-"+marked)},
+			{reason: errTenant, token: claim("tenant", []string{"tenant-" + marked})},
+			{reason: errProfile, token: claim("email", []string{marked + "@authn.test"})},
+			{reason: errStopped, token: good, v: stopped},
+			{reason: errContext, token: good, ctx: ended},
+		} {
+			t.Run(string(c.reason), func(t *testing.T) {
+				if c.v == nil {
+					c.v = v
+				}
+				if c.ctx == nil {
+					c.ctx = context.Background()
+				}
+				// The error is the refusal of Verify, as before the line.
+				if ctx, err := c.v.Authenticate(c.ctx, "Bearer "+c.token); ctx != nil || err != c.reason {
+					t.Fatalf("Authenticate gave %v, %v, want the refusal %q", ctx, err, c.reason)
+				}
+				got := lines()
+				if len(got) != 1 {
+					t.Fatalf("the refusal wrote the lines %q, want one", got)
+				}
+				if strings.Contains(got[0], marked) || strings.Contains(got[0], c.token) {
+					t.Errorf("the line %q holds a value of the call", got[0])
+				}
+				l := read(t, got[0])
+				want := map[string]any{"stego.reason": string(c.reason), "stego.held_back": float64(0)}
+				if l.Event != "authn.token.refused" || l.Severity != "WARN" || l.Message != "authn: a token was refused" || !maps.Equal(l.Attributes, want) {
+					t.Errorf("the line is %+v, want the event authn.token.refused, WARN and the attributes %v", l, want)
+				}
+			})
+		}
+		// A good token, another scheme and a malformed credential write no line, as over HTTP.
+		for _, credential := range []string{"Bearer " + good, "Basic dXNlcjpwYXNz", "Bearer a b", ""} {
+			_, _ = v.Authenticate(context.Background(), credential)
+		}
+		if got := lines(); len(got) != 0 {
+			t.Errorf("calls with no refused token wrote the lines %q, want none", got)
+		}
+	})
+
+	t.Run("ST-SUP-RP13-LC24-T04 A flood over Authenticate and the middleware writes one line for each reason in each window", func(t *testing.T) {
+		lines := refusedLines(t)
+		c := newClock()
+		v := verifier(t, c.now)
+		var group sync.WaitGroup
+		for worker := range 4 {
+			group.Go(func() {
+				for i := range 100 {
+					credential := fmt.Sprintf("Bearer flood-%d-%d", worker, i)
+					if worker%2 == 0 {
+						_, _ = v.Authenticate(context.Background(), credential)
+					} else {
+						serveWith(v, "/orders", http.Header{"Authorization": {credential}})
+					}
+				}
+			})
+		}
+		group.Wait()
+		if got := lines(); len(got) != 1 {
+			t.Fatalf("400 refusals of one reason over both paths wrote %d lines, want 1", len(got))
+		}
+		if n := len(v.refused.reasons); n != 1 {
+			t.Errorf("400 different tokens left %d entries, want one for the one reason", n)
+		}
+		c.add(RefusedLogEvery - time.Nanosecond)
+		_, _ = v.Authenticate(context.Background(), "Bearer flood")
+		if got := lines(); len(got) != 0 {
+			t.Fatalf("a refusal in the window wrote %q, want no line", got)
+		}
+		c.add(time.Nanosecond)
+		_, _ = v.Authenticate(context.Background(), "Bearer flood")
+		got := lines()
+		if len(got) != 1 || read(t, got[0]).Attributes["stego.held_back"] != float64(400) {
+			t.Fatalf("after the window the refusal wrote %q, want one line with stego.held_back 400", got)
 		}
 	})
 }

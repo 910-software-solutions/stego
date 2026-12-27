@@ -1262,6 +1262,37 @@ func TestWorkerPool(t *testing.T) {
 			t.Fatalf("a pool with no limit: %v", err)
 		}
 	})
+
+	t.Run("ST-SUP-RP01-LC05-T06 The extra slots of a destination take only connections that the pool has free", func(t *testing.T) {
+		noop := func(context.Context, *sql.Tx, Delivery) error { return nil }
+		for _, c := range []struct{ open, reserved, total, short int }{
+			{0, 0, 11, 0}, {16, 0, 11, 0}, {13, 0, 11, 0}, {12, 0, 10, 1}, {16, 5, 9, 2}, {6, 0, 4, 7}, {6, 5, 4, 7},
+		} {
+			q := lazyQueue(t)
+			q.db.SetMaxOpenConns(c.open)
+			w := newWorker(t, q, func(config *WorkerConfig) { config.Concurrency = 4 })
+			for _, name := range []string{"audit", "kafka"} {
+				register(t, w, Destination{Name: name, Handler: noop})
+			}
+			register(t, w, Destination{Name: "authz", Handler: noop, Slots: 8})
+			if err := w.Reserve(c.reserved); err != nil {
+				t.Fatal(err)
+			}
+			if total, short := w.Slots(); total != c.total || short != c.short {
+				t.Fatalf("a pool of %d with %d reserved gives %d slots, %d short; want %d and %d", c.open, c.reserved, total, short, c.total, c.short)
+			}
+			if got := q.db.Stats().MaxOpenConnections; got != c.open {
+				t.Fatalf("the slots changed the pool from %d to %d connections", c.open, got)
+			}
+			if err := w.Reserve(-1); err == nil {
+				t.Fatal("a negative count of reserved connections was accepted")
+			}
+			w.started.Store(true)
+			if err := w.Reserve(1); err == nil {
+				t.Fatal("connections were reserved after Run started")
+			}
+		}
+	})
 }
 
 func TestWorkerBeginFailure(t *testing.T) {
@@ -1351,6 +1382,14 @@ func TestWorkerTenants(t *testing.T) {
 			t.Errorf("with no tenant list the message is %s after %d reads, want done after none", row.State, list.reads.Load()-reads)
 		}
 	})
+}
+
+// countingClock is the system clock, and counts its reads.
+type countingClock struct{ reads *atomic.Int64 }
+
+func (c countingClock) Now() time.Time {
+	c.reads.Add(1)
+	return time.Now()
 }
 
 func TestWorkerBulkhead(t *testing.T) {
@@ -1476,6 +1515,113 @@ func TestWorkerBulkhead(t *testing.T) {
 		}
 		if got := readRow(t, db, m.ID); got.State != Pending || got.Attempts != 0 {
 			t.Fatalf("the refused Run claimed the message: %s after %d attempts", got.State, got.Attempts)
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC34-T06 Only the destination that asks for more slots gets extra ones, and they stay within the checked limit", func(t *testing.T) {
+		noop := func(context.Context, *sql.Tx, Delivery) error { return nil }
+		named := func(slots map[string]int, concurrency int) *Worker {
+			w := newWorker(t, lazyQueue(t), func(c *WorkerConfig) { c.Concurrency = concurrency })
+			for name, n := range slots {
+				register(t, w, Destination{Name: name, Handler: noop, Slots: n})
+			}
+			return w
+		}
+		for _, c := range []struct {
+			name        string
+			slots       map[string]int
+			concurrency int
+			extra       string
+			total       int
+			short       int
+		}{
+			{"none asks", map[string]int{"audit": 0, "authz": 0, "kafka": 0}, 4, "", 4, 0},
+			{"one asks", map[string]int{"audit": 0, "authz": 8, "kafka": 0}, 4, "authz,authz,authz,authz,authz,authz,authz", 11, 0},
+			{"it asks for no more than its part", map[string]int{"authz": 2, "kafka": 1}, 4, "", 4, 0},
+			{"two ask and take turns", map[string]int{"authz": 3, "kafka": 4}, 2, "authz,kafka,authz,kafka,kafka", 7, 0},
+			{"the checked limit cuts the extra slots", map[string]int{"audit": 0, "authz": 32}, 4, strings.Repeat("authz,", 27) + "authz", MaxBatchSize, 2},
+		} {
+			w := named(c.slots, c.concurrency)
+			own := w.slots()
+			// The own slots are as with no destination that asks.
+			for name := range c.slots {
+				if !strings.Contains(strings.Join(own, ","), name) {
+					t.Fatalf("%s: %s has no slot of its own in %v", c.name, name, own)
+				}
+			}
+			if len(own) != max(c.concurrency, len(c.slots)) {
+				t.Fatalf("%s: the own slots are %v", c.name, own)
+			}
+			extra, _ := w.extraSlots(own)
+			if total, short := w.Slots(); strings.Join(extra, ",") != c.extra || total != c.total || short != c.short {
+				t.Fatalf("%s: the extra slots are %v, %d in all and %d short", c.name, extra, total, short)
+			}
+		}
+		w := newWorker(t, lazyQueue(t), nil)
+		for _, n := range []int{-1, MaxBatchSize + 1} {
+			if err := w.Register(Destination{Name: "authz", Handler: noop, Slots: n}); err == nil {
+				t.Fatalf("a destination that asks for %d slots was accepted", n)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP01-LC34-T07 An extra slot claims only while its destination has messages", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		// The queue reads its clock once for each claim.
+		var claims atomic.Int64
+		q := newQueue(t, db, countingClock{&claims})
+		noop := func(context.Context, *sql.Tx, Delivery) error { return nil }
+		idle := newWorker(t, q, nil)
+		register(t, idle, Destination{Name: "authz", Idempotent: true, Handler: noop, Slots: 2})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// One extra slot on an empty queue makes one claim for each wake, and none by itself.
+		woken, ended := make(chan struct{}, 1), make(chan struct{})
+		go func() {
+			defer close(ended)
+			idle.runOne(ctx, ctx, "authz", woken)
+		}()
+		for i := int64(1); i <= 5; i++ {
+			woken <- struct{}{}
+			await(t, func() bool { return claims.Load() >= i })
+			if n := claims.Load(); n != i {
+				t.Fatalf("after %d wakes the sleeping slot made %d claims", i, n)
+			}
+		}
+		idle.StopClaiming()
+		cancel()
+		<-ended
+
+		// A burst wakes them all: the handler holds each message until 4 are in flight, on a worker with one own slot.
+		busy := newWorker(t, newQueue(t, db, nil), nil)
+		var inFlight atomic.Int64
+		full := make(chan struct{})
+		register(t, busy, Destination{Name: "authz", Idempotent: true, Slots: 4, Handler: func(ctx context.Context, _ *sql.Tx, _ Delivery) error {
+			if inFlight.Add(1) == 4 {
+				close(full)
+			}
+			select {
+			case <-full:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+		messages := make([]Message, 12)
+		for i := range messages {
+			messages[i] = message("authz", fmt.Sprintf("tuple:%d", i))
+		}
+		enqueue(t, db, q, messages...)
+		_, result := startWorker(t, busy)
+		await(t, func() bool { return busy.Stats().Delivered == uint64(len(messages)) })
+		busy.StopClaiming()
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range messages {
+			if got := readRow(t, db, m.ID); got.State != Done || got.Attempts != 1 {
+				t.Fatalf("the message %s is %s after %d attempts", m.ResourceKey, got.State, got.Attempts)
+			}
 		}
 	})
 

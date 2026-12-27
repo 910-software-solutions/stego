@@ -261,6 +261,47 @@ func TestIdentityClaims(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP13-LC13-T04 Of the claims of Dex, only those that hold one text can be the tenant", func(t *testing.T) {
+		// docs/operations.md, "Set up Dex", tells which of these claims are safe as the tenant.
+		key := authntest.NewKey(t, "k1")
+		claims := dexClaims()
+		delete(claims, "tenant")
+		claims["groups"], claims["name"], claims["preferred_username"] = []string{"acme"}, "User One", "user1"
+		claims["federated_claims"] = map[string]any{"connector_id": "acme", "user_id": "u-1"}
+		token := authntest.Mint(t, noTyp("RS256", "k1"), claims, key)
+		// A sign-in that did not ask for the scope federated:id.
+		delete(claims, "federated_claims")
+		plain := authntest.Mint(t, noTyp("RS256", "k1"), claims, key)
+		for _, c := range []struct{ path, token, want string }{
+			{"federated_claims.connector_id", token, "acme"},
+			{"sub", token, "CgR1c2VyEgVsb2NhbA"},
+			{"sub", plain, "CgR1c2VyEgVsb2NhbA"},
+			{"federated_claims.user_id", token, "u-1"},
+			{"email", token, "user@authn.test"},
+			{"name", token, "User One"},
+			{"preferred_username", token, "user1"},
+			{"nonce", token, "n-0S6_WzA2Mj"},
+			{"iss", token, testIssuer},
+			{"aud", token, testAudience},
+			// No tenant: the call is refused, and no other claim takes the place of the tenant.
+			{"federated_claims.connector_id", plain, ""},
+			{"federated_claims", token, ""},
+			{"groups", token, ""},
+			{"email_verified", token, ""},
+			{"tenant_id", token, ""},
+		} {
+			v := staticVerifier(t, func(s *Settings) { s.AcceptIDToken, s.RoleClaim, s.TenantClaim = true, "", c.path }, key)
+			if c.want == "" {
+				id, err := v.Verify(context.Background(), c.token)
+				expectRefused(t, id, err, errTenant)
+				continue
+			}
+			if got, ok := expectAccepted(t, v, c.token).TenantClaim(); !ok || got != c.want {
+				t.Errorf("the tenant claim %s gives the tenant %q, %v, want %q", c.path, got, ok, c.want)
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP13-LC13-T02 The subject comes from the configured subject claim only", func(t *testing.T) {
 		key := authntest.NewKey(t, "k1")
 		header := authntest.Header("k1")
