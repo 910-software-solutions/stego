@@ -1,0 +1,24 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+}
+
+definition wallet {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition customer {
+	relation owner: user
+	permission view = owner
+}

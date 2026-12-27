@@ -1,0 +1,61 @@
+definition user {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+	permission start_campaign = admin
+}
+
+definition customer {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+
+definition wallet {
+	relation customer: customer
+	relation tenant: tenant
+	permission view = customer->view
+	permission edit = customer->edit
+	permission operate = customer->edit
+	permission unlock_pin = tenant->support
+	permission record = tenant->worker_sum_balances
+}
+
+definition wallet_transaction {
+	relation wallet: wallet
+	permission view = wallet->view
+}
+
+definition campaign {
+	relation tenant: tenant
+	permission record_order = tenant->worker_record_orders
+	permission view = tenant->audit
+}
+
+definition daily_total {
+	relation tenant: tenant
+	permission view = tenant->audit
+	permission record = tenant->worker_sum_balances
+}
+
+definition service_account {}
+
+definition tenant {
+	relation service: service
+	relation auditor: user
+	relation support_agent: user
+	relation worker_sum_balances: service_account
+	relation worker_record_orders: service_account
+	permission audit = auditor + service->admin
+	permission support = support_agent + service->admin
+	permission record = worker_sum_balances
+	permission record_order = worker_record_orders
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}

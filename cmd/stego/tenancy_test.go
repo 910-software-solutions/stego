@@ -170,7 +170,10 @@ func TestDeclareTenancyWithAuditSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-DECL-UC05-R05-T02 A controller that declares tenants each is accepted", func(t *testing.T) {
-		acceptedSettings(t, withProvisioner("each"))
+	t.Run("ST-DECL-UC05-R05-T02 A controller that declares tenants each has no fault but that controllers are not built", func(t *testing.T) {
+		fault := refusedFault(t, withProvisioner("each"), "controllers")
+		if fault.Rule != "unbuilt-setting" || !strings.Contains(fault.Message, "declare a worker") {
+			t.Errorf("want the fault that controllers are not built and the worker to declare, got %+v", fault)
+		}
 	})
 }

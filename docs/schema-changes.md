@@ -42,9 +42,8 @@ field `title`.
 Generation does not rename a field yet when another part of the declaration
 names it by its declared name and STEGO does not map that name to the
 column. These parts are: a reference (`references`, or a field of type
-`ref`), a `unique_composite`, an invariant, the `scope`, the `implicit`
-fields or the `upsert_key` of a collection, and the context fields or the
-generation fields of the entity. The same parts stop a retype. From
+`ref`), a `unique_composite`, an invariant, and the `scope`, the `implicit`
+fields or the `upsert_key` of a collection. The same parts stop a retype. From
 rest-crud 3.264.0, `patchable` does not stop a retype: the patch request
 takes the field by its name, as the create and the update do. `stego validate` and `stego plan` refuse such a change. The fault
 names the entity, the field and the part that names it, such as `the entity

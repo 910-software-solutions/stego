@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package inventory.v1;
+
+// PlaceOrderRequest places a draft order: it reserves the stock of one item.
+message PlaceOrderRequest {
+  string order_id = 1;
+  string stock_item_id = 2;
+  int32 quantity = 3;
+}
+
+message PlaceOrderResponse {
+  string order_id = 1;
+  string status = 2;
+  int32 total_units = 3;
+}
+
+// AddOrderLineRequest adds a line to an order.
+message AddOrderLineRequest {
+  string order_id = 1;
+  string sku = 2;
+  int32 quantity = 3;
+}
+
+message AddOrderLineResponse {
+  string order_line_id = 1;
+  int32 lines = 2;
+}
+
+// GrantClerkRequest makes a user a clerk of a warehouse.
+message GrantClerkRequest {
+  string warehouse_id = 1;
+  string user = 2;
+}
+
+message GrantClerkResponse {
+  string warehouse_id = 1;
+}
