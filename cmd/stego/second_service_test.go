@@ -334,6 +334,16 @@ func TestSecondService(t *testing.T) {
 				r.declare(t, "again", "orders")
 				return "again"
 			}, old, []string{"removed the record of a release in orders", `the service "orders"`}},
+			{"a service that main removed in the commit of a new one, whose record is like the old one", func(t *testing.T, r *serviceRepository) string {
+				r.declare(t, "journal", "journal").must(t, "apply")
+				r.remove(t, "notes")
+				r.commit(t, "journal in the place of notes")
+				if status := git(t, r.root, "log", "-1", "--format=", "--name-status", "-M", "--", "notes/.stego/state.yaml", "journal/.stego/state.yaml"); !strings.HasPrefix(status, "R") {
+					t.Fatalf("git shows no rename of the record: %s", status)
+				}
+				r.declare(t, "again", "notes")
+				return "again"
+			}, "main", []string{`removed the record of a release in notes, of the service "notes"`}},
 			{"a service that another base than the default branch removed", func(t *testing.T, r *serviceRepository) string {
 				git(t, r.root, "checkout", "-q", "-b", "release")
 				git(t, r.root, "branch", "-f", "main", emptyBase(t, r))
