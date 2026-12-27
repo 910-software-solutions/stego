@@ -103,7 +103,7 @@ func newDownloads(t *testing.T, places int) *downloads {
 	}
 	mux := http.NewServeMux()
 	for path, spec := range map[string]DownloadSpec[photo]{"content": {Personal: true, Name: func(p photo) string { return p.Name }}, "open": {},
-		"ranged": {Personal: true, Ranges: true},
+		"ranged":  {Personal: true, Ranges: true},
 		"preview": {Preview: true}, "personal-preview": {Personal: true, Preview: true}} {
 		spec.Query, spec.Entity, spec.File = mustQuery(t, "download-"+path, d.photos), d.photos, func(p photo) files.File { return p.Content }
 		spec.Probes, spec.SubjectType, spec.ID = probe.NewRecorder(nil), "user", func(r *http.Request) string { return r.PathValue("id") }

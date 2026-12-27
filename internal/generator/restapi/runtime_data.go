@@ -251,8 +251,9 @@ func validateRuntimeData(ctx gen.Context, entities map[string]types.Entity) erro
 				if p := e.Permissions[op]; p == "" || p == types.PermissionPublic {
 					return fmt.Errorf("rest-api: collection %s declares %s with the permission %q; who changed or viewed a row is decided on a permission of %s that the declaration names, and it is never public", c.Name, op, p, e.ResourceType)
 				}
-				if op == types.OpActivity && e.ActivityAfterDelete != "" && (ctx.Tenancy == nil || ctx.Tenancy.Provisioning == nil || ctx.Tenancy.Provisioning.ResourceType == "" || ctx.ServiceName == "") {
-					return fmt.Errorf("rest-api: entity %s declares activity_after_delete; the activity of a deleted row is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), which the declaration does not declare", e.Name)
+				if (op == types.OpActivity && e.ActivityAfterDelete != "" || op == types.OpViewers && e.ViewersAfterErasure != "") &&
+					(ctx.Tenancy == nil || ctx.Tenancy.Provisioning == nil || ctx.Tenancy.Provisioning.ResourceType == "" || ctx.ServiceName == "") {
+					return fmt.Errorf("rest-api: entity %s declares activity_after_delete or viewers_after_erasure; each is decided on the service-level resource of the tenant provisioning (ST-SUP-RC29-OC01), which the declaration does not declare", e.Name)
 				}
 			case types.OpUpdate, types.OpPatch, types.OpDelete:
 				// Every write of a row decides a permission on it before the fill; a write with none would run
@@ -3071,8 +3072,15 @@ func (c *runtimeCollection) servesFeed() bool {
 // out: they change with each change and tell nothing more than the entry does (ST-SUP-RP05-LC18).
 var filledFields = map[string]bool{"created_by": true, "created_time": true, "updated_by": true, "updated_time": true, "generation": true}
 
+// erasedViewers tells whether the viewers of the collection also give the erased persons, to a caller with the
+// permission Viewers after erasure.
+func (c *runtimeCollection) erasedViewers() bool {
+	return c.ops[types.OpViewers] && c.entity.ViewersAfterErasure != ""
+}
+
 // feedDeclaration writes the feed of the collection: the permissions of its operations activity and viewers, the
-// permission of the activity of a deleted row on the service-level resource of the tenant provisioning, and the
+// permissions of the activity of a deleted row and of the erased viewers on the service-level resource of the tenant
+// provisioning, and the
 // declared fields whose names an entry may show, by the column that the audit names (ST-SUP-RC20-OC70).
 func (w *runtimeHandlerWriter) feedDeclaration() {
 	c, e := w.c, w.c.entity
@@ -3083,10 +3091,17 @@ func (w *runtimeHandlerWriter) feedDeclaration() {
 	if c.ops[types.OpViewers] {
 		w.f("\tViewers: %q,\n", e.Permissions[types.OpViewers])
 	}
+	deleted, erased := c.ops[types.OpActivity] && e.ActivityAfterDelete != "", c.erasedViewers()
+	if deleted {
+		w.f("\t// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).\n\tAfterDelete: %q,\n", e.ActivityAfterDelete)
+	}
+	if erased {
+		w.f("\t// Who viewed a row among the erased persons is decided on it too, with no name of a person.\n\tViewersAfterErasure: %q,\n", e.ViewersAfterErasure)
+	}
+	if deleted || erased {
+		w.f("\tServiceType: %q, ServiceName: %q,\n", w.ctx.Tenancy.Provisioning.ResourceType, w.ctx.ServiceName)
+	}
 	if c.ops[types.OpActivity] {
-		if e.ActivityAfterDelete != "" {
-			w.f("\t// The activity of a deleted row is decided on the service-level resource in the tenant (ST-SUP-RC29-OC01).\n\tAfterDelete: %q, ServiceType: %q, ServiceName: %q,\n", e.ActivityAfterDelete, w.ctx.Tenancy.Provisioning.ResourceType, w.ctx.ServiceName)
-		}
 		w.f("\tFields: []query.FeedField{")
 		for _, f := range e.Fields {
 			if !f.Secret() && !filledFields[f.Name] {
@@ -3115,11 +3130,20 @@ func (w *runtimeHandlerWriter) feed(op types.Operation) {
 	}
 	w.f("func (h *%sHandler) %s(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal, name)
 	w.start(false)
-	w.f("\tlimit, cursor, detail := query.FeedParameters(r)\n\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
+	erased := op == types.OpViewers && c.erasedViewers()
+	if erased {
+		w.f("\tlimit, cursor, erased, detail := query.ViewersParameters(r)\n")
+	} else {
+		w.f("\tlimit, cursor, detail := query.FeedParameters(r)\n")
+	}
+	w.f("\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
 	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
 	w.f("\tvar after query.Cursor\n\tif cursor != \"\" {\n\t\tif after, err = h.rt.Queries.ParseCursor(%s, b.Tenant, b.Principal, cursor); err != nil {\n\t\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\t\treturn\n\t\t}\n\t}\n", q)
 	w.awaitWrite()
 	w.f("\tpage, err := query.Run(r.Context(), h.rt.Queries, %s, h.rt.boundQuery(r.Context(), b, %s), query.FeedRequest{ID: id, After: after, Limit: limit", q, q)
+	if erased {
+		w.f(", Erased: erased")
+	}
 	// The row, or the before of its deleted entry, is of the parent of the path and has the implicit values of the
 	// collection (ST-SUP-RC20-OC23, ST-SUP-RC20-OC24).
 	var within []string

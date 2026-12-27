@@ -88,6 +88,7 @@ var declarationKeys = map[string]string{
 	"Entity.observations":                          "reference",
 	"Entity.observations{key}":                     "none",
 	"Entity.tenant":                                "none",
+	"Entity.viewers_after_erasure":                 "none",
 	"EntityAuthorization.context_fields":           "none", // request.<caveat parameter>
 	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityAuthorization.permissions":              "none",

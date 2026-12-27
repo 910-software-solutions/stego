@@ -491,7 +491,8 @@ stays as it is.
    month while the service runs, and reads and writes go on. Only the index of
    the whole table, which holds no row, needs a short lock: the job waits at most
    a second for it, and tries again. The step `viewers` makes the table
-   `stego_viewers.entries`.
+   `stego_viewers.entries`, and `stego_viewers.forgotten` for the persons that the
+   app erased.
 4. The job has 10 minutes. When a large audit needs longer, the job fails with
    the name of the step, and the running release goes on. Run the job again: it
    keeps the index of each month that is done.

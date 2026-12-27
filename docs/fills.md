@@ -946,6 +946,11 @@ the row. A fill that returns this error gets the answer 404 with the code
 matches `command.ErrRefused`, so a worker fill can tell a deny from a missing
 row.
 
+In a service with the operation `viewers`, a command that erases a person takes
+them off each list of who viewed a row with `h.ForgetViewer(ctx, person)` (see
+[When a person is erased](activity.md#when-a-person-is-erased)). It decides no
+permission of its own: the permission of the command covers it.
+
 Other errors of the handle:
 
 | Error | When |

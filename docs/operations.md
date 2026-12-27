@@ -1318,8 +1318,9 @@ before a client reaches the service:
    writes its audit row.
 5. Read each row again. The answer is 404.
 6. For an entity with `viewers`, the backup also brings back who viewed a row.
-   Remove the entries of each person that you erased after `T0` again (see [When a
-   person asks you to erase their data](#when-a-person-asks-you-to-erase-their-data)).
+   Send the command that erased a person again for each person that you erased
+   after `T0`, or remove their entries again (see [When a person asks you to erase
+   their data](#when-a-person-asks-you-to-erase-their-data)).
 
 ### Drill a restore beside the live database
 
@@ -1513,11 +1514,13 @@ as the one who did something with the rows of others, in two places:
 
 | Where | What to do | Why |
 |---|---|---|
-| Who viewed the rows, for an entity with `viewers` | Remove their entries with the statement below. Without it they stay until `audit.viewers_kept` after the last view, 90 days by default | The list is a help for the users, and nothing needs it after the person is gone |
+| Who viewed the rows, for an entity with `viewers` | Let the command that erases the person call `ForgetViewer` (see [When a person is erased](activity.md#when-a-person-is-erased)). The person is then off each list at once. Their entries stay for the auditors alone, until `audit.viewers_kept` after the last view, 90 days by default. To remove them at once, use the statement below | The list is a help for the users, and it does not need a person who is gone. The auditors can need to know who saw a row, for a limited time |
 | The audit rows and the audit sink, and so who changed the rows | Nothing. They stay until `audit.retention` ends, 13 months by default | They are the record of who changed what, and of who read personal data. Each row holds the hash of the row before it, so nobody can take one out and keep the proof that no other row was changed |
 
 Do these steps when the person can no longer sign in. A read that they make later
 makes an entry again.
+
+To remove the entries too, and not only to hide them:
 
 1. Take the ID of the person in SpiceDB, such as `aHR0cHM6...`, before you
    delete the row that holds it. It is the `id` of the `actor` in the answers of

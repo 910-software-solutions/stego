@@ -404,6 +404,126 @@ func TestViewers(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP11-LC28-T14 An erased person is off each list from the commit, by one row and in one tenant, comes back only with a later view, and the mark goes when each entry that it hides is out of its time", func(t *testing.T) {
+		e := newViewersEnv(t)
+		for _, id := range []string{"o1", "o2"} {
+			e.order(t, "t1", id)
+			e.order(t, "t2", id)
+			for _, tenantID := range []string{"t1", "t2"} {
+				e.view(t, ctx, tenantID, "user:sam", id)
+				e.view(t, ctx, tenantID, "user:kim", id)
+			}
+		}
+		b := bound(t, "t1", "user:sam", "viewers")
+		sam := authz.Subject{Type: "user", ID: "sam"}
+		// read gives the lists of an order in t1 as "actor" and of the erased persons as "actor erased".
+		read := func(id string) []string {
+			t.Helper()
+			tx, err := tenant.Begin(ctx, e.db, b.Tenant, &sql.TxOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			var out []string
+			for name, list := range map[string]func(context.Context, *sql.Tx, tenant.Tenant, string, string, time.Time, ViewerPosition, int) ([]Viewer, ViewerPosition, error){"": Viewers, " erased": ErasedViewers} {
+				got, _, err := list(ctx, tx, b.Tenant, "order", id, time.Now().Add(-24*time.Hour), ViewerPosition{}, 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range got {
+					if v.Erased.IsZero() != (name == "") || v.FirstViewed.After(v.LastViewed) {
+						t.Errorf("the entry%s is %+v", name, v)
+					}
+					out = append(out, v.Actor.ID+name)
+				}
+			}
+			slices.Sort(out)
+			return out
+		}
+		forget := func(commit bool) {
+			t.Helper()
+			tx, err := tenant.Begin(ctx, e.db, b.Tenant, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			// The mark takes its own time, not the one of the start of the transaction.
+			if _, err := tx.Exec("SELECT now()"); err != nil {
+				t.Fatal(err)
+			}
+			e.view(t, ctx, "t1", "user:sam", "o1")
+			if err := ForgetViewer(ctx, tx, b.Tenant, sam); err != nil {
+				t.Fatal(err)
+			}
+			if got := read("o1"); !slices.Equal(got, []string{"kim", "sam"}) {
+				t.Errorf("before the commit the lists give %v", got)
+			}
+			if commit {
+				if err := tenant.Commit(ctx, tx, b.Tenant); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		e.age(t, 20)
+		forget(false)
+		if got := read("o1"); !slices.Equal(got, []string{"kim", "sam"}) {
+			t.Errorf("after an erasure that rolled back the lists give %v", got)
+		}
+		e.age(t, 20)
+		forget(true)
+		for _, id := range []string{"o1", "o2"} {
+			if got := read(id); !slices.Equal(got, []string{"kim", "sam erased"}) {
+				t.Errorf("after the erasure the lists of %s give %v, want sam among the erased persons alone", id, got)
+			}
+		}
+		var marks int
+		if err := e.admin.QueryRow("SELECT count(*) FROM stego_viewers.forgotten").Scan(&marks); err != nil || marks != 1 || len(e.entries(t)) != 8 {
+			t.Errorf("%d marks (%v) and the entries %q, want one mark and the 8 entries", marks, err, e.entries(t))
+		}
+		// A view after the erasure is written at once, also inside the 15 minutes, and shows no time from before.
+		e.view(t, ctx, "t1", "user:sam", "o1")
+		if got := read("o1"); !slices.Equal(got, []string{"kim", "sam"}) {
+			t.Errorf("after a later view the lists give %v, want sam back", got)
+		}
+		tx, err := tenant.Begin(ctx, e.db, b.Tenant, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := Viewers(ctx, tx, b.Tenant, "order", "o1", time.Now().Add(-24*time.Hour), ViewerPosition{}, 1)
+		_ = tx.Rollback()
+		if err != nil || len(got) != 1 || got[0].Actor != sam || !got[0].FirstViewed.Equal(got[0].LastViewed) {
+			t.Errorf("the entry of the person who came back is %+v (%v), want no time from before the erasure", got, err)
+		}
+		// Another tenant never knew of it.
+		b = bound(t, "t2", "user:kim", "viewers")
+		if got := read("o1"); !slices.Equal(got, []string{"kim", "sam"}) {
+			t.Errorf("in another tenant the lists give %v", got)
+		}
+		// The clean-up keeps the mark as long as it hides an entry that is in its time.
+		list, err := tenant.Migration("public", e.runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.insert(t, list)
+		e.insert(t, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'), ('t2')")
+		for _, c := range []struct{ hours, want int }{{23, 1}, {25, 0}} {
+			hours, want := c.hours, c.want
+			e.insert(t, "UPDATE stego_viewers.forgotten SET forgotten_at = now() - $1 * interval '1 hour'", hours)
+			if want == 0 {
+				e.insert(t, "UPDATE stego_viewers.entries SET first_viewed_at = first_viewed_at - interval '26 hours', last_viewed_at = last_viewed_at - interval '26 hours' WHERE actor_id = 'user:sam'")
+			}
+			if _, err := CleanViewers(ctx, e.db, "public", 24*time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.admin.QueryRow("SELECT count(*) FROM stego_viewers.forgotten").Scan(&marks); err != nil || marks != want {
+				t.Errorf("the clean-up of a day left %d marks of %d hours (%v), want %d", marks, hours, err, want)
+			}
+			if want == 0 && strings.Contains(strings.Join(e.entries(t), " "), "sam") {
+				t.Errorf("the clean-up left %q", e.entries(t))
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RP11-LC28-T13 The statement of the operations guide removes each entry of one person in one tenant, at most 1,000 in one transaction, waits for no request, and can run again", func(t *testing.T) {
 		data, err := os.ReadFile("../../../docs/operations.md")
 		if err != nil {
