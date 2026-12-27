@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/910-software-solutions/stego/internal/gen"
+	"github.com/910-software-solutions/stego/internal/openapicontract"
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
@@ -38,9 +39,12 @@ type factoryCommand struct {
 	Name                                 string
 	Method, Path                         string
 	ID, Query, IdempotentWrites, Confirm bool
-	PathParameters                       [][2]string
-	Fields                               []factoryField
-	Success, EmptyResponses              []int
+	// RowVersion tells that the operation takes the version of the row that it changes, and RowRead that the document has
+	// a read of the row at the same path (ST-SUP-RC04-OC42).
+	RowVersion, RowRead     bool
+	PathParameters          [][2]string
+	Fields                  []factoryField
+	Success, EmptyResponses []int
 	// BodyFields are the secret members, which have no flag and which only --body FILE gives (ST-SUP-RC04-OC32).
 	BodyFields []factoryField
 	// Sensitive tells that a success answer holds a secret, so the CLI writes it only to --output-file
@@ -59,7 +63,7 @@ type factoryResource struct {
 	Kind, APIVersion, Path    string
 	CreateFields, PatchFields []factoryField
 	IdempotentWrites          bool
-	// ConditionalPatch states that the patch operation takes the header If-Match (ST-SUP-RC04-OC38).
+	// ConditionalPatch states that the patch operation takes the version of the row (ST-SUP-RC04-OC38).
 	ConditionalPatch bool
 }
 
@@ -97,6 +101,8 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 			op := item.GetOperation(method)
 			c, ok := operationCommand(p, method, op)
 			c.IdempotentWrites = (method == "POST" || method == "PATCH") && keyed(item, op)
+			c.RowVersion = rowVersion(item, op)
+			c.RowRead = c.RowVersion && c.ID && item.Get != nil
 			if ok && len(commands) < maxCommands {
 				commands = append(commands, c)
 			}
@@ -124,6 +130,9 @@ func factorySource(ctx gen.Context, runtimeImport string) ([]byte, error) {
 		fmt.Fprintf(&b, "\t\t\t{Name: []string{%q}, Method: %q, Path: %q, ID: %t, Query: %t, IdempotentWrites: %t, Confirm: %t,", c.Name, c.Method, c.Path, c.ID, c.Query, c.IdempotentWrites, c.Confirm)
 		if c.Sensitive {
 			b.WriteString(" Sensitive: true,")
+		}
+		if c.RowVersion {
+			fmt.Fprintf(&b, " RowVersion: true, RowRead: %t,", c.RowRead)
 		}
 		if len(c.PathParameters) > 0 {
 			b.WriteString(" PathParameters: []command.PathParameter{")
@@ -403,7 +412,7 @@ func applyResource(doc *openapi3.T, p string, item *openapi3.PathItem, service s
 		}
 	}
 	r.IdempotentWrites = keyed(item, item.Post) && one != nil && one.Patch != nil && keyed(one, one.Patch)
-	r.ConditionalPatch = one != nil && one.Patch != nil && headerParameter(one, one.Patch, "If-Match")
+	r.ConditionalPatch = one != nil && one.Patch != nil && rowVersion(one, one.Patch)
 	// The runtime needs the name among the fields of the create and of the patch, so a collection with no patch
 	// that takes the name is no apply resource: apply cannot change a resource that it finds.
 	if !slicesContainsKey(r.PatchFields, "name") || len(r.CreateFields) > maxFields || len(r.PatchFields) > maxFields {
@@ -424,6 +433,18 @@ func headerParameter(item *openapi3.PathItem, op *openapi3.Operation, name strin
 	for _, params := range []openapi3.Parameters{item.Parameters, op.Parameters} {
 		for _, ref := range params {
 			if ref != nil && ref.Ref == "" && ref.Value != nil && ref.Value.In == "header" && strings.EqualFold(ref.Value.Name, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// rowVersion tells whether the operation takes the version of the row that it changes in If-Match.
+func rowVersion(item *openapi3.PathItem, op *openapi3.Operation) bool {
+	for _, params := range []openapi3.Parameters{item.Parameters, op.Parameters} {
+		for _, ref := range params {
+			if ref != nil && ref.Value != nil && ref.Value.In == "header" && ref.Value.Extensions[openapicontract.RowVersionMark] == true {
 				return true
 			}
 		}

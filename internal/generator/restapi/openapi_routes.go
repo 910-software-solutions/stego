@@ -137,14 +137,18 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 			return nil, fmt.Errorf("the command %s has no message %sRequest or %sResponse in the proto files of the command component", c.Name, goName, goName)
 		}
 		params := pathParameters(routePath)
+		// member gives the field of the request that a name of the declaration names, in either form.
+		member := func(name string) protoreflect.FieldDescriptor {
+			if f := request.Fields().ByName(protoreflect.Name(name)); f != nil {
+				return f
+			}
+			return request.Fields().ByJSONName(name)
+		}
 		body := messageSchema(request, 0, map[protoreflect.FullName]bool{})
 		writeOnlySecrets(&body)
 		for _, p := range params {
 			delete(body.Properties, p)
-			f := request.Fields().ByName(protoreflect.Name(p))
-			if f == nil {
-				f = request.Fields().ByJSONName(p)
-			}
+			f := member(p)
 			if f == nil {
 				continue
 			}
@@ -179,6 +183,9 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		}
 		op.Parameters = append(op.Parameters, revocationParameters()...)
 		addRevocationPending(op.Responses)
+		if writesResource(ctx.Entities, c) {
+			op = commandVersion(op, slices.ContainsFunc(params, func(p string) bool { return member(p) != nil && member(p) == member(c.ResourceMember) }))
+		}
 		refusals(op.Responses, c.Refusals)
 		commandFileResponses(c.Command, op.Responses)
 		op = erasable(withKeptHeader(op), ctx.Entities, slices.Concat(c.Writes, c.Reads), ctx.ErrorTypeBase)
@@ -226,6 +233,28 @@ func routeOperations(ctx gen.Context) (map[string]map[string]openAPIOperation, e
 		}
 	}
 	return out, nil
+}
+
+// writesResource tells whether the command c declares that it writes the entity of its resource, so a request that
+// changes the row of the resource names the version of it (ST-SUP-RP10-LC77).
+func writesResource(entities []types.Entity, c gen.Command) bool {
+	for _, e := range entities {
+		if e.ResourceType != "" && e.ResourceType == c.ResourceType && slices.Contains(c.Writes, e.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// commandVersion gives the operation of such a command the If-Match and the ETag of the row of its resource. A route
+// that names the row needs If-Match. A route that does not, such as a create whose body names the parent, can leave the
+// row as it is, so there the document does not require it; the runtime does when the row changes.
+func commandVersion(op openAPIOperation, required bool) openAPIOperation {
+	description := "The version of the row that the command was decided on: the " + etagHeader + " of the last read or write of the row, such as \"7\"."
+	if !required {
+		description += " The command needs it when it changes the row."
+	}
+	return withVersion(op, required, description, "The version of the row of the resource after the command, such as \"7\": the next change of the row sends it in "+ifMatchHeader)
 }
 
 // refusals adds the problem response of each declared refusal to responses, by its status.

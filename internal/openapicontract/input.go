@@ -100,7 +100,8 @@ func checkDocument(data []byte) error {
 					// operation of a command (ST-SUP-RC20-OC53), x-kept a patch member that a write cannot change
 					// (ST-SUP-RC20-OC46), x-stego-opaque a command answer with an opaque protobuf member
 					// (ST-SUP-RC20-OC54), x-output-only a request member that the server sets (ST-SUP-RC20-OC55), and
-					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63).
+					// x-stego-upload an operation whose body is the bytes of a file (ST-SUP-RC20-OC63). RowVersionMark marks a
+					// parameter.
 					if !documentMarks[key.Value] || value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
 						return fmt.Errorf("unsupported OpenAPI extension")
 					}
@@ -125,7 +126,13 @@ func checkDocument(data []byte) error {
 }
 
 // documentMarks are the extensions that an OpenAPI input may hold, each with a boolean value.
-var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true, "x-stego-upload": true}
+var documentMarks = map[string]bool{"x-sensitive": true, "x-stego-command": true, "x-kept": true, "x-stego-opaque": true, "x-output-only": true,
+	"x-stego-upload": true, RowVersionMark: true}
+
+// RowVersionMark marks the If-Match parameter of a change of a stored row, which takes the version of the row
+// (ST-SUP-RC20-OC76), so a client can read it in the row that it changes. The tag of another thing, such as of the
+// bytes of a file, has no mark.
+const RowVersionMark = "x-stego-row-version"
 
 func Load(ctx gen.Context) (*openapi3.T, error) {
 	inputs := ctx.Inputs

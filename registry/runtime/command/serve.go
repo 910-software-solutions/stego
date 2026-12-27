@@ -40,6 +40,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -254,8 +255,9 @@ func (f *fillFault) log() {
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
 // field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
 // 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty), and so is one for the marks of a row
-// (ErrArchived, ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); a request that
-// names no version of the row is 428 and one that names another version 412 (CheckVersion); a conflict after the last attempt is 409 conflict; a decision that the provider could
+// (ErrArchived, ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); a change that
+// names no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
+// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound
 // that also holds one of these two causes is that 503, so that the caller tries again. A COMMIT whose outcome is
@@ -290,6 +292,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 	if errors.As(err, &large) {
 		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,
 			Field: large.field, Reason: ReasonTooLarge}
+	}
+	if status, code, ok := rowversion.Status(err); ok && !unavailableNow(err) {
+		// A change that names no version of its row, or another one than the stored row has (ST-SUP-RP35-LC01).
+		return Outcome{Status: status, Code: code, Audit: audit.OutcomeFailed}
 	}
 	var invalid *invalidError
 	if errors.As(err, &invalid) {
@@ -344,9 +350,13 @@ func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
 	switch o.Code {
 	case ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeTreeTooLarge, ErrorCodeArchived, ErrorCodeNotArchived,
-		ErrorCodeNotInTrash, ErrorCodeTaken, ErrorCodeVersionRequired, ErrorCodeVersionChanged:
+		ErrorCodeNotInTrash, ErrorCodeTaken:
 		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
 		st.Code = int32(codes.FailedPrecondition)
+	}
+	if o.Code == rowversion.CodeChanged {
+		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
+		st.Code = int32(codes.Aborted)
 	}
 	if o.Field != "" || o.Code == ErrorCodeTooLarge {
 		st.Details = []*anypb.Any{badRequest(o.Field, o.Reason)}
@@ -593,7 +603,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			return
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Body: body,
-			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
+			Resource: s.Resource(request), Match: rowversion.Read(r.Header), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Retention: s.Retention}
 		if s.Files != nil {
 			if refused := decideFirst(r.Context(), rt, s, req); refused != nil {
@@ -696,7 +706,7 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, awaitStatus(ctx, err)
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
-			Resource: s.Resource(request), RequestID: NewID(), Retention: s.Retention}
+			Resource: s.Resource(request), Match: rowversion.Of(md.Get(rowversion.Metadata)), RequestID: NewID(), Retention: s.Retention}
 		result, failed := serveRun(ctx, rt, s, req, decode)
 		switch {
 		case failed != nil:
@@ -715,6 +725,9 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Internal, ErrorCodeInternal)
 		}
 		sendRevocation(ctx, result.Response.Header)
+		if tag := result.Response.Header.Get(rowversion.TagHeader); tag != "" {
+			_ = grpc.SetHeader(ctx, metadata.Pairs(rowversion.TagMetadata, tag))
+		}
 		return response, nil
 	}, nil
 }
@@ -800,7 +813,7 @@ func ServeRevocationStatus(rt *Runtime, subjectType string) http.Handler {
 // RPCCode is the gRPC status code of an HTTP status of a command answer.
 func RPCCode(httpStatus int) codes.Code {
 	switch httpStatus {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge, http.StatusPreconditionRequired:
 		return codes.InvalidArgument
 	case http.StatusUnauthorized:
 		return codes.Unauthenticated
@@ -882,15 +895,16 @@ func SetPath(field *string, value string) error {
 
 // The fixed titles of the problem responses.
 var titles = map[int]string{
-	http.StatusBadRequest:          "the request is not valid",
-	http.StatusUnauthorized:        "the request is not authenticated",
-	http.StatusForbidden:           "the request is not allowed",
-	http.StatusNotFound:            "the resource is not found",
-	http.StatusMethodNotAllowed:    "the method is not allowed",
-	http.StatusConflict:            "the request conflicts with the state of the resource",
-	http.StatusPreconditionFailed:  "a precondition of the request does not hold",
-	http.StatusUnprocessableEntity: "the request cannot be carried out",
-	http.StatusInternalServerError: "the command failed",
+	http.StatusBadRequest:           "the request is not valid",
+	http.StatusUnauthorized:         "the request is not authenticated",
+	http.StatusForbidden:            "the request is not allowed",
+	http.StatusNotFound:             "the resource is not found",
+	http.StatusMethodNotAllowed:     "the method is not allowed",
+	http.StatusConflict:             "the request conflicts with the state of the resource",
+	http.StatusPreconditionFailed:   "a precondition of the request does not hold",
+	http.StatusPreconditionRequired: "the request names no version of the resource",
+	http.StatusUnprocessableEntity:  "the request cannot be carried out",
+	http.StatusInternalServerError:  "the command failed",
 }
 
 // writeProblem writes a problem response (RFC 9457) with a fixed title, the status, the problem type, and the fixed

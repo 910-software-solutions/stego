@@ -44,6 +44,13 @@ outcome, send it with the same key.
 limit of the service, and gives the time after which to send the same request
 again, with the same key. Another 429, such as of a proxy, is not that answer.
 
+A change of a stored row names the version of the row that was read. Give it in
+the parameters with `sdk.IfMatch`, such as
+`PatchOrdersParams{IfMatch: sdk.IfMatch(order.Version)}`. An upsert takes a
+pointer, because a new key has no version. `sdk.VersionChanged(status)` tells
+the answer 412 of a row that changed after that read: read it again and decide
+again (see [The version of a row](../../../docs/row-versions.md)).
+
 A secret member of a request, such as a PIN, is never in an answer. When the
 request requires it, it is a plain field, such as `PortalPin string`; when the
 request does not require it, such as on an update that keeps the stored value,

@@ -1204,10 +1204,64 @@ func (r reply) member(t *testing.T, name string) string {
 	return s
 }
 
-// send sends one request with the caller's token and, when key is not empty, the idempotency key.
+// send sends one request with the caller's token and, when key is not empty, the idempotency key. A change of a stored
+// row names the version that the row has now, as a client does that read it just before (ST-SUP-RC20-OC76): the check
+// that is about the version itself gives its own If-Match to sendWith.
 func (e *env) send(c caller, method, path, key, body string) reply {
 	e.t.Helper()
 	return e.sendWith(c, method, path, key, body, nil)
+}
+
+// now gives the tag of the version that the row that a change of the caller names has now, and an empty one for no
+// row: the row of the ID at the end of the path, or, for an upsert, the row of the last parent of the path and of the
+// value of the collection that has the key of the body.
+func (e *env) now(c caller, method, path, body string) string {
+	e.t.Helper()
+	path, _, _ = strings.Cut(path, "?")
+	segments := strings.Split(strings.Trim(path, "/"), "/")
+	last := segments[len(segments)-1]
+	where := fmt.Sprintf("tenant_id = '%s'", c.tenant.ID())
+	var tables []string
+	if uuid.Validate(last) == nil {
+		where += fmt.Sprintf(" AND id = '%s'", last)
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'authz_token'`)
+		must(e.t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			must(e.t, rows.Scan(&name))
+			tables = append(tables, name)
+		}
+		must(e.t, rows.Err())
+	} else if method == http.MethodPut {
+		tables = []string{last}
+		if last == "flags" || last == "settings" {
+			tables = []string{"settings"}
+			where += fmt.Sprintf(" AND source = '%s'", strings.TrimSuffix(last, "s"))
+		}
+		if len(segments) > 3 {
+			where += fmt.Sprintf(" AND %s_id = '%s'", strings.TrimSuffix(segments[len(segments)-3], "s"), segments[len(segments)-2])
+		}
+		var key map[string]any
+		_ = json.Unmarshal([]byte(body), &key)
+		named := false
+		for _, column := range []string{"name", "code", "label"} {
+			if value, ok := key[column].(string); ok {
+				where, named = where+fmt.Sprintf(" AND %s = '%s'", column, strings.ReplaceAll(value, "'", "''")), true
+				break
+			}
+		}
+		if !named {
+			return ""
+		}
+	}
+	for _, table := range tables {
+		var version int64
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT version FROM "`+table+`" WHERE `+where).Scan(&version); err == nil {
+			return fmt.Sprintf("%q", strconv.FormatInt(version, 10))
+		}
+	}
+	return ""
 }
 
 // sendWith is send with the request headers given.
@@ -1227,8 +1281,20 @@ func (e *env) sendWith(c caller, method, path, key, body string, headers map[str
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	if _, given := headers["If-Match"]; !given && (method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete) {
+		tag := e.now(c, method, path, body)
+		if last := path[strings.LastIndex(path, "/")+1:]; tag == "" && (method != http.MethodPut || uuid.Validate(last) == nil) {
+			tag = `"1"`
+		}
+		if tag != "" {
+			request.Header.Set("If-Match", tag)
+		}
+	}
 	for name, value := range headers {
 		request.Header.Set(name, value)
+		if value == "" {
+			request.Header.Del(name)
+		}
 	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)
@@ -1814,6 +1880,9 @@ func TestCrud(t *testing.T) {
 			request.Header.Set("Authorization", "Bearer "+a.token)
 			if key != "" {
 				request.Header.Set("Idempotency-Key", `"`+key+`"`)
+			}
+			if method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
+				request.Header.Set("If-Match", e.now(a, method, path, body))
 			}
 			decorate(request)
 			response, err := http.DefaultClient.Do(request)
@@ -3665,7 +3734,7 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC14-T01 An upsert with optimistic concurrency updates only under the If-Match of the stored generation", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC14-T01 An upsert updates a stored row only under the If-Match of its version", func(t *testing.T) {
 		e := service(t)
 		tn := newTenant()
 		a := e.as("u-1", tn)
@@ -3673,17 +3742,13 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		quotas := "/api/v1/folders/" + folder + "/quotas"
 		put := func(body string, ifMatch string) reply {
 			t.Helper()
-			headers := map[string]string{}
-			if ifMatch != "" {
-				headers["If-Match"] = ifMatch
-			}
-			return e.sendWith(a, http.MethodPut, quotas, "", body, headers)
+			return e.sendWith(a, http.MethodPut, quotas, "", body, map[string]string{"If-Match": ifMatch})
 		}
 		amount := func(id string) int {
 			t.Helper()
 			return e.count(`SELECT amount FROM quotas WHERE id = $1::uuid`, id)
 		}
-		// An If-Match on a key with no stored row names a generation that does not exist.
+		// An If-Match on a key with no stored row names a version that does not exist.
 		if r := put(`{"name":"disk","amount":10}`, `"1"`); r.status != http.StatusPreconditionFailed {
 			t.Fatalf("an upsert of a new key with If-Match answered %d %s, want 412", r.status, r.body)
 		}
@@ -3704,9 +3769,9 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 			status  int
 		}{
 			"no If-Match":             {"", http.StatusPreconditionRequired},
-			"a stale generation":      {`"7"`, http.StatusPreconditionFailed},
+			"another version":         {`"7"`, http.StatusPreconditionFailed},
 			"a weak tag":              {`W/"1"`, http.StatusPreconditionFailed},
-			"any representation":      {`*`, http.StatusPreconditionFailed},
+			"any version":             {`*`, http.StatusPreconditionRequired},
 			"a tag that is no number": {`"one"`, http.StatusPreconditionFailed},
 		} {
 			if r := put(`{"name":"disk","amount":99}`, c.ifMatch); r.status != c.status {
@@ -3718,7 +3783,7 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 		updated := put(`{"name":"disk","amount":20,"generation":50}`, `"1"`)
 		if updated.status != http.StatusOK || updated.member(t, "id") != id {
-			t.Fatalf("the update with the stored generation answered %d %s, want 200 with the same row", updated.status, updated.body)
+			t.Fatalf("the update with the stored version answered %d %s, want 200 with the same row", updated.status, updated.body)
 		}
 		if g, _ := updated.object(t)["generation"].(float64); g != 2 || amount(id) != 20 {
 			t.Fatalf("the update has the generation %v and the amount %d, want 2 and 20", updated.object(t)["generation"], amount(id))
@@ -3734,11 +3799,7 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 				"a stored key with If-Match":    {`{"name":"disk","amount":1}`, `"2"`},
 				"a stored key with no If-Match": {`{"name":"disk","amount":1}`, ""},
 			} {
-				headers := map[string]string{}
-				if r.ifMatch != "" {
-					headers["If-Match"] = r.ifMatch
-				}
-				if got := e.sendWith(c, http.MethodPut, quotas, "", r.body, headers); got.status != http.StatusNotFound {
+				if got := e.sendWith(c, http.MethodPut, quotas, "", r.body, map[string]string{"If-Match": r.ifMatch}); got.status != http.StatusNotFound {
 					t.Errorf("the upsert of %s by %s answered %d %s, want 404", name, who, got.status, got.body)
 				}
 			}
@@ -3746,12 +3807,110 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if n := e.count(`SELECT count(*) FROM quotas WHERE name = 'cpu'`); n != 0 || amount(id) != 20 {
 			t.Fatalf("the refused upserts of the other caller left %d cpu rows and the amount %d", n, amount(id))
 		}
-		// The generation that the client read before the update is stale now.
+		// The version that the client read before the update is old now.
 		if r := put(`{"name":"disk","amount":30}`, `"1"`); r.status != http.StatusPreconditionFailed || amount(id) != 20 {
-			t.Errorf("a second update with the old generation answered %d %s and left the amount %d, want 412 and 20", r.status, r.body, amount(id))
+			t.Errorf("a second update with the old version answered %d %s and left the amount %d, want 412 and 20", r.status, r.body, amount(id))
 		}
 		if r := put(`{"name":"disk","amount":30}`, `"2"`); r.status != http.StatusOK || amount(id) != 30 {
-			t.Errorf("the update with the new generation answered %d %s and left the amount %d, want 200 and 30", r.status, r.body, amount(id))
+			t.Errorf("the update with the new version answered %d %s and left the amount %d, want 200 and 30", r.status, r.body, amount(id))
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC76-T01 A change of a stored row needs the version of its last read, and an old or a missing one changes nothing", func(t *testing.T) {
+		e := service(t)
+		tn := newTenant()
+		a, stranger := e.as("u-1", tn), e.as("u-2", tn)
+		created := e.send(a, http.MethodPost, "/api/v1/todos", "k-"+uuid.NewString(), `{"title":"one"}`)
+		if created.status != http.StatusCreated || created.header.Get("ETag") != `"1"` || created.object(t)["version"] != float64(1) {
+			t.Fatalf("the create answered %d %s with the ETag %s, want 201 and version 1", created.status, created.body, created.header.Get("ETag"))
+		}
+		id := created.member(t, "id")
+		e.own(a, "todo", id)
+		path := "/api/v1/todos/" + id
+		// Each change with no version, with another one and with no tag is refused, with the code and with what to
+		// send, and the row stays as it is.
+		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			body := `{"title":"changed"}`
+			if method == http.MethodDelete {
+				body = ""
+			}
+			change := func(c caller, path, ifMatch string) reply {
+				return e.sendWith(c, method, path, "k-"+uuid.NewString(), body, map[string]string{"If-Match": ifMatch})
+			}
+			for ifMatch, want := range map[string]int{"": 428, "*": 428, `"2"`: 412, `W/"1"`: 412, "1": 412} {
+				r := change(a, path, ifMatch)
+				code := map[int]string{428: "row.version_required", 412: "row.version_changed"}[want]
+				if r.status != want || r.member(t, "code") != code || !strings.Contains(r.member(t, "detail"), "If-Match") {
+					t.Errorf("%s with If-Match %q answered %d %s, want %d %s", method, ifMatch, r.status, r.body, want, code)
+				}
+				// A caller who may not see the row gets one answer for each version, the one of a row that is not
+				// there, so no answer tells that the row exists.
+				missing := change(stranger, "/api/v1/todos/"+uuid.NewString(), ifMatch)
+				hidden := change(stranger, path, ifMatch)
+				if hidden.status != missing.status || (want == 412 && hidden.status != http.StatusNotFound) {
+					t.Errorf("%s with If-Match %q by a stranger answered %d for the row and %d for none", method, ifMatch, hidden.status, missing.status)
+				}
+			}
+			if r := change(stranger, path, `"1"`); r.status != http.StatusNotFound {
+				t.Errorf("%s with the right version by a stranger answered %d %s, want 404", method, r.status, r.body)
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'one' AND version = 1`, id); n != 1 {
+			t.Fatal("a refused change changed the row")
+		}
+		// Each answer gives the version that the next change names: the change, the read and the list.
+		updated := e.sendWith(a, http.MethodPut, path, "", `{"title":"two","version":1}`, map[string]string{"If-Match": created.header.Get("ETag")})
+		if updated.status != http.StatusOK || updated.header.Get("ETag") != `"2"` || updated.object(t)["version"] != float64(2) {
+			t.Fatalf("the update answered %d %s with the ETag %s, want 200 and version 2", updated.status, updated.body, updated.header.Get("ETag"))
+		}
+		if r := e.sendWith(a, http.MethodPut, path, "", `{"title":"lost"}`, map[string]string{"If-Match": created.header.Get("ETag")}); r.status != http.StatusPreconditionFailed {
+			t.Errorf("a second update on the first version answered %d %s, want 412", r.status, r.body)
+		}
+		read := e.send(a, http.MethodGet, path, "", "")
+		if read.status != http.StatusOK || read.header.Get("ETag") != `"2"` || read.object(t)["version"] != float64(2) || read.member(t, "title") != "two" {
+			t.Fatalf("the read answered %d %s with the ETag %s, want version 2", read.status, read.body, read.header.Get("ETag"))
+		}
+		list := e.send(a, http.MethodGet, "/api/v1/todos?fields=title", "", "")
+		items, _ := list.object(t)["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["version"] != float64(2) {
+			t.Fatalf("the list answered %d %s, want one row with version 2 also under a field selection", list.status, list.body)
+		}
+		// A keyed patch that is sent again gives the stored answer with its ETag, and no 412.
+		key := "k-" + uuid.NewString()
+		for range 2 {
+			r := e.sendWith(a, http.MethodPatch, path, key, `{"title":"three"}`, map[string]string{"If-Match": read.header.Get("ETag")})
+			if r.status != http.StatusOK || r.header.Get("ETag") != `"3"` {
+				t.Fatalf("the keyed patch answered %d %s with the ETag %s, want 200 and version 3", r.status, r.body, r.header.Get("ETag"))
+			}
+		}
+		if r := e.sendWith(a, http.MethodDelete, path, "", "", map[string]string{"If-Match": `"3"`}); r.status != http.StatusNoContent {
+			t.Errorf("the delete with the last version answered %d %s, want 204", r.status, r.body)
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC76-T02 Of the changes of one row that were made on one version at one time, one is made and each other is refused", func(t *testing.T) {
+		e := service(t)
+		a := e.as("u-1", newTenant())
+		path := "/api/v1/todos/" + e.create(a, "todos", "todo", `{"title":"one"}`)
+		statuses := make([]int, 8)
+		var done sync.WaitGroup
+		for i := range statuses {
+			done.Go(func() {
+				statuses[i] = e.sendWith(a, http.MethodPut, path, "", fmt.Sprintf(`{"title":"n%d"}`, i), map[string]string{"If-Match": `"1"`}).status
+			})
+		}
+		done.Wait()
+		made := 0
+		for _, status := range statuses {
+			if status == http.StatusOK {
+				made++
+			} else if status != http.StatusPreconditionFailed && status != http.StatusConflict {
+				// 409 is the answer when the database stopped each attempt for the changes at the same time.
+				t.Errorf("a change at the same time answered %d, want 200, 412 or 409", status)
+			}
+		}
+		if made != 1 {
+			t.Errorf("%d of 8 changes on one version were made, want 1", made)
 		}
 	})
 

@@ -109,6 +109,9 @@ func (r *Repository[T]) changeMark(ctx context.Context, from Loaded[T], c markCh
 	if from2.lock != lockDelete {
 		return nil, s.breakWith(internalf("the %s of %s needs a value that GetForDelete locked", c.verb, e.spec.Name))
 	}
+	if err := s.changesResource(e.spec.Name, from2.meta.ID); err != nil {
+		return nil, err
+	}
 	if e.spec.Tree != nil {
 		// As in Delete, the lock comes before the decision, so what is above the row and below it does not change any more.
 		if err := r.lockTree(ctx, false); err != nil {

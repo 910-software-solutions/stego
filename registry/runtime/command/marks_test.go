@@ -20,6 +20,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 )
 
 // The entities of the tests of the marks: a node of a tree, whose number is unique in the tenant, a note, which is a child
@@ -559,40 +560,25 @@ func TestMarks(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC71-T02 A change of a mark names the version of the row: none is 428, another one 412, and the state that the row has already is refused", func(t *testing.T) {
 		e := newMarkEnv(t, nil)
 		e.seed("n1", "n2")
-		for _, c := range []struct {
-			header []string
-			want   error
-		}{
-			{nil, ErrVersionRequired}, {[]string{`"7"`}, nil}, {[]string{` "7" `}, nil}, {[]string{`W/"7"`}, ErrVersionChanged}, {[]string{`*`}, ErrVersionChanged}, {[]string{`"7", "8"`}, ErrVersionChanged},
-			{[]string{`"7"`, `"7"`}, ErrVersionChanged}, {[]string{`7`}, ErrVersionChanged}, {[]string{``}, ErrVersionChanged}, {[]string{`"07"`}, ErrVersionChanged}, {[]string{`"0"`}, ErrVersionChanged},
-			{[]string{`"-1"`}, ErrVersionChanged}, {[]string{`"99999999999999999999"`}, ErrVersionChanged}, {[]string{`"`}, ErrVersionChanged},
-		} {
-			got, err := ParseIfMatch(c.header)
-			if !errors.Is(err, c.want) || (c.want == nil && got != Version(7)) {
-				t.Errorf("If-Match %q gives %+v and %v, want %v", c.header, got, err, c.want)
-			}
-		}
-		check := func(want IfMatch) markFill {
+		check := func(names ...string) markFill {
 			return func(ctx context.Context, h *Handle[testProbe]) error {
 				r := e.repo(h, 0)
 				n, err := r.GetForDelete(ctx, "n1")
 				if err != nil {
 					return err
 				}
-				if err := CheckVersion(ctx, h, n, want); err != nil {
-					// The call is over: a fill that goes on commits nothing.
-					_, _ = r.Trash(ctx, n)
-					return nil
+				if err := rowversion.Of(names).Check(n.Version()); err != nil {
+					return err
 				}
 				_, err = r.Trash(ctx, n)
 				return err
 			}
 		}
-		e.refused("no version", e.do(check(IfMatch{})), ErrVersionRequired, http.StatusPreconditionRequired, "version.required", "n1 n2")
-		e.refused("another version", e.do(check(Version(2))), ErrVersionChanged, http.StatusPreconditionFailed, "version.changed", "n1 n2")
+		e.refused("no version", e.do(check()), rowversion.ErrRequired, http.StatusPreconditionRequired, rowversion.CodeRequired, "n1 n2")
+		e.refused("another version", e.do(check(`"2"`)), rowversion.ErrChanged, http.StatusPreconditionFailed, rowversion.CodeChanged, "n1 n2")
 		e.refused("a restore of a live row", e.do(e.restore("n1", "")), ErrNotInTrash, http.StatusConflict, "row.not_in_trash", "n1 n2")
 		e.refused("an unarchive of a live row", e.do(e.unarchive("n1")), ErrNotArchived, http.StatusConflict, "row.not_archived", "n1 n2")
-		e.must(check(Version(1)))
+		e.must(check(`"1"`))
 		e.must(e.archive("n2"))
 		e.archived("a second archive", e.do(e.archive("n2")), "n1- n2=")
 		e.missing("a second trash", e.do(e.trash("n1")), "n1- n2=")

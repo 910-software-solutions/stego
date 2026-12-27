@@ -648,6 +648,9 @@ of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give 
 another file, see [docs/files.md](docs/files.md). To keep the rows of an entity in a tree, such as folders
 in folders, see [docs/trees.md](docs/trees.md).
 
+A change of a stored row names the version of the row that the app read, in `If-Match`. A change with no version gets
+428, and a change of an old version gets 412. See [docs/row-versions.md](docs/row-versions.md).
+
 New fill methods return an error until you implement them. They use the generated
 slot types and include a constructor and an interface check. STEGO does not
 replace existing fill files.

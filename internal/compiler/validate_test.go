@@ -1761,40 +1761,7 @@ collections:
 	assertHasError(t, result, "collection", "includes 'upsert' operation but does not specify upsert_key")
 }
 
-func TestValidate_ConcurrencyWithoutUpsertOperation(t *testing.T) {
-	projectDir, registryDir, _ := setupValidateProject(t)
-
-	writeFile(t, filepath.Join(projectDir, "service.yaml"), `kind: service
-name: test-service
-archetype: test-arch
-language: go
-entities:
-  - name: Widget
-    fields:
-      - { name: label, type: string }
-collections:
-  widgets:
-    entity: Widget
-    operations: [create, read]
-    concurrency: optimistic
-`)
-
-	input := ReconcilerInput{
-		ReadFill:    readTestFill,
-		ProjectDir:  projectDir,
-		RegistryDir: registryDir,
-		Generators:  map[string]gen.Generator{"stub-api": &stubGenerator{}, "stub-store": &stubGenerator{}},
-		GoVersion:   "1.22",
-		ModuleName:  "github.com/test/svc",
-	}
-	result, err := Validate(input)
-	if err != nil {
-		t.Fatalf("Validate returned error: %v", err)
-	}
-	assertHasError(t, result, "collection", "specifies concurrency")
-}
-
-func TestValidate_ConcurrencyWithUpsertOperation(t *testing.T) {
+func TestValidate_ConcurrencyIsRemoved(t *testing.T) {
 	projectDir, registryDir, _ := setupValidateProject(t)
 
 	writeFile(t, filepath.Join(projectDir, "service.yaml"), `kind: service
@@ -1827,47 +1794,9 @@ collections:
 	if err != nil {
 		t.Fatalf("Validate returned error: %v", err)
 	}
-	// No concurrency errors.
-	for _, e := range result.Errors {
-		if strings.Contains(e.Message, "concurrency") {
-			t.Errorf("unexpected concurrency error: %s", e.Message)
-		}
-	}
-}
-
-func TestValidate_InvalidConcurrencyMode(t *testing.T) {
-	projectDir, registryDir, _ := setupValidateProject(t)
-
-	writeFile(t, filepath.Join(projectDir, "service.yaml"), `kind: service
-name: test-service
-archetype: test-arch
-language: go
-entities:
-  - name: Widget
-    fields:
-      - { name: resource_type, type: string }
-      - { name: resource_id, type: string }
-collections:
-  widgets:
-    entity: Widget
-    operations: [upsert, list]
-    upsert_key: [resource_type, resource_id]
-    concurrency: pessimistic
-`)
-
-	input := ReconcilerInput{
-		ReadFill:    readTestFill,
-		ProjectDir:  projectDir,
-		RegistryDir: registryDir,
-		Generators:  map[string]gen.Generator{"stub-api": &stubGenerator{}, "stub-store": &stubGenerator{}},
-		GoVersion:   "1.22",
-		ModuleName:  "github.com/test/svc",
-	}
-	result, err := Validate(input)
-	if err != nil {
-		t.Fatalf("Validate returned error: %v", err)
-	}
-	assertHasError(t, result, "collection", "invalid concurrency mode \"pessimistic\"")
+	t.Run("ST-SUP-RC20-OC14-T02 The removed key concurrency of a collection is refused with the reason", func(t *testing.T) {
+		assertHasError(t, result, "collection", "has the key concurrency, which is removed: remove the line")
+	})
 }
 
 func TestValidate_CollectionScopeNonexistentEntity(t *testing.T) {

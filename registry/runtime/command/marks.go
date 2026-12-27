@@ -149,8 +149,6 @@ var markCodes = []struct {
 	{ErrNotArchived, http.StatusConflict, ErrorCodeNotArchived},
 	{ErrNotInTrash, http.StatusConflict, ErrorCodeNotInTrash},
 	{ErrTreeTooLarge, http.StatusConflict, ErrorCodeTreeTooLarge},
-	{ErrVersionRequired, http.StatusPreconditionRequired, ErrorCodeVersionRequired},
-	{ErrVersionChanged, http.StatusPreconditionFailed, ErrorCodeVersionChanged},
 }
 
 // markOutcome gives the outcome of a refusal for the marks or the version of a row in err, and false for another error.

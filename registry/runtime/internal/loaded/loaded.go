@@ -60,14 +60,6 @@ func (v *Value[T]) Marks() Marks {
 	return v.ref.Marks
 }
 
-// Version gives the version of the row as its read or its write gave it, or 0 for a handle that reads none.
-func (v *Value[T]) Version() int64 {
-	if v == nil {
-		return 0
-	}
-	return v.ref.Version
-}
-
 // Value is the loaded value of one row of the entity type T.
 type Value[T any] struct {
 	value T
@@ -116,6 +108,15 @@ func (v *Value[T]) ID() string {
 		return ""
 	}
 	return v.ref.ID
+}
+
+// Version returns the version of the row as this value was read or written, which the next change of the row names
+// (ST-SUP-RP35). A nil value, and a value that a query handle loaded, gives 0: a query reads the column version.
+func (v *Value[T]) Version() int64 {
+	if v == nil {
+		return 0
+	}
+	return v.ref.Version
 }
 
 func (v *Value[T]) loadedRef() (Ref, bool) {

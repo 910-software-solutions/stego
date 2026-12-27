@@ -110,8 +110,7 @@ func crudContext() gen.Context {
 		// Event is of small expected cardinality: its list reads the rows of the resource search (ST-SUP-RC33-OC09).
 		types.Entity{Name: "Event", Fields: []types.Field{{Name: "source", Type: types.FieldTypeString}, {Name: "note", Type: types.FieldTypeString}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "event", Permissions: permissions(types.OpUpdate, types.OpPatch, types.OpDelete), PublicReasons: reasons, ExpectedCardinality: types.CardinalitySmall}},
-		// Quota gives an upsert with optimistic concurrency: the If-Match precondition names the generation
-		// (ST-SUP-RC20-OC14).
+		// Quota has the field generation, which the server raises beside the version of the row (ST-SUP-RC20-OC14).
 		types.Entity{Name: "Quota", Fields: []types.Field{{Name: "folder_id", Type: types.FieldTypeRef, To: "Folder"}, {Name: "name", Type: types.FieldTypeString}, {Name: "amount", Type: types.FieldTypeInt64},
 			{Name: "generation", Type: types.FieldTypeInt64, Default: 1}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "quota", Permissions: map[types.Operation]string{types.OpRead: "view", types.OpList: "view", types.OpUpsert: "edit"},
@@ -199,7 +198,7 @@ func crudContext() gen.Context {
 			{Name: "blue-events", Entity: "Event", PathPrefix: "/blue-events", Implicit: map[string]string{"source": "blue"}, Operations: []types.Operation{types.OpCreate, types.OpList}},
 			{Name: "books", Entity: "Book", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate}},
 			{Name: "folder-flags", Entity: "Setting", Scope: map[string]string{"folder_id": "Folder"}, Implicit: map[string]string{"source": "flag"}, PathPrefix: "/folders/{folder_id}/flags", Operations: []types.Operation{types.OpUpsert}, UpsertKey: []string{"name"}},
-			{Name: "folder-quotas", Entity: "Quota", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpList, types.OpUpsert}, UpsertKey: []string{"name"}, Concurrency: types.ConcurrencyOptimistic},
+			{Name: "folder-quotas", Entity: "Quota", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpList, types.OpUpsert}, UpsertKey: []string{"name"}},
 			{Name: "meetings", Entity: "Meeting", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate, types.OpPatch}, Patchable: []string{"starts_at", "ends_at"}},
 			{Name: "green-labels", Entity: "Label", PathPrefix: "/green-labels", Implicit: map[string]string{"source": "green"}, Operations: []types.Operation{types.OpCreate, types.OpRead}},
 			{Name: "tickets", Entity: "Ticket", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate, types.OpPatch, types.OpUpsert}, Patchable: []string{"title"}, UpsertKey: []string{"code"}},
@@ -581,15 +580,10 @@ func TestCrudService(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC20-OC37-T04 Generation refuses what the runtime data path does not serve", func(t *testing.T) {
 		cases := map[string]func(*gen.Context){
-			"a create that is not public":           func(c *gen.Context) { c.Entities[0].Permissions[types.OpCreate] = "edit" },
-			"a public patch":                        func(c *gen.Context) { c.Entities[0].Permissions[types.OpPatch] = "public" },
-			"a delete with no permission":           func(c *gen.Context) { delete(c.Entities[0].Permissions, types.OpDelete) },
-			"an upsert with optimistic concurrency": func(c *gen.Context) { c.Collections[5].Concurrency = types.ConcurrencyOptimistic },
-			"an upsert with no key":                 func(c *gen.Context) { c.Collections[5].UpsertKey = nil },
-			"an optimistic upsert with no decided insert": func(c *gen.Context) {
-				c.Entities[7].References = nil
-				c.Entities[7].Permissions[types.OpCreate] = "public"
-			},
+			"a create that is not public":                  func(c *gen.Context) { c.Entities[0].Permissions[types.OpCreate] = "edit" },
+			"a public patch":                               func(c *gen.Context) { c.Entities[0].Permissions[types.OpPatch] = "public" },
+			"a delete with no permission":                  func(c *gen.Context) { delete(c.Entities[0].Permissions, types.OpDelete) },
+			"an upsert with no key":                        func(c *gen.Context) { c.Collections[5].UpsertKey = nil },
 			"an upsert of a row with no permission":        func(c *gen.Context) { delete(c.Entities[5].Permissions, types.OpUpsert) },
 			"an implicit field of a number type":           func(c *gen.Context) { c.Collections[0].Implicit = map[string]string{"qty": "1"} },
 			"a path parameter that is not the scope field": func(c *gen.Context) { c.Collections[0].PathPrefix = "/stock/{sku}" },
@@ -919,7 +913,9 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC23-T04 Implicit fields are forced and filtered on the runtime data path, under their path prefixes",
 	"ST-SUP-RC20-OC37-T09 A list search on the runtime data path filters on declared fields with bound values",
 	"ST-SUP-RC20-OC13-T03 An upsert on the runtime data path creates the row of its key with 201 and updates it with 200",
-	"ST-SUP-RC20-OC14-T01 An upsert with optimistic concurrency updates only under the If-Match of the stored generation",
+	"ST-SUP-RC20-OC14-T01 An upsert updates a stored row only under the If-Match of its version",
+	"ST-SUP-RC20-OC76-T01 A change of a stored row needs the version of its last read, and an old or a missing one changes nothing",
+	"ST-SUP-RC20-OC76-T02 Of the changes of one row that were made on one version at one time, one is made and each other is refused",
 	"ST-SUP-RC20-OC13-T04 An upsert finds its row only under its own parent and implicit value",
 	"ST-SUP-RC20-OC13-T05 An upsert calls its validate gate before both branches and on_entity_changed after both",
 	"ST-SUP-RC20-OC23-T05 A write of a row of another implicit value is not found and changes nothing, and a write that gives the implicit field another value is refused",
