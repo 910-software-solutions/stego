@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
@@ -575,7 +577,7 @@ func TestServiceMark(t *testing.T) {
 			if err != nil || mark != "stego_service/"+form {
 				t.Errorf("the service %s gives the mark %q (%v), want stego_service/%s", name, mark, err, form)
 			}
-			if _, err := declaration.CompileAuthzSchema("schema.zed", []byte(MarkDefinition(mark, name))); err != nil {
+			if _, err := declaration.CompileAuthzSchema("schema.zed", []byte(MarkDefinition(mark))); err != nil {
 				t.Errorf("the definition of the service %s does not compile: %v", name, err)
 			}
 		}
@@ -621,19 +623,34 @@ func TestServiceMark(t *testing.T) {
 				t.Errorf("the mark of the service is taken for a type: %s", line)
 			}
 		}
-		// A new name of the service changes the schema by its comment alone, and the mark not at all.
-		ctx.ServiceLabel = "store"
-		files = generate(t, ctx)
-		if got := emitted(t, files, "schema.zed"); got != strings.Replace(schema, "definition stego_service/", "// Service name: store\ndefinition stego_service/", 1) {
-			t.Errorf("the emitted schema of the service with a new name is\n%s", got)
-		}
-		if got := emitted(t, files, "authz.go"); strings.Replace(got, "// Service name: store\n", "", 1) != source {
-			t.Errorf("a new name of the service changes more than the comment of the emitted package")
-		}
-		ctx.ServiceLabel = "store\ndefinition user {}"
-		refused(t, ctx, "definition user")
-		ctx.ServiceName, ctx.ServiceLabel = "back_office", ""
+		ctx.ServiceName = "back_office"
 		refused(t, ctx, "back_office")
+	})
+	t.Run("ST-SUP-RP14-LC21-T07 A service with a new name and the same ID emits the same schema and the same package, byte for byte", func(t *testing.T) {
+		// emit gives what the generator emits for the service of a declaration, as the compiler reads it.
+		emit := func(text string) (schema, source string) {
+			var service types.ServiceDeclaration
+			if err := yaml.Unmarshal([]byte(text), &service); err != nil || len(service.IdentityFaults) != 0 {
+				t.Fatalf("the declaration is not read: %v %v", err, service.IdentityFaults)
+			}
+			ctx := documentContext(t)
+			ctx.ServiceName = service.Name
+			files := generate(t, ctx)
+			return emitted(t, files, "schema.zed"), emitted(t, files, "authz.go")
+		}
+		schema, source := emit("kind: service\nname: back-office\n")
+		if !strings.Contains(schema, "\ndefinition stego_service/sback_office {}\n") {
+			t.Fatalf("the emitted schema does not name the service:\n%s", schema)
+		}
+		for _, name := range []string{"store", "documents"} {
+			again, sourceAgain := emit("kind: service\nname: " + name + "\nid: back-office\n")
+			if again != schema {
+				t.Errorf("with the new name %s the emitted schema is\n%s\nwant\n%s", name, again, schema)
+			}
+			if sourceAgain != source {
+				t.Errorf("the new name %s changes the emitted package", name)
+			}
+		}
 	})
 }
 

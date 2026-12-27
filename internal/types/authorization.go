@@ -135,11 +135,6 @@ func ServiceMark(id string) (string, error) {
 	return ServiceMarkPrefix + "s" + strings.ReplaceAll(id, "-", "_"), nil
 }
 
-// ServiceNameComment starts the comment on the definition ServiceMark that tells a person the name of a service whose
-// name is not its ID. It decides nothing: authz.ReadSchemaOwner of the runtime library reads it only for the text of a
-// refusal, so a new name of the service needs no step of an operator.
-const ServiceNameComment = "// Service name: "
-
 // SlotAuthorization holds what a slot binding states for authorization (part of ST-DECL-EN05): the relations, as
 // resource_type#relation, that its fills may write. It is inline in SlotDeclaration.
 type SlotAuthorization struct {

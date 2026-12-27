@@ -79,7 +79,7 @@ func TestRuntimeWiringRename(t *testing.T) {
 	}
 	p.write("service.yaml", head)
 	second := filepath.Join(p.dir, "bin", "second")
-	t.Run("ST-DECL-INV125-T A release with new names for the service, an entity and its fields changes the line of the digest of the declaration, and adds the name of the service to the comment of the schema", func(t *testing.T) {
+	t.Run("ST-DECL-INV125-T A release with new names for the service, an entity and its fields changes one generated file, which names the digest of the declaration", func(t *testing.T) {
 		if output, err := p.stegoExec(nil, "compat", "--base", "main"); err != nil {
 			t.Fatalf("stego compat of the new names with their ids: %v\n%s", err, output)
 		}
@@ -93,14 +93,6 @@ func TestRuntimeWiringRename(t *testing.T) {
 				continue
 			}
 			changed = append(changed, name)
-			// The two texts of the authorization schema give a person the new name of the service, in one comment
-			// (ST-SUP-RC29-OC23).
-			if base := filepath.Base(name); base == "schema.zed" || base == "authz.go" {
-				if strings.Replace(after[name], "\n// Service name: wiring-store\ndefinition stego_service/swiring_shop {}\n", "\ndefinition stego_service/swiring_shop {}\n", 1) != text {
-					t.Errorf("the new names change more of %s than the comment with the name of the service", name)
-				}
-				continue
-			}
 			was, now := strings.Split(text, "\n"), strings.Split(after[name], "\n")
 			lines := 0
 			for i := range was {
@@ -113,8 +105,8 @@ func TestRuntimeWiringRename(t *testing.T) {
 			}
 		}
 		slices.Sort(changed)
-		if len(changed) != 3 || len(after) != len(before) {
-			t.Errorf("the new names change the files %q, and there are %d files after %d, want the file of the digest and the two texts of the schema", changed, len(after), len(before))
+		if len(changed) != 1 || len(after) != len(before) {
+			t.Errorf("the new names change the files %q, and there are %d files after %d, want one changed file", changed, len(after), len(before))
 		}
 	})
 	t.Run("ST-DECL-INV125-T Both releases read the sealed values of each other on one database, also after a roll back", func(t *testing.T) {

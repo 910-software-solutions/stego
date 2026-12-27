@@ -276,11 +276,6 @@ type Context struct {
 	// code prefixes and other service-scoped identifiers.
 	ServiceName string
 
-	// ServiceLabel is the name of the service when it is not its ID, else
-	// empty. It is only for a text that a person reads: nothing that STEGO
-	// stores goes by it.
-	ServiceLabel string
-
 	// ErrorTypeBase is an optional URI prefix for RFC 9457 error type URIs
 	// (e.g. "https://api.hyperfleet.io/errors/"). When set, error type URIs
 	// are constructed as ErrorTypeBase + error-slug. When empty, error types

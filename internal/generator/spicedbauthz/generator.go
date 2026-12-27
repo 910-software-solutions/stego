@@ -39,15 +39,9 @@ const MarkerDefinition = "definition " + types.FloorMarkerType + " {\n\trelation
 
 // MarkDefinition gives the definition that names the service in the schema that the generator emits, with no relation
 // and no permission: by it the migration job refuses the SpiceDB of another service (ST-SUP-RC29-OC23,
-// ST-SUP-RP14-LC21). types.ServiceMark gives its name from the ID of the service. label is the name of the service when
-// it is not the ID, else empty: the comment on the definition holds it, for the text of a refusal only.
-func MarkDefinition(mark, label string) string {
-	definition := "definition " + mark + " {}\n"
-	if label != "" {
-		definition = types.ServiceNameComment + label + "\n" + definition
-	}
-	return definition
-}
+// ST-SUP-RP14-LC21). types.ServiceMark gives its name from the ID of the service. The schema that SpiceDB stores holds no
+// name of the service beside the ID, so a new name leaves the schema as it is.
+func MarkDefinition(mark string) string { return "definition " + mark + " {}\n" }
 
 // TenantColumn is the tenant column on which the relay stores a token on its owning row (ST-SUP-RP06-LC22).
 const TenantColumn = "tenant_id"
@@ -207,11 +201,7 @@ func read(ctx gen.Context) (plan, error) {
 	if p.ServiceMark, err = types.ServiceMark(ctx.ServiceName); err != nil {
 		return plan{}, fmt.Errorf("spicedb-authz: %w", err)
 	}
-	// The name goes into a comment of the schema, so it must have the form of a name, with no line end.
-	if ctx.ServiceLabel != "" && !types.ServiceNameForm.MatchString(ctx.ServiceLabel) {
-		return plan{}, fmt.Errorf("spicedb-authz: the service name %q does not match %s", ctx.ServiceLabel, types.ServiceNameForm)
-	}
-	p.Schema = withDefinitions(string(source), MarkDefinition(p.ServiceMark, ctx.ServiceLabel), MarkerDefinition)
+	p.Schema = withDefinitions(string(source), MarkDefinition(p.ServiceMark), MarkerDefinition)
 	p.Definitions = compiled.TypeNames()
 	for _, definition := range p.Definitions {
 		if definition == types.FloorMarkerType {

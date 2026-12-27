@@ -1599,9 +1599,8 @@ its two schema writes the migration Job reads the schema that SpiceDB serves
 | names no service, and no release came to its end on the database | fails, and writes nothing to SpiceDB |
 
 A refused Job gives the fault `spicedb.schema_owner`. The line
-`migrate.step.refused` before it gives the ID of the other service, and its
-name when that is not the ID. Correct `STEGO_SPICEDB_ENDPOINT` and the key, and
-run the Job again.
+`migrate.step.refused` before it gives the ID of the other service. Correct
+`STEGO_SPICEDB_ENDPOINT` and the key, and run the Job again.
 
 The Job cannot find each error. Two Jobs that start at the same time on one
 empty SpiceDB can both pass the check, and a release from before the
@@ -1611,15 +1610,12 @@ its own for each environment too.
 
 ### A new name of the service needs no step
 
-Change the `name`, and write the first name as `id`. The ID stays, so the
-migration Job goes on with the same SpiceDB, and the running pods go on too.
+Change the `name`, and write the first name as `id`. The ID stays, and the
+schema holds no other name of the service, so it does not change. The migration
+Job goes on with the same SpiceDB, and the running pods go on too.
 The grants on the service-level resource, such as `service:orders`, the names
 of the database roles and the names of the Kubernetes objects also hold the ID:
 write no grant again, and make no new role.
-
-A service whose name is not its ID has its name in a comment on the definition,
-such as `// Service name: store`. Only a person reads it, and nothing is decided
-by it.
 
 ### Take over a SpiceDB
 

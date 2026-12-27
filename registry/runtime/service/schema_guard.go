@@ -31,7 +31,7 @@ const TakeOverNoService = "no_service"
 // MigrateSchemaOwnerFault is the fault class of a SpiceDB that belongs to another service (ST-SUP-RP14-LC21).
 const MigrateSchemaOwnerFault = "spicedb.schema_owner"
 
-// migrateOwnerRemedy is the fixed remedy of MigrateSchemaOwnerFault; the line migrate.step.refused names the service.
+// migrateOwnerRemedy is the fixed remedy of MigrateSchemaOwnerFault; the line migrate.step.refused gives the ID of the service.
 const migrateOwnerRemedy = "this SpiceDB belongs to another service, and each service needs its own SpiceDB: set STEGO_SPICEDB_ENDPOINT and STEGO_SPICEDB_KEY_FILE to the SpiceDB of this service, then run the migration Job again; only when nothing else uses this SpiceDB, set STEGO_SPICEDB_TAKE_OVER for one run to the value that the line migrate.step.refused gives"
 
 // takeOverForm is the form of a value of STEGO_SPICEDB_TAKE_OVER: the ID of a service, TakeOverNoService, or the whole mark
@@ -43,8 +43,6 @@ var takeOverForm = regexp.MustCompile(`^([a-z]([a-z0-9-]{0,61}[a-z0-9])?|` + Tak
 type SchemaOwnerError struct {
 	// Service is the permanent ID of the service that the served schema names, or empty when it names none.
 	Service string
-	// Name is the name that the comment on the mark gives that service, or empty. It is for a person and decides nothing.
-	Name string
 	// Unread tells that this release cannot read the served schema, so it cannot tell whose it is. No setting takes such
 	// a SpiceDB over.
 	Unread bool
@@ -65,15 +63,11 @@ func (e *SchemaOwnerError) Error() string {
 	if e.Service == "" {
 		return "the schema of this SpiceDB names no service and is not empty, and the database of this service holds no release, so the schema belongs to somebody else; each service needs its own SpiceDB; nothing is written"
 	}
-	whose := e.Service
-	if e.Name != "" && e.Name != e.Service {
-		whose = e.Name + " with the ID " + e.Service
-	}
-	return fmt.Sprintf("this SpiceDB belongs to the service %s; each service needs its own SpiceDB; nothing is written", whose)
+	return fmt.Sprintf("this SpiceDB belongs to the service %s; each service needs its own SpiceDB; nothing is written", e.Service)
 }
 
-// Refusal gives the text of the refusal, which the job logs: it names the other service, and the value that takes its
-// SpiceDB over.
+// Refusal gives the text of the refusal, which the job logs: it gives the ID of the other service, and the value that takes
+// its SpiceDB over.
 func (e *SchemaOwnerError) Refusal() string {
 	if e.Unread {
 		return e.Error()
@@ -126,10 +120,10 @@ func (g schemaGuard) check(ctx context.Context, conn grpc.ClientConnInterface) e
 		}
 		return &SchemaOwnerError{}
 	}
-	others := slices.DeleteFunc(slices.Clone(owner.Marks), func(mark authz.ServiceMark) bool { return mark.Definition == g.mark })
+	others := slices.DeleteFunc(slices.Clone(owner.Marks), func(mark string) bool { return mark == g.mark })
 	for _, mark := range others {
-		if service := authz.MarkedService(mark.Definition); service != g.takeOver {
-			return &SchemaOwnerError{Service: service, Name: mark.Name}
+		if service := authz.MarkedService(mark); service != g.takeOver {
+			return &SchemaOwnerError{Service: service}
 		}
 	}
 	if len(others) > 0 {
