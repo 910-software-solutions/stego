@@ -427,7 +427,12 @@ func (f *memberFixture) lines(t *testing.T, want ...[4]string) {
 			return true
 		})
 		line := [4]string{values["stego.action"], values["stego.outcome"], values["stego.error_code"], values["stego.principal"]}
-		if len(values) != 4 || (record.Severity() == otellog.SeverityWarn) == (line[1] == "ok") {
+		// A refused acceptance of an invitation names no person.
+		attributes := 4
+		if line[0] == AcceptCommand {
+			attributes = 3
+		}
+		if len(values) != attributes || (record.Severity() == otellog.SeverityWarn) == (line[1] == "ok") {
 			t.Errorf("the log line holds %v at severity %s", values, record.Severity())
 		}
 		got = append(got, line)

@@ -124,6 +124,9 @@ type TenantSpec struct {
 	// call writes the counted log line, which names the principal, in place of an audit row (ST-SUP-RC27-OC10). A
 	// Provision makes the first administrators the members of the new tenant, and a Retire deletes the members.
 	Members *tenant.Members
+	// Roles are the declared roles of the members beside the admin relation. A Retire deletes the tuples of each on the
+	// service-level resource of the tenant (ST-DECL-EN29).
+	Roles []string
 	// Holders reads who holds the admin relation on the service-level resource of a tenant. The change of the
 	// administrators needs it (ST-SUP-RC27-OC21).
 	Holders AdminReader
@@ -253,7 +256,7 @@ func relateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.Tx,
 // unrelateAdmins stages, for a Retire of t with a declared admin relation, the delete of every tuple of the admin
 // relation on the tenant-qualified service-level resource of t, whatever its subject, through an authorization handle
 // bound to the caller in the transaction tx of the Retire, so a retired tenant keeps no administrator (security
-// review of PR #414, L4).
+// review of PR #414, L4). In a service with roles it does the same for the relation of each role.
 func unrelateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.Tx, req Request, t tenant.Tenant) error {
 	if spec.Action != tenant.RetireAction || spec.AdminRelation == "" {
 		return nil
@@ -262,12 +265,18 @@ func unrelateAdmins(ctx context.Context, rt *Runtime, spec TenantSpec, tx *sql.T
 	if err != nil {
 		return err
 	}
-	handle, err := rt.cfg.Authz.Bind(tx, t, req.Principal, []authz.Relation{{ResourceType: spec.ResourceType, Name: spec.AdminRelation}})
+	relations := []authz.Relation{{ResourceType: spec.ResourceType, Name: spec.AdminRelation}}
+	for _, role := range spec.Roles {
+		relations = append(relations, authz.Relation{ResourceType: spec.ResourceType, Name: role})
+	}
+	handle, err := rt.cfg.Authz.Bind(tx, t, req.Principal, relations)
 	if err != nil {
 		return fmt.Errorf("command: the authorization handle of the admin tuples was not bound: %w", err)
 	}
-	if _, err := handle.UnrelateAll(ctx, resource, spec.AdminRelation); err != nil {
-		return fmt.Errorf("command: the delete of the admin relation %s#%s of the retired tenant was not staged: %w", spec.ResourceType, spec.AdminRelation, err)
+	for _, relation := range relations {
+		if _, err := handle.UnrelateAll(ctx, resource, relation.Name); err != nil {
+			return fmt.Errorf("command: the delete of the relation %s of the retired tenant was not staged: %w", relation, err)
+		}
 	}
 	return nil
 }
@@ -627,6 +636,12 @@ func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec Ten
 		rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
 	}
+	rt.answerChange(w, r, b.Principal, result, made)
+}
+
+// answerChange sends the answer of a committed change of the tenant list or of the members of a tenant by p, or the
+// stored one of an earlier call.
+func (rt *Runtime) answerChange(w http.ResponseWriter, r *http.Request, p authz.Principal, result Result, made tenantRevocation) {
 	if result.Problem != "" {
 		rt.writeProblem(w, result.Response.Status, rt.problemType(result.Problem), "")
 		return
@@ -637,9 +652,9 @@ func (rt *Runtime) answerTenant(w http.ResponseWriter, r *http.Request, spec Ten
 	// With Prefer: wait=N, a Provision waits for the revocation of its grants after the commit, so the client
 	// knows when the first command of an administrator is decided at a floor that holds the grant
 	// (ST-SUP-RP10-LC41; walkthrough 10, B6). A replay does not wait.
-	if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(b.Principal) {
-		defer rt.endProvisionWait(b.Principal)
-		status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, b.Principal, made.revocation.ID(), wait)
+	if wait, ok := authz.PreferWait(r.Header); ok && wait > 0 && made.made && rt.startProvisionWait(p) {
+		defer rt.endProvisionWait(p)
+		status, allowed, err := rt.cfg.Authz.WaitFor(r.Context(), made.tenant, p, made.revocation.ID(), wait)
 		if err == nil {
 			w.Header().Set(authz.RevocationHeader, string(status.State))
 		}
@@ -710,6 +725,9 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 	record.SetSeverity(otellog.SeverityWarn)
 	record.SetEventName("command.tenant_outcome.unlisted")
 	record.SetBody(attribute.StringValue("a provisioning call of a caller whose tenant is not active wrote no audit row"))
+	if command == AcceptCommand {
+		record.SetBody(attribute.StringValue("a refused acceptance of an invitation wrote no audit row, because it names no tenant"))
+	}
 	record.AddAttributes(
 		attribute.String("stego.action", command),
 		attribute.String("stego.outcome", string(o.Audit)),
