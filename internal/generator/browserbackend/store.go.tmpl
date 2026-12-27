@@ -25,6 +25,9 @@ type session struct {
  State,Verifier,Nonce,ReturnTo,Previous string
  Access,Refresh,Subject,CSRF string
  AccessExpires,AuthTime int64
+ // SignInAfter is set only on a pending login that asks for an active sign-in: the earliest auth_time that its
+ // callback takes, in seconds (ST-SUP-RC02-OC62).
+ SignInAfter int64 `json:",omitempty"`
  User map[string]string
  Roles []string
 }

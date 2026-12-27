@@ -338,6 +338,32 @@ An invalid or rejected API session returns HTTP 401 with `error: reauth_required
 and set a permitted `return_to` route. Storage failure remains HTTP 503. API
 permission denial remains HTTP 403 and does not remove a valid session.
 
+An API can refuse a request because the person signed in too long ago. It then
+answers 401 with the challenge
+`Bearer error="insufficient_user_authentication", max_age="900"` (RFC 9470), as
+the runtime library does. The session stays, because the token is good. The
+browser gets HTTP 401 with `error: sign_in_not_recent`,
+`login_url: /auth/login?max_age=900` and `statusCode: 401`. To go on:
+
+1. Tell the person that they must sign in again, and let them start it. Open
+   `login_url` in the page. Do not build the address of the login yourself: a
+   login with no `max_age` can sign the person in silently with the old time,
+   and the API then refuses again.
+2. To come back to a route, add `return_to` to the query of `login_url`, such
+   as with `URLSearchParams`. The address has a query already, so a text
+   `?return_to=` at its end is wrong.
+3. Send the request again after the return. The page was left, so keep what the
+   person typed. If the API refuses again, show it and do not open `login_url`
+   again by itself.
+
+That login sends `prompt=login` and `max_age` to the identity provider. When the
+provider signs the person in silently all the same, its `auth_time` is older
+than the start of the login: the callback answers 502 with
+`error: sign_in_not_recent`, revokes the new tokens and keeps the session of
+before, so there is no loop. The callback takes an identity token with no
+`auth_time`, and the API decides. See "Let the provider tell when a person
+signed in" in `docs/operations.md` for what each provider needs.
+
 For a production browser build, run this command from the service project:
 
 ```sh
