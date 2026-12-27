@@ -557,9 +557,11 @@ func TestTenantIdentity(t *testing.T) {
 			"SetAnySignIn":          func() error { return SetAnySignIn(ctx, db, "public", zero, true) },
 			"AskProof":              func() error { _, err := AskProof(ctx, db, "public", zero, CompanyProof{}, time.Hour); return err },
 			"SeenProof": func() error {
-				_, _, err := SeenProof(ctx, db, "public", zero, "x", "user:a", companydomain.Domain{}, time.Hour, 0)
+				_, _, _, err := SeenProof(ctx, db, "public", zero, "x", "user:a", companydomain.Domain{}, time.Hour, 0)
 				return err
 			},
+			"AddNotice":         func() error { return AddNotice(ctx, db, "public", zero, Notice{Event: "x", Person: "user:a"}) },
+			"Notices":           func() error { _, err := Notices(ctx, db, "public", zero); return err },
 			"Claims":            func() error { _, err := Claims(ctx, db, "public", zero); return err },
 			"RefuseClaims":      func() error { return RefuseClaims(ctx, db, "public", zero, "x", "user:a") },
 			"BindDirectoryUser": func() error { return BindDirectoryUser(ctx, db, "public", zero, "x", "x", "user") },

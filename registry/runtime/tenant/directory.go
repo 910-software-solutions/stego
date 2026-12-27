@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_backup_persons (
 );
 CREATE TABLE IF NOT EXISTS {{schema}}.stego_admin_losses (
 	tenant_id text PRIMARY KEY REFERENCES {{schema}}.stego_tenants (tenant_id),
-	lost_at timestamptz NOT NULL DEFAULT now(),
+	loss_id uuid NOT NULL DEFAULT gen_random_uuid(),
+	lost_at timestamptz NOT NULL,
 	closed boolean NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS stego_directory_users_sign_in ON {{schema}}.stego_directory_users (sign_in);
@@ -648,7 +649,8 @@ BEGIN
 		DELETE FROM {{schema}}.stego_backup_persons WHERE tenant_id = p_tenant AND place = (SELECT min(place) FROM {{schema}}.stego_backup_persons WHERE tenant_id = p_tenant)
 			RETURNING person INTO v_person;
 		IF v_person IS NULL THEN
-			INSERT INTO {{schema}}.stego_admin_losses (tenant_id) VALUES (p_tenant) ON CONFLICT DO NOTHING;
+			-- The time is that of the clock under the lock, as the time of each member is, so who came in after it is later.
+			INSERT INTO {{schema}}.stego_admin_losses (tenant_id, lost_at) VALUES (p_tenant, pg_catalog.clock_timestamp()) ON CONFLICT DO NOTHING;
 			RETURN NULL;
 		END IF;
 		INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) VALUES (p_tenant, v_person, {{admin_role}});

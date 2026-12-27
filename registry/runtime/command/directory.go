@@ -2,6 +2,7 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,7 +22,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/txhold"
-	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -112,12 +111,14 @@ type DirectoryJoin struct {
 	// Roles are the declared roles that a directory may give, each person one by default or by a group. The admin role is
 	// not one of them: a group gives it only where the administrators of the tenant switched that on.
 	Roles []string
-	// Path is the path of the SCIM address, such as /stego/scim/v2, with no slash at the end, and PublicURL the URL of the
-	// service before it, for the locations in the answers. Empty: the locations are paths.
-	Path, PublicURL string
+	// Path is the path of the SCIM address, such as /stego/scim/v2, with no slash at the end, and Address its URL as a
+	// directory sees it, for the locations in the answers. Empty: the locations are paths.
+	Path, Address string
 
 	users, groups *query.Query
 }
+
+func (j *DirectoryJoin) address() string { return cmp.Or(j.Address, j.Path) }
 
 func (j *DirectoryJoin) check(m *members) (err error) {
 	if len(j.Roles) == 0 || j.Path == "" || j.Path[0] != '/' || j.Path[len(j.Path)-1] == '/' {
@@ -243,7 +244,9 @@ func (m *members) raise(ctx context.Context, tx *sql.Tx, q tenant.Querier, req R
 		return "", err
 	}
 	held := slices.DeleteFunc(slices.Clone(roles), func(role string) bool { return role == m.AdminRelation })
-	slog.WarnContext(ctx, "command: a tenant lost its last administrator, and its backup person took over", otel.SlogEventKey, "tenant.backup_became_admin")
+	if err := m.tell(ctx, tx, q, t, EventBackupBecameAdmin, person, ""); err != nil {
+		return "", err
+	}
 	return person, m.directoryRoles(ctx, tx, req, by, t, BackupBecameAdminCommand, person, held, roles)
 }
 
@@ -257,8 +260,14 @@ func (m *members) settleRest(ctx context.Context, by actor, t tenant.Tenant) err
 			if !ok {
 				return errors.New("command: the change of the members has no transaction of the tenant runtime")
 			}
-			done, err = m.settle(ctx, tx, q, Request{RequestID: NewID()}, by, t)
-			return err
+			before, err := m.administrators(ctx, q, t)
+			if err != nil {
+				return err
+			}
+			if done, err = m.settle(ctx, tx, q, Request{RequestID: NewID()}, by, t); err != nil {
+				return err
+			}
+			return m.fewer(ctx, tx, q, t, before)
 		}})
 		for _, person := range done.persons {
 			m.Members.Forget(person)
@@ -391,7 +400,7 @@ func (m *members) directoryItem(ctx context.Context, q tenant.Querier, t tenant.
 	if err != nil {
 		return directoryItem{}, err
 	}
-	base := m.Directory.PublicURL + m.Directory.Path
+	base := m.Directory.address()
 	item := directoryItem{DirectoryID: d.ID, Issuer: d.Issuer, Company: d.Company, DomainToo: d.DomainToo, GivesAdmin: d.GivesAdmin, MadeBy: m.accountOf(d.MadeBy), MadeAt: d.MadeAt.UTC(),
 		MatchedAt: given(d.MatchedAt), People: d.Users, Active: d.Active, Waiting: d.Waiting, Groups: d.Groups, Address: base, TokenURL: base + "/token", Secrets: []directorySecretItem{}}
 	if d.DefaultRole != "" {
@@ -659,6 +668,9 @@ type standing struct {
 	Warnings       []string `json:"warnings"`
 	// Claims are the open claims of the admin role by the DNS of the company, for each member to see.
 	Claims []claimItem `json:"claims,omitempty"`
+	// Notices are who became an administrator with no administrator who gave the role, and which other sign-ins opened the
+	// tenant, in the last 30 days.
+	Notices []noticeItem `json:"notices,omitempty"`
 }
 
 func (m *members) standingItem(s tenant.Standing) standing {
@@ -688,6 +700,12 @@ func (m *members) getBackups(ctx context.Context, q tenant.Querier, _ *http.Requ
 		if item.Claims, err = m.claimItems(ctx, q, b.Tenant); err != nil {
 			return nil, m.failed(err, "the claims of the admin role were not read")
 		}
+		if len(item.Claims) > 0 {
+			item.Warnings = append(item.Warnings, "admin_claim")
+		}
+	}
+	if item.Notices, err = m.noticeItems(ctx, q, b.Tenant); err != nil {
+		return nil, m.failed(err, "the notices of the tenant were not read")
 	}
 	return json.Marshal(item)
 }

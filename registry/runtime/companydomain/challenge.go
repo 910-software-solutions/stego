@@ -76,6 +76,11 @@ func label(name string) bool {
 // Value is the text of the TXT record. Its expiry says that the record must stay: the proof holds while it is there.
 func (c Challenge) Value() string { return "token=" + c.Token + " expiry=never" }
 
+// ValueUntil is Value for a record that is good until then, so who reads the DNS knows that it can go.
+func (c Challenge) ValueUntil(then time.Time) string {
+	return "token=" + c.Token + " expiry=" + then.UTC().Format(time.RFC3339)
+}
+
 // Resolver looks up the TXT values of a name, as *net.Resolver does.
 type Resolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
@@ -108,7 +113,7 @@ func Seen(ctx context.Context, r Resolver, c Challenge) (bool, error) {
 }
 
 // proves tells whether value is a record with token: the token is the first of its pairs of key and value, and its
-// expiry, when it has one, is never. Some DNS panels keep the quotation marks that a person pastes, so one pair around
+// expiry, when it has one, is never or a time in RFC 3339 that has not come. Some DNS panels keep the quotation marks that a person pastes, so one pair around
 // the value does not count.
 func proves(value, token string) bool {
 	if len(value) > 1 && value[0] == '"' && value[len(value)-1] == '"' {
@@ -120,7 +125,9 @@ func proves(value, token string) bool {
 		case i == 0 && (!strings.EqualFold(key, "token") || text != token):
 			return false
 		case i > 0 && strings.EqualFold(key, "expiry") && !strings.EqualFold(text, "never"):
-			return false
+			if ends, err := time.Parse(time.RFC3339, text); err != nil || !time.Now().Before(ends) {
+				return false
+			}
 		}
 	}
 	return strings.TrimSpace(value) != ""

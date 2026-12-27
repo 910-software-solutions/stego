@@ -3,10 +3,10 @@ package command
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -14,7 +14,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/companydomain"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/txhold"
-	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
@@ -53,7 +52,14 @@ func (m *members) getCompanySignIn(ctx context.Context, q tenant.Querier, _ *htt
 	if err != nil {
 		return nil, m.failed(err, "the switch of the sign-ins was not read")
 	}
-	return json.Marshal(map[string]bool{"any_sign_in": on})
+	notices, err := m.noticeItems(ctx, q, b.Tenant)
+	if err != nil {
+		return nil, m.failed(err, "the notices of the tenant were not read")
+	}
+	return json.Marshal(struct {
+		AnySignIn bool         `json:"any_sign_in"`
+		Notices   []noticeItem `json:"notices,omitempty"`
+	}{on, notices})
 }
 
 // ofCompany tells whether identity is a sign-in of the company of t: one that proves a domain that t proved, or one of the
@@ -222,22 +228,35 @@ func (m *members) newProof(ctx context.Context, req Request, identity authn.Iden
 		return proofItem{}, internalf("the record of a proof was not made")
 	}
 	person := req.Principal.Subject().String()
-	proof := tenant.CompanyProof{ID: NewID(), Person: person, SignIn: signIn, Domain: domain, Challenge: challenge}
-	ends := time.Now().Add(tenant.CompanyProofLife).UTC()
-	item := proofItem{ProofID: proof.ID, TenantID: target.ID(), State: "asked", Record: &domainRecord{Type: "TXT", Name: challenge.Name, Value: challenge.Value()}, ExpiresAt: &ends}
-	err = m.changeProof(ctx, req, target, func(ctx context.Context, q tenant.Querier, t tenant.Tenant) (string, map[string]any, error) {
+	signed, _ := identity.CompanyDomain()
+	proof := tenant.CompanyProof{ID: NewID(), Person: person, SignIn: signIn, Domain: domain, Signed: signed, Challenge: challenge}
+	asked := time.Now().UTC()
+	ends := asked.Add(tenant.CompanyProofLife)
+	item := proofItem{ProofID: proof.ID, TenantID: target.ID(), State: "asked", Record: m.proofRecord(challenge, asked), ExpiresAt: &ends}
+	err = m.changeProof(ctx, req, target, func(ctx context.Context, tx *sql.Tx, q tenant.Querier, t tenant.Tenant) (string, map[string]any, error) {
 		if item.Kind, err = tenant.AskProof(ctx, q, m.Schema, t, proof, m.Domains.Times.Sight); err != nil {
 			return "", nil, err
+		}
+		if item.Kind == tenant.ProofOfAdmin {
+			// The members learn of the claim now, so they can object while the record is set and while the claim waits.
+			if err := m.tell(ctx, tx, q, t, EventAdminClaimAsked, person, domain.String()); err != nil {
+				return "", nil, err
+			}
 		}
 		return AskProofCommand, map[string]any{"kind": item.Kind, "domain": domain.String()}, nil
 	}, proof.ID)
 	return item, err
 }
 
+// proofRecord is the record of a proof that was asked for at asked. A claim that waits is looked up again when it is due.
+func (m *members) proofRecord(c companydomain.Challenge, asked time.Time) *domainRecord {
+	return &domainRecord{Type: "TXT", Name: c.Name, Value: c.ValueUntil(asked.Add(tenant.CompanyProofLife + m.Domains.AdminClaimWait))}
+}
+
 // changeProof runs change in the transaction of the members of target, and writes its one audit row with the action and
 // the state that it gives. A change with the action ClaimAdminCommand also makes the person an administrator at the
 // provider.
-func (m *members) changeProof(ctx context.Context, req Request, target tenant.Tenant, change func(ctx context.Context, q tenant.Querier, t tenant.Tenant) (string, map[string]any, error), id string) error {
+func (m *members) changeProof(ctx context.Context, req Request, target tenant.Tenant, change func(ctx context.Context, tx *sql.Tx, q tenant.Querier, t tenant.Tenant) (string, map[string]any, error), id string) error {
 	hooked := false
 	person := req.Principal.Subject().String()
 	err := tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, target, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
@@ -245,7 +264,7 @@ func (m *members) changeProof(ctx context.Context, req Request, target tenant.Te
 		if !ok {
 			return errors.New("command: the change of a proof has no transaction of the tenant runtime")
 		}
-		command, after, err := change(ctx, q, t)
+		command, after, err := change(ctx, tx, q, t)
 		if err != nil {
 			return err
 		}
@@ -309,13 +328,14 @@ func (m *members) useProof(ctx context.Context, req Request, id string) (proofIt
 	if err != nil {
 		return proofItem{}, internalf("the record of a proof names no domain")
 	}
-	record := &domainRecord{Type: "TXT", Name: challenge.Name, Value: challenge.Value()}
+	record := m.proofRecord(challenge, proof.AskedAt)
 	if sight := tenant.LookUp(ctx, m.Domains.resolver(), challenge); sight != tenant.SightSeen {
 		return proofItem{ProofID: id, TenantID: target.ID(), State: "asked", Record: record}, nil
 	}
 	item := proofItem{ProofID: id, TenantID: target.ID(), State: "done"}
-	err = m.changeProof(ctx, req, target, func(ctx context.Context, q tenant.Querier, t tenant.Tenant) (string, map[string]any, error) {
-		outcome, at, err := tenant.SeenProof(ctx, q, m.Schema, t, id, req.Principal.Subject().String(), domain, m.Domains.Times.Sight, m.Domains.AdminClaimWait)
+	err = m.changeProof(ctx, req, target, func(ctx context.Context, tx *sql.Tx, q tenant.Querier, t tenant.Tenant) (string, map[string]any, error) {
+		person := req.Principal.Subject().String()
+		outcome, at, first, err := tenant.SeenProof(ctx, q, m.Schema, t, id, person, domain, m.Domains.Times.Sight, m.Domains.AdminClaimWait)
 		if err != nil {
 			return "", nil, err
 		}
@@ -324,13 +344,16 @@ func (m *members) useProof(ctx context.Context, req Request, id string) (proofIt
 		switch outcome {
 		case tenant.ProofOfAdmin:
 			item.Kind = outcome
-			slog.WarnContext(ctx, "command: a member of a tenant with no administrator became one by a proof in the DNS of the company", otel.SlogEventKey, "tenant.admin_claimed")
-			return ClaimAdminCommand, after, nil
+			return ClaimAdminCommand, after, m.tell(ctx, tx, q, t, EventAdminClaimed, person, domain.String())
 		case tenant.ProofWaits:
 			item.Kind, item.State, item.At = tenant.ProofOfAdmin, "waiting", &at
 		default:
 			item.Kind, item.At = outcome, &at
-			slog.WarnContext(ctx, "command: another sign-in of an administrator opens a tenant for a day by a proof in the DNS of the company", otel.SlogEventKey, "tenant.sign_in_proved")
+			if first {
+				if err := m.tell(ctx, tx, q, t, EventSignInProved, person, domain.String()); err != nil {
+					return "", nil, err
+				}
+			}
 		}
 		after["until"] = at.Format(time.RFC3339)
 		return UseProofCommand, after, nil

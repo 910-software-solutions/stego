@@ -180,7 +180,7 @@ BEGIN
 		RETURN 'member_limit';
 	END IF;
 	DELETE FROM {{schema}}.stego_join_blocks AS b WHERE b.tenant_id = p_tenant AND (b.person = p_person OR b.sign_in = p_sign_in);
-	INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
+	INSERT INTO {{schema}}.stego_members (person, tenant_id, added_at) VALUES (p_person, p_tenant, pg_catalog.clock_timestamp());
 	INSERT INTO {{schema}}.stego_member_roles (tenant_id, person, role) SELECT p_tenant, p_person, r.role FROM (SELECT DISTINCT pg_catalog.unnest(p_roles) AS role) AS r;
 	INSERT INTO {{schema}}.stego_joins (tenant_id, person, way, source_id, sign_in_id, sign_in) VALUES (p_tenant, p_person, p_way, p_source, p_sign_in_id, p_sign_in);
 	PERFORM {{schema}}.stego_directory_joined(p_tenant, p_person, p_sign_in);

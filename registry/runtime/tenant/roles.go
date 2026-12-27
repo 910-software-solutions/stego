@@ -107,7 +107,7 @@ BEGIN
 		IF NOT v_room THEN
 			RETURN false;
 		END IF;
-		INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
+		INSERT INTO {{schema}}.stego_members (person, tenant_id, added_at) VALUES (p_person, p_tenant, pg_catalog.clock_timestamp());
 		-- The operator admits the person, so a block of an administrator ends.
 		DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant AND person = p_person;
 	END IF;

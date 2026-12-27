@@ -98,7 +98,7 @@ BEGIN
 	IF NOT v_room THEN
 		RETURN false;
 	END IF;
-	INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
+	INSERT INTO {{schema}}.stego_members (person, tenant_id, added_at) VALUES (p_person, p_tenant, pg_catalog.clock_timestamp());
 	RETURN true;
 END
 $$;

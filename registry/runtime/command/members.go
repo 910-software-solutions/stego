@@ -130,6 +130,9 @@ type MembersSpec struct {
 	// Directory is given for a service in which the directory of a company says who comes into a tenant. Nil: no such route
 	// exists.
 	Directory *DirectoryJoin
+	// Events is the first part of the names of the events of the tenants, such as todo.tenant, for a service that sends
+	// change events (ChangeEventDestination). Empty: no event is sent, and the log and the answers tell the same.
+	Events string
 }
 
 // MemberCursors reads and seals the cursor of the list of members, for one tenant and one person, as the query runtime
@@ -475,6 +478,10 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 					return idempotency.Response{}, ErrDenied
 				}
 			}
+			before, err := m.administrators(ctx, q, t)
+			if err != nil {
+				return idempotency.Response{}, err
+			}
 			written, err := change.write(ctx, q, t, caller)
 			if err != nil {
 				return idempotency.Response{}, err
@@ -490,6 +497,9 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 			}
 			others, err := m.after(ctx, tx, q, req, t, written)
 			if err != nil {
+				return idempotency.Response{}, err
+			}
+			if err := m.fewer(ctx, tx, q, t, before); err != nil {
 				return idempotency.Response{}, err
 			}
 			persons, more, everyone = append(persons, others.persons...), others.more, written.tenant

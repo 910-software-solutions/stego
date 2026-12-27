@@ -95,7 +95,7 @@ func (m *members) scim() http.Handler {
 			writeSCIM(w, status, &scim.Error{Status: status, Detail: detail})
 			return
 		}
-		c := scimCall{w: w, r: r, key: key, id: id, base: m.Directory.PublicURL + m.Directory.Path,
+		c := scimCall{w: w, r: r, key: key, id: id, base: m.Directory.address(),
 			req: Request{Tenant: key.Tenant, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}}
 		if served.body {
 			if c.body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, scim.MaxBody)); err != nil {
@@ -291,6 +291,10 @@ func (m *members) scimWrite(c scimCall, write func(ctx context.Context, tx *sql.
 		if !ok {
 			return errors.New("command: the change of a directory has no transaction of the tenant runtime")
 		}
+		before, err := m.administrators(ctx, q, t)
+		if err != nil {
+			return err
+		}
 		change, err := write(ctx, tx, q, t, by)
 		if err != nil {
 			return err
@@ -301,9 +305,14 @@ func (m *members) scimWrite(c scimCall, write func(ctx context.Context, tx *sql.
 		if err := m.recordBy(ctx, tx, c.req, by, t, change.command, change.resourceType, change.resource, change.before, change.after); err != nil {
 			return err
 		}
-		done, err = m.settle(ctx, tx, q, c.req, by, t)
-		hooked = err == nil
-		return err
+		if done, err = m.settle(ctx, tx, q, c.req, by, t); err != nil {
+			return err
+		}
+		if err := m.fewer(ctx, tx, q, t, before); err != nil {
+			return err
+		}
+		hooked = true
+		return nil
 	}})
 	for _, person := range append(ended, done.persons...) {
 		m.Members.Forget(person)

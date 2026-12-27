@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -138,6 +139,7 @@ func TestSeen(t *testing.T) {
 			{[]string{"TOKEN=" + c.Token}, true}, {[]string{"token=" + c.Token + " note=x Expiry=Never"}, true},
 			{[]string{other.Value()}, false}, {[]string{c.Token}, false}, {[]string{"token=" + strings.ToLower(c.Token)}, false},
 			{[]string{"note=x token=" + c.Token}, false}, {[]string{"token=" + c.Token + "x"}, false}, {[]string{"token=" + c.Token + " expiry=2020-01-01"}, false},
+			{[]string{c.ValueUntil(time.Now().Add(time.Hour))}, true}, {[]string{c.ValueUntil(time.Now().Add(-time.Hour))}, false},
 			{[]string{"token="}, false}, {[]string{`"`}, false}, {[]string{" "}, false}, {nil, false},
 		} {
 			s.set(c.Name, step.values...)

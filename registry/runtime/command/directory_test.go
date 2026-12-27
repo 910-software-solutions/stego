@@ -36,8 +36,8 @@ func unconnected(t *testing.T) *directoryFixture {
 	f := newRolesFixture(t, func(s *MembersSpec) {
 		domains = &DomainJoin{Roles: []string{"editor"}, Resolver: z}
 		s.Domains = domains
-		s.Directory = &DirectoryJoin{Roles: []string{"editor", "manager"}, Path: scimPath, PublicURL: "https://todo.example"}
-		s.MaxMembers = 20
+		s.Directory = &DirectoryJoin{Roles: []string{"editor", "manager"}, Path: scimPath, Address: "https://todo.example" + scimPath}
+		s.MaxMembers, s.Events = 20, "todo.tenant"
 	})
 	f.address = func(sub string, claims map[string]any) {
 		claims["tid"], claims["email"], claims["email_verified"] = "corp", sub+"@corp.com", true
@@ -302,7 +302,7 @@ func TestDirectory(t *testing.T) {
 		ann := d.add(t, "ann")
 		d.wantMembers(t, "ann=admin+editor bob=editor")
 		d.off(t, ann)
-		if got := d.must(t, http.StatusOK, "", "bob", "GET /stego/members/backups", "", ""); got != `{"administrators":1,"backups":[],"warnings":["one_administrator","no_backup"]}` {
+		if got := d.must(t, http.StatusOK, "", "bob", "GET /stego/members/backups", "", ""); !strings.HasPrefix(got, `{"administrators":1,"backups":[],"warnings":["one_administrator","no_backup"],"notices":[{"event":"backup_became_admin"`) {
 			t.Errorf("the standing is %s", got)
 		}
 		if !d.holds(t, memberSubject("bob"), "admin") || d.holds(t, memberSubject("ann"), "admin") || d.auditRows(team, BackupBecameAdminCommand) != 1 {

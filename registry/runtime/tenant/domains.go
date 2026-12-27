@@ -218,7 +218,7 @@ BEGIN
 		END IF;
 	END IF;
 	UPDATE {{schema}}.stego_domains SET checked_at = pg_catalog.now(), seen_at = pg_catalog.now(), missing = false,
-		proved_at = coalesce(proved_at, pg_catalog.now()) WHERE domain_id = p_id;
+		proved_at = coalesce(proved_at, pg_catalog.clock_timestamp()) WHERE domain_id = p_id;
 	RETURN CASE WHEN v_row.proved_at IS NULL THEN 'now_proved' ELSE 'proved' END;
 END
 $$;
