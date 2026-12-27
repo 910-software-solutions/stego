@@ -426,6 +426,9 @@ func (r references) rewrite(sd ServiceDeclaration) ServiceDeclaration {
 				f.To = r.entity(at+".to", f.To)
 			}
 			f.UniqueComposite = fields(at+".unique_composite", name, f.UniqueComposite)
+			if f.NameFrom != "" {
+				f.NameFrom = r.field(at+".name_from", name, f.NameFrom)
+			}
 		}
 		e.GenerationFields = fields(path+".generation_fields", name, e.GenerationFields)
 		if e.Observations != nil {

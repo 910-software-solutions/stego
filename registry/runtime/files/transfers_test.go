@@ -1,0 +1,162 @@
+package files
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"math"
+	"slices"
+	"testing"
+	"time"
+)
+
+func TestTransfers(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC65-T05 A pod has a bounded number of places, one principal a part of them, and a command with many bytes takes more than one", func(t *testing.T) {
+		p, err := newTransfers(0, 0, math.MaxInt64, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var releases []func()
+		// take takes places for the principal until it gets none, and gives how many it got.
+		take := func(tenant, principal string) (n int) {
+			for {
+				release := p.Take(tenant, principal, 0)
+				if release == nil {
+					return n
+				}
+				releases = append(releases, release)
+				n++
+			}
+		}
+		// Of the 12 places that one tenant can hold, the last one goes only to a principal with none; of the 16 of the
+		// pod, the last one only to a tenant with none.
+		var got []int
+		for _, who := range []string{"t1 a", "t1 b", "t1 c", "t1 d", "t1 e", "t2 a", "t3 a", "t4 a"} {
+			got = append(got, take(who[:2], who[3:]))
+		}
+		if want := []int{4, 4, 3, 1, 0, 3, 1, 0}; !slices.Equal(got, want) {
+			t.Errorf("the principals got %v places, want %v", got, want)
+		}
+		releases[0]()
+		releases[0]()
+		if n := take("t1", "b"); n != 0 {
+			t.Errorf("a principal got %d places more than its number", n)
+		}
+		if n := take("t5", "z"); n != 1 {
+			t.Errorf("a place that was given back two times gave %d, want 1", n)
+		}
+		for _, release := range releases {
+			release()
+		}
+		if len(p.by) != 0 {
+			t.Errorf("tenants stay after the last release: %v", p.by)
+		}
+		if many := p.Take("t1", "a", 9<<20); many == nil || p.Take("t1", "a", 9<<20) != nil || take("t1", "a") != 1 {
+			t.Error("9 MiB do not take 3 of the 4 places of one principal")
+		}
+		// One principal leaves a place to another one of its tenant, with the largest number of the deployment too.
+		for all, want := range map[int][2]int{1: {1, 1}, 2: {1, 1}, 4: {2, 3}, 256: {191, 255}} {
+			for i, oneTenant := range []bool{false, true} {
+				if p, err = newTransfers(all, all, math.MaxInt64, oneTenant); err != nil {
+					t.Fatal(err)
+				}
+				if n := take("t1", "a"); n != want[i] {
+					t.Errorf("one principal got %d places of %d, want %d (one tenant: %v)", n, all, want[i], oneTenant)
+				}
+			}
+		}
+		if one, err := newTransfers(2, 1, math.MaxInt64, false); err != nil || one.Take("t1", "a", 16<<20) == nil {
+			t.Error("a command of the largest size never gets a place in a deployment with one place for a principal")
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T14 The one tenant of a service has all places of the pod, and the last one goes only to a principal with none", func(t *testing.T) {
+		p, err := newTransfers(0, 0, math.MaxInt64, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		var releases []func()
+		for _, principal := range []string{"a", "b", "c", "d", "e", "f"} {
+			n := 0
+			for release := p.Take("t1", principal, 0); release != nil; release = p.Take("t1", principal, 0) {
+				releases = append(releases, release)
+				n++
+			}
+			got = append(got, n)
+		}
+		if want := []int{4, 4, 4, 3, 1, 0}; !slices.Equal(got, want) {
+			t.Errorf("the principals got %v places, want %v", got, want)
+		}
+		for _, release := range releases {
+			release()
+		}
+		if p.Take("t1", "f", 9<<20) == nil || len(p.by) != 1 {
+			t.Error("a principal got no place after the others gave theirs back")
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T16 The reads of a store outside have at most half of the places of the pod, shared among the tenants and the principals, and no principal has all of its places there", func(t *testing.T) {
+		for _, c := range []struct {
+			all  int
+			one  bool
+			want []int
+		}{{0, false, []int{3, 2, 2, 1}}, {0, true, []int{3, 3, 1, 1}}, {2, false, []int{1, 0, 0, 0}}, {1, true, []int{1, 0, 0, 0}}} {
+			p, err := newTransfers(c.all, 0, math.MaxInt64, c.one)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int
+			var releases []func()
+			for _, who := range []string{"t1 a", "t1 b", "t2 a", "t3 a"} {
+				n := 0
+				for release := p.TakeOutside(who[:2], who); release != nil; release = p.TakeOutside(who[:2], who) {
+					releases = append(releases, release)
+					n++
+				}
+				got = append(got, n)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("%d places, one tenant %v: the principals got %v places, want %v", c.all, c.one, got, c.want)
+			}
+			for _, release := range releases {
+				release()
+			}
+			if p.TakeOutside("t4", "a") == nil {
+				t.Error("no place is free after each one was given back")
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T06 A start with a number of transfers that is out of range, or that the memory limit cannot hold, is refused", func(t *testing.T) {
+		const pod = 384 << 20
+		for _, c := range []struct {
+			all, each int
+			memory    int64
+			ok        bool
+		}{{0, 0, pod, true}, {24, 24, pod, true}, {25, 4, pod, false}, {256, 4, math.MaxInt64, true}, {257, 4, math.MaxInt64, false},
+			{-1, 0, math.MaxInt64, false}, {4, 5, math.MaxInt64, false}, {4, -1, math.MaxInt64, false}, {2, 0, math.MaxInt64, true}} {
+			if _, err := newTransfers(c.all, c.each, c.memory, false); (err == nil) != c.ok {
+				t.Errorf("%d places, %d for each, in %d bytes gave %v", c.all, c.each, c.memory, err)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RC20-OC65-T07 A transfer gets 30 seconds and one second for each 64 KiB, and a body that ends early is no whole piece", func(t *testing.T) {
+		for bytes, want := range map[int64]time.Duration{0: 30 * time.Second, 1: 31 * time.Second, 64 << 10: 31 * time.Second, 10 << 20: 190 * time.Second} {
+			if got := TransferTime(bytes); got != want {
+				t.Errorf("%d bytes get %v, want %v", bytes, got, want)
+			}
+		}
+		buffer := make([]byte, 4)
+		if _, err := ReadPiece(bytes.NewReader(nil), buffer, 6); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("no byte gave %v", err)
+		}
+		if _, err := ReadPiece(bytes.NewReader([]byte("ab")), buffer, 6); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("half a piece gave %v", err)
+		}
+		if piece, err := ReadPiece(bytes.NewReader([]byte("abc")), buffer, 2); err != nil || string(piece) != "ab" {
+			t.Errorf("the last piece is %q, %v", piece, err)
+		}
+	})
+}

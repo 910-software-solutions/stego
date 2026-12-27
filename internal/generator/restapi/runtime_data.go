@@ -49,7 +49,7 @@ var runtimeFieldTypes = map[types.FieldType]bool{
 	types.FieldTypeInt64: true, types.FieldTypeFloat: true, types.FieldTypeDouble: true, types.FieldTypeBool: true,
 	types.FieldTypeTimestamp: true,
 	// A jsonb field is json.RawMessage in the API type and []byte in the row type: the handler converts it.
-	types.FieldTypeJsonb: true,
+	types.FieldTypeJsonb: true, types.FieldTypeFile: true,
 }
 
 // runtimeCollection is one collection on the runtime data path.
@@ -443,6 +443,9 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 			}
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 		}
+		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase) {
+			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
+		}
 	}
 	return nil
 }
@@ -611,7 +614,13 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		fmt.Fprintf(&b, "data.%sEntity", name)
 	}
 	b.WriteString("}\n}\n\n")
-	b.WriteString(runtimeHelpers)
+	helpers := runtimeHelpers
+	if slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(e.References)), func(r types.Reference) bool { return r.Most() > 0 })
+	}) {
+		helpers = strings.Replace(helpers, conflictCase, conflictCase+fullCase, 1)
+	}
+	b.WriteString(helpers)
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
 	if hasFeeds {
@@ -619,6 +628,12 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 	}
 	if hasSlots {
 		b.WriteString(slotCallerHelper)
+	}
+	if uploads(ctx.Collections, ctx.Entities) {
+		b.WriteString(fileHelper)
+	}
+	if resumes(ctx.Collections, ctx.Entities) {
+		b.WriteString(resumeHelper)
 	}
 	formatted, err := format.Source(b.Bytes())
 	if err != nil {
@@ -851,6 +866,20 @@ func selectFields(v any, selected map[string]bool) any {
 }
 
 `
+
+// conflictCase is the case of a 409 in runtimeHelpers, and fullCase what a service with an at_most adds to it
+// (ST-DECL-INV127).
+const (
+	conflictCase = "	case http.StatusConflict:\n"
+	fullCase     = `		if o.Code == command.CodeReferenceFull {
+			// The row that the reference names has its most rows: the answer names the reference and the limit.
+			problem := Conflict("the " + kind + " was not written: " + o.Field + ": " + o.Reason)
+			problem.Code = o.Code
+			handleError(w, r, problem)
+			return
+		}
+`
+)
 
 // runtimeHelpers are the parts of runtime.go after its constants. They are the same for every declaration; ST-SUP-Q74
 // and ST-SUP-Q84 ask whether such code moves into the runtime library (ST-STD-RUNTIME-R05).
@@ -1458,6 +1487,9 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	// Each handler binds the verified identity through command.BindIdentity.
 	w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
+	if len(c.files()) > 0 {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/files\"\n")
+	}
 	if hasWrite {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n")
 	}
@@ -1479,12 +1511,14 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	w.f(")\n\n")
 	w.declarations()
+	w.fileDeclarations()
 	w.f("// %sHandler serves the collection %s on the command and the query runtime (ST-SUP-RC20-OC37): each\n", c.pascal, c.decl.Name)
 	w.f("// operation calls the Run of its generated command or query, and the handler holds no store.\n")
 	w.f("type %sHandler struct {\n\trt *Runtime\n", c.pascal)
 	for _, sp := range c.slots {
 		w.f("\t%s slots.%s\n", sp.FieldName, sp.InterfaceType)
 	}
+	w.fileHandlerFields()
 	w.f("}\n\n")
 	w.f("// New%sHandler gives the handler of %s on rt, with the operators of its bound slots.\n", c.pascal, c.decl.Name)
 	w.f("func New%sHandler(rt *Runtime", c.pascal)
@@ -1499,7 +1533,9 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if delivers {
 		w.f("\t// The outbox worker runs the after slots of the collection (ST-SUP-RC20-OC34).\n\trt.AfterSlots.add(%q, h.deliverAfter)\n", c.decl.Name)
 	}
+	w.fileHandlers()
 	w.f("\treturn h\n}\n\n")
+	w.fileMethods()
 	w.Write(deliver.Bytes())
 	w.helpers()
 	for _, op := range c.decl.Operations {
@@ -2551,6 +2587,21 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 		}
 		w.f("\t\t}\n")
 	}
+	w.ancestorLinks(inQuery, zero, first)
+	if !inQuery && !decideParent {
+		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
+		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
+		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
+		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
+	}
+}
+
+// ancestorLinks writes the check of each ancestor of the path from the ancestor first of the chain up, by its link.
+func (w *runtimeHandlerWriter) ancestorLinks(inQuery bool, zero string, first int) {
+	notFound := "command.ErrNotFound"
+	if inQuery {
+		notFound = "query.ErrNotFound"
+	}
 	if first == len(w.c.chain) {
 		return
 	}
@@ -2571,12 +2622,6 @@ func (w *runtimeHandlerWriter) ancestors(inQuery bool, zero string, decideParent
 			w.f("\t\t\t_ = link\n")
 		}
 		w.f("\t\t}\n")
-	}
-	if !inQuery && !decideParent {
-		// The row last: it is of the parent of the path. Its link is read before the row, so a row of another parent
-		// costs no more calls than a missing ancestor; the locked read checks the stored row again.
-		w.f("\t\t{\n\t\t\tlinks, err := data.%sRepository(ch)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n", w.c.rowLink, zero)
-		w.f("\t\t\tlink, err := links.Get(ctx, id)\n\t\t\tif err != nil {\n\t\t\t\treturn %s, err\n\t\t\t}\n\t\t\tif link.Value().Link != scope {\n\t\t\t\treturn %s, %s\n\t\t\t}\n\t\t}\n", zero, zero, notFound)
 	}
 }
 
@@ -3142,7 +3187,7 @@ func (w *runtimeHandlerWriter) list() {
 	// A pii or secret field orders no list: the order would tell its value (ST-SUP-RP11-LC20). A string field out of
 	// the search orders none either, and the 400 names it (ST-SUP-RC20-OC57).
 	for _, f := range e.Fields {
-		if f.Public() && !f.Unsearched() {
+		if f.Public() && !f.Unsearched() && !f.IsFile() {
 			fields = append(fields, fmt.Sprintf("%q: true", f.Name))
 		}
 	}

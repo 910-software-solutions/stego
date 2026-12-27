@@ -49,6 +49,7 @@ var declarationKeys = map[string]string{
 	"Command.retry_on_conflict":                    "none",
 	"Command.route":                                "none",
 	"Command.writes":                               "reference",
+	"CommandFiles.members":                         "none", // members of the request message
 	"Controller.lease_ttl":                         "none",
 	"Controller.name":                              "none",
 	"Controller.resync":                            "none",
@@ -84,13 +85,13 @@ var declarationKeys = map[string]string{
 	"Entity.observations{key}":                     "none",
 	"Entity.tenant":                                "none",
 	"EntityAuthorization.context_fields":           "none", // request.<caveat parameter>
+	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityAuthorization.permissions":              "none",
 	"EntityAuthorization.permissions{key}":         "none",
 	"EntityAuthorization.public_reasons":           "none",
 	"EntityAuthorization.public_reasons{key}":      "none",
 	"EntityAuthorization.references{key}":          "reference",
 	"EntityAuthorization.resource_type":            "none",
-	"EntityAuthorization.expected_cardinality":     "none",
 	"EntityEvents.fields":                          "reference",
 	"EntityEvents.pii_reasons":                     "none",
 	"EntityEvents.pii_reasons{key}":                "reference",
@@ -101,8 +102,11 @@ var declarationKeys = map[string]string{
 	"Field.default":                                "none",
 	"Field.deleting":                               "none",
 	"Field.filled_by":                              "none", // a fill
+	"Field.format":                                 "none",
 	"Field.id":                                     "id",
+	"Field.media_types":                            "none",
 	"Field.name":                                   "reference", // the name itself, which reading replaces with the ID
+	"Field.name_from":                              "reference",
 	"Field.pattern":                                "none",
 	"Field.sensitivity":                            "none",
 	"Field.to":                                     "reference",
@@ -112,6 +116,8 @@ var declarationKeys = map[string]string{
 	"Field.values":                                 "none",
 	"Field.writable":                               "none",
 	"FieldAttempts.unlock_after":                   "none",
+	"FileScan.keep_refused":                        "none",
+	"FileScan.provider":                            "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
 	"Idempotency.fingerprint":                      "none",
@@ -172,11 +178,11 @@ var declarationKeys = map[string]string{
 	"ServiceDeclaration.component_namespaces{key}": "none",
 	"ServiceDeclaration.declaration_version":       "none",
 	"ServiceDeclaration.error_type_base":           "none",
+	"ServiceDeclaration.id":                        "id",
 	"ServiceDeclaration.kind":                      "none",
 	"ServiceDeclaration.language":                  "none",
 	"ServiceDeclaration.mixins":                    "none",
 	"ServiceDeclaration.modes":                     "none",
-	"ServiceDeclaration.id":                        "id",
 	"ServiceDeclaration.name":                      "none", // the name itself, which reading replaces with the ID
 	"ServiceDeclaration.overrides":                 "id",   // a setting of the type entity-ref or field-ref
 	"ServiceDeclaration.overrides{key}":            "none",
@@ -249,7 +255,7 @@ func declarationTexts(t *testing.T, value reflect.Value, typ reflect.Type, key s
 			}
 		}
 	case reflect.Struct:
-		if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[MinorUnits]() {
+		if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[MinorUnits]() || typ == reflect.TypeFor[ByteSize]() {
 			return
 		}
 		for i := range typ.NumField() {
@@ -311,6 +317,7 @@ entities:
       - {name: new_state, id: old_state, type: string}
       - {name: new_start, id: old_start, type: timestamp}
       - {name: new_end, id: old_end, type: timestamp}
+      - {name: new_paper, id: old_paper, type: file, sensitivity: pii, name_from: new_state}
   - name: NewNote
     id: OldNote
     dropped_by: drop-note
@@ -460,7 +467,7 @@ func testDeclarationWithNoIDStaysAsWritten(t *testing.T) {
 		}
 	}
 	text := strings.Join(lines, "\n")
-	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "body", "order"} {
+	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "paper", "body", "order"} {
 		text = strings.ReplaceAll(text, ", id: old_"+name, "")
 	}
 	sd := readRenamed(t, strings.ReplaceAll(text, "OldNote", "NewNote"))

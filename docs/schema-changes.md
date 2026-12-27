@@ -600,6 +600,9 @@ A drop is only for values that can go: the contract step deletes them for good.
 If the field or the entity only has a new name, do not declare a drop. See
 [Give a field or an entity a new name](#give-a-field-or-an-entity-a-new-name).
 
+A drop of a file field, or of an entity with one, waits until no file of it is
+left (see [Change a file field](files.md#change-a-file-field)).
+
 ### Drop a field
 
 Remove the field from the entity, and declare a drop with the field and its

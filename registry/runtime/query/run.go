@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
@@ -68,6 +70,10 @@ type Config struct {
 	// (ST-SUP-RP11-LC20); and query.view.failed, the count of the views that were not written, by entity
 	// (ST-SUP-RP11-LC28). Nil records no metric.
 	Meter metric.MeterProvider
+	// Files is the store of the file fields of the service, and Transfers holds the places for the transfers of the
+	// pod, which the command runtime shares (ST-SUP-RC20-OC65). ServeDownload needs both.
+	Files     *files.Store
+	Transfers *files.Transfers
 }
 
 // Runtime is the query runtime of one service: it runs query fills, each in a READ ONLY transaction of its own.
@@ -85,6 +91,8 @@ type Runtime struct {
 	overBound metric.Int64Counter
 	// viewsFailed counts the views that were not written, by entity; nil without a Meter (ST-SUP-RP11-LC28).
 	viewsFailed metric.Int64Counter
+	files       *files.Store
+	transfers   *files.Transfers
 
 	cursorAEAD cipher.AEAD
 	// problemBase is Config.ProblemBase.
@@ -144,7 +152,8 @@ func New(cfg Config) (*Runtime, error) {
 	}
 	rt := &Runtime{db: cfg.DB, auditDB: cfg.AuditDB, audit: cfg.Audit, settings: cfg.AuditSettings, authz: cfg.Authz,
 		service: cfg.Service, version: cfg.ServiceVersion, declaration: cfg.DeclarationVersion, problemBase: cfg.ProblemBase,
-		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept}
+		activityMonths: cfg.ActivityMonths, viewersKept: cfg.ViewersKept,
+		files: cfg.Files, transfers: cfg.Transfers}
 	if cfg.Meter != nil {
 		counter, err := cfg.Meter.Meter(instrumentation).Int64Counter("query.list.over_bound",
 			metric.WithDescription("The lists of an entity of small expected cardinality whose resource search gave more keys than the bound, by entity."))
@@ -480,8 +489,9 @@ func callFill[P any](ctx context.Context, h *Handle[P], body func(context.Contex
 	return <-done
 }
 
-// auditor writes the read audit rows of one handle: one row for each resource of an entity with a pii field that
-// the fill read, each in its own short transaction on the audit connections (ST-SUP-RP11-LC08, ST-SUP-RP05-LC02).
+// auditor writes the read audit rows of one handle: one row for each resource of an entity with a pii field that the
+// fill read, all rows of one page of a list in one short transaction on the audit connections, and each other read in
+// its own (ST-SUP-RP11-LC08, ST-SUP-RP05-LC02).
 type auditor struct {
 	rt     *Runtime
 	mu     sync.Mutex
@@ -499,37 +509,107 @@ func (a *auditor) failure() error {
 	return a.failed
 }
 
-// auditedFailure writes the read audit row of a read of the resource id of e that failed with the fixed error code
-// code (ST-SUP-RP11-LC16), when e holds a pii field: the action read, the outcome failed, the code and no state,
-// so the row holds no error text and no data of the row. A failed write makes Run give no result, as for audited.
-func (c *core) auditedFailure(ctx context.Context, e *entity, id, code string) error {
-	if !e.pii {
+// readRow is a row that the fill read, with the ID of its resource.
+type readRow struct {
+	id  string
+	row Row
+}
+
+// personal tells whether a read of e is a read of personal data: e has a pii field that is no file. A file field alone
+// is none (ST-SUP-RP11-LC08). A download gives nothing of its row but the file, so there the file counts.
+func (c *core) personal(e *entity) bool {
+	if c.download == e {
+		return c.personalFile
+	}
+	return e.pii
+}
+
+// auditedFailure writes the read audit rows of a read of the resources ids of e that failed with the fixed error code
+// code (ST-SUP-RP11-LC16), when the read is one of personal data: the action read, the outcome failed, the code and
+// no state, so a row holds no error text and no data of its resource. A failed write makes Run give no result, as for
+// audited.
+func (c *core) auditedFailure(ctx context.Context, e *entity, code string, ids ...string) error {
+	if !c.personal(e) {
 		return nil
 	}
-	a := c.audit
+	return c.audit.write(ctx, c, e, ids, "\x00"+code, func(event *audit.Event, _ int) error {
+		event.ErrorCode = code
+		return nil
+	})
+}
+
+// audited writes the read audit rows of the resources of rows of e, when the read is one of personal data and the
+// handle has not written one for a resource yet: all of them in one short transaction, or none. A row has the action
+// read, the principal as the actor, the query name as the operation and, at the change level, the redacted state. A
+// failed write is returned and makes Run give no result, also when the fill does not return the error.
+func (c *core) audited(ctx context.Context, e *entity, rows ...readRow) error {
+	// The route of a download writes the row of its file, once it knows whether it sends the file.
+	if !c.personal(e) || c.download == e {
+		return nil
+	}
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.id
+	}
+	return c.audit.write(ctx, c, e, ids, "", func(event *audit.Event, i int) error {
+		// Each value is converted by the declared type of its column, so a jsonb column is a JSON value and a bytes
+		// column its base64 text; a value that the declared type does not take fails the read (ST-SUP-RP11-LC08).
+		state, err := rows[i].row.auditState(e.spec.Types)
+		if err != nil {
+			return err
+		}
+		return event.SetStates(c.audit.rt.settings, e.spec.Fields, state, state)
+	})
+}
+
+// write writes the read events of the resources ids of e that the handle has not written yet, each completed by set.
+// mark keeps the events of a failed read apart from those of a read that succeeded.
+func (a *auditor) write(ctx context.Context, c *core, e *entity, ids []string, mark string, set func(event *audit.Event, i int) error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.failed != nil {
 		return a.failed
 	}
-	key := e.spec.Name + "\x00" + id + "\x00" + code
-	if a.done[key] {
-		return nil
-	}
-	event := c.readEvent(e, id)
-	event.ErrorCode = code
-	if _, err := a.rt.audit.RecordRead(ctx, a.rt.auditDB, c.tenant, event); err != nil {
+	fail := func(err error) error {
 		a.failed = fmt.Errorf("%w: the row of %s: %w", errAudit, e.spec.Name, err)
 		return a.failed
 	}
-	a.done[key] = true
+	var events []audit.Event
+	var keys []string
+	for i, id := range ids {
+		key := e.spec.Name + "\x00" + id + mark
+		if a.done[key] || slices.Contains(keys, key) {
+			continue
+		}
+		event := c.readEvent(e, id)
+		if err := set(&event, i); err != nil {
+			return fail(err)
+		}
+		events, keys = append(events, event), append(keys, key)
+	}
+	if _, err := a.rt.audit.RecordReads(ctx, a.rt.auditDB, c.tenant, events); err != nil {
+		return fail(err)
+	}
+	for _, key := range keys {
+		a.done[key] = true
+	}
 	return nil
 }
 
 // readEvent is the read audit event of the resource id of e: the principal as the actor and the query name as the
 // operation.
 func (c *core) readEvent(e *entity, id string) audit.Event {
-	subject := c.principal.Subject()
+	operation := c.query.name
+	if c.download != nil {
+		// Only a file that is sent is a download.
+		operation = OperationDownloadCheck
+	}
+	return c.audit.rt.readEvent(c.principal, c.requestID, operation, e, id)
+}
+
+// readEvent is the read audit event of the operation on the resource id of e by the principal.
+func (rt *Runtime) readEvent(principal authz.Principal, requestID, operation string, e *entity, id string) audit.Event {
+	subject := principal.Subject()
 	kind := audit.ActorUser
 	if subject.Type == authz.ServiceAccountType {
 		kind = audit.ActorService
@@ -538,45 +618,6 @@ func (c *core) readEvent(e *entity, id string) audit.Event {
 	if resourceType == "" {
 		resourceType = e.spec.Name
 	}
-	return audit.Event{ActorID: subject.String(), ActorKind: kind, Operation: c.query.name, ResourceType: resourceType,
-		ResourceID: id, Service: c.audit.rt.service, ServiceVersion: c.audit.rt.version, DeclarationVersion: c.audit.rt.declaration,
-		RequestID: c.requestID}
-}
-
-// audited writes the read audit row of the resource id of e, whose stored row is row, when e holds a pii field and
-// the handle has not written one for that resource yet. The row has the action read, the principal as the actor, the
-// query name as the operation and, at the change level, the redacted state. A failed write is returned and makes Run give no result, also when
-// the fill does not return the error.
-func (c *core) audited(ctx context.Context, e *entity, id string, row Row) error {
-	if !e.pii {
-		return nil
-	}
-	a := c.audit
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.failed != nil {
-		return a.failed
-	}
-	key := e.spec.Name + "\x00" + id
-	if a.done[key] {
-		return nil
-	}
-	event := c.readEvent(e, id)
-	// Each value is converted by the declared type of its column, so a jsonb column is a JSON value and a bytes column
-	// its base64 text; a value that the declared type does not take fails the read (ST-SUP-RP11-LC08).
-	state, err := row.auditState(e.spec.Types)
-	if err != nil {
-		a.failed = fmt.Errorf("%w: the row of %s: %w", errAudit, e.spec.Name, err)
-		return a.failed
-	}
-	if err := event.SetStates(a.rt.settings, e.spec.Fields, state, state); err != nil {
-		a.failed = fmt.Errorf("%w: the row of %s: %w", errAudit, e.spec.Name, err)
-		return a.failed
-	}
-	if _, err := a.rt.audit.RecordRead(ctx, a.rt.auditDB, c.tenant, event); err != nil {
-		a.failed = fmt.Errorf("%w: the row of %s: %w", errAudit, e.spec.Name, err)
-		return a.failed
-	}
-	a.done[key] = true
-	return nil
+	return audit.Event{ActorID: subject.String(), ActorKind: kind, Operation: operation, ResourceType: resourceType,
+		ResourceID: id, Service: rt.service, ServiceVersion: rt.version, DeclarationVersion: rt.declaration, RequestID: requestID}
 }

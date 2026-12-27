@@ -7,13 +7,17 @@ import (
  "encoding/json"
  "errors"
  "io"
- "net/http"
- "net/url"
+ {{if .Files}}"mime"
+ "mime/multipart"
+ {{end}}"net/http"
+ {{if .Files}}"net/textproto"
+ {{end}}"net/url"
  "strings"
  "strconv"
  "sync"
  "time"
- wire {{printf "%q" .Wire}}
+ {{if .Files}}"unicode"
+ {{end}}wire {{printf "%q" .Wire}}
  transport {{printf "%q" .Transport}}
  {{if .Tracing}}tracing {{printf "%q" .Tracing}}{{end}}
 )
@@ -59,6 +63,11 @@ type Client struct {
  calls int
  drained chan struct{}
  once sync.Once
+ {{if .Files}}// files is the client of the uploads and the downloads, with connections and places of its own.
+ files *transport.Client
+ places chan struct{}
+ door *sdkTransport
+ {{end}}
  {{if .Tracing}}runtime *tracing.Runtime{{end}}
 }
 func NewClient(options Options)(*Client,error){
@@ -74,19 +83,27 @@ func NewClient(options Options)(*Client,error){
  c.runtime,err=tracing.NewRuntime({{printf "%q" .Service}})
  if err!=nil{shared.Close();return nil,errors.New("cannot initialize SDK telemetry")}
  {{end}}
- c.wire,err=wire.NewClientWithResponses(strings.TrimRight(options.BaseURL,"/"),wire.WithHTTPClient(&sdkTransport{client:shared,base:base,token:options.Token}))
+ door:=&sdkTransport{client:shared,base:base,token:options.Token}
+ {{if .Files}}c.door=door
+ c.places=make(chan struct{},transport.DefaultStreamLimit)
+ c.files,err=transport.New(transport.Options{BaseURL:options.BaseURL,CAFile:options.CAFile,Timeout:30*time.Second,IdempotencyKey:transport.KeyWritesOnly{{if .Tracing}},Trace:tracing.TraceClientHTTP{{end}}})
+ if err!=nil{c.Close();return nil,err}
+ {{end}}c.wire,err=wire.NewClientWithResponses(strings.TrimRight(options.BaseURL,"/"),wire.WithHTTPClient(door))
  if err!=nil{c.Close();return nil,errors.New("cannot initialize SDK client")}
  return c,nil
 }
-func(c *Client)acquire(ctx context.Context)error{
+func(c *Client)acquire(ctx context.Context)error{if c==nil{return errors.New("SDK client is unavailable")};return c.enter(ctx,c.permits)}
+func(c *Client)release(){c.leave(c.permits)}
+// enter takes a place of permits for one active call, and leave gives it back.
+func(c *Client)enter(ctx context.Context,permits chan struct{})error{
  if c==nil||ctx==nil{return errors.New("SDK client is unavailable")}
  if err:=ctx.Err();err!=nil{return err}
  c.mu.Lock();defer c.mu.Unlock()
  if c.closed{return errors.New("SDK client is closed")}
- select{case c.permits<-struct{}{}:c.calls++;return nil;default:return errors.New("SDK client capacity exceeded")}
+ select{case permits<-struct{}{}:c.calls++;return nil;default:return errors.New("SDK client capacity exceeded")}
 }
-func(c *Client)release(){
- <-c.permits
+func(c *Client)leave(permits chan struct{}){
+ <-permits
  c.mu.Lock();defer c.mu.Unlock();c.calls--;if c.closed&&c.calls==0{close(c.drained)}
 }
 func(c *Client)bind(ctx *context.Context){ {{if .Tracing}}*ctx=c.runtime.Context(*ctx){{end}} }
@@ -94,7 +111,8 @@ func(c *Client)Close(){
  if c==nil{return}
  c.once.Do(func(){
   c.mu.Lock();c.closed=true;if c.calls==0{close(c.drained)};c.mu.Unlock()
-  c.transport.Close()
+  c.transport.Close(){{if .Files}}
+  if c.files!=nil{c.files.Close()}{{end}}
   // Caller-defined JSON methods cannot be forcibly stopped. Bound the wait.
   timer:=time.NewTimer(time.Second);defer timer.Stop()
   select{case <-c.drained:case <-timer.C:}
@@ -105,21 +123,27 @@ func(c *Client)Close(){
 // raw HTTP clients are not part of the public SDK API.
 type sdkTransport struct{client *transport.Client;base *url.URL;token string}
 func(s *sdkTransport)Do(request *http.Request)(*http.Response,error){
- if request==nil||request.URL==nil||request.URL.Scheme!=s.base.Scheme||request.URL.Host!=s.base.Host||request.URL.User!=nil||request.URL.Fragment!=""{return nil,errors.New("SDK request changed its origin")}
- prefix:=strings.TrimRight(s.base.EscapedPath(),"/")
- escaped:=request.URL.EscapedPath()
- if prefix!=""&&!strings.HasPrefix(escaped,prefix+"/"){return nil,errors.New("SDK request changed its path prefix")}
- relative:=strings.TrimPrefix(escaped,prefix)
- if request.URL.RawQuery!=""{relative+="?"+request.URL.RawQuery}
+ relative,headers,err:=s.address(request)
+ if err!=nil{return nil,err}
  var body []byte
  if request.Body!=nil{
-  var err error
   body,err=io.ReadAll(io.LimitReader(request.Body,transport.MaxRequestBytes+1));request.Body.Close()
   if err!=nil||len(body)>transport.MaxRequestBytes{return nil,errors.New("invalid SDK request body")}
  }
- headers:=request.Header.Clone();if headers==nil{headers=make(http.Header)}
- headers.Set("Authorization","Bearer "+s.token)
  response,err:=s.client.Do(request.Context(),request.Method,relative,headers,body)
  if err!=nil{return nil,err}
  return &http.Response{Status:strconv.Itoa(response.StatusCode)+" "+http.StatusText(response.StatusCode),StatusCode:response.StatusCode,Header:response.Header,Body:io.NopCloser(bytes.NewReader(response.Body)),ContentLength:int64(len(response.Body)),Request:request},nil
+}
+// address gives the path of a request below the base URL and its headers with the token, and refuses a request that
+// changed its origin or its path prefix.
+func(s *sdkTransport)address(request *http.Request)(string,http.Header,error){
+ if request==nil||request.URL==nil||request.URL.Scheme!=s.base.Scheme||request.URL.Host!=s.base.Host||request.URL.User!=nil||request.URL.Fragment!=""{return "",nil,errors.New("SDK request changed its origin")}
+ prefix:=strings.TrimRight(s.base.EscapedPath(),"/")
+ escaped:=request.URL.EscapedPath()
+ if prefix!=""&&!strings.HasPrefix(escaped,prefix+"/"){return "",nil,errors.New("SDK request changed its path prefix")}
+ relative:=strings.TrimPrefix(escaped,prefix)
+ if request.URL.RawQuery!=""{relative+="?"+request.URL.RawQuery}
+ headers:=request.Header.Clone();if headers==nil{headers=make(http.Header)}
+ headers.Set("Authorization","Bearer "+s.token)
+ return relative,headers,nil
 }

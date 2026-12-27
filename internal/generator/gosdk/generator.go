@@ -50,6 +50,10 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	withFiles, err := fileOperations(doc)
+	if err != nil {
+		return nil, nil, err
+	}
 	source, err := openapicontract.GenerateGo(doc, "wire", openapicontract.GoClient)
 	if err != nil {
 		return nil, nil, fmt.Errorf("cannot generate SDK: %w", err)
@@ -58,7 +62,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	for _, item := range doc.Paths.Map() {
 		expected += len(item.Operations())
 	}
-	root, err := publicAPI(source, expected, path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"))
+	root, err := publicAPI(source, expected, path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), withFiles)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -68,8 +72,15 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	}
 	// Transport is the HTTPS client of the runtime library (ST-SUP-RP20), which client.go opens with the policy of the
 	// SDK: the caller's Idempotency-Key only on a POST and a PATCH, and with otel-tracing the client signals.
-	data := struct{ Package, Wire, Transport, Tracing, Service string }{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), "github.com/910-software-solutions/stego/registry/runtime/httpclient", tracing, ctx.ServiceName}
-	tmpl, err := template.New("client").Parse(clientSource)
+	data := struct {
+		Package, Wire, Transport, Tracing, Service string
+		Files                                      bool
+	}{path.Base(ctx.OutputNamespace), path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, "internal/wire"), "github.com/910-software-solutions/stego/registry/runtime/httpclient", tracing, ctx.ServiceName, len(withFiles) > 0}
+	text := clientSource
+	if data.Files {
+		text += filesSource
+	}
+	tmpl, err := template.New("client").Parse(text)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,7 +205,7 @@ func printRedacted(v reflect.Value, typ string) string {
 	return format.Source(out.Bytes())
 }
 
-func publicAPI(source string, expected int, pkg, wireImport string) (string, error) {
+func publicAPI(source string, expected int, pkg, wireImport string, withFiles map[string]fileOperation) (string, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), "wire.go", source, 0)
 	if err != nil {
 		return "", err
@@ -219,6 +230,9 @@ func publicAPI(source string, expected int, pkg, wireImport string) (string, err
 	}
 	reserved := map[string]bool{"Client": true, "ClientOption": true, "ClientInterface": true, "ClientWithResponses": true, "ClientWithResponsesInterface": true, "HttpRequestDoer": true, "RequestEditorFn": true}
 	own := map[string]bool{"Client": true, "Options": true, "NewClient": true, "RevocationPending": true, "RevocationPendingCode": true}
+	if len(withFiles) > 0 {
+		own["FileUpload"], own["CommandFile"], own["DownloadName"] = true, true, true
+	}
 	seen := map[string]bool{}
 	imports := map[string]string{"context": "context", "errors": "errors", "wire": wireImport}
 	backendImports := map[string]string{}
@@ -299,6 +313,7 @@ func publicAPI(source string, expected int, pkg, wireImport string) (string, err
 			if !ok || id.Name != "ClientWithResponses" {
 				continue
 			}
+			operation := withFiles[operationKey(strings.TrimSuffix(strings.TrimSuffix(d.Name.Name, "WithResponse"), "WithBody"))]
 			rawBody := false
 			for _, field := range d.Type.Params.List {
 				if sel, ok := field.Type.(*ast.SelectorExpr); ok {
@@ -311,7 +326,11 @@ func publicAPI(source string, expected int, pkg, wireImport string) (string, err
 				if !strings.HasSuffix(d.Name.Name, "WithBodyWithResponse") {
 					return "", fmt.Errorf("unsupported raw SDK method")
 				}
-				continue
+				if operation.upload == nil {
+					continue
+				}
+				// The last two parameters are the media type and the raw body, which the FileUpload holds.
+				d.Type.Params.List = withoutRawBody(d.Type.Params.List)
 			}
 			if !strings.HasSuffix(d.Name.Name, "WithResponse") {
 				return "", fmt.Errorf("unsupported generated SDK method")
@@ -338,6 +357,24 @@ func publicAPI(source string, expected int, pkg, wireImport string) (string, err
 			}
 			result := writeType(d.Type.Results.List[0].Type)
 			methods++
+			name, last := strings.TrimSuffix(d.Name.Name, "WithResponse"), len(args)-1
+			given := func(args []string) string { return strings.Join(append([]string{""}, args[1:]...), ",") }
+			switch {
+			case operation.upload != nil && rawBody:
+				imports["http"] = "net/http"
+				out.WriteString(uploadMethod(strings.TrimSuffix(name, "WithBody"), strings.Join(params, ","), given(args), result, operation.upload))
+				continue
+			case operation.download != nil:
+				imports["http"], imports["io"] = "net/http", "io"
+				out.WriteString(downloadMethod(name, strings.Join(params, ","), given(args), result, operation.download))
+				continue
+			case operation.parts:
+				imports["http"], imports["bytes"] = "net/http", "bytes"
+				out.WriteString(partsMethod(name, strings.Join(params, ","), given(args[:last]), args[last], result))
+				if operation.formOnly {
+					continue
+				}
+			}
 			fmt.Fprintf(&out, `func(c *Client)%s(%s)(%s,error){
  if err:=c.acquire(ctx);err!=nil{return nil,err};defer c.release()
  ctx,cancel:=context.WithTimeout(ctx,c.timeout);defer cancel()

@@ -699,6 +699,12 @@ func StoredNames(entities []types.Entity, invariants []types.DeclaredInvariant, 
 				return nil, fmt.Errorf("the entity %s declares a field %s, which is the API name of the renamed field %s; give the new field another name", entity.Name, from, field.Name)
 			}
 			entity.Fields[j].Name, entity.Fields[j].Column = from, field.Name
+			// The declaration names the field of a file's name by its declared name, and each generator reads Name.
+			for k := range entity.Fields {
+				if entities[i].Fields[k].NameFrom == field.Name {
+					entity.Fields[k].NameFrom = from
+				}
+			}
 		}
 		out[i] = entity
 	}
@@ -859,6 +865,8 @@ func readDefinition(definition string, place bool) (DroppedField, string) {
 	if !types.ValidFieldTypes[field.Type] {
 		return out, fmt.Sprintf("the type %q is not a field type", head)
 	}
+	// Each row can be without its file, so the column of a file field takes NULL and the drop needs no fill value.
+	field.Optional = field.IsFile()
 	seen := map[string]bool{}
 	for i, part := range parts[1:] {
 		key, value, _ := strings.Cut(strings.TrimSpace(part), " ")

@@ -820,10 +820,8 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 			if err != nil {
 				// Each row of personal data that the page read and could not decide has its failed read row
 				// (ST-SUP-RP11-LC16).
-				for _, id := range ids {
-					if err := c.auditedFailure(ctx, e, id, audit.ErrorCodeUndecided); err != nil {
-						return ListResult[T]{}, err
-					}
+				if err := c.auditedFailure(ctx, e, audit.ErrorCodeUndecided, ids...); err != nil {
+					return ListResult[T]{}, err
 				}
 				return ListResult[T]{}, undecided(ctx, e.spec.Name, err)
 			}
@@ -836,6 +834,7 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 				allowed[byID[row.Resource.ID]] = true
 			}
 		}
+		var read []readRow
 		for i, row := range page {
 			if list != nil && !allowed[ids[i]] {
 				continue
@@ -844,14 +843,18 @@ func (r *Repository[T]) tablePage(ctx context.Context, limit int, after Cursor, 
 			if err != nil {
 				return ListResult[T]{}, err
 			}
-			if err := c.audited(ctx, e, loaded.ID(), row); err != nil {
-				return ListResult[T]{}, err
-			}
+			read = append(read, readRow{loaded.ID(), row})
 			result.Items = append(result.Items, loaded)
 			if len(result.Items) == limit {
 				result.Next, result.More = Cursor{after: ids[i], started: true, order: ordered, values: positions[i], filter: digest}, true
-				return result, nil
+				break
 			}
+		}
+		if err := c.audited(ctx, e, read...); err != nil {
+			return ListResult[T]{}, err
+		}
+		if len(result.Items) == limit {
+			return result, nil
 		}
 		if len(page) < size {
 			if err := pad(); err != nil {

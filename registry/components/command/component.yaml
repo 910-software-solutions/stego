@@ -178,14 +178,135 @@ environment:
   - name: STEGO_SECRET_KEY_RING_FILE
     type: path
     required: false
-    description: "The key ring of the secret fields and stored answers: a key ID and a base64 key of 32 bytes on each line; the first seals. Required for a secret or pii field, or a secret command member."
-    required_when: "the service has a secret field or a pii field or a command member marked debug_redact"
+    description: "The key ring of the secret fields and stored answers: a key ID and a base64 key of 32 bytes on each line; the first seals. Required for a secret, pii or file field, or a secret command member."
+    required_when: "the service has a secret field, a pii field, a file field or a command member marked debug_redact"
     secret: false
     secret_source: {name: "{service}-secret-key-ring", key: key-ring}
     read_with: sealed
     example: "/etc/stego/secret/key-ring"
+  - name: STEGO_FILES_TENANT_BYTES
+    type: integer
+    required: false
+    description: "The most bytes that the files of one tenant take together. With no value, it is tenant_bytes of the declaration, or 1 GiB."
+    secret: false
+    read_with: files
+    example: "5368709120"
+  - name: STEGO_FILES_TRANSFERS
+    type: integer
+    required: false
+    description: "The most uploads and downloads of a pod at one time, 1 to 256, or 16 with no value. Each can take 8 MiB, and all together at most half of GOMEMLIMIT."
+    secret: false
+    read_with: files
+    example: "16"
+  - name: STEGO_FILES_TRANSFERS_PER_PRINCIPAL
+    type: integer
+    required: false
+    description: "The most uploads and downloads of one principal in a pod at one time, at most STEGO_FILES_TRANSFERS. With no value, it is 4."
+    secret: false
+    read_with: files
+    example: "4"
+  # The object storage of the files, for a service that declares files.object_storage (ST-SUP-RP31-LC04).
+  - name: STEGO_FILES_STORE_URL
+    type: url
+    required: true
+    description: "The HTTPS address of the bucket of the files, with the bucket in the host name or as the path. It holds only them, and ends old versions after at most 30 days."
+    secret: false
+    read_with: files/objectstore
+    example: "https://orders-files.nyc3.digitaloceanspaces.com"
+  - name: STEGO_FILES_STORE_REGION
+    type: string
+    required: true
+    description: "The region of the bucket, which each request is signed for."
+    secret: false
+    read_with: files/objectstore
+    example: "nyc3"
+  - name: STEGO_FILES_STORE_CREDENTIAL_FILE
+    type: path
+    required: true
+    description: "The file of the access key of the bucket: one line, <access key ID>:<secret access key>. A new key needs no restart."
+    secret: false
+    secret_source: {name: "{service}-files-store", key: credential}
+    read_with: files/objectstore
+    example: "/etc/stego/secret/files-store"
+  - name: STEGO_FILES_STORE_CA_FILE
+    type: path
+    required: false
+    description: "A PEM file of the certificate authorities to trust for the bucket in place of those of the system."
+    secret: false
+    read_with: files/objectstore
+    example: "/etc/stego/files-store-ca.pem"
+  - name: STEGO_FILES_STORE_TAKE_OVER
+    type: string
+    required: false
+    description: "The mark that the bucket holds now, to make this installation its owner. Set it once, only when the former owner is gone."
+    secret: false
+    read_with: files/objectstore
+    example: "0195d3c8-7f0e-7a52-9c1d-5b6f2a3e4d10"
+  - name: STEGO_FILES_FORMER_STORE_URL
+    type: url
+    required: false
+    description: "The address of the bucket that held the files before. With it, the service still reads these files and moves them to the bucket in use."
+    secret: false
+    read_with: files/objectstore
+    example: "https://orders-files-old.nyc3.digitaloceanspaces.com"
+  - name: STEGO_FILES_FORMER_STORE_REGION
+    type: string
+    required: false
+    description: "The region of the former bucket."
+    required_when: "a former bucket is named"
+    secret: false
+    read_with: files/objectstore
+    example: "nyc3"
+  - name: STEGO_FILES_FORMER_STORE_CREDENTIAL_FILE
+    type: path
+    required: false
+    description: "The file of the access key of the former bucket, as that of the bucket in use."
+    required_when: "a former bucket is named"
+    secret: false
+    read_with: files/objectstore
+    example: "/etc/stego/former-files-store"
+  - name: STEGO_FILES_FORMER_STORE_CA_FILE
+    type: path
+    required: false
+    description: "The certificate authorities to trust for the former bucket."
+    secret: false
+    read_with: files/objectstore
+    example: "/etc/stego/files-store-ca.pem"
+  - name: STEGO_FILES_HOME
+    type: string
+    required: false
+    allowed: {values: [object-storage, database, stay]}
+    default: "object-storage"
+    description: "Where the files go: to the bucket, back to the database, or nowhere with stay. Bring all files back before a release that declares no object storage."
+    secret: false
+    read_with: files/objectstore
+  - name: STEGO_FILES_MOVE_ABOVE_BYTES
+    type: integer
+    required: false
+    description: "A file with more bytes than this goes to the bucket, and a smaller one stays in the database. With no value, it is 256 KiB."
+    secret: false
+    read_with: files/objectstore
+    example: "0"
+  - name: STEGO_FILES_WAITING_BYTES
+    type: integer
+    required: false
+    description: "The most bytes that may wait in the database for the bucket, 10 GiB with no value. Above it, a new upload gets 503."
+    secret: false
+    read_with: files/objectstore
+    example: "10737418240"
+  # The scan of the files, for a service with a field that declares scan with the provider clamav (ST-SUP-RP31-LC06).
+  - name: STEGO_FILES_CLAMAV_ADDRESS
+    type: string
+    required: false
+    description: "The address of the clamd that runs in the pod of the controller mode: a loopback address with a port, or unix:<path>. With no value, it is 127.0.0.1:3310."
+    secret: false
+    read_with: files/clamav
+    example: "unix:/run/clamav/clamd.sock"
 
 # The platform needs (ST-SUP-EN09): the key ring of the secret fields, only for a service whose generated code imports
 # the sealing runtime (ST-SUP-RC32-OC21).
 needs:
   - {kind: secret, name: "{service}-secret-key-ring", keys: [key-ring]}
+  # The bucket of the files, only for a service that keeps them in object storage (ST-SUP-RP31-LC04).
+  - {kind: secret, name: "{service}-files-store", keys: [credential]}
+  - {kind: egress, name: "{service}-files-store-address", port: 443, read_with: files/objectstore}

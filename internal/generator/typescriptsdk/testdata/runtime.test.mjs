@@ -222,3 +222,63 @@ test('ST-SUP-RC24-OC14-T02 The emitted client checks the uuid, byte and decimal 
   await assert.rejects(sdk.createRecord({body: {...requestRecord, big: '-9223372036854775809'}}), error('invalid_input'));
   assert.equal(calls, 0);
 });
+test('ST-SUP-RC24-OC18-T01 An upload of the emitted client sends the Blob with its declared type and the CSRF token, and a file that does not fit makes no request', async () => {
+  const requests = [];
+  const sdk = client(async (url, options) => { requests.push([url, options]); return url.endsWith('/auth/session') ? session() : json({state: 'ready'}, 201); });
+  const file = new Blob(['%PDF-'], {type: 'application/pdf'});
+  const stored = await sdk.uploadScan({id: 'r 1', file, prefer: 'wait=5'});
+  assert.deepEqual([stored.status, stored.body.state], [201, 'ready']);
+  const [url, options] = requests[1];
+  assert.equal(url, origin + '/api/records/r%201/scan'); assert.equal(options.method, 'PUT'); assert.equal(options.body, file);
+  assert.deepEqual([options.headers['Content-Type'], options.headers['X-CSRF-Token'], options.headers.Prefer], ['application/pdf', csrf, 'wait=5']);
+  await sdk.uploadScan({id: 'r1', file: new Blob(['x']), mediaType: 'image/png'});
+  assert.equal(requests[3][1].headers['Content-Type'], 'image/png');
+  await sdk.uploadAnything({id: 'r1', file: new Blob(['x'])});
+  assert.equal(requests[5][1].headers['Content-Type'], 'application/octet-stream');
+  const before = requests.length;
+  for (const input of [{id: 'r1'}, {id: 'r1', file: 'text'}, {id: 'r1', file: new Blob(['x'])}, {id: 'r1', file: new Blob(['x'], {type: 'text/html'})}, {id: 'r1', file, mediaType: 'text/html'},
+    {id: 'r1', file: new Blob([new Uint8Array(3145729)], {type: 'application/pdf'})}, {id: 'r1', file, files: {}}, {file}, {id: 'r1', file, reprDigest: 'x'}, null, []]) {
+    await assert.rejects(sdk.uploadScan(input), error('invalid_input'));
+  }
+  await assert.rejects(sdk.uploadAnything({id: 'r1', file: new Blob(['x']), mediaType: 'text/plain\r\nx: y'}), error('invalid_input'));
+  await assert.rejects(sdk.getRecord({id: 'r1', file}), error('invalid_input'));
+  assert.equal(requests.length, before);
+  // A refusal of the file names its code.
+  await assert.rejects(client(async url => url.endsWith('/auth/session') ? session() : json({code: 'file.space'}, 413)).uploadScan({id: 'r1', file}), e => e.status === 413 && e.apiCode === 'file.space');
+});
+test('ST-SUP-RC24-OC18-T02 A download of the emitted client gives the bytes with their type and a safe name, and ends one that is too large or of another type', async () => {
+  const bytes = new Uint8Array(3145728).fill(7);
+  const answer = (body, headers) => client(async () => new Response(body, {status: 200, headers}));
+  const got = await answer(bytes, {'Content-Type': 'application/pdf', ETag: '"h"', 'Content-Disposition': "attachment; filename*=utf-8''tr%C3%A4ck%201.pdf"}).downloadScan({id: 'r1'});
+  assert.deepEqual([got.status, got.body.size, got.body.type, got.fileName, got.etag], [200, 3145728, 'application/pdf', 'träck 1.pdf', '"h"']);
+  assert.deepEqual(new Uint8Array(await got.body.arrayBuffer()), bytes);
+  for (const [disposition, want] of [['attachment; filename="a b.pdf"', 'a b.pdf'], ['attachment; filename=a.pdf', 'a.pdf'], ['attachment', null], ["attachment; filename*=utf-8''..%2Fx", null], ["attachment; filename*=utf-8''%zz", null], ['', null]]) {
+    assert.equal((await answer('x', {'Content-Type': 'image/png', 'Content-Disposition': disposition}).downloadScan({id: 'r1'})).fileName, want);
+  }
+  await assert.rejects(answer(new Uint8Array(3145729), {'Content-Type': 'application/pdf'}).downloadScan({id: 'r1'}), error('response_limit'));
+  await assert.rejects(answer('<script>', {'Content-Type': 'text/html'}).downloadScan({id: 'r1'}), error('invalid_response'));
+  await assert.rejects(client(async () => json({code: 'file.busy'}, 503, {'Retry-After': '1'})).downloadScan({id: 'r1'}), e => e.status === 503 && e.apiCode === 'file.busy' && e.retryAfter === 1);
+});
+test('ST-SUP-RC24-OC18-T03 A command of the emitted client sends its JSON first and each file under its name, and only JSON when it has none and the document takes it alone', async () => {
+  const requests = [];
+  const sdk = client(async (url, options) => { requests.push([url, options]); return url.endsWith('/auth/session') ? session() : json({state: 'ready'}); });
+  await sdk.addScans({body: {names: ['a', 'b']}, files: {a: new Blob(['1'], {type: 'image/png'}), b: new Blob(['22'], {type: 'image/png'})}});
+  const form = requests[1][1].body;
+  assert.ok(form instanceof FormData); assert.equal(requests[1][1].headers['Content-Type'], undefined);
+  assert.deepEqual([...form.keys()], ['request', 'a', 'b']);
+  assert.equal(form.get('request').type, 'application/json'); assert.deepEqual(JSON.parse(await form.get('request').text()), {names: ['a', 'b']});
+  assert.deepEqual([form.get('b').type, await form.get('b').text()], ['image/png', '22']);
+  await sdk.addScans({body: {names: []}});
+  assert.deepEqual([requests[3][1].body, requests[3][1].headers['Content-Type']], ['{"names":[]}', 'application/json']);
+  // A command whose document has only the form gets its JSON in the form too.
+  await sdk.importScans({body: {names: []}});
+  assert.deepEqual([...requests[5][1].body.keys()], ['request']); assert.equal(requests[5][1].headers['Content-Type'], undefined);
+  assert.deepEqual(JSON.parse(await requests[5][1].body.get('request').text()), {names: []});
+  const before = requests.length;
+  const small = new Blob(['x']);
+  for (const files of [{a: 'text'}, {request: small}, {'a"': small}, {'': small}, [small], null, {a: new Blob([new Uint8Array((1 << 20) + 1)])},
+    Object.fromEntries(Array.from({length: 1001}, (_, i) => ['f' + i, small])), Object.fromEntries(Array.from({length: 17}, (_, i) => ['f' + i, new Blob([new Uint8Array(1 << 20)])]))]) {
+    await assert.rejects(sdk.addScans({body: {names: []}, files}), error('invalid_input'));
+  }
+  assert.equal(requests.length, before);
+});
