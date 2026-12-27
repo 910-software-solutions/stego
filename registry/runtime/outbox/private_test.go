@@ -360,6 +360,42 @@ func TestPrivateMessages(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ST-SUP-RP01-LC41-T09 The payload of a change event goes when it is delivered, and stays while it waits or is parked", func(t *testing.T) {
+		db, _ := testDatabase(t)
+		clock := newClock()
+		q := newQueue(t, db, clock)
+		event := func(key string) Message {
+			m := message("kafka", key)
+			m.Idempotent, m.MustLand, m.Payload = true, false, []byte(`{"data":{"email":"`+privateMark+`"}}`)
+			return m
+		}
+		done, parked, waiting := event("customer:1"), event("customer:2"), event("customer:3")
+		// A subscription may have the name of the destination. A redelivery of its record is compared with its payload.
+		subscribed := event("customer:4")
+		subscribed.MustLand = true
+		enqueue(t, db, q, done, parked, waiting, subscribed)
+		claimed, err := q.Claim(ctx, 8, time.Minute)
+		if err != nil || len(claimed) != 4 {
+			t.Fatalf("the claim gave %d messages: %v", len(claimed), err)
+		}
+		for _, d := range claimed {
+			to := map[uuid.UUID]State{done.ID: Done, parked.ID: Parked, waiting.ID: Pending, subscribed.ID: Done}[d.ID]
+			if string(d.Payload) != string(done.Payload) {
+				t.Fatalf("the delivery holds %s, want the payload of its enqueue", d.Payload)
+			}
+			if r := olderMoveOn(t, db, clock, d, to, ""); r != "moved" {
+				t.Fatalf("the move to %s gave %s", to, r)
+			}
+		}
+		if got := payload(t, db, done.ID); got != "{}" {
+			t.Errorf("the payload of the delivered change event is %s, want {}", got)
+		}
+		for name, m := range map[string]Message{"parked": parked, "waiting": waiting, "consumed": subscribed} {
+			if got := payload(t, db, m.ID); got != string(m.Payload) {
+				t.Errorf("the payload of the %s message is %s, want it unchanged", name, got)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP01-LC41-T05 A payload that fits its destination fits it sealed too", func(t *testing.T) {
 		db, _ := testDatabase(t)
 		q := newQueue(t, db, nil)

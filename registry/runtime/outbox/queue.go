@@ -732,8 +732,10 @@ BEGIN
 		park_cause = CASE WHEN p_to = 'parked' THEN NULLIF(p_cause, '') END,
 		done_at = CASE WHEN p_to = 'done' THEN v_now ELSE m.done_at END,
 		-- The payload of a private message has no more use once the message is done (ST-SUP-RP01-LC41). The sink holds
-		-- the entry of a delivered audit message, so its copy here goes too (part (a) of ST-SUP-Q188).
-		payload = CASE WHEN p_to = 'done' AND (m.private OR m.destination = 'audit-sink') THEN '{}'::bytea ELSE m.payload END
+		-- the entry of a delivered audit message, so its copy here goes too (part (a) of ST-SUP-Q188). The topic holds a
+		-- delivered change event, and nothing reads its payload here again. A subscription with the name kafka gives
+		-- its messages must land: such a message keeps its payload, which a redelivery is compared with.
+		payload = CASE WHEN p_to = 'done' AND (m.private OR m.destination = 'audit-sink' OR (m.destination = 'kafka' AND NOT m.must_land)) THEN '{}'::bytea ELSE m.payload END
 	WHERE m.id = p_id AND m.lease_token = p_token AND m.lease_until > v_now AND m.state = p_from
 		AND (v_tenant IS NULL OR m.tenant_id = v_tenant)
 	RETURNING 'moved', m.state, pg_catalog.date_part('epoch', v_now - m.created_at), m.attempts, m.conflicts,

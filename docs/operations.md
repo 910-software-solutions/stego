@@ -1141,7 +1141,8 @@ fails and changes nothing. This is what is left:
 | The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One whose attempt a worker runs is emptied when that attempt ends, and does not run again when it failed | Until that attempt ends |
 | The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
 | The change event of the delete | The ID, and `null` for each `pii` field | - |
-| Earlier change events with a `pii` field that `events` lists | STEGO cannot reach them | 7 days in the outbox after the delivery, the retention of the topic, and as long as each consumer keeps its copy |
+| Earlier change events with a `pii` field that `events` lists, delivered | The payload in the outbox is emptied when the event is delivered. STEGO cannot reach the topic and its consumers | The retention of the topic, and as long as each consumer keeps its copy |
+| Such change events that wait or are parked | The delete does not change them. They hold the value in clear in the outbox, and it goes to the topic | No fixed end: until the broker takes the event. A parked one waits for a person (see [The outbox](#the-outbox)) |
 | The bytes of the row in the files of the database | No query reads them | Until a vacuum of the table |
 | The WAL and its archive | They cannot be removed for one row | Until the server uses the file again, and the retention of the archive |
 | Backups and snapshots of the disk | They cannot be removed for one row | Their retention, counted from the vacuum after the delete |
