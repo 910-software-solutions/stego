@@ -494,7 +494,13 @@ func TestDoorWithDatabase(t *testing.T) {
 	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')`); err != nil {
 		t.Fatal(err)
 	}
-	relate(t, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
+	fixAccounts(t, f.admin)
+	newAccount(t, f.admin, "u-7")
+	person := memberSubject("u-7")
+	if _, err := f.admin.Exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ($1, 't1')`, person); err != nil {
+		t.Fatal(err)
+	}
+	relate(t, endpoint, key, "service", "todo-svc", "operator", person)
 	signing := authntest.NewKey(t, "k1")
 	settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
 		KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice, CursorKey: []byte(strings.Repeat("k", 32))}
@@ -518,7 +524,7 @@ func TestDoorWithDatabase(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		result, err := command.Run(r.Context(), svc.Commands(), cmd, command.Request{Tenant: mustTenant(t, "t1"), Principal: mustPrincipal(t, "user:u-7"),
+		result, err := command.Run(r.Context(), svc.Commands(), cmd, command.Request{Tenant: mustTenant(t, "t1"), Principal: mustPrincipal(t, person),
 			Key: r.Header.Get("Idempotency-Key"), Fingerprint: fingerprint, Body: []byte(`{}`)},
 			func([]byte) (struct{}, error) { return struct{}{}, nil },
 			func(ctx context.Context, _ struct{}, h *command.Handle[struct{}]) (idempotency.Response, error) {

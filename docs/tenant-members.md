@@ -57,6 +57,9 @@ rh-sso-auth takes the tenant from the claim `org_id` itself, so
 | Route | Who | What it does |
 |---|---|---|
 | `GET <base path>/stego/my-tenants` | Each signed-in person | Gives the tenants of the caller: `{"items":[{"tenant_id":"…"}]}`, at most 100. |
+| `GET <base path>/stego/my-account` | Each signed-in person | Gives the account of the caller and its sign-ins. See [below](#let-a-person-change-how-they-sign-in). |
+| `POST <base path>/stego/my-account/sign-ins` | Each signed-in person | Adds one more sign-in to the account of the caller. |
+| `POST <base path>/stego/my-account/sign-ins/{signInId}/detach` | Each signed-in person | Takes a sign-in off the account of the caller. |
 | `POST <base path>/stego/my-tenants` | Who has the permission of `self_service` | Opens a new tenant. The service makes its ID, a random UUID. The caller is its first member and administrator. |
 | `POST <base path>/stego/tenants` | The operator | Adds a tenant with an ID of your choice and its first administrators. |
 | `POST <base path>/stego/tenants/{tenantId}/admins` | The operator | Sets the administrators of a tenant. |
@@ -195,7 +198,76 @@ with no loss: each person becomes the one member of the tenant that they have.
   the tenant with their own `sub`, also one whom you took out of it: retire such
   a tenant before you go back, when that person must not see its rows.
 
+## Let a person change how they sign in
+
+From the next stego release, an account can have up to 10 sign-ins, at any of
+the providers that the service trusts
+([the list of providers](operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth)).
+Each of them opens the same account, with the same tenants, rows and rights.
+A person moves from one provider to another in three steps:
+
+1. The person signs in as before. Your app keeps this token.
+2. Your app sends the person to the new provider and gets a second token. It
+   adds that sign-in to the account of the first one:
+
+   ```bash
+   curl -X POST https://<host>/api/notes/v1/stego/my-account/sign-ins \
+     -H "Authorization: Bearer $FIRST_TOKEN" -H "Content-Type: application/json" \
+     -d "{\"token\":\"$SECOND_TOKEN\"}"
+   ```
+
+3. From then on, the person can use either one. To end the old one, take it
+   off with the new one:
+   `POST <base path>/stego/my-account/sign-ins/{signInId}/detach`.
+
+Each answer gives the account as it is then:
+
+```json
+{"account":"5f0c…","sign_ins":[
+  {"id":"91b2…","issuer":"https://login.example.com/6d1f/v2.0","name":"directory","attached_at":"2027-01-04T09:12:00Z","works":true,"this_one":true}]}
+```
+
+- **An email address joins nothing.** The person must sign in at both
+  providers. The service never looks at the address, because a person can have
+  an address at a provider that is not theirs.
+- **Both sign-ins must be recent,** at most 15 minutes old. The service reads
+  the claim `auth_time`. Send the person to the provider with `max_age=900`,
+  and ask for `auth_time` when your provider gives it only on request. A
+  provider that never signs `auth_time` cannot be used for a change.
+- **Two accounts are never merged.** When the second sign-in opens another
+  account that is in a tenant or holds a permission of the service, the answer
+  is 409. The person then leaves the tenants of that account first, and adds
+  the sign-in again. An account that has nothing gives its sign-in up.
+- **The last sign-in that works stays.** A sign-in at a provider that you took
+  out of the list does not count.
+- A sign-in that was taken off opens nothing on the replica that served the
+  call at once, and on the others within 5 seconds. An open gRPC stream can go
+  on until its limit, as for a person who is taken out of a tenant.
+- **An operator whom the deployment names** by a subject and an issuer must
+  change that list too, before they take the old sign-in off. The migration job
+  makes a new account for a sign-in in the list that opens none, and gives the
+  relation to that account.
+- The browser backend cannot add a second sign-in yet: its tokens never reach
+  the page, so an app needs its own sign-in to do step 2.
+
+| Answer | Meaning |
+|---|---|
+| 401 `auth.sign_in_not_recent` | The sign-in of the request is too old. Send the person to sign in again. |
+| 400 `account.sign_in_not_recent` | The sign-in of the second token is too old. |
+| 400 `account.sign_in_refused` | The second token is not one that the service would accept. |
+| 409 `account.sign_in_taken` | The sign-in opens another account that is in use. |
+| 409 `account.none` | The first sign-in opens no account. The person may have used the wrong one. |
+| 409 `account.sign_in_limit` | The account has 10 sign-ins. |
+| 409 `account.last_sign_in` | No other sign-in of the account works. |
+
 ## What the service keeps
+
+Three more tables hold the accounts, their sign-ins and the changes of the
+sign-ins. The runtime role cannot read them either. Each change writes one row
+of `stego_sign_in_changes` in the same step, and the log line
+`account.sign_in.changed`. Both hold IDs only. A person has no tenant of their
+own, so this is in no audit record of a tenant.
+
 
 Two new tables, `stego_members` and `stego_openings`, hold the ID of a person,
 which is the issuer and the subject of their token, with the ID of a tenant.

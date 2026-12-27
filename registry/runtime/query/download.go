@@ -249,7 +249,7 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, part.end-part.start))
 		defer cancel()
 	}
-	ctx, stop := files.Watch(ctx, w, decideEvery, func(ctx context.Context) error {
+	ctx, stop := files.Watch(ctx, func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now()) }, decideEvery, func(ctx context.Context) error {
 		again, err := BindContext(ctx, s.Probes, s.SubjectType, s.Query, func(*probe.Probe) struct{} { return struct{}{} }, "")
 		if err != nil {
 			return err
@@ -257,10 +257,6 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		now, err := Run(ctx, rt, s.Query, again, s.ID(r), look)
 		if err == nil && now.file.ID() != at.file.ID() {
 			err = ErrNotFound
-		}
-		if err != nil && ctx.Err() == nil {
-			// A write that waits for a client that stands still ends too.
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
 		}
 		return err
 	})

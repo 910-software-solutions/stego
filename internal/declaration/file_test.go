@@ -179,23 +179,6 @@ func TestFileFields(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-DECL-INV116-T A file field counts as a view until it states counts_as_view: false, and a service with no file field may name a query download", func(t *testing.T) {
-		if f := photoWith(t).Entities[0].Fields[2]; f.Preview() {
-			t.Error("a field that states nothing is a preview")
-		}
-		for value, preview := range map[string]bool{"false": true, "true": false} {
-			service := photoWith(t, "name_from: name", "counts_as_view: "+value)
-			if faults := fileFaults(service); len(faults) != 0 || service.Entities[0].Fields[2].Preview() != preview {
-				t.Errorf("counts_as_view: %s gives %v and the faults %v", value, service.Entities[0].Fields[2].Preview(), faults)
-			}
-		}
-		service := photoWith(t, field, "- { name: x, type: string }", "    files: {members: [photos.file], max_count: 200, max_bytes: 8MiB}\n", "", "files: {tenant_bytes: 2GiB}\n", "",
-			"commands:\n", "queries:\n  - {name: download, reads: [Photo], fill: x}\ncommands:\n")
-		if faults := fileFaults(service); len(faults) != 0 {
-			t.Errorf("a query named download of a service with no file is refused: %v", faults)
-		}
-	})
-
 	t.Run("ST-DECL-INV116-T A field with a scan takes a file that is larger than the provider checks only as a video that the declaration accepts with no scan", func(t *testing.T) {
 		with := func(size, kinds, scan string) *types.ServiceDeclaration {
 			return photoWith(t, "files: {tenant_bytes: 2GiB}", "files: {tenant_bytes: 20GiB, object_storage: true}", field,
@@ -236,6 +219,23 @@ func TestFileFields(t *testing.T) {
 					t.Errorf("%s gives %q, which does not say %s", name, faults[0].Message, word)
 				}
 			}
+		}
+	})
+
+	t.Run("ST-DECL-INV116-T A file field counts as a view until it states counts_as_view: false, and a service with no file field may name a query download", func(t *testing.T) {
+		if f := photoWith(t).Entities[0].Fields[2]; f.Preview() {
+			t.Error("a field that states nothing is a preview")
+		}
+		for value, preview := range map[string]bool{"false": true, "true": false} {
+			service := photoWith(t, "name_from: name", "counts_as_view: "+value)
+			if faults := fileFaults(service); len(faults) != 0 || service.Entities[0].Fields[2].Preview() != preview {
+				t.Errorf("counts_as_view: %s gives %v and the faults %v", value, service.Entities[0].Fields[2].Preview(), faults)
+			}
+		}
+		service := photoWith(t, field, "- { name: x, type: string }", "    files: {members: [photos.file], max_count: 200, max_bytes: 8MiB}\n", "", "files: {tenant_bytes: 2GiB}\n", "",
+			"commands:\n", "queries:\n  - {name: download, reads: [Photo], fill: x}\ncommands:\n")
+		if faults := fileFaults(service); len(faults) != 0 {
+			t.Errorf("a query named download of a service with no file is refused: %v", faults)
 		}
 	})
 

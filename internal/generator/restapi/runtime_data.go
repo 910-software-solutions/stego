@@ -60,8 +60,10 @@ type runtimeCollection struct {
 	camel    string // its unexported Go name, such as orders
 	lower    string // the variable of one entity value, such as order
 	hrefBase string
-	slots    []collectionSlotParam
-	ops      map[types.Operation]bool
+	// addresses are the addresses of the collection, the present one first (collectionAddresses).
+	addresses []collectionAddress
+	slots     []collectionSlotParam
+	ops       map[types.Operation]bool
 	// scope is the field of the parent of a scoped collection, whose value is the path parameter of the same name,
 	// and empty for a collection with no parent (ST-SUP-RC20-OC24).
 	scope string
@@ -122,8 +124,9 @@ func (c *runtimeCollection) permission(op types.Operation) string {
 
 // hrefExpr gives the expression of the href of the API value v: the path of the collection with the scope field of v
 // in place of its path parameter.
-func (c *runtimeCollection) hrefExpr(v string) string {
-	base := c.hrefBase
+func (c *runtimeCollection) hrefExpr(v string) string { return c.hrefAt(c.hrefBase, v) }
+
+func (c *runtimeCollection) hrefAt(base, v string) string {
 	if c.scope != "" {
 		base = strings.Replace(base, "{"+c.scope+"}", "\"+"+v+"."+toPascalCase(c.scope)+"+\"", 1)
 	}
@@ -459,13 +462,13 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 func runtimeCollections(ctx gen.Context, entities map[string]types.Entity, collectionMap map[string]types.Collection) ([]*runtimeCollection, error) {
 	var out []*runtimeCollection
 	for _, c := range ctx.Collections {
-		base, err := collectionBasePath(c, collectionMap)
+		addresses, err := collectionAddresses(c, collectionMap, entities, apiVersion(ctx.BasePath))
 		if err != nil {
 			return nil, err
 		}
 		e := entities[c.Entity]
 		rc := &runtimeCollection{decl: c, entity: e, pascal: collectionToPascalCase(c.Name), camel: collectionToCamelCase(c.Name),
-			lower: safeVarName(strings.ToLower(e.Name)), hrefBase: ctx.BasePath + base,
+			lower: safeVarName(strings.ToLower(e.Name)), hrefBase: ctx.BasePath + addresses[0].path, addresses: addresses,
 			slots: collectCollectionSlotParams(c.Name, ctx.SlotBindings), ops: map[types.Operation]bool{}}
 		for _, op := range c.Operations {
 			rc.ops[op] = true
@@ -1504,7 +1507,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	if needUUID {
 		w.f("\t\"github.com/google/uuid\"\n\n")
 	}
-	if w.renamed() {
+	if w.renamed() || w.addressed() && (hasWrite || w.envelope) {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
 	}
 	// Each handler binds the verified identity through command.BindIdentity.
@@ -1533,6 +1536,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	w.f(")\n\n")
 	w.namesTable()
+	w.addressHelpers()
 	w.declarations()
 	w.fileDeclarations()
 	w.f("// %sHandler serves the collection %s on the command and the query runtime (ST-SUP-RC20-OC37): each\n", c.pascal, c.decl.Name)
@@ -1813,10 +1817,14 @@ func (w *runtimeHandlerWriter) helpers() {
 	w.f("}\n}\n\n")
 	w.converters()
 	w.f("// %sPresented gives the response value of one %s: its secret fields are cleared, so no response and no stored\n// response holds them.\n", c.camel, e.Name)
+	request := ""
+	if w.addressed() && w.envelope {
+		request = "r *http.Request, "
+	}
 	if len(c.chain) > 1 {
-		w.f("func %sPresented(v %s, chain [%d]string) any {\n", c.camel, e.Name, len(c.chain))
+		w.f("func %sPresented(%sv %s, chain [%d]string) any {\n", c.camel, request, e.Name, len(c.chain))
 	} else {
-		w.f("func %sPresented(v %s) any {\n", c.camel, e.Name)
+		w.f("func %sPresented(%sv %s) any {\n", c.camel, request, e.Name)
 	}
 	// A timestamp is answered in UTC, whatever offset the database driver gave it.
 	for _, f := range e.Fields {
@@ -1844,7 +1852,14 @@ func (w *runtimeHandlerWriter) helpers() {
 		if w.renamed() {
 			value = c.camel + "Names.Answer(v)"
 		}
-		w.f("\treturn presentEntity(%s, %q, v.ID, %s)\n}\n\n", value, e.Name, c.hrefExpr("v"))
+		href := c.hrefExpr("v")
+		if w.addressed() {
+			href = c.camel + "Href(r, v)"
+			if len(c.chain) > 1 {
+				href = c.camel + "Href(r, v, chain)"
+			}
+		}
+		w.f("\treturn presentEntity(%s, %s, v.ID, %s)\n}\n\n", value, w.kindExpr(), href)
 	} else if w.renamed() {
 		w.f("\treturn %sNames.Answer(v)\n}\n\n", c.camel)
 	} else {
@@ -1856,7 +1871,7 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(bodyBytes, &rawMap); err != nil {\n\t\treturn %s{}, &invalidRequest{problem: BadRequest(\"the body is not a JSON object\")}\n\t}\n", e.Name)
 		w.f("\tif member, twice := duplicateMember(bodyBytes); twice {\n\t\treturn %s, &invalidRequest{problem: Validation([]ValidationError{{Field: memberName(member), Message: \"the body gives this member more than once\"}})}\n\t}\n", e.Name+"{}")
 		w.writeMembers()
-		w.f("\tif kindRaw, ok := rawMap[\"kind\"]; ok {\n\t\tvar kind string\n\t\tif err := json.Unmarshal(kindRaw, &kind); err != nil || kind != %q {\n\t\t\treturn %s{}, &invalidRequest{problem: BadRequest(\"kind must be %s\")}\n\t\t}\n\t}\n", e.Name, e.Name, e.Name)
+		w.checkKind(e.Name)
 		w.implicitMembers()
 		w.clientTimeText(e.Name+"{}", e.Fields)
 		w.stripServerMembers()
@@ -1884,7 +1899,7 @@ func (w *runtimeHandlerWriter) helpers() {
 		w.f("\tvar rawMap map[string]json.RawMessage\n\tif err := json.Unmarshal(bodyBytes, &rawMap); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body is not a JSON object\")}\n\t}\n", c.pascal)
 		w.f("\tif member, twice := duplicateMember(bodyBytes); twice {\n\t\treturn %s, &invalidRequest{problem: Validation([]ValidationError{{Field: memberName(member), Message: \"the body gives this member more than once\"}})}\n\t}\n", c.pascal+"PatchRequest{}")
 		w.patchMembers()
-		w.f("\tif kindRaw, ok := rawMap[\"kind\"]; ok {\n\t\tvar kind string\n\t\tif err := json.Unmarshal(kindRaw, &kind); err != nil || kind != %q {\n\t\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"kind must be %s\")}\n\t\t}\n\t}\n", e.Name, c.pascal, e.Name)
+		w.checkKind(c.pascal + "PatchRequest")
 		w.clientTimeText(c.pascal+"PatchRequest{}", c.patchFields())
 		w.f("\tvar patch %sPatchRequest\n\tif err := json.Unmarshal(bodyBytes, &patch); err != nil {\n\t\treturn %sPatchRequest{}, &invalidRequest{problem: BadRequest(\"the body does not decode into the patch of %s\")}\n\t}\n", c.pascal, c.pascal, e.Name)
 		w.clientTimeValue("patch", c.pascal+"PatchRequest{}", c.patchFields(), true)
@@ -1971,7 +1986,7 @@ func (w *runtimeHandlerWriter) patchMessage() string {
 }
 
 func (w *runtimeHandlerWriter) writeMessage() string {
-	name := w.c.entity.Name
+	name := w.c.entity.WrittenName()
 	return "the member is not a field of " + name + "; a create, an update or an upsert takes only the fields of " + name + " and kind, in the letter case of the OpenAPI document"
 }
 
@@ -2571,7 +2586,7 @@ func (w *runtimeHandlerWriter) start(body bool) {
 	w.f("\tb, err := command.BindIdentity(r.Context(), subjectType)\n\tif err != nil {\n\t\thandleError(w, r, Unauthorized(\"the request is not authenticated\"))\n\t\treturn\n\t}\n")
 	if w.c.scope != "" {
 		// The parent of a scoped collection is the path parameter of its scope field (ST-SUP-RC20-OC24).
-		w.f("\tscope := canonicalID(r.PathValue(%q))\n\tif !command.ValidUUID(scope) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.c.scope, w.c.decl.ParentEntity())
+		w.f("\tscope := canonicalID(r.PathValue(%q))\n\tif !command.ValidUUID(scope) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.c.scope, w.entityLabel(w.c.decl.ParentEntity()))
 		// Each ancestor above the parent is a path parameter too, the parent first in chain (ST-SUP-RC20-OC24).
 		w.f("\tchain := [%d]string{scope", len(w.c.chain))
 		for _, level := range w.c.chain[1:] {
@@ -2579,7 +2594,7 @@ func (w *runtimeHandlerWriter) start(body bool) {
 		}
 		w.f("}\n")
 		for i, level := range w.c.chain[1:] {
-			w.f("\tif !command.ValidUUID(chain[%d]) {\n\t\thandleError(w, r, NotFound(%q, chain[%d]))\n\t\treturn\n\t}\n", i+1, level.entity, i+1)
+			w.f("\tif !command.ValidUUID(chain[%d]) {\n\t\thandleError(w, r, NotFound(%q, chain[%d]))\n\t\treturn\n\t}\n", i+1, w.entityLabel(level.entity), i+1)
 		}
 	}
 	if body {
@@ -2684,6 +2699,9 @@ func (w *runtimeHandlerWriter) ancestorLinks(inQuery bool, zero string, first in
 // presentedArgs gives the arguments of the call of Presented on the value v: v, and the chain of a collection whose
 // href names an ancestor above the parent.
 func (w *runtimeHandlerWriter) presentedArgs(v string) string {
+	if w.addressed() && w.envelope {
+		v = "r, " + v
+	}
 	if len(w.c.chain) > 1 {
 		return v + ", chain"
 	}
@@ -2698,7 +2716,7 @@ func (w *runtimeHandlerWriter) respond(status, value string) {
 
 // finish writes the answer of Run.
 func (w *runtimeHandlerWriter) finish(op types.Operation, resource string) {
-	w.f("\tif err != nil {\n\t\th.rt.answerWrite(w, r, req, %q, %q, %q, %t, err)\n\t\treturn\n\t}\n", string(op), w.c.entity.ResourceType, w.c.entity.Name, w.c.permission(op) != "")
+	w.f("\tif err != nil {\n\t\th.rt.answerWrite(w, r, req, %q, %q, %q, %t, err)\n\t\treturn\n\t}\n", string(op), w.c.entity.ResourceType, w.c.entity.WrittenName(), w.c.permission(op) != "")
 	w.f("\tif result.Problem != \"\" {\n\t\tanswerKey(w, r, result)\n\t\treturn\n\t}\n")
 	_ = resource
 }
@@ -2710,7 +2728,7 @@ func (w *runtimeHandlerWriter) create() {
 	w.keyedStart(types.OpCreate)
 	w.checkNames(types.OpCreate)
 	w.decodeBody("create")
-	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, r.URL.Path, %s, %sCreateFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.sentBody(), c.camel)
+	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sCreateFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, \"\")\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
@@ -2743,7 +2761,7 @@ func (w *runtimeHandlerWriter) update() {
 	w.start(true)
 	w.checkNames(types.OpUpdate)
 	w.decodeBody("update")
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.sentBody())
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, id)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
@@ -2798,13 +2816,13 @@ func (w *runtimeHandlerWriter) viewDiffers(name, value string) string {
 func (w *runtimeHandlerWriter) decodeBody(op string) {
 	c, e := w.c, w.c.entity
 	if c.scope == "" {
-		w.f("\tif _, err := decode%s(body); err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.Name)
+		w.f("\tif _, err := decode%s(body); err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.WrittenName())
 		return
 	}
-	w.f("\tgiven, err := decode%s(body)\n\tif err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.Name)
+	w.f("\tgiven, err := decode%s(body)\n\tif err != nil {\n\t\th.rt.answerWrite(w, r, command.Request{}, %q, %q, %q, false, err)\n\t\treturn\n\t}\n", c.pascal, op, e.ResourceType, e.WrittenName())
 	w.f("\tif given.%s != \"\" && given.%s != scope {\n", toPascalCase(c.scope), toPascalCase(c.scope))
 	w.f("\t\thandleError(w, r, Validation([]ValidationError{{Field: %q, Message: %q}}))\n\t\treturn\n\t}\n", w.label(c.scope),
-		"the body names another "+c.decl.ParentEntity()+" than the path; leave the field out or give the value of the path")
+		"the body names another "+w.entityLabel(c.decl.ParentEntity())+" than the path; leave the field out or give the value of the path")
 }
 
 // forceScope writes the server values of the scope field and the implicit fields of a written value: the scope
@@ -2894,7 +2912,7 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.start(true)
 	w.checkNames(types.OpUpsert)
 	w.decodeBody("upsert")
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.sentBody())
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, \"\")\n")
 	optimistic := c.decl.Concurrency == types.ConcurrencyOptimistic
 	if optimistic {
@@ -3022,8 +3040,8 @@ func (w *runtimeHandlerWriter) patch() {
 	w.keyedStart(types.OpPatch)
 	w.checkNames(types.OpPatch)
 	w.f("\tif _, err := decode%sPatch(body); err != nil {\n", c.pascal)
-	w.f("\t\th.rt.answerWrite(w, r, command.Request{}, \"patch\", %q, %q, false, err)\n\t\treturn\n\t}\n", e.ResourceType, e.Name)
-	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, r.URL.Path, %s, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.sentBody(), c.camel)
+	w.f("\t\th.rt.answerWrite(w, r, command.Request{}, \"patch\", %q, %q, false, err)\n\t\treturn\n\t}\n", e.ResourceType, e.WrittenName())
+	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, id)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
@@ -3071,7 +3089,7 @@ func (w *runtimeHandlerWriter) remove() {
 	w.f("// Delete runs the generated command delete of %s through Run, and answers 204 with no body (ST-SUP-RC20-OC32).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Delete(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(false)
-	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, r.URL.Path, nil)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n")
+	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, nil)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n", w.requestPath())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, nil, id)\n")
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpDelete))
@@ -3090,7 +3108,7 @@ func (w *runtimeHandlerWriter) read() {
 	w.f("// Read runs the query read of %s through query.Run: a row that is not there and a deny are both 404\n// (ST-SUP-RP11-LC06), and a read of a pii field has its audit row (ST-SUP-RC28-OC04).\n", c.decl.Name)
 	w.f("func (h *%sHandler) Read(w http.ResponseWriter, r *http.Request) {\n\tid := canonicalID(r.PathValue(\"id\"))\n", c.pascal)
 	w.start(false)
-	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.WrittenName())
 	q := w.commandVar(types.OpRead)
 	// A read that names the caller's own write in Authz-Revocation-After waits for that write's revocation before it
 	// opens its transaction, as a list does, so a read right after a share sees it (ST-SUP-RC20-OC42, ST-SUP-Q119).
@@ -3113,7 +3131,7 @@ func (w *runtimeHandlerWriter) read() {
 	// The row is the deepest resource that the path names: it is decided first, then the chain (ST-SUP-RC20-OC24).
 	w.ancestors(true, e.Name+"{}", false)
 	w.f("\t\treturn %sFromView(loaded.Value()), nil\n\t})\n", c.camel)
-	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if !w.viewed() {
 		w.f("\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
@@ -3206,7 +3224,7 @@ func (w *runtimeHandlerWriter) feed(op types.Operation) {
 		w.f("\tlimit, cursor, detail := query.FeedParameters(r)\n")
 	}
 	w.f("\tif detail != \"\" {\n\t\thandleError(w, r, BadRequest(detail))\n\t\treturn\n\t}\n")
-	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif !command.ValidUUID(id) {\n\t\thandleError(w, r, NotFound(%q, id))\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tvar after query.Cursor\n\tif cursor != \"\" {\n\t\tif after, err = h.rt.Queries.ParseCursor(%s, b.Tenant, b.Principal, cursor); err != nil {\n\t\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\t\treturn\n\t\t}\n\t}\n", q)
 	w.awaitWrite()
 	w.f("\tpage, err := query.Run(r.Context(), h.rt.Queries, %s, h.rt.boundQuery(r.Context(), b, %s), query.FeedRequest{ID: id, After: after, Limit: limit", q, q)
@@ -3237,7 +3255,7 @@ func (w *runtimeHandlerWriter) feed(op types.Operation) {
 	}
 	w.f("\t\treturn query.%s(ctx, qh, %sFeed, request)\n\t})\n", read, c.camel)
 	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n")
-	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
 	w.f("\tresult, err := query.FeedBody(h.rt.Queries, %s, b.Tenant, b.Principal, %q, page)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n", q, kind)
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
 }
@@ -3364,7 +3382,7 @@ func (w *runtimeHandlerWriter) list() {
 	if len(c.chain) > 0 {
 		// A parent chain that the check refuses is 404 with the parent of the path, the same for an ancestor that is
 		// not there, that the caller may not read and that is of another ancestor (ST-SUP-RC20-OC24).
-		w.f("\tif errors.Is(err, query.ErrNotFound) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", c.decl.ParentEntity())
+		w.f("\tif errors.Is(err, query.ErrNotFound) {\n\t\thandleError(w, r, NotFound(%q, scope))\n\t\treturn\n\t}\n", w.entityLabel(c.decl.ParentEntity()))
 	}
 	w.f("\tif errors.Is(err, query.ErrBadRequest) {\n\t\thandleError(w, r, BadRequest(\"the list request is not valid\"))\n\t\treturn\n\t}\n")
 	w.f("\tif query.Transient(err) {\n\t\tanswerUndecided(w, r, unavailableDatabase(err))\n\t\treturn\n\t}\n")
@@ -3374,7 +3392,11 @@ func (w *runtimeHandlerWriter) list() {
 	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, selectFields(%sPresented(%s), fields))\n\t}\n", c.camel, w.presentedArgs("item"))
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if w.envelope {
-		w.f("\tresult := map[string]any{\"kind\": %q, \"size\": len(items), \"items\": items}\n", e.Name+"List")
+		kind := fmt.Sprintf("%q", c.addresses[0].kind+"List")
+		if w.addressed() {
+			kind = w.kindExpr() + `+"List"`
+		}
+		w.f("\tresult := map[string]any{\"kind\": %s, \"size\": len(items), \"items\": items}\n", kind)
 		w.f("\tif page.more {\n\t\tnext, err := h.rt.Queries.CursorText(%s, b.Tenant, b.Principal, page.next)\n\t\tif err != nil {\n\t\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\t\treturn\n\t\t}\n\t\tresult[\"next\"] = next\n\t}\n", q)
 		w.f("\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
 	} else {
