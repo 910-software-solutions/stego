@@ -162,7 +162,8 @@ func start(t *testing.T) *fixture {
 	env := append(common, "DATABASE_URL="+as(stegoruntime.RuntimeRole), "STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole),
 		"STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole), "STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0",
 		"STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring)+"\n")),
-		"STEGO_AUTHN_ISSUER="+f.issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_URL="+keys.URL+"/keys", "STEGO_AUTHN_CA_FILE="+ca)
+		"STEGO_AUTHN_ISSUER="+f.issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_URL="+keys.URL+"/keys", "STEGO_AUTHN_CA_FILE="+ca,
+		"STEGO_AUTHN_COMPANY_DOMAIN=email=email,verified=email_verified")
 	f.a, f.b = replica(t, binary, env), replica(t, binary, env)
 	f.restart = func() string { return replica(t, binary, env) }
 	return f

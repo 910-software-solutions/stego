@@ -31,6 +31,10 @@ type MemberRoles struct {
 	// Life is the life of an invitation, OpenInvitations the most open ones of a tenant, and MaxMembers its most members.
 	Life                        time.Duration
 	OpenInvitations, MaxMembers int
+	// DomainRoles are the declared roles that a proved domain of a tenant may give (tenancy.members.join.domain). With one
+	// or more, the people of a company join a tenant by the domain of the company; with none, no such route and no such
+	// table exists.
+	DomainRoles []string
 }
 
 // The paths of the routes of the members after the base path (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
@@ -42,6 +46,16 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
+)
+
+// The paths of the routes of the domains of a tenant and of a join after the base path.
+const (
+	DomainsPath         = "/stego/domains"
+	CheckDomainPath     = DomainsPath + "/{" + command.InvitationPathValue + "}/check"
+	SetDomainPath       = DomainsPath + "/{" + command.InvitationPathValue + "}/set"
+	EndDomainPath       = DomainsPath + "/{" + command.InvitationPathValue + "}/end"
+	JoinableTenantsPath = "/stego/joinable-tenants"
+	JoinPath            = "/stego/join"
 )
 
 // memberRoute gives the POST route of the members at path, under the base path of the provisioning.
@@ -69,7 +83,11 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 		return nil, fmt.Errorf("service: the sign-in of the members: %w", err)
 	}
 	p := svc.parts.Provisioning
-	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
+	var domains *command.DomainJoin
+	if len(m.DomainRoles) > 0 {
+		domains = &command.DomainJoin{Roles: m.DomainRoles}
+	}
+	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{Domains: domains, ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Members: svc.tenants.members, Cursors: svc.queries})
 }
@@ -99,6 +117,20 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 		return people.Remove
 	case command.LeaveCommand:
 		return people.Leave
+	case command.ListDomainsCommand:
+		return people.Domains
+	case command.AddDomainCommand:
+		return people.AddDomain
+	case command.CheckDomainCommand:
+		return people.CheckDomain
+	case command.SetDomainCommand:
+		return people.SetDomain
+	case command.EndDomainCommand:
+		return people.EndDomain
+	case command.JoinableCommand:
+		return people.Joinable
+	case command.JoinTenantCommand:
+		return people.Join
 	}
 	return nil
 }

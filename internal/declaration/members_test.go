@@ -196,6 +196,11 @@ func TestTenantMembers(t *testing.T) {
 		{"too many open invitations", "open_invitations: 1001", "open_invitations", "from 1 to 1000"},
 		{"no member", "max_members: 0", "max_members", "from 1 to 10000"},
 		{"too many members", "max_members: 10001", "max_members", "from 1 to 10000"},
+		{"a join with no way", "join: {}", "join", "names no way"},
+		{"a domain with no role", "join: {domain: {}}", "join.domain.roles", "names no role"},
+		{"a domain that gives the admin role", "join: {domain: {roles: [admin]}}", "join.domain.roles[0]", "raises each person by hand"},
+		{"a domain that gives an unknown role", "join: {domain: {roles: [editor, auditor]}}", "join.domain.roles[1]", "not one of tenancy.members.roles"},
+		{"a domain that names a role two times", "join: {domain: {roles: [editor, editor]}}", "join.domain.roles[1]", "two times"},
 	} {
 		t.Run(inv122+" "+c.name+" is refused", func(t *testing.T) {
 			fault := expectOneFault(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+c.setting+"}", ""), "tenant-members", c.text)
@@ -206,7 +211,8 @@ func TestTenantMembers(t *testing.T) {
 	}
 	t.Run(inv122+" The two ends of each range and the weaker proof with a reason pass", func(t *testing.T) {
 		for _, setting := range []string{"recent_sign_in: {within: 1m}, invitation_life: 1h, open_invitations: 1, max_members: 1",
-			"recent_sign_in: {within: 24h, proof: issued_at, reason: the provider signs no auth_time}, invitation_life: 168h, open_invitations: 1000, max_members: 10000"} {
+			"recent_sign_in: {within: 24h, proof: issued_at, reason: the provider signs no auth_time}, invitation_life: 168h, open_invitations: 1000, max_members: 10000",
+			"join: {domain: {roles: [editor]}}"} {
 			expectAccepted(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+setting+"}", ""))
 		}
 	})

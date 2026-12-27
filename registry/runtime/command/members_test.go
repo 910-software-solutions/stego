@@ -37,6 +37,8 @@ type rolesFixture struct {
 	signedIn atomic.Int64
 	// decided, when set, runs after each decision on the members.
 	decided func(action string)
+	// address gives the claims of the address of a person, or is nil.
+	address func(sub string, claims map[string]any)
 }
 
 func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
@@ -62,6 +64,13 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	if change != nil {
 		change(&spec)
 	}
+	if spec.Domains != nil {
+		domains, err := tenant.DomainsMigration("public", f.roles[0], "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.exec(domains)
+	}
 	if f.routes, err = ServeMembers(f.rt, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -72,11 +81,20 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 		mux.Handle(route, f.gated(h))
 	}
 	mux.Handle("POST /stego/invitations/accept", f.routes.Accept)
+	if spec.Domains != nil {
+		for route, h := range map[string]http.Handler{"GET /stego/domains": f.routes.Domains, "POST /stego/domains": f.routes.AddDomain,
+			"POST /stego/domains/{id}/check": f.routes.CheckDomain, "POST /stego/domains/{id}/set": f.routes.SetDomain, "POST /stego/domains/{id}/end": f.routes.EndDomain} {
+			mux.Handle(route, f.gated(h))
+		}
+		mux.Handle("GET /stego/joinable-tenants", f.routes.Joinable)
+		mux.Handle("POST /stego/join", f.routes.Join)
+	}
 	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys})
+	verifier, err := authn.New(authn.Settings{Issuer: memberIssuer, Audience: "orders", ProblemCode: "ORDERS", Keys: keys,
+		CompanyDomain: authn.CompanyDomain{Email: "email", Verified: "email_verified"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +102,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	provisioning := f.handler
 	members := verifier.Middleware(mux)
 	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/stego/members") || strings.HasPrefix(r.URL.Path, "/stego/invitations") {
+		if !strings.HasPrefix(r.URL.Path, "/stego/tenants") && !strings.HasPrefix(r.URL.Path, "/stego/my-tenants") {
 			members.ServeHTTP(w, r)
 			return
 		}
@@ -149,6 +167,9 @@ func (f *rolesFixture) do(t *testing.T, sub, route, key, body string) *httptest.
 	claims := authntest.Claims(memberIssuer, "orders", sub, now)
 	if age := f.signedIn.Load(); age >= 0 {
 		claims["auth_time"] = now.Add(-time.Duration(age) * time.Second).Unix()
+	}
+	if f.address != nil {
+		f.address(sub, claims)
 	}
 	r.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, f.signing))
 	if key != "" {

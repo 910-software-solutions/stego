@@ -151,6 +151,8 @@ var operationCodes = map[string][]string{
 	"acceptTenantInvitation": {"invitation.not_valid", "member.exists", "member.limit"},
 	"inviteTenantMember":     {"invitation.limit"},
 	"removeTenantMember":     {"member.last_admin"},
+	"addTenantDomain":        {"domain.exists", "domain.limit"},
+	"joinTenant":             {"join.not_open", "member.limit"},
 }
 
 func raw(v any) (schema, error) {

@@ -48,13 +48,17 @@ func (p Parts) checkMembership() error {
 
 // checkMembers refuses a database that lacks the list of members that this release reads, as checkRelease refuses one
 // whose migration job has not finished (ST-SUP-RP04-LC12): a request would else fail with no word of the cause. With
-// roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15).
-func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles bool) error {
+// roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15), and for the domains when a domain gives a role.
+func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles *MemberRoles) error {
 	ready, err := tenant.MembersReady(ctx, db, schema)
 	what, table := "the list of members, stego_members", "stego_members"
-	if err == nil && ready && roles {
+	if err == nil && ready && roles != nil {
 		ready, err = tenant.MemberRolesReady(ctx, db, schema)
 		what, table = "the roles and the invitations of the members, stego_member_roles and stego_invitations", "stego_member_roles"
+	}
+	if err == nil && ready && roles != nil && len(roles.DomainRoles) > 0 {
+		ready, err = tenant.DomainsReady(ctx, db, schema)
+		what, table = "the domains by which people join a tenant, stego_domains, stego_joins and stego_join_blocks", "stego_domains"
 	}
 	switch {
 	case err != nil:

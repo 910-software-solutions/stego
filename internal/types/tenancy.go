@@ -46,6 +46,20 @@ type TenantMembers struct {
 	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
 	// MaxMembers is the most members of a tenant, from 1 to 10,000. Nil means DefaultMaxMembers.
 	MaxMembers *int `yaml:"max_members,omitempty" json:"MaxMembers,omitempty"`
+	// Join is the ways in which the people of a company join a tenant with no invitation. Nil means none.
+	Join *JoinWays `yaml:"join,omitempty" json:"Join,omitempty"`
+}
+
+// JoinWays is the ways in which the people of a company join a tenant with no invitation. Each tenant opens a way for
+// itself; the declaration only makes it possible.
+type JoinWays struct {
+	// Domain lets a tenant admit each person whose sign-in proves a domain that the tenant proved.
+	Domain *JoinWay `yaml:"domain,omitempty" json:"Domain,omitempty"`
+}
+
+// JoinWay is one way of JoinWays: the roles, of those of the members, that an administrator may give by it.
+type JoinWay struct {
+	Roles []string `yaml:"roles,omitempty" json:"Roles,omitempty"`
 }
 
 // MemberRole is one role of the members of a tenant. Its key, the relation, is its permanent ID: the authorization
@@ -82,6 +96,14 @@ func (m TenantMembers) ViewPermission() string { return cmp.Or(m.View, m.Permiss
 // GivenBy gives the permission that gives the role name, which is one of Roles.
 func (m TenantMembers) GivenBy(name string) string {
 	return cmp.Or(m.Roles[name].GivenBy, m.Permission)
+}
+
+// DomainRoles gives the roles that a proved domain may give, in the order of the declaration, or none.
+func (m TenantMembers) DomainRoles() []string {
+	if m.Join == nil || m.Join.Domain == nil {
+		return nil
+	}
+	return m.Join.Domain.Roles
 }
 
 // Life gives the stated life of an invitation, or the default.

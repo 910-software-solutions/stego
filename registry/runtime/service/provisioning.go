@@ -184,6 +184,14 @@ func newProvisioning(svc *Service, rt *command.Runtime, p *Provisioning, schema 
 			accept := p.memberRoute(AcceptInvitationPath)
 			tp.patterns[accept] = true
 			tp.exempt.Handle(accept, tp.marker)
+			if len(svc.parts.Membership.Roles.DomainRoles) > 0 {
+				// Who joins by the domain of their company belongs to no tenant yet either.
+				base := strings.TrimSuffix(strings.TrimPrefix(p.ProvisionRoute, tenantRoutesTag), TenantsPath)
+				for _, route := range []string{"GET " + base + JoinableTenantsPath, tenantRoutesTag + base + JoinPath} {
+					tp.patterns[route] = true
+					tp.exempt.Handle(route, tp.marker)
+				}
+			}
 		}
 	}
 	if p.Open != "" {

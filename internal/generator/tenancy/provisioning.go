@@ -25,6 +25,13 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
+	// The paths of the domains of a tenant and of a join by one.
+	DomainsPath         = "/stego/domains"
+	CheckDomainPath     = DomainsPath + "/{id}/check"
+	SetDomainPath       = DomainsPath + "/{id}/set"
+	EndDomainPath       = DomainsPath + "/{id}/end"
+	JoinableTenantsPath = "/stego/joinable-tenants"
+	JoinPath            = "/stego/join"
 )
 
 // The operations of Provision and Retire in the operation-to-permission table, which the audit rows of the runtime
@@ -52,6 +59,14 @@ const (
 	SetMemberRolesOperation     = "set-member-roles"
 	RemoveMemberOperation       = "remove-member"
 	LeaveTenantOperation        = "leave-tenant"
+	// The operations of the domains and of a join, which only a service that declares tenancy.members.join.domain has.
+	ListDomainsOperation     = "list-domains"
+	AddDomainOperation       = "add-domain"
+	CheckDomainOperation     = "check-domain"
+	SetDomainOperation       = "set-domain"
+	EndDomainOperation       = "end-domain"
+	JoinableTenantsOperation = "joinable-tenants"
+	JoinTenantOperation      = "join-tenant"
 )
 
 // MemberOperation is one operation of the members of a tenant: its name in the operation-to-permission table, its route
@@ -68,7 +83,7 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 	if m == nil {
 		return nil
 	}
-	return []MemberOperation{
+	operations := []MemberOperation{
 		{InviteOperation, "POST", InvitationsPath, m.Permission},
 		{ListInvitationsOperation, "GET", InvitationsPath, m.Permission},
 		{WithdrawInvitationOperation, "POST", WithdrawInvitationPath, m.Permission},
@@ -78,6 +93,19 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
 		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
 	}
+	if len(m.DomainRoles()) > 0 {
+		// Only an administrator opens the tenant to a company; a join is decided by the proved domain of the caller alone.
+		operations = append(operations, []MemberOperation{
+			{ListDomainsOperation, "GET", DomainsPath, m.AdminGivenBy},
+			{AddDomainOperation, "POST", DomainsPath, m.AdminGivenBy},
+			{CheckDomainOperation, "POST", CheckDomainPath, m.AdminGivenBy},
+			{SetDomainOperation, "POST", SetDomainPath, m.AdminGivenBy},
+			{EndDomainOperation, "POST", EndDomainPath, m.AdminGivenBy},
+			{JoinableTenantsOperation, "GET", JoinableTenantsPath, ""},
+			{JoinTenantOperation, "POST", JoinPath, ""},
+		}...)
+	}
+	return operations
 }
 
 // Route gives the route of the operation in a service whose base path is basePath.

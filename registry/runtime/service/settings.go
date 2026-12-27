@@ -46,6 +46,10 @@ const (
 	// ReplacesSetting is the person issuer that the database holds, which the person issuer of this release replaces
 	// for new persons: the persons before lose their access (ST-SUP-RP14-LC17). It is optional.
 	ReplacesSetting = "STEGO_AUTHN_REPLACES"
+	// CompanyDomainSetting says what makes a sign-in of the issuer one of a company with a domain of its own, in one of
+	// three forms (authn.CompanyDomain): claim=<claim that holds the domain>, email=<claim>,verified=<claim that must be
+	// true>, or only=<the one domain of the issuer>. It is optional: with no value nobody joins a tenant by a domain.
+	CompanyDomainSetting = "STEGO_AUTHN_COMPANY_DOMAIN"
 	// PublicURLSetting is the URL of the service as apps see it, which the public document of the sign-in provider names
 	// (ST-SUP-RP14-LC16). It is optional: with no value there is no document. Only the api mode reads it.
 	PublicURLSetting = "STEGO_PUBLIC_URL"
@@ -137,6 +141,8 @@ type Settings struct {
 	// end time was past when the settings were read (ST-SUP-RP13-LC26).
 	Former      authn.Former
 	FormerEnded bool
+	// CompanyDomain says what proves the company domain of a sign-in, or is zero.
+	CompanyDomain authn.CompanyDomain
 	// PublicURL is the URL of the service as apps see it, or empty (ST-SUP-RP14-LC16).
 	PublicURL string
 	// AuthComponent is the auth provider of the declaration (Auth.Component), or empty for jwt-auth.
@@ -229,7 +235,7 @@ func settingComponent(variable, auth string) string {
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
 	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, FormerIssuerSetting, FormerAudienceSetting, FormerUntilSetting,
-		ReplacesSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+		ReplacesSetting, CompanyDomainSetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -297,6 +303,9 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.Former, s.FormerEnded, err = readFormer(stated, s.Issuer, s.Audience, s.KnownAs, time.Now()); err != nil {
+		return Settings{}, err
+	}
+	if s.CompanyDomain, err = readCompanyDomain(os.Getenv(CompanyDomainSetting)); err != nil {
 		return Settings{}, err
 	}
 	s.Replaces, s.AuthComponent = os.Getenv(ReplacesSetting), stated.Component
@@ -639,4 +648,27 @@ func connectionString(name, fileName string) (string, error) {
 		return "", invalid
 	}
 	return value, nil
+}
+
+// readCompanyDomain reads the value of CompanyDomainSetting; the verifier checks the names and the domain in it.
+func readCompanyDomain(value string) (authn.CompanyDomain, error) {
+	var d authn.CompanyDomain
+	if value == "" {
+		return d, nil
+	}
+	refused := func() (authn.CompanyDomain, error) {
+		return authn.CompanyDomain{}, settingError(CompanyDomainSetting, "must be claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>")
+	}
+	for _, part := range strings.Split(value, ",") {
+		key, text, _ := strings.Cut(part, "=")
+		field := map[string]*string{"claim": &d.Claim, "email": &d.Email, "verified": &d.Verified, "only": &d.Only}[key]
+		if field == nil || *field != "" || text == "" {
+			return refused()
+		}
+		*field = text
+	}
+	if one := d.Claim != "" || d.Only != ""; one && strings.Contains(value, ",") || !one && (d.Email == "" || d.Verified == "") {
+		return refused()
+	}
+	return d, nil
 }

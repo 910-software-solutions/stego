@@ -243,7 +243,7 @@ const (
 // problem type and code of the parts, and the key set (ST-SUP-RP14-LC02, ST-SUP-Q218).
 func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
 	return authn.Settings{Issuer: s.Issuer, KnownAs: s.KnownAs, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
-		TenantClaim: p.TenantClaim, Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
+		TenantClaim: p.TenantClaim, Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken, CompanyDomain: s.CompanyDomain,
 		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys}
 }
 
@@ -322,7 +322,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		stages.end(ctx, stage)
 	}
 	if p.Membership != nil {
-		if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Membership.Roles != nil); err != nil {
+		if err := checkMembers(ctx, svc.pool, p.Service, p.Workers.TenantSchema, p.Membership.Roles); err != nil {
 			return nil, err
 		}
 	}

@@ -82,6 +82,69 @@ func TestMemberDocument(t *testing.T) {
 			t.Error("the document of a service with no members names an operation of theirs")
 		}
 	})
+	t.Run("The document gives the operations of the domains and of a join only when a domain may give a role, and the clients are made from it", func(t *testing.T) {
+		ids := map[string]bool{"listTenantDomains": true, "addTenantDomain": true, "checkTenantDomain": true, "setTenantDomain": true, "endTenantDomain": true,
+			"listJoinableTenants": false, "joinTenant": false}
+		for id := range ids {
+			if strings.Contains(string(data), `"`+id+`"`) {
+				t.Errorf("the document of a service with no way to join names %s", id)
+			}
+		}
+		with := *members
+		with.Join = &types.JoinWays{Domain: &types.JoinWay{Roles: []string{"editor"}}}
+		joining := document(t, &with)
+		doc, err := openapi3.NewLoader().LoadFromData(joining)
+		if err == nil {
+			err = doc.Validate(context.Background())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for path, item := range doc.Paths.Map() {
+			for method, op := range item.Operations() {
+				inTenant, ok := ids[op.OperationID]
+				if !ok {
+					continue
+				}
+				found++
+				named := func(name string) bool {
+					return slices.ContainsFunc(op.Parameters, func(p *openapi3.ParameterRef) bool { return p.Value.Name == name && p.Value.Required })
+				}
+				if named("Stego-Tenant") != inTenant || named("Idempotency-Key") != (inTenant && method == "POST") {
+					t.Errorf("%s %s: the tenant is required %t and the key %t", method, path, named("Stego-Tenant"), named("Idempotency-Key"))
+				}
+				if op.OperationID == "addTenantDomain" {
+					if got := op.RequestBody.Value.Content.Get("application/json").Schema.Value.Properties["role"].Value.Enum; len(got) != 1 || got[0] != "editor" {
+						t.Errorf("a domain takes the roles %v", got)
+					}
+				}
+			}
+		}
+		if found != len(ids) {
+			t.Fatalf("the document has %d of the %d operations", found, len(ids))
+		}
+		client := gen.Context{ModuleName: "example.com/todo", OutDirName: "out", OutputNamespace: "sdk", ServiceName: "todo", ServiceOpenAPI: joining, ComponentConfig: map[string]any{}}
+		for name, c := range map[string]struct {
+			generator gen.Generator
+			wants     []string
+		}{"TypeScript": {new(typescriptsdk.Generator), []string{`"joinTenant"(input`, `"addTenantDomain"(input`, "join.not_open", "domain.exists"}},
+			"Go": {new(gosdk.Generator), []string{"JoinTenant", "CheckTenantDomain"}}, "command-line": {new(cliapplication.Generator), []string{`"join-tenant"`, `"add-tenant-domain"`}}} {
+			files, _, err := c.generator.Generate(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var all strings.Builder
+			for _, f := range files {
+				all.Write(f.Bytes())
+			}
+			for _, want := range c.wants {
+				if !strings.Contains(all.String(), want) {
+					t.Errorf("the %s client lacks %s", name, want)
+				}
+			}
+		}
+	})
 	t.Run("ST-SUP-RC20-OC35-T09 The TypeScript client, the Go client and the CLI are made from the document of a service with members", func(t *testing.T) {
 		client := gen.Context{ModuleName: "example.com/todo", OutDirName: "out", OutputNamespace: "sdk", ServiceName: "todo", ServiceOpenAPI: data, ComponentConfig: map[string]any{}}
 		text := func(g gen.Generator) string {

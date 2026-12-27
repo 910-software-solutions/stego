@@ -116,11 +116,19 @@ type MembersSpec struct {
 	Cursors TenantCursors
 	// Retention is how long the answer of a key stays.
 	Retention time.Duration
+	// Domains is given for a service in which the people of a company join a tenant by the domain of the company. Nil: no
+	// such route exists.
+	Domains *DomainJoin
 }
 
 // MemberRoutes are the handlers of the routes of the members of a tenant.
 type MemberRoutes struct {
 	Invite, Invitations, Withdraw, Accept, List, SetRoles, Remove, Leave http.Handler
+	// The routes of a service with MembersSpec.Domains, else nil. Joinable and Join serve a caller who may have no tenant
+	// yet, so the tenant check of the service exempts them, as it does Accept.
+	Domains, AddDomain, CheckDomain, SetDomain, EndDomain, Joinable, Join http.Handler
+	// CheckDomains looks the due records up again, for the controller, or nil.
+	CheckDomains func(context.Context) error
 }
 
 // members is a checked MembersSpec with its runtime.
@@ -169,9 +177,19 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	if m.cursor, err = query.NewQuery(membersQuery); err != nil {
 		return nil, err
 	}
-	return &MemberRoutes{Invite: m.changes(m.invite), Invitations: m.reads(ListInvitationsCommand, InvitationResourceType, spec.Permission, m.listInvitations),
+	routes := &MemberRoutes{Invite: m.changes(m.invite), Invitations: m.reads(ListInvitationsCommand, InvitationResourceType, spec.Permission, m.listInvitations),
 		Withdraw: m.changes(m.withdraw), Accept: http.HandlerFunc(m.accept), List: m.reads(ListMembersCommand, MemberResourceType, spec.View, m.listMembers),
-		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave)}, nil
+		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave)}
+	if spec.Domains != nil {
+		if err := spec.Domains.check(m); err != nil {
+			return nil, err
+		}
+		routes.Domains = m.reads(ListDomainsCommand, DomainResourceType, m.role(spec.AdminRelation).GivenBy, m.listDomains)
+		routes.AddDomain, routes.CheckDomain = m.changes(m.addDomain), m.changes(m.checkDomain)
+		routes.SetDomain, routes.EndDomain = m.changes(m.setDomain), m.changes(m.endDomain)
+		routes.Joinable, routes.Join, routes.CheckDomains = http.HandlerFunc(m.joinable), http.HandlerFunc(m.joinTenant), m.checkDomains
+	}
+	return routes, nil
 }
 
 var (
@@ -190,6 +208,8 @@ type memberChange struct {
 	read func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) (needs []string, err error)
 	// gives are the roles that the change gives or takes, which read may set.
 	gives []string
+	// between, when it is not nil, runs after the decision and before any lock, for a wait on the network.
+	between func(ctx context.Context) error
 	// write writes the change under the locks of the members, and gives its audit states and its answer.
 	write func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) (written memberWrite, err error)
 	// finish, when it is not nil, makes the first answer, which is not stored, from the stored one.
@@ -279,6 +299,11 @@ func (m *members) run(ctx context.Context, change *memberChange, req Request, re
 		}
 		if !recent() {
 			return Result{}, tenantRevocation{}, errNotRecent
+		}
+		if change.between != nil {
+			if err := change.between(ctx); err != nil {
+				return Result{}, tenantRevocation{}, err
+			}
 		}
 		result, made, err := m.write(ctx, change, req, held)
 		if !errors.Is(err, errMoved) {
@@ -432,7 +457,8 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 // whose outcome may not be known.
 func (m *members) changeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
-		tenant.ErrMemberExists, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned} {
+		tenant.ErrMemberExists, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned,
+		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -450,8 +476,14 @@ func memberOutcome(err error) Outcome {
 		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
 	switch {
-	case errors.Is(err, tenant.ErrNoMember):
+	case errors.Is(err, tenant.ErrNoMember), errors.Is(err, tenant.ErrNoDomain):
 		return tenantOutcome(ErrDenied)
+	case errors.Is(err, tenant.ErrDomainExists):
+		return conflict(ErrorCodeDomainExists)
+	case errors.Is(err, tenant.ErrDomainLimit):
+		return conflict(ErrorCodeDomainLimit)
+	case errors.Is(err, tenant.ErrNotOpen):
+		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotOpen, Audit: audit.OutcomeDenied}
 	case errors.Is(err, tenant.ErrLastAdmin):
 		return conflict(ErrorCodeLastAdmin)
 	case errors.Is(err, tenant.ErrInvitationLimit):
@@ -489,6 +521,10 @@ func (m *members) givenBy(roles []string) []string {
 	return needs
 }
 
+// memberFields are the members of the states of these audit rows. None holds a person, an address, a title or a secret.
+var memberFields = audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain, "domain": audit.Plain, "domain_id": audit.Plain,
+	"state": audit.Plain, "sight": audit.Plain, "cause": audit.Plain}
+
 // record writes the one audit row of a change in its transaction, with the caller as the actor (ST-SUP-RC27-OC26). Its
 // states hold roles, an ID and a time, and no secret, digest or name.
 func (m *members) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.Tenant, command, resourceType, resource string, before, after map[string]any) error {
@@ -504,7 +540,7 @@ func (m *members) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.
 		e.TraceID, e.SpanID = span.TraceID().String(), span.SpanID().String()
 	}
 	if before != nil || after != nil {
-		if err := e.SetStates(cfg.AuditSettings, audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain}, before, after); err != nil {
+		if err := e.SetStates(cfg.AuditSettings, memberFields, before, after); err != nil {
 			return err
 		}
 	}
@@ -767,6 +803,12 @@ func (m *members) ofMember(command, person string, roles []string) *memberChange
 		case len(now) == 0:
 			return memberWrite{}, tenant.ErrNoMember
 		}
+		if command == RemoveMemberCommand && m.Domains != nil {
+			// Whom an administrator removes does not come back by the domain; a later invitation opens the way again.
+			if err := tenant.BlockJoin(ctx, q, m.Schema, t, person); err != nil {
+				return memberWrite{}, err
+			}
+		}
 		return m.setMember(ctx, q, t, person, now, roles)
 	}
 	return change
@@ -832,7 +874,8 @@ func (m *members) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := Request{Principal: b.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
-	result, made, err := m.join(r.Context(), req, asked.Secret)
+	identity, _ := authn.FromContext(r.Context())
+	result, made, err := m.join(r.Context(), req, signInDigest(identity), asked.Secret)
 	if err != nil {
 		o := memberOutcome(err)
 		m.rt.unlistedOutcome(r.Context(), AcceptCommand, o, authz.Principal{})
@@ -843,7 +886,7 @@ func (m *members) accept(w http.ResponseWriter, r *http.Request) {
 }
 
 // join finds the tenant of secret and makes the caller of req its member.
-func (m *members) join(ctx context.Context, req Request, secret string) (Result, tenantRevocation, error) {
+func (m *members) join(ctx context.Context, req Request, signIn [tenant.SignInDigestSize]byte, secret string) (Result, tenantRevocation, error) {
 	if !invitationSecret(secret) {
 		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation
 	}
@@ -866,6 +909,12 @@ func (m *members) join(ctx context.Context, req Request, secret string) (Result,
 		accepted, err := tenant.Accept(ctx, q, m.Schema, t, digest, req.Principal, m.declared, m.MaxMembers)
 		if err != nil {
 			return err
+		}
+		if !accepted.Again && m.Domains != nil {
+			// An invitation that is older than the removal of the person is no longer good.
+			if err := tenant.LiftBlock(ctx, q, m.Schema, t, person, signIn, accepted.Invitation); err != nil {
+				return err
+			}
 		}
 		if !accepted.Again {
 			after := states(accepted.Roles)
@@ -904,6 +953,7 @@ type memberItem struct {
 	Roles        []roleItem `json:"roles"`
 	MemberSince  time.Time  `json:"member_since"`
 	InvitationID string     `json:"invitation_id,omitempty"`
+	DomainID     string     `json:"domain_id,omitempty"`
 	Me           bool       `json:"me,omitempty"`
 }
 
@@ -975,10 +1025,20 @@ func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Req
 	if err != nil {
 		return nil, m.failed(err, "the members were not read")
 	}
+	domains := map[string]string{}
+	if m.Domains != nil {
+		persons := make([]string, len(rows))
+		for i, row := range rows {
+			persons[i] = row.Person
+		}
+		if domains, err = tenant.JoinedBy(ctx, q, m.Schema, b.Tenant, persons); err != nil {
+			return nil, m.failed(err, "how the members joined was not read")
+		}
+	}
 	caller := b.Principal.Subject().String()
 	items := make([]memberItem, len(rows))
 	for i, row := range rows {
-		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), InvitationID: row.Invitation, Me: row.Person == caller}
+		items[i] = memberItem{Person: row.Person, Roles: m.roleItems(row.Roles), MemberSince: row.AddedAt.UTC(), InvitationID: row.Invitation, DomainID: domains[row.Person], Me: row.Person == caller}
 	}
 	next := ""
 	if more {

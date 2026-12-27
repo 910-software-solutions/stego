@@ -19,6 +19,8 @@ type wiredMembers struct {
 	Within, Life time.Duration
 	Proof        string
 	Open, Most   int
+	// DomainRoles are the roles that a proved domain may give, in order, or none.
+	DomainRoles []string
 }
 
 // wiredRole is one role: who gives it, and the roles that reach that permission (declaration.MemberGivers).
@@ -35,7 +37,8 @@ func wireMembers(service *types.ServiceDeclaration, authz gen.Context) (*wiredMe
 	if err != nil {
 		return nil, fmt.Errorf("the members of a tenant need the authorization schema, which tells who may give each role: %w", err)
 	}
-	wired := &wiredMembers{Permission: members.Permission, View: members.ViewPermission(), Proof: members.RecentSignIn.ProofClaim(), Open: members.Open(), Most: members.Most()}
+	wired := &wiredMembers{Permission: members.Permission, View: members.ViewPermission(), Proof: members.RecentSignIn.ProofClaim(), Open: members.Open(), Most: members.Most(),
+		DomainRoles: slices.Sorted(slices.Values(members.DomainRoles()))}
 	if wired.Within, err = time.ParseDuration(members.RecentSignIn.Age()); err != nil {
 		return nil, fmt.Errorf("tenancy.members.recent_sign_in.within: %w", err)
 	}

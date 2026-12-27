@@ -2,6 +2,7 @@ package declaration
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -113,6 +114,9 @@ func memberSettings(members *types.TenantMembers) []Setting {
 	settings = append(settings, resolved(path+"recent_sign_in.within", members.RecentSignIn.Within, types.DefaultSignInWithin),
 		resolved(path+"recent_sign_in.proof", members.RecentSignIn.Proof, types.SignInByAuthTime))
 	settings = append(settings, stated(path+"recent_sign_in.reason", members.RecentSignIn.Reason)...)
+	if roles := members.DomainRoles(); len(roles) > 0 {
+		settings = append(settings, stated(path+"join.domain.roles", strings.Join(roles, ", "))...)
+	}
 	return append(settings, resolved(path+"invitation_life", members.InvitationLife, types.DefaultInvitationLife),
 		resolved(path+"open_invitations", number(members.OpenInvitations), strconv.Itoa(types.DefaultOpenInvitations)),
 		resolved(path+"max_members", number(members.MaxMembers), strconv.Itoa(types.DefaultMaxMembers)))

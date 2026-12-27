@@ -531,6 +531,22 @@ func TestTenantIdentity(t *testing.T) {
 				_, err := Accept(ctx, db, "public", zero, [InvitationDigestSize]byte{}, personOf("user:a"), []string{"editor"}, 1)
 				return err
 			},
+			"AddDomain": func() error { return AddDomain(ctx, db, "public", zero, NewDomain{}) },
+			"Domains":   func() error { _, err := Domains(ctx, db, "public", zero); return err },
+			"DomainOf":  func() error { _, err := DomainOf(ctx, db, "public", zero, "x"); return err },
+			"SetDomain": func() error { return SetDomain(ctx, db, "public", zero, "x", "editor", "") },
+			"EndDomain": func() error { return EndDomain(ctx, db, "public", zero, "x") },
+			"CheckedDomain": func() error {
+				_, err := CheckedDomain(ctx, db, "public", zero, "x", "token", SightSeen)
+				return err
+			},
+			"JoinTenant": func() error {
+				_, err := JoinTenant(ctx, db, "public", zero, Joiner{}, []string{"editor"}, 1)
+				return err
+			},
+			"JoinedBy":  func() error { _, err := JoinedBy(ctx, db, "public", zero, []string{"user:a"}); return err },
+			"BlockJoin": func() error { return BlockJoin(ctx, db, "public", zero, "user:a") },
+			"LiftBlock": func() error { return LiftBlock(ctx, db, "public", zero, "user:a", [SignInDigestSize]byte{}, "x") },
 			"Gate.Active": func() error {
 				gate, err := NewGate(db, "public", MaxGateAge)
 				if err != nil {

@@ -34,12 +34,17 @@ func TestRoles(t *testing.T) {
 	// Each person has signed in now but those of stale, who did so an hour ago, and those of silent, whose token does not
 	// tell the time.
 	stale, silent := map[string]bool{}, map[string]bool{}
+	// The company of each person whose address the issuer verified.
+	addresses := map[string]string{"jan": "corp.com", "ivy": "other.com"}
 	f.claims = func(sub string, claims map[string]any) {
 		switch {
 		case stale[sub]:
 			claims["auth_time"] = time.Now().Add(-time.Hour).Unix()
 		case !silent[sub]:
 			claims["auth_time"] = time.Now().Unix()
+		}
+		if company, ok := addresses[sub]; ok {
+			claims["email"], claims["email_verified"] = sub+"@"+company, true
 		}
 	}
 	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
@@ -168,6 +173,9 @@ func TestRoles(t *testing.T) {
 		return
 	}
 
+	t.Run("A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB", func(t *testing.T) {
+		domains(t, f, crew, in, create, func(sub string) answer { return change(f.a, "ann", sub) })
+	})
 	t.Run("ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends", func(t *testing.T) {
 		join := func(by, sub string, roles ...string) {
 			t.Helper()
@@ -268,6 +276,49 @@ func TestRoles(t *testing.T) {
 		})
 		f.eventually("the delete of each role", func() bool { return left() == 0 })
 	})
+}
+
+// domains is the check of the join by a domain. DNS of the service is that of the host, so the test writes the sight of
+// the record itself; the lookup has tests of its own.
+func domains(t *testing.T, f *fixture, crew string, in func(base, sub, method, path, body string) answer, create func(base, sub string) int, remove func(sub string) answer) {
+	a := in(f.a, "ann", http.MethodPost, "/stego/domains", `{"domain":"corp.com","role":"editor","title":"Corp"}`)
+	if a.status != http.StatusCreated || !strings.Contains(a.text, "-challenge.corp.com") {
+		t.Fatalf("the domain answered %d %s", a.status, a.text)
+	}
+	if a := f.send(f.b, "jan", http.MethodPost, "/stego/join", fmt.Sprintf(`{"tenant_id":%q}`, crew)); a.status != http.StatusNotFound || a.body.Code != "join.not_open" {
+		t.Fatalf("a join before the proof answered %d %s", a.status, a.text)
+	}
+	if _, err := f.admin.Exec("UPDATE stego_domains SET proved_at = now(), seen_at = now(), checked_at = now()"); err != nil {
+		t.Fatal(err)
+	}
+	for sub, want := range map[string]int{"jan": 1, "ivy": 0, "dee": 0} {
+		if a := f.send(f.a, sub, http.MethodGet, "/stego/joinable-tenants", ""); a.status != http.StatusOK || len(a.body.Items) != want {
+			t.Errorf("%s may join %d %s, want %d tenants", sub, a.status, a.text, want)
+		}
+	}
+	join := func(sub string) answer {
+		return f.send(f.b, sub, http.MethodPost, "/stego/join", fmt.Sprintf(`{"tenant_id":%q}`, crew), "Prefer: wait=20")
+	}
+	if a := join("ivy"); a.status != http.StatusNotFound {
+		t.Errorf("a person of another company joined: %d %s", a.status, a.text)
+	}
+	if a := join("jan"); a.status != http.StatusOK || a.body.TenantID != crew {
+		t.Fatalf("the join answered %d %s", a.status, a.text)
+	}
+	for _, base := range []string{f.a, f.b} {
+		if status := create(base, "jan"); status != http.StatusCreated {
+			t.Errorf("the create of jan answered %d", status)
+		}
+	}
+	if a := in(f.a, "jan", http.MethodGet, "/stego/domains", ""); a.status != http.StatusNotFound {
+		t.Errorf("an editor read the domains: %d %s", a.status, a.text)
+	}
+	if a := remove("jan"); a.status != http.StatusOK {
+		t.Fatalf("the removal answered %d %s", a.status, a.text)
+	}
+	if a := join("jan"); a.status != http.StatusNotFound {
+		t.Errorf("a removed person joined again: %d %s", a.status, a.text)
+	}
 }
 
 func second(_ invitation, a answer) answer { return a }

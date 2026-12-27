@@ -115,7 +115,58 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
 		"secret": {Type: "string", Format: "password", WriteOnly: true, Sensitive: true, Description: "The secret of the invitation. It goes in the body only, never in a path or a query"}}))}
-	return tenant, map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept}}
+	own = map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept}}
+	domainRoles := slices.Sorted(slices.Values(m.DomainRoles()))
+	if len(domainRoles) == 0 {
+		return tenant, own
+	}
+	member.Properties["domain_id"] = text("The ID of the domain by which the person joined, when they came with one")
+
+	domainID := text("The ID of the domain, which never changes")
+	titleLength := 100
+	title := openAPISchema{Type: "string", MaxLength: &titleLength, Description: "The text that a person of the company sees before they join, at most 100 bytes"}
+	record := object([]string{"type", "name", "value"}, map[string]openAPISchema{"type": {Type: "string", Enum: []string{"TXT"}}, "name": text("The name of the record"),
+		"value": text("The text of the record. It is no secret, and it must stay: the domain ends when it is not seen for seven days")})
+	domain := object([]string{"domain_id", "domain", "state", "role", "made_by", "made_at"}, map[string]openAPISchema{"domain_id": domainID, "domain": text("The domain, in ASCII"),
+		"state": {Type: "string", Enum: []string{"ended", "pending", "proved"}}, "role": role, "title": title, "record": record,
+		"made_by": text("The opaque ID of the member who added it"), "made_at": at("The time when it was added"), "proved_at": at("The time of the proof"),
+		"seen_at": at("The last time that the record was there"), "missing": {Type: "boolean", Description: "True when the record was not there at the last check: nobody joins until it is there again"},
+		"ended_at": at("The time of the end"), "end_cause": {Type: "string", Enum: []string{"administrator", "not_proved", "record_gone"}}})
+	checked := object(domain.Required, maps.Clone(domain.Properties))
+	checked.Required = append(slices.Clone(checked.Required), "sight")
+	checked.Properties["sight"] = openAPISchema{Type: "string", Enum: []string{"missing", "seen", "unknown"}, Description: "What this check saw. unknown: DNS gave no answer, so nothing changed"}
+	domainRole := openAPISchema{Type: "string", Enum: domainRoles, Description: "The role of each person who joins by the domain"}
+	added := object([]string{"domain", "role"}, map[string]openAPISchema{"domain": text("The domain, such as example.com. It covers no subdomain"), "role": domainRole, "title": title})
+	setTo := object([]string{"role"}, map[string]openAPISchema{"role": domainRole, "title": title})
+	of := func(op openAPIOperation) openAPIOperation {
+		op.Parameters = append([]openAPIParam{{Name: "id", In: "path", Required: true, Description: "The ID of the domain", Schema: openAPISchema{Type: "string", Format: "uuid"}}}, op.Parameters...)
+		return op
+	}
+	const noDomain = "the tenant has no such live domain"
+	tenant[base+tenancy.DomainsPath] = map[string]openAPIOperation{
+		"get": operation("List the domains of the tenant", "listTenantDomains", false, "200", page(domain), nil),
+		"post": change(operation("Add a domain, whose record proves it", "addTenantDomain", true, "201", domain,
+			map[string]string{"409": "Conflict: problem code domain.exists, the tenant has the domain, or domain.limit, it has as many as it may"}), &added),
+	}
+	tenant[base+tenancy.CheckDomainPath] = map[string]openAPIOperation{"post": of(change(operation("Look the record of a domain up now", "checkTenantDomain", false, "200", checked,
+		map[string]string{"404": noDomain, "409": "Conflict: problem code domain.limit, the domain is proved for as many tenants as it may be"}), nil))}
+	tenant[base+tenancy.SetDomainPath] = map[string]openAPIOperation{"post": of(change(operation("Set the role and the title of a domain, for who joins from then on", "setTenantDomain", true, "200", domain,
+		map[string]string{"404": noDomain}), &setTo))}
+	tenant[base+tenancy.EndDomainPath] = map[string]openAPIOperation{"post": of(change(operation("End a domain. The members who came by it stay", "endTenantDomain", false, "200", domain,
+		map[string]string{"404": noDomain}), nil))}
+
+	joinable := operation("List the tenants that the caller may join by the company domain of their sign-in", "listJoinableTenants", false, "200",
+		object([]string{"items"}, map[string]openAPISchema{"items": list(object([]string{"tenant_id", "domain", "role"}, map[string]openAPISchema{"tenant_id": {Type: "string"}, "title": title,
+			"domain": text("The domain that the sign-in of the caller proves"), "role": role}), "Empty when the sign-in proves no domain. It makes no membership")}), nil)
+	delete(joinable.Responses, "404")
+	join := operation("Join a tenant that proved the company domain of the caller", "joinTenant", false, "200", one, map[string]string{
+		"409": "Conflict: problem code member.limit, the tenant or the caller has as many members or tenants as it may"})
+	join.Responses["404"] = openAPIResponse{Description: "Not found: problem code join.not_open, the one answer for each tenant that does not admit the caller"}
+	join.Parameters = accept.Parameters
+	join.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"tenant_id"}, map[string]openAPISchema{"tenant_id": {Type: "string"}}))}
+	own[base+tenancy.JoinableTenantsPath] = map[string]openAPIOperation{"get": joinable}
+	own[base+tenancy.JoinPath] = map[string]openAPIOperation{"post": join}
+	return tenant, own
 }
 
 // preferParam gives the header Prefer of a change of the grants.

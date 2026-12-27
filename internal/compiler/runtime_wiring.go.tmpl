@@ -242,6 +242,10 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 				},
 				SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
 				Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+{{- if .Members.DomainRoles}}
+				// The people of a company join a tenant that proved the domain of the company, with one of these roles.
+				DomainRoles: []string{ {{- range $i, $r := .Members.DomainRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end}}},
+{{- end}}
 			},
 		},
 {{- else}}

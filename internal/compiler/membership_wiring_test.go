@@ -223,6 +223,7 @@ var (
       manager: {given_by: manage_admins}
       editor: {label: Can write}
     open_invitations: 3
+    join: {domain: {roles: [editor]}}
 authorization:
 `, 1)
 	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
@@ -238,6 +239,7 @@ authorization:
 var rolesChecks = []string{
 	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
 	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
+	"A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
 }
 
 // The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.
@@ -250,13 +252,14 @@ func TestMemberRolesWiring(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
 		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
 		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}
 		}
 		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant"} {
+		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant",
+			"query:list-domains", "command:add-domain", "command:check-domain", "command:set-domain", "command:end-domain", "query:joinable-tenants", "command:join-tenant"} {
 			if !strings.Contains(architecture, `"id": "`+want+`"`) {
 				t.Errorf("the architecture holds no %s", want)
 			}
