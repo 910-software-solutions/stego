@@ -27,10 +27,10 @@ func newFilesProject(t *testing.T) *wiringProject {
 // filesReleases are the releases of the example service after its first one, in their order: the file field content of
 // the documents goes, and a new field gets the name content. Each one has the steps of the ones
 // before it and one step more.
-var filesReleases = []struct{ env, change, phase string }{
-	{"STEGO_FILES_DROP_BINARY=", "document-content-drop", "expand"},
-	{"STEGO_FILES_DROPPED_BINARY=", "document-content-drop", "contract"},
-	{"STEGO_FILES_AGAIN_BINARY=", "document-content-add", "expand"},
+var filesReleases = []struct{ change, phase string }{
+	{"document-content-drop", "expand"},
+	{"document-content-drop", "contract"},
+	{"document-content-add", "expand"},
 }
 
 // filesRelease gives the project of the release number i of filesReleases. The command that writes the file field of the
@@ -111,15 +111,14 @@ func TestFilesService(t *testing.T) {
 	}
 	p.write("out/filescheck/files_test.go", string(check))
 	// The next releases are built beside the first one, one after the other, because they share most packages.
-	var next []string
-	projects := map[string]*wiringProject{}
-	for i, r := range filesReleases {
-		projects[r.env] = filesRelease(t, i)
-		next = append(next, r.env+filepath.Join(projects[r.env].dir, "bin", "service"))
+	projects := make([]*wiringProject, len(filesReleases))
+	for i := range filesReleases {
+		projects[i] = filesRelease(t, i)
 	}
+	next := func(i int) string { return filepath.Join(projects[i].dir, "bin", "service") }
 	built := buildBeside(t, func() error {
-		for _, r := range filesReleases {
-			if err := projects[r.env].release(filepath.Join(projects[r.env].dir, "bin", "service")); err != nil {
+		for i, r := range filesReleases {
+			if err := projects[i].release(next(i)); err != nil {
 				return fmt.Errorf("the release %s of %s: %w", r.phase, r.change, err)
 			}
 		}
@@ -138,8 +137,9 @@ func TestFilesService(t *testing.T) {
 	endpoint, key := startWiringSpiceDB(t)
 	run := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout=480s", "-v", "./out/filescheck")
 	run.Dir = p.dir
-	run.Env = append(localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t), "STEGO_TEST_SPICEDB="+endpoint,
-		"STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary), next...)
+	run.Env = localtest.GoEnv(wiringPath(), "GOFLAGS=-mod=mod", "STEGO_TEST_POSTGRES_DSN="+localtest.PostgresDSN(t),
+		"STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_FILES_BINARY="+binary,
+		"STEGO_FILES_DROP_BINARY="+next(0), "STEGO_FILES_DROPPED_BINARY="+next(1), "STEGO_FILES_AGAIN_BINARY="+next(2))
 	output, err := run.CombinedOutput()
 	if err != nil {
 		t.Errorf("the check of the generated service: %v\n%s", err, output)

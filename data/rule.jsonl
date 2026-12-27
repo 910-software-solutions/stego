@@ -46,6 +46,8 @@
 {"id":"ST-DECL-INV110-RL","title":"declaration.validateFillModules","invariant_id":"ST-DECL-INV110","file":"internal/declaration/fill_modules.go"}
 {"id":"ST-DECL-INV111-RL","title":"declaration.validateKeyLength","invariant_id":"ST-DECL-INV111","file":"internal/declaration/key_length.go"}
 {"id":"ST-DECL-INV112-RL","title":"declaration.validateKeyBytes","invariant_id":"ST-DECL-INV112","file":"internal/declaration/key_bytes.go"}
+{"id":"ST-DECL-INV116-RL","title":"declaration.validateFileFields","invariant_id":"ST-DECL-INV116","file":"internal/declaration/file.go"}
+{"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
 {"id":"ST-DECL-INV13-RL","title":"declaration.validateFieldDefaults","invariant_id":"ST-DECL-INV13","file":"internal/declaration/validate.go"}
 {"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
@@ -131,7 +133,6 @@
 {"id":"ST-DECL-INV97-RL","title":"declaration.validateSubscriptionEvents","invariant_id":"ST-DECL-INV97","file":"internal/declaration/subscription.go"}
 {"id":"ST-DECL-INV98-RL","title":"declaration.validateSubscriptionConsumer","invariant_id":"ST-DECL-INV98","file":"internal/declaration/subscription.go"}
 {"id":"ST-DECL-INV99-RL","title":"declaration.validateCollectionReferences","invariant_id":"ST-DECL-INV99","file":"internal/declaration/validate.go"}
-{"id":"ST-DECL-INV127-RL","title":"declaration.validateAtMost","invariant_id":"ST-DECL-INV127","file":"internal/declaration/references.go"}
 {"id":"ST-DIS-INV06-RL","title":"lifecycle.oneSuccessor","invariant_id":"ST-DIS-INV06","file":"internal/lifecycle/rules.go"}
 {"id":"ST-DIS-INV07-RL","title":"install","invariant_id":"ST-DIS-INV07","file":"scripts/install-compiler.py"}
 {"id":"ST-DIS-INV08-RL","title":"install","invariant_id":"ST-DIS-INV08","file":"scripts/install-compiler.py"}
