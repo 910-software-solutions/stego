@@ -864,6 +864,56 @@ func TestOwner(t *testing.T) {
 	})
 }
 
+func TestDroppedObjects(t *testing.T) {
+	t.Run("ST-SUP-RP31-LC05-T06 The objects of a dropped field go, only by the owner of the store, and their names stay until then", func(t *testing.T) {
+		ctx := context.Background()
+		b := newMemory("bucket")
+		e := newOutsideEnv(t, "bucket", b)
+		data := bytesOf(2 * PieceBytes)
+		orphan, kept := e.upload(t, "a", "r", data).ID(), e.upload(t, "a", "r2", data).ID()
+		if why := e.run(t, e.mover); why != "" {
+			t.Fatal(why)
+		}
+		// drop is what the migration does at the contract of a dropped field with a file whose row is gone.
+		drop := func(id string) {
+			t.Helper()
+			e.must(t, `WITH gone AS (DELETE FROM stego_files.files WHERE id = $1 RETURNING id, object, next_object),
+pieces AS (DELETE FROM stego_files.chunks AS c USING gone WHERE c.file_id = gone.id)
+UPDATE stego_files.objects AS o SET dropped = true FROM gone WHERE o.name IN (gone.object, gone.next_object)`, id)
+		}
+		b.down = errors.New("the store is down")
+		drop(orphan)
+		if why := e.run(t, e.mover); !strings.Contains(why, "the store is down") {
+			t.Errorf("with the store down the job says %q", why)
+		}
+		if _, err := e.admin.ExecContext(ctx, PlainMigration(false, false)); err == nil {
+			t.Error("a release with no store outside was accepted while an object of a dropped field is there")
+		}
+		b.down = nil
+		e.must(t, `UPDATE stego_files.stores SET cluster = 'another/1/2'`)
+		if e.run(t, e.mover); len(b.names(ObjectPrefix)) != 2 {
+			t.Error("a copy of the database removed the object of a dropped field")
+		}
+		e.must(t, `UPDATE stego_files.stores SET cluster = stego_files.cluster()`)
+		e.must(t, `UPDATE stego_files.stores SET beat_at = now() - interval '11 minutes'`)
+		if why := e.run(t, e.mover); why != "" || len(b.names(ObjectPrefix)) != 1 || e.count(t, `SELECT count(*) FROM stego_files.objects`) != 1 {
+			t.Errorf("the job says %q, and the objects are %v", why, b.names(ObjectPrefix))
+		}
+		// The job of the release before copies a file while its field is dropped: its copy goes too.
+		moving := e.upload(t, "a", "r3", data).ID()
+		b.put = func(string) error { b.put = nil; drop(moving); return nil }
+		if why := e.run(t, e.mover); why != "" {
+			t.Errorf("a file that was dropped while it moved: %q", why)
+		}
+		if why := e.run(t, e.mover); why != "" || len(b.names(ObjectPrefix)) != 1 || e.count(t, `SELECT count(*) FROM stego_files.objects`) != 1 {
+			t.Errorf("after a drop during a move the job says %q, and the objects are %v", why, b.names(ObjectPrefix))
+		}
+		if got, err := e.anywhere(t, "a", kept, nil); err != nil || !bytes.Equal(got, data) {
+			t.Errorf("the other file reads %d bytes, %v", len(got), err)
+		}
+	})
+}
+
 func TestOutsideTables(t *testing.T) {
 	ctx := context.Background()
 	extended := func(t *testing.T, e *outsideEnv, worker string, outside, scan bool) manifest.Manifest {

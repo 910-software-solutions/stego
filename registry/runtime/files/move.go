@@ -147,6 +147,9 @@ func (m *Mover) Run(ctx context.Context, held *lease.Held) error {
 	}
 	for _, p := range m.cfg.Store.outside {
 		if id := p.known(); ready[id] && id != "" {
+			if err := m.clear(ctx, held, p); err != nil {
+				reasons = append(reasons, "the removal of the objects of a dropped field stopped: "+err.Error())
+			}
 			if err := m.sweep(ctx, held, p); err != nil {
 				reasons = append(reasons, "the search for objects with no record stopped: "+err.Error())
 			}
@@ -295,6 +298,10 @@ func (m *Mover) move(ctx context.Context, held *lease.Held, t tenant.Tenant, id 
 	moved := false
 	if err == nil {
 		moved, err = m.settle(ctx, t, f)
+	}
+	if errors.Is(err, ErrGone) {
+		// The row, or its field, went while the file was read: there is nothing to move.
+		err = nil
 	}
 	if err != nil || !moved {
 		return errors.Join(err, m.drop(ctx, t, f))
@@ -463,6 +470,31 @@ func (m *Mover) countWaiting(ctx context.Context, held *lease.Held, tenants []te
 	return writeStore(ctx, held, InDatabase, "waiting", nil, nil, total)
 }
 
+// clear removes the objects whose records went with their field: the migration that drops a file field marks them, and
+// their names stay until the bytes are gone, so a release that has no store outside any more is refused until then.
+func (m *Mover) clear(ctx context.Context, held *lease.Held, p *place) error {
+	for {
+		names, err := objects(ctx, m.cfg.DB, `SELECT * FROM stego_files.objects_dropped($1)`, p.known())
+		if err != nil || len(names) == 0 {
+			return err
+		}
+		for _, name := range names {
+			if err := m.keepers[p].Hold(ctx, held); err != nil {
+				return err
+			}
+			if err := p.Remove(ctx, name); err != nil {
+				return err
+			}
+			if err := held.WithToken(ctx, func(ctx context.Context, tx *sql.Tx, _ int64) error {
+				_, err := tx.ExecContext(ctx, `SELECT stego_files.object_gone($1)`, name)
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // sweep removes, once a day, the objects older than orphanAfter that no record names (ST-SUP-RP31-LC05). The name of an
 // object is in the database before the object is in the store, so an old object with no name there has no file.
 func (m *Mover) sweep(ctx context.Context, held *lease.Held, p *place) error {
@@ -507,7 +539,12 @@ func unknown(ctx context.Context, db *sql.DB, store string, names []string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT * FROM stego_files.objects_unknown($1, $2::jsonb)`, store, string(list))
+	return objects(ctx, db, `SELECT * FROM stego_files.objects_unknown($1, $2::jsonb)`, store, string(list))
+}
+
+// objects gives the names that a function of the objects gives.
+func objects(ctx context.Context, db *sql.DB, query string, args ...any) ([]string, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

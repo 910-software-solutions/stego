@@ -183,7 +183,8 @@ func (r *Reader) fetch(ctx context.Context, number int) ([]byte, error) {
 // tables of a service with a store outside the database.
 const outsideMigration = `CREATE TABLE IF NOT EXISTS stego_files.objects (
 	name text PRIMARY KEY,
-	store text NOT NULL
+	store text NOT NULL,
+	dropped boolean NOT NULL DEFAULT false
 );
 CREATE TABLE IF NOT EXISTS stego_files.stores (
 	store text PRIMARY KEY,
@@ -205,6 +206,9 @@ END IF;
 IF pg_catalog.to_regclass('stego_files.files_outside') IS NULL THEN
 	CREATE INDEX IF NOT EXISTS files_outside ON stego_files.files (tenant_id, bytes, id) WHERE store <> 'database';
 END IF;
+IF pg_catalog.to_regclass('stego_files.objects_dropped') IS NULL THEN
+	CREATE INDEX IF NOT EXISTS objects_dropped ON stego_files.objects (store, name) WHERE dropped;
+END IF;
 END $catalog$;
 CREATE OR REPLACE FUNCTION stego_files.cluster() RETURNS text
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
@@ -219,6 +223,9 @@ AS $stego$DELETE FROM stego_files.objects o WHERE o.name = p_name$stego$;
 CREATE OR REPLACE FUNCTION stego_files.objects_unknown(p_store text, p_names jsonb) RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $stego$SELECT n.name FROM pg_catalog.jsonb_array_elements_text(p_names) AS n(name) WHERE NOT EXISTS (SELECT 1 FROM stego_files.objects o WHERE o.name = n.name AND o.store = p_store)$stego$;
+CREATE OR REPLACE FUNCTION stego_files.objects_dropped(p_store text) RETURNS SETOF text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $stego$SELECT o.name FROM stego_files.objects o WHERE o.store = p_store AND o.dropped ORDER BY o.name LIMIT 1000$stego$;
 CREATE OR REPLACE FUNCTION stego_files.objects_store(p_names jsonb) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $stego$SELECT o.store FROM pg_catalog.jsonb_array_elements_text(p_names) AS n(name) JOIN stego_files.objects o ON o.name = n.name LIMIT 1$stego$;
@@ -254,7 +261,7 @@ AS $stego$BEGIN
 		RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'stego_files: no such step';
 	END IF;
 END$stego$;
-REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_store(jsonb),
+REVOKE ALL ON FUNCTION stego_files.cluster(), stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_dropped(text), stego_files.objects_store(jsonb),
 	stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint) FROM PUBLIC;
 `
 
@@ -270,6 +277,7 @@ var outsideFunctions = []struct {
 	{name: "object_add", args: "text, text", returns: "void", runtime: true},
 	{name: "object_gone", args: "text", returns: "void", runtime: true, worker: true},
 	{name: "objects_unknown", args: "text, jsonb", returns: "SETOF text", volatility: "s", runtime: true},
+	{name: "objects_dropped", args: "text", returns: "SETOF text", volatility: "s", runtime: true},
 	{name: "objects_store", args: "jsonb", returns: "text", volatility: "s", runtime: true},
 	{name: "store_read", args: "text", volatility: "s", runtime: true, worker: true,
 		returns: "TABLE(installation text, beat text, next_beat text, same_cluster boolean, same_start boolean, armed_for double precision, beat_age double precision, swept_age double precision, waiting bigint)"},
@@ -277,7 +285,8 @@ var outsideFunctions = []struct {
 }
 
 // OutsideMigration gives the DDL text that a service with a store outside the database needs after Migration. It makes
-// two tables that hold no tenant data and no value of a file: the random names of the objects, and one row for each
+// two tables that hold no tenant data and no value of a file: the random names of the objects, each until its bytes are
+// gone (dropped marks one whose record a drop of its field removed), and one row for each
 // store with the mark of the owner. No role has a right on them, as on the checkpoints of the runtime: the roles call
 // functions of the owner that do one step each. workerRole is the role of the outbox worker, which removes objects, or
 // empty. A service with no such store applies nothing of it.
@@ -316,7 +325,7 @@ IF pg_catalog.to_regclass('stego_files.objects') IS NOT NULL THEN
 		RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'stego_files: the object storage still holds files',
 			HINT = 'Deploy the release before with STEGO_FILES_HOME=database, wait until each file is back, and then drop object_storage from the declaration.';
 	END IF;
-	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_store(jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
+	DROP FUNCTION IF EXISTS stego_files.object_add(text, text), stego_files.object_gone(text), stego_files.objects_unknown(text, jsonb), stego_files.objects_dropped(text), stego_files.objects_store(jsonb), stego_files.store_read(text), stego_files.store_write(text, text, uuid, uuid, bigint), stego_files.cluster();
 	DROP INDEX IF EXISTS stego_files.files_moving, stego_files.files_outside;
 	DROP TABLE IF EXISTS stego_files.objects, stego_files.stores;
 END IF;
@@ -361,9 +370,11 @@ func ExtendManifest(m manifest.Manifest, outside, scan bool, runtimeRole, worker
 	stores := slices.Concat([]manifest.Column{{Name: "store", Type: "text", NotNull: true}, {Name: "waiting", Type: "bigint", NotNull: true, Default: "0"}},
 		column("uuid", "installation", "beat", "next_beat"), column("text", "cluster"), column(at3, "started", "armed_at", "beat_at", "swept_at"))
 	for _, t := range []manifest.Table{
-		{Name: "objects", Columns: []manifest.Column{{Name: "name", Type: "text", NotNull: true}, {Name: "store", Type: "text", NotNull: true}},
+		{Name: "objects", Columns: []manifest.Column{{Name: "name", Type: "text", NotNull: true}, {Name: "store", Type: "text", NotNull: true},
+			{Name: "dropped", Type: "boolean", NotNull: true, Default: "false"}},
 			Constraints: []manifest.Constraint{{Name: "objects_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (name)"}},
-			Indexes:     []manifest.Index{{Name: "objects_pkey", Columns: []string{"name"}}}},
+			Indexes: []manifest.Index{{Name: "objects_pkey", Columns: []string{"name"}},
+				{Name: "objects_dropped", Columns: []string{"store", "name"}, Predicate: "dropped", Lookup: true}}},
 		{Name: "stores", Columns: stores,
 			Constraints: []manifest.Constraint{{Name: "stores_pkey", Kind: manifest.KindPrimaryKey, Definition: "PRIMARY KEY (store)"}},
 			Indexes:     []manifest.Index{{Name: "stores_pkey", Columns: []string{"store"}}}},
