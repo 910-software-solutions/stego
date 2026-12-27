@@ -29,11 +29,7 @@ import yaml
 
 
 # This order starts the long checks first. The settings alone select the checks.
-FIRST = """go-test-runtime-command go-test-runtime go-test-runtime-authz go-test-stego-commands go-test-service-generators
-go-test-assure go-test-generators go-test-stego-qualification go-test-compiler
-go-test-stego-scaffold python-tests
-go-test-stego-build go-test-stego-artifacts examples go-test-core
-go-test-assure-local postgres-provisioning vet build""".split()
+FIRST = "go-test-stego-qualification go-test-assure go-test-core python-tests examples go-test-assure-local vet build".split()
 
 
 def plan(checks):
