@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
@@ -17,22 +18,27 @@ import (
 
 func TestFileSettings(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC65-T11 The settings of the files are optional, and a wrong one is refused with its name and without its value", func(t *testing.T) {
-		names := []string{FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting}
+		names := []string{FileTenantBytesSetting, FileTransfersSetting, FileTransfersEachSetting, FileRowGoneSetting}
 		for _, name := range names {
 			t.Setenv(name, "")
 		}
 		s, err := ReadFileSettings(false)
-		if err != nil || s.TenantBytes != 0 || s.Transfers == nil {
-			t.Fatalf("with no setting ReadFileSettings gives %+v and %v, want no bytes and the places of the pod", s, err)
+		if err != nil || s.TenantBytes != 0 || s.Transfers == nil || s.RowGone != 24*time.Hour {
+			t.Fatalf("with no setting ReadFileSettings gives %+v and %v, want no bytes, the places of the pod and a wait of 24 hours", s, err)
 		}
 		t.Setenv(FileTenantBytesSetting, "5368709120")
 		if s, err = ReadFileSettings(false); err != nil || s.TenantBytes != 5<<30 {
 			t.Fatalf("ReadFileSettings gives %+v and %v, want 5 GiB", s, err)
 		}
 		t.Setenv(FileTenantBytesSetting, "")
+		t.Setenv(FileRowGoneSetting, "0s")
+		if s, err = ReadFileSettings(false); err != nil || s.RowGone != 0 {
+			t.Fatalf("ReadFileSettings gives %+v and %v, want no wait", s, err)
+		}
 		for _, c := range []struct{ name, value string }{
 			{FileTenantBytesSetting, "0"}, {FileTenantBytesSetting, "-51"}, {FileTenantBytesSetting, "51GiB"}, {FileTenantBytesSetting, "99999999999999999999"},
 			{FileTransfersSetting, "0"}, {FileTransfersSetting, "257"}, {FileTransfersEachSetting, "4294967297"}, {FileTransfersEachSetting, "many"},
+			{FileRowGoneSetting, "-1s"}, {FileRowGoneSetting, "721h"}, {FileRowGoneSetting, "25"},
 		} {
 			t.Setenv(c.name, c.value)
 			_, err := ReadFileSettings(false)

@@ -202,6 +202,13 @@ environment:
     secret: false
     read_with: files
     example: "4"
+  - name: STEGO_FILES_ROW_GONE_WAIT
+    type: string
+    required: false
+    description: "How long a file stays whose row is gone while no delete named it, such as after a wrong statement by hand: 0s to 720h, or 24h with no value. A delete of a row never waits."
+    secret: false
+    read_with: files
+    example: "24h"
   # The object storage of the files, for a service that declares files.object_storage (ST-SUP-RP31-LC04).
   - name: STEGO_FILES_STORE_URL
     type: url

@@ -175,7 +175,7 @@ func start(t *testing.T, extra ...string) *service {
 		"STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole), "STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole),
 		"STEGO_AUTHN_ISSUER="+issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_FILE="+file("keys.json", string(authntest.Document(s.key.JWK()))),
 		"STEGO_QUERY_CURSOR_KEY_FILE="+file("cursor.key", string(cursor)), "STEGO_SECRET_KEY_RING_FILE="+s.ring,
-		"STEGO_FILES_TENANT_BYTES="+fmt.Sprint(space))
+		"STEGO_FILES_TENANT_BYTES="+fmt.Sprint(space), "STEGO_FILES_ROW_GONE_WAIT=0s")
 	serving = append(serving, extra...)
 	runBinary := func(binary string, env []string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -675,6 +675,7 @@ func TestFiles(t *testing.T) {
 			{"STEGO_FILES_TENANT_BYTES=0", "service.start.setting.command.STEGO_FILES_TENANT_BYTES"},
 			{"STEGO_FILES_TRANSFERS=300", "service.start.setting.command.STEGO_FILES_TRANSFERS"},
 			{"STEGO_FILES_TRANSFERS_PER_PRINCIPAL=many", "service.start.setting.command.STEGO_FILES_TRANSFERS_PER_PRINCIPAL"},
+			{"STEGO_FILES_ROW_GONE_WAIT=721h", "service.start.setting.command.STEGO_FILES_ROW_GONE_WAIT"},
 			{"STEGO_SECRET_KEY_RING_FILE=", "service.start.setting.command.STEGO_SECRET_KEY_RING_FILE"},
 		} {
 			if output := s.refused(t, c.setting); !strings.Contains(output, c.stage) {

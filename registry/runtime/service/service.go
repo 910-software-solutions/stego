@@ -200,8 +200,10 @@ type Service struct {
 	ring *sealed.Ring
 	// files is the file store of a service with a file field, fileStores the settings of its object storage, and
 	// scanners its scan providers, or nil.
-	files         *files.Store
-	fileStores    *FileStoreSettings
+	files      *files.Store
+	fileStores *FileStoreSettings
+	// fileRowGone is how long a file stays whose row is gone.
+	fileRowGone   time.Duration
 	scanners      []files.Scanner
 	provider      *authz.SpiceDB
 	pool, auditDB *sql.DB
@@ -421,7 +423,7 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		if config.FileSpace = s.Files.TenantBytes; config.FileSpace == 0 {
 			config.FileSpace = p.Files.TenantBytes
 		}
-		config.Transfers = s.Files.Transfers
+		config.Transfers, svc.fileRowGone = s.Files.Transfers, s.Files.RowGone
 		if p.Files.ObjectStorage {
 			if fileStore, err = svc.openFileStore(ctx, fileStore, s.Files.Outside); err != nil {
 				return nil, err

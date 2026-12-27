@@ -377,7 +377,7 @@ func TestStore(t *testing.T) {
 		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
 			t.Fatal(err)
 		}
-		n, err := Clean(ctx, e.db, "public", nil)
+		n, err := Clean(ctx, e.db, "public", Cleaning{})
 		if err != nil || n != CleanBatch+3 {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, CleanBatch+3)
 		}
@@ -450,7 +450,7 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		const gone = 45 + 63 + 1 + 1
-		if n, err := Clean(ctx, e.db, "public", nil, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
+		if n, err := Clean(ctx, e.db, "public", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, gone)
 		}
 		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id::text = ANY($1)`, kept); int(n) != len(kept) || e.count(t, `SELECT count(*) FROM stego_files.files`) != n {
@@ -462,8 +462,68 @@ func TestStore(t *testing.T) {
 		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 10*int64(len(kept)-1) || b != 10 {
 			t.Errorf("the space after the cleaning is %d and %d", a, b)
 		}
-		if n, err := Clean(ctx, e.db, "public", nil, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
+		if n, err := Clean(ctx, e.db, "public", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
 			t.Errorf("a second Clean = %d, %v", n, err)
+		}
+	})
+
+	t.Run("ST-SUP-RP31-LC02-T17 A file whose row is gone stays for the set time from the first run that saw it so, and for good when the row is back, such as after a policy that was dropped by mistake", func(t *testing.T) {
+		e := newEnv(t)
+		e.photos(t)
+		const first, second = "0190b6f0-0000-7000-8000-000000000001", "0190b6f0-0000-7000-8000-000000000002"
+		for _, row := range []string{first, second} {
+			f, err := e.store.Prepare("a", "image/png", bytesOf(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := owner("")
+			o.Row = row
+			if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+				if _, err := e.store.Put(ctx, tx, "a", []New{{Owner: o, File: f}}); err != nil {
+					return err
+				}
+				return Reserve(ctx, tx, "a", 10, DefaultTenantBytes)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		do := func(statement string) {
+			t.Helper()
+			if _, err := e.admin.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run := func(when string, removed int64, waiting int64) {
+			t.Helper()
+			n, err := Clean(ctx, e.db, "public", Cleaning{RowGone: 24 * time.Hour}, Entity{ID: "Photo", Table: "photos"})
+			if left := e.count(t, `SELECT count(*) FROM stego_files.files WHERE row_gone_at IS NOT NULL`); err != nil || n != removed || left != waiting {
+				t.Errorf("%s: %d files went and %d wait, %v; want %d and %d", when, n, left, err, removed, waiting)
+			}
+		}
+		do(`INSERT INTO public.photos VALUES ('a', '` + first + `'), ('a', '` + second + `')`)
+		run("with both rows", 0, 0)
+		do(`DROP POLICY wall ON public.photos`)
+		run("with no policy", 0, 2)
+		do(`UPDATE stego_files.files SET row_gone_at = row_gone_at - interval '23 hours'`)
+		run("after 23 hours", 0, 2)
+		do(`CREATE POLICY wall ON public.photos USING (tenant_id = current_setting('app.tenant', true))`)
+		run("with the policy again", 0, 0)
+		do(`DELETE FROM public.photos WHERE id = '` + first + `'`)
+		run("with one row deleted by hand", 0, 1)
+		do(`UPDATE stego_files.files SET row_gone_at = row_gone_at - interval '24 hours'`)
+		run("after 24 hours", 1, 0)
+		if id := e.scalar(t, `SELECT row_id FROM stego_files.files`); id != second {
+			t.Errorf("the file of %s is left", id)
+		}
+		// A delete that names the row does not wait.
+		if err := e.in(t, "a", func(ctx context.Context, tx Tx) error {
+			gone, err := DeleteOf(ctx, tx, "a", "Photo", []string{second})
+			if gone.Bytes != 10 {
+				t.Errorf("the delete freed %d bytes", gone.Bytes)
+			}
+			return err
+		}); err != nil || e.count(t, `SELECT count(*) FROM stego_files.files`) != 0 {
+			t.Errorf("a delete of the row left its file: %v", err)
 		}
 	})
 
