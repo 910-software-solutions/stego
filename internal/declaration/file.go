@@ -145,6 +145,11 @@ func validateFileFields(service *types.ServiceDeclaration) []ValidationError {
 			}
 		}
 	}
+	for k, change := range service.SchemaChanges {
+		if change.Kind == "retype" && change.From == string(types.FieldTypeFile) {
+			add(fmt.Sprintf("schema_changes[%d].from", k), change.From, nil, "the schema change %s makes a file field a field of another type; the record of each file names its field, so drop the field and add another one", change.ID)
+		}
+	}
 	if service.Files != nil {
 		if !types.HasFiles(service.Entities) {
 			add("files", "", nil, "the service states files and has no file field")

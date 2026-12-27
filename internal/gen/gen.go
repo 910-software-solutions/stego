@@ -859,6 +859,8 @@ func readDefinition(definition string, place bool) (DroppedField, string) {
 	if !types.ValidFieldTypes[field.Type] {
 		return out, fmt.Sprintf("the type %q is not a field type", head)
 	}
+	// Each row can be without its file, so the column of a file field takes NULL and the drop needs no fill value.
+	field.Optional = field.IsFile()
 	seen := map[string]bool{}
 	for i, part := range parts[1:] {
 		key, value, _ := strings.Cut(strings.TrimSpace(part), " ")
