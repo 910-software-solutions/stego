@@ -1006,7 +1006,9 @@ relate when:
 - the relation is not `tenant`, the relation of a relationship whose subject
   is a field, or the relation of a reference. A relationship whose subject is
   the caller of the create cannot be given to the rows that are there, because
-  no row holds the caller;
+  no row holds the caller. Declare such a relationship in the first release of
+  the entity (see [Who writes the relations of a new
+  row](fills.md#who-writes-the-relations-of-a-new-row));
 - the declaration does not run the controller mode.
 
 Generation refuses the relation `tenant` when `authz/schema.zed` does not give

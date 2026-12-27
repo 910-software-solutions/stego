@@ -1060,7 +1060,7 @@ func (s *AuthzSchema) wildcardReachWork() (map[string]bool, int) {
 			for _, subject := range subjects {
 				switch {
 				case subject.wildcard:
-					g.wildcard(node)
+					g.start(node)
 				case subject.relation != "" && subject.relation != "...":
 					g.input(node, g.name(subject.namespace+"#"+subject.relation))
 				}
@@ -1103,14 +1103,21 @@ func (s *AuthzSchema) rewriteGate(g *reachGraph, typeName string, rewrite *core.
 		case c.GetUsersetRewrite() != nil:
 			g.input(gate, s.rewriteGate(g, typeName, c.GetUsersetRewrite()))
 		default:
-			g.input(gate, g.gate(false)) // a part that never reaches a wildcard, such as nil
+			// A part that never reaches a wildcard, such as nil. In the graph of tuples, only nil is never true.
+			part := g.gate(false)
+			if _, never := c.GetChildType().(*core.SetOperation_Child_XNil); g.tuples && !never {
+				g.start(part)
+			}
+			g.input(gate, part)
 		}
 	}
 	return gate
 }
 
 // arrowGate gives the OR gate of the arrow tupleset->computed of the type, one for each arrow: it is set when a
-// subject type of the tupleset is a wildcard, or when the computed relation of a subject type reaches one.
+// subject type of the tupleset is a wildcard, or when the computed relation of a subject type reaches one. In the
+// graph of tuples, the arrow also needs a tuple of the tupleset, so its gate is an AND gate of the tupleset and that
+// OR gate.
 func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed string) int {
 	key := typeName + "#" + tupleset + "->" + computed
 	if gate, ok := g.arrows[key]; ok {
@@ -1120,21 +1127,29 @@ func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed stri
 	g.arrows[key] = gate
 	for _, subject := range s.definitions[typeName].subjects[tupleset] {
 		if subject.wildcard {
-			g.wildcard(gate)
+			g.start(gate)
 		} else {
 			g.input(gate, g.name(subject.namespace+"#"+computed))
 		}
 	}
+	if g.tuples {
+		both := g.gate(true)
+		g.input(both, gate)
+		g.input(both, g.name(typeName+"#"+tupleset))
+		g.arrows[key] = both
+		return both
+	}
 	return gate
 }
 
-// reachGraph is the AND/OR graph of wildcardReach.
+// reachGraph is the AND/OR graph of wildcardReach and of grantable.
 type reachGraph struct {
+	tuples  bool           // whether an arrow also needs a tuple of its tupleset (grantable)
 	and     []bool         // whether each gate is an AND gate
 	unset   []int          // the inputs of each gate that are not set yet
 	outputs [][]int        // the gates that read each gate
 	set     []bool         // whether each gate is set
-	wild    []int          // the gates that a wildcard sets at the start
+	starts  []int          // the gates that are set at the start, such as by a wildcard
 	named   map[string]int // the gate of each relation and permission, by type#name
 	arrows  map[string]int // the gate of each arrow, by type#tupleset->computed
 	edges   map[[2]int]bool
@@ -1168,9 +1183,9 @@ func (g *reachGraph) input(gate, from int) {
 	g.outputs[from] = append(g.outputs[from], gate)
 }
 
-func (g *reachGraph) wildcard(gate int) { g.wild = append(g.wild, gate) }
+func (g *reachGraph) start(gate int) { g.starts = append(g.starts, gate) }
 
-// run sets the gates that a wildcard sets, and then each gate whose rule holds, following each edge once. An OR
+// run sets the gates of start, and then each gate whose rule holds, following each edge once. An OR
 // gate is set by one set input, and an AND gate when it has inputs and all of them are set. It gives the relations
 // and permissions that are set.
 func (g *reachGraph) run() map[string]bool {
@@ -1181,7 +1196,7 @@ func (g *reachGraph) run() map[string]bool {
 			work = append(work, gate)
 		}
 	}
-	for _, gate := range g.wild {
+	for _, gate := range g.starts {
 		if !g.and[gate] {
 			mark(gate)
 		}
