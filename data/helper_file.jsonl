@@ -107,6 +107,7 @@
 {"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/usage.mts"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}
 {"record_id":"ST-SUP-RC24-G02","file":"cmd/stego/testdata/generated_service/check/tree_clients.mjs"}
+{"record_id":"ST-SUP-RC24-G02","file":"cmd/stego/testdata/generated_service/check/tree_files.mjs"}
 {"record_id":"ST-SUP-RC24-G02","file":"internal/generator/typescriptsdk/testdata/runtime.test.mjs"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session-usage.mts"}
 {"record_id":"ST-SUP-RC24-G03","file":"internal/generator/typescriptsdk/testdata/session.test.mjs"}
