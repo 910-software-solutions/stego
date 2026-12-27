@@ -116,6 +116,9 @@ type Field struct {
 	// (a)). create lets only a create set it; never lets no collection write set it, and a create stores its
 	// default. Omitted means always. A command or a worker may change the field in each case.
 	Writable string `yaml:"writable,omitempty" json:"Writable,omitempty"`
+	// ValueFrom is caller_id on a string field that a create fills with the subject ID of the caller: no client value
+	// sets it, and no later write changes it (ST-DECL-EN03, ST-DECL-INV119). Empty means no such source.
+	ValueFrom string `yaml:"value_from,omitempty" json:"ValueFrom,omitempty"`
 	// Attempts limits the wrong checks of a compare-only secret field: the runtime counts each check of the field
 	// before it verifies the value, and fails each check at the limit (ST-DECL-EN03, ST-DECL-INV104, decision
 	// ST-SUP-Q185 (a), security review of PR #451, H1). Nil is no limit.
@@ -206,10 +209,22 @@ const (
 // WritableValues are the values of the writable setting of a field, in the order a fault lists them.
 var WritableValues = []string{WritableAlways, WritableCreate, WritableNever}
 
+// ValueFromCallerID is the value_from of a field that a create fills with the subject ID of the caller
+// (ST-DECL-INV119).
+const ValueFromCallerID = "caller_id"
+
+// ValueFromValues are the values of the value_from setting of a field.
+var ValueFromValues = []string{ValueFromCallerID}
+
+// FromCaller tells whether a create fills the field with the subject ID of the caller (ST-DECL-INV119).
+func (f Field) FromCaller() bool { return f.ValueFrom == ValueFromCallerID }
+
 // Kept tells whether a collection write keeps the stored value of the field: its writable setting is create or
-// never, so an update, an upsert of a stored row and a patch refuse another value (ST-SUP-RC20-OC44 to
-// ST-SUP-RC20-OC46).
-func (f Field) Kept() bool { return f.Writable == WritableCreate || f.Writable == WritableNever }
+// never, or its create takes the subject ID of the caller, so an update, an upsert of a stored row and a patch refuse
+// another value (ST-SUP-RC20-OC44 to ST-SUP-RC20-OC46, ST-DECL-INV119).
+func (f Field) Kept() bool {
+	return f.Writable == WritableCreate || f.Writable == WritableNever || f.FromCaller()
+}
 
 // Public tells whether the field is of the sensitivity public: written public, or with no sensitivity, which means the
 // same (ST-DECL-EN03, decision ST-DECL-Q46 (a)). A list searches and orders a public field, and its table has a search

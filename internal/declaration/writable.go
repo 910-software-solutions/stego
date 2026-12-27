@@ -18,7 +18,7 @@ func validateWritable(service *types.ServiceDeclaration) []ValidationError {
 	kept := map[string]map[string]string{}
 	for ei, e := range service.Entities {
 		for fi, f := range e.Fields {
-			if f.Writable == "" {
+			if f.Writable == "" || f.ValueFrom != "" { // validateValueFrom reports a writable beside value_from.
 				continue
 			}
 			path := fieldPath(ei, fi) + ".writable"
