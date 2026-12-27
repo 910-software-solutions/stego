@@ -148,6 +148,15 @@ type WorkerParts struct {
 	// each with the columns of its view, which the migration job grants the worker role SELECT on, and nothing more
 	// (ST-SUP-RC35-OC19, decision ST-SUP-Q186 (a), security review of PR #451, L4).
 	ConsumerReadTables map[string][]string
+	// Trees are the entities with a tree by their names, whose rows below a deleted row the outbox worker deletes: the
+	// worker mode registers command.TreeRemoval on them, with or without a declared worker (ST-SUP-RP10-LC67). Each is
+	// an entity of Commands, Collections or WorkerEntities. Nil: no entity is a tree.
+	Trees map[string]command.TreeEntity
+	// TreeTables are the tables in public of Trees, which the migration job grants the worker role SELECT and DELETE
+	// on. TreeAttempts tells that a row of one of them has counts of wrong checks (command.Counter), which go with the
+	// row, so the worker role gets SELECT and DELETE on the table of the counts too.
+	TreeTables   []string
+	TreeAttempts bool
 }
 
 // InboxEnv is what the Kafka inbox of each subscription gets from the worker mode.
@@ -446,6 +455,15 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 			return nil, err
 		}
 	}
+	if len(p.Trees) > 0 {
+		rt := svc.treeRuntime()
+		if rt == nil {
+			return nil, errors.New("service: the removal of the rows of a tree needs a command runtime")
+		}
+		if err := w.worker.Register(command.TreeRemoval(rt, p.Trees, svc.probes.Worker(command.TreeRemovalWorker))); err != nil {
+			return nil, err
+		}
+	}
 	var inboxes []*kafkainbox.Inbox
 	if p.Inboxes == nil && p.Inbox != nil {
 		one := p.Inbox
@@ -553,6 +571,18 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	slots, _ := w.worker.Slots()
 	w.workerDB.SetMaxIdleConns(workerIdleLimit(w.workerDB.Stats().MaxOpenConnections, cfg.Pool.MaxIdle, slots+len(inboxes)))
 	return set, nil
+}
+
+// treeRuntime gives the command runtime on which the outbox worker deletes the rows of the trees. The command runtimes
+// of the service have one configuration but for their entities, and a removal takes its entity from the parts, so each
+// serves it; the one of the workers comes first, whose runs the outbox worker does too.
+func (svc *Service) treeRuntime() *command.Runtime {
+	for _, rt := range []*command.Runtime{svc.workers, svc.collections, svc.commands} {
+		if rt != nil {
+			return rt
+		}
+	}
+	return nil
 }
 
 // WorkerTuplesInterval is the interval of the job worker-tuples of the controller mode: it runs at start and then

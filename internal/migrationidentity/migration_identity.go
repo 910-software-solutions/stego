@@ -261,8 +261,9 @@ var partsNotRead = []string{
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
-// identity row), and Consumers, ConsumerTables and ConsumerReadTables (the grants of the worker role).
-var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox"}
+// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables and TreeAttempts (the grants of the
+// worker role).
+var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox", "Trees"}
 
 // mainStops are the declarations of the generated main package that the migrate mode does not reach: run starts
 // the other modes, and main returns after Migrate in the mode migrate.

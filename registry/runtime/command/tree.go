@@ -329,10 +329,11 @@ const TreeRemovalDestination = "command.tree-removals"
 const (
 	treeRemovalKind    = "tree.remove"
 	treeRemovalVersion = 1
-	// treeRemovalWorker names the runs of RemoveBelow in spans, logs and observations, and the principal of the
-	// revocations that they record.
-	treeRemovalWorker = "tree-removal"
 )
+
+// TreeRemovalWorker names the runs of RemoveBelow in spans, logs and the built-in worker observations, and the
+// principal of the revocations that they record. No declared worker of a service with a tree has this name.
+const TreeRemovalWorker = "tree-removal"
 
 // treeRemoval is the payload of a message of TreeRemovalDestination. It holds no field value of a row.
 type treeRemoval struct {
@@ -392,6 +393,9 @@ func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, err
 		Deleted: s.changeEvents[e.spec.Name].Deleted, OnBehalfOf: s.onBehalfOf}, s.principal.Subject().String(), s.action)
 }
 
+// TreeRemovalRules are the rules of TreeRemovalDestination, which the resolver of its parked messages applies.
+var TreeRemovalRules = outbox.Rules{Name: TreeRemovalDestination, Idempotent: true, MustLand: true}
+
 // TreeEntity is an entity with a Tree, whose rows RemoveBelow deletes: an *Entity of any type.
 type TreeEntity interface {
 	Declared
@@ -409,7 +413,7 @@ func (e *Entity[T]) validTreeKey(id string) bool {
 // (ST-SUP-RC27-OC12). trees holds each entity with a Tree by its name, also one that is not Removable now: a release
 // before may have staged a removal of it. observe gets each run, or is nil.
 func TreeRemoval(rt *Runtime, trees map[string]TreeEntity, observe WorkerObserver) outbox.Destination {
-	return outbox.Destination{Name: TreeRemovalDestination, Idempotent: true, MustLand: true, ActiveTenants: true,
+	return outbox.Destination{Name: TreeRemovalRules.Name, Idempotent: TreeRemovalRules.Idempotent, MustLand: TreeRemovalRules.MustLand, ActiveTenants: true,
 		Handler: func(ctx context.Context, tx *sql.Tx, d outbox.Delivery) error {
 			return ObserveConsumer(ctx, observe, RemoveBelow(ctx, rt, trees, tx, d))
 		}}
@@ -433,11 +437,11 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	if rt == nil || tx == nil || d.Tenant.IsZero() {
 		return errors.New("command: RemoveBelow needs the runtime, the transaction and a claimed message")
 	}
-	ctx, finish := rt.workerSpan(ctx, ConsumerSpanName, treeRemovalWorker)
+	ctx, finish := rt.workerSpan(ctx, ConsumerSpanName, TreeRemovalWorker)
 	defer func() { finish(spanOutcome(err), false, err != nil && !outbox.IsConflict(err)) }()
 	defer func() {
 		if err != nil {
-			err = rt.consumerFailed(ctx, treeRemovalWorker, d, err)
+			err = rt.consumerFailed(ctx, TreeRemovalWorker, d, err)
 		}
 	}()
 	if err := rt.activeTenant(ctx, d.Tenant); err != nil {
@@ -445,26 +449,26 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	}
 	var removal treeRemoval
 	if err := json.Unmarshal(d.Payload, &removal); err != nil || removal.Version < 1 {
-		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the payload is no removal of a tree", errMessage, treeRemovalWorker))
+		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the payload is no removal of a tree", errMessage, TreeRemovalWorker))
 	}
 	entity := trees[removal.Entity]
 	if removal.Version != treeRemovalVersion || entity == nil {
 		// The release that staged the message is newer than this worker, as in a rolling release.
-		return outbox.NotUnderstood(fmt.Errorf("%w: %s: this release does not have the tree of the message", errMessage, treeRemovalWorker))
+		return outbox.NotUnderstood(fmt.Errorf("%w: %s: this release does not have the tree of the message", errMessage, TreeRemovalWorker))
 	}
 	if !entity.validTreeKey(removal.Root) {
-		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message names no row of a tree", errMessage, treeRemovalWorker))
+		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message names no row of a tree", errMessage, TreeRemovalWorker))
 	}
 	by, err := authz.StagingPrincipal(staging.NewStaging(), d.Principal)
 	if err != nil || d.Origin == "" {
-		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message does not name who deleted the root", errMessage, treeRemovalWorker))
+		return outbox.PermanentRefusal(fmt.Errorf("%w: %s: the message does not name who deleted the root", errMessage, TreeRemovalWorker))
 	}
-	system, err := authz.System(treeRemovalWorker)
+	system, err := authz.System(TreeRemovalWorker)
 	if err != nil {
 		return outbox.PermanentRefusal(internalf("the principal of the removal was not made"))
 	}
 	if err := rt.markStep(ctx, tx); err != nil {
-		return outbox.Conflict(fmt.Errorf("command: %s: set the writer marker: %w", treeRemovalWorker, err))
+		return outbox.Conflict(fmt.Errorf("command: %s: set the writer marker: %w", TreeRemovalWorker, err))
 	}
 	writes := map[Declared]bool{entity: true}
 	recheckSeals(ctx, rt, writes)
@@ -506,7 +510,7 @@ func RemoveBelow(ctx context.Context, rt *Runtime, trees map[string]TreeEntity, 
 	}
 	switch {
 	case s.notGranted:
-		return outbox.PermanentRefusal(&notGrantedError{worker: treeRemovalWorker})
+		return outbox.PermanentRefusal(&notGrantedError{worker: TreeRemovalWorker})
 	case err != nil:
 		return consumerError(err)
 	}

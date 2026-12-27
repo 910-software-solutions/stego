@@ -973,13 +973,23 @@ func consumerGrants(p *Parts) []tableGrant {
 				columns: p.Workers.ConsumerReadTables[table]})
 		}
 	}
-	grants = append(grants,
-		// The insert of an audit event returns no row, so it needs INSERT only (security review of PR #337, L4).
-		tableGrant{schema: audit.RecordSchema, table: audit.EventsTable, privileges: []string{"INSERT"}},
-		tableGrant{schema: audit.RecordSchema, table: audit.HeadsTable, privileges: []string{"SELECT", "INSERT", "UPDATE"}},
-		tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}})
+	grants = append(grants, recordGrants(p)...)
+	grants = append(grants, tableGrant{schema: idempotency.KeySchema, table: "idempotency_keys", privileges: []string{"SELECT", "INSERT", "UPDATE"}})
 	if p.AuthzSchema != "" {
-		grants = append(grants, tableGrant{schema: p.AuthzSchema, table: "authz_floor", privileges: []string{"SELECT"}},
+		grants = append(grants, tableGrant{schema: p.AuthzSchema, table: "authz_floor", privileges: []string{"SELECT"}})
+	}
+	return grants
+}
+
+// recordGrants are the grants of the worker role that a write of a row needs beside those on its table: INSERT on the
+// audit events, SELECT, INSERT and UPDATE on the chain heads, and the columns of the revocation of its relationships.
+func recordGrants(p *Parts) []tableGrant {
+	grants := []tableGrant{
+		// The insert of an audit event returns no row, so it needs INSERT only (security review of PR #337, L4).
+		{schema: audit.RecordSchema, table: audit.EventsTable, privileges: []string{"INSERT"}},
+		{schema: audit.RecordSchema, table: audit.HeadsTable, privileges: []string{"SELECT", "INSERT", "UPDATE"}}}
+	if p.AuthzSchema != "" {
+		grants = append(grants,
 			// A consuming worker that creates a row with a reference relates its tuples and records their revocation:
 			// it inserts these columns and reads neither table. The foreign key of a tuple and its deferred check run
 			// as the owner and as SECURITY DEFINER, so no SELECT is needed (walkthrough 8, W8-B1; security review of
@@ -988,6 +998,28 @@ func consumerGrants(p *Parts) []tableGrant {
 				columns: []string{"id", "tenant_id", "principal"}},
 			tableGrant{schema: p.AuthzSchema, table: "authz_revocation_tuples", privileges: []string{"INSERT"},
 				columns: []string{"message_id", "revocation_id", "tenant_id"}})
+	}
+	return grants
+}
+
+// treeGrants are the grants of the worker role that the removal of the rows below a deleted row of a tree needs, which
+// runs in the transaction of the claimed message (ST-SUP-RP10-LC67): SELECT and DELETE on the table of each tree, and
+// no INSERT and no UPDATE, since it changes no row; recordGrants, which the audit row and the revocation of each row
+// need; and SELECT and DELETE on the counts of wrong checks when a row of a tree has them. It decides nothing and
+// keeps no message identity, so it reads neither the revocation floor nor the key table.
+func treeGrants(p *Parts) []tableGrant {
+	if p == nil || len(p.Workers.TreeTables) == 0 {
+		return nil
+	}
+	var grants []tableGrant
+	for _, table := range p.Workers.TreeTables {
+		grants = append(grants, tableGrant{schema: "public", table: table, privileges: []string{"SELECT", "DELETE"}})
+	}
+	if p.Workers.TreeAttempts {
+		grants = append(grants, tableGrant{schema: idempotency.KeySchema, table: idempotency.AttemptsTable, privileges: []string{"SELECT", "DELETE"}})
+	}
+	if p.Workers.Consumers == nil {
+		grants = append(grants, recordGrants(p)...)
 	}
 	return grants
 }
@@ -1001,8 +1033,8 @@ var authzTables = map[string]bool{"authz_floor": true, "authz_revocations": true
 // protected table again, and floor after it, as that text makes the revocation floor. It first takes back from the worker role each privilege on
 // each table and sequence that the runtime role gets (Migration.Grants), on the audit events and chain heads, on the
 // key table and on the revocation floor, so a grant of an earlier release whose consuming worker the declaration no
-// longer has is gone; it then gives the worker role the grants of consumerGrants and nothing more. It refuses a
-// consumer table that is not a lower-case SQL name or that the runtime role gets no grant on: the worker role never
+// longer has, or of a table that is no tree any more, is gone; it then gives the worker role the grants of
+// consumerGrants and of treeGrants and nothing more. It refuses a consumer table or a table of a tree that is not a lower-case SQL name or that the runtime role gets no grant on: the worker role never
 // gets a table that the runtime role does not (decision on ST-SUP-Q141, orchestrator under the owner's delegation,
 // 2026-11-15).
 func workerGrants(m Migration) (tables, floor string, err error) {
@@ -1022,7 +1054,8 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 	}
 	// Each fixed table is a schema and a name, which the statement quotes, so it names the table with its schema
 	// (ST-STD-TXN-R19).
-	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"}}
+	fixed := [][2]string{{audit.RecordSchema, audit.EventsTable}, {audit.RecordSchema, audit.HeadsTable}, {idempotency.KeySchema, "idempotency_keys"},
+		{idempotency.KeySchema, idempotency.AttemptsTable}}
 	for _, table := range fixed {
 		text.WriteString("REVOKE ALL ON TABLE " + quote(table[0]) + "." + quote(table[1]) + " FROM " + role + ";\n")
 	}
@@ -1037,7 +1070,12 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 			return "", "", fmt.Errorf("the consumer table %q is not a table that the runtime role gets a grant on", table)
 		}
 	}
-	for _, g := range consumerGrants(m.Parts) {
+	for _, table := range m.Parts.Workers.TreeTables {
+		if !sqlName.MatchString(table) || !runtimeTables[quote("public")+"."+quote(table)] {
+			return "", "", fmt.Errorf("the table %q of a tree is not a table that the runtime role gets a grant on", table)
+		}
+	}
+	for _, g := range append(consumerGrants(m.Parts), treeGrants(m.Parts)...) {
 		privileges := strings.Join(g.privileges, ", ")
 		if len(g.columns) > 0 {
 			quoted := make([]string, len(g.columns))

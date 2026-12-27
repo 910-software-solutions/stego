@@ -124,7 +124,7 @@ type Parts struct {
 	// (ST-SUP-RP14-LC06).
 	Schema manifest.Manifest
 	// Destinations are the declared rules of each outbox destination of the service that its components and workers
-	// register on the outbox worker, but authz, whose rules New adds itself. The resolver of the api mode applies the
+	// register on the outbox worker, but authz and the removal of the rows of a tree, whose rules New adds itself. The resolver of the api mode applies the
 	// stricter of these rules and the rules of the row of a parked message, and refuses a message of a destination
 	// that they do not name (ST-SUP-RP14-LC10, security review of PR #421, L3).
 	Destinations []outbox.Rules
@@ -167,6 +167,8 @@ func (p Parts) check() error {
 		return errors.New("service: the parts need the worker, outbox relay, relay and purge roles and the authorization schema, which the manifests of the outbox, the authorization runtime and the key table name")
 	case len(p.Grants) == 0:
 		return errors.New("service: the parts give no GRANT statement of the runtime role (Parts.Grants), so the schema manifest cannot check the grants of the entity tables; generate the service again, which gives the statements that its migration job grants")
+	case len(p.Workers.Trees) != len(p.Workers.TreeTables):
+		return errors.New("service: the parts name the entities with a tree (WorkerParts.Trees) and not the table of each (WorkerParts.TreeTables), so the worker role would have no grant to delete the rows below a deleted row; generate the service again")
 	case p.TenantConfig == nil || p.NewQueue == nil || p.AuditQueue == nil || p.NewAuthz == nil:
 		return errors.New("service: the parts need the adapter's connection configuration, the outbox queue, the audit queue and the authorization runtime")
 	case len(p.SchemaSteps) > 0 && p.Release == "":
@@ -361,7 +363,12 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 		return nil, err
 	}
 	identifyLog(svc.telemetry.Service(), svc.telemetry.Instance())
-	builtins, err := probe.NewBuiltins(p.WorkerNames, nil)
+	workerNames := p.WorkerNames
+	if len(p.Workers.Trees) > 0 {
+		// The runs of the removal of a tree have the observations of a declared worker (ST-SUP-RP10-LC67).
+		workerNames = append(slices.Clone(workerNames), command.TreeRemovalWorker)
+	}
+	builtins, err := probe.NewBuiltins(workerNames, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -873,9 +880,9 @@ func joinedManifest(p Parts, runtimeRole string) (manifest.Manifest, error) {
 	if err := entityGrants(&want, p, runtimeRole); err != nil {
 		return manifest.Manifest{}, err
 	}
-	// The grants of a consuming worker on a table whose grants the manifest checks; the key table names its
-	// consumer roles itself (ST-SUP-Q136).
-	for _, g := range consumerGrants(&p) {
+	// The grants of a consuming worker and of the removal of a tree on a table whose grants the manifest checks; the
+	// key table names its consumer roles itself (ST-SUP-Q136).
+	for _, g := range append(consumerGrants(&p), treeGrants(&p)...) {
 		for i := range want.Tables {
 			t := &want.Tables[i]
 			if t.CheckGrants && t.Schema == g.schema && t.Name == g.table && t.Name != "idempotency_keys" {
