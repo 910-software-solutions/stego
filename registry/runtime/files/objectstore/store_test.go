@@ -135,6 +135,51 @@ func TestStore(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP31-LC04-T22 A store that takes the request and gives no byte, or stops in the middle, ends the read soon, and a slow reader ends none", func(t *testing.T) {
+		s := objecttest.Start(t)
+		store := open(t, s)
+		if store.silence != 10*time.Second {
+			t.Errorf("a store may be silent for %v", store.silence)
+		}
+		store.silence = 300 * time.Millisecond
+		data := bytes.Repeat([]byte("x"), 8<<20)
+		s.Put(name, objecttest.Object{Data: data, Changed: time.Now()})
+		s.With(func() { s.Hang = true })
+		began := time.Now()
+		if _, err := store.Get(ctx, name, 0, int64(len(data))); !errors.Is(err, errSilent) {
+			t.Errorf("a store with no answer gives %v", err)
+		}
+		if _, _, err := store.ReadMark(ctx, name); err == nil {
+			t.Error("a store with no answer gives a mark")
+		}
+		s.With(func() { s.HangAfter = 1 << 20 })
+		body, err := store.Get(ctx, name, 0, int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(body); !errors.Is(err, errSilent) || len(got) != 1<<20 {
+			t.Errorf("a store that stops gave %d bytes and %v", len(got), err)
+		}
+		body.Close()
+		if took := time.Since(began); took > 10*time.Second {
+			t.Errorf("the three reads took %v", took)
+		}
+		s.With(func() { s.Hang = false })
+		if body, err = store.Get(ctx, name, 0, int64(len(data))); err != nil {
+			t.Fatal(err)
+		}
+		defer body.Close()
+		for n := range 3 {
+			if _, err := io.CopyN(io.Discard, body, 2<<20); err != nil {
+				t.Fatalf("the part %d for a slow reader: %v", n, err)
+			}
+			time.Sleep(2 * store.silence)
+		}
+		if n, err := io.Copy(io.Discard, body); err != nil || n != 2<<20 {
+			t.Errorf("the end for a slow reader: %d bytes, %v", n, err)
+		}
+	})
+
 	t.Run("ST-SUP-RP31-LC05-T06 The list gives each object one time over its pages, and a mark changes only from the one that was read", func(t *testing.T) {
 		s := objecttest.Start(t)
 		store := open(t, s)

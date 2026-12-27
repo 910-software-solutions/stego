@@ -600,3 +600,61 @@ func TestDownloadRange(t *testing.T) {
 		}
 	})
 }
+
+// hanging is a bucket that takes a request for an object and gives no answer, until the caller goes away.
+type hanging struct {
+	*bucket
+	reads chan struct{}
+}
+
+func (h hanging) Get(ctx context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
+	h.reads <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestHangingStore(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC64-T11 While a store outside gives no answer, one more download from it gets 503 at once, and one from the database its bytes", func(t *testing.T) {
+		d := newDownloads(t, 4)
+		b := hanging{&bucket{objects: map[string][]byte{}}, make(chan struct{}, 4)}
+		store, err := d.store.WithOutside(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.rt.files = store
+		d.move(t, b.bucket, d.put(t, "p1", "a", bytes.Repeat([]byte("x"), files.PieceBytes+1)))
+		d.put(t, "p2", "b", []byte("small"))
+		ctx, cancel := context.WithCancel(context.Background())
+		// A person asks again and again for the file that does not come. One request waits for the bucket, and the others
+		// must not take the places of the person.
+		answers := make(chan int, 3)
+		for range 3 {
+			go func() {
+				r, _ := http.NewRequestWithContext(ctx, http.MethodGet, d.server.URL+"/photos/p1/open", nil)
+				r.Header.Set("Authorization", "Bearer "+d.tokens["t1"])
+				response, err := http.DefaultClient.Do(r)
+				if err != nil {
+					answers <- 0
+					return
+				}
+				response.Body.Close()
+				answers <- response.StatusCode
+			}()
+		}
+		<-b.reads
+		for range 2 {
+			if status := <-answers; status != http.StatusServiceUnavailable {
+				t.Errorf("one more download from the bucket gave %d", status)
+			}
+		}
+		if r, body, err := d.ask(t, http.MethodGet, "t1", "p2", "open"); err != nil || r.StatusCode != http.StatusOK || string(body) != "small" {
+			t.Errorf("the file in the database gave %v, %v, %s", r, err, body)
+		}
+		if r, _, err := d.ask(t, http.MethodHead, "t1", "p1", "open"); err != nil || r.StatusCode != http.StatusOK {
+			t.Errorf("HEAD, which reads no byte of the bucket, gave %v, %v", r, err)
+		}
+		cancel()
+		<-answers
+		d.closed(t, "after the client went away")
+	})
+}

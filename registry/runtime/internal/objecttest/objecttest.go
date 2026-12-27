@@ -54,6 +54,10 @@ type Server struct {
 	Code   string
 	// CutAfter ends an answer with an object after so many bytes, when it is above 0.
 	CutAfter int
+	// Hang makes the store hold each answer with an object, until the client goes away: before its first byte when
+	// HangAfter is 0, and else after so many bytes of the object.
+	Hang      bool
+	HangAfter int
 	// NoRange and NoConditions make the store pass over a range and a condition, as some do.
 	NoRange, NoConditions bool
 	// Requests are the method and the path of each request.
@@ -185,6 +189,17 @@ func (s *Server) give(w http.ResponseWriter, r *http.Request, object Object) {
 		data, status = data[from:], http.StatusPartialContent
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	if s.Hang {
+		if s.HangAfter > 0 {
+			w.WriteHeader(status)
+			_, _ = w.Write(data[:min(s.HangAfter, len(data))])
+			_ = http.NewResponseController(w).Flush()
+		}
+		s.mu.Unlock()
+		defer s.mu.Lock()
+		<-r.Context().Done()
+		panic(http.ErrAbortHandler)
+	}
 	w.WriteHeader(status)
 	if s.CutAfter > 0 && s.CutAfter < len(data) {
 		_, _ = w.Write(data[:s.CutAfter])

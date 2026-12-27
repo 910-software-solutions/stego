@@ -96,6 +96,38 @@ func TestTransfers(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC65-T16 The reads of a store outside have at most half of the places of the pod, shared among the tenants and the principals, and no principal has all of its places there", func(t *testing.T) {
+		for _, c := range []struct {
+			all  int
+			one  bool
+			want []int
+		}{{0, false, []int{3, 2, 2, 1}}, {0, true, []int{3, 3, 1, 1}}, {2, false, []int{1, 0, 0, 0}}, {1, true, []int{1, 0, 0, 0}}} {
+			p, err := newTransfers(c.all, 0, math.MaxInt64, c.one)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int
+			var releases []func()
+			for _, who := range []string{"t1 a", "t1 b", "t2 a", "t3 a"} {
+				n := 0
+				for release := p.TakeOutside(who[:2], who); release != nil; release = p.TakeOutside(who[:2], who) {
+					releases = append(releases, release)
+					n++
+				}
+				got = append(got, n)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("%d places, one tenant %v: the principals got %v places, want %v", c.all, c.one, got, c.want)
+			}
+			for _, release := range releases {
+				release()
+			}
+			if p.TakeOutside("t4", "a") == nil {
+				t.Error("no place is free after each one was given back")
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T06 A start with a number of transfers that is out of range, or that the memory limit cannot hold, is refused", func(t *testing.T) {
 		const pod = 384 << 20
 		for _, c := range []struct {

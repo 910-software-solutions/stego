@@ -29,6 +29,8 @@ type Store struct {
 	host, base                   string
 	client                       *httpclient.Client
 	now                          func() time.Time
+	// silence is the longest time in which a read of an object gets no byte.
+	silence time.Duration
 }
 
 var _ files.Outside = (*Store)(nil)
@@ -47,7 +49,10 @@ var (
 // requestTime is the time limit of a request with no large body, and transferRate the slowest rate of a large one, in
 // bytes for each second, on top of it.
 const (
-	requestTime  = 30 * time.Second
+	requestTime = 30 * time.Second
+	// maxSilence is the longest wait for the first byte of an object and for each next one, and for the mark. People wait
+	// for these reads, and each one holds a place, so a bucket that takes a connection and gives no answer is soon told.
+	maxSilence   = 10 * time.Second
 	transferRate = 256 << 10
 )
 
@@ -95,7 +100,7 @@ func New(c Config) (*Store, error) {
 	if err != nil || address.Scheme != "https" || address.Host == "" || !basePattern.MatchString(address.EscapedPath()) {
 		return nil, errors.New("objectstore: the address must be the HTTPS URL of the bucket, with the bucket in the host name or as its one path segment")
 	}
-	s := &Store{name: c.Name, region: c.Region, credentialFile: c.CredentialFile, host: address.Host, base: address.EscapedPath(), now: time.Now}
+	s := &Store{name: c.Name, region: c.Region, credentialFile: c.CredentialFile, host: address.Host, base: address.EscapedPath(), now: time.Now, silence: maxSilence}
 	if _, err := s.credential(); err != nil {
 		return nil, err
 	}
@@ -246,8 +251,37 @@ func (s *Store) Put(ctx context.Context, name string, size int64, body io.Reader
 	return err
 }
 
+// errSilent is the error of a read of an object when the store gives no byte for maxSilence.
+var errSilent = errors.New("objectstore: the store gives no answer")
+
+// watched is the body of an object. Each read of it ends when the store gives no byte in time; the time that the caller
+// takes between two reads does not count.
+type watched struct {
+	io.ReadCloser
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	timer   *time.Timer
+	silence time.Duration
+}
+
+func (w *watched) Read(p []byte) (int, error) {
+	w.timer.Reset(w.silence)
+	n, err := w.ReadCloser.Read(p)
+	w.timer.Stop()
+	if err != nil && err != io.EOF && context.Cause(w.ctx) == errSilent {
+		err = errSilent
+	}
+	return n, err
+}
+
+func (w *watched) Close() error {
+	w.timer.Stop()
+	defer w.cancel(nil)
+	return w.ReadCloser.Close()
+}
+
 // Get gives the bytes of the object name from offset to its end, of an object of size bytes. The caller closes it. It
-// fails with files.ErrNoObject for an object that is not there.
+// fails with files.ErrNoObject for an object that is not there, and when the store gives no byte for maxSilence.
 func (s *Store) Get(ctx context.Context, name string, offset, size int64) (io.ReadCloser, error) {
 	if offset < 0 || offset >= size {
 		return nil, errors.New("objectstore: the offset is not in the object")
@@ -256,18 +290,26 @@ func (s *Store) Get(ctx context.Context, name string, offset, size int64) (io.Re
 	if offset > 0 {
 		r.header = http.Header{"Range": {fmt.Sprintf("bytes=%d-", offset)}}
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(s.silence, func() { cancel(errSilent) })
 	answer, err := s.send(ctx, r)
+	timer.Stop()
 	if err != nil {
+		defer cancel(nil)
+		if context.Cause(ctx) == errSilent {
+			return nil, errSilent
+		}
 		return nil, err
 	}
+	body := &watched{answer.Body, ctx, cancel, timer, s.silence}
 	// A store that knows no range answers with the whole object, which must not be read as the part.
 	if want := fmt.Sprintf("bytes %d-%d/%d", offset, size-1, size); answer.Length != size-offset ||
 		offset > 0 && (answer.StatusCode != http.StatusPartialContent || answer.Header.Get("Content-Range") != want) ||
 		offset == 0 && answer.StatusCode != http.StatusOK {
-		answer.Body.Close()
+		body.Close()
 		return nil, files.ErrObject
 	}
-	return answer.Body, nil
+	return body, nil
 }
 
 // Remove removes the object name. An object that is not there is no error.
@@ -323,7 +365,7 @@ const maxMark = 4 << 10
 // ReadMark gives the small object name and its version tag, for WriteMark. It fails with files.ErrNoObject when it is
 // not there.
 func (s *Store) ReadMark(ctx context.Context, name string) ([]byte, string, error) {
-	data, header, err := s.done(ctx, request{method: http.MethodGet, object: name})
+	data, header, err := s.done(ctx, request{method: http.MethodGet, object: name, limit: s.silence})
 	if err != nil {
 		return nil, "", err
 	}

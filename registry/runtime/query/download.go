@@ -161,13 +161,16 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		}
 	}
 	// The place comes after the decision, so a caller with no permission takes none from the others.
-	release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
-	if release == nil {
+	busy := func() {
 		header.Del("Etag")
 		header.Del("Accept-Ranges")
 		header.Set("Cache-Control", "no-store")
 		otel.SetErrorCode(r.Context(), ErrorCodeFileBusy)
 		rt.writeCodedProblem(w, http.StatusServiceUnavailable, ErrorCodeFileBusy)
+	}
+	release := rt.transfers.Take(b.Tenant.ID(), b.Principal.Subject().String(), files.PieceBytes)
+	if release == nil {
+		busy()
 		return
 	}
 	defer release()
@@ -186,11 +189,19 @@ func serveDownload[T any](rt *Runtime, s DownloadSpec[T], w http.ResponseWriter,
 		first, err = reader.Piece(ctx, tx, number)
 		return err
 	})
-	if err == nil && r.Method == http.MethodGet && !reader.InDatabase() {
-		first, err = reader.Read(ctx, in, number)
-	}
 	if reader != nil {
 		defer reader.Close()
+	}
+	if err == nil && r.Method == http.MethodGet && !reader.InDatabase() {
+		// The store outside can take long, or give no answer: such reads have places of their own, so that they leave
+		// places for the uploads and the files in the database.
+		release := rt.transfers.TakeOutside(b.Tenant.ID(), b.Principal.Subject().String())
+		if release == nil {
+			busy()
+			return
+		}
+		defer release()
+		first, err = reader.Read(ctx, in, number)
 	}
 	if err != nil {
 		header.Del("Etag")

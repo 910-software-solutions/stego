@@ -66,7 +66,10 @@ controller copies the sealed bytes to the bucket each minute, reads them back,
 and then deletes them from the database. So:
 
 - **The bucket is down:** uploads and the files that are still in the database go
-  on. A download of a file in the bucket gives 503. When more than
+  on. A download of a file in the bucket gives 503, after at most 10 seconds when
+  the bucket takes the request and does not answer. Downloads from the bucket take
+  at most half of the transfers of a pod, so they leave room for the others. When
+  more than
   `STEGO_FILES_WAITING_BYTES` wait, a new upload gives 503 too.
 - **The bucket sees no content.** Each file is sealed with its own key, which is in
   the database. Who reads the bucket sees bytes that nobody can open.
@@ -118,12 +121,19 @@ MaxScanSize 400M
 AlertExceedsMax yes
 ```
 
-`AlertExceedsMax yes` is needed: without it, ClamAV calls a file clean that is
-larger than it reads. ClamAV cannot look into an archive with a password, and it
-takes no file above 2 GB.
+`AlertExceedsMax yes` is needed: without it, ClamAV calls a file clean that is over
+one of its limits, such as malware in many archives. The controller tests this
+every 5 minutes with a harmless archive. A ClamAV without the line gets no file:
+the files stay in `checking`, and the health of the controller names the line.
+Leave `MaxRecursion` as it is, or set at most 50: with more, ClamAV itself can stop
+on a deep archive. ClamAV cannot look into an archive with a password, and it takes
+no file above 2 GB.
+
+All tenants share the scans. One tenant has at most three of the four at one time,
+so its files, however many, do not keep those of others waiting.
 
 While ClamAV gives no answer, files stay in `checking`, uploads go on, and the
-health of the controller is degraded after 1 hour. Files that were stored before
+health of the controller is degraded. Files that were stored before
 the field had a `scan` are not checked. Remove `scan` from a field only when none
 of its files is `checking`.
 
@@ -147,7 +157,9 @@ of its files is `checking`.
   own ID, and each file names that ID, so no file is lost.
 - **Another bucket:** set the new one in `STEGO_FILES_STORE_*` and the old one in
   `STEGO_FILES_FORMER_STORE_*`. The service reads both and moves the files. Take
-  the old one away when it holds nothing under `files/`.
+  the old one away when it holds nothing under `files/`. A file whose object is
+  gone, such as after a restore, stays with the old one, and the health of the
+  controller tells it; the other files move.
 - **Back to the database:** set `STEGO_FILES_HOME=database` and wait until the bucket
   holds nothing under `files/`. Only then take `object_storage` out of the
   declaration. The migration Job refuses that release before.
