@@ -334,6 +334,14 @@ func TestSecondService(t *testing.T) {
 				r.declare(t, "again", "orders")
 				return "again"
 			}, old, []string{"removed the record of a release in orders", `the service "orders"`}},
+			{"a service that another base than the default branch removed", func(t *testing.T, r *serviceRepository) string {
+				git(t, r.root, "checkout", "-q", "-b", "release")
+				git(t, r.root, "branch", "-f", "main", emptyBase(t, r))
+				r.remove(t, "notes")
+				r.commit(t, "notes goes away")
+				r.declare(t, "again", "notes")
+				return "again"
+			}, "release", []string{"removed the record of a release in notes"}},
 			{"a service that a merge removed, with settings of the user that hide it", func(t *testing.T, r *serviceRepository) string {
 				git(t, r.root, "checkout", "-q", "-b", "side")
 				git(t, r.root, "commit", "-q", "--allow-empty", "-m", "side")
