@@ -69,6 +69,27 @@ collections:
   notes: {entity: Note, operations: [create, read, list]}
 `
 
+// hiddenNotes gives a declaration made from smallServiceDeclaration with no collection of Note, so no change of a field
+// of Note is a change of the API (ST-GEN-INV46). A second entity, Tag, has the one collection.
+func hiddenNotes(declaration string) string {
+	return strings.Replace(declaration, "collections:\n  notes: {entity: Note, operations: [create, read, list]}\n", "  - name: Tag\n    resource_type: tag\n    permissions: {create: public, read: view, list: view}\n    public_reasons: {create: a new tag has no resource to decide on before it exists}\n    fields: [{name: label, type: string}]\ncollections:\n  tags: {entity: Tag, operations: [create, read]}\n", 1)
+}
+
+// newHiddenNotes is newSmallService whose first release is the hiddenNotes of smallServiceDeclaration.
+func newHiddenNotes(t *testing.T) *smallService {
+	t.Helper()
+	s := newSmallService(t)
+	if err := os.RemoveAll(filepath.Join(s.service, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	s.write(t, "service.yaml", hiddenNotes(smallServiceDeclaration))
+	s.must(t, "apply")
+	git(t, s.service, "init", "-q")
+	git(t, s.service, "add", "-A")
+	git(t, s.service, "commit", "-q", "-m", "notes with no collection")
+	return s
+}
+
 // secondEntityDeclaration adds a second entity, Tag, with its collection.
 var secondEntityDeclaration = strings.Replace(smallServiceDeclaration, "collections:\n", "  - name: Tag\n    resource_type: tag\n    permissions: {create: public, read: view, list: view}\n    public_reasons: {create: a new tag has no resource to decide on before it exists}\n    fields: [{name: label, type: string}]\ncollections:\n  tags: {entity: Tag, operations: [create, read]}\n", 1)
 
@@ -232,6 +253,11 @@ func tree(t *testing.T, folder string) map[string]string {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(name)
+			files[filepath.ToSlash(relative)] = "link to " + target
+			return err
 		}
 		data, err := os.ReadFile(name)
 		sum := sha256.Sum256(data)

@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "record": {
     "path": ".stego/state.yaml"
   },
@@ -7,7 +7,7 @@
     "id": "system:user-management",
     "name": "user-management",
     "archetype": "rest-crud",
-    "archetype_version": "3.362.0",
+    "archetype_version": "3.363.0",
     "language": "go",
     "base_path": "/api/user-mgmt/v1",
     "source": {
@@ -102,7 +102,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -197,7 +197,7 @@
       "id": "relation:caller/user-management",
       "from": "actor:caller",
       "to": "container:user-management",
-      "text": "calls 17 operations",
+      "text": "calls 19 operations",
       "through": "component:rest-api",
       "mode": "sync",
       "source": {
@@ -226,7 +226,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -364,7 +364,7 @@
     {
       "id": "component:audit-log",
       "name": "audit-log",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "stage": "ga",
       "layer": "repository",
       "flow_part": "Writes a chained audit row of each operation in the transaction of the operation.",
@@ -382,7 +382,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "architecture"
         }
       }
@@ -390,7 +390,7 @@
     {
       "id": "component:command",
       "name": "command",
-      "version": "1.37.0",
+      "version": "1.38.0",
       "stage": "ga",
       "layer": "handler",
       "flow_part": "Runs the declared command in the transaction of the caller's tenant.",
@@ -413,7 +413,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "architecture"
         }
       }
@@ -639,7 +639,7 @@
     {
       "id": "component:rest-api",
       "name": "rest-api",
-      "version": "4.54.0",
+      "version": "4.55.0",
       "stage": "ga",
       "layer": "handler",
       "flow_part": "Decodes the request of a collection operation and calls its command or query.",
@@ -738,7 +738,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "architecture"
         }
       }
@@ -746,7 +746,7 @@
     {
       "id": "component:spicedb-authz",
       "name": "spicedb-authz",
-      "version": "1.8.0",
+      "version": "1.7.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Asks SpiceDB whether the caller holds the permission of the operation.",
@@ -774,7 +774,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "architecture"
         }
       }
@@ -782,7 +782,7 @@
     {
       "id": "component:tenancy",
       "name": "tenancy",
-      "version": "2.1.0",
+      "version": "2.0.1",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Checks that the caller's tenant is active and scopes the request to it.",
@@ -800,7 +800,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "2.1.0",
+          "version": "2.0.1",
           "field": "architecture"
         }
       }
@@ -860,7 +860,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "requires"
         }
       }
@@ -879,7 +879,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "requires"
         }
       }
@@ -895,7 +895,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "provides"
         }
       }
@@ -911,7 +911,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "provides"
         }
       }
@@ -927,7 +927,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "provides"
         }
       }
@@ -1009,7 +1009,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "provides"
         }
       }
@@ -1025,7 +1025,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "provides"
         }
       }
@@ -1061,7 +1061,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "requires"
         }
       }
@@ -1077,7 +1077,7 @@
         "registry": {
           "part": "component",
           "name": "tenancy",
-          "version": "2.1.0",
+          "version": "2.0.1",
           "field": "provides"
         }
       }
@@ -1109,7 +1109,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.362.0",
+          "version": "3.363.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1123,7 +1123,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.362.0",
+          "version": "3.363.0",
           "field": "bindings.durable-outbox"
         }
       }
@@ -1137,7 +1137,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.362.0",
+          "version": "3.363.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1151,7 +1151,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.362.0",
+          "version": "3.363.0",
           "field": "bindings.auth-provider"
         }
       }
@@ -1165,7 +1165,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.362.0",
+          "version": "3.363.0",
           "field": "bindings.storage-adapter"
         }
       }
@@ -1179,7 +1179,7 @@
         "registry": {
           "part": "archetype",
           "name": "rest-crud",
-          "version": "3.362.0",
+          "version": "3.363.0",
           "field": "bindings.auth-provider"
         }
       }
@@ -1634,7 +1634,9 @@
         "operation:org-users.update",
         "operation:org-users.delete",
         "operation:org-users.list",
-        "operation:org-users.patch"
+        "operation:org-users.patch",
+        "operation:org-users.activity",
+        "operation:org-users.viewers"
       ],
       "source": {
         "declaration": "collections.org-users"
@@ -1724,6 +1726,17 @@
       }
     },
     {
+      "id": "operation:org-users.activity",
+      "collection": "collection:org-users",
+      "verb": "activity",
+      "method": "GET",
+      "path": "/api/user-mgmt/v1/organizations/{org_id}/users/{id}/activity",
+      "flow": "flow:org-users.activity",
+      "source": {
+        "declaration": "collections.org-users.operations[6]"
+      }
+    },
+    {
       "id": "operation:org-users.create",
       "collection": "collection:org-users",
       "verb": "create",
@@ -1787,6 +1800,17 @@
       "flow": "flow:org-users.update",
       "source": {
         "declaration": "collections.org-users.operations[2]"
+      }
+    },
+    {
+      "id": "operation:org-users.viewers",
+      "collection": "collection:org-users",
+      "verb": "viewers",
+      "method": "GET",
+      "path": "/api/user-mgmt/v1/organizations/{org_id}/users/{id}/viewers",
+      "flow": "flow:org-users.viewers",
+      "source": {
+        "declaration": "collections.org-users.operations[7]"
       }
     },
     {
@@ -1920,7 +1944,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -1936,7 +1960,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -1963,7 +1987,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2064,7 +2088,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -2080,7 +2104,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2096,7 +2120,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2191,7 +2215,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2244,7 +2268,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -2260,7 +2284,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2287,7 +2311,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2388,7 +2412,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -2404,7 +2428,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2431,7 +2455,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2532,7 +2556,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -2548,7 +2572,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2575,7 +2599,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2678,7 +2702,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2686,6 +2710,158 @@
       ],
       "source": {
         "declaration": "collections.org-settings.operations[1]"
+      }
+    },
+    {
+      "id": "flow:org-users.activity",
+      "operation": "operation:org-users.activity",
+      "steps": [
+        {
+          "n": 1,
+          "kind": "operation",
+          "element": "operation:org-users.activity",
+          "text": "GET /api/user-mgmt/v1/organizations/{org_id}/users/{id}/activity",
+          "mode": "sync",
+          "layer": "edge",
+          "source": {
+            "declaration": "collections.org-users.operations[6]"
+          }
+        },
+        {
+          "n": 2,
+          "kind": "authenticate",
+          "element": "component:jwt-auth",
+          "via_port": "port:auth-provider",
+          "text": "Checks the token of the request and puts the caller's identity on it.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.0.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 3,
+          "kind": "authenticate",
+          "element": "component:tenancy",
+          "text": "Checks that the caller's tenant is active and scopes the request to it.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.0.1",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 4,
+          "kind": "authenticate",
+          "element": "component:spicedb-authz",
+          "text": "Asks SpiceDB whether the caller holds the permission of the operation.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "spicedb-authz",
+              "version": "1.7.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 5,
+          "kind": "authorize",
+          "element": "check:operation:org-users.activity",
+          "text": "Decides the permission see_history on the member for the caller.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "declaration": "entities[1].permissions.activity"
+          }
+        },
+        {
+          "n": 6,
+          "kind": "handle",
+          "element": "component:rest-api",
+          "text": "Decodes the request of a collection operation and calls its command or query.",
+          "mode": "sync",
+          "layer": "handler",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "rest-api",
+              "version": "4.55.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 7,
+          "kind": "repository",
+          "element": "component:postgres-adapter",
+          "via_port": "port:storage-adapter",
+          "text": "Reads and writes the rows of each entity in PostgreSQL in one transaction.",
+          "mode": "sync",
+          "layer": "repository",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.0.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 8,
+          "kind": "store",
+          "element": "component:postgres-adapter",
+          "text": "PostgreSQL keeps the rows.",
+          "mode": "sync",
+          "layer": "store",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.0.0",
+              "field": "architecture.store"
+            }
+          }
+        }
+      ],
+      "exits": [
+        {
+          "after_step": 2,
+          "when": "the request has no valid token",
+          "result": "401 Unauthorized",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.0.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "after_step": 5,
+          "when": "the caller does not hold the permission see_history",
+          "result": "404 Not Found",
+          "source": {
+            "declaration": "entities[1].permissions.activity"
+          }
+        }
+      ],
+      "source": {
+        "declaration": "collections.org-users.operations[6]"
       }
     },
     {
@@ -2731,7 +2907,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -2747,7 +2923,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2763,7 +2939,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2891,7 +3067,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -2952,7 +3128,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -2968,7 +3144,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -2995,7 +3171,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3149,7 +3325,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -3165,7 +3341,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3192,7 +3368,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3293,7 +3469,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -3309,7 +3485,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3336,7 +3512,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3450,7 +3626,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3503,7 +3679,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -3519,7 +3695,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3546,7 +3722,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3655,7 +3831,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -3671,7 +3847,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3698,7 +3874,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3812,7 +3988,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -3820,6 +3996,158 @@
       ],
       "source": {
         "declaration": "collections.org-users.operations[2]"
+      }
+    },
+    {
+      "id": "flow:org-users.viewers",
+      "operation": "operation:org-users.viewers",
+      "steps": [
+        {
+          "n": 1,
+          "kind": "operation",
+          "element": "operation:org-users.viewers",
+          "text": "GET /api/user-mgmt/v1/organizations/{org_id}/users/{id}/viewers",
+          "mode": "sync",
+          "layer": "edge",
+          "source": {
+            "declaration": "collections.org-users.operations[7]"
+          }
+        },
+        {
+          "n": 2,
+          "kind": "authenticate",
+          "element": "component:jwt-auth",
+          "via_port": "port:auth-provider",
+          "text": "Checks the token of the request and puts the caller's identity on it.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.0.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 3,
+          "kind": "authenticate",
+          "element": "component:tenancy",
+          "text": "Checks that the caller's tenant is active and scopes the request to it.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "tenancy",
+              "version": "2.0.1",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 4,
+          "kind": "authenticate",
+          "element": "component:spicedb-authz",
+          "text": "Asks SpiceDB whether the caller holds the permission of the operation.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "spicedb-authz",
+              "version": "1.7.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 5,
+          "kind": "authorize",
+          "element": "check:operation:org-users.viewers",
+          "text": "Decides the permission see_viewers on the member for the caller.",
+          "mode": "sync",
+          "layer": "authentication",
+          "source": {
+            "declaration": "entities[1].permissions.viewers"
+          }
+        },
+        {
+          "n": 6,
+          "kind": "handle",
+          "element": "component:rest-api",
+          "text": "Decodes the request of a collection operation and calls its command or query.",
+          "mode": "sync",
+          "layer": "handler",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "rest-api",
+              "version": "4.55.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 7,
+          "kind": "repository",
+          "element": "component:postgres-adapter",
+          "via_port": "port:storage-adapter",
+          "text": "Reads and writes the rows of each entity in PostgreSQL in one transaction.",
+          "mode": "sync",
+          "layer": "repository",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.0.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "n": 8,
+          "kind": "store",
+          "element": "component:postgres-adapter",
+          "text": "PostgreSQL keeps the rows.",
+          "mode": "sync",
+          "layer": "store",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "postgres-adapter",
+              "version": "7.0.0",
+              "field": "architecture.store"
+            }
+          }
+        }
+      ],
+      "exits": [
+        {
+          "after_step": 2,
+          "when": "the request has no valid token",
+          "result": "401 Unauthorized",
+          "source": {
+            "registry": {
+              "part": "component",
+              "name": "jwt-auth",
+              "version": "3.0.0",
+              "field": "architecture"
+            }
+          }
+        },
+        {
+          "after_step": 5,
+          "when": "the caller does not hold the permission see_viewers",
+          "result": "404 Not Found",
+          "source": {
+            "declaration": "entities[1].permissions.viewers"
+          }
+        }
+      ],
+      "source": {
+        "declaration": "collections.org-users.operations[7]"
       }
     },
     {
@@ -3865,7 +4193,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -3881,7 +4209,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -3897,7 +4225,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4003,7 +4331,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4064,7 +4392,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -4080,7 +4408,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4107,7 +4435,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4269,7 +4597,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -4285,7 +4613,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4312,7 +4640,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4413,7 +4741,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -4429,7 +4757,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4456,7 +4784,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4565,7 +4893,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -4581,7 +4909,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4597,7 +4925,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4692,7 +5020,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4745,7 +5073,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0",
+              "version": "2.0.1",
               "field": "architecture"
             }
           }
@@ -4761,7 +5089,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "architecture"
             }
           }
@@ -4788,7 +5116,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "architecture"
             }
           }
@@ -4876,7 +5204,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -4892,7 +5220,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -4909,7 +5237,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -5061,7 +5389,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -5112,7 +5440,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "needs"
         }
       }
@@ -5149,7 +5477,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "environment"
         }
       }
@@ -5168,7 +5496,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "environment"
         }
       }
@@ -5186,7 +5514,7 @@
         "registry": {
           "part": "component",
           "name": "rest-api",
-          "version": "4.54.0",
+          "version": "4.55.0",
           "field": "environment"
         }
       }
@@ -5240,7 +5568,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -5259,7 +5587,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -5277,7 +5605,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -5295,7 +5623,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -5314,7 +5642,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -6618,7 +6946,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -6636,7 +6964,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -6654,7 +6982,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "environment"
         }
       }
@@ -6672,7 +7000,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "environment"
         }
       }
@@ -6690,7 +7018,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "environment"
         }
       }
@@ -6708,7 +7036,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "environment"
         }
       }
@@ -6726,7 +7054,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "environment"
         }
       }
@@ -6744,7 +7072,7 @@
         "registry": {
           "part": "component",
           "name": "audit-log",
-          "version": "1.2.0",
+          "version": "1.3.0",
           "field": "environment"
         }
       }
@@ -7402,7 +7730,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -7440,78 +7768,6 @@
           "part": "component",
           "name": "domain-probe",
           "version": "1.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPENERS",
-      "name": "STEGO_PROVISIONING_OPENERS",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "string",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-      "name": "STEGO_PROVISIONING_OPENERS_FILE",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "path",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPERATORS",
-      "name": "STEGO_PROVISIONING_OPERATORS",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "string",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
-          "field": "environment"
-        }
-      }
-    },
-    {
-      "id": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-      "name": "STEGO_PROVISIONING_OPERATORS_FILE",
-      "read_by": [
-        "component:tenancy"
-      ],
-      "type": "path",
-      "required": false,
-      "secret": false,
-      "source": {
-        "registry": {
-          "part": "component",
-          "name": "tenancy",
-          "version": "2.1.0",
           "field": "environment"
         }
       }
@@ -7601,7 +7857,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -7619,7 +7875,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7637,7 +7893,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7656,7 +7912,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7674,7 +7930,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.8.0",
+          "version": "1.7.0",
           "field": "environment"
         }
       }
@@ -7728,7 +7984,7 @@
         "registry": {
           "part": "component",
           "name": "command",
-          "version": "1.37.0",
+          "version": "1.38.0",
           "field": "environment"
         }
       }
@@ -7778,6 +8034,8 @@
         "operation:org-users.delete",
         "operation:org-users.list",
         "operation:org-users.patch",
+        "operation:org-users.activity",
+        "operation:org-users.viewers",
         "operation:all-users.list",
         "operation:org-settings.list",
         "operation:org-settings.upsert",
@@ -7902,6 +8160,15 @@
       "id": "setting:audit.sink",
       "path": "audit.sink",
       "value": "audit-sink",
+      "default": true,
+      "source": {
+        "default": "ST-DECL-UC05-R01"
+      }
+    },
+    {
+      "id": "setting:audit.viewers_kept",
+      "path": "audit.viewers_kept",
+      "value": "90 days",
       "default": true,
       "source": {
         "default": "ST-DECL-UC05-R01"
@@ -8234,6 +8501,14 @@
       }
     },
     {
+      "id": "authz:operation:org-users.activity",
+      "element": "operation:org-users.activity",
+      "text": "Decides the permission see_history on the member for the verified caller. It checks that each ancestor in the path exists in the tenant and is of the ancestor above it, and decides no permission on an ancestor above the deepest resource that the request names (ST-SUP-RC20-OC24). When the row does not exist, it decides the permission see_deleted_history on the service of the service in the tenant of the caller.",
+      "source": {
+        "declaration": "entities[1].permissions.activity"
+      }
+    },
+    {
       "id": "authz:operation:org-users.create",
       "element": "operation:org-users.create",
       "text": "Decides no permission on the row itself. First it decides the read permission organization#view on the parent Organization. It checks that each ancestor in the path exists in the tenant and is of the ancestor above it, and decides no permission on an ancestor above the deepest resource that the request names (ST-SUP-RC20-OC24).",
@@ -8279,6 +8554,14 @@
       "text": "Decides the permission edit on the member for the verified caller. It checks that each ancestor in the path exists in the tenant and is of the ancestor above it, and decides no permission on an ancestor above the deepest resource that the request names (ST-SUP-RC20-OC24).",
       "source": {
         "declaration": "entities[1].permissions.update"
+      }
+    },
+    {
+      "id": "authz:operation:org-users.viewers",
+      "element": "operation:org-users.viewers",
+      "text": "Decides the permission see_viewers on the member for the verified caller. It checks that each ancestor in the path exists in the tenant and is of the ancestor above it, and decides no permission on an ancestor above the deepest resource that the request names (ST-SUP-RC20-OC24).",
+      "source": {
+        "declaration": "entities[1].permissions.viewers"
       }
     },
     {
@@ -8427,6 +8710,33 @@
         ],
         "source": {
           "declaration": "entities[2].permissions.upsert"
+        }
+      },
+      {
+        "id": "check:operation:org-users.activity",
+        "subject": "operation:org-users.activity",
+        "resource_type": "member",
+        "permission": "see_history",
+        "public": false,
+        "grants": "permission:member#see_history",
+        "ancestors": [
+          {
+            "id": "ancestor:org-users.activity/Organization",
+            "entity": "entity:Organization",
+            "param": "org_id",
+            "public": false,
+            "decided": false,
+            "reason": "The handler checks that the row exists in the tenant and is of the ancestor above it, and decides no permission on it: it is above the deepest resource that the request names.",
+            "source": {
+              "rule": "ST-SUP-RC20-OC24"
+            },
+            "scope_source": {
+              "declaration": "collections.org-users.scope"
+            }
+          }
+        ],
+        "source": {
+          "declaration": "entities[1].permissions.activity"
         }
       },
       {
@@ -8592,6 +8902,33 @@
         ],
         "source": {
           "declaration": "entities[1].permissions.update"
+        }
+      },
+      {
+        "id": "check:operation:org-users.viewers",
+        "subject": "operation:org-users.viewers",
+        "resource_type": "member",
+        "permission": "see_viewers",
+        "public": false,
+        "grants": "permission:member#see_viewers",
+        "ancestors": [
+          {
+            "id": "ancestor:org-users.viewers/Organization",
+            "entity": "entity:Organization",
+            "param": "org_id",
+            "public": false,
+            "decided": false,
+            "reason": "The handler checks that the row exists in the tenant and is of the ancestor above it, and decides no permission on it: it is above the deepest resource that the request names.",
+            "source": {
+              "rule": "ST-SUP-RC20-OC24"
+            },
+            "scope_source": {
+              "declaration": "collections.org-users.scope"
+            }
+          }
+        ],
+        "source": {
+          "declaration": "entities[1].permissions.viewers"
         }
       },
       {
@@ -8762,6 +9099,60 @@
             ],
             "requires": [
               "member#(owner + organization->edit)"
+            ],
+            "source": {
+              "declaration": "authorization.schema_path"
+            }
+          }
+        ],
+        "complete": true,
+        "source": {
+          "declaration": "authorization.schema_path"
+        }
+      },
+      {
+        "id": "permission:member#see_history",
+        "resource_type": "member",
+        "name": "see_history",
+        "paths": [
+          {
+            "id": "grant:member#see_history.001",
+            "role": "role:organization#owner@user",
+            "kinds": [
+              "arrow"
+            ],
+            "hops": [
+              "member#see_history",
+              "member#organization->edit",
+              "organization#edit",
+              "organization#owner"
+            ],
+            "source": {
+              "declaration": "authorization.schema_path"
+            }
+          }
+        ],
+        "complete": true,
+        "source": {
+          "declaration": "authorization.schema_path"
+        }
+      },
+      {
+        "id": "permission:member#see_viewers",
+        "resource_type": "member",
+        "name": "see_viewers",
+        "paths": [
+          {
+            "id": "grant:member#see_viewers.001",
+            "role": "role:organization#owner@user",
+            "kinds": [
+              "arrow"
+            ],
+            "hops": [
+              "member#see_viewers",
+              "member#organization->edit",
+              "organization#edit",
+              "organization#owner"
             ],
             "source": {
               "declaration": "authorization.schema_path"
@@ -9170,6 +9561,26 @@
           }
         },
         {
+          "id": "fact:access/operation:org-users.activity/checks",
+          "about": "operation:org-users.activity",
+          "name": "checks",
+          "value": "member#see_history",
+          "state": "stated",
+          "source": {
+            "declaration": "entities[1].permissions.activity"
+          }
+        },
+        {
+          "id": "fact:access/operation:org-users.activity/checks-ancestor-1-Organization",
+          "about": "operation:org-users.activity",
+          "name": "checks ancestor 1 Organization",
+          "value": "exists-and-linked",
+          "state": "stated",
+          "source": {
+            "rule": "ST-SUP-RC20-OC24"
+          }
+        },
+        {
           "id": "fact:access/operation:org-users.create/checks",
           "about": "operation:org-users.create",
           "name": "checks",
@@ -9282,6 +9693,26 @@
         {
           "id": "fact:access/operation:org-users.update/checks-ancestor-1-Organization",
           "about": "operation:org-users.update",
+          "name": "checks ancestor 1 Organization",
+          "value": "exists-and-linked",
+          "state": "stated",
+          "source": {
+            "rule": "ST-SUP-RC20-OC24"
+          }
+        },
+        {
+          "id": "fact:access/operation:org-users.viewers/checks",
+          "about": "operation:org-users.viewers",
+          "name": "checks",
+          "value": "member#see_viewers",
+          "state": "stated",
+          "source": {
+            "declaration": "entities[1].permissions.viewers"
+          }
+        },
+        {
+          "id": "fact:access/operation:org-users.viewers/checks-ancestor-1-Organization",
+          "about": "operation:org-users.viewers",
           "name": "checks ancestor 1 Organization",
           "value": "exists-and-linked",
           "state": "stated",
@@ -9429,7 +9860,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9444,7 +9875,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9459,7 +9890,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9474,7 +9905,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9489,7 +9920,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9504,7 +9935,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9519,7 +9950,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9534,7 +9965,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9549,7 +9980,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9564,7 +9995,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9579,7 +10010,7 @@
             "registry": {
               "part": "component",
               "name": "rest-api",
-              "version": "4.54.0",
+              "version": "4.55.0",
               "field": "environment"
             }
           }
@@ -9684,7 +10115,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9699,7 +10130,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9714,7 +10145,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9729,7 +10160,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9744,7 +10175,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9759,7 +10190,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9774,7 +10205,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9789,7 +10220,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9804,7 +10235,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9819,7 +10250,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9834,7 +10265,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9849,7 +10280,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9864,7 +10295,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9879,7 +10310,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9894,7 +10325,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9909,7 +10340,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -9924,7 +10355,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13254,7 +13685,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13269,7 +13700,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13284,7 +13715,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13299,7 +13730,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13314,7 +13745,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13329,7 +13760,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -13344,7 +13775,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13359,7 +13790,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13374,7 +13805,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13389,7 +13820,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13404,7 +13835,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13419,7 +13850,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13434,7 +13865,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13449,7 +13880,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13464,7 +13895,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13479,7 +13910,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13494,7 +13925,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13509,7 +13940,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13524,7 +13955,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13539,7 +13970,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13554,7 +13985,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13569,7 +14000,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13584,7 +14015,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -13599,7 +14030,7 @@
             "registry": {
               "part": "component",
               "name": "audit-log",
-              "version": "1.2.0",
+              "version": "1.3.0",
               "field": "environment"
             }
           }
@@ -15294,7 +15725,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15309,7 +15740,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15324,7 +15755,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15339,7 +15770,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15445,186 +15876,6 @@
               "part": "component",
               "name": "domain-probe",
               "version": "1.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPENERS",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/required",
-          "about": "variable:STEGO_PROVISIONING_OPENERS",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS/secret",
-          "about": "variable:STEGO_PROVISIONING_OPENERS",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/required",
-          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPENERS_FILE/secret",
-          "about": "variable:STEGO_PROVISIONING_OPENERS_FILE",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/required",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS/secret",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/read-by",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-          "name": "read by",
-          "value": "component:tenancy",
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/required",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-          "name": "required",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
-              "field": "environment"
-            }
-          }
-        },
-        {
-          "id": "fact:configuration/variable:STEGO_PROVISIONING_OPERATORS_FILE/secret",
-          "about": "variable:STEGO_PROVISIONING_OPERATORS_FILE",
-          "name": "secret",
-          "value": false,
-          "state": "stated",
-          "source": {
-            "registry": {
-              "part": "component",
-              "name": "tenancy",
-              "version": "2.1.0",
               "field": "environment"
             }
           }
@@ -15819,7 +16070,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15834,7 +16085,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15849,7 +16100,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -15864,7 +16115,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15879,7 +16130,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15894,7 +16145,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15909,7 +16160,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15924,7 +16175,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15939,7 +16190,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15954,7 +16205,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15969,7 +16220,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15984,7 +16235,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -15999,7 +16250,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16014,7 +16265,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16029,7 +16280,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16044,7 +16295,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.8.0",
+              "version": "1.7.0",
               "field": "environment"
             }
           }
@@ -16149,7 +16400,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -16164,7 +16415,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -16179,7 +16430,7 @@
             "registry": {
               "part": "component",
               "name": "command",
-              "version": "1.37.0",
+              "version": "1.38.0",
               "field": "environment"
             }
           }
@@ -16349,7 +16600,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.1"
             }
           }
         },
@@ -16383,7 +16634,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.1"
             }
           }
         },
@@ -16417,7 +16668,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.1"
             }
           }
         },
@@ -16451,7 +16702,7 @@
             "registry": {
               "part": "component",
               "name": "tenancy",
-              "version": "2.1.0"
+              "version": "2.0.1"
             }
           }
         },

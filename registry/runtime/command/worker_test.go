@@ -240,7 +240,13 @@ func (e *env) consumer(w *Worker[testProbe], change func(*outbox.WorkerConfig),
 // partner-replies for the order orderID with payload, and returns the message's ID.
 func (e *env) stage(tenantID, orderID string, payload map[string]string) uuid.UUID {
 	e.t.Helper()
-	cmd := e.command("reserve-and-charge", nil, e.orders)
+	return e.stageBy("reserve-and-charge", tenantID, orderID, payload)
+}
+
+// stageBy stages as stage does, with the command name.
+func (e *env) stageBy(name, tenantID, orderID string, payload map[string]string) uuid.UUID {
+	e.t.Helper()
+	cmd := e.command(name, nil, e.orders)
 	body, _ := json.Marshal(payload)
 	if _, err := e.run(cmd, e.request(tenantID, u7(e.t), "k-stage-"+uuid.NewString(), `{}`), fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
 		o, err := repo(e.t, h, e.orders).Get(ctx, orderID)
@@ -763,6 +769,26 @@ func TestConsumers(t *testing.T) {
 		if readErr != nil || got != "o-1" || len(decided) != 0 {
 			t.Fatalf("the consumer's read of r-lc13 gave %q, %v with the decisions %v; want the row under o-1 and no decision", got, readErr, decided)
 		}
+	})
+
+	t.Run("ST-SUP-RP10-LC17-T09 A consumer works off the messages of a sender that an earlier release declared, with the permission of that sender", func(t *testing.T) {
+		e.exec(`INSERT INTO orders (tenant_id, id, status, version) VALUES ('t1', 'o-former-1', 'open', 1), ('t1', 'o-former-2', 'open', 1)`)
+		// No release declared the command: the message is refused.
+		refused := e.stageBy("cancel-order", "t1", "o-former-1", map[string]string{"order": "o-former-1", "n": "1"})
+		e.waitState(t, refused, "parked")
+		e.rt.AddFormerStagers(map[string]map[string]string{"partner-replies": {"cancel-order": "cancel"}, "billing": {"other-order": "cancel"}})
+		defer e.rt.AddFormerStagers(nil)
+		e.decision.taken()
+		worked := e.stageBy("cancel-order", "t1", "o-former-2", map[string]string{"order": "o-former-2", "n": "1"})
+		e.waitState(t, worked, "done")
+		decided := false
+		for _, c := range e.decision.taken() {
+			decided = decided || c.Action == "cancel"
+		}
+		if !decided {
+			t.Fatal("the consumer did not decide the permission of the former sender")
+		}
+		e.exec(`DELETE FROM stego_outbox.messages WHERE destination = 'billing'`)
 	})
 
 	t.Run("ST-SUP-RP10-LC19-T01 A message delivered twice runs the consumer fill once", func(t *testing.T) {

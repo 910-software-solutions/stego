@@ -359,7 +359,7 @@ func zed(revision string) string {
 }
 
 // fakeSpiceDB is a fake SpiceDB gRPC server that records each request it gets. Like SpiceDB, it binds the
-// consistency of a lookup into the cursors it gives and refuses a cursor sent with another consistency.
+// consistency and the limit of a lookup into the cursors it gives, and refuses a cursor sent with another one of them.
 type fakeSpiceDB struct {
 	v1.UnimplementedPermissionsServiceServer
 	mu             sync.Mutex
@@ -376,11 +376,12 @@ type fakeSpiceDB struct {
 	cursors map[string]string
 }
 
-func consistencyKey(c *v1.Consistency) string {
+func cursorKey(request *v1.LookupResourcesRequest) string {
+	c := request.GetConsistency()
 	if c.GetFullyConsistent() {
-		return "fresh"
+		return fmt.Sprintf("%d fresh", request.GetOptionalLimit())
 	}
-	return "at_least:" + c.GetAtLeastAsFresh().GetToken()
+	return fmt.Sprintf("%d at_least:%s", request.GetOptionalLimit(), c.GetAtLeastAsFresh().GetToken())
 }
 
 func (f *fakeSpiceDB) CheckPermission(_ context.Context, request *v1.CheckPermissionRequest) (*v1.CheckPermissionResponse, error) {
@@ -435,16 +436,16 @@ func (f *fakeSpiceDB) LookupResources(request *v1.LookupResourcesRequest, stream
 	}
 	start := 0
 	if cursor := request.GetOptionalCursor().GetToken(); cursor != "" {
-		if bound, ok := f.cursors[cursor]; !ok || bound != consistencyKey(request.GetConsistency()) {
+		if bound, ok := f.cursors[cursor]; !ok || bound != cursorKey(request) {
 			f.mu.Unlock()
-			return status.Error(codes.InvalidArgument, "the cursor was made for another consistency")
+			return status.Error(codes.InvalidArgument, "the cursor was made for another consistency or another limit")
 		}
 		if _, err := fmt.Sscanf(cursor, "after-%d", &start); err != nil {
 			f.mu.Unlock()
 			return err
 		}
 	}
-	key := consistencyKey(request.GetConsistency())
+	key := cursorKey(request)
 	f.mu.Unlock()
 	for i := start; i < 4 && (request.GetOptionalLimit() == 0 || i-start < int(request.GetOptionalLimit())); i++ {
 		cursor := fmt.Sprintf("after-%d", i+1)
@@ -631,6 +632,59 @@ func TestSpiceDBProvider(t *testing.T) {
 		request.Page.Token = NewPageToken(spiceDBName, "after-2", AtLeast(floorLater))
 		if _, err := provider.Search(ctx, request); err == nil {
 			t.Fatal("the fake took a cursor with another consistency")
+		}
+	})
+
+	t.Run("ST-SUP-RP06-LC05-T10 The limit of a page can change during a search, and each resource comes once", func(t *testing.T) {
+		db := startSpiceDB(t, fixtureSchema)
+		// More resources than one lookup gives, so a page with no limit has a next page too.
+		const resources = searchLimit + 7
+		tuples := make([]Tuple, resources)
+		for i := range tuples {
+			tuples[i] = Tuple{Resource: doc(fmt.Sprintf("%04d", i)), Relation: "viewer", Subject: user("bob")}
+		}
+		var written Token
+		for part := range slices.Chunk(tuples, searchLimit) {
+			var err error
+			if written, err = db.provider.Touch(ctx, part, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, limits := range map[string][]int{
+			"small pages of changing sizes, then no limit": {2, 1, 5, 3, 0},
+			"no limit": {0},
+			"a limit over the largest one of SpiceDB":   {searchLimit + 1},
+			"the largest limit of SpiceDB, then a page": {searchLimit, 4, 10},
+		} {
+			request := SearchRequest{Subject: user("bob"), Action: Action{Name: "view"}, ResourceType: "document", Consistency: AtLeast(written)}
+			found := map[string]int{}
+			for n := 0; n == 0 || !request.Page.Token.IsZero(); n++ {
+				limit := limits[min(n, len(limits)-1)]
+				request.Page.Limit = limit
+				page, err := db.provider.Search(ctx, request)
+				if err != nil {
+					t.Fatalf("%s: page %d with the limit %d: %v", name, n+1, limit, err)
+				}
+				if limit > 0 && len(page.Resources) > limit {
+					t.Fatalf("%s: page %d holds %d resources, more than its limit %d", name, n+1, len(page.Resources), limit)
+				}
+				if want := min(limit, searchLimit); limit > 0 && len(page.Resources) != want && !page.Next.IsZero() {
+					t.Fatalf("%s: page %d holds %d resources before the end, want %d", name, n+1, len(page.Resources), want)
+				}
+				for _, resource := range page.Resources {
+					found[resource.ID]++
+				}
+				// The floor can rise between two pages, so each later page asks for another consistency than the first.
+				request.Page.Token, request.Consistency = page.Next, Fresh()
+			}
+			for _, tuple := range tuples {
+				if found[tuple.Resource.ID] != 1 {
+					t.Fatalf("%s: the search gave %s %d times, want once", name, tuple.Resource.ID, found[tuple.Resource.ID])
+				}
+			}
+			if len(found) != resources {
+				t.Fatalf("%s: the search gave %d resources, want %d", name, len(found), resources)
+			}
 		}
 	})
 

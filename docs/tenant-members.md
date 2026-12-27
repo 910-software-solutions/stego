@@ -258,10 +258,19 @@ the word that people see, change the `label`. When a release takes a role out of
 the list, the people who have it keep it: take it from each person first.
 `stego compat` warns.
 
+**An open invitation keeps its roles** when a release changes `given_by` or gives
+a role more in the schema. Withdraw the open invitations with that role first.
+
 **Nobody gives more than they have.** `stego validate` proves on the schema that
 each person who may give a role has each permission that the role has, also
 through the arrows of other types. It refuses the declaration when it finds a
 permission that the giver lacks, and names it.
+
+When a relation takes a permission away, as in `editor - suspended`, or when a
+person needs a second one, as in `editor & approver`, write the givers outside
+it: `admin + manager + (editor - suspended)`. A person whom `suspended` holds
+back could otherwise invite a second account of their own, which it does not.
+A role with such a permission cannot give itself.
 
 The service must use the runtime data path. The provider must tell the time of
 the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.

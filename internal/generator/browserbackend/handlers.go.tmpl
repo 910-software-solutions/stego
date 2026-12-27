@@ -15,7 +15,8 @@ import (
  "path"
  "regexp"
  "strconv"
- "strings"
+ "strings"{{if .Files}}
+ "sync"{{end}}
  "time"
  "unicode/utf8"
  client {{printf "%q" .Client}}
@@ -24,33 +25,45 @@ import (
 func(b *Backend)login(w http.ResponseWriter,r *http.Request){
  if !b.sameOrigin(r)&&r.Header.Get("Sec-Fetch-Site")!="same-origin"&&r.Header.Get("Sec-Fetch-Site")!="none"{failure(w,403);return}
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if (key!="return_to"&&key!="max_age")||len(values)!=1||key=="max_age"&&!signInAge.MatchString(values[0]){failure(w,400);return}}
- id,err:=randomValue();if err!=nil{failure(w,503);return};state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
- value:=session{Kind:"login",Expires:time.Now().Add(5*time.Minute).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:cookieID(r,SessionCookie)}
+ state,err:=randomValue();if err!=nil{failure(w,503);return};verifier,err:=randomValue();if err!=nil{failure(w,503);return};nonce,err:=randomValue();if err!=nil{failure(w,503);return}
+ value:=session{Kind:"login",Expires:time.Now().Add(loginLifetime).Unix(),State:state,Verifier:verifier,Nonce:nonce,ReturnTo:b.returnPath(query.Get("return_to")),Previous:cookieID(r,SessionCookie)}
  if query.Has("max_age"){
   value.SignInAfter=time.Now().Add(-signInSkew).Unix()
   // The callback compares the person with the one who was asked, also when their session ended in between.
   previous,_,_,err:=b.store.read(r.Context(),value.Previous);if errors.Is(err,errStore){failure(w,503);return}
   if err==nil&&previous.Kind=="active"{value.Subject=previous.Subject}
  }
- if old:=cookieID(r,LoginCookie);old!=""{if err:=b.store.remove(r.Context(),old);err!=nil{failure(w,503);return}}
- if err:=b.store.create(r.Context(),id,value);err!=nil{failure(w,503);return}
+ pending,err:=b.store.startLogin(value);if err!=nil{failure(w,503);return}
  target,err:=url.Parse(b.provider.metadata.Authorization);if err!=nil{failure(w,503);return};values:=target.Query();challenge:=sha256.Sum256([]byte(verifier))
  for key,value:=range map[string]string{"client_id":b.provider.options.ClientID,"redirect_uri":b.origin.String()+"/auth/callback","response_type":"code","scope":b.config.OAuthScope,"state":state,"nonce":nonce,"code_challenge_method":"S256","code_challenge":base64.RawURLEncoding.EncodeToString(challenge[:])}{values.Set(key,value)}
  if query.Has("max_age"){values.Set("prompt","login");values.Set("max_age",query.Get("max_age"))}
- target.RawQuery=values.Encode();setCookie(w,LoginCookie,id,300);http.Redirect(w,r,target.String(),302)
+ target.RawQuery=values.Encode();setCookie(w,LoginCookie,pending,int(loginLifetime/time.Second));http.Redirect(w,r,target.String(),302)
+}
+// revokeEnded revokes the tokens of the sessions that a new sign-in ended, in 5 seconds for all. Their sessions are gone,
+// so a provider that is away does not stop the new sign-in; a token that stays ends at its own time.
+func(b *Backend)revokeEnded(ctx context.Context,ended []session){
+ if len(ended)==0{return};work,cancel:=context.WithTimeout(context.WithoutCancel(ctx),5*time.Second);defer cancel()
+ for _,value:=range ended{_ = b.provider.revoke(work,value)}
 }
 func(b *Backend)callback(w http.ResponseWriter,r *http.Request){
  query,err:=url.ParseQuery(r.URL.RawQuery);if err!=nil{failure(w,400);return};for key,values:=range query{if len(values)!=1{failure(w,400);return};switch key{case "code","state","session_state","iss","error","error_description","error_uri":default:failure(w,400);return}}
  if query.Get("error")!=""||query.Get("code")==""||len(query.Get("code"))>4096||query.Get("state")==""||(query.Get("iss")!=""&&query.Get("iss")!=b.provider.options.Issuer){failure(w,400);return}
- id:=cookieID(r,LoginCookie);value,state,_,err:=b.store.read(r.Context(),id)
- if errors.Is(err,errStore){failure(w,503);return};if err!=nil||state!="login"||value.Kind!="login"||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
- value,err=b.store.consumeLogin(r.Context(),id);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return};clearCookie(w,LoginCookie)
+ pending:=cookieValue(r,LoginCookie);id,value,err:=b.store.pendingLogin(r.Context(),pending)
+ if errors.Is(err,errStore){failure(w,503);return};if err!=nil||subtle.ConstantTimeCompare([]byte(value.State),[]byte(query.Get("state")))!=1{failure(w,400);return}
+ // A stranger can send made-up codes. They take at most MaxLoginExchanges places at the provider, so that they cannot
+ // stop the renewals of the sessions. The login is not used yet, so the browser can send the callback again.
+ select{case b.exchanges<-struct{}{}:defer func(){<-b.exchanges}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ err=b.store.claimLogin(r.Context(),pending,id,value);if errors.Is(err,errStore){failure(w,503);return};if err!=nil{failure(w,400);return}
  token,err:=b.provider.tokens(r.Context(),url.Values{"grant_type":{"authorization_code"},"code":{query.Get("code")},"code_verifier":{value.Verifier},"redirect_uri":{b.origin.String()+"/auth/callback"}})
- if err!=nil{failure(w,502);return}
+ if err!=nil{b.store.releaseLogin(r.Context(),id)}
+ // The code is still good, so the browser can send the callback again. Only a login of a release before is gone now.
+ if errors.Is(err,errNotAsked)&&pending!=id{w.Header().Set("Retry-After","1");failure(w,503);return}
+ clearCookie(w,LoginCookie);if err!=nil{failure(w,502);return}
  published:=false;defer func(){if !published{_ = b.provider.revoke(r.Context(),session{Access:token.Access,Refresh:token.Refresh})}}()
  active,err:=b.provider.accept(r.Context(),token,value.Nonce,b.config.RolesClaim,nil,value.SignInAfter);if errors.Is(err,errSignInOld){response(w,502,map[string]string{"error":"sign_in_not_recent"});return};if err!=nil{failure(w,502);return}
  sessionID,err:=randomValue();if err!=nil{failure(w,503);return};active.CSRF,err=randomValue();if err!=nil{failure(w,503);return}
- if err:=b.store.activate(r.Context(),sessionID,active,value.Previous);err!=nil{failure(w,503);return};published=true{{if .LocalApplication}};b.sockets.end(value.Previous){{end}}
+ ended,err:=b.store.activate(r.Context(),sessionID,active,value.Previous);if err!=nil{failure(w,503);return};published=true{{if .LocalApplication}};b.sockets.end(value.Previous){{end}}
+ b.revokeEnded(r.Context(),ended)
  // Another person than the one who was asked does not come to the page of the first one.
  target:=value.ReturnTo;if value.Subject!=""&&value.Subject!=active.Subject{target="/"}
  setCookie(w,SessionCookie,sessionID,int(active.Expires-time.Now().Unix()));{{if .LocalApplication}}b.completeApplicationLogin(w,target){{else}}http.Redirect(w,r,target,303){{end}}
@@ -66,19 +79,43 @@ func(b *Backend)active(ctx context.Context,id string)(session,error){
  }
  for{
  value,state,changed,err:=b.store.read(waitCtx,id);if err!=nil{return session{},err};if value.Kind!="active"{return session{},errSession}
+ // The request takes the place of its person before it waits for anything.
+ if !takePlace(ctx,value.Subject){return session{},errBusy}
  if state=="refreshing"{if time.Since(changed)>30*time.Second{b.abandonRefresh(ctx,id,nil);return session{},errSession};if err:=wait();err!=nil{return session{},err};continue}
  if state!="active"{return session{},errSession};if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){return value,nil}
+ // A renewal that must wait for the provider writes nothing.
+ if b.away.waiting(value.Subject){return session{},errBusy}
  value,err=b.store.claimRefresh(waitCtx,id);if errors.Is(err,errBusy){if err:=wait();err!=nil{return session{},err};continue};if err!=nil{return session{},err}
  // A previous caller can finish between read and claim. Do not rotate twice.
  if value.AccessExpires>time.Now().Add(15*time.Second).Unix(){if err:=b.store.finishRefresh(ctx,id,value);err!=nil{b.abandonRefresh(ctx,id,nil);return session{},err};return value,nil}
  if value.Refresh==""{b.abandonRefresh(ctx,id,nil);return session{},errSession}
- token,err:=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{value.Refresh}})
+ token,err:=b.renew(ctx,value.Subject,value.Refresh)
+ // The provider did not take the request, so the refresh token is still good: the session stays, and the browser asks
+ // again (ST-SUP-RC02-OC64). After a lost answer the token can be used, so the session ends.
+ if errors.Is(err,errNotAsked){if err:=b.store.releaseRefresh(ctx,id);err!=nil{return session{},err};return session{},errBusy}
  if err!=nil{b.abandonRefresh(ctx,id,nil);return session{},errSession}
  updated,err:=b.provider.accept(ctx,token,"",b.config.RolesClaim,&value,0)
  if err!=nil{b.abandonRefresh(ctx,id,&session{Access:token.Access,Refresh:token.Refresh});return session{},errSession}
  if err:=b.store.finishRefresh(ctx,id,updated);err!=nil{b.abandonRefresh(ctx,id,&updated);return session{},errSession}
  return updated,nil
  }
+}
+// renew sends the renewal of a session of one person, unless the provider is away.
+func(b *Backend)renew(ctx context.Context,subject,refresh string)(token oauthTokens,err error){
+ give,ok:=b.renewals.Take(ctx,subject);if !ok{return token,errNoPlace};defer give()
+ ok,turn:=b.away.ask();if !ok{return token,errNotAsked}
+ // A panic counts as a provider that is away, so that the next renewal can ask.
+ start,outcome:=time.Now(),providerSilent;defer func(){b.away.answer(subject,turn,outcome)}()
+ token,err=b.provider.tokens(ctx,url.Values{"grant_type":{"refresh_token"},"refresh_token":{refresh}})
+ // One person must not hold back the renewals of the others, so only a renewal that waited for providerPause does that.
+ quick:=time.Since(start)<providerPause
+ switch{
+ case !errors.Is(err,errNotAsked)&&!errors.Is(err,errLost):outcome=providerAnswered
+ // A full backend and a caller that left at once tell nothing about the provider.
+ case errors.Is(err,errNoPlace)||(quick&&errors.Is(ctx.Err(),context.Canceled)):outcome=providerUnknown
+ case quick:outcome=providerFailed
+ }
+ return token,err
 }
 // A cancelled request must not retain a refresh claim or an unpublished token.
 func(b *Backend)abandonRefresh(ctx context.Context,id string,value *session){
@@ -138,7 +175,7 @@ func(b *Backend)confirmLogout(w http.ResponseWriter,r *http.Request){
  w.Header().Set("Content-Type","text/html; charset=utf-8");_ = logoutPage.Execute(w,struct{CSRF string;Provider bool}{csrf,b.logoutTarget!=""})
 }
 func logoutForm(r *http.Request)(string,bool,error){
- data,err:=io.ReadAll(io.LimitReader(r.Body,4097));if err!=nil||len(data)>4096{return "",false,errSession}
+ data,err:=io.ReadAll(io.LimitReader(r.Body,maxLogoutForm+1));if err!=nil||len(data)>maxLogoutForm{return "",false,errSession}
  if len(r.Header.Values("Content-Type"))>1{return "",false,errSession}
  media:="";if raw:=r.Header.Get("Content-Type");raw!=""{media,_,err=mime.ParseMediaType(raw);if err!=nil{return "",false,errSession}}
  if media==""||media=="application/json"{if len(data)!=0{return "",false,errSession};return "",false,nil}
@@ -150,8 +187,11 @@ func(b *Backend)logout(w http.ResponseWriter,r *http.Request){
  if errors.Is(err,errStore){sessionError(w,err);return};if err!=nil{clearCookie(w,SessionCookie);if form{http.Redirect(w,r,"/auth/logout",303)}else{w.WriteHeader(204)};return}
  csrfOK:=b.csrf(r,value);if form{csrfOK=value.CSRF!=""&&subtle.ConstantTimeCompare([]byte(formCSRF),[]byte(value.CSRF))==1}
  if value.Kind!="active"||(state!="active"&&state!="refreshing")||!csrfOK{failure(w,403);return}
- if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie)
- if b.provider.revoke(r.Context(),value)!=nil{failure(w,502);return};if form{target:="/auth/logout";if b.logoutTarget!=""{target=b.logoutTarget;w.Header().Set("Content-Security-Policy",strings.Replace(w.Header().Get("Content-Security-Policy"),"form-action 'self'","form-action 'self' "+b.logoutOrigin,1))};http.Redirect(w,r,target,303)}else{w.WriteHeader(204)}
+ // From here the sign-out ends also when the browser goes away, such as a tab that closes: a sign-out that removed the
+ // session and did not revoke its token leaves a token that nobody can revoke any more. The time limit stays.
+ deadline,_:=r.Context().Deadline();ctx,cancel:=context.WithDeadline(context.WithoutCancel(r.Context()),deadline);defer cancel()
+ if b.store.remove(ctx,id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie)
+ if b.provider.revoke(ctx,value)!=nil{failure(w,502);return};if form{target:="/auth/logout";if b.logoutTarget!=""{target=b.logoutTarget;w.Header().Set("Content-Security-Policy",strings.Replace(w.Header().Get("Content-Security-Policy"),"form-action 'self'","form-action 'self' "+b.logoutOrigin,1))};http.Redirect(w,r,target,303)}else{w.WriteHeader(204)}
 }
 {{if .LocalApplication}}
 // Commit a document at this origin before entering a protected application.
@@ -256,8 +296,10 @@ func revocationPending(w http.ResponseWriter,state string){
 // forwardedResponseHeaders is the allow list of the API response headers that the proxy returns to the browser,
 // beside a checked Location: the headers of content and cache, and the response headers of the STEGO API contract.
 // Authz-Revocation-Location is returned only in the form of revocationLocation.
-var forwardedResponseHeaders=[...]string{"Content-Type","ETag","Retry-After","Idempotent-Replayed","Authz-Revocation","Preference-Applied"}
-func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
+var forwardedResponseHeaders=[...]string{"Content-Type","ETag","Retry-After","Idempotent-Replayed","Authz-Revocation","Preference-Applied"{{if .Uploads}},"Upload-Complete","Upload-Offset","Upload-Length","Upload-Limit"{{end}}}
+// proxy checks the session and the CSRF value of a request and sends it to its API.{{if .Files}} file is the declared route with a
+// file that it goes to, or nil, and free gives the permit of the request back before the transfer of the file.{{end}}
+func(b *Backend)proxy(w http.ResponseWriter,r *http.Request{{if .Files}},file *fileRoute,free func(){{end}}){
  switch r.Method{case "GET","HEAD","POST","PUT","PATCH","DELETE":default:w.Header().Set("Allow","GET, HEAD, POST, PUT, PATCH, DELETE");failure(w,405);return}
  // A ; in a path segment (a matrix parameter, or the ..; of a servlet container) and a percent sign after the decode
  // (a double encoding such as %252e) mean another path to a lenient upstream than to this proxy, so no such path
@@ -268,20 +310,25 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
  id:=cookieID(r,SessionCookie)
  if r.Method!="GET"&&r.Method!="HEAD"{value,_,_,err:=b.store.read(r.Context(),id);if err!=nil{sessionError(w,err);return};if value.Kind!="active"||{{if .LocalApplication}}!b.applicationCSRF(r){{else}}!b.csrf(r,value){{end}}{failure(w,403);return}}
  {{if .LocalApplication}}value,ok:=b.applicationSession(w,r);if !ok{return}{{else}}value,err:=b.active(r.Context(),id);if err!=nil{sessionError(w,err);return}{{end}}
- if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
- body,err:=io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}
+ {{if .Files}}var body []byte;var stream io.Reader
+ if file!=nil{if !file.sized(w,r){return};var goes bool;if stream,goes=file.begin(w,r);!goes{return}}else{
+ {{end}}if r.ContentLength>client.MaxRequestBytes{failure(w,413);return}
+ {{if .Files}}var err error;body,err={{else}}body,err:={{end}}io.ReadAll(io.LimitReader(r.Body,client.MaxRequestBytes+1));if err!=nil{failure(w,400);return};if len(body)>client.MaxRequestBytes{failure(w,413);return}{{if .Files}}
+ }{{end}}
  if (r.Method=="GET"||r.Method=="HEAD")&&len(body)!=0{failure(w,400);return}
  headers:=http.Header{"Authorization":{"Bearer "+value.Access}}
  for _,name:=range forwardedRequestHeaders{values:=r.Header.Values(name);if len(values)>1{failure(w,400);return};if len(values)==1&&name!="Prefer"{headers.Set(name,values[0])}}
- waiting:=headers.Get("Authz-Revocation-After")!=""
+ {{if .Files}}if file!=nil&&stream!=nil{if digest:=r.Header.Values("Repr-Digest");len(digest)!=0{headers["Repr-Digest"]=digest}}
+ {{end}}waiting:=headers.Get("Authz-Revocation-After")!=""
  if wait:=preferWait(r.Header.Get("Prefer"),waiting);wait!=""{headers.Set("Prefer",wait)}
  // The request goes to the one fixed origin of the API whose prefix its path is under, and nothing in the request
  // chooses the host (ST-SUP-RC02-OC58). A path under no API prefix, such as an asset of a local application, goes
  // to the API of api_prefix. It takes a permit of that API, and a waiting read a wait of that API, so that a slow
  // API cannot take the capacity of another.
  route:=b.apiPrefix(r.URL.Path);if route==nil{route=&b.main}
- prefix,api:=route.prefix,route.upstream
- select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ api:=route.upstream
+ {{if .Files}}if file==nil{ {{end}}select{case route.permits<-struct{}{}:defer func(){<-route.permits}();default:w.Header().Set("Retry-After","1");failure(w,503);return}
+ give:=route.people.Try(value.Subject,1);if give==nil{w.Header().Set("Retry-After","1");failure(w,503);return};defer give(){{if .Files}} }{{end}}
  // A request that waits takes a slot of its session for its revocation and a slot of the wait pool of its API. The
  // requests of one session for one revocation share one slot, at most MaxReadsPerWait of them, as the service makes
  // one wait of them (decision ST-SUP-Q238 (c)), and the requests that wait on one API are at most half of its permits
@@ -296,19 +343,33 @@ func(b *Backend)proxy(w http.ResponseWriter,r *http.Request){
   case !valid:
    // The API refuses the header at once (400), and does not wait.
    headers.Set("Prefer","wait=0")
-  case route.sessions.take(route.waits,id,revocation):
-   defer route.sessions.give(route.waits,id,revocation)
-  default:
+  case route.sessions.take(route.waits,value.Subject,id,revocation):
+   {{if .Files}}give:=sync.OnceFunc(func(){route.sessions.give(route.waits,id,revocation)});defer give()
+   // The API waits before the first byte of a file, and for maxWait seconds at most, so a transfer gives the slot back
+   // then, and a slow one holds up no other request that waits.
+   if file!=nil{ended:=time.AfterFunc((time.Duration(maxWait)+1)*time.Second,give);defer ended.Stop()}
+   {{else}}defer route.sessions.give(route.waits,id,revocation)
+   {{end}}  default:
    state:=revocationState(r.Context(),api,headers.Get("Authorization"),revocation,headers["Stego-Tenant"])
    if state!="complete"&&state!="expired"{revocationPending(w,state);return}
    headers.Set("Prefer","wait=0")
   }
  }
- upstream,err:=api.Do(r.Context(),r.Method,r.URL.RequestURI(),headers,body);if err!=nil{failure(w,502);return}
- if upstream.StatusCode==401{if age,ok:=signInTooOld(upstream.Header);ok{signInAgain(w,age);return}}
- if upstream.StatusCode==401{if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie);reauthenticate(w);return}
- for _,name:=range forwardedResponseHeaders{if value:=upstream.Header.Get(name);value!=""{w.Header().Set(name,value)}}
- if location:=upstream.Header.Get("Authz-Revocation-Location");location!=""&&revocationLocation.MatchString(location){w.Header().Set("Authz-Revocation-Location",location)}
- if location:=upstream.Header.Get("Location");location!=""{target,err:=url.Parse(location);if err!=nil||target.IsAbs()||target.Host!=""||target.RawPath!=""||path.Clean(target.Path)!=target.Path||!strings.HasPrefix(target.Path,prefix+"/")||strings.ContainsAny(location,"\\\r\n\x00"){failure(w,502);return};w.Header().Set("Location",location)}
- w.WriteHeader(upstream.StatusCode);if r.Method!="HEAD"{_,_=w.Write(upstream.Body)}
+ {{if .Files}}if file!=nil{free();b.transfer(w,r,stream,route,file,headers,id,value.Subject);return}
+ {{end}}upstream,err:=api.Do(r.Context(),r.Method,r.URL.RequestURI(),headers,body);if err!=nil{failure(w,502);return}
+ b.answer(w,r,route,id,upstream.StatusCode,upstream.Header,upstream.Body)
+}
+// forwardAnswer sets the headers of forwardedResponseHeaders and a well-formed Authz-Revocation-Location.
+func forwardAnswer(w http.ResponseWriter,upstream http.Header){
+ for _,name:=range forwardedResponseHeaders{if value:=upstream.Get(name);value!=""{w.Header().Set(name,value)}}
+ if location:=upstream.Get("Authz-Revocation-Location");location!=""&&revocationLocation.MatchString(location){w.Header().Set("Authz-Revocation-Location",location)}
+}
+// answer gives the whole answer of an API to the browser. A 401 ends the session, except for a sign-in that is too old for
+// the API: the session stays, and the browser gets the way to a new sign-in.
+func(b *Backend)answer(w http.ResponseWriter,r *http.Request,route *apiRoute,id string,status int,header http.Header,body []byte){
+ if status==401{if age,ok:=signInTooOld(header);ok{signInAgain(w,age);return}}
+ if status==401{if b.store.remove(r.Context(),id)!=nil{failure(w,503);return};{{if .LocalApplication}}b.sockets.end(id);{{end}}clearCookie(w,SessionCookie);reauthenticate(w);return}
+ forwardAnswer(w,header)
+ if location:=header.Get("Location");location!=""{target,err:=url.Parse(location);if err!=nil||target.IsAbs()||target.Host!=""||target.RawPath!=""||path.Clean(target.Path)!=target.Path||!strings.HasPrefix(target.Path,route.prefix+"/")||strings.ContainsAny(location,"\\\r\n\x00"){failure(w,502);return};w.Header().Set("Location",location)}
+ w.WriteHeader(status);if r.Method!="HEAD"{_,_=w.Write(body)}
 }

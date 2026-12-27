@@ -83,10 +83,10 @@ the keys under `attributes`:
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
 | `account.sign_in.changed` | A person added a sign-in to their account or took one off. The row in `stego_sign_in_changes` is the record; the line is its copy outside of the database | `change` (`attached` or `detached`), `account` and `sign_in`, which are opaque IDs | INFO |
+| `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time` that is a whole number of seconds, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
 | `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
 | `migrate.provisioning.sign_in_taken_off` | The migration job, for a person in the list of the operators or the openers whose sign-in was taken off an account. The job makes a new account for it and gives that one the relation | `relation`, `place` (in the list) and `stego.remedy` | WARN |
 | `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
-| `auth.auth_time_missing` | An operation needed a recent sign-in and the token holds no `auth_time` that is a whole number of seconds, so it was refused with 401 and the code `auth.sign_in_not_recent`, at most one line in one minute for each demand (see [Let the provider tell when a person signed in](#let-the-provider-tell-when-a-person-signed-in)) | `stego.held_back`, the count of such refusals that wrote no line since the last one | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
@@ -208,7 +208,8 @@ database whose ledger row is `deleting`.
 
 No line holds a value of a request: no path value, query, header, body,
 token, tenant, principal, resource ID or error text. The route is the
-template, never the path. A line also holds no IP address and no user agent
+template, never the path. The one exception is `request.over_limit`, which
+names the tenant and the opaque ID of the caller that is over a rate limit. A line also holds no IP address and no user agent
 of the client, because these are personal data. To find the source of a
 request, such as of a flood of 401 answers, use the access log of the ingress
 or the router in front of the service.
@@ -266,9 +267,57 @@ each level too:
   and no ID. A refusal, a missing row and a bad request write no line.
 - `command.seal.pass` and `command.reseal.pass` (INFO): a pass of the seal or
   the re-seal of a secret column.
+
+The limits of the requests write these:
+
+- `service.start.rate_limits` (INFO): the mode at the start, whether the
+  deployment changed it (`stego.mode_changed`), and the count of the limits that
+  the deployment changed (`stego.limits_changed`), with no ID and no number.
+- `request.over_limit` (WARN): a request over a limit, with the route, the limit
+  (`caller` or `tenant`), the outcome (`refused` or `reported`), the tenant ID
+  (`stego.tenant`) and the opaque ID of the caller (`stego.principal`). It comes at most
+  one time a minute for one caller, route and limit, 3 times a minute for one
+  caller, and 20 times a minute for a process; the next one gives the count held
+  back. The counter
+  `request.limited` counts each such request. Its outcome `untracked` is a
+  request that was served and not counted, because the table of the limits was
+  full.
+- `database.share.busy` (WARN): a tenant held its part of the database
+  connections, and another request of it waited 5 seconds and got 503.
+
  The export to an OpenTelemetry collector does not
 change with the level: a collector filters the records by severity. Keep the
 migration Job at `info`, so its log shows each step.
+
+## Change the rate limits of a deployment
+
+`STEGO_RATE_LIMITS` changes the [declared limits](commands-queries-workers.md#limit-requests)
+of one deployment with no new build. Give it in the ConfigMap
+`<service>-config` and restart the pods. It holds one JSON object, and each
+member is optional:
+
+```json
+{"mode": "report",
+ "caller": {"rate": "50/s", "burst": 500},
+ "tenant": {"rate": "1000/s", "burst": 5000},
+ "routes": {"commands.send-campaign": {"caller": {"rate": "20/h"}},
+            "collections.invoices.list": {"tenant": {"rate": "100/s", "burst": 300}}},
+ "tenants": {"acme": {"rate": "2000/s", "burst": 10000}},
+ "callers": {"import-service": {"rate": "200/s", "burst": 2000}}}
+```
+
+- `mode` is `enforce` or `report`. When the limits refuse real people, set
+  `{"mode":"report"}`: the service then refuses nobody and still counts.
+- `caller` and `tenant` change the limits of the service.
+- `routes` changes a number that the declaration gives a route. It cannot give
+  a limit to a route that has none.
+- `tenants` and `callers` give one tenant, by its ID, or one caller, by the
+  subject of its token, a number in place of the limit of the service. They do
+  not change the limit of a route.
+
+It cannot remove a limit, and a service whose declaration states the mode
+`none` refuses it. The process does not start with a value that it cannot read,
+and the error names the setting and never shows the value.
 
 ## Where each secret is
 
@@ -290,6 +339,89 @@ migration Job is `<service>-migrate-<release>`.
 
 A browser service has one Deployment, `<service>`, which reads the key `url`
 of `<service>-database`. Its migration Job reads `<service>-database-owner`.
+
+## Give the database logins their passwords
+
+The role migration (`out/internal/tenancy/migrations/roles.sql`) makes the
+roles of a rest-crud or an rpc-service service with no login and no password.
+No STEGO command sets a password. The database administrator gives a login to
+four of the roles, one time, after the role migration and before the first
+migration Job. For a browser service, use the SQL of the
+[browser backend](../registry/components/browser-backend/README.md) in place
+of this section.
+
+| Role | Connection setting | What connects with it |
+|---|---|---|
+| `<service>_owner` | `STEGO_MIGRATION_DATABASE_URL` | the migration Job only |
+| `<service>_runtime` | `DATABASE_URL` | each mode of the service |
+| `<service>_worker` | `STEGO_WORKER_DATABASE_URL` | the worker mode |
+| `<service>_relay` | `STEGO_RELAY_DATABASE_URL` | the worker mode, for the relationships that go to SpiceDB |
+
+Each setting has a `_FILE` form, such as `DATABASE_URL_FILE`, which names a
+file that holds the connection string. The table in [Where each secret
+is](#where-each-secret-is) gives the Secret and the key of each one. Do not
+give a login to `<service>_idempotency_purge` or `<service>_outbox_relay`:
+they own functions, and the role migration refuses one that can log in.
+
+In a role name, each `-` of the service name is a `_`. Do these steps on a
+host that only the administrator uses:
+
+1. Make a password for each role, in a file that only you can read. The
+   password has only hexadecimal digits, so it needs no encoding in a
+   connection string:
+
+   ```sh
+   (umask 077; for role in owner runtime worker relay; do openssl rand -hex 32 > "$role.password"; done)
+   ```
+
+2. Connect with `psql` as the database administrator. Make sure that the
+   server keeps passwords as SCRAM: `SHOW password_encryption` must give
+   `scram-sha-256`. If it gives `md5`, run `SET password_encryption =
+   'scram-sha-256';` in the session first. Then set each password.
+   `\password` asks for the password and sends only its SCRAM verifier. Thus
+   the password is not in the SQL, the shell history or the list of
+   processes, and the server log can hold only the verifier:
+
+   ```psql
+   SHOW password_encryption;
+   \password <service>_owner
+   \password <service>_runtime
+   \password <service>_worker
+   \password <service>_relay
+   ```
+
+3. In the same session, let the four roles log in:
+
+   ```sql
+   ALTER ROLE <service>_owner LOGIN;
+   ALTER ROLE <service>_runtime LOGIN;
+   ALTER ROLE <service>_worker LOGIN;
+   ALTER ROLE <service>_relay LOGIN;
+   ```
+
+4. Write each connection string into a file. `printf` and `$(...)` with `cat`
+   keep the password out of the list of processes, because `printf` is a part
+   of the shell:
+
+   ```sh
+   (umask 077; for role in owner runtime worker relay; do
+     printf 'postgres://%s:%s@%s/%s?sslmode=verify-full' "<service>_$role" "$(cat "$role.password")" '<host>:5432' '<database>' > "$role.url"
+   done)
+   ```
+
+5. Put each connection string into the key of its Secret, with your secret
+   operator. When you make a Secret with `kubectl`, use `--from-file`, such as
+   `--from-file=url=runtime.url`. Do not use `--from-literal`, which puts the
+   password on the command line.
+6. Remove the files: `shred -u *.password *.url`.
+
+You can run the role migration again at a later time, such as after an
+upgrade. From tenancy 2.0.1, it keeps the logins and the passwords of these
+four roles, and it resets each other attribute, such as `SUPERUSER`,
+`CREATEDB` and `BYPASSRLS`. Before that version, it set `NOLOGIN` on the four
+roles. The open connections stayed, and each new connection failed with
+SQLSTATE 28000. After such a run, do step 3 again. The passwords are still
+there.
 
 ## Rotate a database password
 
@@ -1089,7 +1221,8 @@ service, because a request body can hold a secret. The table
 derived from the first key, and no plain hash of the body. From runtime
 v0.138.0 the key ring also seals the stored answers of the idempotency keys,
 and a service with a `pii` field and no `secret` field needs a key ring too,
-because an answer can hold the `pii` field. Keep an earlier key in the ring
+because an answer can hold the `pii` field. A service with a file field needs it
+too: it seals the key of each file (see [Files](files.md)). Keep an earlier key in the ring
 at least for the idempotency retention after it stops being first: a replay
 of an answer that it sealed needs it.
 
@@ -1167,7 +1300,7 @@ Wait until both rollouts complete before you start the next phase.
    the number of those values that do not open, for example of a key that the
    ring no longer holds. The run logs the first three such rows with their
    column and row, and then one count for the column and the tenant.
-3. Remove the old key only when both of these are true:
+3. Remove the old key only when all three of these are true:
    - each column logged `left=0` in one complete run of runtime v0.207.0 or
      later that started after both rollouts of phase 2 completed. A run that
      started earlier can miss values that an old pod wrote. A run of a runtime
@@ -1178,7 +1311,22 @@ Wait until both rollouts complete before you start the next phase.
    - the idempotency retention of the service (24 hours when the declaration
      gives none) has passed since phase 2. An idempotency key of that time
      holds a fingerprint of the old key, and a retry with that key needs the
-     old key to match it.
+     old key to match it;
+   - for a service with a `pii` field, no message of an after slot from before
+     the end of phase 2 is open. Such a message is sealed with the key of its
+     time, and the re-seal job does not change it. It can wait or be parked for
+     longer than the retention above. Without its key it never opens, so its
+     slot never runs, and it holds back each later slot message of its row.
+     This query gives no row then:
+
+     ```sql
+     -- Connected to the database <service>, as a database administrator. Give the time when the rollout of phase 2 was complete:
+     SELECT id, tenant_id, resource_key, state, created_at FROM stego_outbox.messages WHERE private AND state NOT IN ('done', 'discarded') AND created_at < '<time>' ORDER BY created_at;
+     ```
+
+     A message in the state `parked` waits for a person: send it again or
+     discard it (see [See and resolve the parked
+     messages](commands-queries-workers.md#see-and-resolve-the-parked-messages)).
 
    **Never remove a key while a run logs `left` above 0 for a column.** Each
    such value needs a key of the ring to open. Find why it stays: a value with
@@ -1352,7 +1500,9 @@ Do these steps in this order:
 8. Deny each request to the worker pods, then start the worker Deployment
    only. Its relay sends the messages of step 6. When none of them is pending,
    remove each relationship that you wrote down in step 6 (see [The
-   outbox](#the-outbox)), and then remove the policy. The worker pods serve the
+   outbox](#the-outbox)). For a service with a `pii` field, delete again each
+   row that a person deleted after `T0` (see [Delete again what was
+   deleted](#delete-again-what-was-deleted)). Then remove the policy. The worker pods serve the
    same routes as the API pods, and no Service selects them, but a client on
    the pod network can reach them. The kubelet probes are not blocked by this
    policy on most network plugins; check yours:
@@ -1372,6 +1522,53 @@ Do these steps in this order:
 
 9. Start the api Deployment: scale it back, or start the sync of Argo CD again.
 10. Do the checks below for the outbox, SpiceDB and the audit sink.
+
+### Delete again what was deleted
+
+A backup from before a delete brings the row back. Delete each such row again
+before a client reaches the service:
+
+1. Read in the audit sink each entry after `T0` with the outcome `ok`, a
+   `before` and no `after`, **whatever its action**. Each one is a delete. The
+   action of a delete through a collection is `delete`, and the action of a
+   delete by a command is the name of that command, for example
+   `forget-person`. So a search for the action `delete` misses people. Each
+   entry names the tenant, the resource type and the ID of the row. The default
+   sink is in the same database, so it lost these entries with it. **A service
+   that promises erasure needs the HTTPS sink** (`STEGO_AUDIT_SINK_URL`).
+2. Read also each entry after `T0` with the outcome `ok`, a `before` and an
+   `after` whose `patch` names a `pii` field. The person may have removed that
+   value and kept the row. The audit holds `[redacted]` for an empty value and
+   for a new one, so it cannot tell the two apart. Check each such row at its
+   source, for example with the person or in the system that sent the change,
+   and send the change to the service again.
+3. The delete removed the relationships of the row from SpiceDB, and SpiceDB
+   did not go back to `T0`. So give yourself the relation that may delete it,
+   such as `owner`, for each row:
+
+   ```sh
+   zed relationship touch '<resource type>:<base64url of the tenant ID>/<base64url of the row ID>' owner 'user:<your subject ID>'
+   ```
+
+   Your subject ID is the one that the relationships of your own rows hold.
+   Wait 5 seconds (see [Write a grant in SpiceDB
+   yourself](#write-a-grant-in-spicedb-yourself)).
+4. The policy of step 8 denies each request, and `kubectl port-forward` still
+   reaches a worker pod, which serves the same routes as the API. Send the
+   delete of each row to it, with the API or the CLI of the service:
+
+   ```sh
+   kubectl port-forward -n <namespace> deployment/<service>-worker 8080:8080
+   ```
+
+   Use the delete of the service and no SQL. It removes the row, closes the
+   stored answers of the dump that can hold it, empties its slot messages and
+   writes its audit row.
+5. Read each row again. The answer is 404.
+6. For an entity with `viewers`, the backup also brings back who viewed a row.
+   Send the command that erased a person again for each person that you erased
+   after `T0`, or remove their entries again (see [When a person asks you to erase
+   their data](#when-a-person-asks-you-to-erase-their-data)).
 
 ### Drill a restore beside the live database
 
@@ -1497,6 +1694,139 @@ the lost rows.
 
 The audit rows after `T0` are lost in the database. The audit sink holds the
 copies that it got. Keep them as the record of that time.
+
+## What a delete leaves
+
+A delete of a row of an entity with a `pii` field removes in one transaction the
+row, the stored answers that can hold it, and the messages of its after slots.
+If one of them fails, the delete fails and changes nothing. This is what is left:
+
+| Copy | After the delete | Stays for |
+|---|---|---|
+| The row | Gone for each query | - |
+| The stored answers of the idempotency keys | Replaced with a 410 with no value | - |
+| The messages of after slots in the outbox | Sealed from the start. A message that waits or is parked is emptied. One whose attempt a worker runs is emptied when that attempt ends, and does not run again when it failed | Until that attempt ends |
+| The messages that a fill stages itself, for a worker or a destination | The delete does not change them. They hold what the fill put in them, in clear | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
+| The events of another service that a subscription consumed | The delete does not change them. They hold the fields that the other service sends | 7 days after they are done. No fixed end while one waits or is parked, or after a person discarded it |
+| The row of an emptied message in the outbox | The tenant, the type and the ID of the deleted row, the name of the slot, times, counts and a hash. It holds no value | No fixed end, so longer than the audit keeps the ID |
+| The audit rows and the audit sink | The ID, and the marker of redaction for each `pii` field. They never held the value | 13 months by default (`audit.retention`) |
+| Who viewed the row, for an entity with `viewers` | Gone | - |
+| Who changed the row, for an entity with `activity` | A read of the audit rows. After the delete only a holder of the permission `activity_after_delete` sees it | As the audit rows |
+| The change event of the delete | The ID, and `null` for each `pii` field | - |
+| Earlier change events with a `pii` field that `events` lists, delivered | The payload in the outbox is emptied when the event is delivered. STEGO cannot reach the topic and its consumers | The retention of the topic, and as long as each consumer keeps its copy |
+| Such change events that wait or are parked | The delete does not change them. They hold the value in clear in the outbox, and it goes to the topic | No fixed end: until the broker takes the event. A parked one waits for a person (see [The outbox](#the-outbox)) |
+| The bytes of the row in the files of the database | No query reads them | Until a vacuum of the table |
+| The WAL and its archive | They cannot be removed for one row | Until the server uses the file again, and the retention of the archive |
+| Backups and snapshots of the disk | They cannot be removed for one row | Their retention, counted from the vacuum after the delete |
+| Devices, exports, screenshots and mails | STEGO cannot reach them | No limit that STEGO can set |
+
+So let a fill put the ID of the row in a message, and no personal value. The
+worker reads the row then, and finds none after a delete.
+
+A message that a delete emptied has the state `discarded` and the failure code
+`row-deleted`. When the delete discards a message whose attempt a worker runs,
+the worker writes no log line and no metric for it, because nothing is left to
+do. When the message was parked before, its alert `outbox.parked` has no line
+that ends it: look for the message in the list of the parked messages. When it
+is not there and a query of `stego_outbox.messages` gives `row-deleted` for its
+ID, close the alert.
+
+**A message that a person discards keeps its content, with no end**, when it is
+not sealed: no purge removes a discarded message, and a delete of the row does
+not change it. That is so for the messages that a fill stages itself, for the
+events of a subscription, and for each slot message that a release from before
+these rules wrote. To discard one is not enough to say that the data is gone.
+Empty it too:
+
+```sql
+-- Connected to the database <service>, as a database administrator:
+UPDATE stego_outbox.messages SET payload = '{}'::bytea WHERE state = 'discarded' AND payload <> '{}'::bytea AND tenant_id = '<tenant ID>' AND resource_key = '<resource type>:<row ID>';
+```
+
+The statement changes the discarded messages of that one row and no other. The
+key of the event of a subscription is the row of the service that sent it.
+
+Keep the backups and the WAL archive for at most 30 days, and tell the people
+that. For example: "Data that you delete is gone from the service at once. It
+can stay in our backups for up to 30 days." After a restore, delete again what
+was deleted: see [Delete again what was
+deleted](#delete-again-what-was-deleted).
+
+These rules hold for a delete through a collection, a command or a worker. A
+delete in SQL by a person closes no copy.
+
+### When a person asks you to erase their data
+
+The deletes above remove the rows that are about the person. Their ID also stays
+as the one who did something with the rows of others, in two places:
+
+| Where | What to do | Why |
+|---|---|---|
+| Who viewed the rows, for an entity with `viewers` | Let the command that erases the person call `ForgetViewer` (see [When a person is erased](activity.md#when-a-person-is-erased)). The person is then off each list at once. Their entries stay for the auditors alone, until `audit.viewers_kept` after the last view, 90 days by default. To remove them at once, use the statement below | The list is a help for the users, and it does not need a person who is gone. The auditors can need to know who saw a row, for a limited time |
+| The audit rows and the audit sink, and so who changed the rows | Nothing. They stay until `audit.retention` ends, 13 months by default | They are the record of who changed what, and of who read personal data. Each row holds the hash of the row before it, so nobody can take one out and keep the proof that no other row was changed |
+
+Do these steps when the person can no longer sign in. A read that they make later
+makes an entry again.
+
+To remove the entries too, and not only to hide them:
+
+1. Take the ID of the person in SpiceDB, such as `aHR0cHM6...`, before you
+   delete the row that holds it. It is the `id` of the `actor` in the answers of
+   `viewers` and `activity`. When the `type` of the `actor` there is not `user`,
+   write that type in place of `user` in the statement.
+2. Run the statement for each tenant that the person was in, with `psql` and not
+   in a transaction of your own. It removes at most 1,000 entries at a time, so
+   no read of the service waits, and a delete of a row waits for a moment at most:
+
+   ```sql
+   -- Connected to the database <service>, as a database administrator:
+   DO $$DECLARE n bigint; BEGIN
+     LOOP
+       PERFORM set_config('app.tenant', '<tenant ID>', true);
+       DELETE FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND ctid = ANY (ARRAY(
+         SELECT ctid FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND actor_id = 'user:<ID>' LIMIT 1000 FOR UPDATE SKIP LOCKED));
+       GET DIAGNOSTICS n = ROW_COUNT;
+       COMMIT;
+       EXIT WHEN n = 0;
+     END LOOP;
+     PERFORM set_config('app.tenant', '<tenant ID>', true);
+     SELECT count(*) INTO n FROM stego_viewers.entries WHERE tenant_id = '<tenant ID>' AND actor_id = 'user:<ID>';
+     RAISE NOTICE '% entries left', n;
+   END$$;
+   ```
+3. Read the last line, `NOTICE:  0 entries left`. When it gives more, a request
+   held an entry at that moment. Do step 2 again.
+
+You can run the statement again at any time. The ID in the audit rows names
+nobody once your own list of people does not hold it, unless it holds an address
+(see [Show who changed and who viewed a row](activity.md)).
+
+### The audit sink, and the pods of the release before
+
+An entry of the default audit sink goes when the retention of the audit rows
+ends. The table `stego_audit_sink.entries` has one partition for each month, and
+the controller drops a month as a whole. The worker role cannot delete an entry.
+An anchor has no time in its ID, so the anchors are in one partition,
+`entries_anchors`, and go one by one. The first migration of a release with
+these partitions makes the former table one of them. Each role that could read
+the former table reads the new one. A view or a publication of your own on the
+table stays with the former one: make it again after the upgrade.
+
+A pod of a release from before these rules does not take part in this. An answer
+that it stored stays open until the retention of its key ends, 24 hours by
+default, and a slot message that it wrote is not sealed. **A delete that such a
+pod runs closes nothing**, also not the answers and the slot messages of the new
+pods: those answers stay open for that time, and the slot still runs. So during
+the rollout of the upgrade, and after a rollback, run no delete that a person
+asked for. A second delete does not repair it, because the row is not there any
+more. When one ran in that time, do these steps before you say that the data is
+gone:
+
+1. Discard the parked slot messages of the row, and empty them with the statement
+   above.
+2. Wait until no slot message of the row waits. One of the old release that ran
+   holds its content in clear for 7 days more.
+3. Wait for the retention of the keys, 24 hours by default.
 
 ## Provision or retire a tenant on more than one replica
 

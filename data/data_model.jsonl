@@ -34,6 +34,7 @@
 {"id":"ST-DECL-EN25-DM","title":"types.Worker","entity_id":"ST-DECL-EN25","file":"internal/types/worker.go"}
 {"id":"ST-DECL-EN27-DM","title":"types.TenantProvisioning","entity_id":"ST-DECL-EN27","file":"internal/types/tenancy.go"}
 {"id":"ST-DECL-EN28-DM","title":"types.Subscription","entity_id":"ST-DECL-EN28","file":"internal/types/worker.go"}
+{"id":"ST-DECL-EN30-DM","title":"types.RateLimits","entity_id":"ST-DECL-EN30","file":"internal/types/rate_limit.go"}
 {"id":"ST-DECL-EN29-DM","title":"types.TenantMembers","entity_id":"ST-DECL-EN29","file":"internal/types/tenancy.go"}
 {"id":"ST-DIS-EN06-DM","title":"lifecycle.Lifecycle","entity_id":"ST-DIS-EN06","file":"internal/lifecycle/types.go"}
 {"id":"ST-DIS-EN07-DM","title":"lifecycle.Supersession","entity_id":"ST-DIS-EN07","file":"internal/lifecycle/types.go"}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -249,12 +248,11 @@ func TestMoveAServiceToANewDeclarationVersion(t *testing.T) {
 		t.Parallel()
 		s := newSmallService(t)
 		versionedRegistry(t, s)
-		// The second checkout is a copy of the service, renamed, built from declaration version 2.
+		// The second checkout is a service of its own, built from declaration version 2.
 		old := *s
 		old.service = filepath.Join(s.parent, "notes-old")
-		if output, err := exec.Command("cp", "-a", s.service, old.service).CombinedOutput(); err != nil {
-			t.Fatalf("copy the service: %v\n%s", err, output)
-		}
+		old.write(t, ".stego/config.yaml", s.read(t, ".stego/config.yaml"))
+		old.must(t, "init", "--archetype", "rest-crud")
 		old.write(t, "service.yaml", strings.Replace(atVersion(smallServiceDeclaration, "2"), "name: notes\n", "name: notes-old\n", 1))
 		old.must(t, "apply")
 		s.write(t, "service.yaml", atVersion(smallServiceDeclaration, "3"))

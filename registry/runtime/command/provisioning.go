@@ -1355,9 +1355,5 @@ func ServeTenantList(rt *Runtime, spec TenantListSpec) (http.Handler, error) {
 // decideTenantList decides list_tenants on the service-level resource for the caller at the floor, with no tenant
 // (ST-SUP-RC27-OC16).
 func decideTenantList(ctx context.Context, rt *Runtime, spec TenantListSpec, caller authz.Principal) (bool, error) {
-	resource, err := authz.ServiceResource(spec.ResourceType, rt.cfg.Service)
-	if err != nil {
-		return false, err
-	}
-	return rt.cfg.Authz.DecideServiceFor(ctx, caller, ListTenantsPermission, resource)
+	return decideService(ctx, rt, spec.ResourceType, ListTenantsPermission, caller)
 }

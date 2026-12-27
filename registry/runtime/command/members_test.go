@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,6 +35,7 @@ const team = "team"
 type rolesFixture struct {
 	*memberFixture
 	routes *MemberRoutes
+	spec   MembersSpec
 	// signedIn is the age of the active sign-in of each token; negative for a token with no auth_time.
 	signedIn atomic.Int64
 	// decided, when set, runs after each decision on the members.
@@ -63,16 +65,15 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	if change != nil {
 		change(&spec)
 	}
-	if f.routes, err = ServeMembers(f.rt, spec); err != nil {
-		t.Fatal(err)
-	}
+	f.release(t, spec)
 	mux := http.NewServeMux()
-	for route, h := range map[string]http.Handler{"POST /stego/invitations": f.routes.Invite, "GET /stego/invitations": f.routes.Invitations,
-		"POST /stego/invitations/{id}/withdraw": f.routes.Withdraw, "GET /stego/members": f.routes.List, "POST /stego/members/roles": f.routes.SetRoles,
-		"POST /stego/members/remove": f.routes.Remove, "POST /stego/members/leave": f.routes.Leave} {
-		mux.Handle(route, f.gated(h))
+	for route, h := range map[string]func() http.Handler{"POST /stego/invitations": func() http.Handler { return f.routes.Invite }, "GET /stego/invitations": func() http.Handler { return f.routes.Invitations },
+		"POST /stego/invitations/{id}/withdraw": func() http.Handler { return f.routes.Withdraw }, "GET /stego/members": func() http.Handler { return f.routes.List },
+		"POST /stego/members/roles": func() http.Handler { return f.routes.SetRoles }, "POST /stego/members/remove": func() http.Handler { return f.routes.Remove },
+		"POST /stego/members/leave": func() http.Handler { return f.routes.Leave }} {
+		mux.Handle(route, f.gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h().ServeHTTP(w, r) })))
 	}
-	mux.Handle("POST /stego/invitations/accept", f.routes.Accept)
+	mux.Handle("POST /stego/invitations/accept", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.Accept.ServeHTTP(w, r) }))
 	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +105,16 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	f.want(t, http.StatusCreated, team, "op", "POST /stego/tenants", "k-0", adminsBody(team, "ann"))
 	f.provider.land(t)
 	return f
+}
+
+// release makes the routes serve spec from now on, as a new release of the service does.
+func (f *rolesFixture) release(t *testing.T, spec MembersSpec) {
+	t.Helper()
+	routes, err := ServeMembers(f.rt, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.spec, f.routes = spec, routes
 }
 
 // gated is the tenant check of the service in short.
@@ -662,6 +673,43 @@ func TestMemberRaces(t *testing.T) {
 		f.exec(`DROP TRIGGER fail_commit ON public.stego_members`, `DELETE FROM public.stego_members WHERE person = '`+memberSubject("eda")+`'`)
 		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), team); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v", err)
+		}
+	})
+	t.Run("ST-SUP-RP04-LC15-T11 A role that left the declaration ends at the provider when the list takes it from a person", func(t *testing.T) {
+		f := newRolesFixture(t, nil)
+		f.join(t, "bob", `"editor","manager"`)
+		f.join(t, "cid", `"editor","manager"`)
+		// Another part of the service holds cid back, with a relation that no list of the members knows.
+		f.provider.mu.Lock()
+		for tuple := range maps.Clone(f.provider.tuples) {
+			if before, ok := strings.CutSuffix(tuple, "#manager@"+memberSubject("cid")); ok {
+				f.provider.tuples[before+"#suspended@"+memberSubject("cid")] = true
+			}
+		}
+		f.provider.mu.Unlock()
+		next := f.spec
+		next.Roles = maps.Clone(next.Roles)
+		delete(next.Roles, "manager")
+		next.Former = []string{"manager", "suspended"}
+		f.release(t, next)
+		if got := f.listed(t); got != "ann=admin bob=editor+manager cid=editor+manager" || !f.holds(t, memberSubject("bob"), "manager") {
+			t.Fatalf("after the release the members are %q", got)
+		}
+		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/roles", "k-1", personBody("bob", `"editor"`))
+		f.must(t, http.StatusOK, "", "ann", "POST /stego/members/remove", "k-2", personBody("cid", ""))
+		if f.holds(t, memberSubject("bob"), "manager") || f.holds(t, memberSubject("cid"), "manager") || f.holds(t, memberSubject("cid"), "editor") {
+			t.Error("a role of the release before is left at the provider")
+		}
+		if !f.holds(t, memberSubject("bob"), "editor") || !f.holds(t, memberSubject("cid"), "suspended") {
+			t.Error("the change took a relation that it did not name")
+		}
+		made := f.invited(t, "ann", "k-3", `"editor"`)
+		f.must(t, http.StatusOK, "", "cid", "POST /stego/invitations/accept", "", `{"secret":"`+made.Secret+`"}`)
+		for _, sub := range []string{"bob", "cid"} {
+			f.must(t, http.StatusNotFound, ErrorCodeDenied, sub, "POST /stego/invitations", "k-4", `{"roles":["editor"]}`)
+		}
+		if got := f.listed(t); got != "ann=admin bob=editor cid=editor" {
+			t.Errorf("at the end the members are %q", got)
 		}
 	})
 	t.Run("ST-SUP-RC27-OC24-T06 A spec that lacks a part serves nothing", func(t *testing.T) {

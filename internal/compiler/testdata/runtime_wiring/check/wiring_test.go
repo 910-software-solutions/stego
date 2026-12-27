@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -301,6 +302,9 @@ func run(binary string, env []string, args ...string) runResult {
 	return runResult{err: err, output: string(output)}
 }
 
+// runBinary is the release that the next start of a process runs; the check of a rename changes it.
+var runBinary = os.Getenv("STEGO_WIRING_BINARY")
+
 // start prepares the database and runs the binary: the migration job with TLS that does not verify the server, on
 // a database that holds a foreign table, and twice on its own database; the service with TLS that does not verify
 // the server, and then the service with verified TLS, until it answers. It then runs the migration job of the next
@@ -437,7 +441,7 @@ func start(t *testing.T) *service {
 	var stop func()
 	start := func(t *testing.T, args ...string) {
 		t.Helper()
-		process := exec.Command(binary, args...)
+		process := exec.Command(runBinary, args...)
 		process.Env = append(append(os.Environ(), serviceEnv("verify-full")...), noTestMode)
 		process.Stdout, process.Stderr = s.log, s.log
 		must(t, process.Start())
@@ -726,6 +730,7 @@ func (r *spiceRecorder) total() int {
 // reply is one answer of the service.
 type reply struct {
 	status int
+	header http.Header
 	body   []byte
 }
 
@@ -765,7 +770,7 @@ func (s *service) send(c *caller, method, path, key, body string) reply {
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	must(t, err)
-	return reply{status: response.StatusCode, body: data}
+	return reply{status: response.StatusCode, header: response.Header, body: data}
 }
 
 func count(t *testing.T, db *sql.DB, query string, args ...any) int {
@@ -1186,6 +1191,31 @@ func TestWiring(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP14-LC19-T13 A route of the generated service refuses the caller that is over its limit, and no other caller or route", func(t *testing.T) {
+		s.t = t
+		busy, quiet := s.as("u-"+uuid.NewString()[:8], owner.tenant.ID()), s.as("u-"+uuid.NewString()[:8], owner.tenant.ID())
+		missing := "/orders/" + uuid.NewString()
+		// The declaration gives the delete of an order 3 requests at one time and one each minute.
+		for i := range 3 {
+			if got := s.send(&busy, http.MethodDelete, missing, "", ""); got.status != http.StatusNotFound {
+				t.Fatalf("delete %d answered %d %s, want 404", i, got.status, got.body)
+			}
+		}
+		got := s.send(&busy, http.MethodDelete, missing, "", "")
+		if got.status != http.StatusTooManyRequests || got.member(t, "code") != "rate.caller_limited" {
+			t.Fatalf("the delete over the limit answered %d %s, want 429 rate.caller_limited", got.status, got.body)
+		}
+		if after, err := strconv.Atoi(got.header.Get("Retry-After")); err != nil || after < 1 || after > 60 {
+			t.Errorf("the delete over the limit has the Retry-After %q, want 1 to 60", got.header.Get("Retry-After"))
+		}
+		if got := s.send(&quiet, http.MethodDelete, missing, "", ""); got.status != http.StatusNotFound {
+			t.Errorf("the delete of another caller answered %d %s, want 404", got.status, got.body)
+		}
+		if got := s.send(&busy, http.MethodGet, missing, "", ""); got.status != http.StatusNotFound {
+			t.Errorf("a read of the busy caller answered %d %s, want 404", got.status, got.body)
+		}
+	})
+
 	t.Run("ST-SUP-RP14-LC04-T02 The generated service runs its workers through the service runtime", func(t *testing.T) {
 		s.t = t
 		if order == "" {
@@ -1258,15 +1288,21 @@ func TestWiring(t *testing.T) {
 		var last string
 		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 			pending := count(t, s.admin, `SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink' AND state <> 'done'`, owner.tenant.ID())
-			// The anchor job publishes an anchor at each period, also of a chain with no new event; the anchors of one
-			// chain head are one message body and one entry of the table, so the done messages count once for each
-			// body (ST-SUP-RP05-LC09).
-			done := count(t, s.admin, `SELECT count(DISTINCT payload) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink' AND state = 'done'`, owner.tenant.ID())
+			// A delivered message holds no copy of its entry (part (a) of ST-SUP-Q188), so it is compared with the table by
+			// its ID, which is the ID of the event. The anchor job publishes an anchor at each period, also of a chain with
+			// no new event; the anchors of one chain head are one entry of the table (ST-SUP-RP05-LC09), so the table holds
+			// at most one entry for each done anchor message, and each names the hash of a row of the chain.
+			const done = `SELECT count(*) FROM stego_outbox.messages m WHERE m.tenant_id = $1 AND m.destination = 'audit-sink' AND m.state = 'done' AND `
+			full := count(t, s.admin, done+`m.payload <> convert_to('{}', 'UTF8')`, owner.tenant.ID())
+			doneEvents := count(t, s.admin, done+`EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
+			doneAnchors := count(t, s.admin, done+`NOT EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
 			events := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e JOIN audit_event a ON a.id::text = e.entry_id WHERE e.tenant_id = $1 AND e.kind = 'event'`, owner.tenant.ID())
-			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1 AND kind = 'anchor'`, owner.tenant.ID())
+			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e WHERE e.tenant_id = $1 AND e.kind = 'anchor' AND EXISTS (SELECT 1 FROM audit_event a WHERE a.tenant_id = e.tenant_id AND a.hash = e.hash)`, owner.tenant.ID())
+			entries := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1`, owner.tenant.ID())
 			audited := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1`, owner.tenant.ID())
-			last = fmt.Sprintf("%d pending, %d done, %d events of %d and %d anchors in the table", pending, done, events, audited, anchors)
-			if pending == 0 && done > 0 && audited > 0 && events == audited && anchors >= 1 && done == events+anchors {
+			last = fmt.Sprintf("%d pending, %d events and %d anchors done, %d with their payload, %d events of %d and %d anchors of %d entries in the table",
+				pending, doneEvents, doneAnchors, full, events, audited, anchors, entries)
+			if pending == 0 && full == 0 && audited > 0 && doneEvents == audited && events == audited && anchors >= 1 && anchors <= doneAnchors && entries == events+anchors {
 				return
 			}
 		}

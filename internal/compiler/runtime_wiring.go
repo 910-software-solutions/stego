@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/format"
 	"go/token"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -99,6 +100,12 @@ type runtimeWiringData struct {
 	// Tickers and Consumers tell whether a worker has an every trigger or a consumes trigger.
 	Workers            string
 	Tickers, Consumers bool
+	// Jobs are the destinations that the workers consume, and Effects those of the components that a command or a
+	// worker has an effect for, each with its senders. RuntimeSends is the Go expression that tells whether the runtime
+	// itself sends to the destination name of a component: the audit trail and, while an entity feeds them, the change
+	// events.
+	Jobs, Effects []sentDestination
+	RuntimeSends  string
 	// Inbox is the package of the kafka-consumer component for a service that declares subscriptions, whose Kafka
 	// inboxes the worker mode runs (ST-SUP-RC38).
 	Inbox string
@@ -127,6 +134,13 @@ type runtimeWiringData struct {
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads
 	// the schema back (ST-SUP-RP10-LC59). A service with no opt-in keeps its generated wiring.
 	CreatesWithChildren bool
+	// Activity is true when a collection serves the activity of its rows: the parts then tell the runtime and the
+	// migration job, which gives the audit table its index (ST-SUP-RC28-OC10). A service with no such collection keeps
+	// its generated wiring.
+	Activity bool
+	// ViewersKeptDays are the days for which the entry of a person who viewed a row is kept, when a collection serves
+	// the viewers of its rows, and else zero (ST-SUP-RP11-LC28).
+	ViewersKeptDays int
 	// AuthComponent is the auth provider of the declaration, such as jwt-auth or oidc-auth, which the start stage of
 	// a refused verifier setting names (ST-SUP-RP14-LC05).
 	AuthComponent string
@@ -158,10 +172,13 @@ type runtimeWiringData struct {
 	// Secret is true when an entity has any secret field: the serving modes read the key ring, which also keys the
 	// fingerprints of the idempotency keys, since a request body can hold a secret (ST-SUP-RP16-LC05).
 	Secret bool
-	// Ring is true when an entity has a secret or a pii field: the serving modes read the key ring, which also seals
+	// Ring is true when an entity has a secret, a pii or a file field: the serving modes read the key ring, which also seals
 	// the stored answers of the idempotency keys, since an answer can hold such a field (ST-SUP-RP14-LC12,
 	// ST-SUP-RP07-LC13, decision on ST-SUP-Q182 (b)).
 	Ring bool
+	// Files are the parts of a service with a file field, or nil for a service with none, whose wiring names nothing of
+	// the files (ST-SUP-RP31-LC02).
+	Files *fileWiring
 	// Seals are the IDs of the seal changes whose step is open: the controller seals their rows under the backfill
 	// lease of each, which the migration job makes (ST-SUP-RP10-LC50).
 	Seals []string
@@ -171,6 +188,10 @@ type runtimeWiringData struct {
 	// Duplicates are the IDs of the unique changes of a declared invariant whose last step is expand: the migration
 	// job runs the backfill of each, which counts the duplicate groups of its key (ST-SUP-RC01-OC35).
 	Duplicates []string
+	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
+	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
+	Limits       rateLimitData
+	SingleTenant bool
 	// DrainBound and LeaseRelease are the Go expressions of WorkerShutdownBounds, which the start configuration of
 	// the worker and controller modes gives; renderRuntimeWiring sets them.
 	DrainBound, LeaseRelease string
@@ -211,6 +232,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		ProblemCode: problemCode(svc.Name),
 	}
 	data.KafkaTopic = slices.Contains(in.Names, kafkaProducerComponent)
+	data.senders(svc)
 	data.Telemetry = slices.Contains(in.Names, tracingComponent)
 	for _, e := range svc.Entities {
 		for _, f := range e.Fields {
@@ -219,8 +241,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 	}
 	data.schemaSteps(svc)
+	var err error
+	if data.Files, err = fileParts(in.Contexts[restAPIComponent], svc); err != nil {
+		return nil, ComponentWiring{}, err
+	}
 	if !data.Ring && len(svc.Commands) > 0 {
-		var err error
 		if data.Ring, err = commandSecrets(in.Contexts[commandComponent]); err != nil {
 			return nil, ComponentWiring{}, err
 		}
@@ -230,6 +255,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	if slices.Contains(in.Names, restAPIComponent) && len(svc.Collections) > 0 {
 		data.API = pkg(restAPIComponent)
+		data.Activity = svc.Serves(types.OpActivity)
+		if svc.Serves(types.OpViewers) {
+			data.ViewersKeptDays, _ = svc.Audit.ViewersKeptDays()
+		}
 	}
 	for _, c := range svc.Commands {
 		data.CreatesWithChildren = data.CreatesWithChildren || c.CreatesWithChildren
@@ -283,6 +312,16 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
+	data.SingleTenant = svc.SingleTenant()
+	operations := map[string]string{}
+	for _, w := range in.Wirings {
+		if w.Wiring != nil {
+			maps.Copy(operations, w.Wiring.OperationPatterns)
+		}
+	}
+	if data.Limits, err = rateLimits(svc, operations, in.QueryStreams); err != nil {
+		return nil, ComponentWiring{}, err
+	}
 	source, err := renderRuntimeWiring(data)
 	if err != nil {
 		return nil, ComponentWiring{}, err
@@ -344,7 +383,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	// Provision and Retire: main.go forwards their patterns, the routes of their entries of the
 	// operation-to-permission table, to Routes, which registers their handlers from those entries.
 	provisionRoute, retireRoute := tenancy.ProvisioningRoutes(svc.BasePath)
-	tenantRoutes := []string{provisionRoute, retireRoute}
+	tenantRoutes := []string{provisionRoute, retireRoute, tenancy.RetiringRoute(svc.BasePath)}
 	// The tenant list of the operator: main.go forwards its pattern only when the table holds its entry, which it
 	// holds when the schema declares list_tenants; else the router holds no such route and answers 404
 	// (ST-SUP-RC27-OC16, ST-SUP-RC29-OC15, decision ST-SUP-Q234 (a)).
@@ -405,7 +444,7 @@ func parkedRoutes(basePath string) []string {
 func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 	for _, e := range svc.Entities {
 		for _, f := range e.Fields {
-			ring = ring || f.Secret() || f.Sensitivity == "pii"
+			ring = ring || f.Secret() || f.Sensitivity == "pii" || f.IsFile()
 		}
 	}
 	contracted := map[string]bool{}
@@ -420,6 +459,63 @@ func sealing(svc *types.ServiceDeclaration) (ring bool, seals []string) {
 		}
 	}
 	return ring, seals
+}
+
+// fileWiring is what the runtime wiring gives the service runtime for the files: the declared most bytes of a tenant,
+// or zero, the entities with a file field, and whether the files are in object storage. Scans are the
+// fields with a scan as Go text, and ScanEvents the change events of their entities.
+type fileWiring struct {
+	TenantBytes int64
+	Entities    []fileEntity
+	// OneTenant tells that the tenancy kind of the service is single.
+	OneTenant bool
+	// Large tells that a field takes files of more than 100 MiB, which have places of their own.
+	Large         bool
+	ObjectStorage bool
+	Scans         []string
+	ScanEvents    string
+}
+
+// fileEntity is an entity with a file field: its permanent ID and its table.
+type fileEntity struct{ ID, Table string }
+
+// fileParts gives the parts of the files of a service, or nil for a service with no file field.
+func fileParts(ctx gen.Context, svc *types.ServiceDeclaration) (*fileWiring, error) {
+	var entities []fileEntity
+	var scans, scanned []string
+	for _, e := range svc.Entities {
+		for _, f := range e.FileFields() {
+			if f.Scan == nil {
+				continue
+			}
+			keep, err := f.Scan.Keep()
+			if err != nil {
+				return nil, fmt.Errorf("the scan of %s.%s: %w", e.Name, f.Name, err)
+			}
+			text := fmt.Sprintf("{Entity: %q, Field: %q, Provider: %q", e.Name, f.Name, f.Scan.Provider)
+			if keep > 0 {
+				text += fmt.Sprintf(", KeepRefused: %d * time.Second", int64(keep.Seconds()))
+			}
+			scans = append(scans, text+"}")
+			if !slices.Contains(scanned, e.Name) {
+				scanned = append(scanned, e.Name)
+			}
+		}
+		if slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.IsFile() }) {
+			entities = append(entities, fileEntity{e.Name, command.TableName(e.Name)})
+		}
+	}
+	if entities == nil {
+		return nil, nil
+	}
+	w := &fileWiring{Entities: entities, Large: types.LargeFiles(svc.Entities), OneTenant: svc.Tenancy != nil && svc.Tenancy.Kind == "single", Scans: scans, ScanEvents: command.ChangeEventsSpec(ctx, scanned)}
+	if svc.Files != nil {
+		w.ObjectStorage = svc.Files.ObjectStorage
+	}
+	if svc.Files != nil && svc.Files.TenantBytes != nil {
+		w.TenantBytes = svc.Files.TenantBytes.Bytes
+	}
+	return w, nil
 }
 
 // Leases gives the IDs of the open seals and of the relate steps, whose backfill lease the migration job makes.

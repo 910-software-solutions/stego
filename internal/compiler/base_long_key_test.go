@@ -22,7 +22,7 @@ func TestBaseLongKey(t *testing.T) {
 			}
 			return found
 		}
-		const message = "the base runs Organization.name as unique with a max_length of 1000, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most 500 in its place, and drop this field with a schema change of kind drop"
+		const message = "the base runs Organization.name as unique with a max_length of 1000, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most 500 in its place, and drop this field with a schema change of kind drop; copy the values that you need to the new field before the contract step of the drop, which deletes the old ones for good"
 		faults := keyFaults(long, long)
 		if len(faults) != 1 || faults[0].Entity != "Organization" || faults[0].Field != "name" || faults[0].Message != message {
 			t.Errorf("a base and a head with the unique Organization.name of max_length 1000: got %+v, want one %s fault at Organization.name with the message %q", faults, LongKeyRule, message)
@@ -59,7 +59,7 @@ func TestBaseLongKey(t *testing.T) {
 			t.Fatal("TD01 has no OrgSetting.key of max_length 255")
 		}
 		longUpsert := strings.Replace(td01, key, "{ name: key, type: string, max_length: 1000 }", 1)
-		const upsertMessage = "the base runs OrgSetting.key as in the upsert key of the collection org-settings with a max_length of 1000, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most 500 in its place, and drop this field with a schema change of kind drop"
+		const upsertMessage = "the base runs OrgSetting.key as in the upsert key of the collection org-settings with a max_length of 1000, so the write of a value of more than about 2700 bytes in UTF-8 fails at its index; stego validate now refuses such a field. Add a new field with a max_length of at most 500 in its place, and drop this field with a schema change of kind drop; copy the values that you need to the new field before the contract step of the drop, which deletes the old ones for good"
 		faults = keyFaults(longUpsert, longUpsert)
 		if len(faults) != 1 || faults[0].Entity != "OrgSetting" || faults[0].Field != "key" || faults[0].Message != upsertMessage {
 			t.Errorf("a base and a head with OrgSetting.key of max_length 1000 in an upsert key: got %+v, want one %s fault at OrgSetting.key with the message %q", faults, LongKeyRule, upsertMessage)

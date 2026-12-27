@@ -29,6 +29,9 @@ type resolvedCompilation struct {
 	RuntimeData bool
 	// QueryStreams are the queries whose gRPC method is a server stream (ST-SUP-RC33-OC08), which get no HTTP route.
 	QueryStreams map[string]bool
+	// CheckOnly is true when the contexts are those of a run that only checks, which leave out parts of the
+	// declaration (prepareComponents). Reconcile never makes a plan that is written from them.
+	CheckOnly bool
 }
 
 // prepareComponents resolves each context once. All checks finish before rendering.
@@ -135,7 +138,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 	if err != nil {
 		return nil, err
 	}
-	resolved := &resolvedCompilation{Components: components, Names: componentNames, Contexts: map[string]gen.Context{}, InputSnapshots: map[string]fileSnapshot{}, OutDir: outDir, OutDirName: outDirName, SlotsPackage: slotsPackage, HoldsFills: fills, RuntimeData: runtimeData, QueryStreams: declaration.QueryStreams(svcDecl, facts)}
+	resolved := &resolvedCompilation{CheckOnly: input.CheckOnly, Components: components, Names: componentNames, Contexts: map[string]gen.Context{}, InputSnapshots: map[string]fileSnapshot{}, OutDir: outDir, OutDirName: outDirName, SlotsPackage: slotsPackage, HoldsFills: fills, RuntimeData: runtimeData, QueryStreams: declaration.QueryStreams(svcDecl, facts)}
 	// A check (stego validate) reconciles a declaration whose schema changes generation does not carry out yet, and
 	// writes nothing, so its generators get the stored shape with no schema step: the reconciler refuses such a
 	// declaration in every run that writes (unbuiltSchemaChanges).
@@ -208,6 +211,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			Subscriptions:  svcDecl.Subscriptions,
 			Destinations:   declaredDestinations(svcDecl, componentNames),
 			QueryStreams:   declaration.QueryStreams(svcDecl, facts),
+			NoRateLimits:   svcDecl.ResolvedRateLimits().Mode == types.RateLimitsNone,
 			// The entities with dropped_by and their collections only give back the stored shape of the steps
 			// before their drop (ST-GEN-Q47).
 			DroppedEntities:    dropped,

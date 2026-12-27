@@ -52,3 +52,5 @@
 {"id":"ST-SUP-TOOL19","title":"runtime-bump.sh","domain_id":"ST-SUP","file":"scripts/runtime-bump.sh"}
 {"id":"ST-SUP-TOOL20","title":"typetest.go","domain_id":"ST-SUP","file":"registry/runtime/internal/typetest/typetest.go"}
 {"id":"ST-SUP-TOOL21","title":"generator-modules.go","domain_id":"ST-SUP","file":"scripts/generator-modules.go"}
+{"id":"ST-SUP-TOOL22","title":"objecttest.go","domain_id":"ST-SUP","file":"registry/runtime/internal/objecttest/objecttest.go"}
+{"id":"ST-SUP-TOOL23","title":"clamtest.go","domain_id":"ST-SUP","file":"registry/runtime/internal/clamtest/clamtest.go"}

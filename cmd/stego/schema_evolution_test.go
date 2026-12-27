@@ -85,6 +85,14 @@ var evolutionV3 = [2]string{"  - {change: organization-quota-retype, phase: expa
 	"  - {change: organization-quota-retype, phase: expand}\n  - {change: user-email-rename, phase: contract}\n" +
 		"  - {change: orgsetting-rank-retype, phase: contract}\n  - {change: user-locale-require, phase: contract}\n  - {change: organization-quota-retype, phase: contract}\n"}
 
+// The api_breaks of v2 and of v3 (ST-GEN-INV46): ST-GEN-TD04 proves the steps of the stored shape, and its releases
+// change fields that the one version of the API shows, so each release states the fields that it breaks. The rename has no
+// entry, because the API keeps the first name of a field. The widening reaches a client at its contract step, in v3.
+const (
+	evolutionV2Breaks = "api_breaks:\n  - {field: OrgSetting.rank, reason: the retype of ST-GEN-TD04}\n  - {field: User.locale, reason: the require of ST-GEN-TD04}\n"
+	evolutionV3Breaks = "  - {field: Organization.quota, reason: the widening of ST-GEN-TD04}\n"
+)
+
 // newEvolution makes the repository of ST-GEN-TD04 with the commit v1, the example as it is, and the commit v2,
 // which stego plan --base v1 and stego apply make from the declaration of v2, and builds the service binary of each
 // with the pinned Go against the runtime module of this repository.
@@ -192,6 +200,7 @@ func newEvolution(t *testing.T) *evolution {
 		}
 		v2 = strings.Replace(v2, edit[0], edit[1], 1)
 	}
+	v2 += evolutionV2Breaks
 	if err := os.WriteFile(filepath.Join(e.repo, "service.yaml"), []byte(v2), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +222,7 @@ func newEvolution(t *testing.T) *evolution {
 	if !strings.Contains(string(committed), evolutionV3[0]) {
 		t.Fatalf("the declaration of v2 has no %q to edit for v3", evolutionV3[0])
 	}
-	v3 := strings.Replace(string(committed), evolutionV3[0], evolutionV3[1], 1)
+	v3 := strings.Replace(string(committed), evolutionV3[0], evolutionV3[1], 1) + evolutionV3Breaks
 	if err := os.WriteFile(filepath.Join(e.repo, "service.yaml"), []byte(v3), 0o644); err != nil {
 		t.Fatal(err)
 	}

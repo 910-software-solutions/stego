@@ -109,6 +109,10 @@ type Request struct {
 	// Schema is the schema of the key table, a lower-case SQL name that needs no quotes; empty is KeySchema. Each
 	// statement names the table with it, so no table of the same name earlier on the search path stands in for it.
 	Schema string
+	// Erased, when it is not nil, is asked after the handler: when it gives true, Wrap stores the answer that it gives in
+	// place of the handler's, since the handler deleted a row that its answer can hold (ST-SUP-RP07-LC14). The caller
+	// still gets the handler's answer, once.
+	Erased func() (Response, bool)
 }
 
 // Response is a response that a handler gives and that Wrap stores and replays.
@@ -179,7 +183,8 @@ WHERE tenant_id = $1 AND principal_id = $2 AND key = $3 AND status = 'in_progres
 // When the insert returns nothing, Wrap reads the row with SELECT ... FOR UPDATE NOWAIT and does not run the
 // handler: a duplicate that holds the lock, a row that cannot be locked or a row in progress gets 409
 // ProblemInProgress, another fingerprint gets 422 ProblemReused, and otherwise the stored response is replayed byte
-// for byte with Idempotent-Replayed: true. A lock timeout (SQLSTATE 55P03) or a cancel during a statement of Wrap
+// for byte with Idempotent-Replayed: true. An answer that a delete closed is replayed as the 410 problem that it
+// holds, also without the handler (ST-SUP-RP07-LC14). A lock timeout (SQLSTATE 55P03) or a cancel during a statement of Wrap
 // is also 409 ProblemInProgress, and any other database error of Wrap is a *StatementError.
 func Wrap(ctx context.Context, tx Tx, req Request, handler Handler) (Result, error) {
 	if err := req.check(); err != nil {
@@ -220,16 +225,22 @@ func Wrap(ctx context.Context, tx Tx, req Request, handler Handler) (Result, err
 	if transient(resp) {
 		return Result{Response: resp}, nil
 	}
-	body := resp.Body
+	kept := resp
+	if req.Erased != nil {
+		if closed, ok := req.Erased(); ok {
+			kept = closed
+		}
+	}
+	body := kept.Body
 	if body == nil {
 		body = []byte{}
 	}
-	header, stored, err := req.sealAnswer(encodeHeader(resp.Header), body)
+	header, stored, err := req.sealAnswer(encodeHeader(kept.Header), body)
 	if err != nil {
 		return Result{}, &StatementError{Step: "complete", Err: err}
 	}
 	done := clock()
-	res, err := tx.ExecContext(ctx, req.statement(completeSQL), req.Tenant, req.Principal, req.Key, resp.Status,
+	res, err := tx.ExecContext(ctx, req.statement(completeSQL), req.Tenant, req.Principal, req.Key, kept.Status,
 		header, stored, done.Add(retention))
 	if err != nil {
 		return failure(ctx, "complete", err)
