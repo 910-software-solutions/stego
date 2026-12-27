@@ -342,6 +342,11 @@ func provisioning() *service.Provisioning {
 			p.Retire, p.RetireRoute = o.Permission, o.Route
 		case "list":
 			p.List = o.Permission
+{{- if .SelfService}}
+		case "open":
+			// A signed-in person opens the tenant that their own token names (ST-SUP-RC27-OC19).
+			p.Open, p.OpenRoute, p.OpenPerHour = o.Permission, o.Route, {{.SelfService.OpeningsPerHour}}
+{{- end}}
 		}
 	}
 	// The tenant check exempts the route of the tenant list when the table holds its entry; else the router holds no
@@ -526,6 +531,13 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			if list := svc.TenantList(); list != nil {
 				rt.routes.Handle(o.Route, list)
 			}
+{{- if .SelfService}}
+		case "open":
+			// The opening of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+			if open := svc.OpenTenant(); open != nil {
+				rt.routes.Handle(o.Route, open)
+			}
+{{- end}}
 		}
 	}
 {{- end}}

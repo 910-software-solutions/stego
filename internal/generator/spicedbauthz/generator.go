@@ -285,6 +285,16 @@ func read(ctx gen.Context) (plan, error) {
 			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.ListOperation, ResourceType: provisioning.ResourceType,
 				Permission: tenancy.ListPermission, Route: tenancy.ListRoute(ctx.BasePath), Tenant: "list"})
 		}
+		// The opening of a tenant by its own person, when the declaration gives self-service: decided on a permission
+		// of its own, never on the Provision permission (ST-SUP-RC27-OC19, ST-DECL-INV113).
+		if self := tenancy.SelfService(provisioning); self != nil {
+			if self.Permission == "" || self.Permission == types.PermissionPublic || self.Permission == provisioning.Provision ||
+				self.Permission == provisioning.Retire || self.Permission == tenancy.ListPermission {
+				return plan{}, fmt.Errorf("spicedb-authz: the self-service of the tenant provisioning needs a permission of its own that is not public, not %q", self.Permission)
+			}
+			p.Tenants = append(p.Tenants, tenantPlan{Operation: tenancy.OpenOperation, ResourceType: provisioning.ResourceType,
+				Permission: self.Permission, Route: tenancy.OpenRoute(ctx.BasePath), Tenant: "open"})
+		}
 	}
 	names := map[string]string{}
 	for _, e := range p.Entities {

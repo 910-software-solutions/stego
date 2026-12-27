@@ -133,6 +133,9 @@ type runtimeWiringData struct {
 	// AdminRelation is the declared relation that Provision gives each first administrator of a new tenant, or ""
 	// (ST-SUP-RC27-OC13).
 	AdminRelation string
+	// SelfService is the declared self-service of the tenant provisioning, or nil: the service then serves the opening
+	// of a tenant by the person whose own token names it (ST-SUP-RC27-OC19).
+	SelfService *types.SelfService
 	// Modes are the modes that the declaration states, in the order api, worker, controller; all three when it
 	// states none (ST-GEN-INV26, ST-DECL-EN01).
 	Modes []string
@@ -258,6 +261,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	data.Grants = runtimeGrants(in.Wirings)
 	data.Provisioning = svc.Tenancy.Provisioning != nil
 	data.AdminRelation = tenancy.AdminRelation(svc.Tenancy.Provisioning)
+	data.SelfService = tenancy.SelfService(svc.Tenancy.Provisioning)
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	source, err := renderRuntimeWiring(data)
@@ -328,6 +332,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		if listed {
 			tenantRoutes = append(tenantRoutes, tenancy.ListRoute(svc.BasePath))
+		}
+		// The opening of a tenant by its own person, only when the declaration gives self-service (ST-SUP-RC27-OC19).
+		if data.SelfService != nil {
+			tenantRoutes = append(tenantRoutes, tenancy.OpenRoute(svc.BasePath))
 		}
 		for _, route := range tenantRoutes {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.Handle(%q, service.Routes())", route))
