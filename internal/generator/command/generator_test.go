@@ -1337,6 +1337,27 @@ func TestEventDataEmission(t *testing.T) {
 		}
 		buildEntityFile(t, source)
 	})
+	t.Run("ST-SUP-RC32-OC25-T02 EventPII holds the declared name of each pii event field, also when its column has another name", func(t *testing.T) {
+		entities := walletEntities()
+		transaction := &entities[1]
+		transaction.Fields = append(transaction.Fields, types.Field{Name: "payer", Type: types.FieldTypeString, Sensitivity: "pii", Column: "payer_string"},
+			types.Field{Name: "payee", Type: types.FieldTypeString, Sensitivity: "pii"})
+		transaction.Events.Fields = append(transaction.Events.Fields, "payer")
+		source, err := EntityFile("data", []string{"Wallet", "Transaction"}, entities, "tenant_id", Relations{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(source)
+		for _, want := range []string{`EventPII:`, `[]string{"payer"},`, `"payer": v.Payer}`, `"payer_string": audit.PII`} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the declaration of Transaction does not hold %s:\n%s", want, text)
+			}
+		}
+		if strings.Count(text, "EventPII") != 1 {
+			t.Errorf("EventPII is not in one declaration alone:\n%s", text)
+		}
+		buildEntityFile(t, source)
+	})
 }
 
 func TestTypedRepository(t *testing.T) {
