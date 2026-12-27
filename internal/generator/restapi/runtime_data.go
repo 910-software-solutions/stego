@@ -2990,8 +2990,9 @@ func (w *runtimeHandlerWriter) read() {
 	w.ancestors(true, e.Name+"{}", false)
 	w.f("\t\treturn %sFromView(loaded.Value()), nil\n\t})\n", c.camel)
 	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.Name)
+	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if !w.viewed() {
-		w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
+		w.f("\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
 		return
 	}
 	// The answer goes out before the view is written, so the caller does not wait for the view.

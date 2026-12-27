@@ -443,6 +443,7 @@ func TestAnswerNow(t *testing.T) {
 		value := map[string]any{"id": "1", "title": "a <b> & c"}
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
 			AnswerNow(w, value)
 			// The view would be written here: the handler goes on until the client has read its answer.
 			select {

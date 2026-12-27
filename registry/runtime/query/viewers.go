@@ -155,13 +155,13 @@ INSERT INTO ` + viewersTable + ` (tenant_id, resource_type, resource_id, actor_i
 
 // AnswerNow writes value as the JSON answer of a read and sends it at once, with its length, so that the client has the
 // whole answer before the handler goes on to RecordView and does not wait for the view (ST-SUP-RP11-LC28). A writer
-// that cannot send at once keeps the answer until the handler ends. It writes the bytes that a json.Encoder writes.
+// that cannot send at once keeps the answer until the handler ends. It writes the bytes that a json.Encoder writes, and
+// the handler sets the content type.
 func AnswerNow(w http.ResponseWriter, value any) {
 	var body bytes.Buffer
 	if err := json.NewEncoder(&body).Encode(value); err != nil {
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(body.Len()))
 	if _, err := w.Write(body.Bytes()); err != nil {
 		return
