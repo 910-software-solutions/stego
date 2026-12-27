@@ -64,7 +64,7 @@ func newFiler(t *testing.T, atMost int, change func(*Config)) *filer {
 	s.Fields = audit.Fields{"content": audit.PII}
 	s.Files = []FileField[picture]{
 		{EntityID: "Picture", ID: "content", Name: "content", MediaTypes: []string{"image/png"}, MaxBytes: 100, Get: func(v picture) files.File { return v.Content }, Set: func(v *picture, f files.File) { v.Content = f }},
-		{EntityID: "Picture", ID: "extra", Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
+		{EntityID: "Picture", ID: "extra-field", Name: "extra", MediaTypes: []string{files.Any}, MaxBytes: 3 * files.SmallBytes, Get: func(v picture) files.File { return v.Extra }, Set: func(v *picture, f files.File) { v.Extra = f }},
 	}
 	s.Parent = []Reference[picture]{{Entity: "Order", ResourceType: "order", ID: func(v picture) string { return v.OrderID }, Permission: "add", Relation: "order", Field: "order_id"}}
 	s.Relations = []string{"order", "viewer"}
