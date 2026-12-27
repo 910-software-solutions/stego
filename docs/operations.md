@@ -300,7 +300,8 @@ member is optional:
  "routes": {"commands.send-campaign": {"caller": {"rate": "20/h"}},
             "collections.invoices.list": {"tenant": {"rate": "100/s", "burst": 300}}},
  "tenants": {"acme": {"rate": "2000/s", "burst": 10000}},
- "callers": {"import-service": {"rate": "200/s", "burst": 2000}}}
+ "callers": {"user:01a2b8dc-6edc-7b2d-9ae0-5f273e098b67": {"rate": "200/s", "burst": 2000},
+             "https://sso.example.com import-service": {"rate": "50/s"}}}
 ```
 
 - `mode` is `enforce` or `report`. When the limits refuse real people, set
@@ -308,9 +309,15 @@ member is optional:
 - `caller` and `tenant` change the limits of the service.
 - `routes` changes a number that the declaration gives a route. It cannot give
   a limit to a route that has none.
-- `tenants` and `callers` give one tenant, by its ID, or one caller, by the
-  subject of its token, a number in place of the limit of the service. They do
-  not change the limit of a route.
+- `tenants` gives one tenant, by its ID, a number in place of the limit of the
+  service. `callers` does the same for one caller. Neither changes the limit of
+  a route.
+- Name a person in `callers` by their account, with the text that the event
+  `request.over_limit` shows, such as `user:01a2b8dc-…`. The number then holds
+  for all sign-ins of the person together. Name a program that has no account
+  by the issuer of its token, one space and the subject. The process does not
+  start with a subject alone, because two providers can give one subject to two
+  people.
 
 It cannot remove a limit, and a service whose declaration states the mode
 `none` refuses it. The process does not start with a value that it cannot read,

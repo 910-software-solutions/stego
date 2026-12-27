@@ -62,6 +62,10 @@ type Principal struct {
 	Subject string
 }
 
+// Key is one text for the sign-in, and another one for each other sign-in and for each account: no verified issuer, no
+// subject and no account holds the character that joins its parts.
+func (p Principal) Key() string { return p.Issuer + "\x00" + p.Subject }
+
 // Account is the ID of the account of the sign-in, and false for a sign-in that has none.
 func (id Identity) Account() (string, bool) { return id.account, id.account != "" }
 
@@ -69,6 +73,19 @@ func (id Identity) Account() (string, bool) { return id.account, id.account != "
 // account may have more than one sign-in. It tells which one this request came in by, for a rule that lets only some of
 // them in.
 func (id Identity) SignIn() (string, bool) { return id.signIn, id.signIn != "" }
+
+// Person is the key by which a limit counts the caller as one person: the account, so that each sign-in of one account
+// takes from one budget, or the issuer and the subject of a sign-in that has none. It is empty for the zero Identity. It
+// is for a count in memory, and not for an ID that a log line, an answer or a row holds.
+func (id Identity) Person() string {
+	switch {
+	case id.account != "":
+		return id.account
+	case id.subject == "":
+		return ""
+	}
+	return id.Principal().Key()
+}
 
 // WithAccount gives id with the account of its sign-in, for the account runtime only: no other package can make an
 // Account that is not zero. It refuses the account of another sign-in.
