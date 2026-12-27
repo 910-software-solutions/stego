@@ -15,6 +15,9 @@ import (
 // or a field by its written name (reference), names one by its permanent ID (id), or names none (none). A key of a map
 // is <Type>.<key>{key}, and its value <Type>.<key>.
 var declarationKeys = map[string]string{
+	"APIBreak.field":                               "id", // the entity and the field as the document of the API names them
+	"APIBreak.operation":                           "none",
+	"APIBreak.reason":                              "none",
 	"ArgoCDDelivery.project":                       "none",
 	"Audit.level":                                  "none",
 	"Audit.pii":                                    "none",
