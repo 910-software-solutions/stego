@@ -81,14 +81,16 @@ func (s *state) recordEvents(ctx context.Context) error {
 }
 
 // ErrorCode is the fixed audit error code of an error that Run, RunWorker or RunConsumer returns: conflict for a
-// conflict after the last attempt, commit_outcome_unknown for a COMMIT whose outcome is not known, and internal for
-// any other error. A declared refusal of the fill has its own declared code, which the generated code gives.
+// conflict after the last attempt, commit_outcome_unknown for a COMMIT whose outcome is not known, ErrorCodeInUse for
+// a delete of a row that other rows refer to, and internal for any other error. A declared refusal of the fill has its own declared code, which the generated code gives.
 func ErrorCode(err error) string {
 	switch {
 	case errors.Is(err, ErrCommitUnknown):
 		return audit.ErrorCodeCommitOutcomeUnknown
 	case errors.Is(err, ErrConflict):
 		return audit.ErrorCodeConflict
+	case errors.Is(err, ErrInUse):
+		return ErrorCodeInUse
 	default:
 		return ErrorCodeInternal
 	}

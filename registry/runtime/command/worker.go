@@ -858,7 +858,8 @@ func causeOf(err error) string {
 		return "closed"
 	case errors.As(err, &statement) && statement.statement:
 		return "statement"
-	case errors.As(err, &statement) && statement.data:
+	case errors.As(err, &statement) && statement.data, errors.Is(err, ErrInUse):
+		// A delete of a row that other rows refer to fails on the rows, as each other foreign key does.
 		return "data"
 	case errors.Is(err, ErrInternal):
 		return "internal"
