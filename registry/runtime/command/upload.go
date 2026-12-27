@@ -83,20 +83,35 @@ func ServeUpload[T any](rt *Runtime, spec UploadSpec[T]) (http.Handler, error) {
 }
 
 func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
-	rt := u.rt
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPut {
 		w.Header().Set("Allow", http.MethodPut)
-		rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
+		u.rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
 		return
 	}
+	var digest []byte
+	u.handle(w, r, true, func() (err error) {
+		digest, err = u.checkHeaders(r)
+		return err
+	}, func(ctx context.Context, req Request) (Result, error) {
+		if r.ContentLength <= files.SmallBytes {
+			return u.small(ctx, r, req, digest)
+		}
+		return u.large(ctx, r, req, digest)
+	})
+}
+
+// handle is the frame of each request for a file: it proves the identity, checks the headers, waits for the caller's
+// own pending writes, takes a place and the time of a transfer when the request brings bytes, runs receive, and writes
+// the answer and the audit row of a refused request.
+func (u *upload[T]) handle(w http.ResponseWriter, r *http.Request, transfer bool, check func() error, receive func(context.Context, Request) (Result, error)) {
+	rt := u.rt
 	b, err := BindIdentity(r.Context(), u.spec.SubjectType)
 	if err != nil {
 		rt.writeProblem(w, http.StatusUnauthorized, "", "")
 		return
 	}
-	digest, err := u.checkHeaders(r)
-	if err != nil {
+	if err := check(); err != nil {
 		rt.writeOutcome(w, OutcomeOf(err))
 		return
 	}
@@ -111,21 +126,21 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
-	if release == nil {
-		rt.writeOutcome(w, errFileBusy.outcome())
-		return
+	ctx := r.Context()
+	if transfer {
+		release := rt.transfers.Take(b.Tenant.ID()+"/"+b.Principal.Subject().String(), min(r.ContentLength, files.SmallBytes))
+		if release == nil {
+			rt.writeOutcome(w, errFileBusy.outcome())
+			return
+		}
+		defer release()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, files.Extend(w, r.ContentLength))
+		defer cancel()
 	}
-	defer release()
-	ctx, cancel := context.WithDeadline(r.Context(), files.Extend(w, r.ContentLength))
-	defer cancel()
 	req := Request{Tenant: b.Tenant, Principal: b.Principal, Resource: u.spec.ID(r), RequestID: NewID(),
 		ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
-	receive := u.large
-	if r.ContentLength <= files.SmallBytes {
-		receive = u.small
-	}
-	result, err := receive(ctx, r, req, digest)
+	result, err := receive(ctx, req)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) && !unavailableNow(err) && !errors.Is(err, ErrInternal) && !errors.Is(err, ErrConflict) {
 			// A row that is not there and one that the caller may not read or change give one answer.
@@ -139,7 +154,9 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 	for name, values := range result.Response.Header {
 		w.Header()[name] = values
 	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(result.Response.Body)))
+	if result.Response.Status != http.StatusNoContent {
+		w.Header().Set("Content-Length", strconv.Itoa(len(result.Response.Body)))
+	}
 	w.WriteHeader(result.Response.Status)
 	_, _ = w.Write(result.Response.Body)
 }
@@ -147,27 +164,29 @@ func (u *upload[T]) serve(w http.ResponseWriter, r *http.Request) {
 // checkHeaders refuses a request that cannot give a file of the field, before its first byte and with no statement, so
 // its answer tells nothing of the row. It gives the hash that the client states, or nil.
 func (u *upload[T]) checkHeaders(r *http.Request) ([]byte, error) {
-	named := func(e *FileError) *FileError {
-		c := *e
-		c.Field = u.field.Name
-		return &c
-	}
 	coding := r.Header.Get("Content-Encoding")
 	switch {
 	case r.ContentLength < 0, r.ContentLength == 0 && r.Header.Get("Content-Length") == "":
-		return nil, named(errFileLength)
+		return nil, u.named(errFileLength)
 	case r.ContentLength > u.field.MaxBytes:
 		return nil, fileTooLarge(u.field.Name, u.field.MaxBytes)
 	case r.Header.Get("Content-Range") != "", coding != "" && !strings.EqualFold(coding, "identity"):
-		return nil, named(errFilePart)
+		return nil, u.named(errFilePart)
 	case !files.Stated(u.field.MediaTypes, r.Header.Get("Content-Type")):
 		return nil, fileType(u.field.Name)
 	}
 	digest, ok := reprDigest(r.Header)
 	if !ok {
-		return nil, named(errFileDigest)
+		return nil, u.named(errFileDigest)
 	}
 	return digest, nil
+}
+
+// named gives the refusal e with the name of the field.
+func (u *upload[T]) named(e *FileError) *FileError {
+	c := *e
+	c.Field = u.field.Name
+	return &c
 }
 
 // reprDigest gives the sha-256 value of Repr-Digest, or nil when the request states none; ok is false for one that is
@@ -194,18 +213,14 @@ func reprDigest(header http.Header) (sum []byte, ok bool) {
 // fits tells whether the file has the hash that the client states, or the client states none.
 func (u *upload[T]) fits(f files.File, digest []byte) error {
 	if digest != nil && subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest)), []byte(f.SHA256())) != 1 {
-		c := *errFileDigest
-		c.Field = u.field.Name
-		return &c
+		return u.named(errFileDigest)
 	}
 	return nil
 }
 
 // cut is the refusal of a body that did not come whole.
 func (u *upload[T]) cut() error {
-	c := *errFileCut
-	c.Field = u.field.Name
-	return &c
+	return u.named(errFileCut)
 }
 
 // small receives a file that stays in memory: one transaction decides, stores and shows it.
@@ -226,15 +241,8 @@ func (u *upload[T]) small(ctx context.Context, r *http.Request, req Request, dig
 
 // large receives a file piece by piece.
 func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, digest []byte) (Result, error) {
-	var there files.File
-	if _, err := u.run(ctx, req, func(ctx context.Context, repo *Repository[T], id string) (idempotency.Response, error) {
-		row, err := repo.Get(ctx, id)
-		if err != nil {
-			return idempotency.Response{}, err
-		}
-		there = u.field.Get(row.Value())
-		return idempotency.Response{Status: http.StatusOK}, nil
-	}); err != nil {
+	there, err := u.decide(ctx, req)
+	if err != nil {
 		return Result{}, err
 	}
 	if !there.IsZero() {
@@ -257,9 +265,8 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 			u.abandon(ctx, req.Tenant, staged)
 		}
 	}()
-	at := files.Owner{Entity: u.spec.Entity.spec.Name, Row: req.Resource, Field: u.field.Name, Version: 1}
 	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
-		if staged, err = u.rt.files.Stage(ctx, tx, req.Tenant.ID(), at, mediaType, size, u.rt.fileSpace()); err != nil {
+		if staged, err = u.rt.files.Stage(ctx, tx, req.Tenant.ID(), u.owner(req), mediaType, size, u.rt.fileSpace()); err != nil {
 			return err
 		}
 		return staged.Append(ctx, tx, piece)
@@ -286,6 +293,24 @@ func (u *upload[T]) large(ctx context.Context, r *http.Request, req Request, dig
 	return result, err
 }
 
+// decide decides the permission of the upload on the row, and gives the file that the row holds now.
+func (u *upload[T]) decide(ctx context.Context, req Request) (there files.File, err error) {
+	_, err = u.run(ctx, req, func(ctx context.Context, repo *Repository[T], id string) (idempotency.Response, error) {
+		row, err := repo.Get(ctx, id)
+		if err != nil {
+			return idempotency.Response{}, err
+		}
+		there = u.field.Get(row.Value())
+		return idempotency.Response{Status: http.StatusOK}, nil
+	})
+	return there, err
+}
+
+// owner is the place of the file of the request.
+func (u *upload[T]) owner(req Request) files.Owner {
+	return files.Owner{Entity: u.spec.Entity.spec.Name, Row: req.Resource, Field: u.field.Name, Version: 1}
+}
+
 // compare reads the bytes for a row that has its file already: the same ones are no change, so a client that lost the
 // answer sends the file again with no key.
 func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (Result, error) {
@@ -303,9 +328,7 @@ func (u *upload[T]) compare(r *http.Request, there files.File, digest []byte) (R
 	}
 	got := sum.Sum(nil)
 	if digest != nil && !bytes.Equal(digest, got) {
-		c := *errFileDigest
-		c.Field = u.field.Name
-		return Result{}, &c
+		return Result{}, u.named(errFileDigest)
 	}
 	if hex.EncodeToString(got) != there.SHA256() {
 		return Result{}, fileExists(u.field.Name)
@@ -369,7 +392,9 @@ func (u *upload[T]) stored(ctx context.Context, err error) error {
 }
 
 // abandon removes an upload that did not become a file. When it fails, the cleaning removes the upload later.
-func (u *upload[T]) abandon(ctx context.Context, t tenant.Tenant, staged *files.Upload) {
+func (u *upload[T]) abandon(ctx context.Context, t tenant.Tenant, staged interface {
+	Abandon(ctx context.Context, tx files.Tx) error
+}) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abandonTime)
 	defer cancel()
 	if err := u.rt.inTenant(ctx, t, func(tx files.Tx) error { return staged.Abandon(ctx, tx) }); err != nil {

@@ -89,6 +89,9 @@ type content struct {
 	staged         bool
 	key            []byte
 	pieces         [][]byte
+	// continued is the upload in more than one request that the file comes from, and last its last piece.
+	continued *Continued
+	last      []byte
 }
 
 // ErrLarge is the error of a file in memory of more than SmallBytes.
@@ -368,6 +371,11 @@ SELECT bytes FROM gone`, u.tenant, u.id).Scan(&bytes)
 // record, or a piece of it, is not there, or when the record names another row or field than the one that takes it.
 func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 	f := n.File
+	if c := f.content.continued; c != nil {
+		if err := c.end(ctx, tx, f.content.last); err != nil {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, touched_at = pg_catalog.clock_timestamp()
 WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity = $5 AND f.row_id = $6 AND f.field = $7 AND f.version = $8
 	AND $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.Entity, n.Owner.Row, n.Owner.Field, n.Owner.Version, f.state)
