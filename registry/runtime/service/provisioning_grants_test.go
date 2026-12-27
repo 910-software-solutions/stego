@@ -200,6 +200,54 @@ func TestProvisioningGrants(t *testing.T) {
 		want(t, full[0], full[1])
 	})
 
+	t.Run("ST-SUP-RP14-LC15-T07 A move of the sign-in provider keeps each operator that the deployment names", func(t *testing.T) {
+		const next = "https://next.example"
+		t.Setenv(OpenersSetting, `[{"subject": "bob"}]`)
+		t.Setenv(OperatorsSetting, `[{"subject": "ann"}]`)
+		g.migrate(t)
+		held := []string{tuple("operator", issuer, "ann"), tuple("opener", issuer, "bob")}
+		want(t, held...)
+
+		// The provider moves, and the deployment states the first issuer as the known-as issuer.
+		t.Setenv(IssuerSetting, next)
+		t.Setenv(KnownAsSetting, issuer)
+		t.Setenv(KnownAsForSetting, next)
+		for title, list := range map[string]string{
+			"no issuer":          `[{"subject": "ann"}]`,
+			"the present issuer": `[{"subject": "ann", "issuer": "https://next.example"}]`,
+			"the first issuer":   `[{"subject": "ann", "issuer": "https://issuer.example"}]`,
+		} {
+			t.Setenv(OperatorsSetting, list)
+			text := logged(func() { g.migrate(t) })
+			want(t, held...)
+			if strings.Count(text, `"added":0,"removed":0`) != 2 {
+				t.Fatalf("an operator with %s changed a grant: %s", title, text)
+			}
+		}
+		// A person of a third issuer is another person.
+		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "ann", "issuer": "https://third.example"}]`)
+		g.migrate(t)
+		want(t, append(held, tuple("operator", "https://third.example", "ann"))...)
+		t.Setenv(OperatorsSetting, `[{"subject": "ann"}]`)
+		g.migrate(t)
+
+		// The two issuers of the service name one person, and a statement for another issuer changes nothing.
+		t.Setenv(OperatorsSetting, `[{"subject": "ann"}, {"subject": "ann", "issuer": "https://next.example"}, {"subject": "zoe"}]`)
+		refused := func(names string) {
+			t.Helper()
+			err := g.job()
+			var setting *SettingError
+			if !errors.As(err, &setting) || setting.Variable != names || strings.Contains(err.Error(), "ann") {
+				t.Fatalf("the job gave %v, want a refusal that names %s and no person", err, names)
+			}
+			want(t, held...)
+		}
+		refused(OperatorsSetting)
+		t.Setenv(OperatorsSetting, `[{"subject": "zoe"}]`)
+		t.Setenv(IssuerSetting, "https://third.example")
+		refused(KnownAsForSetting)
+	})
+
 	t.Run("ST-SUP-RP14-LC15-T04 The job changes no other relation and no other resource", func(t *testing.T) {
 		t.Setenv(OperatorsSetting, `[{"subject": "ann"}]`)
 		t.Setenv(OpenersSetting, "everyone")

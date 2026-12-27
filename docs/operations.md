@@ -612,6 +612,13 @@ stops at that pod, and the pods before go on. There are three answers:
   the old issuer then no longer starts. The grants and the rows of the people
   before stay in the databases.
 
+When the deployment
+[names the operators or the openers](#name-the-operators-of-a-service-in-its-deployment),
+the migration job ran before that pod and gave their grants to the IDs of the
+new issuer. So the operators can have no access until the next run of the job.
+Set the issuer back or state it, and run the job again: it gives the grants to
+the right IDs.
+
 ### The ID of a person after a move
 
 When you write a grant with `zed`, or a user ID into a field, use the recorded
@@ -1273,10 +1280,15 @@ What to know:
   such grant. To remove the last operator, use `zed`: a list of operators has
   at least one person.
 - **The issuer.** A person gets the issuer of the service, from the
-  declaration or `STEGO_AUTHN_ISSUER`. Before you move to a new issuer, add
-  `{"subject": "dora", "issuer": "https://new.example"}` beside the entry of
-  today. With no issuer from any of the three, the job stops and names the
-  setting.
+  declaration or `STEGO_AUTHN_ISSUER`. An entry can also name one:
+  `{"subject": "dora", "issuer": "https://idp.example"}`. With no issuer from
+  any of the three, the job stops and names the setting.
+- **A move of the sign-in provider** needs no change of the list when you
+  state the first issuer (see
+  [Move the sign-in provider to a new address](#move-the-sign-in-provider-to-a-new-address)).
+  An entry with no issuer, with the new one or with the first one is then the
+  same person, who keeps the grant. Name each person once: the job refuses the
+  same person twice.
 - **A file.** `STEGO_PROVISIONING_OPERATORS_FILE` names a file that holds the
   list, for a list that a mounted ConfigMap gives. Mount it with the mode
   0440.
