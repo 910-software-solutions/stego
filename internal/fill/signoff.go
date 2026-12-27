@@ -76,6 +76,86 @@ var (
 	ErrKeyNotValid = errors.New("the key that made the signature is revoked or expired")
 )
 
+// VerifierError is a program that STEGO runs to verify a signature and that gave no verdict: it is missing, it cannot
+// run, or it failed for a cause of its own. It is a refusal, as each other error of VerifySignOff: a signature that no
+// program verified never qualifies a fill. It says nothing about the key or SIGNERS.
+type VerifierError struct {
+	// Program is the name of the program, such as ssh-keygen.
+	Program string
+	// Cause says in a sentence what is wrong with the program.
+	Cause string
+	// Fix says what to do.
+	Fix string
+}
+
+func (e *VerifierError) Error() string { return e.Cause + "; " + e.Fix }
+
+// The program that verifies an SSH signature, and the first release of OpenSSH whose ssh-keygen has the operation
+// find-principals, which verifySSH runs.
+const (
+	sshKeygen         = "ssh-keygen"
+	sshKeygenReleases = "OpenSSH 8.2 or later"
+)
+
+// The last line that ssh-keygen writes on standard error when it gave its verdict: find-principals found no key of
+// the allowed signers for the signature, and verify did not verify it.
+const (
+	noPrincipalLine = "No principal matched."
+	notVerifiedLine = "Could not verify signature."
+)
+
+// verifierError gives the VerifierError of a run of ssh-keygen that ended with err and wrote output, or of one that
+// ended well with no result, for a nil err.
+func verifierError(err error, output string) *VerifierError {
+	fault := &VerifierError{Program: sshKeygen}
+	var exit *exec.ExitError
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		fault.Cause = "the program ssh-keygen, which verifies an SSH signature, is not installed, or no folder of the PATH holds it as an executable file"
+		fault.Fix = "install " + sshKeygenReleases + ", which holds ssh-keygen, and put it on the PATH"
+	case err != nil && !errors.As(err, &exit):
+		fault.Cause = fmt.Sprintf("the program ssh-keygen, which verifies an SSH signature, cannot run: %v", err)
+		fault.Fix = "repair the ssh-keygen that is first on the PATH, or install " + sshKeygenReleases
+	default:
+		result := "ended with no result"
+		if err != nil {
+			result = "failed with " + err.Error()
+		}
+		if text := strings.Join(strings.Fields(output), " "); text != "" {
+			if runes := []rune(text); len(runes) > maxVerifierOutput {
+				text = string(runes[:maxVerifierOutput]) + "..."
+			}
+			result += fmt.Sprintf(" and wrote %q", text)
+		}
+		fault.Cause = "the program ssh-keygen, which verifies an SSH signature, " + result
+		fault.Fix = "see that the ssh-keygen that is first on the PATH is of " + sshKeygenReleases + " and can run here; when it is, the signature in fill.yaml is damaged, so sign the fill again with stego fill sign"
+	}
+	return fault
+}
+
+// maxVerifierOutput bounds the text of a program that a VerifierError quotes.
+const maxVerifierOutput = 400
+
+// verdict tells whether a run of ssh-keygen that ended with err ended with a verdict against the signature: the
+// program ran to its end, and the last line of its standard error is line. Each line before it that other does not
+// take makes it a failure of another cause, whose text the caller gives to the person.
+func verdict(err error, stderr, line string, other func(string) bool) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !exit.Exited() {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(stderr, "\r\n", "\n")), "\n")
+	if lines[len(lines)-1] != line {
+		return false
+	}
+	for _, text := range lines[:len(lines)-1] {
+		if !other(text) {
+			return false
+		}
+	}
+	return true
+}
+
 // Signers is the SIGNERS file as STEGO reads it. Each SSH key is a line in
 // the SSH allowed signers format. Each GPG key is a line that holds the
 // identity and the word gpg, followed by the key's armored public key block.
@@ -148,8 +228,9 @@ func ReadSigners(projectDir string) (Signers, error) {
 // only when it names the digest of the fill's current evidence and its
 // signature verifies over exactly that digest, by the verification of SSH or
 // GPG itself, by a key that SIGNERS lists. It gives the identity that SIGNERS
-// lists for the key. A refusal wraps ErrOtherEvidence, ErrNotCovered or
-// ErrUnlistedKey.
+// lists for the key. A refusal wraps ErrOtherEvidence, ErrNotCovered,
+// ErrUnlistedKey or ErrKeyNotValid, or is a VerifierError when the program that
+// verifies gave no verdict.
 func VerifySignOff(signOff *FillSignOff, evidenceDigest string, signers Signers) (string, error) {
 	if signOff == nil {
 		return "", errors.New("the fill has no sign-off")
@@ -169,7 +250,9 @@ func VerifySignOff(signOff *FillSignOff, evidenceDigest string, signers Signers)
 
 // verifySSH verifies an SSH signature with ssh-keygen -Y, against the SSH
 // keys of SIGNERS, which ssh-keygen reads in the allowed signers format with
-// its options.
+// its options. Only a run of ssh-keygen that verifies the signature accepts
+// it. ErrUnlistedKey and ErrNotCovered are verdicts of ssh-keygen; a run with
+// no verdict, such as of a missing program, is a VerifierError.
 func verifySSH(signature, digest string, signers Signers) (string, error) {
 	dir, err := os.MkdirTemp("", "stego-verify-")
 	if err != nil {
@@ -184,21 +267,37 @@ func verifySSH(signature, digest string, signers Signers) (string, error) {
 	if err := os.WriteFile(signatureFile, []byte(signature), 0600); err != nil {
 		return "", err
 	}
-	find := exec.Command("ssh-keygen", "-Y", "find-principals", "-s", signatureFile, "-f", allowed)
+	// The text of ssh-keygen names its files in dir, whose name is another one in each run.
+	text := func(output string) string { return strings.ReplaceAll(output, dir+string(filepath.Separator), "") }
+	var stderr bytes.Buffer
+	find := exec.Command(sshKeygen, "-Y", "find-principals", "-s", signatureFile, "-f", allowed)
+	find.Stderr = &stderr
 	output, err := find.Output()
+	// ssh-keygen tells of a line of the allowed signers that it does not take, such as a key that has expired, by the
+	// name of the file and the number of the line. Such a line lists no key.
+	unlisted := func(line string) bool { return strings.HasPrefix(line, allowed+":") }
+	if err != nil {
+		if verdict(err, stderr.String(), noPrincipalLine, unlisted) {
+			return "", ErrUnlistedKey
+		}
+		return "", verifierError(err, text(stderr.String()))
+	}
 	principals := strings.Fields(string(output))
-	if err != nil || len(principals) == 0 {
-		return "", ErrUnlistedKey
+	if len(principals) == 0 {
+		return "", verifierError(nil, text(stderr.String()))
 	}
 	var failures []string
 	for _, principal := range principals {
-		verify := exec.Command("ssh-keygen", "-Y", "verify", "-f", allowed, "-I", principal, "-n", SSHNamespace, "-s", signatureFile)
+		verify := exec.Command(sshKeygen, "-Y", "verify", "-f", allowed, "-I", principal, "-n", SSHNamespace, "-s", signatureFile)
 		verify.Stdin = strings.NewReader(digest)
-		if output, err := verify.CombinedOutput(); err == nil {
+		output, err := verify.CombinedOutput()
+		if err == nil {
 			return principal, nil
-		} else {
-			failures = append(failures, strings.TrimSpace(string(output)))
 		}
+		if !verdict(err, string(output), notVerifiedLine, func(string) bool { return true }) {
+			return "", verifierError(err, text(string(output)))
+		}
+		failures = append(failures, strings.TrimSpace(string(output)))
 	}
 	return "", fmt.Errorf("%w: %s", ErrNotCovered, strings.Join(failures, "; "))
 }
@@ -278,8 +377,11 @@ func verifyOpenPGP(signature, digest string, signers Signers) (string, error) {
 }
 
 // Principal gives the identity that SIGNERS lists for the key that made a
-// signature over digest, or "" when SIGNERS does not list the key.
-func Principal(signature Signature, digest string, signers Signers) string {
+// signature over digest, or "" when the verification refuses the signature,
+// such as for a key that SIGNERS does not list. It gives an error when there
+// is no verdict (VerifierError), so that a caller never says that SIGNERS does
+// not list a key that no program looked up.
+func Principal(signature Signature, digest string, signers Signers) (string, error) {
 	var principal string
 	var err error
 	switch signature.KeyType {
@@ -288,10 +390,13 @@ func Principal(signature Signature, digest string, signers Signers) string {
 	case KeyGPG:
 		principal, err = verifyOpenPGP(signature.Armored, digest, signers)
 	}
-	if err != nil {
-		return ""
+	if errors.Is(err, ErrUnlistedKey) || errors.Is(err, ErrNotCovered) || errors.Is(err, ErrKeyNotValid) {
+		return "", nil
 	}
-	return principal
+	if err != nil {
+		return "", err
+	}
+	return principal, nil
 }
 
 // SSHSignatureKey reads the public key from an armored SSH signature, as

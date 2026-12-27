@@ -36,8 +36,21 @@ type Generator struct{}
 // MinimumGoVersion covers the compiler minimum for golang.org/x/text.
 func (*Generator) MinimumGoVersion() string { return "1.25.0" }
 
-// ValidateContext checks storage names, constraints, and migration settings, with the checks of Generate.
+// ValidateContext checks storage names, constraints, and migration settings, with the checks of Generate: it also
+// makes the models of the tables and the schema steps, which refuse a declaration that no migration can carry.
 func (*Generator) ValidateContext(ctx gen.Context) error {
+	if err := validateContext(ctx); err != nil || len(ctx.Entities) == 0 {
+		return err
+	}
+	if _, err := tableModels(ctx); err != nil {
+		return err
+	}
+	_, err := schemaSteps(ctx)
+	return err
+}
+
+// validateContext holds the checks of ValidateContext that make no table model.
+func validateContext(ctx gen.Context) error {
 	if err := validateTenantColumn(ctx); err != nil {
 		return err
 	}
@@ -164,7 +177,7 @@ func (*Generator) ValidateContext(ctx gen.Context) error {
 // data path (generateRuntimeData, ST-SUP-RC01-OC41), which is the only data path (ST-SUP-RC20-OC39); a service with
 // no entity has no data access and gets the database opener alone.
 func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
-	if err := g.ValidateContext(ctx); err != nil {
+	if err := validateContext(ctx); err != nil {
 		return nil, nil, err
 	}
 	if len(ctx.Entities) == 0 {

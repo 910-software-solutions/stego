@@ -68,12 +68,12 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	if raw, present := ctx.ComponentConfig["algorithms"]; present && raw != nil {
 		list, ok := raw.([]any)
 		if !ok {
-			return gen.RuntimeAuth{}, fmt.Errorf("the setting algorithms of %s must be a list of algorithm names", Component)
+			return gen.RuntimeAuth{}, SettingFault(Component, "algorithms", "the setting algorithms of %s must be a list of algorithm names", Component)
 		}
 		for _, item := range list {
 			name, ok := item.(string)
 			if !ok {
-				return gen.RuntimeAuth{}, fmt.Errorf("the setting algorithms of %s must be a list of algorithm names", Component)
+				return gen.RuntimeAuth{}, SettingFault(Component, "algorithms", "the setting algorithms of %s must be a list of algorithm names", Component)
 			}
 			c.Algorithms = append(c.Algorithms, name)
 		}
@@ -81,7 +81,7 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	if raw, present := ctx.ComponentConfig["accept_id_token"]; present && raw != nil {
 		accept, ok := raw.(bool)
 		if !ok {
-			return gen.RuntimeAuth{}, fmt.Errorf("the setting accept_id_token of %s must be true or false", Component)
+			return gen.RuntimeAuth{}, SettingFault(Component, "accept_id_token", "the setting accept_id_token of %s must be true or false", Component)
 		}
 		c.AcceptIDToken = accept
 	}
@@ -97,6 +97,12 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	return nil, &gen.Wiring{}, nil
 }
 
+// SettingFault gives a fault of a setting of a component, so that checking names the setting by its path under
+// overrides (gen.InputFault). The text never holds the value.
+func SettingFault(component, setting, format string, args ...any) error {
+	return &gen.InputFault{Component: component, Setting: setting, Message: fmt.Sprintf(format, args...)}
+}
+
 // Configure checks the sign-in that a component states and gives its runtime settings: an issuer that is an HTTPS
 // URL with no user, query or fragment (ST-SUP-RC37-OC01), an audience, accepted algorithms of the allow list each
 // once (ST-SUP-RC37-OC02), a subject claim of the allow list sub and oid, a role claim that is a dotted path
@@ -104,8 +110,8 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 // The checks are those of the runtime verifier, so a declaration it would refuse at start is refused at generation.
 // The component name names the component in each refusal.
 func Configure(component string, c Config) (gen.RuntimeAuth, error) {
-	refuse := func(format string, args ...any) (gen.RuntimeAuth, error) {
-		return gen.RuntimeAuth{}, fmt.Errorf("the setting "+format+" of "+component, args...)
+	refuse := func(setting, format string, args ...any) (gen.RuntimeAuth, error) {
+		return gen.RuntimeAuth{}, SettingFault(component, setting, "the setting "+setting+" "+format+" of "+component, args...)
 	}
 	issuer, err := url.Parse(c.Issuer)
 	// The check of the runtime verifier: an HTTPS URL with a host and no user or fragment, which is the same text
@@ -113,10 +119,10 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 	if c.Issuer == "" || err != nil || issuer.Scheme != "https" || issuer.Hostname() == "" || issuer.User != nil ||
 		issuer.RawQuery != "" || issuer.ForceQuery || issuer.Fragment != "" || issuer.Opaque != "" || !clean(c.Issuer) ||
 		strings.TrimSpace(c.Issuer) != c.Issuer {
-		return refuse("issuer must be the HTTPS URL of the provider, with no user, query or fragment;")
+		return refuse("issuer", "must be the HTTPS URL of the provider, with no user, query or fragment;")
 	}
 	if c.Audience == "" || !clean(c.Audience) || strings.TrimSpace(c.Audience) != c.Audience {
-		return refuse("audience must be the audience that each token names;")
+		return refuse("audience", "must be the audience that each token names;")
 	}
 	algorithms := slices.Clone(c.Algorithms)
 	if len(algorithms) == 0 {
@@ -124,7 +130,7 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 	}
 	for i, name := range algorithms {
 		if !slices.Contains(Algorithms, name) || slices.Contains(algorithms[:i], name) {
-			return refuse("algorithms must name each accepted algorithm once, from %s (no none, HMAC or other algorithm);", strings.Join(Algorithms, " and "))
+			return refuse("algorithms", "must name each accepted algorithm once, from %s (no none, HMAC or other algorithm);", strings.Join(Algorithms, " and "))
 		}
 	}
 	subject := c.SubjectClaim
@@ -132,16 +138,16 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 		subject = "sub"
 	}
 	if !slices.Contains(SubjectClaims, subject) {
-		return refuse("subject_claim must be sub or oid, a claim that the user cannot change;")
+		return refuse("subject_claim", "must be sub or oid, a claim that the user cannot change;")
 	}
 	if c.RoleClaim != "" {
 		segments := strings.Split(c.RoleClaim, ".")
 		if len(c.RoleClaim) > 128 || len(segments) > 8 {
-			return refuse("roles_claim must be a dotted claim path;")
+			return refuse("roles_claim", "must be a dotted claim path;")
 		}
 		for _, segment := range segments {
 			if !claimName(segment) {
-				return refuse("roles_claim must be a dotted claim path;")
+				return refuse("roles_claim", "must be a dotted claim path;")
 			}
 		}
 	}
@@ -150,10 +156,10 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 		header = "Authorization"
 	}
 	if !headerName(header) {
-		return refuse("header must be an HTTP header name;")
+		return refuse("header", "must be an HTTP header name;")
 	}
 	if c.CAFile != "" && (!path.IsAbs(c.CAFile) || path.Clean(c.CAFile) != c.CAFile || !clean(c.CAFile)) {
-		return refuse("ca_file must be an absolute clean path;")
+		return refuse("ca_file", "must be an absolute clean path;")
 	}
 	return gen.RuntimeAuth{Issuer: c.Issuer, Audience: c.Audience, Header: c.Header, RoleClaim: c.RoleClaim,
 		SubjectClaim: c.SubjectClaim, CAFile: c.CAFile, Algorithms: algorithms, AcceptIDToken: c.AcceptIDToken}, nil
@@ -167,7 +173,7 @@ func text(config map[string]any, key string) (string, error) {
 	}
 	s, ok := value.(string)
 	if !ok {
-		return "", fmt.Errorf("the setting %s of %s must be text", key, Component)
+		return "", SettingFault(Component, key, "the setting %s of %s must be text", key, Component)
 	}
 	return s, nil
 }

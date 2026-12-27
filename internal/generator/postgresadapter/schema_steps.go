@@ -187,6 +187,12 @@ const tenancyMigration = "100_tenancy_row_security"
 // StepMigrationFile gives the path, in the output namespace of the adapter, of the SQL file of a step migration.
 func StepMigrationFile(ns, name string) string { return path.Join(ns, "migrations", name+".sql") }
 
+// changeFault gives a fault of the schema change, whose text starts with the words schema change and its ID, so that
+// checking names the change by its path.
+func changeFault(change types.SchemaChange, format string, args ...any) error {
+	return &gen.DeclarationFault{Change: change.ID, Err: fmt.Errorf("schema change %s"+format, append([]any{change.ID}, args...)...)}
+}
+
 // schemaSteps gives the migration of each step of the schema history, in its order: the SQL that takes the tables
 // of the shape before the step to the shape after it (gen.Context.AtSchemaStep). It refuses a step that is not the
 // expand step of an add, an add that changes or removes what is there, a column that is NOT NULL and has no
@@ -229,7 +235,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 			pair, err := pairOf(ctx, change)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			earlier, err := at(e - 1)
 			if err != nil {
@@ -249,7 +255,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 				return nil, err
 			}
 			if models, err = withSealing(ctx, models, earlier, change); err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 		}
 		// The old column or table of a drop stays in the database from its expand step until its contract step, so
@@ -264,7 +270,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 				return nil, err
 			}
 			if models, err = withDropped(models, earlier, change); err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 		}
 		return models, nil
@@ -305,7 +311,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			if step.Phase == "expand" {
 				body, index, err := uniqueExpandSQL(ctx, after, change)
 				if err != nil {
-					return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+					return nil, changeFault(change, ": %w", err)
 				}
 				steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Body: body},
 					schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement, Index: index.name, Definition: index.definition})
@@ -323,7 +329,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 			contract, index, err := uniqueContractSQL(ctx, before, after, change)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Contract: contract, Expand: expand},
 				schemaStep{Name: IndexMigrationName(name, 1), Change: change, Phase: step.Phase, Body: index.statement + index.then, Index: index.name, Definition: index.definition,
@@ -336,11 +342,11 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			// does not write (ST-SUP-RC01-OC34).
 			body, err := dropExpandSQL(ctx, i+1, before, after, change)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			earlier, err := sealsBefore(ctx, change.ID, body)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			steps = append(steps, schemaStep{Name: StepMigrationName(i+1, change.ID, step.Phase), Change: change, Phase: step.Phase, Body: body, Earlier: earlier})
 			before = after
@@ -350,7 +356,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			// A seal at expand adds the sealed column beside the clear one (ST-SUP-RC01-OC49).
 			body, earlier, err := sealExpandSQL(ctx, i+1, before, after, change)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			steps = append(steps, schemaStep{Name: StepMigrationName(i+1, change.ID, step.Phase), Change: change, Phase: step.Phase, Body: body, Seal: true, Earlier: earlier})
 			before = after
@@ -360,7 +366,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			// A relate at expand makes the checkpoint of its relate job and changes no table (decision ST-SUP-Q212 (a)).
 			body, err := relateExpandSQL(ctx, i+1, before, after, change)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			steps = append(steps, schemaStep{Name: StepMigrationName(i+1, change.ID, step.Phase), Change: change, Phase: step.Phase, Body: body, Seal: true})
 			before = after
@@ -369,7 +375,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		if change.Kind == "relax" && step.Phase == "expand" {
 			relaxed, err := relaxSteps(ctx, i+1, before, after, change)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			steps = append(steps, relaxed...)
 			before = after
@@ -399,7 +405,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 				contract, err = contractSQL(ctx, before, after, change, expand)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			var body strings.Builder
 			for _, statement := range contract.statements {
@@ -425,7 +431,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 					continue
 				}
 				if !slices.ContainsFunc(ctx.SchemaHistory[j+1:i], func(s types.SchemaStep) bool { return s.Change == other.ID && s.Phase == "contract" }) {
-					return nil, fmt.Errorf("schema change %s: the %s %s on the entity %s is still at expand; the schema check of the release before accepts one sync trigger on a table, so put the contract step of %s first", change.ID, other.Kind, other.ID, change.Entity, other.ID)
+					return nil, changeFault(change, ": the %s %s on the entity %s is still at expand; the schema check of the release before accepts one sync trigger on a table, so put the contract step of %s first", other.Kind, other.ID, change.Entity, other.ID)
 				}
 			}
 		}
@@ -433,7 +439,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			// Each row gets the fill value, so a unique index of the field could not be built on a table with two rows
 			// (security review of PR #335, L3, orchestrator under the owner's delegation, 2026-11-14).
 			if table, ok := findTable(after, tableName(change.Entity)); ok && slices.ContainsFunc(table.unique, func(columns []string) bool { return slices.Contains(columns, change.Field) }) {
-				return nil, fmt.Errorf("schema change %s: the require of %s.%s is of a unique field, whose rows would all get the fill value; it is not built", change.ID, change.Entity, change.Field)
+				return nil, changeFault(change, ": the require of %s.%s is of a unique field, whose rows would all get the fill value; it is not built", change.Entity, change.Field)
 			}
 		}
 		var added *stepAddition
@@ -443,13 +449,13 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			added, err = addedSQL(before, after, key, security != "")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+			return nil, changeFault(change, ": %w", err)
 		}
 		if added.body.Len() == 0 && len(added.indexes) == 0 && added.keys.Len() == 0 {
-			return nil, fmt.Errorf("schema change %s adds nothing to the tables", change.ID)
+			return nil, changeFault(change, " adds nothing to the tables")
 		}
 		if len(added.indexes) > maxStepIndexes {
-			return nil, fmt.Errorf("schema change %s builds %d indexes; at most %d are allowed", change.ID, len(added.indexes), maxStepIndexes)
+			return nil, changeFault(change, " builds %d indexes; at most %d are allowed", len(added.indexes), maxStepIndexes)
 		}
 		name := StepMigrationName(i+1, change.ID, step.Phase)
 		steps = append(steps, schemaStep{Name: name, Change: change, Phase: step.Phase, Body: added.body.String()})
@@ -463,7 +469,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			body := added.sync.String()
 			earlier, err := sealsBefore(ctx, change.ID, body)
 			if err != nil {
-				return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+				return nil, changeFault(change, ": %w", err)
 			}
 			steps = append(steps, schemaStep{Name: SyncMigrationName(name), Change: change, Phase: step.Phase, Body: body, Earlier: earlier})
 		}
@@ -1308,7 +1314,7 @@ func requiredAt(ctx gen.Context, models []tableModel, steps int) ([]tableModel, 
 				}
 				clause, err := columnDefault(types.Field{Name: change.Field, Default: change.FillValue})
 				if err != nil {
-					return nil, fmt.Errorf("schema change %s: %w", change.ID, err)
+					return nil, changeFault(change, ": %w", err)
 				}
 				column.defaultClause, column.manifestDefault = clause, literalDefault(change.FillValue, column.typ)
 				if at := contract[change.ID]; at == 0 || at > steps {

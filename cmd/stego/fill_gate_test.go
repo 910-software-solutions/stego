@@ -56,6 +56,50 @@ func TestFillGate(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-EXT-UC02-R02-T22 With no ssh-keygen, validate, plan, apply and fill sign refuse, name the program and not SIGNERS, and write nothing", func(t *testing.T) {
+		p := newFillProject(t)
+		p.bind(t, slotBinding{"qualified-fill", "before_create", "org-users"})
+		p.must(t, "no-key", "validate")
+		// The PATH holds the programs that stego runs, but no ssh-keygen.
+		programs := t.TempDir()
+		for _, name := range []string{"git", "go"} {
+			file, err := exec.LookPath(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(file, filepath.Join(programs, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const cause = "the program ssh-keygen, which verifies an SSH signature, is not installed"
+		noProgram := []string{"PATH=" + programs}
+		before := p.tree(t, "out", ".stego", "fills")
+		for _, args := range [][]string{{"validate"}, {"validate", "--json"}, {"plan"}, {"apply"}} {
+			stdout, stderr, err := p.stegoWith(t, "no-key", noProgram, args...)
+			if err == nil || !strings.Contains(stdout+stderr, cause) || !strings.Contains(stdout+stderr, "install OpenSSH 8.2 or later") || !strings.Contains(stdout+stderr, "slots[0]") {
+				t.Fatalf("stego %s: %v, want a refusal at the binding that names ssh-keygen and the fix:\n%s\n%s", strings.Join(args, " "), err, stdout, stderr)
+			}
+			if strings.Contains(stdout+stderr, "SIGNERS does not list") || strings.Contains(stdout+stderr, "stego fill sign qualified-fill") || strings.Contains(stdout, "passed") {
+				t.Fatalf("stego %s names a wrong cause or says passed:\n%s\n%s", strings.Join(args, " "), stdout, stderr)
+			}
+		}
+		// Another program that signs, such as one that gpg.ssh.program names, makes a signature that no program
+		// verifies: fill sign writes no sign-off and does not say that SIGNERS lacks the key.
+		signer, err := exec.LookPath("ssh-keygen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		environment := append(noProgram, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=gpg.ssh.program", "GIT_CONFIG_VALUE_0="+signer)
+		stdout, stderr, err := p.stegoWith(t, "listed-ssh", environment, "fill", "sign", "--force", "qualified-fill")
+		if err == nil || !strings.Contains(stderr, cause) || !strings.Contains(stderr, "fill.yaml stays as it is") || strings.Contains(stdout+stderr, "SIGNERS does not list") {
+			t.Fatalf("stego fill sign: %v, want a refusal that names ssh-keygen:\n%s\n%s", err, stdout, stderr)
+		}
+		if fmt.Sprint(before) != fmt.Sprint(p.tree(t, "out", ".stego", "fills")) {
+			t.Fatal("a refused command changed the project")
+		}
+		p.must(t, "no-key", "validate")
+	})
+
 	t.Run("ST-EXT-UC02-R02-T09 Validate warns of a fill with no evidence or no sign-off and names the fix, and plan, apply and deps refuse it", func(t *testing.T) {
 		for _, c := range []struct{ fill, standing string }{{"untested-fill", "untested"}, {"unsigned-fill", "unsigned"}} {
 			p := newFillProject(t)

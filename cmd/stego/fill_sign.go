@@ -112,7 +112,11 @@ func runFillSign(args []string) error {
 	if err != nil {
 		return err
 	}
-	signature.Signer = fill.Principal(signature, digest, signers)
+	// With no verdict on the new signature, such as with no ssh-keygen, the signer is not known, and a warning about
+	// SIGNERS would name a wrong cause.
+	if signature.Signer, err = fill.Principal(signature, digest, signers); err != nil {
+		return fmt.Errorf("the new signature of fill %q cannot be verified, so fill.yaml stays as it is: %w", name, err)
+	}
 	listed := signature.Signer != ""
 	var addLine string
 	if !listed {

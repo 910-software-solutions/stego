@@ -471,9 +471,10 @@ func runtimeCollections(ctx gen.Context, entities map[string]types.Entity, colle
 	return out, nil
 }
 
-// generateRuntimeHandlers gives the files of the handlers on the runtime data path: the entity declarations of the
-// command and the query runtime in the data package, the runtime helpers, and one handler file per collection.
-func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, slotsImportPath string) ([]gen.File, error) {
+// generateRuntimeData gives the files of the data package, which hold the entity declarations of the command and the
+// query runtime and the links of the parent chains, and the names of the declared entities. It refuses an entity that
+// the generated commands and queries cannot read or write.
+func generateRuntimeData(ctx gen.Context, collections []*runtimeCollection) ([]string, []gen.File, error) {
 	var names []string
 	seen := map[string]bool{}
 	for _, c := range collections {
@@ -493,11 +494,11 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 	}
 	relations, err := command.SchemaRelations(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("rest-api: %w", err)
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
 	entityFile, err := command.EntityFile(dataFolder, names, ctx.Entities, ctx.Tenancy.Key, relations)
 	if err != nil {
-		return nil, fmt.Errorf("rest-api: %w", err)
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
 	// The query runtime refuses a filter and an order on a field out of the search, but on the scope and the
 	// implicit fields of each collection of the entity, which its list filters on (ST-SUP-RP11-LC24).
@@ -522,20 +523,30 @@ func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, 
 	}
 	viewFile, err := query.ViewFile(dataFolder, names, ctx.Entities, filtered, ctx.PrefixIndexed, search)
 	if err != nil {
-		return nil, fmt.Errorf("rest-api: %w", err)
+		return nil, nil, fmt.Errorf("rest-api: %w", err)
 	}
-	dataImport := path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, dataFolder)
 	files := []gen.File{
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "entities.go"), Content: entityFile},
 		{Path: path.Join(ctx.OutputNamespace, dataFolder, "views.go"), Content: viewFile},
 	}
 	linkFile, err := renderChainLinks(ctx, collections)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if linkFile != nil {
 		files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, dataFolder, "links.go"), Content: linkFile})
 	}
+	return names, files, nil
+}
+
+// generateRuntimeHandlers gives the files of the handlers on the runtime data path: the data package
+// (generateRuntimeData), the runtime helpers, and one handler file per collection.
+func generateRuntimeHandlers(ctx gen.Context, collections []*runtimeCollection, slotsImportPath string) ([]gen.File, error) {
+	names, files, err := generateRuntimeData(ctx, collections)
+	if err != nil {
+		return nil, err
+	}
+	dataImport := path.Join(ctx.ModuleName, ctx.OutDirName, ctx.OutputNamespace, dataFolder)
 	hasSlots := false
 	for _, c := range collections {
 		hasSlots = hasSlots || len(c.slots) > 0
@@ -3052,7 +3063,7 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 		// field rack, would make one declaration hide the other: generation refuses them.
 		for _, p := range pairs {
 			if have, ok := links[p[0]]; ok && have != [2]string{p[1], p[2]} {
-				return nil, fmt.Errorf("rest-api: the link %s of the entity %s by %q has the name of the link of the entity %s by %q; rename one of the entities or fields", p[0], p[1], p[2], have[0], have[1])
+				return nil, &gen.DeclarationFault{Entity: p[1], Err: fmt.Errorf("rest-api: the link %s of the entity %s by %q has the name of the link of the entity %s by %q; rename one of the entities or fields", p[0], p[1], p[2], have[0], have[1])}
 			}
 			links[p[0]] = [2]string{p[1], p[2]}
 		}
@@ -3067,7 +3078,7 @@ func renderChainLinks(ctx gen.Context, collections []*runtimeCollection) ([]byte
 	for _, typeName := range names {
 		entity, link := links[typeName][0], links[typeName][1]
 		if _, ok := entities[typeName]; ok {
-			return nil, fmt.Errorf("rest-api: the entity %s has the name of the link of the entity %s in a parent chain; rename it", typeName, entity)
+			return nil, &gen.DeclarationFault{Entity: typeName, Err: fmt.Errorf("rest-api: the entity %s has the name of the link of the entity %s in a parent chain; rename it", typeName, entity)}
 		}
 		column := ""
 		for _, f := range entities[entity].Fields {

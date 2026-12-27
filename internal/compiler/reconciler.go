@@ -1049,12 +1049,7 @@ func requirementsFiles(write RequirementsWriter, svcDecl *types.ServiceDeclarati
 	needs := make([]ComponentNeeds, 0, len(names))
 	for _, name := range names {
 		component := components[name]
-		settings := resolveComponentConfig(component, svcDecl)
-		for key, field := range component.Config {
-			if field.Secret {
-				delete(settings, key)
-			}
-		}
+		settings := publicSettings(component, svcDecl)
 		if err := checkSettingDefaults(component, settings); err != nil {
 			return nil, err
 		}
@@ -1102,6 +1097,18 @@ func runtimeIssuerNeeds(needs []registry.Need, variables []registry.EnvironmentV
 		}
 	}
 	return out
+}
+
+// publicSettings gives the settings of a component as the declaration and the registry give them, without each setting
+// marked secret, so that no output can carry its value (ST-SUP-INV23).
+func publicSettings(component *registry.Component, svcDecl *types.ServiceDeclaration) map[string]any {
+	settings := resolveComponentConfig(component, svcDecl)
+	for key, field := range component.Config {
+		if field.Secret {
+			delete(settings, key)
+		}
+	}
+	return settings
 }
 
 // perSubscription gives the variables and the needs of a component with each one whose name holds
@@ -1195,13 +1202,13 @@ func checkSettingDefaults(component *registry.Component, settings map[string]any
 		case int, int64, uint64, float64, bool:
 			text = fmt.Sprint(value)
 		default:
-			return fmt.Errorf("component %s: environment variable %s: default: the setting %s is not one value", component.Name, variable.Name, key)
+			return settingFault(component.Name, key, "component %s: environment variable %s: default: the setting %s is not one value", component.Name, variable.Name, key)
 		}
 		if text == "" {
 			continue
 		}
 		if err := registry.CheckVariableValue(registry.VariableType(variable.Type), variable.Allowed, text); err != nil {
-			return fmt.Errorf("component %s: environment variable %s: default: the value of the setting %s: %w", component.Name, variable.Name, key, err)
+			return settingFault(component.Name, key, "component %s: environment variable %s: default: the value of the setting %s: %v", component.Name, variable.Name, key, err)
 		}
 	}
 	return nil
