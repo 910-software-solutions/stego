@@ -2001,7 +2001,7 @@ func TestCrud(t *testing.T) {
 		e := service(t)
 		a := e.as("u-1", newTenant())
 		meta := func(n int) string { return `{"text":"` + strings.Repeat("a", n) + `"}` }
-		created := e.send(a, http.MethodPost, "/api/v1/todos", "k-"+uuid.NewString(), `{"title":"photo","meta":`+meta(340_000)+`}`)
+		created := e.send(a, http.MethodPost, "/api/v1/todos", "k-"+uuid.NewString(), `{"title":"fits","meta":`+meta(340_000)+`}`)
 		if created.status != http.StatusCreated {
 			t.Fatalf("the create that fits answered %d %.200s, want 201", created.status, created.body)
 		}
@@ -2020,7 +2020,7 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM todos WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
 			t.Errorf("%d rows, want the one that fits", n)
 		}
-		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'photo' AND length(meta->>'text') = 340000`, id); n != 1 {
+		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'fits' AND length(meta->>'text') = 340000`, id); n != 1 {
 			t.Errorf("%d rows as created, want 1", n)
 		}
 		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'failed' AND error_code = 'too_large'`, a.tenant.ID()); n != 3 {
