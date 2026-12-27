@@ -1009,10 +1009,11 @@ today needs nothing from this section. The runtime library holds the check
 (`authn.RecentSignIn`) for the operations that will.
 
 The proof is the claim `auth_time` of the access token: the time when the person
-last signed in actively. A renewed token keeps the first value (RFC 9470). When
-the sign-in is too old, the service answers 401 with the code
-`auth.sign_in_not_recent` and this challenge, in which `max_age` is the age that
-the operation takes, in seconds:
+last signed in actively. A renewed token should keep the first value (RFC 9470,
+section 6.1), but the provider decides: read the limits below. When the sign-in
+is too old, the service answers 401 with the code `auth.sign_in_not_recent` and
+this challenge, in which `max_age` is the age that the operation takes, in
+seconds:
 
 ```
 WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="900"
@@ -1030,15 +1031,15 @@ token passes it, because each renewed token is young.
 
 ### What each provider needs
 
-STEGO ran none of these. The table is from the pages of each provider, read on
-2026-12-27. "Not found" means that those pages do not tell it. So do the check
+STEGO ran none of these. The table is from the pages of each provider, and for
+Keycloak from its source too, read on 2026-12-27. "Not found" means that those pages do not tell it. So do the check
 below before you depend on it.
 
 | Provider | `auth_time` in the access token | A new sign-in on request |
 |---|---|---|
-| Keycloak | From version 25 a mapper of the client scope `basic` gives it. The scope is a default one of each new client, and an upgrade adds it to each client, but not in a realm that has a scope `basic` of its own. Not found: whether the mapper adds it to the access token by default. In the mapper `auth_time` of the scope `basic`, set "Add to access token" on. | `prompt=login` shows the login page also to a person who is signed in, and `max_age` does so when the sign-in is older. When Keycloak passes the sign-in to another provider, that provider can answer from its own session; not found whether Keycloak forwards the request. |
+| Keycloak | From version 25 a mapper of the client scope `basic` gives it. The scope is a default one of each new client, and an upgrade adds it to each client, but not in a realm that has a scope `basic` of its own. Its source makes the mapper with the access token on. | `prompt=login` shows the login page also to a person who is signed in, and `max_age` does so when the sign-in is older. When Keycloak passes the sign-in to another provider, read the limit below. |
 | Kanidm | The source of its development version puts `auth_time` in the access token and in the ID token. Not found: the first release that has it. | `prompt=login` works, as its developers wrote on 2026-07-17. Not found: `max_age`. |
-| Dex | From 2.46.0. It needs the sessions of Dex: `DEX_SESSIONS_ENABLED=true` in its environment, and the block `sessions` in its configuration. Not found: whether the access token holds the claim; Dex makes it as it makes the ID token. | `prompt=login` with the sessions on. With them off, each login goes to the connector, which can answer from its own session. |
+| Dex | From 2.46.0. It needs the sessions of Dex: `DEX_SESSIONS_ENABLED=true` in its environment, and the block `sessions` in its configuration. Not found: whether the access token holds the claim; Dex makes it as it makes the ID token. | `prompt=login` with the sessions on. With them off, each login goes to the connector: read the limit below. |
 | Entra ID | An optional claim. In the app registration **of the API**, not of the web client, open "Token configuration" and add `auth_time` for the token type "Access". | `prompt=login` makes the person enter their credentials. Not found: `max_age`. |
 
 **A limit of Dex 2.46.0:** an open report
@@ -1046,6 +1047,23 @@ below before you depend on it.
 `auth_time` is the last login of the person in any browser, and not that of this
 session. A thief in an old session then looks recent when the person signs in
 elsewhere. Do not depend on `auth_time` of Dex until that is closed.
+
+**A limit of Keycloak:** its source keeps `auth_time` with the session of the
+person at Keycloak, and not with the token. An active sign-in in that browser,
+for any app, changes it, and each token that is renewed in that session then has
+the new time. So a thief with a stolen refresh token of that session looks recent
+when the person signs in again in that browser. An app that holds its own tokens
+has this limit. The browser backend does not give its tokens to the browser, and
+a new sign-in there ends the session of before.
+
+**A limit of a provider behind a provider:** the time can be new although the
+person typed nothing, and the check then passes. Keycloak writes the time of its
+own clock when the other provider gives none, and also when "Pass max_age" is off
+for that provider. Keycloak passes `prompt=login` on, unless the settings of that
+provider have a prompt of their own. If the other provider takes no notice of it
+and answers from its own session, nobody signed in actively. The same is true for
+a connector of Dex that answers from its own session. Set "Pass max_age" on, and
+do the check below with that provider.
 
 **A direct grant of Keycloak** (the password grant) gives `auth_time` 0. That is
 an old sign-in, and it is refused.
@@ -1067,7 +1085,10 @@ an old sign-in, and it is refused.
 
 Sources: [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html);
 [Keycloak 25](https://github.com/keycloak/keycloak/blob/main/docs/documentation/upgrading/topics/changes/changes-25_0_0.adoc)
-and [its application guide](https://www.keycloak.org/docs/24.0.5/securing_apps/);
+and [its application guide](https://www.keycloak.org/docs/24.0.5/securing_apps/),
+and its source: [the session](https://github.com/keycloak/keycloak/blob/main/services/src/main/java/org/keycloak/services/managers/AuthenticationManager.java),
+[the mapper](https://github.com/keycloak/keycloak/blob/main/services/src/main/java/org/keycloak/protocol/oidc/OIDCLoginProtocolFactory.java)
+and [the other provider](https://github.com/keycloak/keycloak/blob/main/services/src/main/java/org/keycloak/broker/oidc/OIDCIdentityProvider.java);
 [Kanidm](https://github.com/kanidm/kanidm/issues/3206) and
 [its source](https://kanidm.github.io/kanidm/master/rustdoc/src/kanidmd_lib/idm/oauth2.rs.html);
 [Dex 2.46.0](https://github.com/dexidp/dex/releases/tag/v2.46.0); Entra ID
