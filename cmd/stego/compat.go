@@ -44,10 +44,10 @@ const compatGitTimeout = time.Minute
 // runCompat implements stego compat (ST-GEN-CLI07): it reads the declaration and the record at the base ref from
 // the service's repository, checks the head declaration in the working folder against them (ST-GEN-QRY04), and
 // prints the base ref and its commit and each fault. It exits 0 with no fault, 1 with a fault, and 2 for a usage
-// error, a ref that it cannot read, or declaration checks of stego validate that cannot run for a cause other than the
-// registry (declarationFaults). It writes nothing in the service folder. To compare the committed migrate.go
-// with a new generation (warnUngenerated), it resolves the registry, which can clone it into the cache of the user,
-// and runs go list, as stego plan does.
+// error, a ref that it cannot read, declaration checks of stego validate that cannot run for a cause other than the
+// registry (declarationFaults), or an API that it cannot compare (compatAPIFaults). It writes nothing in the service
+// folder. To compare the API with the base and the committed migrate.go with a new generation (warnUngenerated), it
+// resolves the registry, which can clone it into the cache of the user, and runs go list, as stego plan does.
 func runCompat(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("compat", flag.ContinueOnError)
 	baseRef := fs.String("base", "", "the commit or branch of the version that runs now")
@@ -94,13 +94,19 @@ func runCompat(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	generated := generateHead()
+	broken, err := compatAPIFaults(check, base, head, headState.LastApplied, generated)
+	if err != nil {
+		return err
+	}
+	check.Faults = append(check.Faults, broken...)
 	if headState.LastApplied != nil {
 		bodies, err := compiler.MigrationBodyFaults(base, headState.LastApplied.Files, recordedMigrateFiles(headState.LastApplied.Files))
 		if err != nil {
 			return err
 		}
 		check.Faults = append(check.Faults, bodies...)
-		warnUngenerated(*baseRef, headState.LastApplied.Files, os.Stderr)
+		warnUngenerated(*baseRef, headState.LastApplied.Files, generated, os.Stderr)
 	}
 	if *structured {
 		document, err := json.MarshalIndent(check, "", "  ")
@@ -312,8 +318,13 @@ func relateFaults(check *compiler.BaseCheck, base compiler.BaseSource, head *typ
 }
 
 // readBaseFile reads one file of a commit by its path from the root of the repository, and tells whether the
-// commit holds it.
+// commit holds it. It reads at most the bytes of a declaration.
 func readBaseFile(commit, name string) ([]byte, bool, error) {
+	return readBaseFileUpTo(commit, name, parser.MaxDocumentBytes)
+}
+
+// readBaseFileUpTo is readBaseFile for a file of at most limit bytes.
+func readBaseFileUpTo(commit, name string, limit int64) ([]byte, bool, error) {
 	listing, err := compatGit("ls-tree", "-z", "--full-tree", commit, "--", name)
 	if err != nil {
 		return nil, false, err
@@ -326,21 +337,21 @@ func readBaseFile(commit, name string) ([]byte, bool, error) {
 	if !ok || path != name || len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
 		return nil, false, fmt.Errorf("the commit holds %s as %q, which is no regular file", name, entry)
 	}
-	data, err := readBlob(fields[2])
+	data, err := readBlob(fields[2], limit)
 	if err != nil {
 		return nil, false, err
 	}
 	return data, true, nil
 }
 
-// readBlob reads one blob, which must not be larger than a declaration may be.
-func readBlob(blob string) ([]byte, error) {
+// readBlob reads one blob of at most limit bytes.
+func readBlob(blob string, limit int64) ([]byte, error) {
 	size, err := compatGit("cat-file", "-s", blob)
 	if err != nil {
 		return nil, err
 	}
-	if n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); err != nil || n > parser.MaxDocumentBytes {
-		return nil, fmt.Errorf("the file has %s bytes; at most %d are read", strings.TrimSpace(string(size)), parser.MaxDocumentBytes)
+	if n, err := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64); err != nil || n > limit {
+		return nil, fmt.Errorf("the file has %s bytes; at most %d are read", strings.TrimSpace(string(size)), limit)
 	}
 	data, err := compatGit("cat-file", "blob", blob)
 	if err != nil {
@@ -531,7 +542,7 @@ func removedServices(commits []string) ([]releasedService, error) {
 		if len(seen) > maxRemovedRecords {
 			return nil, fmt.Errorf("the history removed more than %d records", maxRemovedRecords)
 		}
-		data, err := readBlob(blob)
+		data, err := readBlob(blob, parser.MaxDocumentBytes)
 		if err != nil {
 			return nil, fmt.Errorf("the record %s that the commit %s removed: %w", name, commit, err)
 		}
@@ -1153,23 +1164,14 @@ func recordedMigrateFiles(recorded map[string]string) map[string][]byte {
 // the committed files, which an author can change by hand together with their digests, so the gate of ST-GEN-INV38
 // in CI is stego plan --base, which generates the head again. The warning changes no fault and no exit status. When
 // the head does not generate here, such as with no registry, compat says that it did not compare.
-func warnUngenerated(ref string, recorded map[string]string, stderr io.Writer) {
-	// The note gives a fixed class of the failure, never the error text, which can hold the URL of the registry with
-	// its credentials (security review of PR #482, L2).
-	input, err := buildReconcilerInput()
-	class := "registry"
-	var plan *compiler.Plan
-	if err == nil {
-		class = "generation"
-		plan, err = compiler.Reconcile(input)
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "note: compat did not generate the head (cause: %s), so it did not compare the committed migrate.go with a new generation; run stego plan --base %s, which generates it and holds ST-GEN-INV38, to see the cause.\n", class, ref)
+func warnUngenerated(ref string, recorded map[string]string, generated headGeneration, stderr io.Writer) {
+	if generated.plan == nil {
+		fmt.Fprintf(stderr, "note: compat did not generate the head (cause: %s), so it did not compare the committed migrate.go with a new generation; run stego plan --base %s, which generates it and holds ST-GEN-INV38, to see the cause.\n", generated.cause, ref)
 		return
 	}
 	var differ []string
-	for name, content := range plannedMigrateFiles(plan) {
-		committed, err := os.ReadFile(filepath.Join(input.OutDir, filepath.FromSlash(name)))
+	for name, content := range plannedMigrateFiles(generated.plan) {
+		committed, err := os.ReadFile(filepath.Join(generated.outDir, filepath.FromSlash(name)))
 		if err != nil || !bytes.Equal(committed, content) || recorded[name] != compiler.HashBytes(content) {
 			differ = append(differ, "out/"+name)
 		}

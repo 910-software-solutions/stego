@@ -651,6 +651,9 @@ type ServiceDeclaration struct {
 	Authorization *Authorization `yaml:"authorization,omitempty"`
 	// ExperimentalAcceptances are the components that are not ga that the service accepts (ST-DECL-EN07).
 	ExperimentalAcceptances []ExperimentalAcceptance `yaml:"experimental_acceptances,omitempty"`
+	// APIBreaks are the changes of the API that this release makes at once although they break a client
+	// (ST-GEN-INV46).
+	APIBreaks []APIBreak `yaml:"api_breaks,omitempty"`
 	// Delivery is the delivery stanza: the CI provider and the Argo CD delivery of the service (ST-DECL-EN01 field
 	// Delivery stanza, ST-DLV-Q12 (A)). It has no field for a cluster, a namespace, an overlay, a pipeline
 	// reference or a signer, so the strict decoder refuses each of them with its path.
@@ -662,6 +665,23 @@ type ServiceDeclaration struct {
 // Serves tells whether a collection of the declaration serves the operation.
 func (s *ServiceDeclaration) Serves(operation Operation) bool {
 	return slices.ContainsFunc(s.Collections, func(c Collection) bool { return slices.Contains(c.Operations, operation) })
+}
+
+// APIBreak is one field or one operation that a release takes out of the API, or changes, at once and in each version
+// that the service serves, such as a field that shows a private value: the field as <Entity>.<field>, or the operation
+// as the check against the base names it, such as DELETE /api/orders/v1/orders/{id}; and the reason.
+type APIBreak struct {
+	Field     string `yaml:"field,omitempty"`
+	Operation string `yaml:"operation,omitempty"`
+	Reason    string `yaml:"reason"`
+}
+
+// Subject is what the entry names.
+func (b APIBreak) Subject() string {
+	if b.Field != "" {
+		return b.Field
+	}
+	return b.Operation
 }
 
 // Delivery is the delivery stanza of a declaration. Without CI, apply writes no CI file; without ArgoCD, it writes
