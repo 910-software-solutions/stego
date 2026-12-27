@@ -107,6 +107,37 @@ checkout by commit, such as `git fetch <url> <ref>` and
 other repository with commits but no such branch, or one that git cannot read,
 stops plan and apply: name the base with `--base`.
 
+One repository can hold more than one service, each in a folder of its own.
+Add a service in a branch: run `stego init` and `stego apply` in its folder,
+and commit the folder with its record. When the base holds no `service.yaml`
+at the path of the service folder, plan, apply and `stego compat` take the
+service as new, with no released version to check against, when all of these
+hold:
+
+- No release in the base, in the commit where the branch began, or in the
+  default branch has the name of this service.
+- Each folder with a release that the branch held when it began still holds
+  the same service, with its `service.yaml` and its record. A service that
+  `main` gained later does not count.
+- The record of the service folder, if there is one, names this service.
+
+Else the service can be a released one whose folder moved, or the base is from
+before its first release. Then the command refuses, and names the folder, the
+service and the correction. The check finds the released version by its path
+and cannot follow a folder that moves. Thus move the folder of a released
+service in a change of its own, with no change of its declaration. The
+commands refuse that change, and work again when the base holds the new path.
+When you remove or rename one service and add another, merge the first change
+before the second one. When you copy a folder to start a new service, give the
+copy a name of its own and remove its `.stego/state.yaml`. The check needs the
+commit where the branch began and the default branch, from `origin`, else the
+local `main` or `master`. Thus a CI checkout needs the whole history, such as
+with `fetch-depth: 0`.
+
+A new service that has a record gets a warning, because STEGO cannot see a
+release that was made from another branch than the default one. If a release of
+the service runs already, name its commit with `--base`.
+
 ## Relax steps
 
 A relax changes one field in place, in one release, with no new column and no
