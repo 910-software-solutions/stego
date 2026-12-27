@@ -49,9 +49,29 @@ rest-crud 3.264.0, `patchable` does not stop a retype: the patch request
 takes the field by its name, as the create and the update do. `stego validate` and `stego plan` refuse such a change. The fault
 names the entity, the field and the part that names it, such as `the entity
 Cart: generation does not rename the field customer_ref yet, because the
-collection carts names it by its declared name`. To change the name of such
-a field in the store, add a field with the new name and drop the old one.
-This changes the API, so it is a breaking change for each client.
+collection carts names it by its declared name`. Keep the name of such a
+field for now.
+
+### Give a field or an entity a new name
+
+When you give a field a new name, `stego compat` sees a field that is gone and
+a new field. STEGO cannot know that they are one field. Do not declare a
+`drop` for the old name: the contract step of a drop deletes the stored values
+for good. Do this instead:
+
+| What has a new name | What to do in this version |
+|---|---|
+| A field that a rename supports | Declare a schema change of kind `rename`, and change nothing else of the field in the same release. The values stay. |
+| A field that `stego validate` or `stego plan` refuses to rename, as above | Keep the name for now. |
+| A `secret` field | Keep the name for now. Each sealed value is bound to its column. |
+| An entity | Keep the name for now. |
+
+When two or more fields of one stored shape are gone or new at one time,
+`stego compat` cannot tell which new name is which, and says so. Give each
+rename the new name of its own field.
+
+### The checks of a schema change
+
 `stego validate` and `stego plan` also warn when the sign-off of a fill counts only
 because of a key that the change adds to `SIGNERS`; with `--strict` this is a fault.
 `stego plan --strict` also refuses a plan that would change a generated file; see
@@ -138,7 +158,8 @@ value that the new release writes, so both releases run on the same schema.
 The check against the base refuses a narrowing: a shorter `max_length`, an
 enum value taken away, a field made required, and a type change that
 PostgreSQL cannot make without a rewrite, such as an enum made a string with a
-`max_length`. Those still need a new field, a copy and a drop. `stego compat`
+`max_length`. Those still need a new field, a copy and a drop, in that order:
+the contract step of the drop deletes the old values for good. `stego compat`
 names the relax to declare when you relax a field with no schema change.
 
 `stego compat` exits 2 with a cause class, and never says `No fault`, when it cannot run the checks of `stego validate` for a cause other than the registry (see [stego compat](compat.md)).
@@ -457,6 +478,10 @@ A drop removes a field or an entity in two releases (ST-GEN-Q47). The release
 with the expand step stops reading and writing the old column or table, and
 the release before it keeps running on the same database. A later release,
 with the contract step, drops the old column or table.
+
+A drop is only for values that can go: the contract step deletes them for good.
+If the field or the entity only has a new name, do not declare a drop. See
+[Give a field or an entity a new name](#give-a-field-or-an-entity-a-new-name).
 
 ### Drop a field
 
