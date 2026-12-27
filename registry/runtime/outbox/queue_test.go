@@ -1410,7 +1410,7 @@ func TestQueueRelayArguments(t *testing.T) {
 }
 
 func TestQueueRelayRoles(t *testing.T) {
-	t.Run("ST-SUP-RP01-LC19-T04 Only the worker role can run the relay functions", func(t *testing.T) {
+	t.Run("ST-SUP-RP01-LC19-T04 Only the worker role can run the relay functions, but resolve and backlog", func(t *testing.T) {
 		db, dsn := testDatabase(t)
 		request := requestPool(t, db)
 		token := uuid.New()
