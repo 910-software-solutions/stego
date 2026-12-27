@@ -18,6 +18,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/generator/jwtauth"
+	"github.com/910-software-solutions/stego/internal/generator/oidcauth"
 	"github.com/910-software-solutions/stego/internal/generator/spicedbauthz"
 	"github.com/910-software-solutions/stego/internal/generator/tenancy"
 	"github.com/910-software-solutions/stego/internal/registry"
@@ -111,6 +112,9 @@ type runtimeWiringData struct {
 	// KeyID is the key ID that jwt-auth states for the key of its public_key_file (key_id), or empty
 	// (ST-SUP-RP13-LC19).
 	KeyID string
+	// KnownAs is the stated issuer that the persons keep in their IDs, and KnownAsFor the present issuer that it is
+	// stated for (ST-SUP-RP13-LC25); empty, the wiring states none.
+	KnownAs, KnownAsFor string
 	// Discovery, CAFile, SubjectClaim and Algorithms are the settings of an auth provider that the verifier serves
 	// through the discovery document of its issuer, such as oidc-auth (ST-SUP-RC37). Algorithms is also the setting
 	// algorithms of jwt-auth when it is not RS256 alone; empty, the wiring states none (ST-SUP-RC11-OC34).
@@ -583,7 +587,7 @@ func settingFault(component, key, format string, args ...any) error {
 
 // declaredAuthentication gives the verifier of the runtime data path the settings that the declaration states for
 // its auth provider, which win over the settings of the deployment: issuer, audience, header, public_key_file,
-// key_id, roles_claim and algorithms of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
+// key_id, roles_claim, algorithms, known_as and known_as_for of jwt-auth; or the settings that an auth provider such as oidc-auth or rh-sso-auth gives as a
 // gen.RuntimeAuthProvider, whose key set the verifier finds through the discovery document of the issuer
 // (ST-SUP-RC37, ST-SUP-RC21-OC15). On the runtime data path the verifier of the runtime library authenticates each
 // request and binds the identity that the command and query runtimes read (ST-SUP-RP13), so the compiler does not
@@ -603,6 +607,7 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			data.Issuer, data.Audience, data.Header, data.RoleClaim = auth.Issuer, auth.Audience, auth.Header, auth.RoleClaim
 			data.Discovery, data.CAFile, data.SubjectClaim, data.Algorithms = true, auth.CAFile, auth.SubjectClaim, auth.Algorithms
 			data.AcceptIDToken = auth.AcceptIDToken
+			data.KnownAs, data.KnownAsFor = auth.KnownAs, auth.KnownAsFor
 			continue
 		}
 		if name != jwtAuthComponent {
@@ -621,12 +626,16 @@ func declaredAuthentication(in runtimeWiringInput, data *runtimeWiringData) erro
 			return s, nil
 		}
 		for key, target := range map[string]*string{"issuer": &data.Issuer, "audience": &data.Audience, "header": &data.Header,
-			"public_key_file": &data.KeyFile, "roles_claim": &data.RoleClaim, "key_id": &data.KeyID} {
+			"public_key_file": &data.KeyFile, "roles_claim": &data.RoleClaim, "key_id": &data.KeyID,
+			"known_as": &data.KnownAs, "known_as_for": &data.KnownAsFor} {
 			value, err := text(key)
 			if err != nil {
 				return err
 			}
 			*target = value
+		}
+		if err := oidcauth.CheckKnownAs(name, data.Issuer, data.KnownAs, data.KnownAsFor); err != nil {
+			return err
 		}
 		// The key ID names the one key of the public key file; a key document names its keys itself
 		// (ST-SUP-RP13-LC19).

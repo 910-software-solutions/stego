@@ -23,6 +23,15 @@ config:
   audience:
     type: string
     optional: true
+  # The first issuer of the service, whose persons keep their IDs and grants at the present issuer, and the present
+  # issuer, for which this is stated: both or none (ST-SUP-RP13-LC25, ST-SUP-Q313). STEGO never opens known_as. State it
+  # only when both issuers give each person the same subject.
+  known_as:
+    type: string
+    optional: true
+  known_as_for:
+    type: string
+    optional: true
   algorithms:
     type: list
     items:
@@ -80,6 +89,20 @@ environment:
     description: "The audience that each bearer token must name, which must be equal to the audience setting when the declaration states one. When the declaration states none, the deployment must give it."
     secret: false
     example: "my-service"
+  - name: STEGO_AUTHN_KNOWN_AS
+    type: url
+    required: false
+    default: "{settings.known_as}"
+    description: "The first issuer of the service, whose persons keep their IDs at the present issuer. Give it together with STEGO_AUTHN_KNOWN_AS_FOR, unless the declaration states the issuer."
+    secret: false
+    example: "https://sso.example.com/realms/first"
+  - name: STEGO_AUTHN_KNOWN_AS_FOR
+    type: url
+    required: false
+    default: "{settings.known_as_for}"
+    description: "The present issuer, for which STEGO_AUTHN_KNOWN_AS is stated. It must be equal to the issuer, so state it again after each change of the issuer."
+    secret: false
+    example: "https://sso.example.com/realms/main"
   - name: STEGO_AUTHN_KEYS_URL
     type: url
     required: false

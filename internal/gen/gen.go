@@ -87,6 +87,10 @@ type RuntimeAuth struct {
 	Algorithms                                                             []string
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
+	// KnownAs is the stated issuer that the persons keep in their IDs, and
+	// KnownAsFor the present issuer that it is stated for, or both empty
+	// (ST-SUP-RP13-LC25).
+	KnownAs, KnownAsFor string
 }
 
 // RuntimeAuthProvider is an auth provider that the verifier of the runtime

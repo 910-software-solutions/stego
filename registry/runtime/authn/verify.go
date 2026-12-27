@@ -127,6 +127,9 @@ const (
 type Settings struct {
 	// Issuer is the HTTPS URL that the iss claim must equal exactly.
 	Issuer string
+	// KnownAs states the issuer that the persons of Issuer keep in their IDs, when it is not Issuer
+	// (ST-SUP-RP13-LC25). The zero value: Issuer itself.
+	KnownAs KnownAs
 	// Audience is the value that the aud claim, or one member of it, must equal exactly.
 	Audience string
 	// Algorithms are the algorithms that the verifier accepts, each from the fixed allow list RS256 and ES256 and
@@ -168,7 +171,9 @@ type Settings struct {
 // Verifier verifies JWT bearer tokens against one issuer, one audience and one key set. It is safe for concurrent
 // use (ST-SUP-RP13-LC15). A zero Verifier denies every token.
 type Verifier struct {
-	issuer     string
+	issuer string
+	// person is the person issuer of each identity that the verifier gives (ST-SUP-RP13-LC25).
+	person     string
 	audience   string
 	algorithms []string
 	subject    string
@@ -192,10 +197,12 @@ type Verifier struct {
 func New(s Settings) (*Verifier, error) { return newVerifier(s, time.Now) }
 
 func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
-	issuer, err := url.Parse(s.Issuer)
-	if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || issuer.Fragment != "" ||
-		issuer.RawQuery != "" || issuer.ForceQuery || issuer.Opaque != "" || !httpsURL(s.Issuer) {
+	if !issuerURL(s.Issuer) {
 		return nil, setting("the issuer is not an HTTPS URL")
+	}
+	person, err := PersonIssuer(s.Issuer, s.KnownAs)
+	if err != nil {
+		return nil, err
 	}
 	if s.Audience == "" || !clean(s.Audience) {
 		return nil, setting("the audience is empty")
@@ -266,7 +273,7 @@ func newVerifier(s Settings, now func() time.Time) (*Verifier, error) {
 	if s.Keys == nil {
 		return nil, setting("the key set is missing")
 	}
-	return &Verifier{issuer: s.Issuer, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
+	return &Verifier{issuer: s.Issuer, person: person, audience: s.Audience, algorithms: algorithms, subject: subject, skew: s.Skew,
 		rolePath: rolePath, tenantPath: tenantPath, attributes: slices.Clone(s.AttributeClaims), header: header,
 		bare: s.BareToken, idToken: s.AcceptIDToken, problem: problem, code: s.ProblemCode + "-AUT-001", keys: s.Keys, now: now}, nil
 }
@@ -372,7 +379,7 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
-	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, subject: subject, roles: roles,
+	return Identity{mark: seal.NewIdentityMark(tenant, hasTenant), issuer: issuer, person: v.person, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, givenName: p.givenName,
 		familyName: p.familyName, expires: expires}, nil
 }

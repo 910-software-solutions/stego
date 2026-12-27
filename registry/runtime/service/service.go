@@ -221,11 +221,11 @@ type Service struct {
 	blocked string
 }
 
-// verifierSettings are the settings of the verifier of the service: the issuer, the audience, the algorithms, the
+// verifierSettings are the settings of the verifier of the service: the issuer, its known-as issuer, the audience, the algorithms, the
 // subject claim, the header, the role claim and the opt-in to an ID token of the settings, the tenant claim and the
 // problem type and code of the parts, and the key set (ST-SUP-RP14-LC02, ST-SUP-Q218).
 func verifierSettings(s Settings, p Parts, keys *authn.KeySet) authn.Settings {
-	return authn.Settings{Issuer: s.Issuer, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
+	return authn.Settings{Issuer: s.Issuer, KnownAs: s.KnownAs, Audience: s.Audience, Algorithms: s.Algorithms, SubjectClaim: s.SubjectClaim,
 		TenantClaim: p.TenantClaim, Header: s.Header, RoleClaim: s.RoleClaim, AcceptIDToken: s.AcceptIDToken,
 		ProblemType: p.ProblemType, ProblemCode: p.ProblemCode, Keys: keys}
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
 )
@@ -31,6 +32,10 @@ const (
 	// IssuerSetting and AudienceSetting are the issuer and the audience that each bearer token must name.
 	IssuerSetting   = "STEGO_AUTHN_ISSUER"
 	AudienceSetting = "STEGO_AUTHN_AUDIENCE"
+	// KnownAsSetting is the first issuer of the service, whose persons keep their IDs at the present issuer, and
+	// KnownAsForSetting the present issuer, which the statement is made for: both or none (ST-SUP-RP13-LC25).
+	KnownAsSetting    = "STEGO_AUTHN_KNOWN_AS"
+	KnownAsForSetting = "STEGO_AUTHN_KNOWN_AS_FOR"
 	// KeysURLSetting and KeysFileSetting name the key document of the issuer: one of the two, and neither when the
 	// declaration states discovery or a public key file.
 	KeysURLSetting  = "STEGO_AUTHN_KEYS_URL"
@@ -66,6 +71,9 @@ const (
 // such as jwt-auth or oidc-auth; an empty one is not stated. A stated setting wins: the environment may only match it.
 type Auth struct {
 	Issuer, Audience, Header, KeyFile, RoleClaim string
+	// KnownAs is the stated known-as issuer, and KnownAsFor the issuer that it is stated for (known_as and known_as_for,
+	// ST-SUP-RP13-LC25). A declaration that states the issuer and no known-as issuer lets the environment state none.
+	KnownAs, KnownAsFor string
 	// KeyID is the key ID that the declaration states for the key of KeyFile (key_id of jwt-auth): a token must name
 	// it as its kid. Empty: the kid of a token is not compared (ST-SUP-RP13-LC19).
 	KeyID string
@@ -103,6 +111,9 @@ type Settings struct {
 	DatabaseURL string
 	// Issuer and Audience are the issuer and the audience of the bearer tokens.
 	Issuer, Audience string
+	// KnownAs is the known-as issuer that the declaration or the deployment states for Issuer, or zero
+	// (ST-SUP-RP13-LC25).
+	KnownAs authn.KnownAs
 	// KeysURL and KeysFile name the key document of the issuer, and KeyFile the public key file that the
 	// declaration states: one of the three, or none when Discovery holds.
 	KeysURL, KeysFile, KeyFile string
@@ -184,7 +195,7 @@ func settingComponent(variable, auth string) string {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting:
 		return "postgres-adapter"
-	case IssuerSetting, AudienceSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
+	case IssuerSetting, AudienceSetting, KnownAsSetting, KnownAsForSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
 			return DefaultAuthComponent
 		}
@@ -244,6 +255,9 @@ func readSettingsOf(stated Auth, api bool) (Settings, error) {
 		return Settings{}, err
 	}
 	if s.Audience, err = declared(AudienceSetting, stated.Audience); err != nil {
+		return Settings{}, err
+	}
+	if s.KnownAs, err = readKnownAs(stated, s.Issuer); err != nil {
 		return Settings{}, err
 	}
 	s.Header, s.RoleClaim = stated.Header, stated.RoleClaim
@@ -441,6 +455,38 @@ func declared(name, stated string) (string, error) {
 		return "", settingError(name, "differs from the value that the declaration states, which wins")
 	}
 	return stated, nil
+}
+
+// readKnownAs gives the known-as issuer of the persons of issuer, which the declaration or, when the declaration states
+// neither the issuer nor a known-as issuer, the environment states as a pair (ST-SUP-RP13-LC25). The environment can
+// then not give the persons of a declared issuer the IDs of others (ST-SUP-RP14-LC01). It refuses one part without the
+// other, a pair for another issuer than issuer and a known-as issuer that has not the form of an issuer.
+func readKnownAs(stated Auth, issuer string) (authn.KnownAs, error) {
+	known := authn.KnownAs{Issuer: os.Getenv(KnownAsSetting), For: os.Getenv(KnownAsForSetting)}
+	if declared := (authn.KnownAs{Issuer: stated.KnownAs, For: stated.KnownAsFor}); stated.Issuer != "" || declared != (authn.KnownAs{}) {
+		const other = "differs from the declaration, which states the issuer or the known-as issuer and wins: state known_as and known_as_for in the declaration"
+		if known.Issuer != "" && known.Issuer != declared.Issuer {
+			return authn.KnownAs{}, settingError(KnownAsSetting, other)
+		}
+		if known.For != "" && known.For != declared.For {
+			return authn.KnownAs{}, settingError(KnownAsForSetting, other)
+		}
+		known = declared
+	}
+	switch {
+	case known == authn.KnownAs{}:
+		return known, nil
+	case known.Issuer == "":
+		return authn.KnownAs{}, settingError(KnownAsSetting, "is not set, and "+KnownAsForSetting+" is: set both or none")
+	case known.For == "":
+		return authn.KnownAs{}, settingError(KnownAsForSetting, "is not set, and "+KnownAsSetting+" is: set both or none")
+	case known.For != issuer:
+		return authn.KnownAs{}, settingError(KnownAsForSetting, "is not the issuer of the service: state for each new issuer again that it names the same persons")
+	}
+	if _, err := authn.PersonIssuer(issuer, known); err != nil {
+		return authn.KnownAs{}, settingError(KnownAsSetting, "is not an HTTPS URL with no user, query or fragment")
+	}
+	return known, nil
 }
 
 // required gives the value of the setting name, or an error that names it when it is empty.

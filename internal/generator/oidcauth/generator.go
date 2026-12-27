@@ -40,6 +40,9 @@ type Config struct {
 	// FromDeployment lets the declaration state no issuer or no audience: the running service then takes it from
 	// STEGO_AUTHN_ISSUER or STEGO_AUTHN_AUDIENCE and refuses to start without it (ST-SUP-RC37-OC01, ST-SUP-Q311).
 	FromDeployment bool
+	// KnownAs and KnownAsFor are the settings known_as and known_as_for: the first issuer of the service, whose persons
+	// keep their IDs, and the present issuer that this is stated for (ST-SUP-RP13-LC25).
+	KnownAs, KnownAsFor string
 	// AcceptIDToken is the setting accept_id_token: true opts the verifier in to an ID token as the bearer, for a
 	// web client and an API that share one client ID at a provider with no JWT access token (ST-SUP-Q218).
 	AcceptIDToken bool
@@ -62,7 +65,7 @@ func (*Generator) RuntimeAuth(ctx gen.Context) (gen.RuntimeAuth, error) {
 	}
 	c := Config{FromDeployment: true}
 	for key, target := range map[string]*string{"issuer": &c.Issuer, "audience": &c.Audience, "header": &c.Header,
-		"roles_claim": &c.RoleClaim, "subject_claim": &c.SubjectClaim, "ca_file": &c.CAFile} {
+		"roles_claim": &c.RoleClaim, "subject_claim": &c.SubjectClaim, "ca_file": &c.CAFile, "known_as": &c.KnownAs, "known_as_for": &c.KnownAsFor} {
 		value, err := text(ctx.ComponentConfig, key)
 		if err != nil {
 			return gen.RuntimeAuth{}, err
@@ -118,18 +121,16 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 	refuse := func(setting, format string, args ...any) (gen.RuntimeAuth, error) {
 		return gen.RuntimeAuth{}, SettingFault(component, setting, "the setting "+setting+" "+format+" of "+component, args...)
 	}
-	issuer, err := url.Parse(c.Issuer)
-	// The check of the runtime verifier: an HTTPS URL with a host and no user or fragment, which is the same text
-	// after TrimSpace and holds no control character (ST-SUP-RP13-LC05), and no query.
 	issuerStated := c.Issuer != "" || !c.FromDeployment
-	if issuerStated && (c.Issuer == "" || err != nil || issuer.Scheme != "https" || issuer.Hostname() == "" || issuer.User != nil ||
-		issuer.RawQuery != "" || issuer.ForceQuery || issuer.Fragment != "" || issuer.Opaque != "" || !clean(c.Issuer) ||
-		strings.TrimSpace(c.Issuer) != c.Issuer) {
+	if issuerStated && !issuerURL(c.Issuer) {
 		return refuse("issuer", "must be the HTTPS URL of the provider, with no user, query or fragment;")
 	}
 	audienceStated := c.Audience != "" || !c.FromDeployment
 	if audienceStated && (c.Audience == "" || !clean(c.Audience) || strings.TrimSpace(c.Audience) != c.Audience) {
 		return refuse("audience", "must be the audience that each token names;")
+	}
+	if err := CheckKnownAs(component, c.Issuer, c.KnownAs, c.KnownAsFor); err != nil {
+		return gen.RuntimeAuth{}, err
 	}
 	algorithms := slices.Clone(c.Algorithms)
 	if len(algorithms) == 0 {
@@ -169,7 +170,39 @@ func Configure(component string, c Config) (gen.RuntimeAuth, error) {
 		return refuse("ca_file", "must be an absolute clean path;")
 	}
 	return gen.RuntimeAuth{Issuer: c.Issuer, Audience: c.Audience, Header: c.Header, RoleClaim: c.RoleClaim,
-		SubjectClaim: c.SubjectClaim, CAFile: c.CAFile, Algorithms: algorithms, AcceptIDToken: c.AcceptIDToken}, nil
+		SubjectClaim: c.SubjectClaim, CAFile: c.CAFile, Algorithms: algorithms, AcceptIDToken: c.AcceptIDToken,
+		KnownAs: c.KnownAs, KnownAsFor: c.KnownAsFor}, nil
+}
+
+// CheckKnownAs checks the settings known_as and known_as_for of a component, which state that the persons of the
+// present issuer keep the IDs that they have at the first one (ST-SUP-RP13-LC25): both or none, a known_as that has the
+// form of an issuer, and a known_as_for that is the issuer when the declaration states one. When it states none, the
+// running service compares known_as_for with the issuer of the deployment.
+func CheckKnownAs(component, issuer, knownAs, knownAsFor string) error {
+	refuse := func(setting, problem string) error {
+		return SettingFault(component, setting, "the setting %s %s of %s", setting, problem, component)
+	}
+	switch {
+	case knownAs == "" && knownAsFor == "":
+		return nil
+	case knownAs == "":
+		return refuse("known_as", "must be stated with known_as_for: it is the first issuer, whose persons keep their IDs;")
+	case knownAsFor == "":
+		return refuse("known_as_for", "must be stated with known_as: it is the present issuer;")
+	case !issuerURL(knownAs):
+		return refuse("known_as", "must be the HTTPS URL of the first issuer, with no user, query or fragment;")
+	case !issuerURL(knownAsFor) || issuer != "" && knownAsFor != issuer:
+		return refuse("known_as_for", "must be the issuer: state for each new issuer again that it names the same persons;")
+	}
+	return nil
+}
+
+// issuerURL reports whether the text passes the check of the runtime verifier: an HTTPS URL with a host and no user or
+// fragment, which is the same text after TrimSpace and holds no control character (ST-SUP-RP13-LC05), and no query.
+func issuerURL(text string) bool {
+	issuer, err := url.Parse(text)
+	return err == nil && issuer.Scheme == "https" && issuer.Hostname() != "" && issuer.User == nil && issuer.RawQuery == "" &&
+		!issuer.ForceQuery && issuer.Fragment == "" && issuer.Opaque == "" && clean(text) && strings.TrimSpace(text) == text
 }
 
 // text gives a setting that is text, or empty when it is absent.

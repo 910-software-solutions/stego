@@ -904,6 +904,9 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"key_id":          {"alpha-key", "beta-key"},
 		"algorithms":      {[]any{"RS256"}, nil},
 		"public_key_file": {"/etc/alpha/key.pem", "/var/run/beta/key.pem"},
+		// The runtime data path alone serves known_as, and the generator refuses it elsewhere.
+		"known_as":     {nil, nil},
+		"known_as_for": {nil, nil},
 	}},
 	"oidc-auth": {settings: map[string][2]any{
 		"issuer":        {"https://alpha.example.com/", "https://beta.example.org/realms/tickets"},
@@ -912,6 +915,8 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"subject_claim": {"sub", "oid"},
 		"algorithms":    {[]any{"RS256"}, []any{"ES256", "RS256"}},
 		"ca_file":       {nil, "/etc/beta/ca.pem"},
+		"known_as":      {nil, "https://first.example.org/realms/tickets"},
+		"known_as_for":  {nil, "https://beta.example.org/realms/tickets"},
 	}},
 	"rh-sso-auth": {settings: map[string][2]any{
 		"issuer":        {"https://alpha.example.com/auth/realms/orders", "https://beta.example.org/auth/realms/tickets"},
@@ -919,6 +924,8 @@ var contrastDeclarations = map[string]contrastDeclaration{
 		"jwk_ca_file":   {nil, "/etc/beta/ca.pem"},
 		"jwk_cert_file": {nil, "/etc/beta/certs.json"},
 		"public_paths":  {[]any{"/healthcheck"}, []any{"/healthz", "/metrics"}},
+		"known_as":      {nil, nil},
+		"known_as_for":  {nil, nil},
 	}},
 	"command": {
 		settings: map[string][2]any{"proto_files": {
