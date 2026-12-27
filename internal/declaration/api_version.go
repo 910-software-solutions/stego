@@ -53,6 +53,7 @@ func validateAPIVersions(service *types.ServiceDeclaration) []ValidationError {
 	for _, collection := range service.Collections {
 		v.collection(collection, first)
 	}
+	v.ledgers()
 	for i, command := range service.Commands {
 		v.last(commandPath(i)+".last_version", "the command "+command.Name, command.LastVersion)
 	}
@@ -182,5 +183,23 @@ func (v *apiVersions) collection(collection types.Collection, first map[string]t
 	// The path of a child follows the collection of its parent, so no version has the child without the parent.
 	if parent, ok := first[collection.ParentEntity()]; ok && collection.ParentEntity() != "" && parent.LastVersion != 0 && (collection.LastVersion == 0 || collection.LastVersion > parent.LastVersion) {
 		v.fault(path+".last_version", collection.Name, "the path of the collection %s holds that of %s, whose last_version is %d; give %s the same last_version or an earlier one", collection.Name, parent.Name, parent.LastVersion, collection.Name)
+	}
+}
+
+// ledgers refuses a last_version on a ledger and its collections: the ledger component serves its routes itself, with
+// no base path, so each version of the API has all of them.
+func (v *apiVersions) ledgers() {
+	for _, entity := range v.service.Entities {
+		if entity.Ledger == nil {
+			continue
+		}
+		for _, field := range entity.HiddenFields() {
+			v.fault("entities", entity.Name+"."+field.Name, "the field %s of the ledger %s has a last_version, and each version of the API shows a ledger whole", field.Name, entity.Name)
+		}
+		for _, collection := range v.service.Collections {
+			if collection.Entity == entity.Name && (collection.LastVersion != 0 || len(collection.OldOperations) > 0 || len(collection.OldPatchable) > 0) {
+				v.fault("collections."+collection.Name, collection.Name, "the collection %s of the ledger %s has a last_version, and each version of the API shows a ledger whole", collection.Name, entity.Name)
+			}
+		}
 	}
 }

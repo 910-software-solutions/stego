@@ -32,6 +32,20 @@ func (v EarlierVersion) End() (time.Time, error) {
 	return day.AddDate(0, 0, 1), nil
 }
 
+// Headers gives the values that tell a client of the end of the version: the day from which it is deprecated in the
+// form of RFC 9745, and the moment after its last day as the HTTP date of RFC 8594.
+func (v EarlierVersion) Headers() (deprecation, sunset string, err error) {
+	from, err := v.DeprecatedDay()
+	if err != nil {
+		return "", "", err
+	}
+	end, err := v.End()
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("@%d", from.Unix()), end.Format("Mon, 02 Jan 2006 15:04:05 GMT"), nil
+}
+
 // VersionedName is one name that only the versions up to LastVersion have: an operation or a patchable field of a
 // collection.
 type VersionedName struct {

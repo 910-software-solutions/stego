@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/declaration"
 	"github.com/910-software-solutions/stego/internal/gen"
@@ -57,6 +58,9 @@ func Validate(input ReconcilerInput) (*ValidationResult, error) {
 		result.Warnings = aliasNotices(source.Registry, source.Service, declaration.Warnings(source.Service))
 		result.Warnings = append(result.Warnings, scopedAccessWarnings(source.Service, input.ProjectDir)...)
 		result.Warnings = append(result.Warnings, unproved...)
+		for _, ended := range EndedVersions(source.Service, time.Now()) {
+			result.Warnings = append(result.Warnings, ValidationError{Category: "service", Rule: "api-version-ended", Path: "earlier_versions", Message: ended})
+		}
 	}
 	return result, err
 }

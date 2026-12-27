@@ -561,6 +561,16 @@ func serviceOpenAPI(input ReconcilerInput, resolved *resolvedCompilation) error 
 		if document, err = provider.RouteOpenAPIDocument(command); err != nil || document == nil {
 			return err
 		}
+		for _, version := range command.EarlierVersionNumbers() {
+			earlier, err := provider.EarlierRouteOpenAPIDocument(command, version)
+			if err != nil {
+				return err
+			}
+			if command.EarlierOpenAPI == nil {
+				command.EarlierOpenAPI = map[int][]byte{}
+			}
+			command.EarlierOpenAPI[version] = earlier
+		}
 		command.ServiceOpenAPI = document
 		resolved.Contexts[commandComponent] = command
 		return nil

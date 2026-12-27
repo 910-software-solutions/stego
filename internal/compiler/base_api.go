@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/parser"
@@ -36,11 +37,15 @@ type ServiceAPI struct {
 	// Breaks are the api_breaks of its declaration, and collections the entity of each collection by its name.
 	Breaks      []types.APIBreak
 	collections map[string]string
+	// basePath and earlier are the base path of its current major version, and the earlier versions that it serves.
+	basePath string
+	earlier  []types.EarlierVersion
 }
 
 // newServiceAPI gives the API of a declaration with the documents.
 func newServiceAPI(service *types.ServiceDeclaration, documents map[string][]byte, methods []RPCMethod) *ServiceAPI {
-	api := &ServiceAPI{Documents: documents, Methods: methods, Breaks: service.APIBreaks, collections: map[string]string{}}
+	api := &ServiceAPI{Documents: documents, Methods: methods, Breaks: service.APIBreaks, collections: map[string]string{},
+		basePath: service.BasePath, earlier: service.EarlierVersions}
 	for _, collection := range service.Collections {
 		api.collections[collection.Name] = collection.Entity
 	}
@@ -59,7 +64,12 @@ func APIDocuments(files []gen.File) map[string][]byte {
 }
 
 // IsAPIDocument tells whether a generated file is an OpenAPI document of the service.
-func IsAPIDocument(name string) bool { return pathpkg.Base(name) == openAPIName }
+func IsAPIDocument(name string) bool {
+	return pathpkg.Base(name) == openAPIName || earlierDocument.MatchString(pathpkg.Base(name))
+}
+
+// earlierDocument is the file name of the OpenAPI document of an earlier major version (gen.EarlierDocument).
+var earlierDocument = regexp.MustCompile(`^openapi\.v[1-9][0-9]*\.json$`)
 
 // ReadBaseAPI reads the API of the release at the base ref (ST-GEN-INV46): each OpenAPI document that its record
 // lists, and the gRPC methods that its declaration serves. read gives a file of the base commit by its path in the
@@ -140,15 +150,19 @@ func HeadAPI(projectDir string, head *types.ServiceDeclaration, documents map[st
 // An entry of the api_breaks of the head lets the change of the one field or operation that it names pass, and it is
 // given back as a note with its reason. It counts once: an entry that the base holds already lets nothing pass, and one
 // that names no change is a fault, so no entry can cover a change that nobody meant.
-func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err error) {
+//
+// An earlier version of the API that the head no longer serves passes from the day after its last day, and today is
+// the day of the check; before it, the version is one fault (versionFaults).
+func APIFaults(base, head *ServiceAPI, today time.Time) (faults []BaseFault, notes []string, err error) {
 	if base == nil {
 		return nil, nil, nil
 	}
 	found := &apiChanges{changes: map[apiChange][]string{}}
-	if err := compareDocuments(found, base, head); err != nil {
+	faults, gone := versionFaults(base, head, today)
+	if err := compareDocuments(found, base, head, gone); err != nil {
 		return nil, nil, err
 	}
-	compareMethods(found, base.Methods, head.Methods)
+	compareMethods(found, base.Methods, head.Methods, gone)
 	for _, entry := range head.Breaks {
 		if slices.Contains(base.Breaks, entry) {
 			continue
@@ -163,7 +177,7 @@ func APIFaults(base, head *ServiceAPI) (faults []BaseFault, notes []string, err 
 }
 
 // apiRemedy ends the text of each fault of BaseAPIRule.
-const apiRemedy = "An app that uses it stops working. Keep it in this major version of the API"
+const apiRemedy = "An app that uses it stops working. Keep it in this major version of the API, and take it out in the next one, which the same binary serves beside this one (last_version, earlier_versions)"
 
 // apiChange is one change that breaks a client: the field that it is about, when it is about one, and its text.
 type apiChange struct {
@@ -288,8 +302,9 @@ func documentOperations(documents map[string][]byte) (map[string][]apiOperation,
 	return operations, nil
 }
 
-// compareDocuments holds each operation of the documents of the base against the same operation of the head.
-func compareDocuments(found *apiChanges, base, head *ServiceAPI) error {
+// compareDocuments holds each operation of the documents of the base against the same operation of the head. gone are
+// the versions that the head no longer serves, which versionFaults judges as a whole.
+func compareDocuments(found *apiChanges, base, head *ServiceAPI, gone []int) error {
 	before, err := documentOperations(base.Documents)
 	if err != nil {
 		return fmt.Errorf("the base: %w", err)
@@ -301,6 +316,10 @@ func compareDocuments(found *apiChanges, base, head *ServiceAPI) error {
 	for _, key := range slices.Sorted(maps.Keys(before)) {
 		for _, old := range before[key] {
 			if len(after[key]) == 0 {
+				_, path, _ := strings.Cut(old.title, " ")
+				if slices.ContainsFunc(gone, func(version int) bool { return strings.HasPrefix(path, types.VersionBase(base.basePath, version)+"/") }) {
+					continue
+				}
 				found.add(old.title, apiField{}, "the API no longer serves an operation")
 				continue
 			}

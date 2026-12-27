@@ -110,7 +110,13 @@ func routeDocument(ctx gen.Context, files []gen.File) []gen.File {
 	if ctx.ServiceOpenAPI == nil {
 		return files
 	}
-	return append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "openapi.json"), Content: ctx.ServiceOpenAPI})
+	files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, "openapi.json"), Content: ctx.ServiceOpenAPI})
+	for _, version := range ctx.EarlierVersionNumbers() {
+		if document := ctx.EarlierOpenAPI[version]; document != nil {
+			files = append(files, gen.File{Path: path.Join(ctx.OutputNamespace, gen.EarlierDocument(version)), Content: document})
+		}
+	}
+	return files
 }
 
 // handlersFolder is the folder of the handlers package under the output namespace. Its code holds the runtime; the

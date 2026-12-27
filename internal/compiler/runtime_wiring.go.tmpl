@@ -20,10 +20,8 @@ import (
 
 	"google.golang.org/grpc"
 
-{{- if .Versions}}
-	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
-{{- end}}
-	"github.com/910-software-solutions/stego/registry/runtime/audit"
+{{if .Versions}}	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
+{{end}}	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
 {{- if or .API .Commands}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"

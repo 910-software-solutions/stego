@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/internal/types"
 )
@@ -226,7 +227,7 @@ func TestAPIFaults(t *testing.T) {
 					}
 				})}
 			}
-			faults, _, err := APIFaults(side(c.base), side(c.head))
+			faults, _, err := APIFaults(side(c.base), side(c.head), time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -271,7 +272,7 @@ func TestAPIBreaks(t *testing.T) {
 		{"an entry that names no change is a fault", nil, []types.APIBreak{role, remove, {Field: "User.email", Reason: "a slip"}}, []string{"."}, 2},
 	} {
 		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
-			faults, notes, err := APIFaults(service(t, c.base, nil), service(t, c.head, withoutRole))
+			faults, notes, err := APIFaults(service(t, c.base, nil), service(t, c.head, withoutRole), time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -339,7 +340,7 @@ func TestAPIFaultsGRPC(t *testing.T) {
 		{"another message of the answer", replaced("rpc Close(CloseRequest) returns (CloseResponse);", "rpc Close(CloseRequest) returns (Line);"), []string{"the message of the answer changed from shop.v1.CloseResponse to shop.v1.Line: shop.v1.Orders/Close"}},
 	} {
 		t.Run("ST-GEN-INV46-T "+c.name, func(t *testing.T) {
-			faults, _, err := APIFaults(served(t, grpcProcessComponent, shopProto), served(t, grpcProcessComponent, c.head))
+			faults, _, err := APIFaults(served(t, grpcProcessComponent, shopProto), served(t, grpcProcessComponent, c.head), time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -358,7 +359,7 @@ func TestAPIFaultsGRPC(t *testing.T) {
 		if len(base.Methods) != 1 || base.Methods[0].Name != "shop.v1.Orders/Close" {
 			t.Fatalf("the API holds the methods %+v, want shop.v1.Orders/Close alone", base.Methods)
 		}
-		faults, _, err := APIFaults(base, served(t, grpcComponent, shopProto, "shop.v1.Orders/Watch"))
+		faults, _, err := APIFaults(base, served(t, grpcComponent, shopProto, "shop.v1.Orders/Watch"), time.Now())
 		if err != nil || len(faults) != 1 || !strings.HasPrefix(faults[0].Message, "the API no longer serves a gRPC method: shop.v1.Orders/Close") {
 			t.Fatalf("a command that is no longer served gave %+v, %v", faults, err)
 		}

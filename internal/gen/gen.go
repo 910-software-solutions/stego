@@ -371,6 +371,10 @@ type Context struct {
 	// writes it. It is nil for every other component.
 	ServiceOpenAPI []byte
 
+	// EarlierOpenAPI are the documents of the earlier major versions of the API, by their number, which the command
+	// component writes beside ServiceOpenAPI in a service with no rest-api component (ST-DECL-INV129).
+	EarlierOpenAPI map[int][]byte
+
 	// DroppedEntities are the entities that the declaration declares with dropped_by, and DroppedCollections the
 	// collections over them (ST-DECL-EN02, ST-GEN-Q47): Entities and Collections do not hold them, so no generator
 	// gives them an API, a client, a repository, a handler or a manifest entry, and AtSchemaStep gives them back for
@@ -1181,6 +1185,8 @@ type OpenAPIProvider interface {
 // own (ST-SUP-RC32-OC29). It gives nil when the service serves no command and no get or list query over HTTP.
 type RouteOpenAPIProvider interface {
 	RouteOpenAPIDocument(command Context) ([]byte, error)
+	// EarlierRouteOpenAPIDocument is that document for an earlier major version of the API.
+	EarlierRouteOpenAPIDocument(command Context, version int) ([]byte, error)
 }
 
 // Emitter is one command, query, worker, process method or slot binding.
