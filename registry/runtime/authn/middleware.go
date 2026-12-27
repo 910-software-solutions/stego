@@ -3,9 +3,11 @@ package authn
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -70,6 +72,9 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		id, err := v.Verify(r.Context(), raw)
+		if err != nil {
+			v.logRefusal(r.Context(), err)
+		}
 		if err == errDeclaredKeyID {
 			// The one refusal that the 401 names: a token of the key whose kid is not the declared key ID
 			// (ST-SUP-RP13-LC19).
@@ -94,6 +99,61 @@ const (
 	challengeKeyID = `Bearer error="invalid_token", error_description="the key ID of the token is not the declared key ID"`
 	detailKeyID    = "The key ID (kid) of the token is not the key ID that the service declares."
 )
+
+// RefusedEvent is the event name of the line of a token that Middleware refused. docs/operations.md describes it.
+const RefusedEvent = "authn.token.refused"
+
+// RefusedLogEvery is the shortest time between two lines of RefusedEvent of one reason. A caller with no valid token
+// can cause such a line, so it is longer than the 10 s of the lines that only a service can cause: a flood of bad
+// tokens writes at most one line for each fixed reason in each minute.
+const RefusedLogEvery = time.Minute
+
+// reasonUnknown is the reason of an error that is no refusal of this package. Verify gives none.
+const reasonUnknown = refusal("unknown")
+
+// refusalLog holds back the lines of one reason and counts them. Its keys are the fixed reasons of this package, so
+// no token makes it grow. The zero value is ready.
+type refusalLog struct {
+	mu      sync.Mutex
+	reasons map[refusal]refusalLines
+}
+
+// refusalLines are the time of the last line of one reason, and the refusals since then that wrote no line.
+type refusalLines struct {
+	last time.Time
+	held int
+}
+
+// allow reports whether a line of the reason may be written at now, and the count of the refusals of that reason that
+// wrote no line since the last one.
+func (l *refusalLog) allow(reason refusal, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lines, seen := l.reasons[reason]
+	if seen && now.Sub(lines.last) < RefusedLogEvery {
+		lines.held++
+		l.reasons[reason] = lines
+		return false, 0
+	}
+	if l.reasons == nil {
+		l.reasons = map[refusal]refusalLines{}
+	}
+	l.reasons[reason] = refusalLines{last: now}
+	return true, lines.held
+}
+
+// logRefusal writes one warn line with the fixed reason of the refusal, so an operator can see why a token gets 401,
+// which the answer does not tell (ST-SUP-RP13-LC17, LC19). The line holds the reason and a count, and no token,
+// claim, key ID or other value of the request (ST-SUP-RP13-LC12).
+func (v *Verifier) logRefusal(ctx context.Context, err error) {
+	reason, ok := err.(refusal)
+	if !ok {
+		reason = reasonUnknown
+	}
+	if ok, held := v.refused.allow(reason, v.now()); ok {
+		slog.WarnContext(ctx, "authn: a token was refused", otel.SlogEventKey, RefusedEvent, "reason", string(reason), "held_back", held)
+	}
+}
 
 // token gives the token of one credential value: "Bearer <token>", or a bare token when the header is opted in. For
 // no value or another scheme it gives the plain challenge, and for a value that is not exactly one credential the

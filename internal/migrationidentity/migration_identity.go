@@ -222,6 +222,11 @@ var partsClassifiedFor = map[string]string{
 	"v0.263.2": "h1:gFO3EOfM4gulRFe/FDh/Xs9d6Q1qQOKGuLZ+TUDFg54=",
 	// v0.263.3 changes only tests and their internal helper. Parts and WorkerParts stay as in v0.263.2.
 	"v0.263.3": "h1:qPQMOrq8T8k0zpeni6BZYGmfNL4EBuTICHSnvSAjB7E=",
+	// v0.264.0 is v0.263.3 with a change of the package authn: the token verifier accepts a token whose header has no
+	// typ, as Dex sends it, and the middleware logs the fixed reason of a refused token (authn.token.refused). Only
+	// the source of the package authn changes, with two new exported names. Parts and WorkerParts are those of
+	// v0.263.3.
+	"v0.264.0": "h1:VxYnmHOosjLrZp6nX8DnpYVs3GBHReZ4eBeWvyJWT1U=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

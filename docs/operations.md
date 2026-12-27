@@ -80,6 +80,7 @@ the keys under `attributes`:
 | `http.server.request.completed` | Each HTTP request, with or without a collector | `http.request.method`, `http.route` (the route template, such as `/orders/{id}`, or `/jobs/{job_id}/status:convert` for a declared command route), `http.response.status_code`, `stego.duration_seconds`, `error.type` for a status of 500 or more, and `stego.error_code`, the fixed code of the answer, for a status of 400 or more, such as `SVC-AUT-001` for a 401 of the authentication, `tenant.not_provisioned` for a 403 of the tenant check, `unavailable` or `internal` (from otel-tracing 1.26.0 and runtime v0.208.0; never a value of the request). The router sets `http.route`, so an answer that comes before the router has no `http.route`, also on a path that a route matches: a 401 of the authentication; a 403 `tenant.not_provisioned` and a 503 of the tenant check, such as when the database takes no connection; a 503 of a process that does not run the api mode; and a 400 or 413 of the request check of a collection body, such as a body that is not JSON, or a missing `Idempotency-Key` on a route that requires the key (walkthrough 27, R-ROUTE; walkthrough 28, R-ROUTE2). A path that no route matches has none too. To find why such a request was refused, read `stego.error_code`. To find such lines of one route, filter on the status and the method. | INFO for a normal status, WARN for 400 to 499, ERROR for 500 or more |
 | `rpc.server.call.completed` | Each gRPC call | `rpc.method`, `rpc.response.status_code`, `stego.duration_seconds`, `error.type` for a server failure | INFO for OK, ERROR for a server failure, WARN for other codes |
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
+| `authn.token.refused` | An HTTP request whose token the verifier refused with 401, at most one line for each reason in one minute | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
@@ -120,6 +121,32 @@ Each database call writes `db.client.operation.completed`. A call that does
 not fail is DEBUG, so it shows only at the level `debug`. A call that fails is
 ERROR. A request makes several database calls, so the access line of the
 request is the INFO line.
+
+### Find why a token gets 401
+
+The 401 answer does not tell the caller why the verifier refused the token.
+From runtime v0.264.0 (rest-crud 3.357.0, rpc-service and browser-service
+1.357.0), the WARN line `authn.token.refused` tells the operator:
+`stego.reason` is one fixed text for the first check that failed. The most
+frequent ones are:
+
+| `stego.reason` | What to look at |
+|---|---|
+| `issuer` | The `iss` of the token is not the declared issuer, character for character. |
+| `audience` | The `aud` of the token does not hold the declared audience; or, for an ID token, it holds another one too, or `azp` is not the audience. |
+| `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
+| `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
+| `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
+| `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
+| `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
+| `subject`, `tenant claim`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
+| `format` | The credential is not a JWT, such as an opaque access token. |
+
+The line holds no token, claim, key ID or path. When the service sends
+traces, its `trace_id` is that of the access line of the same request. Any
+caller can cause the line, so `stego.held_back` shows how many refusals had no
+line of their own. A request with no Bearer credential writes only its access
+line, and so does a gRPC call.
 
 ### Alert on a full disk or no memory of the database
 
@@ -494,7 +521,9 @@ Turn it on only for a backend-for-frontend:
   JWT is the ID token.
 
 When the provider gives JWT access tokens, send the access token and keep the
-setting off.
+setting off. Dex is an exception: it puts `at_hash` in its access token too, so
+for Dex set `accept_id_token: true` and make the `audience` the Dex client ID
+(from runtime v0.264.0; before, each Dex token got 401).
 
 ### What the verifier accepts
 
@@ -519,10 +548,11 @@ token rules. tsidp, for example, puts `nonce` in the ID token only when the
 client sends one, and `at_hash` is optional in the authorization code flow.
 
 Each other check stays: the algorithms of the allow list and the algorithm of
-the key, the header `typ` (`JWT`, `at+jwt` or `application/at+jwt`), the
-refusal of `crit`, `jku`, `jwk` and `x5u`, the issuer, the expiry, the issue
-time and the not-before time with the clock skew, the subject claim and the
-tenant claim. A logout token or another security event token (a token that
+the key, the header `typ` (`JWT`, `at+jwt` or `application/at+jwt`, or no
+`typ`, which RFC 7519 lets a provider leave out), the refusal of `crit`,
+`jku`, `jwk` and `x5u`, the issuer, the expiry, the issue time and the
+not-before time with the clock skew, the subject claim and the tenant claim.
+A logout token or another security event token (a token that
 holds `events`) is always refused. The setting does not change how the
 verifier checks an access token.
 

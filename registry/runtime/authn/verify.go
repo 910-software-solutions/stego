@@ -48,7 +48,7 @@ var allowList = []string{AlgorithmRS256, AlgorithmES256}
 var subjectClaims = []string{"sub", "oid"}
 
 // tokenTypes are the typ header values of an access token that Verify accepts: JWT, and at+jwt in its short and its
-// media type form (RFC 9068, ST-SUP-RP13-LC03).
+// media type form (RFC 9068, ST-SUP-RP13-LC03). A header with no typ is accepted too (RFC 7519 section 5.1).
 var tokenTypes = []string{"JWT", "at+jwt", "application/at+jwt"}
 
 // idTokenClaims are the claims that mark an ID token, which is not an access token, so Verify refuses a token that
@@ -183,6 +183,8 @@ type Verifier struct {
 	code       string
 	keys       *KeySet
 	now        func() time.Time
+	// refused holds back the lines of the refused tokens of Middleware.
+	refused refusalLog
 }
 
 // New checks the settings and gives a verifier (ST-SUP-RP13-LC05). It refuses an issuer that is not an HTTPS URL, an
@@ -460,7 +462,7 @@ func decodeSegment(segment string) ([]byte, error) {
 }
 
 // checkHeader checks the header and gives its algorithm, its key ID, and whether it names one: the algorithm must be
-// one that the verifier accepts (ST-SUP-RP13-LC03).
+// one that the verifier accepts, and a typ that is present must be one of tokenTypes (ST-SUP-RP13-LC03).
 func checkHeader(data []byte, algorithms []string) (string, string, bool, error) {
 	header, err := members(data)
 	if err != nil {
@@ -470,9 +472,12 @@ func checkHeader(data []byte, algorithms []string) (string, string, bool, error)
 	if !ok || !slices.Contains(algorithms, alg) {
 		return "", "", false, errAlgorithm
 	}
-	typ, ok := stringMember(header, "typ")
-	if !ok || !slices.Contains(tokenTypes, typ) {
-		return "", "", false, errType
+	// RFC 7519 section 5.1 makes typ optional, and Dex sends none, so only a typ that is present can be wrong. A null
+	// typ is present. An absent typ tells nothing about the kind of the token: tokenKind checks the claims.
+	if _, present := header["typ"]; present {
+		if typ, ok := stringMember(header, "typ"); !ok || !slices.Contains(tokenTypes, typ) {
+			return "", "", false, errType
+		}
 	}
 	for _, name := range []string{"crit", "jku", "jwk", "x5u"} {
 		if _, present := header[name]; present {

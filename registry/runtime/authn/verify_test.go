@@ -248,6 +248,11 @@ func TestVerifyAlgorithm(t *testing.T) {
 			{"typ JOSE", "typ", "JOSE", errType},
 			{"typ at+JWT in another case", "typ", "AT+JWT", errType},
 			{"typ not text", "typ", 7, errType},
+			{"typ jwt in another case", "typ", "jwt", errType},
+			{"typ null", "typ", nil, errType},
+			{"typ empty", "typ", "", errType},
+			{"typ in a list", "typ", []string{"JWT"}, errType},
+			{"typ logout+jwt", "typ", "logout+jwt", errType},
 			{"crit", "crit", []string{"exp"}, errHeader},
 			{"jku", "jku", "https://attacker.authn.test/keys", errHeader},
 			{"jwk", "jwk", key.JWK(), errHeader},
@@ -1012,6 +1017,131 @@ func TestIDTokenBearer(t *testing.T) {
 				continue
 			}
 			expectRefused(t, id, err, errIDToken)
+		}
+	})
+}
+
+// noTyp gives a header with alg and kid alone, as Dex sends it: go-jose writes no typ unless the caller asks for one.
+func noTyp(alg, kid string) map[string]any { return map[string]any{"alg": alg, "kid": kid} }
+
+// dexClaims gives the claims that both tokens of Dex hold, the access token and the ID token: aud is the client ID as
+// one string, and each holds at_hash, and the nonce when the client sent one.
+func dexClaims() map[string]any {
+	claims := authntest.Claims(testIssuer, testAudience, "CgR1c2VyEgVsb2NhbA", time.Now())
+	claims["at_hash"], claims["nonce"] = "77QmUPtjPfzWtF2AnpK9RQ", "n-0S6_WzA2Mj"
+	claims["email"], claims["email_verified"] = "user@authn.test", true
+	claims["tenant"] = "t1"
+	return claims
+}
+
+func TestTokenNoType(t *testing.T) {
+	key := authntest.NewKey(t, "k1")
+	off := staticVerifier(t, nil, key)
+	on := staticVerifier(t, func(s *Settings) { s.AcceptIDToken = true }, key)
+	verifiers := map[string]*Verifier{"off": off, "on": on}
+
+	t.Run("ST-SUP-RP13-LC03-T07 A token whose header has no typ passes only when each other check passes", func(t *testing.T) {
+		for name, v := range verifiers {
+			if id := expectAccepted(t, v, authntest.Mint(t, noTyp("RS256", "k1"), goodClaims(), key)); id.UserID() != "user-1" {
+				t.Errorf("opt-in %s: the token with no typ gave the subject %q, want user-1", name, id.UserID())
+			}
+		}
+		withHeader := func(member string, value any) map[string]any {
+			h := noTyp("RS256", "k1")
+			h[member] = value
+			return h
+		}
+		claim := func(name string, value any) func(map[string]any) {
+			return func(c map[string]any) { c[name] = value }
+		}
+		ec := authntest.NewECKey(t, "e1")
+		for _, c := range []struct {
+			name   string
+			header map[string]any
+			change func(map[string]any)
+			signer any
+			want   error
+			// onlyOff marks a case that the opt-in to an ID token accepts.
+			onlyOff bool
+		}{
+			{name: "alg none", header: noTyp("none", "k1"), signer: nil, want: errFormat},
+			{name: "alg none over a valid signature", header: noTyp("none", "k1"), signer: "rs256", want: errAlgorithm},
+			{name: "HS256 with the public key as the secret", header: noTyp("HS256", "k1"), signer: key.PublicPEM(), want: errAlgorithm},
+			{name: "ES256 with the RSA key ID", header: noTyp("ES256", "k1"), signer: ec, want: errAlgorithm},
+			{name: "another key", header: noTyp("RS256", "k1"), signer: authntest.NewKey(t, "k1"), want: errSignature},
+			{name: "crit", header: withHeader("crit", []string{"exp"}), signer: key, want: errHeader},
+			{name: "jku", header: withHeader("jku", "https://attacker.authn.test/keys"), signer: key, want: errHeader},
+			{name: "jwk", header: withHeader("jwk", key.JWK()), signer: key, want: errHeader},
+			{name: "x5u", header: withHeader("x5u", "https://attacker.authn.test/cert"), signer: key, want: errHeader},
+			{name: "at_hash", change: claim("at_hash", "abc"), signer: key, want: errIDToken, onlyOff: true},
+			{name: "c_hash", change: claim("c_hash", "abc"), signer: key, want: errIDToken, onlyOff: true},
+			{name: "nonce", change: claim("nonce", "abc"), signer: key, want: errIDToken, onlyOff: true},
+			{name: "payload typ ID", change: claim("typ", "ID"), signer: key, want: errIDToken, onlyOff: true},
+			{name: "payload typ Refresh", change: claim("typ", "Refresh"), signer: key, want: errIDToken},
+			{name: "payload typ null", change: claim("typ", nil), signer: key, want: errIDToken},
+			{name: "a logout token", change: claim("events", map[string]any{"http://schemas.openid.net/event/backchannel-logout": map[string]any{}}), signer: key, want: errIDToken},
+			{name: "another audience", change: claim("aud", "billing-api"), signer: key, want: errAudience},
+			{name: "another issuer", change: claim("iss", "https://other.authn.test"), signer: key, want: errIssuer},
+			{name: "no subject", change: func(c map[string]any) { delete(c, "sub") }, signer: key, want: errSubject},
+			{name: "no issue time", change: func(c map[string]any) { delete(c, "iat") }, signer: key, want: errIssuedAt},
+			{name: "no expiry", change: func(c map[string]any) { delete(c, "exp") }, signer: key, want: errExpiry},
+		} {
+			header := c.header
+			if header == nil {
+				header = noTyp("RS256", "k1")
+			}
+			claims := goodClaims()
+			if c.change != nil {
+				c.change(claims)
+			}
+			var token string
+			if c.signer == "rs256" {
+				token = rs256Under(t, header, claims, key)
+			} else {
+				token = authntest.Mint(t, header, claims, c.signer)
+			}
+			for name, v := range verifiers {
+				t.Run(c.name+", opt-in "+name, func(t *testing.T) {
+					if c.onlyOff && name == "on" {
+						expectAccepted(t, v, token)
+						return
+					}
+					id, err := v.Verify(context.Background(), token)
+					expectRefused(t, id, err, c.want)
+				})
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP13-LC03-T08 A token of the shape of Dex passes only with the opt-in to an ID token, and only for the audience alone", func(t *testing.T) {
+		// Both tokens of Dex have this shape, so the verifier cannot tell its access token from its ID token.
+		token := authntest.Mint(t, noTyp("RS256", "k1"), dexClaims(), key)
+		id, err := off.Verify(context.Background(), token)
+		expectRefused(t, id, err, errIDToken)
+		if id := expectAccepted(t, on, token); id.UserID() != "CgR1c2VyEgVsb2NhbA" {
+			t.Errorf("the Dex token gave the subject %q", id.UserID())
+		}
+		// A sign-in with no nonce: at_hash alone marks the token.
+		plain := dexClaims()
+		delete(plain, "nonce")
+		token = authntest.Mint(t, noTyp("RS256", "k1"), plain, key)
+		id, err = off.Verify(context.Background(), token)
+		expectRefused(t, id, err, errIDToken)
+		expectAccepted(t, on, token)
+		// A token for another client, and one that a client got for a peer (aud of two clients, azp of the asker).
+		for name, change := range map[string]func(map[string]any){
+			"another client": func(c map[string]any) { c["aud"] = "billing-web" },
+			"a peer client": func(c map[string]any) {
+				c["aud"], c["azp"] = []string{testAudience, "billing-web"}, "billing-web"
+			},
+			"a peer client, aud as text": func(c map[string]any) { c["azp"] = "billing-web" },
+		} {
+			t.Run(name, func(t *testing.T) {
+				claims := dexClaims()
+				change(claims)
+				id, err := on.Verify(context.Background(), authntest.Mint(t, noTyp("RS256", "k1"), claims, key))
+				expectRefused(t, id, err, errAudience)
+			})
 		}
 	})
 }

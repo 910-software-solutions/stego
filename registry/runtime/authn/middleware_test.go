@@ -1,11 +1,13 @@
 package authn
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +15,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
+	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
 
 func TestMiddleware(t *testing.T) {
@@ -372,5 +376,170 @@ func TestMiddlewareKeyID(t *testing.T) {
 			}
 		}
 		expectAccepted(t, v, authntest.Mint(t, authntest.Header("declared-k7"), claims, key))
+	})
+}
+
+// refusedLines takes the lines that log/slog writes in the format of the runtime while the test runs. The function
+// that it gives returns the lines since its last call.
+func refusedLines(t *testing.T) func() []string {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(otel.NewSlogHandler(&logs)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return func() []string {
+		defer logs.Reset()
+		return slices.DeleteFunc(strings.Split(logs.String(), "\n"), func(l string) bool { return l == "" })
+	}
+}
+
+func TestMiddlewareRefusalLog(t *testing.T) {
+	type line struct {
+		Severity   string         `json:"severity"`
+		Event      string         `json:"event.name"`
+		Message    string         `json:"message"`
+		Attributes map[string]any `json:"attributes"`
+	}
+	read := func(t *testing.T, text string) line {
+		t.Helper()
+		var l line
+		if err := json.Unmarshal([]byte(text), &l); err != nil {
+			t.Fatalf("the line %q is not JSON: %v", text, err)
+		}
+		return l
+	}
+	key := authntest.NewKey(t, "kid-s3cr3t-4711")
+	set, err := ParseKeys(authntest.Document(key.JWK()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := func(t *testing.T, now func() time.Time) *Verifier {
+		t.Helper()
+		v, err := newVerifier(Settings{Issuer: testIssuer, Audience: testAudience, ProblemCode: "SVC", Keys: set}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	claims := func(change func(map[string]any)) map[string]any {
+		c := authntest.Claims(testIssuer, testAudience, "subject-s3cr3t-4711", time.Now())
+		if change != nil {
+			change(c)
+		}
+		return c
+	}
+	header := func(member string, value any) map[string]any {
+		h := authntest.Header(key.ID)
+		if member != "" {
+			h[member] = value
+		}
+		return h
+	}
+	send := func(v *Verifier, credential string) (*http.Response, []byte, *Identity) {
+		return serveWith(v, "/path-s3cr3t-4711", http.Header{"Authorization": {credential}})
+	}
+
+	t.Run("ST-SUP-RP13-LC12-T02 The line of a refused token names the fixed reason and holds no value of the request", func(t *testing.T) {
+		lines := refusedLines(t)
+		v := verifier(t, time.Now)
+		var answer string
+		for _, c := range []struct {
+			name, token, reason string
+		}{
+			{"a header typ of another kind", authntest.Mint(t, header("typ", "typ-s3cr3t-4711"), claims(nil), key), "type"},
+			{"another algorithm", authntest.Mint(t, header("alg", "HS256"), claims(nil), key.PublicPEM()), "algorithm"},
+			{"a jku header", authntest.Mint(t, header("jku", "https://jku-s3cr3t-4711.test"), claims(nil), key), "header member"},
+			{"an unknown key ID", authntest.Mint(t, header("kid", "other-s3cr3t-4711"), claims(nil), key), "unknown key"},
+			{"another key", authntest.Mint(t, header("", nil), claims(nil), authntest.NewKey(t, key.ID)), "signature"},
+			{"an ID token", authntest.Mint(t, header("", nil), claims(func(c map[string]any) { c["nonce"] = "nonce-s3cr3t-4711" }), key), "id token"},
+			{"another issuer", authntest.Mint(t, header("", nil), claims(func(c map[string]any) { c["iss"] = "https://iss-s3cr3t-4711.test" }), key), "issuer"},
+			{"another audience", authntest.Mint(t, header("", nil), claims(func(c map[string]any) { c["aud"] = "aud-s3cr3t-4711" }), key), "audience"},
+			{"an expired token", authntest.Mint(t, header("", nil), claims(func(c map[string]any) {
+				c["iat"], c["exp"] = time.Now().Add(-time.Hour).Unix(), time.Now().Add(-time.Minute).Unix()
+			}), key), "expiry"},
+			{"no token", "s3cr3t-4711", "format"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				response, body, reached := send(v, "Bearer "+c.token)
+				if response.StatusCode != http.StatusUnauthorized || reached != nil {
+					t.Fatalf("the answer is %d, want 401", response.StatusCode)
+				}
+				got := lines()
+				if len(got) != 1 {
+					t.Fatalf("the refusal wrote the lines %q, want one", got)
+				}
+				if strings.Contains(got[0], "s3cr3t") || strings.Contains(got[0], c.token) {
+					t.Errorf("the line %q holds a value of the request", got[0])
+				}
+				l := read(t, got[0])
+				want := map[string]any{"stego.reason": c.reason, "stego.held_back": float64(0)}
+				if l.Event != "authn.token.refused" || l.Severity != "WARN" || l.Message != "authn: a token was refused" || !maps.Equal(l.Attributes, want) {
+					t.Errorf("the line is %+v, want the event authn.token.refused, WARN and the attributes %v", l, want)
+				}
+				// The answer tells the caller nothing of the reason: each refusal has the same one.
+				var document map[string]any
+				if err := json.Unmarshal(body, &document); err != nil {
+					t.Fatal(err)
+				}
+				delete(document, "timestamp")
+				text := fmt.Sprint(response.Header, document)
+				if answer == "" {
+					answer = text
+				}
+				if text != answer || response.Header.Get("WWW-Authenticate") != `Bearer error="invalid_token"` {
+					t.Errorf("the answer is %s, want the one fixed answer %s", text, answer)
+				}
+			})
+		}
+		// A good token, a request with no credential and one with a malformed credential write no line.
+		for _, credential := range []string{"Bearer " + authntest.Mint(t, header("", nil), claims(nil), key), "Basic dXNlcjpwYXNz", "Bearer a b"} {
+			send(v, credential)
+		}
+		if response, _, _ := serveWith(v, "/orders", http.Header{}); response.StatusCode != http.StatusUnauthorized {
+			t.Errorf("no header gave %d, want 401", response.StatusCode)
+		}
+		if got := lines(); len(got) != 0 {
+			t.Errorf("requests with no refused token wrote the lines %q, want none", got)
+		}
+	})
+
+	t.Run("ST-SUP-RP13-LC12-T03 A flood of refused tokens writes one line for each reason in each window, and keeps no value of a token", func(t *testing.T) {
+		lines := refusedLines(t)
+		c := newClock()
+		v := verifier(t, c.now)
+		// Each token differs, and callers send them at the same time.
+		var group sync.WaitGroup
+		for worker := range 4 {
+			group.Go(func() {
+				for i := range 100 {
+					send(v, fmt.Sprintf("Bearer flood-%d-%d", worker, i))
+				}
+			})
+		}
+		group.Wait()
+		if got := lines(); len(got) != 1 {
+			t.Fatalf("400 refusals of one reason wrote %d lines, want 1", len(got))
+		}
+		if n := len(v.refused.reasons); n != 1 {
+			t.Errorf("400 different tokens left %d entries, want one for the one reason", n)
+		}
+		// Another reason has its own line.
+		send(v, "Bearer "+authntest.Mint(t, header("typ", "JOSE"), claims(nil), key))
+		if got := lines(); len(got) != 1 || read(t, got[0]).Attributes["stego.reason"] != "type" {
+			t.Fatalf("a refusal of another reason wrote %q, want one line with the reason type", got)
+		}
+		// The next line of a reason comes after the window, with the count of the refusals that wrote none.
+		c.add(RefusedLogEvery - time.Nanosecond)
+		send(v, "Bearer flood")
+		if got := lines(); len(got) != 0 {
+			t.Fatalf("a refusal in the window wrote %q, want no line", got)
+		}
+		c.add(time.Nanosecond)
+		send(v, "Bearer flood")
+		send(v, "Bearer flood")
+		got := lines()
+		if len(got) != 1 || read(t, got[0]).Attributes["stego.held_back"] != float64(400) {
+			t.Fatalf("after the window the refusals wrote %q, want one line with stego.held_back 400", got)
+		}
 	})
 }
