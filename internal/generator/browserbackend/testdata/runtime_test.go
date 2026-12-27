@@ -358,11 +358,11 @@ func TestStorageEncryptionAndMigration(t *testing.T) {
 		}
 		id, _ := randomValue()
 		value := session{Kind: "active", Expires: time.Now().Add(time.Minute).Unix(), Access: "private-access-token", Refresh: "private-refresh-token"}
-		if err := s.activate(ctx, id, value, ""); err != nil {
+		if _, err := s.activate(ctx, id, value, ""); err != nil {
 			t.Fatal(err)
 		}
 		var hash, payload []byte
-		if err := db.QueryRow("SELECT id_hash,payload FROM public.stego_browser_sessions").Scan(&hash, &payload); err != nil {
+		if err := db.QueryRow("SELECT id_hash,payload FROM public.stego_browser_sessions WHERE state='active'").Scan(&hash, &payload); err != nil {
 			t.Fatal(err)
 		}
 		require(t, len(hash) == 32 && !bytes.Contains(payload, []byte(value.Access)) && !bytes.Contains(payload, []byte(value.Refresh)) && !bytes.Contains(payload, []byte(id)), "private session data stored in plaintext")
