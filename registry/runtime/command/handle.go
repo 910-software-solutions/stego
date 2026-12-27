@@ -385,6 +385,12 @@ type Reference[T any] struct {
 	// within; both entities read it through their EntitySpec.Within. Key is the name of the composite foreign key
 	// that holds the same rule in the database (ST-SUP-RP10-LC37, ST-SUP-RC01-OC46).
 	Field, Within, Key string
+	// AtMost is the most rows of the entity that name one referenced row through this reference, from 1 to MaxAtMost,
+	// or 0 for no limit, and Count its statement, which counts them up to a bound: $1 is the tenant, $2 the ID of the
+	// referenced row and $3 the bound. A create, and an update that moves the reference, over it is a *FullError
+	// (ST-DECL-EN02). Rows that are there stay.
+	AtMost int
+	Count  string
 	// Check is the name of the CHECK that holds the within field set while the reference is set, for a within field
 	// that may be NULL (ST-SUP-RC01-OC46), or empty. A write that it refuses (SQLSTATE 23514) is ErrInvalid naming the
 	// reference, as a write that Key refuses is.
@@ -412,6 +418,9 @@ type reference struct {
 	readPublic     bool
 	// field, within and key are the Field, Within and Key of the declared reference (ST-SUP-RP10-LC37).
 	field, within, key string
+	// atMost and count are the AtMost and Count of the declared reference.
+	atMost int
+	count  string
 }
 
 // references gives the set references of value, in the order of the declaration.
@@ -420,7 +429,7 @@ func (e *Entity[T]) references(value T) []reference {
 	for _, r := range e.spec.Parent {
 		if id := r.ID(value); id != "" {
 			refs = append(refs, reference{entity: r.Entity, resourceType: r.ResourceType, id: id, permission: r.Permission,
-				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key})
+				relation: r.Relation, readPermission: r.ReadPermission, readPublic: r.ReadPublic, field: r.Field, within: r.Within, key: r.Key, atMost: r.AtMost, count: r.Count})
 		}
 	}
 	return refs
@@ -773,6 +782,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	for i, r := range spec.Parent {
 		if r.Entity == "" || r.ID == nil {
 			return nil, fmt.Errorf("command: a reference of %s needs the referenced entity and the reader of its ID", spec.Name)
+		}
+		if err := checkAtMost(spec.Name, r); err != nil {
+			return nil, err
 		}
 		// A reference held within a field names itself and its key, and the entity reads the field (ST-SUP-RP10-LC37).
 		if r.Within != "" && (r.Field == "" || r.Key == "" || spec.Within[r.Within] == nil) {
@@ -1916,6 +1928,9 @@ type state struct {
 	writeSeq     uint64
 	created      map[rowKey]*createdRecord
 	createTokens map[uint64]bool
+	// rooms counts, for each reference with AtMost that the attempt added a row to, the rows of the referenced row, whose
+	// lock the transaction holds (makeRoom).
+	rooms map[string]int
 
 	deadline    time.Time
 	lockTimeout time.Duration
@@ -2933,6 +2948,9 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	if err != nil {
 		return nil, nil, s.breakWith(err)
 	}
+	if err := r.makeRoom(ctx, refs); err != nil {
+		return nil, nil, err
+	}
 	row, err := s.lockedRow(ctx, "create "+e.spec.Name, st.insert, append([]any{s.tenant.ID()}, values...)...)
 	if err != nil {
 		return nil, nil, err
@@ -3018,6 +3036,14 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	values, err := s.sealArgs(ctx, args)
 	if err != nil {
 		return nil, s.breakWith(err)
+	}
+	// A row that moves to another referenced row is a new row there.
+	added := e.references(value)
+	for _, was := range e.references(from2.value) {
+		added = slices.DeleteFunc(added, func(ref reference) bool { return ref.field == was.field && strings.EqualFold(ref.id, was.id) })
+	}
+	if err := r.makeRoom(ctx, added); err != nil {
+		return nil, err
 	}
 	row, err := s.lockedRow(ctx, step, st.update,
 		append([]any{s.tenant.ID(), from2.meta.ID, from2.meta.Version}, values...)...)

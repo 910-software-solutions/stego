@@ -166,6 +166,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateFieldDefaults(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateSecretFields(service)...)
 	faults.Entities = append(faults.Entities, validateFileFields(service)...)
+	faults.Entities = append(faults.Entities, validateAtMost(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateAttempts(service)...)
 	faults.Entities = append(faults.Entities, validateEvents(service)...)
 	faults.Entities = append(faults.Entities, validateMoney(service)...)

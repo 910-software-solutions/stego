@@ -579,3 +579,34 @@ func validationParameters(value any) []any {
 	}
 	return kept
 }
+
+// referenceFullCode is the problem code of a write over the at_most of a reference (command.CodeReferenceFull).
+const referenceFullCode = "reference.full"
+
+// limitReferences tells, in the 409 response of the named writes of an entity with a limited reference, the code of a
+// row that the referenced row has no place for (ST-DECL-INV126).
+func limitReferences(ops map[string]openAPIOperation, entity types.Entity, methods ...string) {
+	var limits []string
+	for _, f := range entity.Fields {
+		if most := entity.References[f.Name].Most(); most > 0 {
+			limits = append(limits, fmt.Sprintf("%s names a row that has %d rows of %s, which is the most", f.Name, most, entity.Name))
+		}
+	}
+	if len(limits) == 0 {
+		return
+	}
+	text := "With the problem code " + referenceFullCode + ": " + strings.Join(limits, "; or ")
+	for _, method := range methods {
+		op, ok := ops[method]
+		if !ok {
+			continue
+		}
+		conflict := op.Responses["409"]
+		if conflict.Description == "" {
+			conflict.Description = "Conflict. " + text
+		} else {
+			conflict.Description += ". " + text
+		}
+		op.Responses["409"] = conflict
+	}
+}

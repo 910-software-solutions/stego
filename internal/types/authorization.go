@@ -73,6 +73,21 @@ type Reference struct {
 	// of a ticket, or WithinNone for a reference across that ancestor on purpose; empty states no choice
 	// (ST-DECL-EN02, ST-DECL-INV93, ST-DECL-Q42).
 	Within string `yaml:"within,omitempty" json:",omitempty"`
+	// AtMost is the most rows of the entity that name one row through this reference, a whole number from 1 to
+	// MaxAtMost, or nil for no limit. A write that would make more is refused with 409 and the code reference.full; rows
+	// that are there stay (ST-DECL-EN02, ST-DECL-INV126).
+	AtMost *int `yaml:"at_most,omitempty" json:",omitempty"`
+}
+
+// MaxAtMost is the largest at_most of a reference: the count of one write reads at most this many rows.
+const MaxAtMost = 10000
+
+// Most gives the at_most of the reference, or 0 for no limit.
+func (r Reference) Most() int {
+	if r.AtMost == nil {
+		return 0
+	}
+	return *r.AtMost
 }
 
 // WithinNone is the within of a reference that crosses its ancestor on purpose (ST-DECL-INV93).

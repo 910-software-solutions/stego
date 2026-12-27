@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"example.com/shop/out/filescheck/objecttest"
@@ -176,6 +177,34 @@ func TestFilesOutside(t *testing.T) {
 		})
 		if got := s.get(t, owner, clip+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, sound) {
 			t.Error("the file came back with other bytes")
+		}
+	})
+
+	t.Run("ST-SUP-RC32-OC33-T01 In a generated service 20 creates at one time give an album its 5 clips and no more, and each other one is a 409 that names the field", func(t *testing.T) {
+		small := create(t, "/albums", `{"title":"Small"}`)
+		var wg sync.WaitGroup
+		replies := make([]reply, 20)
+		for i := range replies {
+			wg.Go(func() { replies[i] = s.post(t, owner, small+"/clips", fmt.Sprintf(`{"name":"%d.flac"}`, i)) })
+		}
+		wg.Wait()
+		made := 0
+		for _, r := range replies {
+			if r.status == http.StatusCreated {
+				made++
+				continue
+			}
+			got := r.want(t, "a create over the limit", http.StatusConflict).json(t)
+			if got["code"] != "reference.full" || got["detail"] != "the Clip was not written: album_id: the row that it names has 5 of these rows already, which is the most" {
+				t.Errorf("a create over the limit answered %s", r.body)
+			}
+		}
+		if n := s.count(t, "SELECT count(*) FROM clips WHERE album_id = '"+strings.TrimPrefix(small, "/albums/")+"'"); made != 5 || n != 5 {
+			t.Errorf("%d creates answered 201 and %d rows are there, want 5", made, n)
+		}
+		document := s.get(t, owner, "/openapi.json")
+		if document.status == http.StatusOK && !strings.Contains(string(document.body), "album_id names a row that has 5 rows of Clip") {
+			t.Error("the API document does not tell the limit")
 		}
 	})
 

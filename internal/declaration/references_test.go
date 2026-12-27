@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -474,6 +475,46 @@ func TestRelateWarnings(t *testing.T) {
 		}
 		if !found {
 			t.Error("checking does not give the relate warning")
+		}
+	})
+}
+
+func TestAtMost(t *testing.T) {
+	const at = "entities[3].references.sprint_id.at_most"
+	of := func(t *testing.T, sprint string) *types.ServiceDeclaration {
+		t.Helper()
+		return readTD03(t, withinService("{relation: sprint, permission: edit, within: project_id, "+sprint+"}"))
+	}
+	t.Run("ST-DECL-INV126-T An at_most from 1 to 10,000 is accepted, and each other one is refused with its place", func(t *testing.T) {
+		for _, most := range []string{"1", "10000"} {
+			expectAccepted(t, validateAtMost(of(t, "at_most: "+most).Entities))
+		}
+		for _, most := range []string{"0", "-1", "10001"} {
+			faults := validateAtMost(of(t, "at_most: "+most).Entities)
+			if len(faults) != 1 || faults[0].Path != at || faults[0].Found != most || !strings.Contains(faults[0].Message, "from 1 to 10000") {
+				t.Errorf("at_most %s gives %+v", most, faults)
+			}
+		}
+		service := of(t, "at_most: 5")
+		service.Entities[3].References["name"] = service.Entities[3].References["sprint_id"]
+		if faults := validateAtMost(service.Entities); len(faults) != 1 || faults[0].Path != "entities[3].references.name.at_most" {
+			t.Errorf("an at_most of a field that is no reference gives %+v", faults)
+		}
+		if !slices.ContainsFunc(Validate(service).Entities, func(f ValidationError) bool { return f.Rule == "reference-at-most" }) {
+			t.Error("the whole check does not hold the rule")
+		}
+	})
+	t.Run("ST-DECL-INV126-T An at_most that counts with no index is warned about, and a list that is scoped by the reference brings the index", func(t *testing.T) {
+		service := of(t, "at_most: 5")
+		if w := AtMostWarnings(service); len(w) != 1 || w[0].Path != at || !strings.Contains(w[0].Message, "scope sprint_id") {
+			t.Errorf("no index gives %+v", w)
+		}
+		service.Collections = []types.Collection{{Name: "sprint-tickets", Entity: "Ticket", Scope: map[string]string{"sprint_id": "Sprint"}, Operations: []types.Operation{types.OpList}}}
+		if w := AtMostWarnings(service); len(w) != 0 {
+			t.Errorf("a scoped list gives %+v", w)
+		}
+		if w := AtMostWarnings(of(t, "at_most: null")); len(w) != 0 {
+			t.Errorf("no limit gives %+v", w)
 		}
 	})
 }

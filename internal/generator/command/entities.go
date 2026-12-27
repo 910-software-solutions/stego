@@ -165,6 +165,8 @@ type reference struct {
 	relation, permission string
 	// within is the field that the row and the referenced row must have equal, or empty (ST-DECL-INV93).
 	within string
+	// atMost is the most rows that name one referenced row, or 0 for no limit (ST-DECL-INV126).
+	atMost int
 	// required is true for a reference that the declaration requires (ST-DECL-INV108).
 	required bool
 	// read is the read permission of the referenced entity for a reference of a child entity (no resource type of
@@ -454,7 +456,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 			}
 		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
-			relation: relation, permission: declared.Permission, within: declared.WithinField(), required: !f.decl.Optional, read: read,
+			relation: relation, permission: declared.Permission, within: declared.WithinField(), atMost: declared.Most(), required: !f.decl.Optional, read: read,
 			readPublic: public})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
@@ -543,6 +545,13 @@ func (e *entity) statements(tenantKey string) (selectRow, forUpdate, forDelete, 
 func (e *entity) unchanged(tenantKey string) string {
 	return fmt.Sprintf("SELECT pg_catalog.count(*) FROM public.%s AS t JOIN ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::bigint[])) AS r(id, version) "+
 		"ON t.\"id\" = r.id::uuid AND t.\"version\" = r.version WHERE t.%s = $1", quote(e.table), quote(tenantKey))
+}
+
+// count gives the statement that counts the rows whose reference f names one row, up to a bound (ST-SUP-RP10-LC61): $1
+// is the tenant, $2 the ID of the referenced row and $3 the bound.
+func (e *entity) count(tenantKey string, f *entityField) string {
+	return fmt.Sprintf("SELECT pg_catalog.count(*) FROM (SELECT 1 FROM public.%s WHERE %s = $1 AND %s = $2::uuid LIMIT $3) AS t",
+		quote(e.table), quote(tenantKey), quote(f.decl.ColumnName()))
 }
 
 func quote(name string) string { return `"` + name + `"` }
@@ -1217,6 +1226,13 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 				// violation answers 400 as the key's does (ST-SUP-RC01-OC46).
 				w.f(", Field: %q, Within: %q, Key: %q, Check: %q", r.field.decl.Name, r.within, postgresadapter.WithinKeyName(e.decl.Name, r.field.decl.ColumnName()),
 					postgresadapter.WithinCheckName(e.decl.Name, r.field.decl.ColumnName()))
+			}
+			if r.atMost > 0 {
+				// The runtime counts the rows of the referenced row before the write (ST-SUP-RP10-LC61).
+				if r.within == "" && !e.witnessFields {
+					w.f(", Field: %q", r.field.decl.Name)
+				}
+				w.f(", AtMost: %d, Count: %q", r.atMost, e.count(tenantKey, r.field))
 			}
 			if e.witnessFields {
 				// The field and whether it is required, which the witnesses of creates_with_children name

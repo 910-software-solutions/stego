@@ -605,7 +605,13 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		fmt.Fprintf(&b, "data.%sEntity", name)
 	}
 	b.WriteString("}\n}\n\n")
-	b.WriteString(runtimeHelpers)
+	helpers := runtimeHelpers
+	if slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(e.References)), func(r types.Reference) bool { return r.Most() > 0 })
+	}) {
+		helpers = strings.Replace(helpers, conflictCase, conflictCase+fullCase, 1)
+	}
+	b.WriteString(helpers)
 	b.WriteString(listOrderHelper)
 	b.WriteString(unsearchedHelper)
 	if hasSlots {
@@ -837,6 +843,20 @@ func selectFields(v any, selected map[string]bool) any {
 }
 
 `
+
+// conflictCase is the case of a 409 in runtimeHelpers, and fullCase what a service with an at_most adds to it
+// (ST-DECL-INV126).
+const (
+	conflictCase = "	case http.StatusConflict:\n"
+	fullCase     = `		if o.Code == command.CodeReferenceFull {
+			// The row that the reference names has its most rows: the answer names the reference and the limit.
+			problem := Conflict("the " + kind + " was not written: " + o.Field + ": " + o.Reason)
+			problem.Code = o.Code
+			handleError(w, r, problem)
+			return
+		}
+`
+)
 
 // runtimeHelpers are the parts of runtime.go after its constants. They are the same for every declaration; ST-SUP-Q74
 // and ST-SUP-Q84 ask whether such code moves into the runtime library (ST-STD-RUNTIME-R05).

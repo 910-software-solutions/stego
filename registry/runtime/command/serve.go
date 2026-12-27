@@ -279,6 +279,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 	if errors.As(err, &refusedFile) {
 		return refusedFile.outcome()
 	}
+	var full *FullError
+	if errors.As(err, &full) {
+		return full.outcome()
+	}
 	var large *tooLargeError
 	if errors.As(err, &large) {
 		return Outcome{Status: http.StatusRequestEntityTooLarge, Code: ErrorCodeTooLarge, Audit: audit.OutcomeFailed,
@@ -845,7 +849,7 @@ func (rt *Runtime) writeFieldProblem(w http.ResponseWriter, httpStatus int, prob
 // (ST-SUP-RC20-OC65).
 func (rt *Runtime) writeOutcome(w http.ResponseWriter, o Outcome) {
 	detail := ""
-	if strings.HasPrefix(o.Code, "file.") {
+	if strings.HasPrefix(o.Code, "file.") || o.Code == CodeReferenceFull {
 		detail = o.Reason
 	}
 	rt.writeProblemDetail(w, o.Status, "", o.AnswerCode(), o.Field, detail)
