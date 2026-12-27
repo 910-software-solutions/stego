@@ -1161,15 +1161,18 @@ func nonNil(parents []Ref) []Ref {
 // matchParents finds, for each of refs, the loaded value of this handle among parents that is the referenced row,
 // the same entity and the same ID. It refuses, as an internal error, a reference with no loaded value and a loaded
 // value of another handle; used marks each parent that a reference takes. Two references can name one row, for which
-// a caller may give one loaded value or load the row for each reference: a reference takes each value of its row, and
-// each reference is decided for itself (decideReference).
+// a caller may give one loaded value or load the row for each reference: a reference takes a value of its row that no
+// reference took yet, or else the first one, and each reference is decided for itself (decideReference).
 func (s *state) matchParents(verb, entity string, refs []reference, parents []Ref, used []bool) ([]rowRef, error) {
 	out := make([]rowRef, len(refs))
 	for i, ref := range refs {
 		found := -1
 		for j, p := range parents {
 			if pr := refOf(p); pr.st == s && pr.entity == ref.entity && pr.id == ref.id && pr.resourceType == ref.resourceType {
-				used[j] = true
+				if !used[j] {
+					found = j
+					break
+				}
 				if found < 0 {
 					found = j
 				}
@@ -1183,6 +1186,7 @@ func (s *state) matchParents(verb, entity string, refs []reference, parents []Re
 			}
 			return nil, s.breakWith(internalf("the %s of %s needs the loaded value of each row that the row refers to", verb, entity))
 		}
+		used[found] = true
 		out[i] = refOf(parents[found])
 	}
 	return out, nil

@@ -1002,8 +1002,11 @@ func TestOneRowTwice(t *testing.T) {
 			}
 			allow("")
 			// A loaded value of a row that the new row does not name is refused as before.
-			if err := do([]string{"c1", "c1", "c3"}, create); !errors.Is(err, ErrInternal) || names(k.id, "c1") != 0 {
-				t.Fatalf("%s: a create with the value of a third Customer gave %v, want an internal error and no row", k.name, err)
+			// So is a value more than the references that name its row.
+			for _, more := range []string{"c3", "c1"} {
+				if err := do([]string{"c1", "c1", more}, create); !errors.Is(err, ErrInternal) || names(k.id, "c1") != 0 {
+					t.Fatalf("%s: a create with a third loaded value, of %s, gave %v, want an internal error and no row", k.name, more, err)
+				}
 			}
 			before := e.tuples()
 			e.decision.taken()
