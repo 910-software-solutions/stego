@@ -123,6 +123,7 @@ var declarationKeys = map[string]string{
 	"FieldAttempts.unlock_after":                   "none",
 	"FileScan.keep_refused":                        "none",
 	"FileScan.provider":                            "none",
+	"FileScan.too_large":                           "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
 	"Idempotency.fingerprint":                      "none",
@@ -138,7 +139,6 @@ var declarationKeys = map[string]string{
 	"ListTerm.op":                                  "none",
 	"ListTerm.param":                               "none",
 	"ListTerm.value":                               "none",
-	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Money.currency":                               "none",
 	"Observation.counts":                           "none",
 	"Observation.emitted_by":                       "none", // commands, queries, workers and slot bindings
@@ -149,6 +149,7 @@ var declarationKeys = map[string]string{
 	"Observation.value":                            "none",
 	"ObservationField.name":                        "none",
 	"ObservationField.type":                        "reference",
+	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Query.fill":                                   "none",
 	"Query.method":                                 "none",
 	"Query.name":                                   "none",
@@ -183,6 +184,7 @@ var declarationKeys = map[string]string{
 	"SchemaChange.relation":                        "none",
 	"SchemaStep.change":                            "none",
 	"SchemaStep.phase":                             "none",
+	"SelfService.permission":                       "none",
 	"ServiceDeclaration.archetype":                 "none",
 	"ServiceDeclaration.base_path":                 "none",
 	"ServiceDeclaration.component_namespaces":      "none",
@@ -208,11 +210,12 @@ var declarationKeys = map[string]string{
 	"Subscription.events":                          "none", // kinds of another service
 	"Subscription.name":                            "none",
 	"Subscription.source":                          "none",
-	"Tenancy.claim":                                "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
 	"TenantProvisioning.admin":                     "none",
+	"TenantProvisioning.opener":                    "none",
+	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",
