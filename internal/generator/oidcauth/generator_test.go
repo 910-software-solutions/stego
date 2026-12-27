@@ -55,8 +55,6 @@ func TestGenerator(t *testing.T) {
 			"an issuer with a query":               with("issuer", "https://sso.example.com/realms/shop?x=1"),
 			"an issuer with a user":                with("issuer", "https://u@sso.example.com/realms/shop"),
 			"an issuer with a fragment":            with("issuer", "https://sso.example.com/realms/shop#a"),
-			"no issuer":                            with("issuer", nil),
-			"no audience":                          with("audience", nil),
 			"an audience with a space":             with("audience", " orders-api"),
 			"alg none":                             with("algorithms", []any{"none"}),
 			"HS256":                                with("algorithms", []any{"HS256"}),
@@ -117,6 +115,50 @@ func TestAcceptIDToken(t *testing.T) {
 					t.Fatalf("accept_id_token as %s gave %v, want a refusal that names accept_id_token and %s", name, err, Component)
 				}
 			})
+		}
+	})
+}
+
+func TestTrustOfTheDeployment(t *testing.T) {
+	t.Run("ST-SUP-RC37-OC01-T02 A declaration that states no issuer or no audience passes, and each stated part keeps its checks", func(t *testing.T) {
+		g := &Generator{}
+		none := with("issuer", nil)
+		delete(none, "audience")
+		for name, c := range map[string]struct {
+			config           map[string]any
+			issuer, audience string
+		}{
+			"no issuer":                 {with("issuer", nil), "", "orders-api"},
+			"no audience":               {with("audience", nil), "https://sso.example.com/realms/shop", ""},
+			"no issuer and no audience": {none, "", ""},
+			"an empty issuer":           {with("issuer", ""), "", "orders-api"},
+		} {
+			auth, err := g.RuntimeAuth(context(c.config))
+			if err != nil || auth.Issuer != c.issuer || auth.Audience != c.audience {
+				t.Errorf("%s gave the issuer %q and the audience %q, %v, want %q and %q", name, auth.Issuer, auth.Audience, err, c.issuer, c.audience)
+			}
+			if strings.Join(auth.Algorithms, ",") != "RS256,ES256" || auth.SubjectClaim != "sub" {
+				t.Errorf("%s changed the other settings: %+v", name, auth)
+			}
+		}
+		// The part that is stated gets each check, also beside a part that is not.
+		for name, config := range map[string]map[string]any{
+			"a space as the issuer, no audience": {"issuer": " "},
+			"an http issuer, no audience":        {"issuer": "http://sso.example.com/realms/shop"},
+			"a space as the audience, no issuer": {"audience": " "},
+		} {
+			if err := g.ValidateContext(context(config)); err == nil || !strings.Contains(err.Error(), Component) {
+				t.Errorf("%s gave %v, want a refusal that names %s", name, err, Component)
+			}
+		}
+		// A component that does not take them from the deployment, such as rh-sso-auth, still needs both.
+		for name, config := range map[string]Config{
+			"no issuer":   {Audience: "orders-api"},
+			"no audience": {Issuer: "https://sso.example.com/realms/shop"},
+		} {
+			if _, err := Configure("rh-sso-auth", config); err == nil || !strings.Contains(err.Error(), "rh-sso-auth") {
+				t.Errorf("Configure with %s and no FromDeployment gave %v, want a refusal", name, err)
+			}
 		}
 	})
 }

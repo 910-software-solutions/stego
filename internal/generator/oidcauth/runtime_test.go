@@ -30,6 +30,10 @@ func TestMain(m *testing.M) { os.Exit(localtest.MainModules(m)) }
 // formIDToken is the form of oidc-auth whose declaration states accept_id_token: true (ST-SUP-RC37-OC02-T04).
 const formIDToken = "oidc-auth-id-token"
 
+// formDeployment is the form of oidc-auth whose declaration states no issuer and no audience, so the deployment gives
+// both (ST-SUP-RC37-OC01-T03).
+const formDeployment = "oidc-auth-deployment"
+
 // shopModule is the module of the generated service, which the fills of the fixture import.
 const shopModule = "example.com/shop"
 
@@ -102,6 +106,10 @@ func newProject(t *testing.T, stego, provider string) *project {
 		// The declaration opts in to an ID token as the bearer (ST-SUP-Q218).
 		auth += "    accept_id_token: true\n"
 		name = "idt-shop"
+	}
+	if provider == formDeployment {
+		auth = "  auth-provider: oidc-auth\n  oidc-auth:\n    algorithms: [RS256, ES256]\n"
+		name = "dep-shop"
 	}
 	if provider == "rh-sso-auth" {
 		auth = "  auth-provider: rh-sso-auth\n  rh-sso-auth:\n    issuer: https://" + p.address + "/auth/realms/redhat-external\n    audience: orders-api\n"
@@ -378,6 +386,7 @@ func TestOIDCService(t *testing.T) {
 	binary = oidc.build()
 	oidc.checkRuns(binary, Component, "/realms/shop", endpoint, key,
 		"ST-SUP-RC37-OC01-T01 A provider is found through its discovery document, and a mismatched document is refused",
+		"ST-SUP-RC37-OC01-T04 A setting that differs from a stated issuer or audience refuses the start",
 		"ST-SUP-RC37-OC02-T01 A token for another audience or with another algorithm is refused",
 		"ST-SUP-RC37-OC03-T01 The subject comes only from the declared claim, and no claim gives a tenant",
 		"ST-SUP-RC37-OC02-T04 An ID token is refused with 401 when the declaration does not opt in")
@@ -396,4 +405,21 @@ func TestOIDCService(t *testing.T) {
 	binary = idt.build()
 	idt.checkRuns(binary, formIDToken, "/realms/shop", endpoint, key,
 		"ST-SUP-RC37-OC02-T04 An ID token with a nonce passes with 200 when the declaration states accept_id_token, and an ID token of two audiences is refused with 401")
+
+	dep := newProject(t, stego, formDeployment)
+	if output, err := dep.run("apply"); err != nil {
+		t.Fatalf("stego apply of the service with oidc-auth that states no issuer and no audience: %v\n%s", err, output)
+	}
+	t.Run("ST-SUP-RC37-OC01-T03 A declaration that states no issuer and no audience names no provider in the generated code", func(t *testing.T) {
+		wiring := dep.generated()["internal/stegoruntime/runtime.go"]
+		for _, want := range []string{`declaredIssuer    = ""`, `declaredAudience  = ""`, `Discovery: true`} {
+			if !strings.Contains(wiring, want) {
+				t.Errorf("the runtime wiring does not hold %s", want)
+			}
+		}
+	})
+	dep.t = t
+	binary = dep.build()
+	dep.checkRuns(binary, formDeployment, "/realms/shop", endpoint, key,
+		"ST-SUP-RC37-OC01-T03 The service finds the provider that the deployment names, and refuses to start without the setting")
 }
