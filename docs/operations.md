@@ -82,7 +82,8 @@ the keys under `attributes`:
 | `command.refused` | A command that answers 400 to 499, such as a declared refusal | `stego.action`, `stego.resource_type`, `stego.status`, `stego.code` (such as `shipment.not_draft`, `denied` or `invalid`), `stego.field` when the refusal names one | INFO |
 | `authn.token.refused` | An HTTP request whose token the verifier refused with 401, or a gRPC call whose token it refused with `UNAUTHENTICATED`, at most one line for each reason in one minute for both together (a gRPC call from runtime v0.266.1) | `stego.reason` (a fixed text, see [Find why a token gets 401](#find-why-a-token-gets-401)) and `stego.held_back`, the count of the refusals of that reason that wrote no line since the last one | WARN |
 | `authn.account.unreadable` | A request whose token is good, but the account of its sign-in could not be read from the database: 503 or 500 over HTTP, `UNAVAILABLE` or `INTERNAL` over gRPC, never 401, at most one line in one minute | `stego.unavailable` (true when the database cannot serve now) and `stego.held_back` | WARN |
-| `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list) and `stego.error` (a fixed text) | WARN |
+| `authn.provider.away` | The start of a service with a list of sign-in providers, when the keys of one of them did not load. The service serves the people of the others, and loads the keys when a token of that provider comes, at most one time in 30 s | `stego.provider` (the name in the list), `stego.error` (a fixed text) and `stego.remedy`, which tells a wrong issuer in the list (`discovery document issuer`) from a provider that is down (`discovery document` or `load`) | WARN |
+| `migrate.provisioning.open_to_everyone` | The migration job, when the openers are `everyone` | `stego.setting` | WARN |
 | `worker.run.completed` | A worker run that committed: the run of one tenant in a tick, or one consumed message | `stego.worker` | INFO |
 | `worker.run.failed` | A worker run that did not commit | `stego.worker`, `stego.outcome`, `stego.cause` (a fixed class) | WARN for the cause `relations_pending`, ERROR for each other cause |
 | `service.listening` | The HTTP or the gRPC server listens | `stego.server` (`http` or `grpc`), `stego.address` | INFO |
@@ -593,6 +594,13 @@ The list is one YAML file, which `STEGO_SIGN_IN_PROVIDERS_FILE` names:
 - **A provider that is away stops nobody else.** Its people get 503 until it is
   back, and the start writes the line `authn.provider.away`. The service refuses
   to start only when no provider in the list works.
+- **Do not roll out while a provider is down.** A pod that runs has the keys of
+  the provider for 15 minutes more, but a pod that starts has none. The people of
+  that provider then get 503 from the new pod until the provider is back.
+- **`everyone` as the openers means everyone of every provider.** When anybody can
+  make an account at one of them, any stranger can then open a tenant. Name the
+  openers when you do not want that. The migration job writes the line
+  `migrate.provisioning.open_to_everyone`.
 - To add or remove a provider, change the file and restart the pods. The people
   of a provider that you remove cannot come in. Their accounts stay, so they have
   what they had when you put it back.

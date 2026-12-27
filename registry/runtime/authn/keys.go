@@ -177,7 +177,7 @@ type KeySource struct {
 	// kid or with no kid with a refusal that names the key ID (ST-SUP-RP13-LC19, security review sec-86 N5).
 	KeyID string
 	// Late lets NewKeySet give a key set that could not load yet, for one provider of several: its failure must not stop
-	// the others (ST-SUP-RP13-LC28). The first token that asks for a key loads it, under the bounds of every load, and
+	// the others (ST-SUP-RP13-LC29). The first token that asks for a key loads it, under the bounds of every load, and
 	// until then each token is refused with ErrKeysAway. Missing tells why there are no keys. A source that is wrong in
 	// itself, such as a CA file that holds no certificate, is refused as without Late. It is only for an Issuer, a URL
 	// and a File.

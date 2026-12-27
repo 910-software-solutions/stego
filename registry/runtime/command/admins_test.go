@@ -8,7 +8,7 @@ import (
 )
 
 func TestAdminIssuer(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC19-T06 A first administrator with no issuer is refused when the service trusts more than one", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T06 A first administrator with no issuer is refused when the service trusts more than one", func(t *testing.T) {
 		const one, two = "https://one.example", "https://two.example"
 		spec := func(issuers ...string) TenantSpec {
 			return TenantSpec{Action: tenant.ProvisionAction, SubjectType: "user", AdminRelation: "admin", TrustedIssuers: issuers}

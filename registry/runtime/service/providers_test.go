@@ -49,7 +49,7 @@ func providerSettings(t *testing.T, text string) {
 func TestProviderList(t *testing.T) {
 	list := Auth{Discovery: true, ProviderList: true, Component: "oidc-auth", Header: "X-Token"}
 
-	t.Run("ST-SUP-RP14-LC19-T01 The file gives each provider its own settings", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T01 The file gives each provider its own settings", func(t *testing.T) {
 		providerSettings(t, twoProviders)
 		s, err := ReadSettings(list)
 		if err != nil {
@@ -73,7 +73,7 @@ func TestProviderList(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC19-T02 A list that is wrong is refused with the place and no value", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T02 A list that is wrong is refused with the place and no value", func(t *testing.T) {
 		entry := func(name, issuer, more string) string {
 			return "- name: " + name + "\n  issuer: " + issuer + "\n  audience: a-" + secretValue + "\n" + more
 		}
@@ -125,7 +125,7 @@ func TestProviderList(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC19-T03 A subject alone names a person only when there is one provider", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T03 A subject alone names a person only when there is one provider", func(t *testing.T) {
 		providerSettings(t, twoProviders)
 		if issuer, err := soleIssuer(list); !errors.Is(err, errManyIssuers) || issuer != "" {
 			t.Errorf("two providers gave %q, %v", issuer, err)
@@ -169,7 +169,7 @@ func TestProviderListService(t *testing.T) {
 			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, declared)
 	}
 
-	t.Run("ST-SUP-RP14-LC19-T04 A service starts with one provider away, and each person is known by their own provider", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T04 A service starts with one provider away, and each person is known by their own provider", func(t *testing.T) {
 		svc, err := start(providers...)
 		if err != nil {
 			t.Fatalf("a provider that is away stopped the start: %v", err)
@@ -228,7 +228,7 @@ func TestProviderListService(t *testing.T) {
 			t.Errorf("a token of one provider that the key of the other signed got %d, want 401", code)
 		}
 	})
-	t.Run("ST-SUP-RP14-LC19-T05 A service with no provider that works does not start", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC24-T05 A service with no provider that works does not start", func(t *testing.T) {
 		svc, err := start(providers[1])
 		if err == nil {
 			_ = svc.Close()

@@ -119,7 +119,7 @@ type runtimeWiringData struct {
 	Algorithms           []string
 	// AcceptIDToken is the declared opt-in of the auth provider to an ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
-	// ProviderList is the declared list of sign-in providers that the deployment gives (ST-SUP-RP14-LC19).
+	// ProviderList is the declared list of sign-in providers that the deployment gives (ST-SUP-RP14-LC24).
 	ProviderList bool
 	// CreatesWithChildren is true when a command or a worker declares creates_with_children: the parts give the
 	// runtime the schema text of the release, whose digest each pod computes at start, and the migration job reads

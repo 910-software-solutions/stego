@@ -229,7 +229,7 @@ type Service struct {
 
 // verifierSettings are the settings of the verifier of the service: the list of the providers, or the issuer, the audience, the algorithms, the
 // subject claim, the header, the role claim and the opt-in to an ID token of the settings, the
-// problem type and code of the parts, and the key set of each provider (ST-SUP-RP14-LC02, ST-SUP-RP14-LC19, ST-SUP-Q218).
+// problem type and code of the parts, and the key set of each provider (ST-SUP-RP14-LC02, ST-SUP-RP14-LC24, ST-SUP-Q218).
 func verifierSettings(s Settings, p Parts, keys []*authn.KeySet) authn.Settings {
 	if len(s.Providers) > 0 {
 		trusted := authn.Settings{Header: s.Header, ProblemType: p.ProblemType, ProblemCode: p.ProblemCode}

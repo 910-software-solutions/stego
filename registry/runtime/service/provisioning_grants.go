@@ -70,6 +70,10 @@ type grantList struct {
 	everyone string
 }
 
+// OpenToEveryoneEvent is the event name of the line of a migration job whose deployment lets everyone open a tenant.
+// docs/operations.md describes it.
+const OpenToEveryoneEvent = "migrate.provisioning.open_to_everyone"
+
 // ReadProvisioningGrants reads the operators and the openers that the deployment names, for the relations that the
 // tenant provisioning of parts declares (ST-SUP-RP14-LC15). The generated migration job of a service that declares one
 // calls it before it opens the database, so a refused list changes nothing. It refuses a list that does not parse, one
@@ -119,6 +123,9 @@ func ReadProvisioningGrants(stated Auth, parts Parts) (*ProvisioningGrants, erro
 			return nil, settingError(openers.setting, "is "+OpenersEveryone+", and the authorization schema admits no wildcard on the relation "+p.OpenerRelation+"; declare it as relation "+p.OpenerRelation+": "+parts.SubjectType+" | "+parts.SubjectType+":*, or name the persons")
 		case openers.text == OpenersEveryone:
 			wanted.everyone = parts.SubjectType
+			// A provider that anybody can join makes everyone a stranger too. An app may want that, so it is no refusal.
+			slog.Warn("service: each person of each sign-in provider may open a tenant; name the persons when a provider lets anybody make an account",
+				otel.SlogEventKey, OpenToEveryoneEvent, "setting", openers.setting)
 		default:
 			if wanted.persons, err = grantPersons(openers, stated, true); err != nil {
 				return nil, err

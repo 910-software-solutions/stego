@@ -87,7 +87,7 @@ type RuntimeAuth struct {
 	// AcceptIDToken is the declared opt-in to an OpenID Connect ID token as the bearer (ST-SUP-Q218).
 	AcceptIDToken bool
 	// ProviderList is the declared choice that the deployment gives the list of the sign-in providers, so no setting of
-	// one provider is here (ST-SUP-RP14-LC19).
+	// one provider is here (ST-SUP-RP14-LC24).
 	ProviderList bool
 }
 

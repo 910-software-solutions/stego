@@ -51,7 +51,7 @@ func TestProviders(t *testing.T) {
 	v := listVerifier(t, one, two)
 	rs, es := authntest.HeaderOf(AlgorithmRS256, "k"), authntest.HeaderOf(AlgorithmES256, "k")
 
-	t.Run("ST-SUP-RP13-LC28-T01 Each provider signs in its own people, with its own claims", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC29-T01 Each provider signs in its own people, with its own claims", func(t *testing.T) {
 		id := expectAccepted(t, v, authntest.Mint(t, rs, of(testIssuer, testAudience, nil), first))
 		if id.Issuer() != testIssuer || id.UserID() != "user-1" || len(id.Roles()) != 1 {
 			t.Errorf("the first provider gave %q %q with the roles %q", id.Issuer(), id.UserID(), id.Roles())
@@ -63,7 +63,7 @@ func TestProviders(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP13-LC28-T02 Nothing of one provider lets in a token of another", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC29-T02 Nothing of one provider lets in a token of another", func(t *testing.T) {
 		for name, c := range map[string]struct {
 			header, claims map[string]any
 			key            any
@@ -94,7 +94,7 @@ func TestProviders(t *testing.T) {
 		expectRefused(t, id, err, errAudience)
 	})
 
-	t.Run("ST-SUP-RP13-LC28-T03 A list that names no clear providers is refused", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC29-T03 A list that names no clear providers is refused", func(t *testing.T) {
 		many := make([]Provider, MaxProviders+1)
 		for i := range many {
 			many[i] = one
@@ -144,7 +144,7 @@ func TestProviderAway(t *testing.T) {
 		return w
 	}
 
-	t.Run("ST-SUP-RP13-LC28-T04 A provider that is away stops nobody else, and works when it is back", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC29-T04 A provider that is away stops nobody else, and works when it is back", func(t *testing.T) {
 		for name, away := range map[string]func(*authntest.Server){
 			"no discovery document": func(s *authntest.Server) { s.SetDiscovery([]byte(`{}`)) },
 			"no key document":       func(s *authntest.Server) { s.Fail(http.StatusServiceUnavailable) },
@@ -186,7 +186,7 @@ func TestProviderAway(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP13-LC28-T05 A late key set refuses a source that is wrong in itself", func(t *testing.T) {
+	t.Run("ST-SUP-RP13-LC29-T05 A late key set refuses a source that is wrong in itself", func(t *testing.T) {
 		for name, source := range map[string]KeySource{
 			"an http issuer": {Issuer: "http://second.authn.test", Late: true},
 			"no CA file":     {Issuer: secondIssuer, CAFile: "/no/such/file", Late: true},

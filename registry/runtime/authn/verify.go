@@ -131,7 +131,7 @@ const (
 // (ST-STD-RUNTIME-R05). Every trust setting is explicit: New takes no default issuer, audience or key set.
 type Settings struct {
 	// Providers are the sign-in providers that the verifier trusts, 1 to MaxProviders with different issuers
-	// (ST-SUP-RP13-LC28). Empty: the one provider that Issuer, Audience, Algorithms, SubjectClaim, RoleClaim,
+	// (ST-SUP-RP13-LC29). Empty: the one provider that Issuer, Audience, Algorithms, SubjectClaim, RoleClaim,
 	// AcceptIDToken and Keys state. New refuses settings that state both.
 	Providers []Provider
 	// Issuer is the HTTPS URL that the iss claim must equal exactly.
@@ -284,7 +284,7 @@ func (v *Verifier) Stop() {
 }
 
 // Verify verifies the token and gives its identity. It reads iss first, only to choose the one provider that every
-// check then takes (ST-SUP-RP13-LC28). It reads no other claim before the signature holds, gives none before the issuer,
+// check then takes (ST-SUP-RP13-LC29). It reads no other claim before the signature holds, gives none before the issuer,
 // the audience, the subject, the issue time and the expiry all pass, and gives a zero Identity with every error
 // (ST-SUP-RP13-LC02). It is the only way to make an Identity that holds a claim (ST-SUP-RP13-LC01).
 func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {

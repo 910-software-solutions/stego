@@ -20,7 +20,7 @@ import (
 )
 
 // ProvidersFileSetting is the YAML file of the sign-in providers of a service whose declaration leaves them to the
-// deployment (Auth.ProviderList, ST-SUP-RP14-LC19). The settings of one provider, such as IssuerSetting, then have no
+// deployment (Auth.ProviderList, ST-SUP-RP14-LC24). The settings of one provider, such as IssuerSetting, then have no
 // value.
 const ProvidersFileSetting = "STEGO_SIGN_IN_PROVIDERS_FILE"
 
@@ -54,7 +54,7 @@ var yamlLine = regexp.MustCompile(`\bline [0-9]+\b`)
 // readProviders reads the list of the sign-in providers from the file of ProvidersFileSetting. It refuses a file with a
 // field that it does not know, a list with no provider, more than authn.MaxProviders, two of one name or of one issuer,
 // and an entry that the verifier refuses. Each refusal is a *SettingError that names the setting and the place in the
-// list, and no value of the file (ST-SUP-RP14-LC19).
+// list, and no value of the file (ST-SUP-RP14-LC24).
 func readProviders() ([]SignInProvider, error) {
 	path, err := required(ProvidersFileSetting)
 	if err != nil {
@@ -182,8 +182,14 @@ func loadKeys(ctx context.Context, s Settings, timed func(string, time.Duration)
 		}
 		if missing := sets[i].Missing(); missing != nil {
 			away++
+			// The remedy tells a wrong issuer in the list from a provider that is down.
+			var fault interface{ FaultRemedy() string }
+			remedy := ""
+			if errors.As(missing, &fault) {
+				remedy = fault.FaultRemedy()
+			}
 			slog.WarnContext(ctx, "authn: a sign-in provider is away, and its people cannot use the service until it is back",
-				otel.SlogEventKey, ProviderAwayEvent, "provider", s.Providers[i].Name, "error", missing.Error())
+				otel.SlogEventKey, ProviderAwayEvent, "provider", s.Providers[i].Name, "error", missing.Error(), "remedy", remedy)
 			if err == nil && away == len(sets) {
 				err = missing
 			}

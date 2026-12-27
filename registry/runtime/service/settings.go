@@ -85,7 +85,7 @@ type Auth struct {
 	// (accept_id_token, ST-SUP-Q218). Only the declaration sets it: no setting of the environment turns it on.
 	AcceptIDToken bool
 	// ProviderList states that the deployment gives the list of the sign-in providers in the file of
-	// ProvidersFileSetting, as provider_list of oidc-auth states it (ST-SUP-RP14-LC19). The declaration then states none
+	// ProvidersFileSetting, as provider_list of oidc-auth states it (ST-SUP-RP14-LC24). The declaration then states none
 	// of the settings of one provider.
 	ProviderList bool
 	// Component is the registry component of the auth provider, such as jwt-auth, oidc-auth or rh-sso-auth, which
@@ -109,7 +109,7 @@ type Settings struct {
 	// DatabaseURL is the connection string of the runtime role.
 	DatabaseURL string
 	// Providers are the sign-in providers of the file of ProvidersFileSetting, or none for a service with the one
-	// provider that the fields from Issuer to AcceptIDToken and RoleClaim state (ST-SUP-RP14-LC19).
+	// provider that the fields from Issuer to AcceptIDToken and RoleClaim state (ST-SUP-RP14-LC24).
 	Providers []SignInProvider
 	// Issuer and Audience are the issuer and the audience of the bearer tokens.
 	Issuer, Audience string
