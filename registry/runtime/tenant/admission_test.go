@@ -145,6 +145,24 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("the operator gave %v, or left the block", err)
 		}
 	})
+	t.Run("Whom the operator takes out comes back by a later invitation alone, and one with another role stays", func(t *testing.T) {
+		env := newRolesPG(t)
+		env.admins(t, "t1", "user:a", "user:b", "user:c")
+		if err := env.setRoles(t, "t1", "user:c", "admin", "editor"); err != nil {
+			t.Fatal(err)
+		}
+		env.admins(t, "t1", "user:a")
+		if got := env.listed(t, "t1"); got != "user:a=admin user:c=editor" || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 1 {
+			t.Fatalf("the members are %q", got)
+		}
+		if _, err := env.admit(t, "t1", admission("user:b")); !errors.Is(err, ErrBlocked) {
+			t.Errorf("the domain gave %v, want ErrBlocked", err)
+		}
+		env.invite(t, "t1", "user:a", "later", "editor")
+		if _, err := env.accept(t, "user:b", "later", 100); err != nil {
+			t.Errorf("a later invitation gave %v", err)
+		}
+	})
 	t.Run("ST-SUP-RP04-LC22-T03 A full tenant, a full person, a retired tenant and an admission with a wrong part change nothing", func(t *testing.T) {
 		env := newRolesPG(t)
 		env.admins(t, "t1", "user:a")

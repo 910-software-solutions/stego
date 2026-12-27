@@ -151,6 +151,8 @@ BEGIN
 		AND r.person <> ALL (p_persons) RETURNING r.person LOOP
 		PERFORM {{schema}}.stego_end_invitations(p_tenant, v_person);
 		IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_member_roles AS r WHERE r.tenant_id = p_tenant AND r.person = v_person) THEN
+			-- Whom the operator takes out comes back as whom an administrator removes does: by a later invitation alone.
+			PERFORM {{schema}}.stego_block_join(p_tenant, v_person);
 			PERFORM {{schema}}.stego_drop_member(p_tenant, v_person);
 		END IF;
 		RETURN QUERY SELECT 'removed'::text, v_person;
