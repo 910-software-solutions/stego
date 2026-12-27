@@ -140,7 +140,7 @@ type memberFixture struct {
 	specs    map[tenant.RequestAction]TenantSpec
 }
 
-func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
+func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *memberFixture {
 	t.Helper()
 	e := newEnv(t)
 	list, err := tenant.Migration("public", e.roles[0])
@@ -169,7 +169,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int) *memberFixture {
 		mux.Handle(route, h)
 	}
 	base := TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
-		Members: f.members, Holders: f.provider}
+		Members: f.members, Holders: f.provider, Roles: roles}
 	for route, c := range map[string]struct {
 		action     tenant.RequestAction
 		permission string
@@ -649,7 +649,7 @@ func TestSetAdmins(t *testing.T) {
 		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`)
 		f.exec(`CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
 		f.want(t, http.StatusInternalServerError, "", "op", route, "k-1", adminsBody("", "bob", "cid"))
-		f.exec(`DELETE FROM public.stego_members WHERE person = '`+memberSubject("ann")+`'`)
+		f.exec(`DELETE FROM public.stego_members WHERE person = '` + memberSubject("ann") + `'`)
 		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "org-a"); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v, want a new read of the list", err)
 		}

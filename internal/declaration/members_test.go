@@ -1,9 +1,11 @@
 package declaration
 
 import (
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/parser"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -37,8 +39,8 @@ func TestTenantMembers(t *testing.T) {
 	check := func(t *testing.T, members, more string) []ValidationError {
 		return checkTD03(t, declared(t, membership, members), with(t, more))
 	}
-	const inv121, inv122 = "ST-DECL-INV121-T01", "ST-DECL-INV122-T01"
-	t.Run("ST-DECL-INV121-T03 The members of the example pass, with each default", func(t *testing.T) {
+	const inv121, inv122 = "ST-DECL-INV121-T", "ST-DECL-INV122-T"
+	t.Run("ST-DECL-INV121-T The members of the example pass, with each default", func(t *testing.T) {
 		expectAccepted(t, check(t, goodMembers, ""))
 		got := readTD03(t, declared(t, membership, "{permission: manage_members, roles: {editor: }, admin_given_by: manage_admins}")).Tenancy.Members
 		if got.ViewPermission() != "manage_members" || got.GivenBy("editor") != "manage_members" || got.Open() != 100 || got.Most() != 1000 || got.Life() != "168h" ||
@@ -55,6 +57,31 @@ func TestTenantMembers(t *testing.T) {
 				t.Errorf("the setting %s is %+v, want %+v", path, got, want)
 			}
 		}
+	})
+	t.Run("ST-DECL-INV121-T The example of the guide passes, with its schema", func(t *testing.T) {
+		guide, err := os.ReadFile("../../docs/tenant-members.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		block := func(language, holds string) string {
+			for _, part := range strings.Split(string(guide), "```"+language+"\n")[1:] {
+				if text, _, _ := strings.Cut(part, "```"); strings.Contains(text, holds) {
+					return text
+				}
+			}
+			t.Fatalf("the guide has no block %s with %s", language, holds)
+			return ""
+		}
+		compiled, err := CompileAuthzSchema("schema.zed", []byte("definition user {}\n"+block("zed", "manage_members")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		example, err := parser.ParseServiceDeclarationFromBytes([]byte("kind: service\nname: notes\narchetype: rest-crud\n"+block("yaml", "members:")), "service.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		example.Authorization = &types.Authorization{Provider: "spicedb", SchemaPath: "schema.zed", SubjectFromIdentity: "user"}
+		expectAccepted(t, append(validateMembers(example), checkProvisioningSchema(example, compiled)...))
 	})
 	for _, c := range []struct {
 		name, members, more, path string
@@ -98,7 +125,7 @@ func TestTenantMembers(t *testing.T) {
 			}
 		}
 	})
-	t.Run("ST-DECL-INV121-T02 A giver with less than the role is refused through arrows of other types and subject sets", func(t *testing.T) {
+	t.Run("ST-DECL-INV121-T A giver with less than the role is refused through arrows of other types and subject sets", func(t *testing.T) {
 		compile := func(t *testing.T, body string) *AuthzSchema {
 			t.Helper()
 			compiled, err := CompileAuthzSchema("schema.zed", []byte(body))
@@ -138,7 +165,7 @@ func TestTenantMembers(t *testing.T) {
 			t.Errorf("the head of the group lacks %v, want read", lacks)
 		}
 	})
-	t.Run("ST-DECL-INV121-T04 The runtime learns which roles reach the permission that gives a role, and none when another way reaches it", func(t *testing.T) {
+	t.Run("ST-DECL-INV121-T The runtime learns which roles reach the permission that gives a role, and none when another way reaches it", func(t *testing.T) {
 		decl := readTD03(t, declared(t, membership, goodMembers))
 		compiled, err := CompileAuthzSchema("schema.zed", []byte(with(t, "")))
 		if err != nil {
@@ -183,7 +210,7 @@ func TestTenantMembers(t *testing.T) {
 			expectAccepted(t, check(t, strings.TrimSuffix(goodMembers, "}")+", "+setting+"}", ""))
 		}
 	})
-	t.Run("ST-DECL-INV122-T02 A service that is not on the runtime data path is refused, and the fault names the field", func(t *testing.T) {
+	t.Run("ST-DECL-INV122-T A service that is not on the runtime data path is refused, and the fault names the field", func(t *testing.T) {
 		decl := readTD03(t, declared(t, membership, goodMembers))
 		if fault := expectOneFault(t, validateMembersServed(decl, Facts{}), "tenant-members", "runtime data path", "remove tenancy.members"); fault.Path != "tenancy.members" {
 			t.Errorf("the fault is at %s", fault.Path)

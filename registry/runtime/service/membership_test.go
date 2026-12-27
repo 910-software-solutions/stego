@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -346,6 +347,69 @@ func TestMembershipStart(t *testing.T) {
 		moved := &Service{issuer: "https://idm.example/after", person: memberIssuer, parts: Parts{SubjectType: "user", Membership: &Membership{FromSubject: true}}}
 		if id, ok := moved.ownTenant()(memberSubject("ann")); !ok || id != "ann" {
 			t.Errorf("after a move of the provider the own tenant of ann is %q %t", id, ok)
+		}
+	})
+	t.Run("ST-SUP-RP04-LC15-T10 A service with roles does not start on a database without them, and a service without them gets no such table", func(t *testing.T) {
+		roles := func() *MemberRoles {
+			return &MemberRoles{Permission: "manage_members", View: "see_members", Admin: "admin", Roles: map[string]command.MemberRole{
+				"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "editor": {GivenBy: "manage_members", Givers: []string{"admin"}}},
+				SignInWithin: 15 * time.Minute, SignInProof: authn.SignInByAuthTime, Life: time.Hour, OpenInvitations: 10, MaxMembers: 10}
+		}
+		with := func(change func(*MemberRoles)) func(*Parts) {
+			return func(p *Parts) {
+				membership(false)(p)
+				p.Membership.Roles = roles()
+				change(p.Membership.Roles)
+			}
+		}
+		same := func(*MemberRoles) {}
+		f := newFixture(t)
+		if err, _ := migrate(t, f, "", membership(false)); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("pgx", f.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var made int
+		if err := db.QueryRow("SELECT count(*) FROM pg_class WHERE relname IN ('stego_member_roles', 'stego_invitations')").Scan(&made); err != nil || made != 0 {
+			t.Errorf("the job of a service with no roles made %d of their tables (%v)", made, err)
+		}
+		if err := start(t, f, with(same)); !errors.Is(err, ErrMigrationPending) || StartStage(err) != "service.start.migration" {
+			t.Fatalf("the start gave %v, want the refusal of a migration job that has not finished", err)
+		}
+		if _, err := db.Exec("INSERT INTO stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO stego_members (person, tenant_id) VALUES ('user:a', 't1')"); err != nil {
+			t.Fatal(err)
+		}
+		if err, _ := migrate(t, f, "", with(same)); err != nil {
+			t.Fatal(err)
+		}
+		var role string
+		if err := db.QueryRow("SELECT string_agg(role, ' ') FROM stego_member_roles WHERE tenant_id = 't1' AND person = 'user:a'").Scan(&role); err != nil || role != "admin" {
+			t.Errorf("the job gave the member of before the roles %q (%v), want admin", role, err)
+		}
+		// A pod of the release before, which has no roles, still starts on the new database.
+		for name, change := range map[string]func(*Parts){"the roles": with(same), "no roles": membership(false)} {
+			if err := start(t, f, change); err != nil {
+				t.Errorf("after the job the start with %s gave %v", name, err)
+			}
+		}
+		for name, change := range map[string]func(*MemberRoles){
+			"another admin role":     func(m *MemberRoles) { m.Admin = "owner" },
+			"no time of the sign-in": func(m *MemberRoles) { m.SignInWithin = 0 },
+			"another proof":          func(m *MemberRoles) { m.SignInProof = "iat" },
+			"no limit of the open":   func(m *MemberRoles) { m.OpenInvitations = 0 },
+		} {
+			if err := start(t, f, with(change)); err == nil {
+				t.Errorf("roles with %s were served", name)
+			}
+		}
+		if err := start(t, f, func(p *Parts) {
+			with(same)(p)
+			p.Provisioning.OpenerRelation = "editor"
+		}); err == nil {
+			t.Error("the relation that everyone may get was served as a role")
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T13 Parts state one tenancy source, and only a membership has its routes", func(t *testing.T) {

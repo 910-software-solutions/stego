@@ -257,6 +257,16 @@ func TestRoles(t *testing.T) {
 		if a := in(f.a, "max", http.MethodGet, "/stego/invitations", ""); len(a.body.Items) != 2 || strings.Contains(a.text, "stgi_") {
 			t.Errorf("the open invitations are %s", a.text)
 		}
+		// A retired tenant leaves no role of any member in the provider.
+		left := func() int { return len(grants("ann")) + len(grants("max")) + len(grants("eda")) }
+		if left() < 2 {
+			t.Fatalf("before the retire the members hold %d roles", left())
+		}
+		f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
+		f.eventually("the retire", func() bool {
+			return f.send(f.a, "op", http.MethodPost, "/stego/tenants/"+crew+"/retire", "").status == http.StatusOK
+		})
+		f.eventually("the delete of each role", func() bool { return left() == 0 })
 	})
 }
 
